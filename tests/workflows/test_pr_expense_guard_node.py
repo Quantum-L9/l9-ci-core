@@ -274,6 +274,16 @@ class NodeTestRunnerTests(NodeJudgeCase):
         super().setUp()
         write(self.root, "test/x.test.mjs", "import test from 'node:test';\n")
 
+    def test_every_file_a_glob_matches_is_selected(self) -> None:
+        # Node runs every file a supplied glob matches, whatever its name:
+        # `foo_test.js` is not a vitest-style `.test.` file and still runs.
+        write(self.root, "tests/unit/foo_test.js", "import test from 'node:test';\n")
+        write(self.root, "tests/unit/helper.js", "export const a = 1;\n")
+        self.repo_test("node --test 'tests/unit/*_test.js'")
+        self.assert_status("BOUNDED_FAST")
+        self.repo_test("node --test tests/unit/helper.js")
+        self.assert_status("BOUNDED_FAST")
+
     def test_node_test_is_judged_by_node_discovery(self) -> None:
         cases = (
             ("node --import tsx --test tests/unit/a.test.ts", "BOUNDED_FAST"),
