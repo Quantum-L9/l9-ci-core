@@ -26,8 +26,8 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 JUDGED_EVENTS = frozenset(
@@ -37,6 +37,7 @@ PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "me
 _FULL_ROOTS = frozenset({"", ".", "tests", "test"})
 _STATUS_ORDER = (
     "FULL_PYTEST",
+    "FULL_NODE_SUITE",
     "REPO_TEST_FULL",
     "PRE_COMMIT_PYTEST",
     "SONAR_PYTEST",
@@ -684,6 +685,816 @@ def _scan_shell(
             )
 
 
+# ── Node / TypeScript test commands ────────────────────────────────────────
+# A JavaScript or TypeScript repository's suite is judged from Node evidence
+# only: the runner's own arguments, the package.json script a package manager
+# resolves to, the runner's own test-file discovery rules, and the literal
+# script file. None of the Python machinery (pytest/unittest selections,
+# markers, coverage switches, the `tests/` root heuristic, test-name
+# patterns) decides what a Node command runs. The policy question is the
+# judge's, and language-neutral: a run of the whole discovered suite on a
+# judged event is a full suite, a strict nonempty subset is bounded, an empty
+# selection is zero, and a selection the judge cannot read from the revision
+# is UNKNOWN_SCRIPT.
+
+_NODE_COMMAND_WORDS = frozenset(
+    {"vitest", "node", "nodejs", "tsx", "npx", "npm", "pnpm", "yarn"}
+)
+_NODE_SKIP_DIRECTORIES = frozenset({"node_modules", ".git"})
+_NODE_MAX_DEPTH = 8
+
+
+def _is_node_command(word: str) -> bool:
+    return Path(word).name in _NODE_COMMAND_WORDS
+
+
+def _node_full(via: str, detail: str) -> _Hit:
+    # Through the make test phase the language-neutral name applies, exactly
+    # as for any other whole-tree repo-test; anywhere else the Node status.
+    if via == "make":
+        return _Hit("REPO_TEST_FULL", detail)
+    return _Hit("FULL_NODE_SUITE", detail)
+
+
+def _node_base(root: Path, directory: str) -> Path:
+    return (root / directory).resolve() if directory else root.resolve()
+
+
+def _node_inside(root: Path, path: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _node_files(base: Path) -> list[str]:
+    """Every file under ``base`` a Node runner could discover, as posix paths."""
+
+    found: list[str] = []
+    for current, directories, files in os.walk(base):
+        directories[:] = sorted(
+            name for name in directories if name not in _NODE_SKIP_DIRECTORIES
+        )
+        for name in sorted(files):
+            path = Path(current) / name
+            if path.stat().st_size > 0:
+                found.append(path.relative_to(base).as_posix())
+    return found
+
+
+# vitest's default `include`: **/*.{test,spec}.?(c|m)[jt]s?(x)
+_VITEST_TEST_FILE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
+# node --test default discovery (Node 22): **/*.test.*, **/*-test.*,
+# **/*_test.*, **/test-*.*, **/test.*, and every script under a test/
+# directory, for .js/.cjs/.mjs and, with a TypeScript loader, .ts/.cts/.mts.
+_NODE_TEST_EXTENSION = re.compile(r"\.[cm]?[jt]s$")
+_NODE_TEST_NAME = re.compile(r"(?:^test\.|^test-|[._-]test\.)")
+
+
+def _node_test_default(relative: str) -> bool:
+    name = relative.rsplit("/", 1)[-1]
+    if not _NODE_TEST_EXTENSION.search(name):
+        return False
+    if _NODE_TEST_NAME.search(name):
+        return True
+    return "test" in relative.split("/")[:-1]
+
+
+def _classify_node_command(
+    root: Path,
+    argv: Sequence[str],
+    hits: list[_Hit],
+    *,
+    via: str,
+    directory: str,
+    depth: int,
+    seen: set[str],
+    test_recipe: bool,
+) -> None:
+    """Dispatch one Node-ecosystem command by its command word."""
+
+    if depth > _NODE_MAX_DEPTH:
+        hits.append(_Hit("UNKNOWN_SCRIPT", "nested Node script depth exceeded"))
+        return
+    words = list(argv)
+    base = Path(words[0]).name
+    if base == "npx":
+        _node_runner(root, words[1:], hits, via, directory, depth, seen, test_recipe)
+        return
+    if base in {"npm", "pnpm", "yarn"}:
+        _node_package_manager(
+            root, words, hits, via, directory, depth, seen, test_recipe
+        )
+        return
+    if base == "vitest":
+        hits.append(_classify_vitest(root, words[1:], directory, via))
+        return
+    if base in {"node", "nodejs", "tsx"}:
+        _classify_node(root, words, hits, via, directory, test_recipe)
+
+
+_NODE_RUNNER_VALUE_OPTIONS = frozenset(
+    {"-p", "--package", "-w", "--workspace", "--prefix", "-C", "--dir", "--filter"}
+)
+
+
+def _node_runner_binary(words: Sequence[str]) -> list[str] | None:
+    """The binary a runner runs, with its arguments; None for a command string.
+
+    An option that takes a value consumes the next word; ``--opt=value`` is
+    one word. ``-c`` / ``--call`` hands the runner a shell string the judge
+    does not read.
+    """
+
+    rest = list(words)
+    while rest and rest[0] != "--" and rest[0].startswith("-"):
+        if rest[0] in {"-c", "--call"}:
+            return None
+        rest = rest[2:] if rest[0] in _NODE_RUNNER_VALUE_OPTIONS else rest[1:]
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    return rest
+
+
+def _node_runner(
+    root: Path,
+    words: Sequence[str],
+    hits: list[_Hit],
+    via: str,
+    directory: str,
+    depth: int,
+    seen: set[str],
+    test_recipe: bool,
+) -> None:
+    """``npx`` / ``npm exec`` / ``pnpm exec``: judge the binary they run."""
+
+    rest = _node_runner_binary(words)
+    if rest is None:
+        if test_recipe:
+            hits.append(_Hit("UNKNOWN_SCRIPT", "node runner command string is unread"))
+        return
+    if not rest:
+        return
+    if _is_node_command(rest[0]):
+        _classify_node_command(
+            root,
+            rest,
+            hits,
+            via=via,
+            directory=directory,
+            depth=depth + 1,
+            seen=seen,
+            test_recipe=test_recipe,
+        )
+    elif test_recipe:
+        hits.append(_Hit("UNKNOWN_SCRIPT", f"node runner binary {rest[0]} is unjudged"))
+
+
+# Package-manager subcommands that install, build or inspect; none runs a suite.
+_PACKAGE_MANAGER_NON_TEST = frozenset(
+    {"ci", "install", "i", "add", "audit", "ls", "list", "outdated", "prune", "rebuild"}
+)
+
+
+def _package_script_name(manager: str, rest: Sequence[str]) -> str | None:
+    """The ``package.json`` script a package-manager call runs.
+
+    ``""`` is a call that runs no script (install, audit, bare ``run``);
+    ``None`` is a subcommand the judge does not read.
+    """
+
+    sub = rest[0]
+    if sub in _PACKAGE_MANAGER_NON_TEST:
+        return ""
+    if sub in {"test", "t", "tst"}:
+        return "test"
+    if sub in {"run", "run-script", "rum", "urn"}:
+        names = [word for word in rest[1:] if not word.startswith("-")]
+        return names[0] if names else ""
+    return sub if manager in {"pnpm", "yarn"} else None
+
+
+def _node_package_manager(
+    root: Path,
+    words: Sequence[str],
+    hits: list[_Hit],
+    via: str,
+    directory: str,
+    depth: int,
+    seen: set[str],
+    test_recipe: bool,
+) -> None:
+    """``npm test``, ``npm run <name>``, ``pnpm <name>``, ``npm exec <bin>``.
+
+    A script name resolves to the literal command in this package's
+    ``package.json`` ``scripts``, which is then judged as shell. A script that
+    is absent or not a literal string is UNKNOWN_SCRIPT in the test phase.
+    """
+
+    manager = Path(words[0]).name
+    rest = list(words[1:])
+    while rest and rest[0].startswith("-"):
+        rest = rest[1:]
+    if not rest:
+        return
+    if rest[0] in {"exec", "x", "dlx"}:
+        _node_runner(root, rest[1:], hits, via, directory, depth, seen, test_recipe)
+        return
+    name = _package_script_name(manager, rest)
+    if name is None:
+        if test_recipe:
+            hits.append(_Hit("UNKNOWN_SCRIPT", f"{manager} {rest[0]} is unjudged"))
+        return
+    if name:
+        _run_package_script(root, name, hits, via, directory, depth, seen, test_recipe)
+
+
+def _run_package_script(
+    root: Path,
+    name: str,
+    hits: list[_Hit],
+    via: str,
+    directory: str,
+    depth: int,
+    seen: set[str],
+    test_recipe: bool,
+) -> None:
+    script = _package_script(root, directory, name)
+    if script is None:
+        if test_recipe:
+            hits.append(
+                _Hit("UNKNOWN_SCRIPT", f"package.json script {name} is not literal")
+            )
+        return
+    key = f"package.json:{directory}:{name}"
+    if key in seen:
+        hits.append(_Hit("UNKNOWN_SCRIPT", f"package.json script {name} recurses"))
+        return
+    _scan_shell(
+        root,
+        script,
+        hits,
+        via=via,
+        directory=directory,
+        depth=depth + 1,
+        seen=seen | {key},
+        test_recipe=test_recipe,
+    )
+
+
+def _package_script(root: Path, directory: str, name: str) -> str | None:
+    path = _node_base(root, directory) / "package.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    value = scripts.get(name) if isinstance(scripts, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+_VITEST_RUN_COMMANDS = frozenset({"run", "watch", "dev"})
+_VITEST_UNJUDGED_COMMANDS = frozenset({"related", "bench", "init", "typecheck"})
+_VITEST_VALUE = frozenset(
+    {
+        "-t",
+        "--testNamePattern",
+        "--reporter",
+        "--outputFile",
+        "--pool",
+        "--environment",
+        "--maxWorkers",
+        "--minWorkers",
+        "--testTimeout",
+        "--hookTimeout",
+        "--teardownTimeout",
+        "--retry",
+        "--bail",
+        "--mode",
+        "--shard",
+    }
+)
+_VITEST_FLAGS = frozenset(
+    {
+        "--run",
+        "--watch",
+        "--no-watch",
+        "--passWithNoTests",
+        "--coverage",
+        "--globals",
+        "--isolate",
+        "--no-isolate",
+        "--fileParallelism",
+        "--no-file-parallelism",
+        "-u",
+        "--update",
+        "--allowOnly",
+        "--hideSkippedTests",
+        "--silent",
+        "--clearScreen",
+        "--no-color",
+        "--color",
+        "--logHeapUsage",
+        "--expandSnapshotDiff",
+    }
+)
+_VITEST_DOTTED_PREFIXES = ("--coverage.", "--sequence.", "--reporter.")
+_VITEST_SELECTION_OPTIONS = frozenset({"-c", "--config", "--dir"})
+
+
+@dataclass
+class _VitestArgs:
+    filters: list[str]
+    scan: str | None = None
+    config: str | None = None
+
+
+def _classify_vitest(root: Path, args: Sequence[str], directory: str, via: str) -> _Hit:
+    """Judge one vitest run by vitest's own selection rules.
+
+    The suite is the files vitest's config ``include`` / ``exclude`` select
+    (vitest's defaults when the config sets neither) under the package root.
+    ``--dir`` scans one directory, and a positional argument is a filter
+    that keeps the files whose path contains it. All of the suite is the full
+    suite, a strict nonempty subset is bounded, none of it is zero. ``-t``
+    filters test names inside every file and does not narrow the files. A
+    ``$`` selection, ``--changed``, ``--project``, ``related``, an option the
+    judge does not know, or a config it cannot read is UNKNOWN_SCRIPT.
+    """
+
+    values = _vitest_run_arguments(list(args))
+    if isinstance(values, _Hit):
+        return values
+    parsed = _vitest_parse(values)
+    if isinstance(parsed, _Hit):
+        return parsed
+    for token in [*parsed.filters, parsed.scan or "", parsed.config or ""]:
+        if "$" in token:
+            return _Hit("UNKNOWN_SCRIPT", f"vitest selection {token} is not literal")
+    package = _node_base(root, directory)
+    patterns = _vitest_patterns(root, package, parsed.config)
+    if isinstance(patterns, _Hit):
+        return patterns
+    include, exclude = patterns
+    suite = [
+        path
+        for path in _node_files(package)
+        if any(rule(path) for rule in include)
+        and not any(rule(path) for rule in exclude)
+    ]
+    selected = _vitest_select(root, package, parsed, suite)
+    if isinstance(selected, _Hit):
+        return selected
+    detail = " ".join(
+        [
+            "vitest",
+            *(["--config", parsed.config] if parsed.config is not None else []),
+            *(["--dir", parsed.scan] if parsed.scan is not None else []),
+            *parsed.filters,
+        ]
+    )
+    return _node_verdict(suite, selected, detail, via)
+
+
+def _vitest_run_arguments(values: list[str]) -> list[str] | _Hit:
+    """The arguments after vitest's subcommand, or the verdict it forces."""
+
+    if not values or values[0].startswith("-"):
+        return values
+    command = values[0]
+    if command == "list":
+        return _Hit("COLLECT_ONLY", "vitest list runs no test")
+    if command in _VITEST_RUN_COMMANDS:
+        return values[1:]
+    if command in _VITEST_UNJUDGED_COMMANDS:
+        return _Hit("UNKNOWN_SCRIPT", f"vitest {command} is not a judged suite run")
+    return values
+
+
+def _vitest_parse(values: Sequence[str]) -> _VitestArgs | _Hit:
+    parsed = _VitestArgs(filters=[])
+    index = 0
+    while index < len(values):
+        step = _vitest_option(values, index, parsed)
+        if isinstance(step, _Hit):
+            return step
+        index = step
+    return parsed
+
+
+def _option_value(values: Sequence[str], index: int) -> tuple[str, int] | None:
+    """An option's value, attached (``--opt=v``) or as the next word."""
+
+    token = values[index]
+    if "=" in token:
+        return token.split("=", 1)[1], index + 1
+    if index + 1 >= len(values):
+        return None
+    return values[index + 1], index + 2
+
+
+def _vitest_option(
+    values: Sequence[str], index: int, parsed: _VitestArgs
+) -> int | _Hit:
+    """Consume one vitest argument into ``parsed``; return the next index."""
+
+    token = values[index]
+    name = token.split("=", 1)[0]
+    if name in _VITEST_SELECTION_OPTIONS:
+        found = _option_value(values, index)
+        if found is None:
+            return _Hit("UNKNOWN_SCRIPT", f"vitest option {name} has no value")
+        if name == "--dir":
+            parsed.scan = found[0].strip("'\"")
+        else:
+            parsed.config = found[0].strip("'\"")
+        return found[1]
+    if token in _VITEST_FLAGS:
+        return index + 1
+    if token in _VITEST_VALUE:
+        if index + 1 >= len(values):
+            return _Hit("UNKNOWN_SCRIPT", f"vitest option {token} has no value")
+        return index + 2
+    if name.startswith(_VITEST_DOTTED_PREFIXES) or (
+        "=" in token and (name in _VITEST_VALUE or name in _VITEST_FLAGS)
+    ):
+        return index + 1
+    if token.startswith("-"):
+        return _Hit("UNKNOWN_SCRIPT", f"unclassified vitest option {token}")
+    parsed.filters.append(token.strip("'\""))
+    return index + 1
+
+
+def _vitest_select(
+    root: Path, package: Path, parsed: _VitestArgs, suite: Sequence[str]
+) -> list[str] | _Hit:
+    selected = list(suite)
+    if parsed.scan is not None:
+        target = (package / parsed.scan).resolve()
+        if not _node_inside(root, target):
+            return _Hit("UNKNOWN_SCRIPT", "vitest --dir escapes the revision")
+        prefix = target.relative_to(package).as_posix() if target != package else ""
+        if prefix:
+            selected = [
+                path
+                for path in selected
+                if path == prefix or path.startswith(prefix + "/")
+            ]
+    if parsed.filters:
+        needles = [
+            token[2:] if token.startswith("./") else token for token in parsed.filters
+        ]
+        selected = [path for path in selected if any(n in path for n in needles)]
+    return selected
+
+
+_VITEST_CONFIG_NAMES = tuple(
+    f"{stem}.config.{extension}"
+    for stem in ("vitest", "vite")
+    for extension in ("ts", "mts", "cts", "js", "mjs", "cjs")
+)
+# vitest's default exclude: node_modules, dist, cypress, editor and tool
+# caches, and tool configuration files.
+_VITEST_DEFAULT_EXCLUDE_DIRECTORIES = frozenset(
+    {"node_modules", "dist", "cypress", ".idea", ".git", ".cache", ".output", ".temp"}
+)
+_VITEST_TOOL_CONFIG = re.compile(
+    r"(?:^|/)(?:karma|rollup|webpack|vite|vitest|jest|ava|babel|nyc|cypress|tsup"
+    r"|build|eslint|prettier)\.config\.[^/]*$"
+)
+_JS_STRING = re.compile(r"'([^'\\]*)'|\"([^\"\\]*)\"")
+
+_PathRule = Callable[[str], bool]
+
+
+def _vitest_default_include(path: str) -> bool:
+    return bool(_VITEST_TEST_FILE.search(path))
+
+
+def _vitest_default_exclude(path: str) -> bool:
+    parts = path.split("/")
+    if any(part in _VITEST_DEFAULT_EXCLUDE_DIRECTORIES for part in parts[:-1]):
+        return True
+    return bool(_VITEST_TOOL_CONFIG.search(path))
+
+
+def _vitest_patterns(
+    root: Path, package: Path, explicit: str | None
+) -> tuple[list[_PathRule], list[_PathRule]] | _Hit:
+    """The include and exclude rules vitest will apply, from its config.
+
+    The config is read only for literal string arrays under ``include:`` and
+    ``exclude:``. A key that appears more than once, or whose value is not a
+    literal array of plain globs, leaves the selection unread: UNKNOWN_SCRIPT,
+    never the defaults. A config that sets neither key, or no config, uses
+    vitest's defaults. ``--config`` naming a file that is not in the revision
+    is UNKNOWN_SCRIPT.
+    """
+
+    path = _vitest_config_file(root, package, explicit)
+    if isinstance(path, _Hit):
+        return path
+    rules: dict[str, list[_PathRule]] = {
+        "include": [_vitest_default_include],
+        "exclude": [_vitest_default_exclude],
+    }
+    if path is None:
+        return rules["include"], rules["exclude"]
+    try:
+        text = re.sub(r"//[^\n]*", "", path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return _Hit("UNKNOWN_SCRIPT", f"vitest config {path.name} is unreadable")
+    name = path.relative_to(package).as_posix()
+    for key in ("include", "exclude"):
+        found = _vitest_config_rules(text, key, name)
+        if isinstance(found, _Hit):
+            return found
+        if found is not None:
+            rules[key] = found
+    return rules["include"], rules["exclude"]
+
+
+def _vitest_config_file(
+    root: Path, package: Path, explicit: str | None
+) -> Path | None | _Hit:
+    if explicit is None:
+        found = (package / name for name in _VITEST_CONFIG_NAMES)
+        return next((item for item in found if item.is_file()), None)
+    path = (package / explicit).resolve()
+    if not _node_inside(root, path) or not path.is_file():
+        return _Hit(
+            "UNKNOWN_SCRIPT", f"vitest config {explicit} is not in the revision"
+        )
+    return path
+
+
+def _vitest_config_rules(
+    text: str, key: str, name: str
+) -> list[_PathRule] | None | _Hit:
+    """One config key's glob rules; None when the config does not set it."""
+
+    positions = [match.end() for match in re.finditer(rf"\b{key}\s*:", text)]
+    if not positions:
+        return None
+    if len(positions) > 1:
+        return _Hit("UNKNOWN_SCRIPT", f"vitest config {name} sets {key} more than once")
+    globs = _js_string_array(text, positions[0])
+    if globs is None:
+        return _Hit(
+            "UNKNOWN_SCRIPT", f"vitest config {name} {key} is not a literal array"
+        )
+    rules: list[_PathRule] = []
+    for glob in globs:
+        if "(" in glob or "!" in glob:
+            return _Hit("UNKNOWN_SCRIPT", f"vitest config {name} glob {glob} is unread")
+        glob = glob[2:] if glob.startswith("./") else glob
+        rules.extend(_glob_rule(item) for item in _expand_braces(glob))
+    return rules
+
+
+def _js_string_array(text: str, start: int) -> list[str] | None:
+    """The strings of a literal ``[ 'a', "b" ]`` array at ``start``, else None.
+
+    Anything inside the brackets other than quoted strings, commas and
+    whitespace (a variable, a spread, a call, a nested array) is not a
+    literal array.
+    """
+
+    rest = text[start:].lstrip()
+    close = rest.find("]")
+    if not rest.startswith("[") or close == -1:
+        return None
+    body = rest[1:close]
+    values = [first or second for first, second in _JS_STRING.findall(body)]
+    leftover = _JS_STRING.sub(",", body).replace(",", "")
+    return None if leftover.strip() else values
+
+
+def _glob_rule(pattern: str) -> _PathRule:
+    regex = _node_glob(pattern)
+
+    def matches(path: str) -> bool:
+        return regex.fullmatch(path) is not None
+
+    return matches
+
+
+def _expand_braces(pattern: str) -> list[str]:
+    start = pattern.find("{")
+    if start == -1:
+        return [pattern]
+    close = pattern.find("}", start)
+    if close == -1:
+        return [pattern]
+    head, body, tail = pattern[:start], pattern[start + 1 : close], pattern[close + 1 :]
+    return [
+        expanded
+        for option in body.split(",")
+        for expanded in _expand_braces(head + option + tail)
+    ]
+
+
+def _node_verdict(
+    suite: Sequence[str], selected: Sequence[str], detail: str, via: str
+) -> _Hit:
+    if not selected:
+        return _Hit("ZERO_TESTS", f"{detail} selects no test file")
+    if set(suite) <= set(selected):
+        return _node_full(via, f"{detail} runs every discovered test file")
+    return _Hit("BOUNDED", f"{detail} ({len(selected)} of {len(suite)} test files)")
+
+
+_NODE_VALUE = frozenset(
+    {
+        "--import",
+        "--require",
+        "-r",
+        "--loader",
+        "--experimental-loader",
+        "--test-reporter",
+        "--test-reporter-destination",
+        "--test-name-pattern",
+        "--test-skip-pattern",
+        "--test-concurrency",
+        "--test-timeout",
+        "--test-shard",
+        "--conditions",
+        "-C",
+        "--env-file",
+        "--input-type",
+    }
+)
+_NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print", "-c", "--check"})
+
+
+@dataclass
+class _NodeArgs:
+    test_mode: bool = False
+    files: list[str] = field(default_factory=list)
+    script: str | None = None
+
+
+def _node_arguments(values: Sequence[str]) -> _NodeArgs | _Hit | None:
+    """Split ``node`` arguments; None for ``-e`` / ``-p`` / ``--check``."""
+
+    parsed = _NodeArgs()
+    index = 0
+    while index < len(values):
+        token = values[index]
+        if token in _NODE_EVAL:
+            return None
+        if token in _NODE_VALUE and index + 1 >= len(values):
+            return _Hit("UNKNOWN_SCRIPT", f"node option {token} has no value")
+        if token.startswith("-"):
+            parsed.test_mode = parsed.test_mode or token == "--test"
+            index += 2 if token in _NODE_VALUE else 1
+            continue
+        if parsed.test_mode:
+            parsed.files = list(values[index:])
+        else:
+            parsed.script = token
+        break
+    return parsed
+
+
+def _classify_node(
+    root: Path,
+    words: Sequence[str],
+    hits: list[_Hit],
+    via: str,
+    directory: str,
+    test_recipe: bool,
+) -> None:
+    """Judge ``node`` / ``tsx``: the built-in test runner, or a script.
+
+    ``node --test`` (and ``tsx --test``) is Node's own runner, judged by
+    Node's own discovery. ``node <script>`` runs a program that decides its
+    selection when it runs; the judge does not evaluate JavaScript, so in the
+    required make test phase it is UNKNOWN_SCRIPT, and elsewhere it is not a
+    test command, as for any unclassified command. ``node -e`` is not one.
+    """
+
+    parsed = _node_arguments(words[1:])
+    if parsed is None:
+        return
+    if isinstance(parsed, _Hit):
+        hits.append(parsed)
+        return
+    if parsed.test_mode:
+        hits.append(_classify_node_test(root, parsed.files, directory, via))
+        return
+    if parsed.script is None or not test_recipe:
+        return
+    script = parsed.script
+    path = (_node_base(root, directory) / script.strip("'\"")).resolve()
+    if "$" in script or not _node_inside(root, path) or not path.is_file():
+        detail = f"node script {script} is not in the revision"
+    else:
+        detail = f"node {script} decides its test selection when it runs"
+    hits.append(_Hit("UNKNOWN_SCRIPT", detail))
+
+
+_GLOB_CHARS = ("*", "?", "[")
+
+
+def _classify_node_test(
+    root: Path, args: Sequence[str], directory: str, via: str
+) -> _Hit:
+    """``node --test [files...]`` by Node's own discovery and globbing.
+
+    With no arguments Node runs its default discovery set. Each argument is a
+    literal file, a directory (its discovered test files) or a glob; Node runs
+    every file a glob matches, whatever its name. All of the discovery set is
+    the full suite.
+    """
+
+    patterns = _node_test_patterns(args)
+    if isinstance(patterns, _Hit):
+        return patterns
+    package = _node_base(root, directory)
+    files = _node_files(package)
+    suite = [path for path in files if _node_test_default(path)]
+    if not patterns:
+        return _node_verdict(suite, suite, "node --test", via)
+    selected: set[str] = set()
+    for pattern in patterns:
+        found = _node_test_matches(root, package, files, suite, pattern)
+        if isinstance(found, _Hit):
+            return found
+        selected.update(found)
+    detail = "node --test " + " ".join(patterns)
+    return _node_verdict(suite, sorted(selected), detail, via)
+
+
+def _node_test_patterns(args: Sequence[str]) -> list[str] | _Hit:
+    patterns: list[str] = []
+    for token in args:
+        if token.startswith("-"):
+            return _Hit("UNKNOWN_SCRIPT", f"node --test option after files {token}")
+        value = token.strip("'\"")
+        if "$" in value or "{" in value:
+            return _Hit(
+                "UNKNOWN_SCRIPT", f"node --test selection {value} is not literal"
+            )
+        patterns.append(value[2:] if value.startswith("./") else value)
+    return patterns
+
+
+def _node_test_matches(
+    root: Path,
+    package: Path,
+    files: Sequence[str],
+    suite: Sequence[str],
+    pattern: str,
+) -> list[str] | _Hit:
+    if any(char in pattern for char in _GLOB_CHARS):
+        regex = _node_glob(pattern)
+        return [path for path in files if regex.fullmatch(path)]
+    target = (package / pattern).resolve()
+    if not _node_inside(root, target):
+        return _Hit("UNKNOWN_SCRIPT", "node --test path escapes the revision")
+    relative = target.relative_to(package).as_posix() if target != package else ""
+    if target.is_file():
+        return [relative]
+    if not target.is_dir():
+        return []
+    return [path for path in suite if not relative or path.startswith(relative + "/")]
+
+
+def _node_glob(pattern: str) -> re.Pattern[str]:
+    """Node's ``fs.glob`` subset: ``**`` spans directories, ``*`` and ``?`` do not."""
+
+    out = ""
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if pattern.startswith("**/", index):
+            out += "(?:.*/)?"
+            index += 3
+            continue
+        if pattern.startswith("**", index):
+            out += ".*"
+            index += 2
+            continue
+        if char == "*":
+            out += "[^/]*"
+        elif char == "?":
+            out += "[^/]"
+        elif char == "[":
+            close = pattern.find("]", index)
+            if close == -1:
+                out += re.escape(char)
+            else:
+                out += pattern[index : close + 1]
+                index = close + 1
+                continue
+        else:
+            out += re.escape(char)
+        index += 1
+    return re.compile(out)
+
+
 def _classify_argv(
     root: Path,
     argv: Sequence[str],
@@ -720,6 +1531,18 @@ def _classify_argv(
             hits.append(
                 _Hit("UNKNOWN_SCRIPT", f"make function in command word {command}")
             )
+        return
+    if _is_node_command(command):
+        _classify_node_command(
+            root,
+            argv,
+            hits,
+            via=via,
+            directory=directory,
+            depth=depth,
+            seen=seen,
+            test_recipe=test_recipe,
+        )
         return
     base = Path(command).name
     if base in {"pytest", "py.test"}:

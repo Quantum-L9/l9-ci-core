@@ -396,3 +396,37 @@ declared facade. `reconcile --facade` refreshes the stamp record's digests for
 the two files it rewrote, so the migration is not reported as a consumer edit.
 The phase selection lives in `run-repository-verification`, so it takes effect
 for consumers at the §16 pin advance.
+
+## Node / TypeScript test commands in the expense judge (2026-11-29)
+
+The judge's question is language-neutral: on a judged event, is the test
+command a bounded nonempty selection or the whole suite? A JavaScript or
+TypeScript repository is answered from Node evidence only, by its own
+classifier in `tools/pr_expense_guard.py` (dispatched on the command word
+`vitest`, `node`, `tsx`, `npx`, `npm`, `pnpm`, `yarn`). No pytest/unittest
+selection, marker, coverage switch or `tests/` root heuristic decides a Node
+command.
+
+| Evidence | How it is read |
+|---|---|
+| vitest | the suite is the files vitest's config `include`/`exclude` select (literal string arrays only; else vitest's defaults); positional filters keep files whose path contains them; `--dir` scans one directory; `-t` narrows test names, not files |
+| `node --test` / `tsx --test` | Node's default discovery (`*.test.*`, `*-test.*`, `*_test.*`, `test-*.*`, `test.*`, scripts under `test/`); arguments are literal files, directories or `*`/`**`/`?` globs matched in the revision |
+| `npm test`, `npm run <name>`, `pnpm <name>`, `yarn <name>` | the literal `package.json` script, judged as shell |
+| `npx`, `npm exec`, `pnpm exec` | the binary they run |
+| `node <script>`, `tsx <script>` | the script decides its selection when it runs; the judge does not evaluate JavaScript |
+
+| Selection | Verdict |
+|---|---|
+| every file of the discovered suite | `REPO_TEST_FULL` through make, `FULL_NODE_SUITE` elsewhere |
+| a strict nonempty subset | bounded |
+| no test file | `ZERO_TESTS` |
+| a `$` selection, `--changed`, `--project`, `related`, an unknown option, a config the judge cannot read, a missing or recursive package script, `node <script>` in the required make test phase | `UNKNOWN_SCRIPT` |
+| `node <script>` or `node -e` anywhere else, `npm ci` / `install` | not a test command |
+
+SEO-Bot `main@2cb3838` (`$(BIN)/vitest run`, and `vitest run` plus the Gate 5
+`--config vitest.live.config.ts` run in its `ci.yml`) is judged the whole
+suite. Website-Bot `main@0f580c2`
+(`node scripts/run-site-factory-tests.mjs --scope=local`) is `UNKNOWN_SCRIPT`.
+Both verdicts are the policy. The consumer remedy is the make-v2
+`repo-test-fast` above, with a selection written as runner arguments the
+judge can read.
