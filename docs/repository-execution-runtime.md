@@ -396,3 +396,25 @@ declared facade. `reconcile --facade` refreshes the stamp record's digests for
 the two files it rewrote, so the migration is not reported as a consumer edit.
 The phase selection lives in `run-repository-verification`, so it takes effect
 for consumers at the §16 pin advance.
+
+## Node test runners in the expense judge (2026-11-29)
+
+The judge classifies Node suites on the terms it already uses for Python, with
+the same statuses (`FULL_PYTEST`, retagged `REPO_TEST_FULL` under make):
+
+| Command | Verdict |
+|---|---|
+| `vitest`, `vitest run`, `node_modules/.bin/vitest run`, `npx vitest run`, `npm exec -- vitest run`, `pnpm exec vitest run` with no path, or with `.`, `tests` or `test` | whole-tree suite |
+| the same with literal paths that exist and hold `*.test.*` / `*.spec.*` files, or `--dir <path>` | bounded |
+| a literal path with no test files | `ZERO_TESTS` |
+| a filter that is not a path in the revision, a `$` selection, `--changed`, `--project`, `related`, or any option the judge does not know | `UNKNOWN_SCRIPT` |
+| `node --test` with no files, or over a whole-tree root or glob | whole-tree suite |
+| `node --test` with literal files, directories or a matching glob | bounded |
+| `node <script>` in the required make test phase | `UNKNOWN_SCRIPT` — the script decides its selection when it runs |
+| `node <script>` or `node -e` anywhere else | not a test command |
+
+With this, SEO-Bot `main@2cb3838` (`$(BIN)/vitest run`, plus `vitest run` in
+its `ci.yml`) is judged a whole-tree suite, and Website-Bot `main@0f580c2`
+(`node scripts/run-site-factory-tests.mjs --scope=local`) stays
+`UNKNOWN_SCRIPT`. Both verdicts are the policy. The consumer remedy is the
+make-v2 `repo-test-fast` above, with a literal selection the judge can read.

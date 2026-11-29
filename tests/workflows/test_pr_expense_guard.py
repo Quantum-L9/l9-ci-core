@@ -795,6 +795,177 @@ class ScopeResolutionTests(unittest.TestCase):
             self.assertEqual(("tests/unit/test_a.py",), files)
 
 
+def js_test(root: Path, relative: str = "tests/unit/a.test.ts") -> None:
+    write(root, relative, "import { it } from 'vitest';\nit('ok', () => {});\n")
+
+
+class NodeRunnerCases(unittest.TestCase):
+    """Node suites are judged on the terms Python suites are.
+
+    The two make-v1 recipes below are copied from SEO-Bot ``main@2cb3838``
+    and Website-Bot ``main@0f580c2``. Before the Node branch both were
+    ``UNKNOWN_SCRIPT make test runs no command the judge can classify``.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def assert_static(self, decision: guard.GuardDecision, status: str) -> None:
+        self.assertEqual(status, decision.status, decision.findings)
+        self.assertFalse(decision.heavy)
+        self.assertFalse(decision.suite_pass)
+        self.assertEqual("static", decision.receipt)
+
+    def _repo_test(self, recipe: str, prelude: str = "") -> None:
+        write(self.root, "Makefile", MAKE_V1.read_text(encoding="utf-8"))
+        write(
+            self.root,
+            "Repo.mk",
+            prelude
+            + "repo-setup:\n\tnpm ci\n"
+            + "repo-validate:\n\tnpm run verify:source\n"
+            + "repo-check:\n\tnode_modules/.bin/tsc --noEmit\n"
+            + "repo-test:\n\t"
+            + recipe
+            + "\n",
+        )
+
+    def test_seo_bot_whole_tree_vitest_is_a_full_suite(self) -> None:
+        js_test(self.root)
+        self._repo_test(
+            "$(BIN)/vitest run",
+            prelude=(
+                "NODE22_BIN := $(lastword $(sort $(wildcard "
+                "/opt/hostedtoolcache/node/22.*/x64/bin)))\n"
+                "ifneq ($(NODE22_BIN),)\n"
+                "export PATH := $(NODE22_BIN):$(PATH)\n"
+                "endif\n"
+                "BIN := node_modules/.bin\n"
+            ),
+        )
+        decision = judge(self.root)
+        self.assert_static(decision, "REPO_TEST_FULL")
+        self.assertIn("REPO_TEST_FULL vitest with no paths", decision.findings)
+
+    def test_website_bot_runner_script_stays_unknown(self) -> None:
+        js_test(self.root)
+        write(self.root, "scripts/run-site-factory-tests.mjs", "// runner\n")
+        self._repo_test(
+            "$(SITE_TESTS) --scope=local",
+            prelude="SITE_TESTS := node scripts/run-site-factory-tests.mjs\n",
+        )
+        decision = judge(self.root)
+        self.assert_static(decision, "UNKNOWN_SCRIPT")
+        self.assertIn(
+            "UNKNOWN_SCRIPT node scripts/run-site-factory-tests.mjs decides its "
+            "test selection when it runs",
+            decision.findings,
+        )
+
+    def test_vitest_with_a_literal_selection_is_bounded(self) -> None:
+        js_test(self.root)
+        for recipe in (
+            "node_modules/.bin/vitest run tests/unit",
+            "vitest run tests/unit/a.test.ts",
+            "npx vitest run tests/unit",
+            "npx --yes vitest run --reporter dot tests/unit",
+            "npm exec -- vitest run tests/unit",
+            "pnpm exec vitest run --dir tests/unit",
+            "CI=1 vitest --run --passWithNoTests --coverage.enabled=false tests/unit",
+        ):
+            with self.subTest(recipe=recipe):
+                self._repo_test(recipe)
+                self.assert_static(judge(self.root), "BOUNDED_FAST")
+
+    def test_vitest_over_the_whole_tree_is_full(self) -> None:
+        js_test(self.root)
+        for recipe in (
+            "vitest",
+            "vitest run tests/",
+            "npx vitest run .",
+            "vitest run -c vitest.live.config.ts",
+            "vitest run -t unit",
+        ):
+            with self.subTest(recipe=recipe):
+                self._repo_test(recipe)
+                self.assert_static(judge(self.root), "REPO_TEST_FULL")
+
+    def test_vitest_in_a_workflow_is_judged(self) -> None:
+        js_test(self.root)
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            workflow(
+                "  fast:\n    steps:\n      - run: node_modules/.bin/vitest run\n"
+            ),
+        )
+        self.assert_static(judge(self.root), "FULL_PYTEST")
+
+    def test_vitest_selection_that_is_not_literal_blocks(self) -> None:
+        js_test(self.root)
+        for recipe, detail in (
+            ("vitest run $${SELECTION}", "vitest selection is not literal"),
+            ("vitest run unit", "vitest filter unit is not a path in the revision"),
+            ("vitest run --changed", "unclassified vitest option --changed"),
+            ("vitest run --project unit", "unclassified vitest option --project"),
+            ("vitest related src/a.ts", "vitest related is not a judged suite run"),
+            ("npx -c 'vitest run tests/unit'", None),
+        ):
+            with self.subTest(recipe=recipe):
+                self._repo_test(recipe)
+                decision = judge(self.root)
+                self.assert_static(decision, "UNKNOWN_SCRIPT")
+                if detail is not None:
+                    self.assertIn(f"UNKNOWN_SCRIPT {detail}", decision.findings)
+
+    def test_vitest_selection_with_no_test_files_is_zero(self) -> None:
+        write(self.root, "tests/unit/helper.ts", "export const a = 1;\n")
+        self._repo_test("vitest run tests/unit")
+        self.assert_static(judge(self.root), "ZERO_TESTS")
+
+    def test_node_test_runner_is_judged_by_its_files(self) -> None:
+        js_test(self.root)
+        cases = (
+            ("node --import tsx --test tests/unit", "BOUNDED_FAST"),
+            ("node --test tests/unit/a.test.ts", "BOUNDED_FAST"),
+            ("node --import tsx --test 'tests/unit/*.test.ts'", "BOUNDED_FAST"),
+            ("node --test", "REPO_TEST_FULL"),
+            ("node --test tests", "REPO_TEST_FULL"),
+            ("node --test '**/*.test.ts'", "REPO_TEST_FULL"),
+            ("node --test 'tests/unit/*.spec.ts'", "ZERO_TESTS"),
+            ("node --test $${FILES}", "UNKNOWN_SCRIPT"),
+        )
+        for recipe, status in cases:
+            with self.subTest(recipe=recipe):
+                self._repo_test(recipe)
+                self.assert_static(judge(self.root), status)
+
+    def test_an_unknown_node_script_in_the_test_phase_blocks(self) -> None:
+        js_test(self.root)
+        self._repo_test("node scripts/anything.mjs")
+        decision = judge(self.root)
+        self.assert_static(decision, "UNKNOWN_SCRIPT")
+        self.assertIn(
+            "UNKNOWN_SCRIPT node scripts/anything.mjs decides its test selection "
+            "when it runs",
+            decision.findings,
+        )
+
+    def test_a_node_script_outside_the_test_phase_is_not_a_test_command(self) -> None:
+        js_test(self.root)
+        self._repo_test("node -e 'process.exit(0)'\n\tvitest run tests/unit")
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            workflow("  build:\n    steps:\n      - run: node scripts/build.mjs\n"),
+        )
+        self.assert_static(judge(self.root), "BOUNDED_FAST")
+
+
 class CoreTreeTests(unittest.TestCase):
     def test_this_revision_has_a_bounded_fast_selection(self) -> None:
         for event in ("pull_request", "push"):
