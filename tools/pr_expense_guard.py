@@ -1253,8 +1253,17 @@ def _vitest_config_rules(
         if "(" in glob or "!" in glob:
             return _Hit("UNKNOWN_SCRIPT", f"vitest config {name} glob {glob} is unread")
         glob = glob[2:] if glob.startswith("./") else glob
-        rules.extend(_node_glob(item).fullmatch for item in _expand_braces(glob))
+        rules.extend(_glob_rule(item) for item in _expand_braces(glob))
     return rules
+
+
+def _glob_rule(pattern: str) -> _PathRule:
+    regex = _node_glob(pattern)
+
+    def matches(path: str) -> bool:
+        return regex.fullmatch(path) is not None
+
+    return matches
 
 
 def _expand_braces(pattern: str) -> list[str]:
