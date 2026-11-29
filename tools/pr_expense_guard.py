@@ -1163,9 +1163,6 @@ _VITEST_TOOL_CONFIG = re.compile(
     r"(?:^|/)(?:karma|rollup|webpack|vite|vitest|jest|ava|babel|nyc|cypress|tsup"
     r"|build|eslint|prettier)\.config\.[^/]*$"
 )
-_JS_STRING_ARRAY = re.compile(
-    r"\s*\[\s*((?:(?:'[^'\\]*'|\"[^\"\\]*\")\s*,\s*)*(?:'[^'\\]*'|\"[^\"\\]*\")?\s*,?)\s*\]"
-)
 _JS_STRING = re.compile(r"'([^'\\]*)'|\"([^\"\\]*)\"")
 
 _PathRule = Callable[[str], bool]
@@ -1242,19 +1239,36 @@ def _vitest_config_rules(
         return None
     if len(positions) > 1:
         return _Hit("UNKNOWN_SCRIPT", f"vitest config {name} sets {key} more than once")
-    literal = _JS_STRING_ARRAY.match(text, positions[0])
-    if literal is None:
+    globs = _js_string_array(text, positions[0])
+    if globs is None:
         return _Hit(
             "UNKNOWN_SCRIPT", f"vitest config {name} {key} is not a literal array"
         )
     rules: list[_PathRule] = []
-    for first, second in _JS_STRING.findall(literal.group(1)):
-        glob = first or second
+    for glob in globs:
         if "(" in glob or "!" in glob:
             return _Hit("UNKNOWN_SCRIPT", f"vitest config {name} glob {glob} is unread")
         glob = glob[2:] if glob.startswith("./") else glob
         rules.extend(_glob_rule(item) for item in _expand_braces(glob))
     return rules
+
+
+def _js_string_array(text: str, start: int) -> list[str] | None:
+    """The strings of a literal ``[ 'a', "b" ]`` array at ``start``, else None.
+
+    Anything inside the brackets other than quoted strings, commas and
+    whitespace (a variable, a spread, a call, a nested array) is not a
+    literal array.
+    """
+
+    rest = text[start:].lstrip()
+    close = rest.find("]")
+    if not rest.startswith("[") or close == -1:
+        return None
+    body = rest[1:close]
+    values = [first or second for first, second in _JS_STRING.findall(body)]
+    leftover = _JS_STRING.sub(",", body).replace(",", "")
+    return None if leftover.strip() else values
 
 
 def _glob_rule(pattern: str) -> _PathRule:
