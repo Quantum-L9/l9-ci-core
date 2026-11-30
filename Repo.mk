@@ -98,7 +98,9 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_gitleaks_core_rules.py \
 	tests/workflows/test_security_pip_audit_lockset.py \
 	tests/workflows/test_blocking_check_classification.py \
-	tests/workflows/test_security_scan_outcomes.py
+	tests/workflows/test_security_scan_outcomes.py \
+	tests/actions/test_resolve_service_tier.py \
+	tests/repo_execution/test_service_tier_leaf.py
 
 # The interpreter command that runs the subset. self-ci.yml's Repository
 # contract job sets it to `python -m coverage run --parallel-mode -m unittest`

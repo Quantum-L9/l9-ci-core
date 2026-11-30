@@ -2160,3 +2160,38 @@ Operator-directed correction. Record: [`docs/hygiene-checks.md`](docs/hygiene-ch
   exist.
 
 Tests: `tests/workflows/test_org_ci_hygiene_checks.py`, `tests/tools/test_nightly_sink.py`.
+
+## 54. The pull-request service tier is a dormant capability (2026-11-30) — Quantum-L9/l9-ci-core#377
+
+Operator decisions recorded on #377 (2026-11-30): option A (derive, never
+copy), the optional `Repo.mk` target `repo-test-services` run directly after
+the existing `implemented_leaves()` check (no `make-v3` facade), and the check
+name `Services (central Core)`, advisory and non-required. Merge only if
+dormant: no repository gets a new job or check until activation.
+
+- **What lands.** `.github/actions/resolve-service-tier/` (`action.yml`,
+  `service_tier.py`), referenced by **no** workflow. `--resolve` reads the
+  runner-supplied repository's admitted deep entry point
+  (`.github/nightly/deep-entrypoints.json`, through
+  `tools/nightly_dispatch.py::load_entrypoints`) at the pull request's base
+  revision and emits the one service job's containers and the env of its
+  `make test-deep` step for the fixed service ids `neo4j` and `postgres`. An
+  absent id has an empty image ("the service will not start"). An image not
+  pinned by `@sha256`, an expression, an unsupported service key, a service id
+  outside the fixed set, or an ambiguous job or step fails closed. Core holds
+  no copy of any pin or env. `--check-leaf` proves `repo-test-services` is
+  declared, `.PHONY` and implemented, all unconditionally.
+- **What does not land.** No `org-ci.yml` job, no change to any workflow
+  (`promotion-canary.yml` included), no pin advance, no enrolment, no ruleset
+  change, no `.l9/repo-workflow.json` field (§13, §14). Admission is unchanged:
+  `repo-test-services` is not a required leaf of `make-v1` or `make-v2`.
+- **Dormancy is tested.** `tests/actions/test_resolve_service_tier.py`
+  `DormancyTests` fails if any workflow or other action references the
+  resolver, or if `org-ci.yml` gains a job with `services:` or the name
+  `Services (central Core)`. The activation PR replaces those assertions.
+- **Activation.** The operator's activation PR, step by step, including the
+  promotion-canary change it requires and the open fork-PR decision:
+  `docs/ACTIVATION.md` § "Activate the pull-request service tier".
+
+Tests: `tests/actions/test_resolve_service_tier.py`,
+`tests/repo_execution/test_service_tier_leaf.py`.

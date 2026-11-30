@@ -430,3 +430,20 @@ suite. Website-Bot `main@0f580c2`
 Both verdicts are the policy. The consumer remedy is the make-v2
 `repo-test-fast` above, with a selection written as runner arguments the
 judge can read.
+
+## The optional repo-test-services leaf (2026-11-30, dormant)
+
+A repository may declare a `Repo.mk` target `repo-test-services`: the bounded
+service-backed test selection for pull requests (Quantum-L9/l9-ci-core#377).
+It is not a facade phase and not a required leaf of `make-v1` or `make-v2`, so
+declaring it, or not, leaves admission unchanged byte-for-byte; organization
+verification never runs it. Nothing runs it until the service tier is
+activated (`docs/ACTIVATION.md`). Then the `Services (central Core)` job runs
+`make repo-test-services` directly, through the included `Repo.mk`, after
+`.github/actions/resolve-service-tier` (`--check-leaf`) proves it with the same
+`implemented_leaves` admission uses: declared, `.PHONY`, and an unconditional
+recipe or prerequisite, or the job fails as a contract failure.
+
+The services and env the leaf runs against are never declared beside it. They
+are the admitted deep entry point's (`.github/nightly/deep-entrypoints.json`),
+read at the pull request's base revision; see AGENTS.md §54.

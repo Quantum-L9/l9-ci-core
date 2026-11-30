@@ -1,0 +1,67 @@
+name: Resolve the service tier
+description: >
+  DORMANT (AGENTS.md §54): no workflow references this action until the
+  operator's activation PR (docs/ACTIVATION.md). Reads the runner-supplied
+  repository's admitted deep entry point (.github/nightly/deep-entrypoints.json)
+  at the pull request's base revision and emits the one service job's
+  containers and test-step environment for the fixed service ids neo4j and
+  postgres. Core holds no copy of the pins: an image not pinned by @sha256, an
+  expression, an unsupported key or a service id outside the fixed set fails
+  closed. check-leaf instead proves Repo.mk implements repo-test-services
+  unconditionally. No input selects admission.
+inputs:
+  workspace:
+    description: Consumer checkout holding the base revision.
+    required: false
+    default: .
+  base-sha:
+    description: Full commit id of the pull request's base.
+    required: false
+    default: ""
+  mode:
+    description: resolve or check-leaf.
+    required: false
+    default: resolve
+outputs:
+  admitted:
+    value: ${{ steps.tier.outputs.admitted }}
+  entrypoint:
+    value: ${{ steps.tier.outputs.entrypoint }}
+  contract:
+    value: ${{ steps.tier.outputs.contract }}
+  env:
+    description: JSON object of the test step's environment.
+    value: ${{ steps.tier.outputs.env }}
+  neo4j-image:
+    value: ${{ steps.tier.outputs.neo4j-image }}
+  neo4j-ports:
+    value: ${{ steps.tier.outputs.neo4j-ports }}
+  neo4j-options:
+    value: ${{ steps.tier.outputs.neo4j-options }}
+  neo4j-env:
+    value: ${{ steps.tier.outputs.neo4j-env }}
+  postgres-image:
+    value: ${{ steps.tier.outputs.postgres-image }}
+  postgres-ports:
+    value: ${{ steps.tier.outputs.postgres-ports }}
+  postgres-options:
+    value: ${{ steps.tier.outputs.postgres-options }}
+  postgres-env:
+    value: ${{ steps.tier.outputs.postgres-env }}
+runs:
+  using: composite
+  steps:
+    - id: tier
+      shell: bash
+      env:
+        L9_REPOSITORY_WORKSPACE: ${{ inputs.workspace }}
+        L9_REPOSITORY_IDENTITY: ${{ github.repository }}
+        L9_SERVICE_TIER_BASE: ${{ inputs.base-sha }}
+        L9_SERVICE_TIER_MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        case "${L9_SERVICE_TIER_MODE}" in
+          resolve) python3 "${GITHUB_ACTION_PATH}/service_tier.py" --resolve ;;
+          check-leaf) python3 "${GITHUB_ACTION_PATH}/service_tier.py" --check-leaf ;;
+          *) echo "::error title=Service tier::mode must be resolve or check-leaf"; exit 2 ;;
+        esac
