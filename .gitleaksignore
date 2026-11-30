@@ -15,3 +15,10 @@ aba5921a7a8a7594f3edab96e15b2f51f0f0ef49:tests/workflows/test_gitleaks_core_rule
 # two arguments, not a credential. The call is one argument per line since, so
 # the adjacency cannot recur; this fingerprint covers the commit that added it.
 1d262432293ca0c3926e7c2fc079e18a5ee9b39a:tools/l9_bindings/converge.py:generic-api-key:461
+# Reviewed false positive (2026-11-30): l9-postgres-url-password matched the
+# throwaway CI test DSN (`ceg_test` / `ceg_test_password`, a disposable
+# Postgres service container) in the service-tier fixture, a copy of
+# Cognitive.Engine.Graphs' public deep-plan.yml. The fixture drops the password
+# from the URL since, so it cannot recur; this fingerprint covers the commit
+# that added it.
+c5ec555a43838212a88ac114450f5ed1e5a36742:tests/fixtures/service-tier/ceg-deep-plan.yml:l9-postgres-url-password:300

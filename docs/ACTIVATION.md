@@ -212,3 +212,62 @@ The `workflows` rule must name `.github/workflows/org-ci.yml` at
 the `required_status_checks` rule must list the required check named in `.l9/org-runtime-contract.yaml` (`entrypoint.required_check.name`). Core's
 `make attest-control-plane` reads the same state against
 `.l9/release-plane.yaml` and reports `PASS`, `FAIL`, or `UNKNOWN`.
+
+## Activate the pull-request service tier (Quantum-L9/l9-ci-core#377)
+
+The capability is dormant (AGENTS.md §54): `.github/actions/resolve-service-tier`
+exists and no workflow references it. Activation is one operator PR, after
+the capability's merge, in this order. Every step is an operator decision.
+
+1. **Pin advance.** `python3 tools/advance_core_action_pins.py <merge sha>`,
+   then `--check` (§16). The new action is reachable only at a pin that
+   contains it.
+2. **The promotion canary skips service jobs.** `tools/promotion_canary.py`
+   `step_jobs` inlines a step job's steps only, so a job with `services:`
+   would run in every canary leg without its containers. Make `step_jobs`
+   skip a job that declares `services:`, have the leg record state
+   `not canaried: needs service containers` for it, regenerate
+   `promotion-canary.yml`, and extend `tests/workflows/test_promotion_canary.py`.
+   Accepted on #377 (option a), deliberately outside the capability PR.
+3. **Add the two jobs to `org-ci.yml`.** Same ref gate, `runs-on: ubuntu-24.04`
+   and `contents: read` as the other checks:
+   - a resolver job: check out the event revision and its base (the Biome
+     job's checkout and scope steps are the pattern: base from
+     `github.event.pull_request.base.sha`, `merge_group.base_sha` or
+     `before`), name the changed files the same way, run
+     `resolve-service-tier` with `mode: resolve` and `base-sha:`, and output
+     `admitted`, whether an enrolled path changed, and the per-service values;
+   - `Services (central Core)`, `needs:` the resolver, `if:` admitted and an
+     enrolled path changed, with fixed service ids `neo4j` and `postgres`
+     whose `image`, `ports`, `options` and `env` are
+     `fromJSON(needs.<resolver>.outputs.<id>-…)` (a whole-map `fromJSON` is
+     not documented, so the ids stay fixed). Steps: checkout,
+     `resolve-service-tier` `mode: check-leaf`, `checkout-external` with
+     `secrets.L9_EXTERNAL_READ_TOKEN`, `make setup`, then
+     `make repo-test-services` with the resolved `env`.
+   Replace `DormancyTests` in `tests/actions/test_resolve_service_tier.py`
+   with workflow tests for the two jobs (no admitted repository → skipped;
+   admitted → the entry point's services and env).
+4. **Enrol a repository.** Admission is already `deep-entrypoints.json`; a
+   repository runs the tier once it declares `repo-test-services` and its
+   enrolled paths. For Cognitive.Engine.Graphs: the leaf runs
+   `CEG_REQUIRE_INTEGRATION=1 pytest -m "integration or performance"
+   tests/integration tests/performance -p no:xdist --timeout=300`; the paths
+   are `engine/**`, `tests/integration/**`, `tests/fixtures/design_packs/**`,
+   `tests/conftest.py`, `pyproject.toml`, `uv.lock`. Where the enrolled paths
+   live is decided in this PR.
+5. **Fork pull requests (open decision).** A fork PR gets no secrets but a
+   read-only `GITHUB_TOKEN`, so the pinned Odoo mapper cannot be checked out
+   there, and CEG's `require_unmodified_odoo_mapper` fails the proof. Proposal:
+   decide fork vs same repository from the event payload
+   (`pull_request.head.repo.full_name != pull_request.base.repo.full_name`),
+   never from an empty token; on a fork export `L9_EXTERNAL_CHECKOUT=not_run`
+   and `L9_EXTERNAL_CHECKOUT_REASON=no credential on fork PRs`, with the
+   matching CEG fixture change to skip on that signal; on a same-repository
+   PR a missing `L9_EXTERNAL_READ_TOKEN` still fails. This is a new
+   Core→consumer contract; no fork PR is expected.
+6. **Requiredness.** `Services (central Core)` stays advisory. Adding it to
+   ruleset 21895545 is a later decision, once it has reported.
+7. **Neo4j version.** The tier runs what the entry point pins (CEG
+   `5.18-enterprise`); production runs `5.15-enterprise`. Open, and not a
+   blocker for activation.
