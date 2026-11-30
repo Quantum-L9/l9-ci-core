@@ -218,11 +218,57 @@ class ResolveServiceTierTests(unittest.TestCase):
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
-        lines = dict(
-            line.split("=", 1) for line in pathlib.Path(output).read_text().splitlines()
-        )
+        lines = parse_outputs(pathlib.Path(output).read_text())
         self.assertEqual("true", lines["admitted"])
         self.assertEqual("", lines["postgres-image"])
+
+    def test_multiline_options_stay_one_output(self) -> None:
+        literal = NEO4J + (
+            "        options: |\n"
+            "          --health-cmd \"cypher-shell 'RETURN 1'\"\n"
+            "          --health-retries 30\n"
+        )
+        root, sha = consumer(minimal(literal))
+        values = tier.outputs(tier.resolve(CEG, root, sha))
+        self.assertIn("\n", values["neo4j-options"])
+        parsed = parse_outputs(tier.render_outputs(values))
+        self.assertEqual(values, parsed)
+
+    def test_a_value_holding_its_delimiter_is_refused(self) -> None:
+        with self.assertRaisesRegex(tier.ServiceTierError, "delimiter"):
+            tier.render_outputs({"env": "a\nL9_ENV_EOF\nb"})
+
+
+def parse_outputs(text: str) -> dict[str, str]:
+    """GitHub's GITHUB_OUTPUT reading of ``name<<DELIM`` records."""
+
+    values: dict[str, str] = {}
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        name, _, delimiter = lines[index].partition("<<")
+        end = lines.index(delimiter, index + 1)
+        values[name] = "\n".join(lines[index + 1 : end])
+        index = end + 1
+    return values
+
+
+class ActionProvisioningTests(unittest.TestCase):
+    """The action installs Core's PyYAML pin; it never imports a runner package."""
+
+    def test_pyyaml_comes_from_the_core_pin_in_its_own_environment(self) -> None:
+        action = (ACTION / "action.yml").read_text(encoding="utf-8")
+        pins = (ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
+        self.assertRegex(pins, r"(?m)^PyYAML==[0-9.]+$")
+        self.assertIn("grep -E '^PyYAML==", action)
+        self.assertIn('"${GITHUB_ACTION_PATH}/../../../requirements-ci.txt"', action)
+        self.assertIn('python3 -m venv "${venv}"', action)
+        self.assertIn("--only-binary :all:", action)
+        self.assertIn(
+            '"${venv}/bin/python" "${GITHUB_ACTION_PATH}/service_tier.py"', action
+        )
+        self.assertNotRegex(action, r"(?m)^\s*python3 \S*service_tier\.py")
+        self.assertTrue((ACTION.parents[2] / "requirements-ci.txt").is_file())
 
 
 class DormancyTests(unittest.TestCase):

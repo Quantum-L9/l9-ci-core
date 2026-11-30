@@ -26,7 +26,8 @@ Two modes, each writing GitHub step outputs:
     unconditionally, ``.PHONY``, with an unconditional recipe or prerequisite,
     using the same ``implemented_leaves`` as repository-contract admission.
 
-Standard library plus PyYAML (Core's one third-party import, requirements-ci.txt).
+Standard library plus PyYAML at the pin in requirements-ci.txt, which action.yml
+installs into its own virtual environment (no ambient runner package is used).
 """
 
 from __future__ import annotations
@@ -289,9 +290,23 @@ def check_leaf(text: str, leaf: str = SERVICES_LEAF) -> None:
         )
 
 
+def render_outputs(values: Mapping[str, str]) -> str:
+    """Step outputs in GitHub's delimiter form, so a multi-line value (a literal
+    block ``options``) stays one output. A value that contains its delimiter
+    line is refused rather than truncated."""
+
+    lines = []
+    for key, value in values.items():
+        delimiter = f"L9_{key.upper().replace('-', '_')}_EOF"
+        if delimiter in value.splitlines():
+            raise ServiceTierError(f"output {key} contains its delimiter {delimiter}")
+        lines.append(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
+    return "".join(lines)
+
+
 def _write_outputs(values: Mapping[str, str]) -> None:
     target = os.environ.get("GITHUB_OUTPUT", "").strip()
-    lines = "".join(f"{key}={value}\n" for key, value in values.items())
+    lines = render_outputs(values)
     if target:
         with open(target, "a", encoding="utf-8") as stream:
             stream.write(lines)
@@ -306,10 +321,10 @@ def main(argv: list[str]) -> int:
         base = os.environ.get("L9_SERVICE_TIER_BASE", "").strip()
         try:
             values = outputs(resolve(repository, workspace, base))
+            _write_outputs(values)
         except ServiceTierError as error:
             print(f"::error title=Service tier::{error}")
             return 1
-        _write_outputs(values)
         print(
             "service tier: "
             + (

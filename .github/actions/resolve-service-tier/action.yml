@@ -61,7 +61,13 @@ runs:
       run: |
         set -euo pipefail
         case "${L9_SERVICE_TIER_MODE}" in
-          resolve) python3 "${GITHUB_ACTION_PATH}/service_tier.py" --resolve ;;
-          check-leaf) python3 "${GITHUB_ACTION_PATH}/service_tier.py" --check-leaf ;;
+          resolve|check-leaf) ;;
           *) echo "::error title=Service tier::mode must be resolve or check-leaf"; exit 2 ;;
         esac
+        # PyYAML at Core's own pin (requirements-ci.txt), in a virtual
+        # environment of its own: nothing ambient on the runner is imported.
+        pin="$(grep -E '^PyYAML==[0-9][0-9A-Za-z.]*$' "${GITHUB_ACTION_PATH}/../../../requirements-ci.txt")"
+        venv="${RUNNER_TEMP}/l9-service-tier-venv"
+        python3 -m venv "${venv}"
+        "${venv}/bin/python" -m pip install --quiet --disable-pip-version-check --only-binary :all: "${pin}"
+        "${venv}/bin/python" "${GITHUB_ACTION_PATH}/service_tier.py" "--${L9_SERVICE_TIER_MODE}"

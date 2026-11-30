@@ -2180,7 +2180,10 @@ dormant: no repository gets a new job or check until activation.
   pinned by `@sha256`, an expression, an unsupported service key, a service id
   outside the fixed set, or an ambiguous job or step fails closed. Core holds
   no copy of any pin or env. `--check-leaf` proves `repo-test-services` is
-  declared, `.PHONY` and implemented, all unconditionally.
+  declared, `.PHONY` and implemented, all unconditionally. The action installs
+  PyYAML at Core's `requirements-ci.txt` pin into a virtual environment of its
+  own (`--only-binary :all:`) and writes outputs in GitHub's delimiter form, so
+  a multi-line `options` value stays one output.
 - **What does not land.** No `org-ci.yml` job, no change to any workflow
   (`promotion-canary.yml` included), no pin advance, no enrolment, no ruleset
   change, no `.l9/repo-workflow.json` field (§13, §14). Admission is unchanged:
