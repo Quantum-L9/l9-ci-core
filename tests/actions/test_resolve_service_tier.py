@@ -2,9 +2,11 @@
 
 The resolver derives the pull-request service tier from the consumer's
 admitted deep entry point at the pull request's base revision. Core holds no
-copy of the pins. ``tests/fixtures/service-tier/ceg-deep-plan.yml`` is a
-verbatim copy of Cognitive.Engine.Graphs ``.github/workflows/deep-plan.yml`` at
-``2acde353`` used as test input only; the resolver never reads it.
+copy of the pins. ``tests/fixtures/service-tier/ceg-deep-plan.yml`` is a copy
+of Cognitive.Engine.Graphs ``.github/workflows/deep-plan.yml`` at ``2acde353``,
+used as test input only (the resolver never reads it). One edit: the test DSN
+``PACKET_STORE_TEST_DSN`` carries no password, so the Core gitleaks rule
+``l9-postgres-url-password`` has nothing to match.
 """
 
 from __future__ import annotations
