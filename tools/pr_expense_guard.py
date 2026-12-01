@@ -35,6 +35,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -2332,6 +2333,7 @@ def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) 
     walked: list[_Hit] = []
     _walk_make_target(root, phase, walked, "", set())
     hits.extend(hit for hit in walked if _keeps_verdict_under_budget(hit))
+    hits.extend(_provenance_hits(root, phase))
     # A make recipe the phase runs may come from a makefile included from
     # outside the revision; the walk reads it like any other, so name it here.
     read: list[Path] = []
@@ -2362,6 +2364,199 @@ def _keeps_verdict_under_budget(hit: _Hit) -> bool:
     return hit.code == "UNKNOWN_SCRIPT" and any(
         marker in hit.detail for marker in _OUTSIDE_THE_REVISION
     )
+
+
+# ── Provenance under a budget ───────────────────────────────────────────────
+# A budget bounds how long the required phase runs, never where its code comes
+# from. Under a budget the phase's recipes (its target and every make target
+# they reach) and the shell scripts they run are read once more for code that
+# is run or loaded from outside the revision; each such command keeps a
+# failing UNKNOWN_SCRIPT. This runs only under a budget, so the judge's output
+# without one is unchanged.
+_PROVENANCE_DEPTH = 8
+_SHELL_NAMES = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+_INTERPRETERS = frozenset(
+    {"python", "python3", "node", "perl", "ruby", "php", "pwsh", *_SHELL_NAMES}
+)
+_COMPOUND_WORDS = frozenset(
+    {"do", "then", "else", "if", "elif", "while", "until", "!", "{", "(", "time"}
+)
+_PASS_THROUGH = frozenset({"sudo", "nohup", "exec", "nice", "xargs"})
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_VARIABLE_ROOTED = re.compile(r"^\$(?:\(|\{)?[A-Za-z_][A-Za-z0-9_]*(?:\)|\})?/")
+_MAKE_WORDS = frozenset({"make", "gmake", "$(MAKE)", "${MAKE}", "$MAKE"})
+# Fetch-and-execute: a download piped into, substituted into, or evaluated by
+# an interpreter.
+_FETCH_EXECUTE = re.compile(
+    r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:env\s+)?"
+    r"(?:ba|da|z|k)?sh\b|\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?"
+    r"(?:python3?|node|perl|ruby)\b|<\(\s*(?:curl|wget)\b|"
+    r"\beval\b[^;&|]*\$\(\s*(?:curl|wget)\b"
+)
+
+
+def _provenance_hits(root: Path, phase: str) -> list[_Hit]:
+    """Commands of the budgeted phase that run or load code from outside it."""
+
+    targets, _variables = _parse_make_tree(root / "Makefile")
+    found: list[_Hit] = []
+    visited: set[str] = set()
+    scripts: set[Path] = set()
+
+    def escape(what: str) -> None:
+        hit = _Hit("UNKNOWN_SCRIPT", f"{what} {_ESCAPES}")
+        if hit not in found:
+            found.append(hit)
+
+    def walk_target(name: str) -> None:
+        if name in visited or name not in targets:
+            return
+        visited.add(name)
+        target = targets[name]
+        for dep in target.deps:
+            if not dep.startswith("."):
+                walk_target(dep)
+        scan("\n".join(target.recipe), "", 0, make_recipe=True)
+
+    def follow(path_word: str, directory: str, depth: int) -> None:
+        relative = posixpath.normpath(posixpath.join(directory or ".", path_word))
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root.resolve()):
+            escape(path_word)
+            return
+        if path in scripts or not path.is_file():
+            return
+        scripts.add(path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        first = text.split("\n", 1)[0]
+        if path.suffix in {".sh", ".bash"} or (
+            first.startswith("#!") and "sh" in first.rsplit("/", 1)[-1]
+        ):
+            # A script runs in its caller's working directory, not its own.
+            scan(text, directory, depth + 1, make_recipe=False)
+
+    def check(words: list[str], directory: str, depth: int) -> None:
+        while words and (
+            words[0] in _COMPOUND_WORDS
+            or words[0] in _PASS_THROUGH
+            or _ASSIGNMENT.match(words[0].lstrip("@-+"))
+        ):
+            words = words[1:]
+        if words and words[0].startswith(("@", "-", "+")) and words[0] != "-":
+            words = [words[0].lstrip("@-+"), *words[1:]]
+            while words and _ASSIGNMENT.match(words[0]):
+                words = words[1:]
+        if not words or not words[0]:
+            return
+        command, rest = words[0], words[1:]
+        operands = [word for word in rest if not word.startswith("-")]
+        if command == "env":
+            check(
+                [word for word in rest if not _ASSIGNMENT.match(word)], directory, depth
+            )
+            return
+        if command == "command":
+            if "-v" in rest or "-V" in rest:
+                return
+            check(rest, directory, depth)
+            return
+        if command in {"cd", "pushd"}:
+            place = operands[0] if operands else "~"
+            if place == "-" or _leaves_revision(place, directory):
+                escape(f"{command} {place}")
+            return
+        if command in {"source", "."}:
+            if operands:
+                if _leaves_revision(operands[0], directory):
+                    escape(f"{command} {operands[0]}")
+                else:
+                    follow(operands[0], directory, depth)
+            return
+        if command == "git" and "clone" in rest:
+            escape("git clone")
+            return
+        if command in _MAKE_WORDS:
+            check_make(command, rest, directory)
+            return
+        if command.startswith(("/", "~")) or _VARIABLE_ROOTED.match(command):
+            escape(command)
+            return
+        if "/" in command and not command.startswith("$"):
+            if _leaves_revision(command, directory):
+                escape(command)
+            else:
+                follow(command, directory, depth)
+            return
+        name = command.rsplit("/", 1)[-1]
+        if name in _INTERPRETERS:
+            if "-c" in rest and name in _SHELL_NAMES:
+                index = rest.index("-c")
+                if index + 1 < len(rest):
+                    scan(rest[index + 1], directory, depth + 1, make_recipe=False)
+                return
+            if "-m" in rest or "-e" in rest:
+                return
+            if operands:
+                script = operands[0]
+                if script.startswith(("/", "~")) or _VARIABLE_ROOTED.match(script):
+                    escape(f"{name} {script}")
+                elif _leaves_revision(script, directory) and "$" not in script:
+                    escape(f"{name} {script}")
+                elif name in _SHELL_NAMES and "$" not in script:
+                    follow(script, directory, depth)
+
+    def check_make(command: str, rest: list[str], directory: str) -> None:
+        index = 0
+        names: list[str] = []
+        while index < len(rest):
+            word = rest[index]
+            for option in ("-C", "--directory", "-f", "--file", "--makefile"):
+                value: str | None = None
+                if word == option and index + 1 < len(rest):
+                    value = rest[index + 1]
+                    index += 1
+                elif word.startswith(option + "=") and option.startswith("--"):
+                    value = word.split("=", 1)[1]
+                elif word.startswith(option) and len(option) == 2 and len(word) > 2:
+                    value = word[2:]
+                if value is not None:
+                    if _leaves_revision(value, directory):
+                        escape(f"make {option} {value}")
+                    break
+            else:
+                if not word.startswith("-") and "=" not in word:
+                    names.append(word)
+            index += 1
+        for name in names:
+            walk_target(name)
+
+    def scan(text: str, directory: str, depth: int, *, make_recipe: bool) -> None:
+        if depth > _PROVENANCE_DEPTH:
+            return
+        stripped = _strip_shell_comments(_strip_heredocs(text))
+        for line in _join_continuations(stripped.splitlines()):
+            if make_recipe:
+                line = line.replace("$$", "$")
+            if _FETCH_EXECUTE.search(line):
+                escape("fetch-and-execute")
+            for statement in _split_statements(line):
+                check(_tokenize(statement), directory, depth)
+
+    walk_target(phase)
+    return found
+
+
+def _leaves_revision(path: str, directory: str) -> bool:
+    """Whether ``path`` (from ``directory``) can name a place outside the
+    revision: absolute, home-relative, variable-rooted, or ``..`` past it."""
+
+    if not path or path.startswith(("/", "~")) or "$" in path:
+        return True
+    normal = posixpath.normpath(posixpath.join(directory or ".", path))
+    return normal == ".." or normal.startswith("../")
 
 
 def _first_recipe_line(

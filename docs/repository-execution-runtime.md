@@ -492,12 +492,13 @@ produces (`test`; `test-fast` under make-v2) are replaced by one passing
 | a workflow step runs a full suite or an unresolved script | keeps its verdict and wins |
 | a pre-commit hook runs a full suite | keeps its verdict (`PRE_COMMIT_PYTEST`) |
 | the phase runs code the judge cannot place in the revision (a relative path or symlink that leaves it, a node script or vitest config not found in it, a makefile included from outside it) | keeps its verdict (`UNKNOWN_SCRIPT`) |
+| the phase's recipes, or the shell scripts they run, run or load code from outside the revision (`cd ..`, an absolute or variable `cd`, `make -C`/`-f` outside it, `source`/`.` or execution of an absolute or variable-rooted path, `git clone`, a download piped or substituted into an interpreter) | keeps its verdict (`UNKNOWN_SCRIPT … escapes the revision`) |
 | the Makefile or the contract cannot be read | `UNKNOWN_SCRIPT` |
 | make-v2 does not define `test-fast` | `UNKNOWN_SCRIPT` |
 | the budget is not an integer from 1 to 120 | `UNKNOWN_SCRIPT` naming the value |
 | no field | the judge's output is byte-identical to before |
 
-Every failing status ranks ahead of `BUDGETED_FULL`. A budget is not a bounded
+A budget bounds time, never provenance. Every failing status ranks ahead of `BUDGETED_FULL`. A budget is not a bounded
 selection: it does not excuse a skipped required job or a zero-test selection
 elsewhere. The passing statuses are exactly `BOUNDED_FAST`, `NOT_APPLICABLE`
 and `BUDGETED_FULL`.
