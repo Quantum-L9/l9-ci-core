@@ -47,6 +47,41 @@ supported:
       - baseline scan-packet-envelope
       - baseline compare-scan
       - baseline validate-ledger
+  # e460ae52 (l9-ci-sdk#150, #152 on 7de738e9, SDK main), admitted
+  # 2026-12-01 by SDK-ADVANCE-1 step one: listed, not the default. #152 stops
+  # hardcoded-credential reporting GitHub Actions secret and variable
+  # references (republish of #151); #150 (L8b) restores three raw-dict ok:
+  # rule-test cases. No CLI path, integration-contract or artifact-protocol
+  # change; requirements.txt is byte-identical to 7de738e9, so
+  # requirements_sha256 and the runtime lock are unchanged. The default moves
+  # with the Core action-pin advance that makes the pinned provision-sdk admit
+  # it (step two); until then this entry changes nothing for consumers.
+  - source: git
+    repository: https://github.com/Quantum-L9/l9-ci-sdk.git
+    revision: e460ae520fb4a1d96bc50a08a79e680d9ed568fc
+    integration_contract: l9.integration-contract/v1
+    requirements_sha256: 96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3
+    runtime_locks:
+      - cpython-3.12.14-linux-x86_64.txt
+    artifact_protocols:
+      - l9.finding-bundle/v1
+      - l9.agent-review-payload/v1
+      - l9.sarif-log/v1
+    required_cli_paths:
+      - providers detect
+      - providers inventory
+      - semgrep run
+      - semgrep normalize
+      - semgrep consumer-run
+      - gate evaluate
+      - bundle validate
+      - bundle project-agent-payload
+      - bundle project-sarif
+      - compatibility check
+      - baseline compare-tests
+      - baseline scan-packet-envelope
+      - baseline compare-scan
+      - baseline validate-ledger
   # 4a887396 (l9-ci-sdk main: #134, #135, #143, #136, #138, #139, #144 on
   # 47ae3ac5): the default from PIN-ADVANCE-3 step two, activated together
   # with Core's CENTRAL-DIFF wiring in org-ci.yml. #144 classifies findings
