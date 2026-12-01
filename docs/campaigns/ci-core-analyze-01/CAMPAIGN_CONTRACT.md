@@ -25,8 +25,8 @@ in `.github` PR #285's upstream report).
 
 | Role | Who | Authority |
 |---|---|---|
-| Master CTO | `session_017xwbxvaCHZNqUUPmnzzuNf` | decisions, GATE, merge directive |
-| Campaign CTO | `session_017xwbxvDwsnH14WuudDBcCy` | specs, dispatch, integration proof; no merge without directive |
+| Master CTO | `session_013kCcgLQDJ5e32dDYgTPMLB` | decisions, GATE, merge directive |
+| Campaign CTO | `session_013kCcgMJhgAbGdAQ3qtoDwH (from 2026-12-01T16:24Z; predecessor session_017xwbxvDwsnH14WuudDBcCy ended)` | specs, dispatch, integration proof; no merge without directive |
 | Builder | one pool coding agent | lane write paths only; publishes its lane PR |
 | Auditor | one pool coding agent, builds nothing | `l9-pr-audit` at exact head; findings land as failing tests in test paths only |
 
