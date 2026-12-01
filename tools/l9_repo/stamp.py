@@ -79,6 +79,7 @@ from .contract import (
     CONTRACT_PATH,
     FACADE_TEMPLATES,
     MAKEFILE_PATH,
+    PR_TEST_BUDGET_CEILING_SECONDS,
     REPO_MK_PATH,
     TEST_BUDGET_KEY,
     V2_SCHEMA_NAME,
@@ -211,13 +212,16 @@ def declared_facade(root: pathlib.Path) -> str:
     return STAMP_FACADE
 
 
-def declared_budget(root: pathlib.Path) -> int | None:
+def declared_budget(root: pathlib.Path, *, strict: bool = False) -> int | None:
     """The valid ``pr_test_budget_seconds`` the repository's contract declares.
 
     The budget is the repository's declaration inside a Core-owned file, so
     every writer of that file carries it over. Only an admissible value is
-    honoured; anything unreadable or invalid renders no budget, and contract
-    validation reports the error (as ``declared_facade`` does for a facade).
+    rendered. With ``strict`` (every writer) an invalid declared value raises
+    ``ContractError`` naming it, before anything is written: a writer never
+    erases a declaration it cannot carry. Without it (the stamp check) an
+    invalid value renders no budget, so the file is reported as drift, and
+    contract validation names the value.
     """
 
     path = root / CONTRACT_PATH
@@ -229,8 +233,19 @@ def declared_budget(root: pathlib.Path) -> int | None:
         return None
     if not isinstance(data, dict) or data.get("schema") != V2_SCHEMA_NAME:
         return None
-    value = data.get(TEST_BUDGET_KEY)
-    return value if valid_test_budget(value) else None
+    if TEST_BUDGET_KEY not in data:
+        return None
+    value = data[TEST_BUDGET_KEY]
+    if valid_test_budget(value):
+        assert isinstance(value, int)
+        return value
+    if strict:
+        _fail(
+            f"{CONTRACT_PATH}: {TEST_BUDGET_KEY} must be an integer from 1 to "
+            f"{PR_TEST_BUDGET_CEILING_SECONDS}; got {json.dumps(value)}; "
+            "fix the declaration, nothing was written"
+        )
+    return None
 
 
 def render_contract(facade: str = STAMP_FACADE, budget: int | None = None) -> bytes:
@@ -478,7 +493,7 @@ def stamp(
         )
     inherited = normalize_inherit(profile, inherit)
     everything = render_profile(
-        profile, facade or declared_facade(root), declared_budget(root)
+        profile, facade or declared_facade(root), declared_budget(root, strict=True)
     )
     rendered = {
         relative: data
@@ -631,7 +646,9 @@ def migrate_facade(root: pathlib.Path, facade: str) -> list[str]:
         _fail(f"missing repository implementation: {REPO_MK_PATH}")
     validate_repo_mk_text(repo_mk.read_text(encoding="utf-8", errors="replace"), facade)
     outputs = {
-        CONTRACT_PATH.as_posix(): render_contract(facade, declared_budget(root)),
+        CONTRACT_PATH.as_posix(): render_contract(
+            facade, declared_budget(root, strict=True)
+        ),
         MAKEFILE_PATH.as_posix(): render_facade(facade),
     }
     # The record is refreshed from the bytes this call is about to write, so it

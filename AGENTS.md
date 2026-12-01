@@ -2214,9 +2214,12 @@ decision record `docs/campaigns/ci-core-analyze-01/DECISIONS.md` (D1, D2).
   equality test). Every other field still fails. It neither selects nor weakens
   the enforcement mode (§13).
 - **Judge.** Under a valid budget the required phase's findings become one
-  passing `BUDGETED_FULL`; workflow, pre-commit, parse and contract findings
-  keep their verdicts and every failing status outranks it. Unknown stays
-  fail-closed. No allowlist and no per-repository exemption exist.
+  passing `BUDGETED_FULL`; workflow, pre-commit, parse and contract findings,
+  and code run from outside the revision, keep their verdicts and every
+  failing status outranks it. Only a V2 contract declares a budget. Unknown
+  stays fail-closed. No allowlist and no per-repository exemption exist.
+- **Writers.** `stamp` and `reconcile --facade` carry a declared budget and
+  refuse an invalid one, writing nothing; they never erase a declaration.
 - **Enforcement.** `run-repository-verification` runs the budgeted phase with
   the budget as its timeout and fails naming phase, budget and measured
   seconds.

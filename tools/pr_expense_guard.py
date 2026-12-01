@@ -52,6 +52,13 @@ PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "me
 PR_TEST_BUDGET_CEILING_SECONDS = 120
 _BUDGET_KEY = "pr_test_budget_seconds"
 _PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
+# Every finding that a command runs code outside the revision says this. A
+# budget bounds how long a phase runs, never where its code comes from, so
+# such a finding keeps its verdict under a budget.
+_ESCAPES = "escapes the revision"
+# The one contract a budget is enforced for (run-repository-verification
+# times the phase only for it); a budget in any other document is ignored.
+_V2_SCHEMA = "l9.repo-execution/v2"
 _FULL_ROOTS = frozenset({"", ".", "tests", "test"})
 _STATUS_ORDER = (
     "FULL_PYTEST",
@@ -1169,7 +1176,7 @@ def _vitest_select(
     if parsed.scan is not None:
         target = (package / parsed.scan).resolve()
         if not _node_inside(root, target):
-            return _Hit("UNKNOWN_SCRIPT", "vitest --dir escapes the revision")
+            return _Hit("UNKNOWN_SCRIPT", f"vitest --dir {_ESCAPES}")
         prefix = target.relative_to(package).as_posix() if target != package else ""
         if prefix:
             selected = [
@@ -1489,7 +1496,7 @@ def _node_test_matches(
         return [path for path in files if regex.fullmatch(path)]
     target = (package / pattern).resolve()
     if not _node_inside(root, target):
-        return _Hit("UNKNOWN_SCRIPT", "node --test path escapes the revision")
+        return _Hit("UNKNOWN_SCRIPT", f"node --test path {_ESCAPES}")
     relative = target.relative_to(package).as_posix() if target != package else ""
     if target.is_file():
         return [relative]
@@ -1956,7 +1963,7 @@ def _selection(
     for token in positionals:
         path = _safe_path(root, token, directory)
         if path is None:
-            return _Hit("UNKNOWN_SCRIPT", f"{kind} path escapes the revision")
+            return _Hit("UNKNOWN_SCRIPT", f"{kind} path {_ESCAPES}")
         if path.is_file() and path.stat().st_size > 0 and _file_is_test(path):
             existing += 1
         elif path.is_dir() and _directory_has_tests(path):
@@ -2088,7 +2095,7 @@ def _follow_path(
         return
     path = _safe_path(root, token, directory)
     if path is None:
-        hits.append(_Hit("UNKNOWN_SCRIPT", f"script escapes the revision {token}"))
+        hits.append(_Hit("UNKNOWN_SCRIPT", f"script {_ESCAPES} {token}"))
         return
     key = str(path)
     if key in seen:
@@ -2244,10 +2251,19 @@ def required_test_budget(root: Path) -> tuple[int | None, _Hit | None]:
     ``(seconds, None)`` for a valid one and ``(None, hit)`` for any other
     value: an integer (never a bool) from 1 to the ceiling, else
     ``UNKNOWN_SCRIPT`` naming the value. Unreadable is a ``GuardParseError``.
+
+    Only an ``l9.repo-execution/v2`` contract can declare a budget: it is the
+    only one whose phase the required workflow runs under the timer. The key
+    in a V1, schema-less or other-schema document is not a declaration and the
+    judgement is the one without it.
     """
 
     data = _contract_document(root)
-    if not isinstance(data, dict) or _BUDGET_KEY not in data:
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != _V2_SCHEMA
+        or _BUDGET_KEY not in data
+    ):
         return None, None
     value = data[_BUDGET_KEY]
     if type(value) is int and 1 <= value <= PR_TEST_BUDGET_CEILING_SECONDS:
@@ -2301,15 +2317,18 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
 def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) -> None:
     """The required phase under a declared budget: one ``BUDGETED_FULL``.
 
-    The phase is still walked, so a file the walk cannot read still fails the
-    whole judgement, and a pre-commit finding the phase reaches keeps its
-    verdict. Every other finding of the phase is what the budget accepts: the
-    required workflow bounds it by time, not by selection.
+    The phase is still walked, so a file the walk cannot parse still fails the
+    whole judgement. Two kinds of finding keep their verdict: a pre-commit
+    finding the phase reaches, and code run from outside the revision (a
+    relative path or a symlink that leaves it), because a budget bounds how
+    long the phase runs, never where its code comes from. Every other finding
+    of the phase is what the budget accepts: the required workflow bounds it
+    by time, not by selection.
     """
 
     walked: list[_Hit] = []
     _walk_make_target(root, phase, walked, "", set())
-    hits.extend(hit for hit in walked if hit.code == "PRE_COMMIT_PYTEST")
+    hits.extend(hit for hit in walked if _keeps_verdict_under_budget(hit))
     hits.append(
         _Hit(
             "BUDGETED_FULL",
@@ -2317,6 +2336,14 @@ def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) 
             selection=f"budgeted:{phase}:{budget}s",
         )
     )
+
+
+def _keeps_verdict_under_budget(hit: _Hit) -> bool:
+    """A finding of the budgeted phase that the budget does not absorb."""
+
+    if hit.code == "PRE_COMMIT_PYTEST":
+        return True
+    return hit.code == "UNKNOWN_SCRIPT" and _ESCAPES in hit.detail
 
 
 def _first_recipe_line(

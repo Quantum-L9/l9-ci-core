@@ -476,7 +476,11 @@ it. Every other unknown key still fails; the three required keys are unchanged.
 The contract is Core-owned bytes, so the budget is part of them: `stamp`,
 `reconcile --facade` and the stamp check render the contract with the declared
 budget (last key, canonical form), and a budget changed after a stamp is
-reported as stamp drift until the repository re-stamps.
+reported as stamp drift until the repository re-stamps. A writer never erases
+a declaration: `stamp` and `reconcile --facade` refuse an invalid declared
+budget, naming it, and write nothing. Only an `l9.repo-execution/v2` contract
+declares a budget; the key in a V1 or any other document is ignored by the
+judge, because nothing would enforce it.
 
 **Judge status.** Under a valid budget the findings the required make phase
 produces (`test`; `test-fast` under make-v2) are replaced by one passing
@@ -487,6 +491,7 @@ produces (`test`; `test-fast` under make-v2) are replaced by one passing
 |---|---|
 | a workflow step runs a full suite or an unresolved script | keeps its verdict and wins |
 | a pre-commit hook runs a full suite | keeps its verdict (`PRE_COMMIT_PYTEST`) |
+| the phase runs code outside the revision (a relative path or a symlink) | keeps its verdict (`UNKNOWN_SCRIPT` … escapes the revision) |
 | the Makefile or the contract cannot be read | `UNKNOWN_SCRIPT` |
 | make-v2 does not define `test-fast` | `UNKNOWN_SCRIPT` |
 | the budget is not an integer from 1 to 120 | `UNKNOWN_SCRIPT` naming the value |
