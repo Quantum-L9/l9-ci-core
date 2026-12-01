@@ -15,8 +15,9 @@ Core `main` `f1962f4`.
    `resolve_scope` (`:3820-3835`) requires both `HEAD^1` and `HEAD^2` for every
    PR event and diffs `HEAD^1..HEAD^2`.
 3. Without `HEAD^2`, the scope is unresolved. `judge` (`:216-221`) then returns
-   `PR_SCOPE_UNKNOWN`, which is not in `_PASSING` (`:55`), so Analyze (central
-   Core) exits 1.
+   `PR_SCOPE_UNKNOWN`, which is not in `_PASSING` (`:55`), so the required
+   check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`)
+   exits 1.
 4. Inference, not verified here: a merge queue whose method is SQUASH or REBASE
    builds a non-merge commit with one parent, so every entry fails. A MERGE-method
    queue builds a merge commit and resolves.
