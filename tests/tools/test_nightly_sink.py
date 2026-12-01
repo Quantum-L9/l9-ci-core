@@ -1374,5 +1374,246 @@ class PlanTests(unittest.TestCase):
         )
 
 
+# --- Campaign ci-core-analyze-01 lane L4 (F5): acceptance tests, audit A3 -----
+
+GITHUB_BODY_LIMIT = 65_536
+RUN_URL = "https://github.com/Quantum-L9/l9-ci-core/actions/runs/1"
+VALIDATION_FAILED = {
+    "message": "Validation Failed",
+    "errors": [
+        {
+            "resource": "Issue",
+            "code": "custom",
+            "field": "body",
+            "message": "body is too long (maximum is 65536 characters)",
+        }
+    ],
+    "documentation_url": "https://docs.github.com/rest/issues/issues#create-an-issue",
+}
+# A token-shaped string GitHub would never send back, planted in a response.
+PLANTED_TOKEN = "ghp_" + "A1b2C3d4" * 4 + "Zz9Y"
+
+
+class RefusingGitHub(FakeGitHub):
+    """FakeGitHub that answers one issue endpoint with an error response."""
+
+    def __init__(self, method: str, suffix: str, status: int, body: Any) -> None:
+        super().__init__()
+        self.refuse = (method, suffix, status, body)
+
+    def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+        refused_method, suffix, status, response = self.refuse
+        if method == refused_method and path.endswith(suffix):
+            self.calls.append((method, path, body))
+            return status, response
+        return super().__call__(method, path, body)
+
+
+def many_alerts(count: int) -> list[dict[str, Any]]:
+    """``count`` open alerts, each listed in the issue on its own long line."""
+
+    return [
+        alert(number, rule=f"python.lang.security.audit.rule-{number:05d}")
+        for number in range(1, count + 1)
+    ]
+
+
+class A3IssueBodyTests(unittest.TestCase):
+    """Lane L4 (EVIDENCE F5): log GitHub's refusal, bound the rolling issue body.
+
+    Spec: docs/campaigns/ci-core-analyze-01/lanes/L4-sink-issue-body.md,
+    acceptance criteria 1-5. Written failing first by the auditor (A3).
+    """
+
+    def run_report(self, github: FakeGitHub) -> dict[str, Any]:
+        return sink.report(
+            github, REPO, SHA, "refs/heads/main", CREATOR, [], {}, "2026-12-01", RUN_URL
+        )
+
+    def assert_names_github_reason(self, error: sink.SinkError) -> None:
+        text = str(error)
+        self.assertIn("HTTP 422", text)
+        self.assertIn("Validation Failed", text)
+        self.assertIn("body is too long (maximum is 65536 characters)", text)
+
+    # 1. GitHub's response body reaches the SinkError text.
+
+    def test_a3_open_issue_422_reports_github_message_and_errors(self) -> None:
+        github = RefusingGitHub("POST", "/issues", 422, VALIDATION_FAILED)
+        with self.assertRaises(sink.SinkError) as raised:
+            sink._upsert_issue(github, REPO, None, "body")
+        self.assert_names_github_reason(raised.exception)
+
+    def test_a3_update_issue_422_reports_github_message_and_errors(self) -> None:
+        github = RefusingGitHub("PATCH", "/issues/7", 422, VALIDATION_FAILED)
+        github.issues = [{"number": 7, "body": sink.ISSUE_MARKER}]
+        with self.assertRaises(sink.SinkError) as raised:
+            sink._upsert_issue(github, REPO, github.issues[0], "body")
+        self.assert_names_github_reason(raised.exception)
+
+    def test_a3_ratchet_comment_422_reports_github_message_and_errors(self) -> None:
+        github = RefusingGitHub("POST", "/comments", 422, VALIDATION_FAILED)
+        github.alerts = [alert(1)]
+        self.run_report(github)
+        github.alerts = [alert(1), alert(2)]
+        with self.assertRaises(sink.SinkError) as raised:
+            self.run_report(github)
+        self.assert_names_github_reason(raised.exception)
+
+    # 2. The excerpt is bounded and never carries secret material.
+
+    def test_a3_refusal_excerpt_is_bounded_and_carries_no_token(self) -> None:
+        response = {
+            "message": f"Validation Failed {PLANTED_TOKEN}",
+            "errors": [
+                {"code": "custom", "message": "body is too long " + "x" * 200_000},
+                {"code": "custom", "message": f"token={PLANTED_TOKEN}"},
+            ],
+        }
+        github = RefusingGitHub("POST", "/issues", 422, response)
+        with self.assertRaises(sink.SinkError) as raised:
+            sink._upsert_issue(github, REPO, None, "body")
+        text = str(raised.exception)
+        self.assertIn("HTTP 422", text)
+        self.assertIn("Validation Failed", text)
+        self.assertNotIn(PLANTED_TOKEN, text)
+        self.assertLess(len(text), 10_000, "the excerpt of GitHub's body is bounded")
+
+    # 3. A body over GitHub's limit is truncated; the snapshot is intact.
+
+    def test_a3_large_render_is_bounded_and_keeps_the_full_snapshot(self) -> None:
+        github = FakeGitHub()
+        github.alerts = many_alerts(3000)
+        self.run_report(github)
+        [created] = github.made("POST", "/issues")
+        body = created["body"]
+        self.assertLessEqual(len(body), GITHUB_BODY_LIMIT)
+        self.assertTrue(body.startswith(sink.ISSUE_MARKER), "the marker is intact")
+        self.assertEqual(
+            {
+                "schema": sink.SNAPSHOT_SCHEMA,
+                "night": "2026-12-01",
+                "commit": SHA,
+                "alerts": list(range(1, 3001)),
+            },
+            sink.snapshot_of(body),
+            "the snapshot equals the untruncated render's snapshot",
+        )
+        listed = body.count("- [#")
+        self.assertGreater(listed, 0, "the listing is truncated, not dropped")
+        omitted = 3000 - listed
+        self.assertGreater(omitted, 0)
+        self.assertIn(str(omitted), body, "the marker names the omitted count")
+        self.assertIn("omitted", body.lower())
+        self.assertIn(RUN_URL, body, "the marker says where the full set is")
+
+    def test_a3_the_next_night_reads_the_truncated_issue_snapshot(self) -> None:
+        github = FakeGitHub()
+        github.alerts = many_alerts(3000)
+        self.run_report(github)
+        again = self.run_report(github)
+        self.assertEqual(
+            (3000, [], "pass"),
+            (again["previous_open"], again["new"], again["ratchet"]),
+        )
+        [patched] = github.made("PATCH", "/issues/7")
+        self.assertLessEqual(len(patched["body"]), GITHUB_BODY_LIMIT)
+
+    def test_a3_render_itself_never_exceeds_the_limit(self) -> None:
+        alerts = {
+            n: {
+                "category": "l9-central/python/",
+                "rule": f"python.lang.security.audit.rule-{n:05d}",
+                "severity": "high",
+                "path": f"src/package/module_{n:05d}.py",
+                "line": str(n),
+                "url": f"https://github.com/{REPO}/security/code-scanning/{n}",
+            }
+            for n in range(1, 2001)
+        }
+        verdict = sink.judge(None, alerts, {})
+        body = sink.render(
+            REPO, SHA, ["@quantum-l9/core"], alerts, verdict, "2026-12-01", RUN_URL
+        )
+        self.assertLessEqual(len(body), GITHUB_BODY_LIMIT)
+        self.assertEqual(list(range(1, 2001)), sink.snapshot_of(body)["alerts"])
+
+    # 4. A render under the limit is byte-identical to today's.
+
+    def test_a3_small_render_is_byte_identical(self) -> None:
+        alerts = {
+            n: {
+                "category": "l9-central/python/",
+                "rule": f"rule-{n}",
+                "severity": "high",
+                "path": f"src/m{n}.py",
+                "line": str(n),
+                "url": f"https://github.com/{REPO}/security/code-scanning/{n}",
+            }
+            for n in (1, 2, 3, 4)
+        }
+        alerts[5] = dict(
+            alerts[1],
+            category="l9-central/biome/",
+            url=f"https://github.com/{REPO}/security/code-scanning/5",
+        )
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [1, 2, 9]}
+        verdict = sink.judge(previous, alerts, {4: "w-1"}, {5})
+        body = sink.render(
+            REPO, SHA, ["@quantum-l9/core"], alerts, verdict, "2026-12-01", RUN_URL
+        )
+        url = f"https://github.com/{REPO}/security/code-scanning"
+        expected = (
+            "<!-- l9-nightly-findings -->\n"
+            f"Core's nightly central scan of `{REPO}` main (no baseline, whole tree).\n"
+            "Findings live in code scanning; this issue tracks them night over night.\n"
+            "\n"
+            "- Owner: @quantum-l9/core\n"
+            f"- Night: 2026-12-01, commit `aaaaaaaaaaaa`, run {RUN_URL}\n"
+            "- Semgrep, open in code scanning: **3** (previous night 3)\n"
+            "- New: 1 · Fixed: 1\n"
+            "- Waived (central finding-waiver ledger, not counted): 1\n"
+            "- Advisory tools (reported, never counted): 1\n"
+            "- Ratchet: **pass**\n"
+            "\n"
+            "### New\n"
+            "\n"
+            f"- [#3]({url}/3) `rule-3` (high) in `src/m3.py`\n"
+            "\n"
+            "### Fixed\n"
+            "\n"
+            "- #9\n"
+            "\n"
+            "### Still open\n"
+            "\n"
+            f"- [#1]({url}/1) `rule-1` (high) in `src/m1.py`\n"
+            f"- [#2]({url}/2) `rule-2` (high) in `src/m2.py`\n"
+            "\n"
+            "### Waived\n"
+            "\n"
+            f"- [#4]({url}/4) `rule-4` (high) in `src/m4.py` — waiver `w-1`\n"
+            "\n"
+            "### Advisory (not counted)\n"
+            "\n"
+            f"- [#5]({url}/5) `rule-1` (high) in `src/m1.py`\n"
+            "\n"
+            '<!-- l9-nightly-snapshot {"alerts": [1, 2, 3], "commit": '
+            f'"{SHA}", "night": "2026-12-01", '
+            '"schema": "l9.nightly-findings-snapshot/v1"} -->\n'
+        )
+        self.assertEqual(expected, body)
+
+    # 5. A snapshot that alone exceeds the limit fails closed; nothing posted.
+
+    def test_a3_snapshot_over_the_limit_fails_closed_posting_nothing(self) -> None:
+        github = FakeGitHub()
+        github.alerts = many_alerts(12_000)
+        with self.assertRaises(sink.SinkError) as raised:
+            self.run_report(github)
+        self.assertIn("snapshot", str(raised.exception).lower())
+        self.assertEqual([], github.made("POST", "/issues"), "no partial snapshot")
+        self.assertEqual([], [c for c in github.calls if c[0] == "PATCH"])
+
+
 if __name__ == "__main__":
     unittest.main()
