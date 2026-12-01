@@ -5,7 +5,7 @@ whole suite is cheap, passes the pull-request expense judge — without making a
 unknown or expensive script pass.
 
 **Trigger.** Since `Quantum-L9/.github#280`, every `.github` pull request fails
-the required org check `Analyze (central Core)` with
+the required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`) with
 `UNKNOWN_SCRIPT make test runs no command the judge can classify`
 (judge `tools/pr_expense_guard.py` at Core `20261b6`). Upstream report:
 `Quantum-L9/.github` PR #285, `docs/candidates/central-core-analyze-v1/UPSTREAM_REPORT.md`

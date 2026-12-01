@@ -1,5 +1,9 @@
 # L2 — §16 pin advance (activates L1's contract and enforcement)
 
+**State: spec only, NOT approved (D2.2).** Before dispatch it returns to the
+master as a CTO-QUESTION with the canary evidence: verdict before and after
+for every named consumer of the required check.
+
 ## Objective
 
 Advance every `CORE_ACTIONS_PIN` in `.github/workflows/org-ci.yml` to L1's

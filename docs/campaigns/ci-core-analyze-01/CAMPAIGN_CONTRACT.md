@@ -51,6 +51,6 @@ by that repository's CTO.
 
 1. L1 and L2 merged on Core `main` by master directive.
 2. `Quantum-L9/.github` declares the budget (its own CTO, after L2), and PRs
-   #285, #284, #286 re-run `Analyze (central Core)` green with no change that
+   #285, #284, #286 re-run the required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`) green with no change that
    removes coverage.
 3. No other consumer's verdict changed (proof in [EVIDENCE.md](EVIDENCE.md)).

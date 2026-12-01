@@ -54,6 +54,15 @@ Enforcement (`tests/` for `run-repository-verification`):
 
 11. Phase within budget passes and records the duration; phase over budget fails naming phase, budget and measured seconds; no budget → `subprocess.run` called exactly as before (no `timeout`).
 12. Ceiling constant equality between contract and judge.
+13. No field → judge output byte-identical to Core `20261b6` for the recorded
+    baselines (`.github` `d0d2927` and `bd4f713a`, Cursor-Governance `943a7e7`,
+    l9-ci-core `20261b6`): stdout protocol and finding lines compared exactly.
+14. Pre-commit hits (a pre-commit hook running a full suite) never become
+    `BUDGETED_FULL` under a declared budget.
+
+Evidence (in the PR body): `.github`'s measured `make test` wall time on a
+plain `ubuntu-latest` runner (or the nearest reproducible equivalent, named),
+so the 120 s ceiling is evidence-based; flag it if near 120 s.
 
 Repository gates: `make setup validate check test` green; the `repository-execution` change gate green.
 
