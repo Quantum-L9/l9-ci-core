@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 CENTRAL_SEMGREP = ROOT / ".github" / "workflows" / "central-semgrep.yml"
 RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
+MAKE_V1 = ROOT / "tools" / "l9_repo" / "facades" / "make-v1.mk"
 REGISTRY_FIXTURE = (
     ROOT / "tests" / "fixtures" / "repository-registry" / "repository_registry.yaml"
 )
@@ -134,6 +135,214 @@ class PhaseFailureTests(unittest.TestCase):
     def test_a_passing_phase_raises_nothing_and_still_streams(self) -> None:
         (self.dir / "Makefile").write_text("validate:\n\t@echo ok\n", encoding="utf-8")
         runner.run_phase("validate", ["make", "validate"], self.dir)
+
+
+class BudgetedPhaseTests(unittest.TestCase):
+    """A declared ``pr_test_budget_seconds`` bounds the required test phase.
+
+    The phase runs under the budget as a timeout; over budget it fails naming
+    the phase, the budget and the measured seconds. The measured duration is
+    recorded either way. With no budget nothing about the run changes.
+    """
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.temp = self.dir / "runner-temp"
+        self.temp.mkdir()
+        self.summary = self.temp / "summary.md"
+        environment = unittest.mock.patch.dict(
+            os.environ,
+            {"RUNNER_TEMP": str(self.temp), "GITHUB_STEP_SUMMARY": str(self.summary)},
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def makefile(self, recipe: str) -> None:
+        (self.dir / "Makefile").write_text(f"test:\n\t{recipe}\n", encoding="utf-8")
+
+    def test_a_phase_within_its_budget_passes_and_records_its_duration(self) -> None:
+        self.makefile("@echo ok")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            runner.run_phase("test", ["make", "test"], self.dir, budget=30)
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertRegex(
+            summary,
+            r"phase test: `make test` took \d+\.\d s of pr_test_budget_seconds=30",
+        )
+        self.assertRegex(
+            out.getvalue(), r"phase test took \d+\.\d s of pr_test_budget_seconds=30"
+        )
+
+    def test_a_phase_over_its_budget_fails_naming_phase_budget_and_seconds(
+        self,
+    ) -> None:
+        self.makefile("@echo started; sleep 5")
+        with self.assertRaises(runner.PhaseBudgetExceeded) as raised:
+            runner.run_phase("test", ["make", "test"], self.dir, budget=1)
+        error = raised.exception
+        self.assertIsInstance(error, runner.PhaseError)
+        self.assertEqual("test", error.phase)
+        self.assertEqual(1, error.budget)
+        self.assertGreaterEqual(error.elapsed, 1.0)
+        self.assertLess(error.elapsed, 5.0)
+        self.assertEqual(runner.BUDGET_EXCEEDED_EXIT, error.returncode)
+        self.assertRegex(
+            str(error),
+            r"phase test exceeded pr_test_budget_seconds=1 \(measured \d+\.\d s\)",
+        )
+        self.assertIn("started\n", error.tail)
+        self.assertRegex(error.tail[-1], r"exceeded pr_test_budget_seconds=1")
+        self.assertRegex(
+            self.summary.read_text(encoding="utf-8"),
+            r"phase test: `make test` took \d+\.\d s of pr_test_budget_seconds=1 "
+            r"\(exceeded\)",
+        )
+
+    def test_the_budget_failure_reaches_the_enforcement_error(self) -> None:
+        self.makefile("sleep 5")
+        with self.assertRaises(runner.PhaseBudgetExceeded) as raised:
+            runner.run_phase("test", ["make", "test"], self.dir, budget=1)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            runner.report_phase_failure(raised.exception, self.dir)
+        self.assertRegex(
+            out.getvalue(),
+            r"::error title=Repository verification::phase test: `make test` "
+            r"exceeded pr_test_budget_seconds=1 \(measured \d+\.\d s\)",
+        )
+        completed = _bash(
+            _step("Enforce repository verification")["run"],
+            self.dir,
+            {
+                "RUNNER_TEMP": str(self.temp),
+                "GITHUB_WORKSPACE": str(self.dir),
+                "REPOSITORY_VERIFY_STATUS": "fail",
+                "REPOSITORY_VERIFY_MODE": "required",
+                "REPOSITORY_VERIFY_FAILURE": "command",
+            },
+        )
+        self.assertEqual(1, completed.returncode)
+        self.assertIn(
+            f"phase test: `make test` exited {runner.BUDGET_EXCEEDED_EXIT}",
+            completed.stdout,
+        )
+        self.assertIn("exceeded pr_test_budget_seconds=1", completed.stdout)
+
+    def test_a_failing_phase_under_a_budget_still_records_its_duration(
+        self,
+    ) -> None:
+        self.makefile("@exit 3")
+        with self.assertRaises(runner.PhaseError) as raised:
+            runner.run_phase("test", ["make", "test"], self.dir, budget=30)
+        self.assertNotIsInstance(raised.exception, runner.PhaseBudgetExceeded)
+        self.assertEqual(2, raised.exception.returncode)
+        self.assertRegex(
+            self.summary.read_text(encoding="utf-8"),
+            r"took \d+\.\d s of pr_test_budget_seconds=30",
+        )
+
+    def test_without_a_budget_subprocess_run_is_called_exactly_as_before(
+        self,
+    ) -> None:
+        with unittest.mock.patch.object(runner.subprocess, "run") as run:
+            runner.run_phase("test", ["make", "test"], self.dir)
+        run.assert_called_once_with(["make", "test"], cwd=self.dir, check=True)
+        self.assertFalse(self.summary.exists())
+
+    def test_the_budget_binds_only_the_required_test_phase(self) -> None:
+        cases = {
+            ("make-v1", "pull_request"): "test",
+            ("make-v1", "schedule"): "test",
+            ("make-v2", "pull_request"): "test-fast",
+            ("make-v2", "merge_group"): "test-fast",
+            ("make-v2", "push"): "test-fast",
+            ("make-v2", "schedule"): None,
+            ("make-v2", "workflow_dispatch"): None,
+        }
+        for (facade, event), phase in cases.items():
+            with self.subTest(facade=facade, event=event):
+                self.assertEqual(phase, runner.budgeted_phase(facade, event))
+
+    def test_run_v2_passes_the_budget_to_that_phase_alone(self) -> None:
+        cases = {
+            ("make-v1", "pull_request", 60): {"test": 60},
+            ("make-v2", "pull_request", 45): {"test-fast": 45},
+            ("make-v2", "schedule", 45): {},
+            ("make-v1", "pull_request", None): {},
+        }
+        for (facade, event, budget), expected in cases.items():
+            with (
+                self.subTest(facade=facade, event=event, budget=budget),
+                unittest.mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}),
+                unittest.mock.patch.object(runner, "materialize_inherited"),
+                unittest.mock.patch.object(runner, "run_phase") as run_phase,
+                redirect_stdout(io.StringIO()),
+            ):
+                runner.run_v2(self.dir, facade, budget)
+            phases = runner.v2_run_phases(facade, event)
+            self.assertEqual(
+                [
+                    unittest.mock.call(
+                        phase,
+                        ["make", phase],
+                        self.dir,
+                        budget=expected.get(phase),
+                    )
+                    for phase in phases
+                ],
+                run_phase.call_args_list,
+            )
+
+    def test_main_enforces_the_budget_the_contract_declares(self) -> None:
+        workspace = self.dir / "consumer"
+        (workspace / ".l9").mkdir(parents=True)
+        (workspace / ".l9" / "repo-workflow.json").write_text(
+            json.dumps(
+                {
+                    "schema": "l9.repo-execution/v2",
+                    "facade": "make-v1",
+                    "required_phases": ["setup", "validate", "check", "test"],
+                    "pr_test_budget_seconds": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (workspace / "Makefile").write_bytes(MAKE_V1.read_bytes())
+        (workspace / "Repo.mk").write_text(
+            ".PHONY: repo-setup repo-validate repo-check repo-test\n"
+            "repo-setup repo-validate repo-check:\n\t@true\n"
+            "repo-test:\n\tsleep 5\n",
+            encoding="utf-8",
+        )
+        output = self.temp / "outputs"
+        with (
+            unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "L9_REPOSITORY_WORKSPACE": str(workspace),
+                    "GITHUB_OUTPUT": str(output),
+                    "GITHUB_EVENT_NAME": "pull_request",
+                },
+            ),
+            unittest.mock.patch.object(
+                runner, "resolve_enforcement", return_value="required"
+            ),
+            unittest.mock.patch.object(runner, "apply_event_context"),
+            unittest.mock.patch.object(runner, "conflict_markers", return_value=[]),
+            redirect_stdout(io.StringIO()) as out,
+            unittest.mock.patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(0, runner.main())
+        recorded = output.read_text(encoding="utf-8")
+        self.assertIn("status=fail", recorded)
+        self.assertIn("failure-kind=command", recorded)
+        self.assertIn("exceeded pr_test_budget_seconds=1", out.getvalue())
+        sidecar = json.loads((self.temp / runner.FAILURE_SIDECAR).read_text())
+        self.assertEqual("test", sidecar["phase"])
+        self.assertEqual(runner.BUDGET_EXCEEDED_EXIT, sidecar["exit"])
 
 
 class EnforcementNamesTheCommandTests(unittest.TestCase):

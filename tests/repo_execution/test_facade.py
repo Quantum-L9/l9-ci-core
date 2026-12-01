@@ -550,6 +550,44 @@ class FacadeMigrationTests(unittest.TestCase):
                     ),
                 )
 
+    def test_migration_preserves_a_declared_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_consumer(
+                root,
+                contract=v2_contract(pr_test_budget_seconds=60),
+                repo_mk=v2_repo_mk("pytest tests/unit"),
+            )
+            stamp(root, "python", REVISION)
+            contract = root / ".l9" / "repo-workflow.json"
+            self.assertEqual(render_contract("make-v1", 60), contract.read_bytes())
+            for facade in ("make-v2", "make-v1"):
+                with self.subTest(facade=facade):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = main(
+                            ["--workspace", str(root), "reconcile", "--facade", facade]
+                        )
+                    self.assertEqual(0, code)
+                    self.assertEqual(render_contract(facade, 60), contract.read_bytes())
+                    self.assertEqual(
+                        60, json.loads(contract.read_text())["pr_test_budget_seconds"]
+                    )
+                    RepositoryExecution(root).validate()
+                    self.assertEqual([], verify_stamp(root)[1])
+
+    def test_plain_reconcile_never_touches_a_budgeted_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_consumer(root, contract=v2_contract(pr_test_budget_seconds=60))
+            contract = (root / ".l9" / "repo-workflow.json").read_bytes()
+            (root / "Makefile").write_text("drift\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, main(["--workspace", str(root), "reconcile"]))
+            self.assertEqual(
+                contract, (root / ".l9" / "repo-workflow.json").read_bytes()
+            )
+            RepositoryExecution(root).validate()
+
 
 if __name__ == "__main__":
     unittest.main()
