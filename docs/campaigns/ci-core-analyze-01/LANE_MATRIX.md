@@ -3,7 +3,7 @@
 | Lane | Kind | Exclusive write paths | Base | Depends on | Merge method | State |
 |---|---|---|---|---|---|---|
 | P0 | campaign pack | `docs/campaigns/ci-core-analyze-01/**` | `main` | — | squash | merged #379 (`70200aa`) |
-| L1 | builder: budgeted full suite | see [L1 spec](lanes/L1-budgeted-full-suite.md) | `main` | D2 | merge tool's choice | published #381; audit round 5 pending |
+| L1 | builder: budgeted full suite | see [L1 spec](lanes/L1-budgeted-full-suite.md) | `main` | D2 | merge tool's choice | merged #381 → `626a744` |
 | L2 | builder: §16 pin advance | `.github/workflows/org-ci.yml` (pin lines only), files `tools/advance_core_action_pins.py` rewrites, AGENTS.md (append one dated section) | `main` after L1 merges | L1 merged | merge commit | spec only — NOT approved (D2.2); returns to master as CTO-QUESTION with canary evidence |
 | X1 | `.github` declaration + shape V2 (D3) | none in Core — `Quantum-L9/.github` `.l9/repo-workflow.json`, `Repo.mk`, `ops/validate-starters.sh`, owned by the `.github` CTO | — | L2 merged | n/a | cross-CTO, via master |
 
