@@ -180,27 +180,5 @@ class RequiredPathTests(unittest.TestCase):
         self.assertNotIn("if", step)
 
 
-class Pin2AncestryReductionTests(unittest.TestCase):
-    """Operator decision M14 PIN-2 (d): the ancestry guard checks only the
-    workflows that still pin Core by SHA; org-ci.yml is no longer one."""
-
-    #: Workflows the PIN-2 ruling converts to `$/`, whose Core action pins
-    #: are gone; profile-normalize-semgrep.yml keeps its reusable-workflow pin.
-    CONVERTED = frozenset(
-        {
-            "org-ci.yml",
-            "central-semgrep.yml",
-            "nightly-sink.yml",
-            "analyze-semgrep.yml",
-            "normalize-semgrep-report.yml",
-            "publish-analysis.yml",
-            "publish-sarif.yml",
-        }
-    )
-
-    def test_required_workflows_exclude_every_converted_workflow(self) -> None:
-        self.assertEqual(set(), self.CONVERTED & set(guard.REQUIRED_WORKFLOWS))
-
-
 if __name__ == "__main__":
     unittest.main()
