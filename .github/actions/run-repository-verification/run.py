@@ -10,13 +10,19 @@ reads two contract generations from ``.l9/repo-workflow.json``:
     admitted only in ``migration`` enforcement mode.
 
 ``schema == "l9.repo-execution/v2"``
-    The exact three-field V2 contract (``schema``, ``facade``,
-    ``required_phases``). This Core checkout's ``l9_repo.contract`` validates
+    The exact V2 contract (``schema``, ``facade``, ``required_phases``, and
+    optionally ``pr_test_budget_seconds``). This Core checkout's
+    ``l9_repo.contract`` validates
     the contract, verifies the consumer's generated ``Makefile`` byte-for-byte
     against the Core-owned facade, and checks the ``Repo.mk`` ABI before any
     phase runs. Execution then runs ``make setup -> validate -> check -> test``
     sequentially from the supplied workspace, argv-only, and stops at the first
-    failing phase.
+    failing phase. A declared ``pr_test_budget_seconds`` bounds the required
+    test phase (``test``; ``test-fast`` on a judged event under make-v2): it
+    runs with the budget as its timeout, fails naming the phase, the budget
+    and the measured seconds when it overruns, and its measured duration is
+    recorded in the step summary either way. Without a budget every phase
+    runs exactly as before.
 
 Any document carrying a ``schema`` key is judged as V2 and never falls through
 into the V1 parser; anything else that is not ``schema_version == 1`` is an
@@ -63,10 +69,12 @@ import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator, MutableMapping
 from pathlib import Path
 
@@ -81,7 +89,9 @@ from l9_repo.contract import (  # noqa: E402
     FAST_TEST_PHASE,
     PHASES,
     ContractError,
+    TEST_BUDGET_KEY,
     RepositoryExecution,
+    declared_test_budget,
     load_contract,
     validate_v2_contract_data,
 )
@@ -619,6 +629,10 @@ FAILURE_SIDECAR = "l9-repository-verification-failure.json"
 FAILURE_TAIL = "l9-repository-verification-tail.txt"
 
 
+#: The exit a phase stopped at its budget reports (GNU ``timeout``'s).
+BUDGET_EXCEEDED_EXIT = 124
+
+
 class PhaseError(subprocess.CalledProcessError):
     """A make phase that exited non-zero, with the tail of its output."""
 
@@ -626,6 +640,37 @@ class PhaseError(subprocess.CalledProcessError):
         super().__init__(code, argv, output="".join(tail))
         self.phase = phase
         self.tail = tail
+
+
+class PhaseBudgetExceeded(PhaseError):
+    """The required test phase ran past its declared ``pr_test_budget_seconds``.
+
+    The whole process group was stopped. The error names the phase, the
+    budget and the measured seconds (signal law, L9-SIGNAL-001), and the same
+    sentence is the last line of the tail, so the workflow's enforcement step
+    shows it without knowing about budgets.
+    """
+
+    def __init__(
+        self,
+        phase: str,
+        argv: list[str],
+        budget: int,
+        elapsed: float,
+        tail: list[str],
+    ):
+        super().__init__(phase, argv, BUDGET_EXCEEDED_EXIT, tail)
+        self.budget = budget
+        self.elapsed = elapsed
+
+    @property
+    def reason(self) -> str:
+        return (
+            f"exceeded {TEST_BUDGET_KEY}={self.budget} (measured {self.elapsed:.1f} s)"
+        )
+
+    def __str__(self) -> str:
+        return f"phase {self.phase} {self.reason}"
 
 
 @contextlib.contextmanager
@@ -672,23 +717,85 @@ def _tee_output(tail: collections.deque[str]) -> Iterator[None]:
             os.close(saved_out)
 
 
-def run_phase(phase: str, argv: list[str], workspace: Path) -> None:
-    """Run one phase exactly as before, keeping the last lines of its output.
+def run_phase(
+    phase: str, argv: list[str], workspace: Path, budget: int | None = None
+) -> None:
+    """Run one phase, keeping the last lines of its output.
 
-    The phase runs as ``subprocess.run(argv, cwd=workspace, check=True)``; a
-    non-zero exit is re-raised as :class:`PhaseError`, which names the phase
-    and carries the output tail so the failure is actionable without a
-    re-run (signal law, L9-SIGNAL-001).
+    Without a budget the phase runs exactly as before, as
+    ``subprocess.run(argv, cwd=workspace, check=True)``; a non-zero exit is
+    re-raised as :class:`PhaseError`, which names the phase and carries the
+    output tail so the failure is actionable without a re-run (signal law,
+    L9-SIGNAL-001).
+
+    With a ``budget`` (the contract's ``pr_test_budget_seconds``) the phase
+    runs with that timeout in its own process group, and its measured
+    duration is recorded either way (:func:`record_phase_duration`). Past the
+    budget the whole group is stopped and :class:`PhaseBudgetExceeded` names
+    the phase, the budget and the measured seconds.
     """
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     failure: subprocess.CalledProcessError | None = None
+    if budget is None:
+        with _tee_output(tail):
+            try:
+                subprocess.run(argv, cwd=workspace, check=True)
+            except subprocess.CalledProcessError as exc:
+                failure = exc
+        if failure is not None:
+            raise PhaseError(phase, argv, failure.returncode, list(tail)) from failure
+        return
+    started = time.monotonic()
     with _tee_output(tail):
-        try:
-            subprocess.run(argv, cwd=workspace, check=True)
-        except subprocess.CalledProcessError as exc:
-            failure = exc
-    if failure is not None:
-        raise PhaseError(phase, argv, failure.returncode, list(tail)) from failure
+        exceeded, code = _run_within(argv, workspace, budget)
+    elapsed = time.monotonic() - started
+    record_phase_duration(phase, argv, budget, elapsed, exceeded=exceeded)
+    if exceeded:
+        error = PhaseBudgetExceeded(phase, argv, budget, elapsed, [])
+        tail.append(f"{error}\n")
+        error.tail = list(tail)
+        error.output = "".join(error.tail)
+        raise error
+    if code:
+        raise PhaseError(phase, argv, code, list(tail))
+
+
+def _run_within(argv: list[str], workspace: Path, budget: int) -> tuple[bool, int]:
+    """Run ``argv`` with ``budget`` seconds as its timeout.
+
+    Returns ``(exceeded, exit code)``. The phase leads its own process group,
+    so stopping it at the budget stops everything it started, not only
+    ``make``: a suite that overran must not keep running behind the failure.
+    """
+
+    process = subprocess.Popen(argv, cwd=workspace, start_new_session=True)
+    try:
+        return False, process.wait(timeout=budget)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        return True, BUDGET_EXCEEDED_EXIT
+
+
+def record_phase_duration(
+    phase: str, argv: list[str], budget: int, elapsed: float, *, exceeded: bool
+) -> None:
+    """Print a budgeted phase's measured duration and add it to the summary."""
+
+    command = " ".join(argv)
+    outcome = " (exceeded)" if exceeded else ""
+    print(
+        f"phase {phase} took {elapsed:.1f} s of {TEST_BUDGET_KEY}={budget}{outcome}",
+        flush=True,
+    )
+    summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary:
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(
+                f"- phase {phase}: `{command}` took {elapsed:.1f} s of "
+                f"{TEST_BUDGET_KEY}={budget}{outcome}\n"
+            )
 
 
 def clear_failure_sidecar() -> None:
@@ -715,9 +822,14 @@ def report_phase_failure(error: subprocess.CalledProcessError, workspace: Path) 
     phase = getattr(error, "phase", "")
     tail = list(getattr(error, "tail", []))
     where = f"phase {phase}: " if phase else ""
+    happened = (
+        error.reason
+        if isinstance(error, PhaseBudgetExceeded)
+        else f"exited {error.returncode}"
+    )
     print(
-        f"::error title=Repository verification::{where}`{command}` exited "
-        f"{error.returncode}; the last {len(tail)} line(s) of its output follow"
+        f"::error title=Repository verification::{where}`{command}` {happened}; "
+        f"the last {len(tail)} line(s) of its output follow"
     )
     if tail:
         print(f"::group::last {len(tail)} line(s) of `{command}`")
@@ -757,7 +869,22 @@ def v2_run_phases(facade: str, event_name: str) -> tuple[str, ...]:
     return ("setup", "validate", "check", final)
 
 
-def run_v2(workspace: Path, facade: str = "make-v1") -> None:
+def budgeted_phase(facade: str, event_name: str) -> str | None:
+    """The phase a declared ``pr_test_budget_seconds`` bounds, if any.
+
+    The required test phase: ``test`` under make-v1 on every event, and
+    ``test-fast`` under make-v2 on a judged event. make-v2's ``test`` (the
+    whole suite, run off the judged events) is not bounded by a pull-request
+    budget.
+    """
+
+    phase = v2_run_phases(facade, event_name)[-1]
+    if facade == "make-v2" and phase != FAST_TEST_PHASE:
+        return None
+    return phase
+
+
+def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) -> None:
     """Execute the declared facade's phases in order, argv-only.
 
     The facade was verified byte-for-byte against this Core checkout before
@@ -765,16 +892,18 @@ def run_v2(workspace: Path, facade: str = "make-v1") -> None:
     leaf. The first non-zero phase raises :class:`PhaseError` (its command,
     exit code and output tail), so later phases never run. No consumer
     Python is imported. The event is read after ``apply_event_context``, so
-    a canary leg run as a push takes the push phases. ``facade`` is the one
-    ``verify_v2`` already validated.
+    a canary leg run as a push takes the push phases. ``facade`` and
+    ``budget`` are the ones ``verify_v2`` already validated; the budget binds
+    :func:`budgeted_phase` alone.
     """
 
     materialize_inherited(workspace)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    bounded = None if budget is None else budgeted_phase(facade, event_name)
     for phase in v2_run_phases(facade, event_name):
         argv = ["make", phase]
         print("+", " ".join(argv), flush=True)
-        run_phase(phase, argv, workspace)
+        run_phase(phase, argv, workspace, budget=budget if phase == bounded else None)
 
 
 COMPOSER_WORKFLOW = Path(".github/workflows/governance-pr.yml")
@@ -1126,7 +1255,11 @@ def main() -> int:
         version = classify_contract(document)
         if version == CONTRACT_V2:
             verify_v2(workspace, mode)
-            run_v2(workspace, str(document.get("facade", "make-v1")))
+            run_v2(
+                workspace,
+                str(document.get("facade", "make-v1")),
+                declared_test_budget(document),
+            )
         elif mode == REQUIRED_MODE:
             raise ContractError(
                 "a V1 contract is not admitted in required mode; declare the "
