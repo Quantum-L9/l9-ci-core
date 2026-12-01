@@ -1987,5 +1987,129 @@ class A1BudgetRunnerLauncherTests(unittest.TestCase):
                     self.assertEqual(0, decision.exit_code, decision)
 
 
+# Audit A1 round 8: the runner-option provenance class, swept in one matrix.
+# (runner invocation, its path-valued options, the launchers that run it)
+_A1_PY_PREFIXES = (
+    "",
+    "uv run ",
+    "poetry run ",
+    "pipenv run ",
+    "env ",
+    "timeout 60 ",
+    "nice -n 5 ",
+    "stdbuf -oL ",
+    "sudo ",
+)
+_A1_NODE_PREFIXES = (
+    "",
+    "npx ",
+    "npx --yes ",
+    "pnpm exec ",
+    "yarn ",
+    "bunx ",
+    "env ",
+    "timeout 60 ",
+    "nice -n 5 ",
+    "stdbuf -oL ",
+    "sudo ",
+)
+_A1_WRAPPERS = ("", "env ", "timeout 60 ", "nice -n 5 ", "stdbuf -oL ", "sudo ")
+_A1_RUNNERS = (
+    # name, invocations, prefixes, (long options), (short options)
+    (
+        "pytest",
+        ("pytest", "python -m pytest", "python3 -m pytest"),
+        _A1_PY_PREFIXES,
+        ("--config-file", "--rootdir", "--confcutdir"),
+        ("-c",),
+    ),
+    ("pytest-uvx", ("uvx pytest",), ("",), ("--config-file", "--rootdir"), ("-c",)),
+    (
+        "unittest",
+        ("python -m unittest discover", "python3 -m unittest discover"),
+        _A1_PY_PREFIXES,
+        ("--start-directory", "--top-level-directory"),
+        ("-s", "-t"),
+    ),
+    (
+        "vitest",
+        ("vitest run",),
+        _A1_NODE_PREFIXES,
+        ("--config", "--dir", "--root"),
+        ("-c", "-r"),
+    ),
+    (
+        "jest",
+        ("jest",),
+        _A1_NODE_PREFIXES,
+        ("--config", "--rootDir", "--roots"),
+        ("-c",),
+    ),
+    (
+        "mocha",
+        ("mocha",),
+        _A1_NODE_PREFIXES,
+        ("--config", "--require", "--file"),
+        ("-r",),
+    ),
+    ("node-test", ("node --test",), _A1_WRAPPERS, ("--require", "--import"), ("-r",)),
+)
+# Values that provably leave the revision (D2c) and guard values that do not.
+_A1_OUTSIDE_VALUES = (
+    "$$HOME/x.cfg",
+    "$${HOME}/x.cfg",
+    "$(HOME)/x.cfg",
+    "~/x.cfg",
+    "/opt/elsewhere/x.cfg",
+    "../outside/x.cfg",
+)
+_A1_INSIDE_VALUES = ("cfg/x.cfg", "$$ORG_ROOT/x.cfg")
+
+
+def _a1_matrix_cells() -> list[tuple[str, bool]]:
+    cells: list[tuple[str, bool]] = []
+    for _name, invocations, prefixes, longs, shorts in _A1_RUNNERS:
+        for invocation in invocations:
+            for prefix in prefixes:
+                for value in _A1_OUTSIDE_VALUES + _A1_INSIDE_VALUES:
+                    outside = value in _A1_OUTSIDE_VALUES
+                    forms = [f"{o} {value}" for o in longs + shorts]
+                    forms += [f"{o}={value}" for o in longs]
+                    for form in forms:
+                        cells.append((f"{prefix}{invocation} {form}", outside))
+    return cells
+
+
+class A1RunnerOptionProvenanceMatrixTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 audit A1 round 8 at 32460e9 (D2c, crit. 15/16).
+
+    Every runner the judge classifies x every launcher or wrapper that runs it
+    x every path-valued option (`--opt value`, `--opt=value`, short `-o value`)
+    x value. Under a budget an outside value ($HOME roots, ~, absolute, literal
+    ..) must fail; an in-revision or $ORG_ROOT value must stay BUDGETED_FULL.
+    The assertion lists every wrong cell.
+    """
+
+    def test_a1_runner_option_provenance_matrix(self) -> None:
+        wrong: list[str] = []
+        cells = _a1_matrix_cells()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bounded_test(root)
+            write(root, "cfg/x.cfg", "\n")
+            for recipe, outside in cells:
+                _consumer(root, _repo_mk(recipe), budget=60)
+                decision = judge(root)
+                if outside:
+                    ok = decision.status != "BUDGETED_FULL" and decision.exit_code == 1
+                else:
+                    ok = decision.status == "BUDGETED_FULL" and decision.exit_code == 0
+                if not ok:
+                    expect = "fail" if outside else "BUDGETED_FULL"
+                    wrong.append(f"{recipe!r}: want {expect}, got {decision.status}")
+        self.assertGreater(len(cells), 1000)
+        self.assertEqual([], wrong, f"{len(wrong)}/{len(cells)} wrong cells")
+
+
 if __name__ == "__main__":
     unittest.main()
