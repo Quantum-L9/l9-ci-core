@@ -8,3 +8,11 @@ paths:
       # contexts reference, job context); actionlint 1.7.12's job-context type
       # does not have it yet. Only this message, only this file.
       - 'property "workflow_sha" is not defined in object type'
+  .github/workflows/org-ci.yml:
+    ignore:
+      # Core references its own actions as `uses: $/.github/actions/<name>`
+      # (AGENTS.md §58; GitHub docs, "Using an action in the same repository
+      # as the workflow at the running commit"). actionlint 1.7.12 does not
+      # know the `$/` form and reports "ref is missing". Only this message,
+      # only this file; remove once the pinned actionlint accepts `$/`.
+      - 'ref is missing'

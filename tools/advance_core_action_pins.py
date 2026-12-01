@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Advance every Core composite-action pin in the organization workflow.
+"""Advance every Core composite-action pin in the workflows that still pin Core.
 
-``org-ci.yml`` runs from Core ``main`` but references Core's composite actions
+Since AGENTS.md §58 (operator decision M14, PIN-2) ``org-ci.yml`` references
+Core's actions as ``uses: $/.github/actions/<name>``, which resolves at the
+workflow's own running commit, so it has no pin to advance and is not a target.
+The workflows in ``DEFAULT_WORKFLOWS`` still reference Core's composite actions
 by full commit SHA (``uses: Quantum-L9/l9-ci-core/.github/actions/<name>@<sha>``,
-AGENTS.md §8). A change to an action — its policy data included — therefore
-reaches the fleet only when those pins advance to a revision that carries it.
-That is a two-step, by design: land the action change, then pin its merge
-revision. This tool does the second step mechanically and verifiably:
+AGENTS.md §8), so a change to an action reaches them only when those pins
+advance to a revision that carries it. This tool does that step mechanically
+and verifiably:
 
     python3 tools/advance_core_action_pins.py <40-hex sha>            # rewrite
     python3 tools/advance_core_action_pins.py <40-hex sha> --check    # verify only
@@ -39,7 +41,13 @@ CORE_ACTION_PIN = re.compile(
     r"[A-Za-z0-9._-]+@)(?P<sha>[^\s#]+)(?P<suffix>\s*(?:#.*)?)$"
 )
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
-DEFAULT_WORKFLOW = Path(".github/workflows/org-ci.yml")
+#: Workflows whose Core action pins this tool advances in one step, all to one
+#: revision. ``org-ci.yml`` is not one (§58: ``$/``). The §34 publish workflows
+#: are not either: they name deliberately different revisions, guarded by
+#: tools/check_core_pin_ancestry.py.
+DEFAULT_WORKFLOWS = (Path(".github/workflows/central-semgrep.yml"),)
+#: The first default target, for single-workflow callers.
+DEFAULT_WORKFLOW = DEFAULT_WORKFLOWS[0]
 
 
 def floating(text: str) -> list[tuple[int, str]]:
@@ -95,8 +103,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--workflow",
         type=Path,
-        default=DEFAULT_WORKFLOW,
-        help=f"workflow to rewrite (default {DEFAULT_WORKFLOW})",
+        action="append",
+        default=None,
+        help=(
+            "workflow to rewrite; repeatable "
+            f"(default {', '.join(str(path) for path in DEFAULT_WORKFLOWS)})"
+        ),
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="verify, never write")
@@ -110,7 +122,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    workflow: Path = args.workflow
+    workflows: list[Path] = args.workflow or list(DEFAULT_WORKFLOWS)
+    return max(_advance(workflow, args) for workflow in workflows)
+
+
+def _advance(workflow: Path, args: argparse.Namespace) -> int:
+    """Verify, show or rewrite one workflow's Core action pins."""
+
     if workflow.is_symlink() or not workflow.is_file():
         print(
             f"advance-core-action-pins: no such workflow: {workflow}", file=sys.stderr

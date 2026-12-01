@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refuse a Core self-pin in a required-path workflow that ``main`` does not contain.
 
-``org-ci.yml`` and the workflows on Core's own required path reference Core's
+The workflows on Core's own required path reference Core's
 composite actions and reusable workflows by full commit SHA
 (``uses: Quantum-L9/l9-ci-core/.github/<actions|workflows>/<name>@<sha>``,
 AGENTS.md §8 and §16). A pin is safe only when it names a commit that is an
@@ -9,7 +9,8 @@ ancestor of ``main``. A squash merge orphans the commits of the branch it
 merged; a pin to one of them keeps working only while that branch's objects
 survive, and then the org-wide required check breaks for every repository
 (found 2026-11-20: ``run-repository-verification@043f50a`` from the #280
-branch).
+branch). ``org-ci.yml`` is not guarded since AGENTS.md §58: it references Core
+by ``$/``, which resolves at its own running commit.
 
 Usage (needs the commit graph of ``main``, not its trees):
 
@@ -33,14 +34,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-# The workflows whose Core self-pins run on a required path: org-ci.yml is the
-# organization's required workflow (the required check named in
-# .l9/org-runtime-contract.yaml entrypoint.required_check.name, on every
-# governed repository); analyze-semgrep.yml and publish-analysis.yml run Core's
-# own required `Analyze (semgrep)` check through self-analysis.yml; the
-# publish and normalize reusable workflows are what that path hands off to.
+# The workflows whose Core self-pins run on a required path: analyze-semgrep.yml
+# and publish-analysis.yml run Core's own required `Analyze (semgrep)` check
+# through self-analysis.yml; the publish and normalize reusable workflows are
+# what that path hands off to. org-ci.yml is no longer one: since AGENTS.md §58
+# (operator decision M14, PIN-2) it references Core's actions by `$/`, which
+# resolves at its own running commit and has no pin whose ancestry could drift.
 REQUIRED_WORKFLOWS = (
-    "org-ci.yml",
     "analyze-semgrep.yml",
     "publish-analysis.yml",
     "publish-sarif.yml",

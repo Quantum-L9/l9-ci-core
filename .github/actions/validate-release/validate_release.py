@@ -214,6 +214,15 @@ def validate_external_action_pins(root: Path) -> None:
             reference = stripped.removeprefix("uses:").split("#", 1)[0].strip()
             if reference.startswith("./"):
                 continue
+            if reference.startswith("$/"):
+                # A self-repository reference resolves at the running commit
+                # (AGENTS.md §58): it takes no @ref, and an action definition
+                # stays a local leaf (§8), so it may not hold one.
+                if "@" in reference or workflow.name in ("action.yml", "action.yaml"):
+                    invalid.append(
+                        f"{workflow.relative_to(root)}:{line_number}:{reference}"
+                    )
+                continue
             if not re.fullmatch(r"[^@\s]+@[0-9a-fA-F]{40}", reference):
                 invalid.append(
                     f"{workflow.relative_to(root)}:{line_number}:{reference}"

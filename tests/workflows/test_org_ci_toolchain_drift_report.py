@@ -139,12 +139,11 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("sys.exit", str(enforce["run"]))
         self.assertNotIn("exit 1", str(enforce["run"]))
 
-    def test_the_report_step_is_the_pinned_core_action(self) -> None:
+    def test_the_report_step_is_the_core_action(self) -> None:
         [report] = [s for s in steps() if s.get("id") == "toolchain"]
-        self.assertTrue(
-            str(report["uses"]).startswith(
-                "Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@"
-            )
+        # AGENTS.md §58: Core's own action at the workflow's running commit.
+        self.assertEqual(
+            "$/.github/actions/check-toolchain-alignment", str(report["uses"])
         )
         # Drift is housekeeping (operator decision 2026-11-20): the step says so.
         self.assertTrue(str(report["name"]).endswith("(advisory)"))

@@ -275,7 +275,7 @@ class WiringTests(unittest.TestCase):
         install = step("biome")
         self.assertTrue(
             str(install["uses"]).startswith(
-                "Quantum-L9/l9-ci-core/.github/actions/install-biome@"
+                "$/.github/actions/install-biome"  # AGENTS.md §58 self-reference
             )
         )
         self.assertIn("steps.biome_scope.outputs.applies == 'true'", install["if"])

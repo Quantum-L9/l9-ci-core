@@ -2314,3 +2314,84 @@ after the operator decides on the per-consumer canary verdicts.
      workflows, with the `sdk-revision` fallback back to `4a887396` and the
      canary re-rendered, in one PR.
   3. Revert L9a's default to `4a887396`.
+
+## 58. Core references its own actions by `$/`; activation is the Core merge (2026-12-01) — amends §8 and §16 — operator decision M14, campaign ci-core-analyze-01 PIN-2
+
+Operator decision M14: `org-ci.yml` references Core's own composite actions as
+`uses: $/.github/actions/<name>`, not by a Core commit SHA. GitHub documents the
+form in "Example: Using an action in the same repository as the workflow at
+the running commit (recommended)"
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax):
+a `$/` reference "resolves to that repository at the running commit (the same
+SHA as the running workflow or action)", needs no checkout, "must not include
+an `@{ref}` suffix", and "always resolves against the repository of the file it
+appears in, not the repository that called it". It is not available on GitHub
+Enterprise Server, and it needs runner 2.336.0 or newer (GitHub changelog,
+2026-07-30).
+
+The organization ruleset runs `org-ci.yml` from Core `refs/heads/main`, so
+`github.workflow_sha` is Core `main`'s head at run time (observed on consumer
+pull requests: Cursor-Governance runs 46733443332 and 46733820158 logged
+`CORE_SHA: cf7b7eb…`). Its `$/` actions therefore resolve at that same commit:
+the workflow and its actions can no longer diverge, and one Core pull request
+changes both.
+
+### §8 as amended
+
+- "Core composite actions referenced from the central workflow use fully
+  qualified immutable Core SHAs." → Core workflows reference Core's own actions
+  as `uses: $/.github/actions/<name>`. A `$/` reference is pinned by
+  construction to the running commit of the file it appears in and never
+  carries `@<ref>`. Every other repository's action, including Core's actions
+  referenced from any repository other than Core, is
+  `owner/repo[/path]@<40-hex lowercase sha>`.
+- "Never assume a Core repository file exists in `GITHUB_WORKSPACE`." →
+  unchanged. A `$/` reference needs no checkout and writes nothing into
+  `GITHUB_WORKSPACE`; Core is never checked out into a consumer's workspace to
+  run an action.
+- "External actions are SHA-pinned." → every action outside the file's own
+  repository is SHA-pinned (40-hex lowercase); `$/` is the only reference
+  without a ref.
+- "The integrity checker scans … every remote `uses:` edge is a full lowercase
+  commit SHA." → and a `$/` edge carries no `@`; a `$/` edge with one is
+  refused.
+- "Composite actions are local leaf adapters and may not nest a remote
+  `Quantum-L9/l9-ci-core` action edge." → nor a `$/` edge (GitHub allows one;
+  L9 does not).
+- "Never use floating `@main` references." → never a floating `@main`,
+  `@<branch>` or `@<tag>`; the documented frozen Core major tags the sha-pins
+  check accepts (`@v1`, `@v2`, `@v2.0.0`) stay the only exception.
+
+### §16 as amended
+
+- "### Activation is a pin advance" → **Activation is the Core merge.** A change
+  to a Core action reaches the fleet when it merges to Core `main`, in the same
+  pull request as any workflow change it needs; there is no second pin-advance
+  pull request for `org-ci.yml`. Proof of activation is the first consumer run
+  after the merge that logs the Core commit (lane doc, acceptance (a)).
+- "Composite actions and their bundled data reach the fleet only at the
+  revision `org-ci.yml` pins (§8). … The procedure is one mechanical PR …" →
+  superseded for `org-ci.yml`, which has no Core action pin left.
+- "`tools/advance_core_action_pins.py` rewrites only the SHA on … Never pin a
+  branch or tag; never advance to a revision that is not an ancestor of
+  `main`." → the tool's targets are `DEFAULT_WORKFLOWS`
+  (`central-semgrep.yml`); `org-ci.yml` is not one. `tools/check_core_pin_ancestry.py`
+  guards only the workflows that still pin Core by SHA (`analyze-semgrep.yml`,
+  `publish-analysis.yml`, `publish-sarif.yml`, `normalize-semgrep-report.yml`).
+  Never pin a branch or tag.
+
+### Enforcement
+
+- `org-ci.yml` sha-pins (the same rule runs in `nightly-sink.yml` and the
+  promotion canary): `$/x` passes; `$/x@<ref>` and `$/` inside an action
+  definition fail; an `owner/repo` reference without a 40-hex SHA still fails.
+- `tools/check_workflow_integrity.py`, `.github/actions/validate-release/validate_release.py`
+  and `tests/architecture/test_external_action_pins.py` apply the same rule.
+- actionlint 1.7.12 does not know `$/` and reports "ref is missing";
+  `.github/actionlint.yaml` ignores exactly that message for `org-ci.yml` only.
+- `tools/promotion_canary.py` watches the actions `org-ci.yml` calls through
+  `$/` as well as through a SHA pin.
+
+Acceptance items not run in this change (a consumer ruleset run with a `$/`
+step; the first consumer `merge_group` run logging `CORE_SHA`) are recorded in
+`docs/campaigns/ci-core-analyze-01/lanes/PIN-2-self-reference.md`.

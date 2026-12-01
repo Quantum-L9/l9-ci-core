@@ -18,6 +18,12 @@ class ExternalActionPinTests(unittest.TestCase):
             for reference in USES.findall(text):
                 if reference.startswith("./"):
                     continue
+                if reference.startswith("$/"):
+                    # Self-repository reference (AGENTS.md §58): no @ref, and
+                    # never inside an action definition (§8 leaf rule).
+                    if "@" in reference or workflow.name == "action.yml":
+                        violations.append(f"{workflow.relative_to(ROOT)}:{reference}")
+                    continue
                 if reference == INSTALLER_V2:
                     continue
                 if not FULL_SHA_REF.fullmatch(reference):

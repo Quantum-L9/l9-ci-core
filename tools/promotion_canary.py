@@ -104,8 +104,11 @@ REPOSITORY = re.compile(r"^Quantum-L9/[A-Za-z0-9_.-]+$")
 BRANCH = re.compile(r"^[A-Za-z0-9._/-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
+# A Core action org-ci.yml calls: a SHA-pinned reference, or (AGENTS.md §58) a
+# `$/` self-reference, which resolves at the workflow's own commit.
 CORE_ACTION = re.compile(
-    r"uses:\s*Quantum-L9/l9-ci-core/\.github/actions/([A-Za-z0-9._-]+)@"
+    r"uses:\s*(?:Quantum-L9/l9-ci-core/|\$/)\.github/actions/([A-Za-z0-9._-]+)(?:@|\s|$)",
+    re.MULTILINE,
 )
 NO_VERDICT = ("incomplete", "cancelled", "error")
 BASE_BEGIN = (

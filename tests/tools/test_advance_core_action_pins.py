@@ -114,18 +114,22 @@ class CliTests(unittest.TestCase):
 
 
 class LiveWorkflowTests(unittest.TestCase):
-    def test_org_ci_pins_are_discoverable(self) -> None:
-        """Every ``uses:`` of a Core action in org-ci.yml matches the tool's
-        pattern, so an advance never silently skips one."""
-        text = ORG_CI.read_text(encoding="utf-8")
-        expected = sum(
-            1
-            for line in text.splitlines()
-            if "uses:" in line and "Quantum-L9/l9-ci-core/.github/actions/" in line
-        )
-        self.assertGreater(expected, 0)
-        self.assertEqual(expected, len(module.pins(text)))
-        self.assertEqual([], module.floating(text))
+    def test_target_pins_are_discoverable(self) -> None:
+        """Every ``uses:`` of a Core action in each default target matches the
+        tool's pattern, so an advance never silently skips one. org-ci.yml is
+        no target since AGENTS.md §58 (it references Core by ``$/``)."""
+        for target in module.DEFAULT_WORKFLOWS:
+            with self.subTest(workflow=str(target)):
+                text = (ROOT / target).read_text(encoding="utf-8")
+                expected = sum(
+                    1
+                    for line in text.splitlines()
+                    if "uses:" in line
+                    and "Quantum-L9/l9-ci-core/.github/actions/" in line
+                )
+                self.assertGreater(expected, 0)
+                self.assertEqual(expected, len(module.pins(text)))
+                self.assertEqual([], module.floating(text))
 
 
 # --- Operator decision M13 PIN-1: one hand-written SDK revision ----------------

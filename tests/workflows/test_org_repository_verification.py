@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import re
 import tempfile
 import unittest
 import unittest.mock
@@ -17,7 +16,6 @@ REGISTRY_FIXTURE = (
 WORKFLOW = ROOT / ".github" / "workflows" / "org-ci.yml"
 ACTION = ROOT / ".github" / "actions" / "run-repository-verification" / "action.yml"
 RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
-PIN = "cf7b7ebac07f9bc26e73123e27ddc8cebb898858"
 # The mocked V1 tests below only need the classifier to route to the V1
 # runtime; the bounded V1 executor is covered end to end by
 # tests/repo_execution/test_legacy_v1.py.
@@ -37,13 +35,14 @@ def _load_runner():
 
 
 class OrgRepositoryVerificationTests(unittest.TestCase):
-    def test_org_workflow_uses_immutable_core_action_pin(self) -> None:
+    def test_org_workflow_uses_core_self_reference(self) -> None:
+        # AGENTS.md §58 (operator decision M14): `$/` resolves at org-ci.yml's
+        # own running commit, so no SHA pin and never a floating ref.
         text = WORKFLOW.read_text(encoding="utf-8")
-        expected = (
-            f"Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@{PIN}"
+        self.assertIn("uses: $/.github/actions/run-repository-verification\n", text)
+        self.assertNotIn(
+            "Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@", text
         )
-        self.assertIn(expected, text)
-        self.assertRegex(PIN, re.compile(r"^[0-9a-f]{40}$"))
         self.assertNotIn("run-repository-verification@main", text)
 
     def test_repository_verification_result_channel_reaches_the_summary(self) -> None:
