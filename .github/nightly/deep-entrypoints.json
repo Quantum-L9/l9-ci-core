@@ -61,6 +61,12 @@
       "workflow": ".github/workflows/deep-plan.yml",
       "contract": "observability-deep/v1",
       "scheduling": "dispatch"
+    },
+    {
+      "repository": "Quantum-L9/Constellation.Gate",
+      "workflow": ".github/workflows/deep-plan.yml",
+      "contract": "gate-deep/v1",
+      "scheduling": "dispatch"
     }
   ]
 }

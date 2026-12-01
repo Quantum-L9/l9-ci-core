@@ -16,7 +16,7 @@ night.
 | Step | Owner | What happens |
 |---|---|---|
 | 07:17 UTC plan | Core [`org-nightly-dispatch.yml`](../.github/workflows/org-nightly-dispatch.yml) | Reads Core's registry projection and the admitted entry points, writes a plan. It reads no network and holds no credential. |
-| Apply | Core [`tools/nightly_apply.py`](../tools/nightly_apply.py) | **Closed by default.** When opened, it dispatches each ELIGIBLE entry point through `workflow_dispatch`. |
+| Apply | Core [`tools/nightly_apply.py`](../tools/nightly_apply.py) | **Open since 2026-11-20** (see "Opening apply" below). It dispatches each ELIGIBLE entry point through `workflow_dispatch`. The tool itself stays closed unless `L9_NIGHTLY_APPLY=open`. |
 | Deep run | Consumer entry point | Admits the dispatch, then runs the heavy suite once. |
 | Core itself | Core [`nightly-deep.yml`](../.github/workflows/nightly-deep.yml) | Self-scheduled at 07:17. Skips, and records why, when main's HEAD already has a successful scheduled run. |
 
@@ -170,6 +170,33 @@ retired before CURSOR_CANARY_PASS.**
   the organization's required-workflow ruleset covers them is an
   organization-admin question, not a repository one, and nothing here asserts
   an answer to it.
+
+### Quantum-L9/Constellation.Gate (admitted 2026-12-01, `dispatch`, `gate-deep/v1`)
+
+- Entry point `.github/workflows/deep-plan.yml`, owned and shipped by the Gate
+  CTO in one Gate pull request: dispatch only, the five string inputs in
+  contract order, the contract `run-name`, SHA and key admission before any
+  heavy step, `mode=plan` running nothing, `mode=apply` running Gate's deep
+  suite once. Concurrency is one group per slot and contract with
+  `cancel-in-progress: false`; permissions are `contents: read` plus only what
+  the suite needs, with no `checks: write` and no `security-events: write`.
+- Contract: `gate-deep/v1` (operator decision M2 = A, 2026-12-01).
+- Suite: Gate's choice, recorded by its pull request. SARIF analysis stays in
+  Gate's pull-request and main analysis, not in the nightly.
+- Replaces `.github/workflows/l9-nightly.yml`, the call to the dead
+  `nightly.yml@0d3d8d3` pin. Every run since 2026-09-06 ended in a startup
+  failure (87 runs), so Gate had no nightly at all. The same Gate pull request
+  deletes it and carries no `uses: Quantum-L9/l9-ci-core/...` reference.
+- Merge order: Gate's pull request first, then this admission.
+  [`tools/nightly_apply.py`](../tools/nightly_apply.py) `_read_permission`
+  reads a missing entry point (404) as `permission=denied`, which is
+  UNKNOWN_PERMISSION: it dispatches nothing and fails the apply run for every
+  consumer. `L7GateAdmissionTests` in
+  [`tests/workflows/test_org_nightly_dispatch.py`](../tests/workflows/test_org_nightly_dispatch.py)
+  pins that behaviour.
+- Projected: Gate is a member of Core's registry projection.
+- Proof stays NOT_RUN until observed: a scheduled apply that lists Gate as
+  DISPATCHED, followed by a Gate `deep apply` run concluding `success`.
 
 ### Quantum-L9/.github (no entry point, none needed)
 
