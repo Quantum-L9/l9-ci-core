@@ -212,8 +212,9 @@ The repository's Actions access-for-reuse setting is UNKNOWN (the endpoint is
 refused by this session's proxy).
 
 **What admitting a consumer as a deep entry point requires.** The supported
-nightly is Core's `org-nightly-dispatch.yml` (plan at 07:17 UTC; apply closed
-by default) over the admitted entry points, plus the central nightly sink.
+nightly is Core's `org-nightly-dispatch.yml` (plan, then apply, at 07:17 UTC;
+apply opened by operator decision 2026-11-20 in #299 `8584d13d`,
+`org-nightly-dispatch.yml:12-18`, `:109-183`) over the admitted entry points, plus the central nightly sink.
 
 | Requirement | Where |
 |---|---|
@@ -223,5 +224,26 @@ by default) over the admitted entry points, plus the central nightly sink.
 | Approval | `.github/**` in Core is CODEOWNERS-gated to `@Quantum-L9/platform` and the operator; whether to admit is the operator's decision (D8) |
 
 Cognitive.Engine.Graphs is **already admitted** (`deep-plan.yml`,
-`ceg-deep/v1`, `dispatch`); it runs once apply is opened. Constellation.Gate
-is not admitted.
+`ceg-deep/v1`, `dispatch`) and was dispatched today. Constellation.Gate is
+not admitted.
+
+Run 46599221411 (2026-12-01, `3ca063f6`), job `Nightly apply` 142475994849:
+`status=APPLIED switch=open dispatch_count=4`.
+
+| Entry point | Scheduling | Verdict |
+|---|---|---|
+| l9-ci-core | self | not in apply; own `nightly-deep.yml` run 46599614397, success |
+| Cognitive.Engine.Graphs | dispatch | DISPATCHED |
+| Enrichment.Inference.Engine | dispatch | DISPATCHED |
+| Cursor-Governance | dispatch | DISPATCHED |
+| l9-ci-debt-intelligence | dispatch | DISPATCHED |
+| l9-ci-debt-lsp | dispatch | SKIPPED_INACTIVE |
+| l9-ci-debt-resolver | dispatch | SKIPPED_INACTIVE |
+| l9-assurance | dispatch | SKIPPED_INACTIVE |
+| l9-harness | dispatch | SKIPPED_INACTIVE |
+| l9-observability-core | dispatch | SKIPPED_INACTIVE |
+
+Doc drift (finding, not fixed here): `docs/nightly-deep-consumer-contract.md:19`
+still says apply is "Closed by default" and `tools/nightly_dispatch.py:14-17`
+describes the closed switch; both predate the 2026-11-20 opening recorded at
+`docs/nightly-deep-consumer-contract.md:195`.
