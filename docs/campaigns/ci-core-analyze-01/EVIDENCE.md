@@ -247,3 +247,40 @@ Doc drift (finding, not fixed here): `docs/nightly-deep-consumer-contract.md:19`
 still says apply is "Closed by default" and `tools/nightly_dispatch.py:14-17`
 describes the closed switch; both predate the 2026-11-20 opening recorded at
 `docs/nightly-deep-consumer-contract.md:195`.
+
+## E14 Resume, 2026-12-01 (CTO session_013kCcgMJhgAbGdAQ3qtoDwH)
+
+**L2 canary (#384 @`12f378d`, 175 check runs, 0 red).**
+- All 10 legs passed on both pin sets (626a744 and 7657bbf) for each consumer in the canary matrix: `.github`, Cognitive.Engine.Graphs, Cursor-Governance, Enrichment.Inference.Engine, l9-ci-core, l9-ci-sdk.
+- UNKNOWN: the "admitted SDK" leg (skipped) and every consumer outside the matrix.
+- Merged by operator M4 as `f1962f4`.
+
+**G02 (declared merge method ignored).**
+- The L2 spec declares a merge commit; `stack_safe_merge` chose squash.
+- No functional impact. The pins name `626a744`, and the rollback target `7657bbf` is an ancestor of `main`. `tools/advance_core_action_pins.py` has no ancestry logic.
+
+**#384 post-merge watch.**
+- Constellation.Gate: Analyze (central Core) success, run 46705234093 (17:37:51Z, Gate#89 @`813d45a`). The baseline was success, so there is no verdict change.
+- `.github`: NOT_RUN. The pre-merge baseline was failure on #295/#286/#285 (no budget declared; X1 is now released).
+
+**L4 (#390 → `d4018c3`).** The runtime proof is NOT_RUN until the first scheduled sink run (2026-12-02 ~08:47Z).
+
+**L8 (SDK) evidence.** Real `l9-ci semgrep run` on CEG `d10d88b`, before → after:
+
+| Rule | Before | After | Note |
+|---|---|---|---|
+| gateclient-bypass-execute | 45 | 0 | |
+| httpx-direct-node-dispatch | 6 | 0 | |
+| raw-execute-dict-contract | 5 | 0 | |
+| hardcoded-peer-node-url | 5 | 2 | the 2 remaining are the L6-held hits |
+
+**F9 (OPEN until L8b merges): deferred rule-test fixtures.**
+- Core's pinned SDK `4a887396` judges l9-ci-sdk's own tree with the old rules. Three L8 `ok:` fixtures (`l9-routing.py:212`, `l9-transport.py:72`, `:82`) are therefore new blocking findings, and the pin can only advance to L8's merge.
+- Decision M5: L8a ships without them; L8b restores them after L9b.
+- Owner: the auditor. Trigger: L9b merged.
+
+**F10 (held design, operator): rule-test fixtures inside the organization scan.**
+- The central Semgrep scope (SDK `scan-scope.yaml`) includes every tracked file, so it judges l9-ci-sdk's semgrep rule-test fixtures. Those fixtures contain matches by design (`ruleid:`) and the very false-positive shapes a fix removes (`ok:`).
+- Effect, observed in F9: any SDK rule fix that carries its false-positive fixtures is red until the Core pin advances to that fix.
+- Options for the operator: (a) exclude declared rule-fixture paths (`tests/fixtures/semgrep/rules/**`) from the central scan of l9-ci-sdk only, by an SDK `scan-scope` entry with a reason; (b) keep the full scope and accept a two-phase pattern for every rule fix (M5 precedent); (c) judge fixture paths in advisory mode only.
+- Not designed further until asked.
