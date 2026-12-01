@@ -2233,3 +2233,36 @@ Tests: `tests/workflows/test_pr_expense_guard.py` `BudgetedFullSuiteTests`,
 `tests/repo_execution/test_contract.py` `TestBudgetTests`,
 `tests/repo_execution/test_stamp.py`, `tests/repo_execution/test_facade.py`,
 `tests/workflows/test_signal_law_failures.py` `BudgetedPhaseTests`.
+
+## 56. The §16 pin advance to 626a744, applied (2026-12-01) — campaign ci-core-analyze-01 L2
+
+Every Core composite-action pin at `7657bbfa87a2c329f4af892f416742412d352245`
+advances to `626a7440d465ef5b04667b366049f5d437ca05fa`, the merge commit of
+#381 on `main` (§16, §34), so the budgeted full suite (§55) reaches the fleet.
+Built for canary evidence (operator decision D4): merged only on the master's
+directive after the operator decides on the per-consumer canary verdicts.
+
+- **Rewritten:** `org-ci.yml`, `central-semgrep.yml`, `nightly-sink.yml`
+  (`python3 tools/advance_core_action_pins.py --workflow <file>
+  626a7440d465ef5b04667b366049f5d437ca05fa`), the one `7657bbfa` pin in
+  `analyze-semgrep.yml` (its `a0c7178` and `44d85a6` pins are older and stay
+  as they are), and `promotion-canary.yml` re-rendered
+  (`python3 tools/promotion_canary.py render`): its head leg carries the new
+  pins and its base leg keeps `main`'s `7657bbfa`, by design.
+- **Activated** (code under the pinned actions that changed since `7657bbfa`:
+  `run-repository-verification` and the `tools/l9_repo` it runs):
+  - #381 (L1): `pr_test_budget_seconds` (1..120) is a valid contract key;
+    `run.py` runs the required test phase under that timeout.
+  - #374: `python3 -m tools.l9_repo … reconcile --facade` can migrate a
+    consumer between released facades (acts only when a consumer runs it).
+  - #371: the required-repositories receipt's registry source moves from
+    `08b2d07` to `d0d2927`; the member list is unchanged.
+- **Not activated** (no Core workflow pins them): #378
+  `resolve-service-tier`, #375 `container-release`, `b0b2e16`
+  `run-supply-chain --no-build`, and `install-consumer-ci/tool-ownership.json`
+  (served by the frozen `v2` tag).
+- **Rollback:** `python3 tools/advance_core_action_pins.py
+  7657bbfa87a2c329f4af892f416742412d352245` (and `--check`) on the same
+  workflows, the canary re-rendered, in one PR. If any consumer has declared
+  `pr_test_budget_seconds` by then, that consumer removes the field **first**;
+  otherwise the rolled-back contract rejects the key as unsupported.
