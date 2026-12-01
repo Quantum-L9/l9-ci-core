@@ -2417,7 +2417,12 @@ _DOWNLOADERS = frozenset({"curl", "wget"})
 _TEST_RUNNERS = frozenset(
     {"vitest", "jest", "mocha", "playwright", "cypress", "tsx", *_PYTEST_COMMANDS}
 )
-_RUNNER_LAUNCHERS = frozenset({"npx", "bunx", "pnpx", "pnpm", "yarn", "npm"})
+_RUNNER_LAUNCHERS = frozenset(
+    {"npx", "bunx", "pnpx", "pnpm", "yarn", "npm", "uv", "uvx", "poetry", "pdm"}
+    | {"hatch", "pipx", "coverage"}
+)
+# Words a launcher takes before the runner it runs (`uv run`, `pnpm exec`).
+_LAUNCHER_VERBS = frozenset({"exec", "dlx", "run", "--"})
 _RUNNER_PATH_OPTIONS = frozenset(
     {"--config", "-c", "--dir", "--root", "-r", "--rootdir", "--config-file"}
 )
@@ -2778,13 +2783,27 @@ def _runner_words(command: str, rest: list[str]) -> list[str]:
     or through a package launcher; otherwise an empty list."""
 
     words = [command.rsplit("/", 1)[-1], *rest]
-    while words and words[0] in _RUNNER_LAUNCHERS:
-        words = [word for word in words[1:] if word not in {"exec", "dlx", "--"}]
-        while words and words[0].startswith("-"):
+    while words:
+        head = words[0]
+        if head in _RUNNER_LAUNCHERS:
             words = words[1:]
+            while words and (words[0] in _LAUNCHER_VERBS or words[0].startswith("-")):
+                if words[0] == "-m":
+                    break
+                words = words[1:]
+            if words and words[0] == "-m":
+                words = words[1:]
+        elif _is_python(head) and "-m" in words[1:2]:
+            words = words[2:]
+        else:
+            break
     if words and words[0] in _TEST_RUNNERS:
         return words
     return []
+
+
+def _is_python(word: str) -> bool:
+    return word in {"python", "python3"} or word.startswith("python3.")
 
 
 def _inline_code(rest: list[str]) -> str | None:
