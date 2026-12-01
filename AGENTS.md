@@ -2314,3 +2314,54 @@ after the operator decides on the per-consumer canary verdicts.
      workflows, with the `sdk-revision` fallback back to `4a887396` and the
      canary re-rendered, in one PR.
   3. Revert L9a's default to `4a887396`.
+
+## 58. Core references its own actions by `$/`: the checkers first (2026-12-01) — amends §8 and §16 — operator decision M14, campaign ci-core-analyze-01 PIN-2a
+
+Operator decision M14: Core will reference its own composite actions as
+`uses: $/.github/actions/<name>` instead of a Core commit SHA. GitHub documents
+the form in "Example: Using an action in the same repository as the workflow at
+the running commit (recommended)"
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax):
+a `$/` reference "resolves to that repository at the running commit (the same
+SHA as the running workflow or action)", needs no checkout, "must not include
+an `@{ref}` suffix", and "always resolves against the repository of the file it
+appears in, not the repository that called it". It is not available on GitHub
+Enterprise Server, and it needs runner 2.336.0 or newer (GitHub changelog,
+2026-07-30).
+
+The organization's sha-pins and actionlint checks run from Core `main`, so no
+pull request that uses `$/` can pass them until `main` accepts it. The change
+therefore lands in two steps (CTO split): **PIN-2a** (this section) teaches
+Core's checkers the `$/` form and changes no `uses:` line; **PIN-2b** converts
+the workflows, reduces the pin-advance tooling and amends §16's activation.
+
+### §8 as amended
+
+- "External actions are SHA-pinned." → every action outside the file's own
+  repository is SHA-pinned (40-hex lowercase); `$/.github/actions/<name>` is the
+  only reference without a ref.
+- "The integrity checker scans … every remote `uses:` edge is a full lowercase
+  commit SHA." → and a `$/` edge names one of the repository's own
+  `.github/actions/`, carries no `@<ref>` and no `..`; any other `$/` edge is
+  refused.
+- "Composite actions are local leaf adapters and may not nest a remote
+  `Quantum-L9/l9-ci-core` action edge." → nor a `$/` edge (GitHub allows one;
+  L9 does not).
+- "Core composite actions referenced from the central workflow use fully
+  qualified immutable Core SHAs." and "Never use floating `@main`
+  references." → unchanged by PIN-2a; PIN-2b amends the first.
+
+### §16
+
+Unchanged by PIN-2a: `org-ci.yml` still pins Core's actions by SHA and
+activation is still a pin advance. PIN-2b moves activation to the Core merge.
+
+### Enforcement (the same rule in four places)
+
+`org-ci.yml` sha-pins (rendered into `nightly-sink.yml` and the promotion
+canary), `tools/check_workflow_integrity.py`,
+`.github/actions/validate-release/validate_release.py` and
+`tests/architecture/test_external_action_pins.py`: `$/.github/actions/<x>`
+passes; `$/` with `@<ref>`, with `..`, outside `.github/actions/`, or inside an
+action definition fails; an `owner/repo` reference without a 40-hex SHA, and
+Core at `@main`, still fail.

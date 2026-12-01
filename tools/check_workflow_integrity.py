@@ -11,6 +11,9 @@ recursively for fail-open constructs and untrusted dependency edges:
 - malformed action references of the form ``@<40-hex-sha>v<semver>``
 - remote ``uses:`` references not pinned to a full 40-character SHA
 - composite actions that nest another ``Quantum-L9/l9-ci-core`` action
+- ``$/`` self-repository references that carry an ``@ref``, or that sit in a
+  composite action (AGENTS.md §8 leaf rule, §58): a ``$/`` reference resolves
+  at the running commit of the file it appears in, so it takes no ref
 
 The checker is deterministic and has no LLM in its decision path. It
 exits 0 when clean, 1 on any violation, and 2 on usage errors.
@@ -57,7 +60,23 @@ def check_file(path: Path, *, composite: bool = False) -> list[str]:
         reference_match = USES_REFERENCE.match(stripped)
         if reference_match:
             reference = reference_match.group(1).strip("\"'")
-            if not reference.startswith("./"):
+            if reference.startswith("$/"):
+                if ".." in reference or not reference.startswith("$/.github/actions/"):
+                    violations.append(
+                        f"{path}:{number}: self-repository reference must name one "
+                        "of this repository's .github/actions/"
+                    )
+                if "@" in reference:
+                    violations.append(
+                        f"{path}:{number}: self-repository reference must not "
+                        "carry an @ref (it resolves at the running commit)"
+                    )
+                if composite:
+                    violations.append(
+                        f"{path}:{number}: composite action must be a local leaf; "
+                        "a $/ self-repository reference is forbidden"
+                    )
+            elif not reference.startswith("./"):
                 target, separator, revision = reference.rpartition("@")
                 if not separator or not FULL_SHA.fullmatch(revision):
                     violations.append(

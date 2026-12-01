@@ -954,10 +954,9 @@ jobs:
               sys.exit(1)
           PY
 
-  # sha-pins: every `uses:` in a workflow file or action definition is pinned
-  # by a full 40-character commit SHA (a docker:// image by @sha256: digest),
-  # or is a documented, frozen Core major tag (Quantum-L9/l9-ci-core@v1, @v2,
-  # @v2.0.0); local ./ actions have no ref.
+  # sha-pins: every `uses:` is a full 40-hex commit SHA (docker:// by @sha256:
+  # digest), a frozen Core tag (l9-ci-core@v1, @v2, @v2.0.0), a local ./ action,
+  # or a $/.github/actions/ self-reference, no @ref, outside action definitions (AGENTS.md §58).
   sha-pins:
     name: sha-pins
     if: >-
@@ -990,7 +989,7 @@ jobs:
           set -euo pipefail
           python3 -I - <<'PY'
           CHECK = "sha-pins"
-          RULE = "Every uses: is pinned by a full commit SHA or a documented frozen Core tag"
+          RULE = "Every uses: is pinned by a full commit SHA, is a $/ self-reference without a ref, or is a documented frozen Core tag"
           import json
           import os
           import re
@@ -1044,8 +1043,9 @@ jobs:
                   if not match:
                       continue
                   spec = match.group(2)
-                  if spec.startswith("./"):
-                      continue  # a local action: no ref to pin
+                  if spec.startswith(("./", "$/")):  # no ref to pin; a $/ self-reference resolves at the running commit
+                      if spec.startswith("$/") and ("@" in spec or ".." in spec or not spec.startswith("$/.github/actions/") or re.search(r"(^|/)action\.ya?ml$", path)): findings.append((path, number, f"'{spec}': a $/ self-reference names one of this repository's .github/actions/, takes no @ref, and is never an edge in an action definition (AGENTS.md §58)"))
+                      continue
                   checked += 1
                   if spec.startswith("docker://"):
                       if "@sha256:" not in spec:
