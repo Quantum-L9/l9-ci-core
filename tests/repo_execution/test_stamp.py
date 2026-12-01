@@ -305,15 +305,18 @@ class StampTests(unittest.TestCase):
             stamp(self.root, "python", REVISION)
         self.assertEqual([], list(pathlib.Path(outside.name).iterdir()))
 
-    def _declare_budget(self, seconds: object) -> None:
+    def _declare_budget(self, seconds: object, *, canonical: bool = True) -> None:
         contract = self.root / ".l9" / "repo-workflow.json"
         document = json.loads(contract.read_text(encoding="utf-8"))
         document["pr_test_budget_seconds"] = seconds
-        contract.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        text = json.dumps(document, indent=2) if canonical else json.dumps(document)
+        contract.write_text(text + "\n", encoding="utf-8")
 
     def test_stamp_preserves_a_declared_budget(self) -> None:
         stamp(self.root, "python", REVISION)
-        self._declare_budget(60)
+        # Hand-written, not in Core's canonical form: the stamp re-renders the
+        # contract and must carry the declaration into the new bytes.
+        self._declare_budget(60, canonical=False)
         self.assertEqual(
             [".l9/repo-workflow.json", ".l9/core-stamp.json"],
             stamp(self.root, "python", REVISION),
