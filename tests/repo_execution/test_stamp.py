@@ -351,8 +351,9 @@ class StampTests(unittest.TestCase):
             any(finding.startswith(".l9/repo-workflow.json") for finding in findings),
             findings,
         )
+        execution = RepositoryExecution(self.root)
         with self.assertRaisesRegex(ContractError, "pr_test_budget_seconds"):
-            RepositoryExecution(self.root).contract()
+            execution.contract()
 
     def test_without_a_budget_the_contract_bytes_are_unchanged(self) -> None:
         self.assertEqual(
