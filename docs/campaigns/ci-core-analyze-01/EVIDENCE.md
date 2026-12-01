@@ -67,10 +67,75 @@ Baseline verdicts for the post-change comparison:
 | A1 | followed scripts are scanned without `test_recipe` (`:2069-2077`); the message names a dependency's recipe line (`:2221-2228`) | changes verdicts for other consumers |
 | A2 | `if`/`elif`/`while`/`until`/`!` taken as `argv[0]` (`_strip_command_prefix`, `:1709`) | same |
 | B-core | `_follow_path` reports any absolute path as `UNKNOWN_SCRIPT` even outside a test recipe (`:2053-2056`) | same; `.github` fixed its side in #285 |
+| F1 | a `repo-test` recipe of `cd sub && make test` sends the judge into unbounded recursion (`RecursionError`, `_classify_make` → `_walk_make_target` → `_scan_shell`); found by the L1 builder, present at `20261b6` | parser defect, same family |
+| F2 | `curl … \| bash` passes the judge **without** a budget on `main` (found by the L1 auditor) | pre-existing gap; L1 leaves the no-budget path unchanged |
 
-## E6 Proofs
+## E6 Proofs (CTO, the judge extracted with `git show` and run as `org-ci.yml` runs it)
 
-Filled as lanes land: L1 head + audit, combined-revision runs of the changed
-judge against `.github` (expected: `BUDGETED_FULL`, exit 0 with the field;
-unchanged without it) and against the two baselines above (expected:
-unchanged).
+No field, judge `20261b6` vs L1 — output byte-identical at every L1 head
+checked (`90be6ca`, `07c5b93`, `1f99ea3`):
+
+| Tree | Verdict |
+|---|---|
+| `.github` `d0d2927` | `UNKNOWN_SCRIPT`, exit 1 |
+| `.github` #285 `bd4f713a` | `UNKNOWN_SCRIPT`, exit 1 |
+| Cursor-Governance `943a7e7` | `BOUNDED_FAST`, exit 0 |
+| l9-ci-core `ad21239` | `BOUNDED_FAST`, exit 0 |
+
+With the field on the real `.github` #285 tree:
+
+| L1 head | budget 60 / 120 | budget 121 |
+|---|---|---|
+| `90be6ca` | `BUDGETED_FULL`, exit 0 | `UNKNOWN_SCRIPT` (must be 1..120), exit 1 |
+| `07c5b93` | `UNKNOWN_SCRIPT` exit 1 — `$ORG_ROOT`/`$case_dir` paths (ruling too broad; narrowed, D2c) | same |
+| `1f99ea3` | `UNKNOWN_SCRIPT` exit 1 — `git fetch escapes the revision` (`ops/fetch-composer.sh`); correct under D3 | same |
+
+`.github` #284 `cbfd998` and #286 `c86f8a7` additionally keep
+`script escapes the revision /tmp/download-actionlint.bash` until they merge
+#285's actionlint fix.
+
+## E7 `.github` wall time
+
+`.github` at `bd4f713a`, `bash ops/validate-starters.sh` (the `repo-test` recipe,
+`Repo.mk:52-53`; `make test` itself is refused in-session by the governance
+gate), measured by the `.github` CTO: 7.66 s, 6.08 s, 6.61 s; exit 0; 26 passed /
+0 failed; node v22.23.5, nproc 4. Not measured: the first-run venv and pip
+install of `repo-setup` (`Repo.mk:38-46`). Confirmation on a real runner: the
+promotion canary's `.github` leg. The 120 s ceiling is about 15× the measured phase.
+
+## E8 D3 facts (judge at L1 `1f99ea3`, `.github` `bd4f713a` + budget 60)
+
+| `.github` shape | Verdict |
+|---|---|
+| V1: fetch moved into `repo-setup`, `repo-test: repo-setup` kept | `UNKNOWN_SCRIPT`, exit 1 (prerequisites are judged) |
+| V2: fetch in `repo-setup`, `repo-test` without the prerequisite | `BUDGETED_FULL`, exit 0; setup is not judged and runs first at runtime |
+| V3: test fails closed when `SEED_COMPOSER_ROOT` is unset | `BUDGETED_FULL` statically, fails at runtime (the required check does not set it) |
+
+Accepting git fetches would be unsafe: git sets no download mark, and
+variable-rooted execution is accepted, so `git clone <url> "$D" && bash
+"$D/run.sh"` would pass in any budgeted repository.
+
+Consumers with a budget injected: Cursor-Governance `943a7e7` (make-v2) →
+`BUDGETED_FULL` exit 0; l9-ci-core `ad21239` → `BUDGETED_FULL` exit 0.
+
+## E9 Known unknowns
+
+- Org code search covered `Repo.mk` in indexed repositories only. Hits:
+  `git fetch` in `Quantum-L9/l9-graphiti-memory` (a suite-base `git fetch … origin
+  main` recipe — it **would fail** if that repository declared a budget on the
+  target that runs it) and in `Cognitive.Engine.Graphs` (an ssh deploy target,
+  not a test); `curl` in `SplitWisely.ai` (a sha256-checked Node tarball) and
+  `Cognitive.Engine.Graphs` (health checks). No `git clone` or `git submodule`.
+- Recipes in scripts outside `Repo.mk`, and unindexed repositories, were not
+  surveyed. No consumer carries the field today, so none of them changes verdict
+  until it declares one.
+
+## E10 Audit log (L1, auditor `session_017xwbxuxD5abcHbHj6fsX5U`)
+
+| Round | Audited head | Findings (failing `test_a1_*`) | Fix | Builder touched auditor tests? |
+|---|---|---|---|---|
+| 1 | `3930698` | V1 budgets honoured; escapes passed under a budget; writers dropped an invalid budget | `90be6ca` | no |
+| 2 | `90be6ca` | node/vitest code "not in the revision" passed under a budget | `7294bb3` | only added lines |
+| 3 | `7294bb3` | provenance escapes (CTO ruling D2c) | `19748fe`, `07c5b93` | only added lines |
+| 4 | `07c5b93` | narrowed rule; `$ORG_ROOT`/`$case_dir` guard (auditor amended its own tests) | `d3f6fe6`, `9ad67af`, `1f99ea3` | no deletions |
+| 5 | live head | explicit git network cases (D3); final verdict | pending | — |

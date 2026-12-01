@@ -19,7 +19,6 @@ byte-for-byte unchanged for every repository.
 | `.github/actions/run-repository-verification/run.py` | when the contract declares a budget, the required test phase (`test`, or `test-fast` on judged events under make-v2) runs with `timeout=budget`; on expiry raise `PhaseError`-equivalent naming phase, budget and measured seconds (L9-SIGNAL-001); record the measured duration in the run summary either way |
 | `docs/repository-execution-runtime.md` | new dated section "Budgeted full suite (2026-12-01)": declaration, ceiling, judge status, enforcement, activation at pin advance; amends the make-v2 section (make-v2 stays valid) |
 | `AGENTS.md` | append one dated section (append-only, §14 of the governance law): the decision and that activation is the §16 pin advance |
-| `docs/adr/0003-budgeted-full-suite.md` | ADR, Status: Accepted (D1, D2) |
 | `tests/**` | new tests below; no existing assertion weakened |
 
 The ceiling is defined once in `tools/l9_repo/contract.py`. The judge runs
@@ -59,6 +58,17 @@ Enforcement (`tests/` for `run-repository-verification`):
     l9-ci-core `20261b6`): stdout protocol and finding lines compared exactly.
 14. Pre-commit hits (a pre-commit hook running a full suite) never become
     `BUDGETED_FULL` under a declared budget.
+
+15. Under a budget, provenance escapes keep failing (D2c): literal `..`,
+    absolute and home-rooted paths, download-then-run, fetch-and-execute pipes,
+    and every git network operation — `git clone`, `git fetch`, `git pull`,
+    `git submodule` — in a recipe, a make prerequisite or a followed script (D3).
+16. Under a budget, a path rooted at a non-home variable (`"$ORG_ROOT/ops/x.js"`,
+    `"$case_dir/ops/y.sh"`) is accepted as phase content (guard test).
+
+Amendments since the first version: ADR 0003 dropped (DECISIONS D2a); the
+generated `.github/actions/install-consumer-ci/tool-ownership.json` is in scope
+(it digests `tools/l9_repo`); timer scope per D2b.
 
 Evidence (in the PR body): `.github`'s measured `make test` wall time on a
 plain `ubuntu-latest` runner (or the nearest reproducible equivalent, named),
