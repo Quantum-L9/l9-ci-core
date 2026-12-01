@@ -507,6 +507,14 @@ line of the output tail the workflow's enforcement step prints. The measured
 duration is printed and added to the step summary whether the phase passed or
 failed. Without a budget every phase runs exactly as before.
 
+The timer covers exactly one subprocess: the required test phase's
+`make <phase>` invocation (`make test` under make-v1, `make test-fast` on a
+judged event under make-v2), including any make prerequisites that invocation
+re-runs. The `setup`, `validate` and `check` phases are separate invocations
+and run exactly as before, without a timeout, whether or not a budget is
+declared; in particular `repo-setup`'s dependency installation is never on the
+budget.
+
 **Activation.** The judge is reached at Core `main` on a consumer's next run,
 so `BUDGETED_FULL` is live at merge. The contract validator and the
 enforcement are reached at the `CORE_ACTIONS_PIN` revision, so they activate at

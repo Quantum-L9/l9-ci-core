@@ -43,6 +43,9 @@ claim of cheapness by itself; the guarantee has to come from enforcement.
    the budget as its timeout in its own process group, stops the whole group
    past the budget, fails naming phase, budget and measured seconds, and
    records the measured duration either way.
+   The timer covers exactly one subprocess, the required test phase's
+   `make <phase>` invocation, including any make prerequisites that invocation
+   re-runs; `setup`, `validate` and `check` run as before, without a timeout.
 4. **Order of activation.** The judge is reached at Core `main`; the contract
    validator and the enforcement are reached at the `CORE_ACTIONS_PIN`
    revision. Until the §16 pin advance the pinned validator rejects the key, so

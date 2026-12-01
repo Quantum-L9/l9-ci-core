@@ -266,6 +266,34 @@ class BudgetedPhaseTests(unittest.TestCase):
             with self.subTest(facade=facade, event=event):
                 self.assertEqual(phase, runner.budgeted_phase(facade, event))
 
+    def test_the_budget_times_only_the_test_phase_subprocess(self) -> None:
+        """setup, validate and check run exactly as before; only `make test`
+        (and any prerequisites that invocation re-runs) is under the timer."""
+
+        process = unittest.mock.Mock()
+        process.wait.return_value = 0
+        with (
+            unittest.mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}),
+            unittest.mock.patch.object(runner, "materialize_inherited"),
+            unittest.mock.patch.object(runner.subprocess, "run") as run,
+            unittest.mock.patch.object(
+                runner.subprocess, "Popen", return_value=process
+            ) as popen,
+            redirect_stdout(io.StringIO()),
+        ):
+            runner.run_v2(self.dir, "make-v1", 60)
+        self.assertEqual(
+            [
+                unittest.mock.call(["make", phase], cwd=self.dir, check=True)
+                for phase in ("setup", "validate", "check")
+            ],
+            run.call_args_list,
+        )
+        popen.assert_called_once_with(
+            ["make", "test"], cwd=self.dir, start_new_session=True
+        )
+        process.wait.assert_called_once_with(timeout=60)
+
     def test_run_v2_passes_the_budget_to_that_phase_alone(self) -> None:
         cases = {
             ("make-v1", "pull_request", 60): {"test": 60},
