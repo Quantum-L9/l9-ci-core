@@ -7,11 +7,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 LOCKS = ROOT / ".github" / "actions" / "provision-sdk" / "locks"
-# l9-ci-sdk at the promoted revision (l9-ci-sdk#122-#127) — the analysis-contract
-# surface Core adopts, with the capability inventory (`providers inventory`).
-EXPECTED_SHA = "4a887396990a59ffb4a7108790b2fa1005c7865d"
+# l9-ci-sdk at the promoted revision: 7de738e9, the L8a merge (l9-ci-sdk#149),
+# promoted by ci-core-analyze-01 L9a (2026-12-01).
+EXPECTED_SHA = "7de738e9d33193f2ca72bbd6f8de4d1b92f5011c"
 # Retained as a tested rollback (the prior default).
-ROLLBACK_SHA = "9fd4efe7a3f2d671e063b0e7c15fd52b95d0ccd1"
+ROLLBACK_SHA = "4a887396990a59ffb4a7108790b2fa1005c7865d"
 # Removed: two generations behind the released contract; lacks the
 # `semgrep run` + `gate evaluate` handoff, so no longer an active rollback.
 REMOVED_SHA = "0779fca8238011f8abea551895f96584676e9d17"
