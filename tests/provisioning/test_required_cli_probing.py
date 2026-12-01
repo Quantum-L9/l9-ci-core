@@ -17,7 +17,7 @@ assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-SDK_V1 = "4a887396990a59ffb4a7108790b2fa1005c7865d"
+SDK_V1 = "7de738e9d33193f2ca72bbd6f8de4d1b92f5011c"
 
 
 class ManifestEntrySelectionTests(unittest.TestCase):
