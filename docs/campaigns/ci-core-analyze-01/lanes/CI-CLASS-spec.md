@@ -4,13 +4,20 @@
 it.** This is the upstream form of Cursor-Governance lane E6 (the docs-only fast
 path), which now defers to it.
 
+**Revision 2 (2026-12-01):** corrects revision 1 (#401, `1ff4d45a`). The org
+ruleset also carries a whole-workflow `workflows` rule. Every job in org CI is
+therefore effectively required, gitleaks included, and a failed job blocks a
+merge even when the named required check passed. That was observed on
+Cognitive.Engine.Graphs #626. Sections 0, 3, 4, 6 and 9 change, and the
+"report success without running" design is reworked job by job in section 3.
+
 **Operator direction (2026-12-01, verbatim):** "i think what CI scans and checks
 run on what PR's can be further optimized especially once tags become fully
 implemented - docs pr's should get minimal if any scans and never hold up
 another code pr's merge - not all pr's are created equal so they should NOT be
 treated equal - this would be an upstream CI change".
 
-**Read at:** l9-ci-core `main` `1640a609`. Here OC is
+**Read at:** l9-ci-core `main` `1640a609` (revision 1) and `1ff4d45a` (revision 2). Here OC is
 `.github/workflows/org-ci.yml` and PEG is `tools/pr_expense_guard.py`. Live
 GitHub state (rulesets, run timings) was read through the REST API on
 2026-12-01 between 21:30Z and 21:45Z. UNKNOWN marks what could not be read.
@@ -29,10 +36,18 @@ GitHub state (rulesets, run timings) was read through the REST API on
   - `analyze`, the required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`): OC:1748.
   - Every job shares one `if:` that is false only for a non-default-branch push (OC:162-165, 507-510, 761-764, 832-835, 963-966, 1130-1133, 1356-1359, 1555-1558; `analyze` adds `!cancelled()` at 1755-1759).
   - No job has a path or label condition.
-- **Only one check is required today, by the org ruleset `l9-canonical-ci-required` (21895545): the `analyze` job's check, named by `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`.**
-  - The contract is `.l9/org-runtime-contract.yaml:27-39`; `tests/workflows/test_required_check_name.py` pins its name.
-  - The org ruleset's `strict_required_status_checks_policy` is `false`. That was read live from `rules/branches/main` on all 9 org repositories.
-  - Docs mark the other eight checks as "pending operator action" (`docs/security-checks.md:65-78`, `docs/hygiene-checks.md:39-43`, `docs/codeql-check.md:106-109`, `docs/actionlint-check.md:78-82`, `docs/biome-check.md:64-73`).
+- **The org ruleset `l9-canonical-ci-required` (21895545) carries two rules, and both apply to every consumer** (section 6):
+  - **A `workflows` rule** requires the whole `org-ci.yml` run, from Core `refs/heads/main`.
+    - Source: `Quantum-L9/.github` `rulesets/l9-canonical-ci-required.json:17-30` (read via git at `8b7b6bd`).
+    - The live ruleset (API, `updated_at 2026-11-17T01:58:00Z`) has the same `workflows` entry: `repository_id 1285564308`, `path .github/workflows/org-ci.yml`, `ref refs/heads/main`.
+  - **A `required_status_checks` rule** requires one named context, the `analyze` job's check. Its name is held by `.l9/org-runtime-contract.yaml:27-39` and pinned by `tests/workflows/test_required_check_name.py`.
+  - **A failed job blocks a merge even when the named check passed.** Observed on Cognitive.Engine.Graphs #626:
+    - head `138705b7`; "Organization CI (Core)" run 46728274289 concluded `failure`;
+    - its `gitleaks` job failed, while the named required check was not among the failed checks;
+    - GitHub reported the PR `mergeable_state: blocked`.
+    - So every org-ci job is effectively required. Docs that call the other eight checks "pending operator action" describe the status-context list only (`docs/security-checks.md:65-78`, `docs/hygiene-checks.md:39-43`, `docs/codeql-check.md:106-109`, `docs/actionlint-check.md:78-82`, `docs/biome-check.md:64-73`).
+  - **The rule's exact semantics are not stated by GitHub.** Its docs (enterprise-cloud "Available rules for rulesets") say only that ruleset workflows "require workflows to pass before merging pull requests". They do not state whether the rule reads the run's conclusion or each job's. The conclusions above are observations, not documented contract.
+  - **Strict mode differs between file and live ruleset.** The file sets `strict_required_status_checks_policy: true` (`rulesets/l9-canonical-ci-required.json:34`), but the live ruleset returns `false`. Live is what GitHub enforces. The drift belongs to `.github`'s ruleset owner.
 - **Five jobs already short-circuit to success on an irrelevant diff:**
   - pip-audit: "dependencies unchanged" (OC:577-583, 729-733).
   - npm-audit: opt-in, hard-coded off (OC:781, 790-793).
@@ -51,7 +66,10 @@ GitHub state (rulesets, run timings) was read through the REST API on
   - The docstring says so: "It never exempts a workflow-only change" (PEG:8-9, 210-211). `_collect` takes no changed files (PEG:267-283).
   - `NOT_APPLICABLE` is returned only for an event outside `JUDGED_EVENTS` (PEG:46-48, 215-216).
   - A docs-only diff in a repo without a bounded selection is still `ZERO_TESTS`, which blocks (`tests/workflows/test_pr_expense_guard.py:242-243`).
-- **A job skipped by `if:` reports Success.** OC:54-61 uses that fact to never skip `edited` events. So this spec never relies on skipping a required job.
+- **A job skipped by `if:` reports Success.** OC:54-61 uses that fact to never skip `edited` events.
+  - GitHub documents it: "A job that is skipped will report its status as "Success". It will not prevent a pull request from merging, even if it is a required check." ("Using conditions to control job execution").
+  - The run is not failed by it either. On this repository's #401 head `7461cd88`, "Promotion canary (Core)" runs with 21 and 22 skipped jobs, and "Core self analysis" with 3, all concluded `success`.
+- **Ruleset workflows ignore path filters and always run** on the default activity types of `pull_request`, `pull_request_target` and `merge_group` ("Available rules for rulesets", enterprise-cloud). So a `paths:` filter cannot make org CI skip a PR.
 - **Concurrency is keyed on `github.sha` and the event name, with `cancel-in-progress: false`** (OC:146-149).
 
 ### Measured time per job (median seconds)
@@ -101,20 +119,25 @@ of, and `test-fast` is what proves it.
 
 ### Seconds saved per docs PR, per consumer (from the table above)
 
-| Consumer | Required check `analyze` (wall, on the merge path) | Runner time also saved: CodeQL plus verification |
-|---|---|---|
-| Cursor-Governance | 319 → ~15 (−304 s) | ~735 s |
-| Cognitive.Engine.Graphs | 184 → ~16 (−168 s) | ~329 s |
-| Enrichment.Inference.Engine | 134 → ~11 (−123 s) | ~308 s |
-| Constellation.Gate | 43 → ~10 (−33 s) | ~182 s |
-| Gate_SDK | 33 → ~6 (−27 s) | ~109 s |
-| l9-ci-sdk | 36 → ~9 (−27 s) | ~128 s |
-| l9-graphiti-memory | 304 → ~12 (−292 s) | ~695 s |
-| l9-ci-core (self) | 58 → ~9 (−49 s) | ~183 s |
+Under the whole-workflow rule (section 0) the merge path is the **whole org-ci
+run's wall time**, which CodeQL dominates on most consumers. It is not only
+`analyze`. Revision 1 counted `analyze` alone and understated the saving.
 
-These are projections from measured medians. The lean figure is the measured
-analyze residual, not a lean run. Every figure is NOT RUN until the canary in
-section 8 measures it.
+| Consumer | Org-ci run wall, merge path (median) → lean docs run | Runner time saved: CodeQL plus verification |
+|---|---|---|
+| Cursor-Governance | 438 → ~15 (−423 s) | ~735 s |
+| Cognitive.Engine.Graphs | 207 → ~16 (−191 s) | ~329 s |
+| Enrichment.Inference.Engine | 188 → ~11 (−177 s) | ~308 s |
+| Constellation.Gate | 153 → ~10 (−143 s) | ~182 s |
+| Gate_SDK | 84 → ~7 (−77 s) | ~109 s |
+| l9-ci-sdk | 105 → ~9 (−96 s) | ~128 s |
+| l9-graphiti-memory | 407 → ~12 (−395 s) | ~695 s |
+| l9-ci-core (self) | 138 → ~9 (−129 s) | ~183 s |
+
+These are projections from measured medians. The lean figure is the larger of
+the measured analyze residual and the measured gitleaks median: gitleaks runs
+in full, in parallel. It is not a lean run. Every figure is NOT RUN until the
+canary in section 8 measures it.
 
 For **tests**, **ci**, **pin** and **code** the saving is 0 by design.
 
@@ -151,11 +174,40 @@ required check. A Core-only change does not shorten their docs PRs (section 6).
 
 ## 3. Required checks still report
 
-A check whose workflow does not run stays pending and blocks a merge. A job
-skipped by `if:` reports Success (OC:54-61), and that is not evidence.
+Two rules apply at once (section 0): the whole `org-ci.yml` run, and the named
+required context. How each way of not doing a job's work behaves:
 
-So no job is skipped by `if:`. On a docs-class run each job keeps its name and
-runs a short body that ends with a recorded `not applicable` or a real pass.
+| Mechanism | Named required context (`analyze`) | Whole-workflow `workflows` rule | Evidence left |
+|---|---|---|---|
+| Job **skipped** by `if:` | Reports "Success"; does not block (GitHub docs; OC:54-61) | Does not fail the run (observed: runs with 3-22 skipped jobs concluded `success`) | **None.** "This check was skipped" records no class and no reason |
+| Job **runs a short step** that records `class=docs: not applicable` and exits 0 | Success | Success | The class, reason and path digest in the job summary |
+| Job **runs and fails** (any step, any job) | Blocks if it is `analyze` | **Blocks** (observed: CEG #626, `gitleaks`) | The failure |
+| Workflow **never triggered** | Pending, blocks ("Associated checks stay in a "Pending" state and block merging", required-checks troubleshooting) | Cannot happen through filters: ruleset workflows ignore them | None |
+
+So both a skip and a short success step pass both rules. The difference is
+evidence. The spec therefore keeps its rule: **no job is skipped by `if:` for
+class reasons**. Each job runs a short body under its own name that records
+the class and ends `not applicable`, or a real pass.
+
+The whole-workflow rule adds a stricter one: **a lean body must not be able to
+fail for a reason a full body would not**. Every job's class step is the same
+`tools/pr_class.py` call; if the classifier errors, the class is `code` and
+the full body runs (fail closed upward, never to a failure).
+
+Job by job, on a **docs**-class run:
+
+| Job | Docs-class body | Can it block? |
+|---|---|---|
+| gitleaks | **Full scan, unchanged** (6-11 s) | Yes, on a finding. That is intended: a secret in a doc must block |
+| pip-audit | Class step, then the existing "dependencies unchanged" pass (OC:577-583, 729-733) | Only on a classifier error, which falls back to the full body |
+| npm-audit | Class step, then the existing "not applicable" (OC:790-793) | As pip-audit |
+| no-bytecode | **Full check, unchanged** (5-7 s; it already scans only the changed files, OC:891) | Yes, on a compiled file. Intended |
+| sha-pins | Class step, then the existing "no changed workflow or action files" pass (OC:1065-1067) | As pip-audit |
+| CodeQL | Class step, then `not applicable` (**no** database build, no base worktree) | As pip-audit. This is the largest saving (82-431 s) |
+| actionlint | Class step, then the existing "no changed workflow or action files" pass (OC:1410-1414) | As pip-audit |
+| Biome | Unchanged: it already judges only changed files and passes when none are Biome-handled (OC:1680-1683, 1707-1710) | As today |
+| `analyze` | Lean body below | Yes, on any of its proofs. Intended |
+
 The lean `analyze` job, under the required check's name, still proves all of the following:
 
 - **Event and revision identity:** the runtime step (OC:1779-1857) and the checkout of `github.sha` (OC:1908-1930).
@@ -174,7 +226,7 @@ them, given the deny list in section 2.
 
 1. **A secret scan.** A secret pasted into a document is still a pushed secret.
    - gitleaks keeps running in full for every class (6-11 s measured).
-   - Recommendation: the operator adds `gitleaks` to the org ruleset's required checks. Until then a docs PR's secret scan reports but does not block (`docs/security-checks.md:77`).
+   - **It already blocks today.** The whole-workflow `workflows` rule makes a failed gitleaks job block the merge (CEG #626). Revision 1 said otherwise; that was wrong. No ruleset change is needed for a docs PR's secret to block.
 2. **The class evidence** (section 2.8) and the lean `analyze` proofs (section 3).
 3. **no-bytecode.** It is cheap (5-7 s) and catches a compiled file shipped under a docs path.
 4. **Consumer gates the consumer owns** keep running. Examples: Cursor-Governance's root-file append-only gate and repo-hygiene (12 s and 11 s on #1312). Core does not touch them.
@@ -189,7 +241,7 @@ What makes a docs PR hold up code today:
 |---|---|---|
 | **Strict up-to-date branches.** Every merge, docs included, forces each open PR to catch up with main and run a second full CI cycle. | Cursor-Governance (ruleset `main-protection` 20855699, `strict: true`) and l9-ci-sdk (ruleset 20147356, `strict: true`). The org ruleset is strict `false`, so no other consumer is affected. | (a) Turn strict off and rely on a merge queue that re-tests on top of the base. (b) Without a queue, strict off removes the catch-up entirely. Class-aware CI does not remove this cost on its own: the code PR's catch-up run is still `code`. On #1312 the catch-up onto a moving strict main was the larger cost: one full extra cycle against about 10 minutes of CI. |
 | **The merge_group run** (when a queue exists). | No queue is live on any org repository today: `rules/branches/<default>` shows no `merge_queue` on any of the 9 (read 2026-12-01). | A class-aware merge_group: the group's class comes from `merge_group.base_sha..head_sha`. An all-docs group runs lean; a mixed group is `code` and runs once for all its entries, so a docs entry adds no run. |
-| **Serial windows** (a docs PR occupying a CI slot or the queue head). | Strict repos and any future queue. | A lean docs run of about 10-20 s required wall instead of 33-319 s (section 1). Jumping or batching docs entries within a queue relies on GitHub's queue controls, which Core does not own; whether a non-admin can jump an entry is UNKNOWN. Batching is the default ALLGREEN behaviour and needs nothing. |
+| **Serial windows** (a docs PR occupying a CI slot or the queue head). | Strict repos and any future queue. | A lean docs run of about 7-16 s of merge-path wall instead of 84-438 s, the whole org-ci run (section 1). Jumping or batching docs entries within a queue relies on GitHub's queue controls, which Core does not own; whether a non-admin can jump an entry is UNKNOWN. Batching is the default ALLGREEN behaviour and needs nothing. |
 | **The PR's own wall time** (minutes a docs PR keeps a reviewer or merger waiting). | Every consumer. | The docs class (section 1). |
 
 **Non-queue consumers with strict off** (CEG, EIE, Constellation.Gate,
@@ -204,6 +256,26 @@ removed catch-up. That queue requires the method MERGE, because of L10.
 
 This was read live from each default branch's `rules/branches/<branch>` on
 2026-12-01. No repository has classic branch protection.
+
+**Which org rule applies:** every consumer below carries **both** org rules from
+21895545: `workflows` (the whole `org-ci.yml` run) and `required_status_checks`
+(the `analyze` context). The rule types per repository, read live:
+
+| Repository | Rules on the default branch (type@ruleset) |
+|---|---|
+| Cursor-Governance | `workflows@21895545`, `required_status_checks@21895545`; own `deletion`, `non_fast_forward`, `pull_request`, `required_status_checks`@20855699 |
+| Cognitive.Engine.Graphs | `workflows@21895545`, `required_status_checks@21895545` |
+| Enrichment.Inference.Engine | `workflows@21895545`, `required_status_checks@21895545`; own `deletion`, `non_fast_forward`, `required_linear_history`, `pull_request`@18487091 |
+| Constellation.Gate | `workflows@21895545`, `required_status_checks@21895545` |
+| Gate_SDK | `workflows@21895545`, `required_status_checks@21895545` |
+| l9-ci-sdk | `workflows@21895545`, `required_status_checks@21895545`; own `required_status_checks`@20147356 |
+| l9-graphiti-memory | `workflows@21895545`, `required_status_checks@21895545` |
+| l9-semantic-compiler-engine | `workflows@21895545`, `required_status_checks@21895545` |
+| l9-ci-core | `workflows@21895545`, `required_status_checks@21895545`; own `deletion`, `non_fast_forward`, `pull_request`@27801869 |
+
+EIE's `required_linear_history` (18487091) matters for a future merge queue
+there: a linear-history branch cannot take a MERGE-method queue, so lane L10's
+`PR_SCOPE_UNKNOWN` would apply.
 
 | Consumer | Required checks besides Core's | Strict | What it would have to change for docs PRs to be short |
 |---|---|---|---|
@@ -223,13 +295,13 @@ PR was open 21:02-21:21Z, 19 minutes.
 | Lint and Type Check | 11 s | For docs, only the conflict-marker scan (`l9-lint-test.yml:128`) is needed. |
 | Test Suite | 258 s | About nothing for docs, except docs that tests read: campaign and pack files that tests digest, `rules/*.mdc`, `skills/**/SKILL.md`, `commands/*.md`. Those must be declared code-docs. |
 | governance-self-check | 204 s | Docs need only steps `:43`, `:56`, and `:65` when docs feed a generator. Not `:123` or `:135`. |
-| Core `analyze` (the org required check) | 225 s | Core's docs class (−304 s median on recent runs). |
+| Org CI (Core): `analyze` 225 s; the whole run, CodeQL included, is on the merge path under the `workflows` rule | 225 s (CodeQL 439 s) | Core's docs class: the run median falls from 438 s to ~15 s on recent runs (section 1). |
 
 - **Code-class trees** to declare in Cursor-Governance:
   - `environment/program-execution/**`, which is digested by `MANIFEST.yaml`;
   - `generated/governance/**`.
 - **The no-paths-filter comment in `l9-lint-test.yml:14`** has to be rewritten to the class mechanism. A `paths` filter is not a substitute, because a skipped required workflow stays pending.
-- **CodeQL ran 439 s on #1312.** It is not a required check, so it did not block the merge, but it spent runner time.
+- **CodeQL ran 439 s on #1312.** It is not a named required context, but under the whole-workflow rule it is effectively required: its 439 s were on the merge path, and a CodeQL failure would have blocked.
 
 ## 7. Abuse cases and the test that refuses each
 
@@ -271,7 +343,8 @@ first by an auditor, as in L8 and L11.
   - Not removed: an undeclared file a test or generator reads. The consumer owns that list, and the canary is the backstop.
 - **Post-merge drift is still caught by the next run on a code class.** A push to the default branch is not classed lean (the spec classes only pull_request and merge_group). The nightly central Semgrep also runs (`central-semgrep.yml`).
 - **CodeQL N/A on docs** means no CodeQL result for that PR. Docs carry no analysable source, and the deny list keeps workflow files out of `docs`.
-- **gitleaks is not required today.** A secret in a docs PR blocks only once the operator makes it required (section 4).
+- **The whole-workflow rule's semantics are observed, not documented.** If GitHub ever treated a skipped or short-circuited job differently, the short-step design (section 3) is the safe one: it reports Success under any reading.
+- **Every org-ci job is on the merge path.** A lean body that could fail would block docs PRs. The classifier therefore fails closed upward to the full body, never to a failure (section 3).
 - **Strict repositories keep the catch-up cost until they turn strict off or adopt a queue.** That decision belongs to Cursor-Governance and l9-ci-sdk, not Core.
 
 ## Exclusive write paths (when built; not part of this spec PR)
