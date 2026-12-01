@@ -199,36 +199,48 @@ def github_yaml_surfaces(root: Path) -> list[Path]:
     )
 
 
+def _uses_reference(line: str) -> str | None:
+    """The reference of a `uses:` line, or None for any other line.
+
+    A step may open with `- uses:` or carry `uses:` after `- name:`; both are
+    references. `uses: owner/action@<sha> # vX.Y.Z` is the pinning convention,
+    and the trailing version comment is not part of the reference.
+    """
+    stripped = line.strip().removeprefix("- ").strip()
+    if not stripped.startswith("uses:"):
+        return None
+    return stripped.removeprefix("uses:").split("#", 1)[0].strip()
+
+
+def _is_valid_self_reference(reference: str, workflow: Path) -> bool:
+    """A `$/` self-reference resolves at the running commit (AGENTS.md §58).
+
+    It names one of the repository's own `.github/actions/`, takes no @ref,
+    and an action definition stays a local leaf (§8), so it may not hold one.
+    """
+    return (
+        "@" not in reference
+        and ".." not in reference
+        and reference.startswith("$/.github/actions/")
+        and workflow.name not in ("action.yml", "action.yaml")
+    )
+
+
+def _is_pinned(reference: str, workflow: Path) -> bool:
+    if reference.startswith("./"):
+        return True
+    if reference.startswith("$/"):
+        return _is_valid_self_reference(reference, workflow)
+    return re.fullmatch(r"[^@\s]+@[0-9a-fA-F]{40}", reference) is not None
+
+
 def validate_external_action_pins(root: Path) -> None:
     invalid: list[str] = []
     for workflow in github_yaml_surfaces(root):
         text = workflow.read_text(encoding="utf-8")
         for line_number, line in enumerate(text.splitlines(), start=1):
-            # A step may open with `- uses:` or carry `uses:` after `- name:`;
-            # both forms are references and both must be validated.
-            stripped = line.strip().removeprefix("- ").strip()
-            if not stripped.startswith("uses:"):
-                continue
-            # `uses: owner/action@<sha> # vX.Y.Z` is the pinning convention;
-            # the trailing version comment is not part of the reference.
-            reference = stripped.removeprefix("uses:").split("#", 1)[0].strip()
-            if reference.startswith("./"):
-                continue
-            if reference.startswith("$/"):
-                # A self-repository reference resolves at the running commit
-                # (AGENTS.md §58): it takes no @ref, and an action definition
-                # stays a local leaf (§8), so it may not hold one.
-                if (
-                    "@" in reference
-                    or ".." in reference
-                    or not reference.startswith("$/.github/actions/")
-                    or workflow.name in ("action.yml", "action.yaml")
-                ):
-                    invalid.append(
-                        f"{workflow.relative_to(root)}:{line_number}:{reference}"
-                    )
-                continue
-            if not re.fullmatch(r"[^@\s]+@[0-9a-fA-F]{40}", reference):
+            reference = _uses_reference(line)
+            if reference is not None and not _is_pinned(reference, workflow):
                 invalid.append(
                     f"{workflow.relative_to(root)}:{line_number}:{reference}"
                 )
