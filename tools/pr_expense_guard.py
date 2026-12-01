@@ -53,6 +53,7 @@ PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "me
 PR_TEST_BUDGET_CEILING_SECONDS = 120
 _BUDGET_KEY = "pr_test_budget_seconds"
 _PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
+_PYTEST_COMMANDS = frozenset({"pytest", "py.test"})
 # How the judge words code that leaves the revision ("escapes", always kept
 # under a budget) and a node script or vitest config it cannot find there
 # ("is not in", kept under a budget only when the path provably leaves it).
@@ -1588,7 +1589,7 @@ def _classify_argv(
         )
         return
     base = Path(command).name
-    if base in {"pytest", "py.test"}:
+    if base in _PYTEST_COMMANDS:
         hits.append(_retag(_classify_pytest(root, argv[1:], directory), via))
         return
     if base in {"python", "python3"} or base.startswith("python3."):
@@ -2414,7 +2415,7 @@ _DOWNLOADERS = frozenset({"curl", "wget"})
 # Test runners whose path options choose what runs, and the launchers that
 # run them (npx vitest, pnpm exec jest, yarn vitest, bunx vitest, npm exec --).
 _TEST_RUNNERS = frozenset(
-    {"vitest", "jest", "mocha", "pytest", "py.test", "playwright", "cypress", "tsx"}
+    {"vitest", "jest", "mocha", "playwright", "cypress", "tsx", *_PYTEST_COMMANDS}
 )
 _RUNNER_LAUNCHERS = frozenset({"npx", "bunx", "pnpx", "pnpm", "yarn", "npm"})
 _RUNNER_PATH_OPTIONS = frozenset(
@@ -3209,7 +3210,7 @@ def _walk_hook(root: Path, hook: Mapping[str, object], hits: list[_Hit]) -> None
         extra = _tokenize(args)
     if isinstance(entry, str) and entry.strip():
         argv = _tokenize(entry) + extra
-        if argv and Path(argv[0]).name in {"pytest", "py.test"}:
+        if argv and Path(argv[0]).name in _PYTEST_COMMANDS:
             hits.append(_retag(_classify_pytest(root, argv[1:], ""), "pre-commit"))
             return
         if argv and Path(argv[0]).name in {"python", "python3"}:
