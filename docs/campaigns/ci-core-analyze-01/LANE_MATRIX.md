@@ -31,3 +31,32 @@ B session_013kCcgPDWh1bYNL6Nw6qTkR (L7), C session_013kCcgKZEVHrFQB29xBzmre (L8,
 3. Builder fixes code until those tests pass; never edits auditor tests.
 4. Auditor re-audits at the new head; PASS@<head> is required for
    `ready-to-merge`.
+
+## Final state at the 2026-12-01 halt (operator 23:37Z / 23:59Z)
+
+This section supersedes the State column above. Merge shas are on `main`; the
+full detail is in [handoff/END_SESSION_BRIEF.md](handoff/END_SESSION_BRIEF.md).
+
+| Lane | Final state |
+|---|---|
+| L1 | merged #381 → `626a7440` |
+| L2 | merged #384 → `f1962f4b` |
+| L3 | HELD (D6), not started |
+| L4 | merged #390 → `d4018c3a`; runtime proof NOT_RUN (sink ~08:47Z 2026-12-02) |
+| L5a | merged #393 → `4a3f26d1`; runtime proof NOT_RUN (same sink run); L5b HELD |
+| L6 | HELD (D9); 2 CEG hits remain (`odoo_driver.py:551`, `test_shell_scripts_parse.py:112`) |
+| L7 | merged #392 → `caa75831`; runtime proof NOT_RUN (nightly 07:17Z 2026-12-02) |
+| L8a / L8b | l9-ci-sdk #149 → `7de738e9`, #150 → `79963fb4` |
+| L9a / L9b | merged #395 → `cf7b7eba`, #398 → `01a053cf` |
+| L10 | HELD (moot: no merge queue live) |
+| L11 | merged #397 → `1640a609` |
+| PIN-INV | done (report in builder C transcript; summarized in the brief) |
+| PIN-1 | merged #400 → `d10967bc` |
+| PIN-2a | merged #403 → `af950848` |
+| PIN-2b | NOT STARTED (wind-down); first build ref `ee337f84`; auditor tests lost at archive |
+| PIN-3, PIN-4 | NOT STARTED |
+| SDK-ADVANCE-1 | step 1 merged #404 → `75d1c8d8`; step 2 rides in PIN-2b; next target SDK `e9407b71` |
+| SDK rule case 1 | l9-ci-sdk #152 → `e460ae52` |
+| SDK ROUTING-2 | l9-ci-sdk #153 → `e9407b71`; EIE re-scan 24 → 11 |
+| CI-CLASS | spec merged #401/#402/#405; build NOT STARTED (operator must see summary) |
+| PIN-2 spike | #399 closed |
