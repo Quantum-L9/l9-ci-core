@@ -1776,6 +1776,11 @@ class A1BudgetProvenanceRound3Tests(unittest.TestCase):
             {
                 "curl_tee_bash": (f"curl -s {url} | tee x.sh | bash", ""),
                 "curl_sudo_E_bash": (f"curl -s {url} | sudo -E bash", ""),
+                "curl_download_then_run": (
+                    f"curl -so fetched.sh {url} && bash fetched.sh",
+                    "",
+                ),
+                "wget_download_then_run": (f"wget -q {url} && sh x.sh", ""),
             }
         )
 
@@ -1794,8 +1799,13 @@ class A1BudgetProvenanceRound3Tests(unittest.TestCase):
         self._assert_cases(
             {
                 "cat_pipe_bash": ("cat ../outside/run.sh | bash", ""),
+                "python_c_run_path": (
+                    'python3 -c "import runpy; '
+                    "runpy.run_path('/opt/elsewhere/x.py')\"",
+                    "",
+                ),
                 "find_exec_bash": (
-                    "find .. -name run.sh -exec bash {} \;",
+                    "find .. -name run.sh -exec bash {} \\;",
                     "",
                 ),
             }
@@ -1845,6 +1855,28 @@ class A1BudgetVariableRootedGuardTests(unittest.TestCase):
             decision = judge(root)
             self.assertEqual("BUDGETED_FULL", decision.status, decision)
             self.assertEqual(0, decision.exit_code, decision)
+
+    def test_a1_budget_admits_variable_rooted_node_and_vitest_in_the_recipe(
+        self,
+    ) -> None:
+        # Narrowed rule: a path rooted at a variable other than HOME is
+        # undecidable and accepted under a budget, in the recipe itself as in
+        # a script it follows. The node/vitest classifiers word an unresolved
+        # path "is not in the revision", which is not proof it is outside.
+        recipes = (
+            "node $${ORG_ROOT}/ops/x.js",
+            "node $$case_dir/ops/x.js",
+            "npx vitest run --config $$ORG_ROOT/vitest.config.mjs",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk(recipe), budget=60)
+                    write(root, "ops/x.js", "console.log('x')\n")
+                    decision = judge(root)
+                    self.assertEqual("BUDGETED_FULL", decision.status, decision)
+                    self.assertEqual(0, decision.exit_code, decision)
 
 
 if __name__ == "__main__":
