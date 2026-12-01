@@ -2783,23 +2783,33 @@ def _runner_words(command: str, rest: list[str]) -> list[str]:
     or through a package launcher; otherwise an empty list."""
 
     words = [command.rsplit("/", 1)[-1], *rest]
-    while words:
-        head = words[0]
-        if head in _RUNNER_LAUNCHERS:
-            words = words[1:]
-            while words and (words[0] in _LAUNCHER_VERBS or words[0].startswith("-")):
-                if words[0] == "-m":
-                    break
-                words = words[1:]
-            if words and words[0] == "-m":
-                words = words[1:]
-        elif _is_python(head) and "-m" in words[1:2]:
-            words = words[2:]
-        else:
-            break
+    unwrapped = _unwrap_launcher(words)
+    while unwrapped is not None:
+        words = unwrapped
+        unwrapped = _unwrap_launcher(words)
     if words and words[0] in _TEST_RUNNERS:
         return words
     return []
+
+
+def _unwrap_launcher(words: list[str]) -> list[str] | None:
+    """The words after one launcher (``uv run``, ``npx``, ``python -m``), or
+    ``None`` when ``words`` does not start with one."""
+
+    if not words:
+        return None
+    if _is_python(words[0]) and words[1:2] == ["-m"]:
+        return words[2:]
+    if words[0] not in _RUNNER_LAUNCHERS:
+        return None
+    rest = words[1:]
+    while (
+        rest
+        and rest[0] != "-m"
+        and (rest[0] in _LAUNCHER_VERBS or rest[0].startswith("-"))
+    ):
+        rest = rest[1:]
+    return rest[1:] if rest[:1] == ["-m"] else rest
 
 
 def _is_python(word: str) -> bool:
