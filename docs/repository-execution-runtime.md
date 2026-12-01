@@ -447,3 +447,68 @@ recipe or prerequisite, or the job fails as a contract failure.
 The services and env the leaf runs against are never declared beside it. They
 are the admitted deep entry point's (`.github/nightly/deep-entrypoints.json`),
 read at the pull request's base revision; see AGENTS.md §54.
+
+## Budgeted full suite (2026-12-01)
+
+Operator decision D1 (campaign `ci-core-analyze-01`): a repository whose whole
+suite is cheap passes the pull-request expense judge by declaring a measured
+budget, not by splitting its suite. Amends "make-v2: a declared bounded test
+phase" above. make-v2 stays valid and unchanged; the budget is a second way to
+satisfy the judge, open to make-v1 and make-v2 alike. Decision record:
+`docs/adr/0003-budgeted-full-suite.md`.
+
+**Declaration.** `.l9/repo-workflow.json` may carry one optional key after the
+three required ones:
+
+```json
+{
+  "schema": "l9.repo-execution/v2",
+  "facade": "make-v1",
+  "required_phases": ["setup", "validate", "check", "test"],
+  "pr_test_budget_seconds": 60
+}
+```
+
+The value is an integer (not a bool, float or string) from 1 to
+`PR_TEST_BUDGET_CEILING_SECONDS` = 120, defined once in
+`tools/l9_repo/contract.py`. Any other value fails contract validation naming
+it. Every other unknown key still fails; the three required keys are unchanged.
+The contract is Core-owned bytes, so the budget is part of them: `stamp`,
+`reconcile --facade` and the stamp check render the contract with the declared
+budget (last key, canonical form), and a budget changed after a stamp is
+reported as stamp drift until the repository re-stamps.
+
+**Judge status.** Under a valid budget the findings the required make phase
+produces (`test`; `test-fast` under make-v2) are replaced by one passing
+`BUDGETED_FULL` naming the phase and the budget, with
+`selected_suite=budgeted:<phase>:<seconds>s`. Nothing else changes:
+
+| Finding | With a budget |
+|---|---|
+| a workflow step runs a full suite or an unresolved script | keeps its verdict and wins |
+| a pre-commit hook runs a full suite | keeps its verdict (`PRE_COMMIT_PYTEST`) |
+| the Makefile or the contract cannot be read | `UNKNOWN_SCRIPT` |
+| make-v2 does not define `test-fast` | `UNKNOWN_SCRIPT` |
+| the budget is not an integer from 1 to 120 | `UNKNOWN_SCRIPT` naming the value |
+| no field | the judge's output is byte-identical to before |
+
+Every failing status ranks ahead of `BUDGETED_FULL`. A budget is not a bounded
+selection: it does not excuse a skipped required job or a zero-test selection
+elsewhere. The passing statuses are exactly `BOUNDED_FAST`, `NOT_APPLICABLE`
+and `BUDGETED_FULL`.
+
+**Enforcement.** `run-repository-verification` runs the budgeted phase (`test`
+under make-v1 on every event; `test-fast` under make-v2 on a judged event;
+make-v2's whole-suite `test` is never budget-bound) with the budget as its
+timeout, in its own process group. Past the budget the whole group is stopped
+and the run fails as a `command` failure with exit 124 naming the phase, the
+budget and the measured seconds (L9-SIGNAL-001); the same sentence is the last
+line of the output tail the workflow's enforcement step prints. The measured
+duration is printed and added to the step summary whether the phase passed or
+failed. Without a budget every phase runs exactly as before.
+
+**Activation.** The judge is reached at Core `main` on a consumer's next run,
+so `BUDGETED_FULL` is live at merge. The contract validator and the
+enforcement are reached at the `CORE_ACTIONS_PIN` revision, so they activate at
+the §16 pin advance. Until then the pinned validator rejects the key as
+unsupported, so no consumer can hold a budget the workflow does not enforce.

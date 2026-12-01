@@ -2198,3 +2198,35 @@ dormant: no repository gets a new job or check until activation.
 
 Tests: `tests/actions/test_resolve_service_tier.py`,
 `tests/repo_execution/test_service_tier_leaf.py`.
+
+## 55. Budgeted full suite (2026-12-01) — amends §14 — campaign ci-core-analyze-01
+
+Operator decision D1: a repository whose required make test phase is a cheap
+whole suite passes the pull-request expense judge by declaring a measured
+budget. Design approved as D2 (ceiling 120 s). Full text:
+`docs/repository-execution-runtime.md` § "Budgeted full suite (2026-12-01)";
+decision record `docs/adr/0003-budgeted-full-suite.md`.
+
+- **§14 amended.** `.l9/repo-workflow.json` is the three required fields plus
+  one optional key, `pr_test_budget_seconds`: an integer from 1 to
+  `PR_TEST_BUDGET_CEILING_SECONDS` (120, defined once in
+  `tools/l9_repo/contract.py`; `tools/pr_expense_guard.py` mirrors it under an
+  equality test). Every other field still fails. It neither selects nor weakens
+  the enforcement mode (§13).
+- **Judge.** Under a valid budget the required phase's findings become one
+  passing `BUDGETED_FULL`; workflow, pre-commit, parse and contract findings
+  keep their verdicts and every failing status outranks it. Unknown stays
+  fail-closed. No allowlist and no per-repository exemption exist.
+- **Enforcement.** `run-repository-verification` runs the budgeted phase with
+  the budget as its timeout and fails naming phase, budget and measured
+  seconds.
+- **Activation is the §16 pin advance.** The judge is live at Core `main`; the
+  contract key and its enforcement activate when `CORE_ACTIONS_PIN` advances
+  to a commit `main` contains (§34), so a budget cannot be declared before the
+  workflow enforces it. A consumer declares its budget only after that pin
+  advance.
+
+Tests: `tests/workflows/test_pr_expense_guard.py` `BudgetedFullSuiteTests`,
+`tests/repo_execution/test_contract.py` `TestBudgetTests`,
+`tests/repo_execution/test_stamp.py`, `tests/repo_execution/test_facade.py`,
+`tests/workflows/test_signal_law_failures.py` `BudgetedPhaseTests`.
