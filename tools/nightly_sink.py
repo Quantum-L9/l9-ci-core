@@ -62,6 +62,8 @@ ISSUE_TITLE = "Nightly findings (Core central scan)"
 ISSUE_MARKER = "<!-- l9-nightly-findings -->"
 SNAPSHOT = re.compile(r"<!-- l9-nightly-snapshot (\{[^}]*\}) -->")
 SNAPSHOT_SCHEMA = "l9.nightly-findings-snapshot/v1"
+#: GitHub refuses an issue body longer than this many characters (HTTP 422).
+ISSUE_BODY_LIMIT = 65_536
 LEDGER_SCHEMA = "l9.finding-waivers/v1"
 LEDGER_KEYS = frozenset(
     {
@@ -588,6 +590,7 @@ def render(
     audited = dependencies.get("status", "not_applicable") != "not_applicable"
     if audited:
         lines[7:7] = [_dependency_count(dependencies)]
+    header = len(lines)
     if verdict["new"]:
         lines += ["### New", ""]
         lines += [_alert_line(n, alerts[n]) for n in verdict["new"]]
@@ -612,8 +615,56 @@ def render(
         lines.append("")
     if audited:
         lines += _dependency_section(dependencies, audit)
-    lines.append(_snapshot_line(night, commit, verdict))
-    return "\n".join(lines) + "\n"
+    snapshot = _snapshot_line(night, commit, verdict)
+    body = "\n".join([*lines, snapshot]) + "\n"
+    if len(body) <= ISSUE_BODY_LIMIT:
+        return body
+    return _bounded(lines[:header], lines[header:], snapshot, repository, run_url)
+
+
+def _bounded(
+    header: Sequence[str],
+    listing: Sequence[str],
+    snapshot: str,
+    repository: str,
+    run_url: str,
+) -> str:
+    """A body within GitHub's limit: the listing is cut, the snapshot never is.
+
+    The header and the snapshot are kept whole, so the next night's ratchet
+    reads exactly the snapshot an unbounded body would carry. The listing is
+    cut at a line, and a marker names how many of its entries were left out
+    and where the full set is. If the header and snapshot alone do not fit,
+    no body is written at all: a partial snapshot would corrupt the ratchet.
+    """
+    entries = sum(1 for line in listing if line.startswith("- "))
+    widest = _omitted_marker(entries, repository, run_url)
+    fixed = len("\n".join([*header, "", widest, "", snapshot]) + "\n")
+    if fixed > ISSUE_BODY_LIMIT:
+        raise SinkError(
+            f"the nightly snapshot does not fit an issue body: with the summary "
+            f"it is {fixed} characters, over GitHub's {ISSUE_BODY_LIMIT}-character "
+            "limit; nothing was posted"
+        )
+    budget = ISSUE_BODY_LIMIT - fixed
+    kept: list[str] = []
+    for line in listing:
+        if len(line) + 1 > budget:
+            break
+        kept.append(line)
+        budget -= len(line) + 1
+    omitted = entries - sum(1 for line in kept if line.startswith("- "))
+    marker = _omitted_marker(omitted, repository, run_url)
+    return "\n".join([*header, *kept, "", marker, "", snapshot]) + "\n"
+
+
+def _omitted_marker(omitted: int, repository: str, run_url: str) -> str:
+    return (
+        f"_Listing truncated to GitHub's {ISSUE_BODY_LIMIT}-character issue-body "
+        f"limit: {omitted} entries omitted. The full set is in code scanning "
+        f"(https://github.com/{repository}/security/code-scanning) and in the "
+        f"run {run_url or 'n/a'}._"
+    )
 
 
 def _dependency_count(dependencies: Mapping[str, Any]) -> str:
@@ -758,12 +809,13 @@ def report(
             + ". No live entry of the central finding-waiver ledger covers it. "
             f"Run: {run_url or 'n/a'}"
         )
-        status, _ = transport(
+        status, response = transport(
             "POST", f"/repos/{repository}/issues/{number}/comments", {"body": note}
         )
         if status != 201:
             raise SinkError(
-                f"cannot record the ratchet on issue #{number} (HTTP {status})"
+                f"cannot record the ratchet on issue #{number} "
+                f"({_refusal(status, response)})"
             )
     return {"issue": number, **verdict}
 
@@ -780,17 +832,75 @@ def _upsert_issue(
             "POST", f"/repos/{repository}/issues", {"title": ISSUE_TITLE, "body": body}
         )
         if status != 201 or not isinstance(response, dict):
-            raise SinkError(f"cannot open the rolling issue (HTTP {status})")
+            raise SinkError(
+                f"cannot open the rolling issue ({_refusal(status, response)})"
+            )
         return int(response["number"])
     number = int(issue["number"])
-    status, _ = transport(
+    status, response = transport(
         "PATCH",
         f"/repos/{repository}/issues/{number}",
         {"title": ISSUE_TITLE, "body": body, "state": "open"},
     )
     if status != 200:
-        raise SinkError(f"cannot update issue #{number} (HTTP {status})")
+        raise SinkError(f"cannot update issue #{number} ({_refusal(status, response)})")
     return number
+
+
+#: Token shapes GitHub issues (classic, fine-grained, App, OAuth, refresh) and
+#: an Authorization value: never echoed from a response into the job log.
+SECRET = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})"
+    r"|\b(?:bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}",
+    re.IGNORECASE,
+)
+REFUSAL_FIELD = 300
+REFUSAL_ERRORS = 5
+
+
+def _excerpt(value: Any) -> str:
+    """One field of a refusal: secrets redacted first, then bounded."""
+    text = SECRET.sub(
+        "[redacted]", value if isinstance(value, str) else json.dumps(value)
+    )
+    text = " ".join(text.split())
+    return text if len(text) <= REFUSAL_FIELD else text[:REFUSAL_FIELD] + "…"
+
+
+def _refusal(status: int, response: Any) -> str:
+    """``HTTP <status>`` and GitHub's own reason: its message and errors.
+
+    GitHub explains a refusal in the response body; without it a 422 cannot
+    be told apart from another. Each field is bounded and token-shaped strings
+    are redacted, so the excerpt is safe to log and never long.
+    """
+    parts = _reason_parts(response)
+    return f"HTTP {status}" + (f": {'; '.join(parts)}" if parts else "")
+
+
+def _reason_parts(response: Any) -> list[str]:
+    """The excerpted fields of a refusal body: message first, then errors."""
+    if not isinstance(response, Mapping):
+        return [_excerpt(response)] if response else []
+    parts = [_excerpt(response["message"])] if response.get("message") else []
+    errors = _error_list(response.get("errors"))
+    parts += [_excerpt(_error_detail(error)) for error in errors[:REFUSAL_ERRORS]]
+    if len(errors) > REFUSAL_ERRORS:
+        parts.append(f"{len(errors) - REFUSAL_ERRORS} more errors")
+    return parts
+
+
+def _error_list(errors: Any) -> list[Any]:
+    if isinstance(errors, list):
+        return errors
+    return [errors] if errors else []
+
+
+def _error_detail(error: Any) -> Any:
+    """An error entry's own message when it has one, else the whole entry."""
+    if isinstance(error, Mapping) and error.get("message"):
+        return error["message"]
+    return error
 
 
 def _ratchet_notes(
