@@ -2369,10 +2369,14 @@ def _keeps_verdict_under_budget(hit: _Hit) -> bool:
 # ── Provenance under a budget ───────────────────────────────────────────────
 # A budget bounds how long the required phase runs, never where its code comes
 # from. Under a budget the phase's recipes (its target and every make target
-# they reach) and the shell scripts they run are read once more for code that
-# is run or loaded from outside the revision; each such command keeps a
-# failing UNKNOWN_SCRIPT. This runs only under a budget, so the judge's output
-# without one is unchanged.
+# they reach), the shell functions of the makefiles it reads, and the shell
+# scripts they run are read once more for code that is run or loaded from
+# provably outside the revision: an absolute path, a home-rooted path, a
+# literal `..` past it or a symlink leaving it; code fetched by git or
+# downloaded; code piped or found into a shell. Each keeps a failing
+# UNKNOWN_SCRIPT. A path rooted at any other variable is undecidable and is
+# accepted as phase content. This runs only under a budget, so the judge's
+# output without one is unchanged.
 _PROVENANCE_DEPTH = 8
 _SHELL_NAMES = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 _INTERPRETERS = frozenset(
@@ -2381,19 +2385,42 @@ _INTERPRETERS = frozenset(
 _COMPOUND_WORDS = frozenset(
     {"do", "then", "else", "if", "elif", "while", "until", "!", "{", "(", "time"}
 )
-_PASS_THROUGH = frozenset({"sudo", "nohup", "exec", "nice", "xargs"})
+# Wrappers that run the command after them; each maps to the options that take
+# a value, and how many leading operands belong to the wrapper itself.
+_WRAPPERS: Mapping[str, tuple[frozenset[str], int]] = {
+    "sudo": (frozenset({"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t"}), 0),
+    "nohup": (frozenset(), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "ionice": (frozenset({"-c", "-n", "-p", "-P", "-u"}), 0),
+    "stdbuf": (frozenset({"-i", "-o", "-e"}), 0),
+    "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), 1),
+    "setsid": (frozenset(), 0),
+    "chrt": (frozenset(), 1),
+    "taskset": (frozenset(), 1),
+}
+# Git subcommands that bring code that is not in the revision.
+_GIT_FETCHES = frozenset({"clone", "submodule", "fetch", "pull"})
+_DOWNLOADERS = frozenset({"curl", "wget"})
 # A path rooted at the home directory: ~, $HOME, ${HOME} or $(HOME). Any
 # other variable root is undecidable, so it is accepted as phase content.
 _HOME_ROOTED = re.compile(r"^(?:~|\$(?:HOME|\{HOME\}|\(HOME\)))(?:/|$)")
 _MAKE_WORDS = frozenset({"make", "gmake", "$(MAKE)", "${MAKE}", "$MAKE"})
-# Fetch-and-execute: a download piped into, substituted into, or evaluated by
-# an interpreter.
+# A pipe into a bare shell: whatever flows down the pipe is run as code.
+_PIPE_INTO_SHELL = re.compile(
+    r"\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env\s+)?(?:ba|da|z|k)?sh\b\s*(?:-s\b)?\s*"
+    r"(?:$|[;&|)])"
+)
+# Fetch-and-execute: a download piped (through any stages) into, substituted
+# into, or evaluated by an interpreter.
 _FETCH_EXECUTE = re.compile(
-    r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:env\s+)?"
-    r"(?:ba|da|z|k)?sh\b|\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?"
-    r"(?:python3?|node|perl|ruby)\b|<\(\s*(?:curl|wget)\b|"
+    r"\b(?:curl|wget)\b.*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env\s+)?"
+    r"(?:(?:ba|da|z|k)?sh|python3?|node|perl|ruby)\b|<\(\s*(?:curl|wget)\b|"
     r"\beval\b[^;&|]*\$\(\s*(?:curl|wget)\b"
 )
+# A quoted literal inside interpreter code (`python3 -c "...'/abs/x.py'..."`).
+_QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)\"""")
+_MAKE_SHELL_ASSIGNMENT = re.compile(r"^[A-Za-z0-9_.-]+\s*!=\s*(.*)$")
 
 
 def _provenance_hits(root: Path, phase: str) -> list[_Hit]:
@@ -2419,28 +2446,62 @@ def _make_option_value(words: list[str], index: int) -> tuple[str, str, int] | N
     return None
 
 
+def _unwrap(words: list[str]) -> list[str]:
+    """Drop one wrapper (``timeout 60``, ``nice -n 5``, ``sudo -E``) and its
+    own options and operands, leaving the command it runs."""
+
+    value_options, operands = _WRAPPERS[words[0]]
+    rest = words[1:]
+    while rest and rest[0].startswith("-") and rest[0] != "--":
+        rest = rest[2:] if rest[0] in value_options else rest[1:]
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    return rest[operands:]
+
+
 def _provenance_command(words: list[str]) -> list[str]:
-    """Drop compound keywords, pass-through wrappers, make recipe prefixes
-    (``@ - +``) and environment assignments before the command word."""
+    """Drop compound keywords, subshell parentheses, wrappers, make recipe
+    prefixes (``@ - +``) and environment assignments before the command."""
 
     while words:
         head = words[0]
-        if head in _COMPOUND_WORDS or head in _PASS_THROUGH:
+        if head in _COMPOUND_WORDS:
             words = words[1:]
-            continue
-        bare = head.lstrip("@-+") if head != "-" else head
-        if _ASSIGNMENT.match(bare):
+        elif head in _WRAPPERS:
+            words = _unwrap(words)
+        elif head.startswith("(") and head != "(":
+            words = [head.lstrip("("), *words[1:]]
+        elif head != "-" and head.lstrip("@-+") != head:
+            words = [head.lstrip("@-+"), *words[1:]]
+        elif _ASSIGNMENT.match(head):
             words = words[1:]
-            continue
-        if bare != head:
-            words = [bare, *words[1:]]
-            continue
-        break
+        else:
+            break
     return words
 
 
 def _operands(words: list[str]) -> list[str]:
     return [word for word in words if not word.startswith("-")]
+
+
+def _make_shell_calls(text: str) -> list[str]:
+    """Every ``$(shell ...)`` body and ``VAR != ...`` command in a makefile."""
+
+    calls: list[str] = []
+    start = text.find("$(shell ")
+    while start != -1:
+        depth = 0
+        for index in range(start + 1, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            if depth == 0:
+                calls.append(text[start + len("$(shell ") : index])
+                break
+        start = text.find("$(shell ", start + 1)
+    for line in text.splitlines():
+        assignment = _MAKE_SHELL_ASSIGNMENT.match(line.strip())
+        if assignment:
+            calls.append(assignment.group(1))
+    return calls
 
 
 class _ProvenanceScan:
@@ -2449,12 +2510,21 @@ class _ProvenanceScan:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.inside = root.resolve()
-        self.targets, _variables = _parse_make_tree(root / "Makefile")
+        self.read: list[Path] = []
+        self.targets, _variables = _parse_make_tree(root / "Makefile", self.read)
         self.found: list[_Hit] = []
         self.visited: set[str] = set()
         self.scripts: set[Path] = set()
+        self.downloaded = False
 
     def run(self, phase: str) -> list[_Hit]:
+        for makefile in dict.fromkeys(self.read):
+            try:
+                text = makefile.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for call in _make_shell_calls(text):
+                self.scan(call, "", 0, make_recipe=True)
         self.walk_target(phase)
         return self.found
 
@@ -2462,6 +2532,9 @@ class _ProvenanceScan:
         hit = _Hit("UNKNOWN_SCRIPT", f"{what} {_ESCAPES}")
         if hit not in self.found:
             self.found.append(hit)
+
+    def outside(self, path: str, directory: str) -> bool:
+        return _leaves_revision(path, directory, self.root)
 
     def walk_target(self, name: str) -> None:
         if name in self.visited or name not in self.targets:
@@ -2480,10 +2553,21 @@ class _ProvenanceScan:
         for line in _join_continuations(stripped.splitlines()):
             if make_recipe:
                 line = line.replace("$$", "$")
-            if _FETCH_EXECUTE.search(line):
-                self.escape("fetch-and-execute")
+            self.check_line(line, directory)
             for statement in _split_statements(line):
                 self.check(_tokenize(statement), directory, depth)
+
+    def check_line(self, line: str, directory: str) -> None:
+        """Pipes: a download or outside code flowing into a shell."""
+
+        if _FETCH_EXECUTE.search(line):
+            self.escape("fetch-and-execute")
+        elif _PIPE_INTO_SHELL.search(line) and any(
+            self.outside(word, directory)
+            for word in _tokenize(line)
+            if "/" in word or word.startswith(("~", ".."))
+        ):
+            self.escape("code piped into a shell")
 
     def follow(self, path_word: str, directory: str, depth: int) -> None:
         """Read a script the phase runs, in its caller's working directory."""
@@ -2493,7 +2577,11 @@ class _ProvenanceScan:
         if not path.is_relative_to(self.inside):
             self.escape(path_word)
             return
-        if path in self.scripts or not path.is_file():
+        if not path.is_file():
+            if self.downloaded:
+                self.escape("fetch-and-execute")
+            return
+        if path in self.scripts:
             return
         self.scripts.add(path)
         try:
@@ -2523,6 +2611,8 @@ class _ProvenanceScan:
             "source": self.check_source,
             ".": self.check_source,
             "git": self.check_git,
+            "find": self.check_find,
+            **dict.fromkeys(_DOWNLOADERS, self.check_download),
         }
         handler = handlers.get(command, self.check_execution)
         handler(command, rest, directory, depth)
@@ -2543,15 +2633,36 @@ class _ProvenanceScan:
     def check_git(
         self, _command: str, rest: list[str], _directory: str, _depth: int
     ) -> None:
-        if "clone" in rest:
-            self.escape("git clone")
+        fetched = _GIT_FETCHES.intersection(_operands(rest))
+        if fetched:
+            self.escape(f"git {sorted(fetched)[0]}")
+
+    def check_download(
+        self, command: str, _rest: list[str], _directory: str, _depth: int
+    ) -> None:
+        # A download is code from outside only once something runs it; a
+        # script run later that the revision does not hold is that code.
+        del command
+        self.downloaded = True
+
+    def check_find(
+        self, _command: str, rest: list[str], directory: str, _depth: int
+    ) -> None:
+        if not {"-exec", "-execdir", "-ok", "-okdir"}.intersection(rest):
+            return
+        for word in rest:
+            if word.startswith("-"):
+                break
+            if self.outside(word, directory):
+                self.escape(f"find {word} -exec")
+                return
 
     def check_cd(
         self, command: str, rest: list[str], directory: str, _depth: int
     ) -> None:
         operands = _operands(rest)
         place = operands[0] if operands else "~"
-        if _leaves_revision(place, directory):
+        if self.outside(place, directory):
             self.escape(f"{command} {place}")
 
     def check_source(
@@ -2560,7 +2671,7 @@ class _ProvenanceScan:
         operands = _operands(rest)
         if not operands:
             return
-        if _leaves_revision(operands[0], directory):
+        if self.outside(operands[0], directory):
             self.escape(f"{command} {operands[0]}")
         else:
             self.follow(operands[0], directory, depth)
@@ -2572,7 +2683,7 @@ class _ProvenanceScan:
             placed = _make_option_value(rest, index)
             if placed is not None:
                 option, value, consumed = placed
-                if _leaves_revision(value, directory):
+                if self.outside(value, directory):
                     self.escape(f"make {option} {value}")
                 index += consumed
                 continue
@@ -2586,7 +2697,7 @@ class _ProvenanceScan:
     def check_execution(
         self, command: str, rest: list[str], directory: str, depth: int
     ) -> None:
-        if _leaves_revision(command, directory):
+        if self.outside(command, directory):
             self.escape(command)
         elif "/" in command and "$" not in command:
             self.follow(command, directory, depth)
@@ -2596,26 +2707,48 @@ class _ProvenanceScan:
     def check_interpreter(
         self, command: str, rest: list[str], directory: str, depth: int
     ) -> None:
-        operands = _operands(rest)
         name = command.rsplit("/", 1)[-1]
         is_shell = name in _SHELL_NAMES
-        if is_shell and "-c" in rest:
-            index = rest.index("-c")
-            if index + 1 < len(rest):
-                self.scan(rest[index + 1], directory, depth + 1, make_recipe=False)
+        code = _inline_code(rest)
+        if code is not None:
+            if is_shell:
+                self.scan(code, directory, depth + 1, make_recipe=False)
+            else:
+                self.check_inline_code(name, code, directory)
             return
-        if "-m" in rest or "-e" in rest or not operands:
+        operands = _operands(rest)
+        if "-m" in rest or not operands:
             return
         script = operands[0]
-        if _leaves_revision(script, directory):
+        if self.outside(script, directory):
             self.escape(f"{name} {script}")
-        elif is_shell and "$" not in script:
+        elif "$" not in script and (is_shell or self.downloaded):
             self.follow(script, directory, depth)
 
+    def check_inline_code(self, name: str, code: str, directory: str) -> None:
+        """Path literals in ``-c``/``-e`` code that provably leave the revision."""
 
-def _leaves_revision(path: str, directory: str) -> bool:
+        for match in _QUOTED_LITERAL.finditer(code):
+            literal = match.group(1) or match.group(2) or ""
+            if "/" in literal and self.outside(literal, directory):
+                self.escape(f"{name} -c {literal}")
+                return
+
+
+def _inline_code(rest: list[str]) -> str | None:
+    """The code of ``-c CODE`` / ``-e CODE``, if the interpreter is given any."""
+
+    for flag in ("-c", "-e"):
+        if flag in rest:
+            index = rest.index(flag)
+            return rest[index + 1] if index + 1 < len(rest) else ""
+    return None
+
+
+def _leaves_revision(path: str, directory: str, root: Path | None = None) -> bool:
     """Whether ``path`` (from ``directory``) provably names a place outside
-    the revision: absolute, home-rooted, or a literal ``..`` past it.
+    the revision: absolute, home-rooted, a literal ``..`` past it, or (given
+    ``root``) a symlink that resolves outside it.
 
     A path rooted at any other variable is undecidable and does not count:
     only its literal segments before the first variable are judged.
@@ -2633,7 +2766,11 @@ def _leaves_revision(path: str, directory: str) -> bool:
     if not literal:
         return False
     normal = posixpath.normpath(posixpath.join(directory or ".", *literal))
-    return normal == ".." or normal.startswith("../")
+    if normal == ".." or normal.startswith("../"):
+        return True
+    if root is None:
+        return False
+    return not (root / normal).resolve().is_relative_to(root.resolve())
 
 
 def _first_recipe_line(
