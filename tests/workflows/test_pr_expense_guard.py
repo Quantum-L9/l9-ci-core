@@ -1463,5 +1463,51 @@ class A1BudgetAuditTests(unittest.TestCase):
                 )
 
 
+class A1BudgetReauditTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 re-audit A1 of PR #381 at 90be6ca.
+
+    The fix keeps "escapes the revision" findings under a budget, but the
+    judge words two out-of-revision findings differently ("is not in the
+    revision"), so code run from outside the revision still passes as
+    BUDGETED_FULL.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "repo"
+        self.root.mkdir()
+        outside = Path(self._tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "run.mjs").write_text("console.log('ok')\n", encoding="utf-8")
+        (outside / "vitest.config.mjs").write_text(
+            "export default {}\n", encoding="utf-8"
+        )
+        (self.root / "ops").mkdir()
+        (self.root / "ops" / "run.mjs").symlink_to(outside / "run.mjs")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a1_budget_never_admits_node_or_vitest_code_outside_the_revision(
+        self,
+    ) -> None:
+        # _walk_budgeted_phase: "code run from outside the revision (a relative
+        # path or a symlink that leaves it)" keeps its verdict under a budget.
+        recipes = (
+            "node ../outside/run.mjs",
+            "node ops/run.mjs",
+            "npx vitest run --config ../outside/vitest.config.mjs",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                _consumer(self.root, _repo_mk(recipe))
+                unbudgeted = judge(self.root)
+                self.assertEqual("UNKNOWN_SCRIPT", unbudgeted.status, unbudgeted)
+                _consumer(self.root, _repo_mk(recipe), budget=60)
+                decision = judge(self.root)
+                self.assertNotEqual("BUDGETED_FULL", decision.status, decision)
+                self.assertEqual(1, decision.exit_code, decision)
+
+
 if __name__ == "__main__":
     unittest.main()
