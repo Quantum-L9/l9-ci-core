@@ -1,0 +1,71 @@
+# spike(PIN-2): DO NOT MERGE. A throwaway probe for the CTO (campaign
+# ci-core-analyze-01, PIN-2-SPIKE). It records what github.workflow_sha,
+# github.workflow_ref and job.workflow_sha are on a pull_request in Core, and
+# whether a Core action checked out at the workflow revision runs as a local
+# `uses: ./...` from inside the workspace and from outside it (RUNNER_TEMP).
+name: spike-pin2
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Record the workflow identity
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
+          EVENT_SHA: ${{ github.sha }}
+          EVENT_REF: ${{ github.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          for name in WORKFLOW_SHA WORKFLOW_REF JOB_WORKFLOW_SHA JOB_WORKFLOW_REF EVENT_SHA EVENT_REF HEAD_SHA; do
+            echo "PIN2 ${name}=${!name}"
+          done
+          echo "PIN2 GITHUB_WORKSPACE=${GITHUB_WORKSPACE}"
+          echo "PIN2 RUNNER_TEMP=${RUNNER_TEMP}"
+
+      - name: Check Core out at the workflow revision, inside and outside the workspace
+        env:
+          CORE_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          for core in "${GITHUB_WORKSPACE}/.l9-core-actions" "${RUNNER_TEMP}/pin2-core"; do
+            git init -q "${core}"
+            git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+            git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}"
+            git -C "${core}" checkout -q --detach FETCH_HEAD
+            echo "PIN2 checkout ${core} HEAD=$(git -C "${core}" rev-parse HEAD)"
+          done
+          echo "PIN2 workspace status after the inside checkout:"
+          git -C "${GITHUB_WORKSPACE}" status --porcelain --untracked-files=normal || echo "PIN2 workspace is not a git checkout"
+          ls -la "${GITHUB_WORKSPACE}"
+
+      - id: inside
+        name: Local action from a checkout inside the workspace
+        continue-on-error: true
+        uses: ./.l9-core-actions/.github/actions/resolve-consumer-metadata
+
+      - id: outside
+        name: Local action from a checkout outside the workspace (RUNNER_TEMP)
+        continue-on-error: true
+        uses: ./../../_temp/pin2-core/.github/actions/resolve-consumer-metadata
+
+      - name: Record the outcomes
+        if: always()
+        env:
+          INSIDE: ${{ steps.inside.outcome }}
+          INSIDE_PRESENT: ${{ steps.inside.outputs.present }}
+          OUTSIDE: ${{ steps.outside.outcome }}
+          OUTSIDE_PRESENT: ${{ steps.outside.outputs.present }}
+        run: |
+          echo "PIN2 inside outcome=${INSIDE} present=${INSIDE_PRESENT}"
+          echo "PIN2 outside outcome=${OUTSIDE} present=${OUTSIDE_PRESENT}"
