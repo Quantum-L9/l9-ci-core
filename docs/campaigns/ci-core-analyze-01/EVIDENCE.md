@@ -75,6 +75,7 @@ its own canary evidence, because each can change another consumer's verdict.
 | F2 | `curl … \| bash` passes the judge **without** a budget on `main` (found by the L1 auditor) | pre-existing gap; L1 leaves the no-budget path unchanged | lane: fetch-and-execute fails without a budget too; canary (verdicts can change) |
 | F3 | under a budget the judge does not see network I/O: `curl`/`wget` to a file only marks a download (`check_download`), and JavaScript/Python test code is never read (`check_interpreter` follows shell scripts only). Measured at `4d35a36`: `curl … -o s.json && node t.js` and `node t.js` calling `fetch()` → `BUDGETED_FULL` exit 0 with a budget; `UNKNOWN_SCRIPT` exit 1 without (same as `main`) | a static judge cannot see it; the faithful fix is runtime | operator decision: run the budgeted test phase with network egress denied in `run-repository-verification` (and optionally fail a visible `curl`/`wget` under a budget); pin advance + canary |
 | F4 | Dependabot PRs on Cognitive.Engine.Graphs (#589, #590) fail the required check: run 46458438000 / job 141987731309 shows `L9_EXTERNAL_READ_TOKEN` empty (log line 375) while `L9_GITHUB_READ_TOKEN` is present (356/365/374); `checkout.py:136-148` falls back to the org token → `403` on `cryptoxdog/IB-Odoo_19` (379). Only declarer of an outside-org `.l9/external-checkout.json`: Cognitive.Engine.Graphs (indexed repos; others UNKNOWN) | not a Core code defect; the secret is absent from the Dependabot secret store | (A) operator/admin: add `L9_EXTERNAL_READ_TOKEN` to the org Dependabot secrets, scoped to CEG; (B) held lane [L3](lanes/L3-external-checkout-signal.md) only if (A) is declined |
+| F5 | nightly sink cannot open Cognitive.Engine.Graphs' rolling issue: run 46611383828 / job 142517315924 `nightly sink: cannot open the rolling issue (HTTP 422)` (`tools/nightly_sink.py:771-791` discards the response body); cause unproven (hypothesis: body > 65,536 chars) | Core sink defect in diagnosability at least | lane [L4](lanes/L4-sink-issue-body.md): log GitHub's body, bound the rendered body, keep the snapshot intact |
 
 ## E6 Proofs (CTO, the judge extracted with `git show` and run as `org-ci.yml` runs it)
 
@@ -168,3 +169,24 @@ Consumers with a budget injected: Cursor-Governance `943a7e7` (make-v2) →
   #374 (`reconcile --facade`) and #371 (registry receipt source pointer, member
   list unchanged). #375, #378, `b0b2e16` and the tool-ownership manifest are
   not in any pinned action Core's workflows use, so L2 does not activate them.
+
+## E12 Core nightly CI (2026-12-01, operator request via master)
+
+| Workflow (cron UTC) | Fired | Run | SHA | Result |
+|---|---|---|---|---|
+| Control plane attestation (17 4) | 04:31Z | 46576332338 | `70200aa6` | failure (also 11-29, 11-30) |
+| Core toolchain audit (17 5) | 05:29Z | 46583332405 | `63eda1b9` | success |
+| Core self supply chain (43 6) | 07:02Z | 46595115742 | `3ca063f6` | success |
+| Organization nightly plan and apply (17 7) | 07:32Z | 46599221411 | `3ca063f6` | success |
+| Nightly deep tests (17 7) | 07:35Z | 46599614397 | `3ca063f6` | success |
+| Nightly findings sink (47 8) | 08:55Z | 46611383828 | `3ca063f6` | failure, 5/5 consumer jobs (also 11-29, 11-30) |
+
+Failures predate #381. Attestation: ruleset 21895545
+`strict_required_status_checks_policy=False` (FAIL) and `L9_CONTROL_PLANE_TOKEN`
+unset (UNKNOWN immutable releases) — environment, operator. Sink: CodeQL SARIF
+refused on l9-ci-core and l9-ci-sdk because CodeQL default setup is enabled
+(the sink fails by name by design, `tools/nightly_sink.py` upload docstring) —
+environment, operator; Cursor-Governance 35 → 1703 and
+Enrichment.Inference.Engine 11 → 541 open findings over the accepted bar —
+consumer findings, ratchet working as designed; Cognitive.Engine.Graphs HTTP
+422 — F5.
