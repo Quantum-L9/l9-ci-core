@@ -10,6 +10,11 @@ This file is its retained, reviewable copy.
 | D1b | Scope boundaries | Unknown stays fail-closed; no allowlist; no per-repo exemption; no `.github`/facade/consumer edits; no tag cut without GATE | master brief NON-GOALS |
 | D2 | Approve the design in [LANE_MATRIX.md](LANE_MATRIX.md) and [lanes/L1](lanes/L1-budgeted-full-suite.md), with ceiling 120 s | **APPROVE** (ceiling 120 s), with conditions below | master `CTO ANSWER` 2026-12-01T02:07Z |
 
+| D2a | Is ADR 0003 part of L1? | No — dropped. `tests/governance/test_ci_runtime_invariants.py:162-183` admits exactly two Proposed ADRs bound to `L9-CI-CORE-001..006`; the record lives in AGENTS.md's dated section, `docs/repository-execution-runtime.md` and this file. | CTO, 2026-12-01T02:46Z (lane-local; no gate change) |
+| D2b | What does the budget timer cover? | Only the required test-phase `make <phase>` subprocess, including the make prerequisites it re-runs; never the separate setup/validate/check phases. | CTO, 2026-12-01T02:14Z |
+| D2c | Does a budget admit code from outside the revision? | No — a budget bounds time, never provenance. Under a budget a judged-phase recipe or followed script that runs or loads code from **provably** outside the revision keeps failing: a literal `..` escape, an absolute path, a `$HOME`/`$(HOME)`/`${HOME}`/`~` root, `cd`/`-C`/`-f`/`source`/`.`/exec of those, download-then-run, fetch-and-execute pipes. A path rooted at any other variable is undecidable and is accepted as phase content (the budget bounds it). | CTO 2026-12-01T03:50Z, narrowed 04:13Z after the real `.github` tree regressed on `$ORG_ROOT`/`$case_dir` |
+| D3 | Under a budget, may the judged test phase fetch code with git? | **STRICT** — `git clone/fetch/pull/submodule` keep failing under a budget. Accepting them would let any budgeted repository fetch and run remote code (EVIDENCE E8). `.github` instead moves its composer fetch into `repo-setup` and drops `repo-test`'s `repo-setup` prerequisite (shape V2), through its own CTO. | Operator via master `CTO ANSWER` 2026-12-01T04:38Z |
+
 ## D2 detail
 
 - Contract: optional `pr_test_budget_seconds` (integer, 1..`PR_TEST_BUDGET_CEILING_SECONDS`) in `l9.repo-execution/v2`.
