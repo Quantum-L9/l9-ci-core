@@ -54,6 +54,11 @@ jobs:
       # nearby ruff minor passes cleanly while checking a different file set.
       - name: toolchain conformance
         run: python tools/check_toolchain_versions.py
+      # Operator decision M13 PIN-1: .l9/sdk-compatibility.yaml default.revision
+      # is the one hand-written SDK revision; every mirror is rendered from it.
+      # A hand-edited mirror fails here, naming its path:line.
+      - name: SDK revision mirrors render the manifest
+        run: python tools/render_sdk_pins.py --check
       - name: ruff check
         run: python -m ruff check . --output-format=github
       - name: ruff format --check
