@@ -42,6 +42,7 @@ the squash commits on `main`.
 | #400 | PIN-1 | `d10967bc8e88d502958f231d882963975656fd9b` | `.l9/sdk-compatibility.yaml` is the only hand-written SDK revision; `tools/render_sdk_pins.py --check` in self-CI |
 | #401, #402, #405 | CI-CLASS | `1ff4d45a68c4ecf69eddd84779a61f94635c9a06`, `ed2797858fee8f8cbc60295d0ab38bd12b039b84`, `a599c1b5fb6bd376d267dcf4ea1f35b58b59b63e` | CI-CLASS spec, revisions 1–3 (spec only) |
 | #404 | SDK-ADVANCE-1 step 1 | `75d1c8d890d68063d7d29ecfd103d3ed7b73a95a` | SDK e460ae52 added to `supported`; default unchanged |
+| #403 | PIN-2a | `af950848cce38bf6b129cbad0ee107897f466340` | Org checkers accept `$/.github/actions/<name>` (zero usages) |
 
 ### Quantum-L9/l9-ci-sdk
 
@@ -49,20 +50,20 @@ the squash commits on `main`.
 |---|---|---|---|
 | #149 | L8a | `7de738e9d33193f2ca72bbd6f8de4d1b92f5011c` | Four routing/transport rules narrowed by code shape (in-process test clients) |
 | #150 | L8b | `79963fb4f4d2db47455cf410f7cda622d32cddff` | Restores the three raw-dict `ok:` cases deferred by the M5 exception |
+| #153 | SDK ROUTING-2 | `e9407b71054eca7d2c1c2fdef9e63e6dbf268a02` | gateclient-bypass-execute exempts a provable TestClient/ASGI receiver; hardcoded-peer-node-url exempts an `assert` comparand |
 | #152 | SDK rule case 1 | `e460ae520fb4a1d96bc50a08a79e680d9ed568fc` | `hardcoded-credential` ignores `secrets.`/`vars.` UPPER_SNAKE references (republish of #151, closed for gitleaks history) |
 
 ### Consumer outcome
 
 - After L9b, the first org-ci runs succeeded on CEG, EIE, Constellation.Gate and Cursor-Governance. All four ran with CORE_SHA `01a053cf` and actions from `cf7b7eba`.
 - org-ci provisions no SDK and runs no Semgrep. SDK 7de738e9 reaches consumers only through the nightly central scan and the sink.
+- EIE acceptance re-scan, run read-only at EIE main `717a1a08fc271ee1a549564b571051045fc7fdec` with SDK `e9407b71`: 24 → 11 blocking findings. All 13 accepted candidates are gone. What remains is the 4 TRUE hardcoded-credential findings, which EIE fixes in code, and the 7 refused findings (section 4).
 - CEG acceptance re-scan (lane l-semgrep-ceg): CEG main `73bce660` dropped from 31 to 2 blocking findings. Both are the L6-held hits (section 4).
 
 ## 3. Open PRs at hand-off
 
 | PR | 40-char head | CI | Audit | Next step |
 |---|---|---|---|---|
-| l9-ci-core#403 (PIN-2a: checkers accept `$/`, zero usages) | `50210d5abee63b84825dae949374c65fe5235e63` | green, 148 success, 0 behind | PASS at this head (independent auditor) | Ready line sent 2026-12-01 23:4xZ; the master merges it. |
-| l9-ci-sdk#153 (SDK ROUTING-2: EIE false positives) | `a01f98d708c30ce870ce7ba44f9a343f55268ac5` | green, 28 success, 0 behind | PASS at this head (independent auditor) | Ready line sent 2026-12-01 23:4xZ. After the merge, re-scan EIE and notify the EIE CTO (section 6). |
 | l9-ci-core#399 (PIN-2 spike, DO NOT MERGE) | `2c94b520ebd1dc903b91ff6bf8c2b7c455affb7b` | red by design | n/a | CLOSED 2026-12-01 with a comment pointing here (findings: sections 5 and 7). |
 | l9-ci-core#386 (dependabot: coverage 7.17.3 → 7.17.5) | `d526589334328dfefc6d505dda7ed8ba12eb2ae6` | 25 success, 25 skipped, 1 neutral (CodeQL) | not triaged | Triage as a dependency PR. Not part of this campaign. |
 
@@ -81,7 +82,14 @@ Not open:
 
 ## 5. Lanes not started, with the exact next action
 
-- **PIN-2b** (do not start without a new master assignment). It is the conversion half of operator decision M14 (`$/`); PIN-2a (#403) must be on `main` first. It is a new PR from `main` and carries:
+- **FIRST NEXT ACTION: advance Core's SDK to l9-ci-sdk main `e9407b71054eca7d2c1c2fdef9e63e6dbf268a02`.**
+  - Why: SDK main has moved past the admitted e460ae52 (#153 merged after #404). Consumers' nightly scan gets the #152 credential fix and the #153 routing fix only through this advance.
+  - Method, as in SDK-ADVANCE-1 option A:
+    1. Add `e9407b71` to `supported` in `.l9/sdk-compatibility.yaml`. Its requirements are byte-identical to 7de738e9 (checked); give it a dated comment naming sdk#150, #152 and #153. Do not move the default.
+    2. Move the default and run `python tools/render_sdk_pins.py`. This goes WITH the PIN-2b conversion, because the pinned provision-sdk admits only what its own manifest lists.
+  - Do NOT move the default alone: every consumer's nightly scan would fail with "sdk-revision is not listed".
+
+- **PIN-2b** (do not start without a new master assignment). It is the conversion half of operator decision M14 (`$/`); PIN-2a (#403) is on `main` (`af950848`), so the conversion is no longer blocked by the org checkers. It is a new PR from `main` and carries:
   - every Core action reference inside Core's OWN workflows converted to `$/.github/actions/<name>`: org-ci.yml, central-semgrep.yml, nightly-sink.yml, analyze-semgrep.yml and the rest. The promotion-canary head and base legs keep explicit SHA pins, through the reduced advance tool;
   - `tools/advance_core_action_pins.py` and `tools/check_core_pin_ancestry.py` reduced to the workflows that still pin by SHA, with their tests;
   - fixes for the defects the auditor found on the first build:
@@ -89,7 +97,7 @@ Not open:
     - `tools/ci_runtime_invariants.py` L9_CI_CORE_003;
     - `publish-analysis.yml:35` and `publish-sarif.yml:32`: their `sdk-revision` input defaults go into the render set;
     - Sonar S5850 at `tools/promotion_canary.py:962` and S3776 at `validate_release.py:202`;
-  - the SDK default moved to `e460ae520fb4a1d96bc50a08a79e680d9ed568fc`, with `python tools/render_sdk_pins.py`;
+  - the SDK default moved to the newest admitted SDK (now `e9407b71`, after the first next action), with `python tools/render_sdk_pins.py`;
   - the master's conditions (a) to (e) from 2026-12-01 22:16Z:
     - (a) per workflow, a real run proving `$/` resolves to Core at the running commit, in each trigger context (schedule, workflow_call, workflow_dispatch). Anything not provable by a run stays SHA-pinned and is listed;
     - (b) the nightly evidence records the Core and SDK revisions it ran;
@@ -110,13 +118,8 @@ Not open:
 
 ## 6. Status at publication
 
-- #403 and l9-ci-sdk#153 both passed independent audit at the heads in
-  section 3, and their ready lines went to the master before this brief.
-- The EIE acceptance re-scan after #153 merges uses the recipe in section 6a.
-  If it has not run by the time you read this, it is the next action:
-  - expected: up to 13 fewer blocking findings at EIE main;
-  - the 7 refused findings (section 4) stay;
-  - the 4 TRUE hardcoded-credential findings are EIE's to fix in code.
+- #403 and l9-ci-sdk#153 passed independent audit and were merged by the master at 23:41Z.
+- The EIE acceptance re-scan ran (section 2), and the EIE CTO was notified.
 - Builder A's two test conflicts were resolved without a ruling or a test edit:
   - the actionlint ignore scope was fixed by auditor commit `0d8bc606`;
   - the canary-leg conflict was settled by the master's ruling that head and
@@ -168,7 +171,7 @@ after the last `decisions.json` write:
 
 | Agent | Session | Last lane | Final state | Archived |
 |---|---|---|---|---|
-| builder A | session_013kCcgL3yNz1knTXgAVd41d | PIN-2a (#403) | stood down; no local-only work. The 2b build `ee337f84` is in #403's branch history on GitHub (`agent/claude/pin-2-self-reference`) | after #403 merges |
+| builder A | session_013kCcgL3yNz1knTXgAVd41d | PIN-2a (#403) | stood down; no local-only work. The first 2b build is commit `ee337f84e234d9561d6e59062e8d024008a2f3ce`. The branch was deleted after #403 merged; the commit is still fetchable by SHA and through `refs/pull/403/head` history. Treat it as reference only, since it predates the defect list in section 5 | after CONTINGENT DONE |
 | builder B | session_013kCcgPDWh1bYNL6Nw6qTkR | SDK-ADVANCE step 1 (#404), CI-CLASS rev 3 (#405) | done; local commit `96563daa` (superseded render attempt, unpushed by design) | yes, 23:05Z |
 | builder C | session_013kCcgKZEVHrFQB29xBzmre | PIN-INV, MQ-FACTS, CI-CLASS spec (#401/#402), ROUTING-2 build (l9-ci-sdk#153) | done, no unpushed work | yes, 23:05Z |
 | auditor | session_013kCcgLURJKLqwVqvA9hxom | AUDIT-153 PASS, AUDIT-403 PASS, #406 closed | stood down. The PIN-2b tests are LOCAL ONLY at l9-ci-core `agent/claude/pin-2b-tests` @ `33d1b0b4` (commits `5100483c`, merge `3cbd3087`, `a7612568`, `33d1b0b4`); a redundant backup is at `agent/claude/pin-2b-on-403` @ `16c805da`. Historical only: l9-ci-sdk `agent/claude/l8-sdk-routing-narrowing` @ `57e13bf` (superseded by sdk#149/#150) and `audit/390-5ff6082` (= merged #390) | after CONTINGENT DONE confirmation |
