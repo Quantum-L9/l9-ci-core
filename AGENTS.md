@@ -2266,3 +2266,51 @@ directive after the operator decides on the per-consumer canary verdicts.
   workflows, the canary re-rendered, in one PR. If any consumer has declared
   `pr_test_budget_seconds` by then, that consumer removes the field **first**;
   otherwise the rolled-back contract rejects the key as unsupported.
+
+## 57. The §16 pin advance to cf7b7eb, SDK 7de738e9 (2026-12-01) — campaign ci-core-analyze-01 L9b
+
+Every Core composite-action pin at `626a7440d465ef5b04667b366049f5d437ca05fa`
+advances to `cf7b7ebac07f9bc26e73123e27ddc8cebb898858`, the merge commit of
+#395 (L9a) on `main` (§16, §34). The scan's SDK fallback moves with them, from
+`4a887396990a59ffb4a7108790b2fa1005c7865d` to
+`7de738e9d33193f2ca72bbd6f8de4d1b92f5011c` (l9-ci-sdk#149, L8a). This is the
+second of the two promotion steps (§43); L9a was the first. It was built for
+evidence (operator decision M5): it merges only on the master's directive,
+after the operator decides on the per-consumer canary verdicts.
+
+- **Rewritten:**
+  - `org-ci.yml` and `central-semgrep.yml`, by
+    `python3 tools/advance_core_action_pins.py --workflow <file>
+    cf7b7ebac07f9bc26e73123e27ddc8cebb898858`; `--check` passes on both and
+    on `nightly-sink.yml`.
+  - The one `626a744` pin in `analyze-semgrep.yml` (`install-semgrep`). Its
+    `a0c7178` and `44d85a6` pins are older and stay as they are, as in §56.
+  - The `sdk-revision` fallback in `central-semgrep.yml`.
+  - `nightly-sink.yml` (`python3 tools/nightly_sink.py render`) and
+    `promotion-canary.yml` (`python3 tools/promotion_canary.py render`),
+    re-rendered. The canary's head leg carries the new pins and the new
+    fallback; its base leg keeps `main`'s `626a744` and `4a887396`, by
+    design.
+- **Activated:** the only change under the pinned actions since `626a744`
+  is #395, the `provision-sdk` manifest that admits SDK `7de738e9` by
+  default. Through it, consumers receive the SDK delta from `4a887396` to
+  `7de738e9`:
+  - #149 (L8a): four routing and transport rules narrowed by code shape;
+  - #145: SHA-1 with `usedforsecurity=False`;
+  - #146: Semgrep 1.186.0, the same as Core's lock;
+  - #147: gate-result `schema_version` 1.1.0, with reasons that name their
+    subjects;
+  - #148, #115 and #116: SDK CI and dev dependencies only.
+
+  `requirements.txt` is byte-identical, so the runtime lock is unchanged.
+- **Known reader limit:** `render-publication` accepts gate-result 1.0.0
+  only (F11, lane L11). It is reached only by `publish-analysis.yml`, whose
+  pins and `analyze-semgrep.yml` fallback (`bc678190`) this advance does not
+  move.
+- **Rollback, in this order:**
+  1. Revert L8b if it has merged.
+  2. Run `python3 tools/advance_core_action_pins.py
+     626a7440d465ef5b04667b366049f5d437ca05fa` (and `--check`) on the same
+     workflows, with the `sdk-revision` fallback back to `4a887396` and the
+     canary re-rendered, in one PR.
+  3. Revert L9a's default to `4a887396`.
