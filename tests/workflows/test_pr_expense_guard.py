@@ -1879,5 +1879,40 @@ class A1BudgetVariableRootedGuardTests(unittest.TestCase):
                     self.assertEqual(0, decision.exit_code, decision)
 
 
+class A1BudgetGitNetworkTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 audit A1, D3 decided STRICT by the master.
+
+    Under a budget, git clone, fetch, pull and submodule in the judged phase
+    (its recipes, make prerequisites and followed scripts) keep a failing
+    verdict. Clone is covered above; this covers the rest.
+    """
+
+    def test_a1_budget_never_admits_git_network_operations(self) -> None:
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        cases = {
+            "fetch": ("git fetch origin main && pytest", None),
+            "pull": ("git pull && pytest", None),
+            "submodule": ("git submodule update --init && pytest", None),
+            "fetch_in_followed_script": (
+                "bash ops/fetch-composer.sh",
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'repo="$(mktemp -d)"\n'
+                'git init -q "$repo"\n'
+                f'git -C "$repo" fetch --depth 1 origin {sha}\n',
+            ),
+        }
+        for name, (recipe, script) in cases.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk(recipe), budget=60)
+                    if script is not None:
+                        write(root, "ops/fetch-composer.sh", script)
+                    decision = judge(root)
+                    self.assertNotEqual("BUDGETED_FULL", decision.status, decision)
+                    self.assertEqual(1, decision.exit_code, decision)
+
+
 if __name__ == "__main__":
     unittest.main()
