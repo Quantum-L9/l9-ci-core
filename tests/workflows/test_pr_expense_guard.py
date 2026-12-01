@@ -1475,6 +1475,23 @@ class BudgetedFullSuiteTests(unittest.TestCase):
                 )
                 self.assert_blocks(judge(root), "UNKNOWN_SCRIPT")
 
+    def test_paths_rooted_at_other_variables_are_phase_content(self) -> None:
+        # CTO ruling (narrowed): only provably outside references fail. A path
+        # rooted at a variable other than HOME is undecidable and accepted.
+        script = _STARTER_SCRIPT.replace(
+            "fail=0\n",
+            'ORG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\n'
+            'node "$ORG_ROOT/ops/build-seed-payload.js"\n'
+            "for case_dir in tests/cases/*/; do\n"
+            '  bash "$case_dir/ops/activate-all.sh"\n'
+            "done\n"
+            "fail=0\n",
+        )
+        _github_shape(self.root, 60)
+        write(self.root, "ops/validate-starters.sh", script)
+        write(self.root, "ops/build-seed-payload.js", "console.log(1)\n")
+        self.assert_budgeted(judge(self.root), "test", 60)
+
     def test_provenance_is_read_only_under_a_budget(self) -> None:
         # Without a budget the judgement is Core main's, whatever the recipe.
         _github_shape(self.root)

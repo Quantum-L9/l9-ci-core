@@ -2382,7 +2382,9 @@ _COMPOUND_WORDS = frozenset(
     {"do", "then", "else", "if", "elif", "while", "until", "!", "{", "(", "time"}
 )
 _PASS_THROUGH = frozenset({"sudo", "nohup", "exec", "nice", "xargs"})
-_VARIABLE_ROOTED = re.compile(r"^\$[({]?[A-Za-z_]\w*[)}]?/", re.ASCII)
+# A path rooted at the home directory: ~, $HOME, ${HOME} or $(HOME). Any
+# other variable root is undecidable, so it is accepted as phase content.
+_HOME_ROOTED = re.compile(r"^(?:~|\$(?:HOME|\{HOME\}|\(HOME\)))(?:/|$)")
 _MAKE_WORDS = frozenset({"make", "gmake", "$(MAKE)", "${MAKE}", "$MAKE"})
 # Fetch-and-execute: a download piped into, substituted into, or evaluated by
 # an interpreter.
@@ -2549,7 +2551,7 @@ class _ProvenanceScan:
     ) -> None:
         operands = _operands(rest)
         place = operands[0] if operands else "~"
-        if place == "-" or _leaves_revision(place, directory):
+        if _leaves_revision(place, directory):
             self.escape(f"{command} {place}")
 
     def check_source(
@@ -2584,13 +2586,10 @@ class _ProvenanceScan:
     def check_execution(
         self, command: str, rest: list[str], directory: str, depth: int
     ) -> None:
-        if command.startswith(("/", "~")) or _VARIABLE_ROOTED.match(command):
+        if _leaves_revision(command, directory):
             self.escape(command)
-        elif "/" in command and not command.startswith("$"):
-            if _leaves_revision(command, directory):
-                self.escape(command)
-            else:
-                self.follow(command, directory, depth)
+        elif "/" in command and "$" not in command:
+            self.follow(command, directory, depth)
         elif command.rsplit("/", 1)[-1] in _INTERPRETERS:
             self.check_interpreter(command, rest, directory, depth)
 
@@ -2608,23 +2607,32 @@ class _ProvenanceScan:
         if "-m" in rest or "-e" in rest or not operands:
             return
         script = operands[0]
-        if script.startswith(("/", "~")) or _VARIABLE_ROOTED.match(script):
+        if _leaves_revision(script, directory):
             self.escape(f"{name} {script}")
-        elif "$" in script:
-            return
-        elif _leaves_revision(script, directory):
-            self.escape(f"{name} {script}")
-        elif is_shell:
+        elif is_shell and "$" not in script:
             self.follow(script, directory, depth)
 
 
 def _leaves_revision(path: str, directory: str) -> bool:
-    """Whether ``path`` (from ``directory``) can name a place outside the
-    revision: absolute, home-relative, variable-rooted, or ``..`` past it."""
+    """Whether ``path`` (from ``directory``) provably names a place outside
+    the revision: absolute, home-rooted, or a literal ``..`` past it.
 
-    if not path or path.startswith(("/", "~")) or "$" in path:
+    A path rooted at any other variable is undecidable and does not count:
+    only its literal segments before the first variable are judged.
+    """
+
+    if not path:
+        return False
+    if path.startswith("/") or _HOME_ROOTED.match(path):
         return True
-    normal = posixpath.normpath(posixpath.join(directory or ".", path))
+    literal: list[str] = []
+    for segment in path.split("/"):
+        if "$" in segment:
+            break
+        literal.append(segment)
+    if not literal:
+        return False
+    normal = posixpath.normpath(posixpath.join(directory or ".", *literal))
     return normal == ".." or normal.startswith("../")
 
 
