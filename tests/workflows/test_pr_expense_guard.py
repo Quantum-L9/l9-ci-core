@@ -1914,5 +1914,32 @@ class A1BudgetGitNetworkTests(unittest.TestCase):
                     self.assertEqual(1, decision.exit_code, decision)
 
 
+class A1BudgetHomeRootedVitestTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 final audit A1 at 4d35a36 (D2c).
+
+    A $HOME root is provably outside the revision. node keeps it failing under
+    a budget; vitest's --config/--dir/--root with a HOME-rooted value still
+    pass as BUDGETED_FULL (the ~ and absolute forms already fail).
+    """
+
+    def test_a1_budget_keeps_home_rooted_vitest_paths_failing(self) -> None:
+        recipes = (
+            "npx vitest run --config $$HOME/vitest.config.mjs",
+            "npx vitest run --config $${HOME}/vitest.config.mjs",
+            "npx vitest run --config ~/vitest.config.mjs",
+            "npx vitest run --config /opt/vitest.config.mjs",
+            "npx vitest run --dir $$HOME",
+            "npx vitest run --root $$HOME",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk(recipe), budget=60)
+                    decision = judge(root)
+                    self.assertNotEqual("BUDGETED_FULL", decision.status, decision)
+                    self.assertEqual(1, decision.exit_code, decision)
+
+
 if __name__ == "__main__":
     unittest.main()
