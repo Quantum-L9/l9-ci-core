@@ -2420,7 +2420,10 @@ _FETCH_EXECUTE = re.compile(
 )
 # A quoted literal inside interpreter code (`python3 -c "...'/abs/x.py'..."`).
 _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)\"""")
-_MAKE_SHELL_ASSIGNMENT = re.compile(r"^[A-Za-z0-9_.-]+\s*!=\s*(.*)$")
+_MAKE_SHELL_CALL = "$(shell "
+_MAKE_VARIABLE_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"
+)
 
 
 def _provenance_hits(root: Path, phase: str) -> list[_Hit]:
@@ -2488,19 +2491,20 @@ def _make_shell_calls(text: str) -> list[str]:
     """Every ``$(shell ...)`` body and ``VAR != ...`` command in a makefile."""
 
     calls: list[str] = []
-    start = text.find("$(shell ")
+    start = text.find(_MAKE_SHELL_CALL)
     while start != -1:
         depth = 0
         for index in range(start + 1, len(text)):
             depth += {"(": 1, ")": -1}.get(text[index], 0)
             if depth == 0:
-                calls.append(text[start + len("$(shell ") : index])
+                calls.append(text[start + len(_MAKE_SHELL_CALL) : index])
                 break
-        start = text.find("$(shell ", start + 1)
+        start = text.find(_MAKE_SHELL_CALL, start + 1)
     for line in text.splitlines():
-        assignment = _MAKE_SHELL_ASSIGNMENT.match(line.strip())
-        if assignment:
-            calls.append(assignment.group(1))
+        name, separator, command = line.strip().partition("!=")
+        name = name.strip()
+        if separator and name and set(name) <= _MAKE_VARIABLE_CHARS:
+            calls.append(command.strip())
     return calls
 
 
@@ -2635,7 +2639,7 @@ class _ProvenanceScan:
     ) -> None:
         fetched = _GIT_FETCHES.intersection(_operands(rest))
         if fetched:
-            self.escape(f"git {sorted(fetched)[0]}")
+            self.escape(f"git {min(fetched)}")
 
     def check_download(
         self, command: str, _rest: list[str], _directory: str, _depth: int
