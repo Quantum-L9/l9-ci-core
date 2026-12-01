@@ -1913,5 +1913,205 @@ class L5aTrackedFilesOnlyTests(unittest.TestCase):
         self.assertIn("./.l9/runtime", exclude.split("=", 1)[1].strip('"').split(","))
 
 
+# --- Lane L5 part (a): command line and workflow wiring (builder) -------------
+# The auditor's L5aTrackedFilesOnlyTests above fix the library contract; these
+# fix how the generated workflow reaches it: publish reads the checkout's
+# tracked files from --workspace and writes each category's dropped count to
+# --dropped-file, report reads that file into the rolling issue, and the two
+# steps name the same file.
+
+
+def l5a_result(uri: str) -> dict[str, Any]:
+    return {
+        "ruleId": "r",
+        "message": {"text": "m"},
+        "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+    }
+
+
+def l5a_document(*uris: str) -> dict[str, Any]:
+    return {
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": {"name": "Semgrep"}},
+                "results": [l5a_result(uri) for uri in uris],
+            }
+        ],
+    }
+
+
+def l5a_git_workspace(root: Path) -> None:
+    for name in (TRACKED, SDK_SOURCE):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("x = 1\n", encoding="utf-8")
+    env = {
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "PATH": os.environ.get("PATH", ""),
+    }
+    for command in (["git", "init", "-q"], ["git", "add", TRACKED]):
+        subprocess.run(command, cwd=root, env=env, check=True)
+
+
+class L5aPublishCommandTests(unittest.TestCase):
+    def run_publish(self, tmp: Path, extra: list[str]) -> tuple[int, FakeGitHub]:
+        github = FakeGitHub()
+        github.processing = ["complete"]
+        args = [
+            "publish",
+            "--repository",
+            REPO,
+            "--commit",
+            SHA,
+            "--sarif-dir",
+            str(tmp / "sarif"),
+            *extra,
+        ]
+        with (
+            mock.patch.dict("os.environ", {sink.TOKEN_ENV: "t"}),
+            mock.patch.object(
+                sink.nightly_apply, "http_transport", return_value=github
+            ),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            return sink.main(args), github
+
+    def test_publish_drops_untracked_and_writes_the_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            workspace = tmp / "consumer"
+            workspace.mkdir()
+            l5a_git_workspace(workspace)
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(SDK_SOURCE, SDK_SOURCE, TRACKED))
+            )
+            dropped = tmp / "dropped.json"
+            code, github = self.run_publish(
+                tmp, ["--workspace", str(workspace), "--dropped-file", str(dropped)]
+            )
+            self.assertEqual(0, code)
+            self.assertEqual({"python": 2}, json.loads(dropped.read_text()))
+            [body] = github.made("POST", "/code-scanning/sarifs")
+            sent = json.loads(gzip.decompress(base64.b64decode(body["sarif"])))
+            uris = [
+                r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                for r in sent["runs"][0]["results"]
+            ]
+            self.assertEqual([TRACKED], uris)
+
+    def test_publish_requires_the_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(TRACKED))
+            )
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as end:
+                self.run_publish(tmp, [])
+            self.assertEqual(2, end.exception.code)
+
+    def test_publish_fails_when_the_workspace_is_not_a_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(TRACKED))
+            )
+            (tmp / "plain").mkdir()
+            with mock.patch.dict("os.environ", {"GIT_CEILING_DIRECTORIES": str(tmp)}):
+                code, github = self.run_publish(
+                    tmp, ["--workspace", str(tmp / "plain")]
+                )
+            self.assertEqual(2, code, "no tracked list: cannot conclude")
+            self.assertEqual([], github.made("POST", "/code-scanning/sarifs"))
+
+
+class L5aReportCommandTests(unittest.TestCase):
+    def report_args(self, tmp: Path, dropped: Path) -> list[str]:
+        bundles = tmp / "bundles"
+        bundles.mkdir()
+        (bundles / "python.json").write_text(json.dumps({"findings": []}))
+        return [
+            "report",
+            "--repository",
+            REPO,
+            "--commit",
+            SHA,
+            "--creator",
+            CREATOR,
+            "--ledger",
+            str(ledger_file(str(tmp))),
+            "--bundle-dir",
+            str(bundles),
+            "--python-project",
+            "false",
+            "--pip-audit-outcome",
+            "",
+            "--pip-audit-packages",
+            "",
+            "--pip-audit-report",
+            str(tmp / "pip-audit.json"),
+            "--lock-dir",
+            str(tmp),
+            "--dropped-file",
+            str(dropped),
+        ]
+
+    def run_report(self, args: list[str]) -> tuple[int, FakeGitHub]:
+        github = FakeGitHub()
+        github.alerts = [alert(1)]
+        with (
+            mock.patch.dict("os.environ", {sink.TOKEN_ENV: "t"}),
+            mock.patch.object(
+                sink.nightly_apply, "http_transport", return_value=github
+            ),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            return sink.main(args), github
+
+    def test_report_states_the_published_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            dropped = tmp / "dropped.json"
+            dropped.write_text(json.dumps({"python": 469, "bandit": 0}))
+            code, github = self.run_report(self.report_args(tmp, dropped))
+            self.assertEqual(0, code, "a first night sets the baseline")
+            [created] = github.made("POST", "/issues")
+            lines = created["body"].splitlines()
+            self.assertTrue(
+                [line for line in lines if "`python`" in line and "469" in line]
+            )
+            self.assertFalse([line for line in lines if "`bandit`" in line])
+
+    def test_report_refuses_an_unreadable_or_malformed_count_file(self) -> None:
+        for content in (None, "not json", '["python"]', '{"python": -1}'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as name:
+                tmp = Path(name)
+                dropped = tmp / "dropped.json"
+                if content is not None:
+                    dropped.write_text(content)
+                code, github = self.run_report(self.report_args(tmp, dropped))
+                self.assertEqual(2, code)
+                self.assertEqual([], github.made("POST", "/issues"))
+
+
+class L5aWorkflowWiringTests(unittest.TestCase):
+    def test_publish_and_report_share_the_count_file_and_the_checkout(self) -> None:
+        import yaml  # noqa: PLC0415
+
+        workflow = yaml.safe_load((ROOT / sink.WORKFLOW).read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["sink"]["steps"]
+        [publish] = [s for s in steps if s.get("id") == "upload_sarif"]
+        [report] = [s for s in steps if 'nightly_sink.py" report' in s.get("run", "")]
+        count_file = '--dropped-file "${RUNNER_TEMP}/nightly-dropped.json"'
+        self.assertIn(count_file, publish["run"])
+        self.assertIn(count_file, report["run"])
+        self.assertIn('--workspace "${GITHUB_WORKSPACE}"', publish["run"])
+
+
 if __name__ == "__main__":
     unittest.main()
