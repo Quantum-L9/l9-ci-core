@@ -1394,6 +1394,31 @@ class BudgetedFullSuiteTests(unittest.TestCase):
         write(self.root, "Repo.mk", _repo_mk("pre-commit run --all-files"))
         self.assert_blocks(judge(self.root), "PRE_COMMIT_PYTEST")
 
+    def test_a_makefile_included_from_outside_is_never_budgeted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "repo"
+            root.mkdir()
+            (base / "outside").mkdir()
+            (base / "outside" / "suite.mk").write_text(
+                "repo-test:\n\tpytest\n", encoding="utf-8"
+            )
+            repo_mk = (
+                ".PHONY: repo-setup repo-validate repo-check repo-test\n"
+                "repo-setup repo-validate repo-check:\n\t@true\n"
+                "include ../outside/suite.mk\n"
+            )
+            _consumer(root, repo_mk, budget=60)
+            decision = judge(root)
+            self.assert_blocks(decision, "UNKNOWN_SCRIPT")
+            self.assertIn(
+                "UNKNOWN_SCRIPT makefile ../outside/suite.mk escapes the revision",
+                decision.findings,
+            )
+            # Without a budget the verdict is the one Core main gives.
+            _consumer(root, repo_mk)
+            self.assert_blocks(judge(root), "REPO_TEST_FULL")
+
 
 class A1BudgetAuditTests(unittest.TestCase):
     """Campaign ci-core-analyze-01 audit A1 findings against PR #381.

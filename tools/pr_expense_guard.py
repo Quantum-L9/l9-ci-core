@@ -52,10 +52,14 @@ PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "me
 PR_TEST_BUDGET_CEILING_SECONDS = 120
 _BUDGET_KEY = "pr_test_budget_seconds"
 _PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
-# Every finding that a command runs code outside the revision says this. A
-# budget bounds how long a phase runs, never where its code comes from, so
-# such a finding keeps its verdict under a budget.
+# Every finding that a command runs code not proven to be in the revision
+# says one of these: a path that leaves it, or a node script or vitest config
+# the judge cannot find inside it. A budget bounds how long a phase runs,
+# never where its code comes from, so such a finding keeps its verdict under
+# a budget.
 _ESCAPES = "escapes the revision"
+_NOT_IN_REVISION = "is not in the revision"
+_OUTSIDE_THE_REVISION = (_ESCAPES, _NOT_IN_REVISION)
 # The one contract a budget is enforced for (run-repository-verification
 # times the phase only for it); a budget in any other document is ignored.
 _V2_SCHEMA = "l9.repo-execution/v2"
@@ -1266,9 +1270,7 @@ def _vitest_config_file(
         return next((item for item in found if item.is_file()), None)
     path = (package / explicit).resolve()
     if not _node_inside(root, path) or not path.is_file():
-        return _Hit(
-            "UNKNOWN_SCRIPT", f"vitest config {explicit} is not in the revision"
-        )
+        return _Hit("UNKNOWN_SCRIPT", f"vitest config {explicit} {_NOT_IN_REVISION}")
     return path
 
 
@@ -1432,7 +1434,7 @@ def _classify_node(
     script = parsed.script
     path = (_node_base(root, directory) / script.strip("'\"")).resolve()
     if "$" in script or not _node_inside(root, path) or not path.is_file():
-        detail = f"node script {script} is not in the revision"
+        detail = f"node script {script} {_NOT_IN_REVISION}"
     else:
         detail = f"node {script} decides its test selection when it runs"
     hits.append(_Hit("UNKNOWN_SCRIPT", detail))
@@ -2319,8 +2321,9 @@ def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) 
 
     The phase is still walked, so a file the walk cannot parse still fails the
     whole judgement. Two kinds of finding keep their verdict: a pre-commit
-    finding the phase reaches, and code run from outside the revision (a
-    relative path or a symlink that leaves it), because a budget bounds how
+    finding the phase reaches, and code the judge cannot place inside the
+    revision (a relative path or a symlink that leaves it, or a node script or
+    vitest config it cannot find there), because a budget bounds how
     long the phase runs, never where its code comes from. Every other finding
     of the phase is what the budget accepts: the required workflow bounds it
     by time, not by selection.
@@ -2329,6 +2332,19 @@ def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) 
     walked: list[_Hit] = []
     _walk_make_target(root, phase, walked, "", set())
     hits.extend(hit for hit in walked if _keeps_verdict_under_budget(hit))
+    # A make recipe the phase runs may come from a makefile included from
+    # outside the revision; the walk reads it like any other, so name it here.
+    read: list[Path] = []
+    _parse_make_tree(root / "Makefile", read)
+    inside = root.resolve()
+    for makefile in dict.fromkeys(read):
+        if not makefile.is_relative_to(inside):
+            hits.append(
+                _Hit(
+                    "UNKNOWN_SCRIPT",
+                    f"makefile {os.path.relpath(makefile, inside)} {_ESCAPES}",
+                )
+            )
     hits.append(
         _Hit(
             "BUDGETED_FULL",
@@ -2343,7 +2359,9 @@ def _keeps_verdict_under_budget(hit: _Hit) -> bool:
 
     if hit.code == "PRE_COMMIT_PYTEST":
         return True
-    return hit.code == "UNKNOWN_SCRIPT" and _ESCAPES in hit.detail
+    return hit.code == "UNKNOWN_SCRIPT" and any(
+        marker in hit.detail for marker in _OUTSIDE_THE_REVISION
+    )
 
 
 def _first_recipe_line(
@@ -2427,10 +2445,17 @@ def _walk_loaded_target(
         )
 
 
-def _parse_make_tree(path: Path) -> tuple[dict[str, _Target], dict[str, str]]:
+def _parse_make_tree(
+    path: Path, read: list[Path] | None = None
+) -> tuple[dict[str, _Target], dict[str, str]]:
+    """Parse ``path`` and everything it includes.
+
+    ``read``, when given, collects the resolved path of every makefile read.
+    """
+
     targets: dict[str, _Target] = {}
     variables: dict[str, str] = {}
-    _parse_makefile(path, targets, variables, [])
+    _parse_makefile(path, targets, variables, [], read)
     return targets, variables
 
 
@@ -2439,8 +2464,11 @@ def _parse_makefile(
     targets: dict[str, _Target],
     variables: dict[str, str],
     stack: list[Path],
+    read: list[Path] | None = None,
 ) -> None:
     resolved = path.resolve()
+    if read is not None:
+        read.append(resolved)
     if resolved in stack:
         raise GuardParseError(f"makefile include cycle at {path.name}")
     if not path.is_file():
@@ -2494,7 +2522,7 @@ def _parse_makefile(
                 included = path.parent / name
                 if not included.is_file() and optional:
                     continue
-                _parse_makefile(included, targets, variables, [*stack, resolved])
+                _parse_makefile(included, targets, variables, [*stack, resolved], read)
             current = None
             continue
         assignment = re.match(

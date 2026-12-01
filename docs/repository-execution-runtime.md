@@ -491,7 +491,7 @@ produces (`test`; `test-fast` under make-v2) are replaced by one passing
 |---|---|
 | a workflow step runs a full suite or an unresolved script | keeps its verdict and wins |
 | a pre-commit hook runs a full suite | keeps its verdict (`PRE_COMMIT_PYTEST`) |
-| the phase runs code outside the revision (a relative path or a symlink) | keeps its verdict (`UNKNOWN_SCRIPT` … escapes the revision) |
+| the phase runs code the judge cannot place in the revision (a relative path or symlink that leaves it, a node script or vitest config not found in it, a makefile included from outside it) | keeps its verdict (`UNKNOWN_SCRIPT`) |
 | the Makefile or the contract cannot be read | `UNKNOWN_SCRIPT` |
 | make-v2 does not define `test-fast` | `UNKNOWN_SCRIPT` |
 | the budget is not an integer from 1 to 120 | `UNKNOWN_SCRIPT` naming the value |
