@@ -431,7 +431,6 @@ class ArtifactIntegrityTests(unittest.TestCase):
                 outside.rmdir()
 
 
-
 class Pin2NightlyEvidenceRevisionTests(unittest.TestCase):
     """PIN-2 extension item 3: the nightly scan's evidence records the Core
     revision it ran with beside the SDK revision. With `$/` the actions run at
