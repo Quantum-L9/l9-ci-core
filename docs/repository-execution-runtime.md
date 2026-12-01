@@ -455,7 +455,7 @@ suite is cheap passes the pull-request expense judge by declaring a measured
 budget, not by splitting its suite. Amends "make-v2: a declared bounded test
 phase" above. make-v2 stays valid and unchanged; the budget is a second way to
 satisfy the judge, open to make-v1 and make-v2 alike. Decision record:
-`docs/adr/0003-budgeted-full-suite.md`.
+`docs/campaigns/ci-core-analyze-01/DECISIONS.md` (D1, D2).
 
 **Declaration.** `.l9/repo-workflow.json` may carry one optional key after the
 three required ones:

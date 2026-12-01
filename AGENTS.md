@@ -2205,7 +2205,7 @@ Operator decision D1: a repository whose required make test phase is a cheap
 whole suite passes the pull-request expense judge by declaring a measured
 budget. Design approved as D2 (ceiling 120 s). Full text:
 `docs/repository-execution-runtime.md` § "Budgeted full suite (2026-12-01)";
-decision record `docs/adr/0003-budgeted-full-suite.md`.
+decision record `docs/campaigns/ci-core-analyze-01/DECISIONS.md` (D1, D2).
 
 - **§14 amended.** `.l9/repo-workflow.json` is the three required fields plus
   one optional key, `pr_test_budget_seconds`: an integer from 1 to
