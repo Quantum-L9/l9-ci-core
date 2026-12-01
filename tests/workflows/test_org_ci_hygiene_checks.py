@@ -353,18 +353,28 @@ class Pin2OrgCiSelfReferenceTests(unittest.TestCase):
         ]
         self.assertEqual([], offenders)
 
-    def test_actionlint_ignores_ref_is_missing_only_for_org_ci(self) -> None:
+    def test_actionlint_ignores_ref_is_missing_only_where_self_reference_is_used(
+        self,
+    ) -> None:
+        """(c), widened by the master ruling: the "ref is missing" ignore covers
+        exactly the workflows that use `$/`, never another file, and no other
+        message is added for them; no global ignore."""
         config = yaml.safe_load(PIN2_ACTIONLINT.read_text(encoding="utf-8"))
         paths = config.get("paths") or {}
         holders = {
             path: [i for i in (entry or {}).get("ignore", []) if PIN2_REF_MISSING in i]
             for path, entry in paths.items()
         }
-        self.assertEqual(
-            [".github/workflows/org-ci.yml"],
-            [path for path, hits in holders.items() if hits],
-        )
-        self.assertEqual([PIN2_REF_MISSING], holders[".github/workflows/org-ci.yml"])
+        users = {
+            f".github/workflows/{path.name}"
+            for path in (ROOT / ".github" / "workflows").glob("*.y*ml")
+            if "uses: $/" in path.read_text(encoding="utf-8")
+        }
+        self.assertIn(".github/workflows/org-ci.yml", users)
+        self.assertEqual(users, {path for path, hits in holders.items() if hits})
+        for path in users:
+            with self.subTest(path=path):
+                self.assertEqual([PIN2_REF_MISSING], holders[path])
         self.assertEqual({"paths"}, set(config), "no global ignore")
 
     def test_agents_md_appends_a_dated_self_reference_section(self) -> None:
@@ -491,8 +501,8 @@ class Pin2EveryCoreWorkflowSelfReferenceTests(unittest.TestCase):
         for name in PIN2_CONVERTED:
             with self.subTest(workflow=name):
                 text = (PIN2_WORKFLOWS / name).read_text(encoding="utf-8")
-                self.assertTrue(
-                    "uses: $/.github/actions/" in text, f"{name} has no `$/` use"
+                self.assertGreater(
+                    text.count("uses: $/.github/actions/"), 0, f"{name}: no `$/` use"
                 )
 
     def test_lane_doc_records_one_trigger_context_line_per_workflow(self) -> None:
