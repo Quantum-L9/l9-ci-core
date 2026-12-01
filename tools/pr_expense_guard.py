@@ -16,6 +16,18 @@ the whole suite and the required workflow does not run it on a judged event.
 A ``bash -c "$VAR"`` install command is not a nested script. An unresolved
 literal script path, or a pytest/unittest/make selection whose arguments are
 not literals, blocks as ``UNKNOWN_SCRIPT``.
+
+Budgeted full suite. A repository whose contract declares
+``pr_test_budget_seconds`` (an integer from 1 to
+``PR_TEST_BUDGET_CEILING_SECONDS``) states that its required make phase is a
+cheap whole suite, and the required workflow runs that phase under the budget
+as a timeout. The findings the phase itself produces are then replaced by one
+passing ``BUDGETED_FULL`` naming the phase and the budget. Nothing else
+changes: workflow and pre-commit findings, a Makefile or contract the judge
+cannot read, and a ``test-fast`` phase make-v2 does not define keep their
+verdicts, and every failing status outranks ``BUDGETED_FULL``. An invalid
+budget is ``UNKNOWN_SCRIPT`` naming the value. With no field the judge's
+output is unchanged.
 """
 
 from __future__ import annotations
@@ -34,6 +46,12 @@ JUDGED_EVENTS = frozenset(
     {"pull_request", "pull_request_target", "merge_group", "merge", "push"}
 )
 PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "merge"})
+# Mirrors tools/l9_repo/contract.py, which defines the ceiling: this module
+# runs standalone (`python3 -I`) and imports nothing from Core. A test binds
+# the two values.
+PR_TEST_BUDGET_CEILING_SECONDS = 120
+_BUDGET_KEY = "pr_test_budget_seconds"
+_PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
 _FULL_ROOTS = frozenset({"", ".", "tests", "test"})
 _STATUS_ORDER = (
     "FULL_PYTEST",
@@ -126,6 +144,8 @@ class GuardDecision:
 class _Hit:
     code: str
     detail: str
+    # The protocol's selected_suite for a passing hit (BUDGETED_FULL).
+    selection: str = ""
 
 
 @dataclass
@@ -153,13 +173,15 @@ def _decide(
     selected: str = "none",
     changed: Sequence[str] = (),
 ) -> GuardDecision:
-    passed = status in {"BOUNDED_FAST", "NOT_APPLICABLE"}
+    passed = status in _PASSING
     return GuardDecision(
         status=status,
         exit_code=0 if passed else 1,
         heavy=False,
         suite_pass=False,
-        selected_suite=selected if status == "BOUNDED_FAST" else "none",
+        selected_suite=(
+            selected if status in {"BOUNDED_FAST", "BUDGETED_FULL"} else "none"
+        ),
         receipt="static",
         findings=tuple(f"{hit.code} {hit.detail}" for hit in findings),
         changed_files=tuple(changed),
@@ -196,6 +218,12 @@ def judge(
             (_Hit("UNKNOWN_SCRIPT", str(error)),),
             changed=changed,
         )
+    return _verdict(hits, changed)
+
+
+def _verdict(hits: Sequence[_Hit], changed: Sequence[str]) -> GuardDecision:
+    """The decision for a complete set of hits: any failing status first."""
+
     codes = {hit.code for hit in hits}
     if "BOUNDED" in codes:
         codes.discard("SKIPPED_REQUIRED")
@@ -203,6 +231,14 @@ def judge(
     for status in _STATUS_ORDER:
         if status in codes:
             return _decide(status, hits, changed=changed)
+    budgeted = [hit for hit in hits if hit.code == "BUDGETED_FULL"]
+    if budgeted:
+        return _decide(
+            "BUDGETED_FULL",
+            hits,
+            selected=budgeted[0].selection,
+            changed=changed,
+        )
     bounded = [hit for hit in hits if hit.code == "BOUNDED"]
     if bounded:
         return _decide(
@@ -2175,6 +2211,18 @@ _CONTRACT = Path(".l9/repo-workflow.json")
 _FAST_TEST_FACADES = frozenset({"make-v2"})
 
 
+def _contract_document(root: Path) -> object:
+    """The parsed contract, ``None`` when absent; unreadable is a parse error."""
+
+    path = root / _CONTRACT
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise GuardParseError(f"unreadable {_CONTRACT}: {error}") from error
+
+
 def required_test_phase(root: Path) -> str:
     """The make phase the required workflow runs on a judged event.
 
@@ -2183,16 +2231,32 @@ def required_test_phase(root: Path) -> str:
     ``GuardParseError``: the judge never guesses which phase runs.
     """
 
-    path = root / _CONTRACT
-    if not path.is_file():
-        return "test"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise GuardParseError(f"unreadable {_CONTRACT}: {error}") from error
+    data = _contract_document(root)
     if isinstance(data, dict) and data.get("facade") in _FAST_TEST_FACADES:
         return "test-fast"
     return "test"
+
+
+def required_test_budget(root: Path) -> tuple[int | None, _Hit | None]:
+    """The declared ``pr_test_budget_seconds`` and, when invalid, its finding.
+
+    Returns ``(None, None)`` when the contract declares no budget,
+    ``(seconds, None)`` for a valid one and ``(None, hit)`` for any other
+    value: an integer (never a bool) from 1 to the ceiling, else
+    ``UNKNOWN_SCRIPT`` naming the value. Unreadable is a ``GuardParseError``.
+    """
+
+    data = _contract_document(root)
+    if not isinstance(data, dict) or _BUDGET_KEY not in data:
+        return None, None
+    value = data[_BUDGET_KEY]
+    if type(value) is int and 1 <= value <= PR_TEST_BUDGET_CEILING_SECONDS:
+        return value, None
+    return None, _Hit(
+        "UNKNOWN_SCRIPT",
+        f"{_BUDGET_KEY} must be an integer from 1 to "
+        f"{PR_TEST_BUDGET_CEILING_SECONDS}: {json.dumps(value)}",
+    )
 
 
 def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
@@ -2200,6 +2264,9 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
     if not makefile.is_file():
         return
     phase = required_test_phase(root)
+    budget, invalid = required_test_budget(root)
+    if invalid is not None:
+        hits.append(invalid)
     try:
         targets, _variables = _parse_make_tree(makefile)
     except GuardParseError as error:
@@ -2212,6 +2279,9 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
             hits.append(_Hit("UNKNOWN_SCRIPT", f"make target {phase} is absent"))
         # A Makefile that does not define test has no make test suite. An
         # explicit `make test` in a workflow still fails closed below.
+        return
+    if budget is not None:
+        _walk_budgeted_phase(root, phase, budget, hits)
         return
     before = len(hits)
     _walk_make_target(root, phase, hits, "", set())
@@ -2226,6 +2296,27 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
                     f"make {phase} runs no command the judge can classify: {recipe}",
                 )
             )
+
+
+def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) -> None:
+    """The required phase under a declared budget: one ``BUDGETED_FULL``.
+
+    The phase is still walked, so a file the walk cannot read still fails the
+    whole judgement, and a pre-commit finding the phase reaches keeps its
+    verdict. Every other finding of the phase is what the budget accepts: the
+    required workflow bounds it by time, not by selection.
+    """
+
+    walked: list[_Hit] = []
+    _walk_make_target(root, phase, walked, "", set())
+    hits.extend(hit for hit in walked if hit.code == "PRE_COMMIT_PYTEST")
+    hits.append(
+        _Hit(
+            "BUDGETED_FULL",
+            f"make {phase} runs under {_BUDGET_KEY}={budget}",
+            selection=f"budgeted:{phase}:{budget}s",
+        )
+    )
 
 
 def _first_recipe_line(
