@@ -345,21 +345,21 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(sorted(positions), positions)
 
     def test_plan_and_aggregate_are_core_actions_at_the_fleet_pin(self) -> None:
-        pins = {
-            str(s["uses"]).split("@")[1]
-            for s in steps()
-            if str(s.get("uses", "")).startswith("Quantum-L9/l9-ci-core/")
-        }
-        self.assertEqual(1, len(pins))
-        self.assertTrue(
-            str(step("plan")["uses"]).startswith(
-                "Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@"
-            )
+        # AGENTS.md §58: every Core action runs by `$/` at this workflow's own
+        # commit, so they share one revision by construction; no SHA pin left.
+        self.assertEqual(
+            [],
+            [
+                s["uses"]
+                for s in steps()
+                if str(s.get("uses", "")).startswith("Quantum-L9/l9-ci-core/")
+            ],
         )
-        self.assertTrue(
-            str(step("aggregate")["uses"]).startswith(
-                "Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@"
-            )
+        self.assertEqual(
+            "$/.github/actions/plan-required-instances", step("plan")["uses"]
+        )
+        self.assertEqual(
+            "$/.github/actions/aggregate-required-instances", step("aggregate")["uses"]
         )
         self.assertEqual(
             "${{ steps.gov.outputs['required-provider'] == 'true' && 'semgrep' || '' }}",

@@ -106,6 +106,13 @@ MIRRORS: tuple[Mirror, ...] = (
         _line(r'          test "\$\{SDK_REVISION\}" =\s+"', r'"'),
     ),
     Mirror(SCAN, FALLBACK),
+    # Core's own self-analysis scan (AGENTS.md §58): its provision-sdk runs by
+    # `$/` from the same commit as the manifest, so its fallback follows the
+    # default and a rollback is one manifest edit plus this render.
+    Mirror(
+        Path(".github/workflows/analyze-semgrep.yml"),
+        _line(r"          sdk-revision: \$\{\{ inputs\.sdk-revision \|\| '", r"' \}\}"),
+    ),
     Mirror(
         Path("tests/provisioning/test_compatibility_manifest.py"),
         _line(r'EXPECTED_SHA = "', r'"'),

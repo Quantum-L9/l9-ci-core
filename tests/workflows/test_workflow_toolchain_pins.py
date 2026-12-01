@@ -31,10 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 LOCK = ROOT / ".github" / "actions" / "install-consumer-ci" / "toolchain-lock.json"
 
-LOCKED_SEMGREP_ACTION = (
-    "Quantum-L9/l9-ci-core/.github/actions/install-semgrep@"
-    "cf7b7ebac07f9bc26e73123e27ddc8cebb898858"
-)
+# AGENTS.md §58: Core's locked install-semgrep action, by `$/` at the workflow's
+# own commit (the same commit that supplies invoke-sdk).
+LOCKED_SEMGREP_ACTION = "uses: $/.github/actions/install-semgrep\n"
 
 
 def workflow_sources() -> list[Path]:
@@ -307,7 +306,10 @@ class SemgrepInstallPathTests(unittest.TestCase):
         referencing = {
             path.name
             for path in workflow_sources()
-            if "install-semgrep@" in path.read_text(encoding="utf-8")
+            if re.search(
+                r"uses:\s*(?:\$/|Quantum-L9/l9-ci-core/)\.github/actions/install-semgrep",
+                path.read_text(encoding="utf-8"),
+            )
         }
         self.assertIn("central-semgrep.yml", referencing)
         self.assertNotIn(
@@ -322,8 +324,8 @@ class SemgrepInstallPathTests(unittest.TestCase):
                 self.assertIn(
                     LOCKED_SEMGREP_ACTION,
                     text,
-                    f"{name} must pin install-semgrep to the immutable Core "
-                    "integration revision that also supplies invoke-sdk",
+                    f"{name} must run Core's install-semgrep by `$/`, the "
+                    "commit that also supplies invoke-sdk (§58)",
                 )
                 self.assertNotRegex(
                     text,

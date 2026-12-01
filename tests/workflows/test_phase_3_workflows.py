@@ -24,11 +24,7 @@ class Phase3WorkflowTests(unittest.TestCase):
             "normalize-semgrep-report.yml@a715fac67635bf194de9bc1840a633c5b54e07bc",
             text,
         )
-        self.assertIn(
-            "uses: Quantum-L9/l9-ci-core/.github/actions/"
-            "resolve-governance@def55c54ff4ba654c2ebea088dde71db0b5f7135",
-            text,
-        )
+        self.assertIn("uses: $/.github/actions/resolve-governance\n", text)  # §58
         self.assertIn(
             "policy: ${{ needs.governance.outputs.sdk-policy }}",
             text,

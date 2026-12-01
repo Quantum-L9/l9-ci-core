@@ -202,13 +202,13 @@ jobs:
 
       - id: consumer
         name: Resolve optional consumer metadata
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/resolve-consumer-metadata
 
       - id: gov
         name: Resolve central governance
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/resolve-governance
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -243,8 +243,8 @@ jobs:
       - id: sdk
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/provision-sdk
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -256,8 +256,8 @@ jobs:
       - id: language
         name: Detect repository language (SDK)
         if: steps.gov.outputs.enabled == 'true'
-        # CORE_ACTIONS_PIN — detect-language (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58) — detect-language (#227 merge revision, AGENTS.md §18)
+        uses: $/.github/actions/detect-language
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           repo-class: ${{ steps.consumer.outputs['repo-class'] }}
@@ -285,8 +285,8 @@ jobs:
       - id: plan
         name: Plan required instances (Core)
         if: steps.inventory.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/plan-required-instances
         with:
           inventory: ${{ steps.inventory.outputs.path }}
           repository: ${{ github.repository }}
@@ -312,15 +312,15 @@ jobs:
       - id: semgrep
         name: Install Semgrep (hash-locked central pin)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN — verified executable is handed to the SDK provider run.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58) — verified executable is handed to the SDK provider run.
+        uses: $/.github/actions/install-semgrep
         with:
           semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
 
       - name: Run + normalize Semgrep (SDK)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/invoke-sdk
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: semgrep-run
@@ -344,8 +344,8 @@ jobs:
 
       - name: Validate canonical bundle
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/validate-bundle
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
@@ -526,8 +526,8 @@ jobs:
       - id: aggregate
         name: Aggregate required instances (Core)
         if: always() && steps.plan.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/aggregate-required-instances
         with:
           plan: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
           results-directory: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/results
@@ -535,8 +535,8 @@ jobs:
 
       - name: Project agent-review payload
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/invoke-sdk
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-agent-payload
@@ -546,8 +546,8 @@ jobs:
 
       - name: Project SARIF (SDK-owned)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/invoke-sdk
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-sarif
@@ -558,8 +558,8 @@ jobs:
       - id: route
         name: Route artifacts
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/route-artifacts
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -580,8 +580,8 @@ jobs:
 
       - name: Build artifact manifest
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/build-artifact-manifest
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -589,6 +589,7 @@ jobs:
           repository: ${{ github.repository }}
           repository-revision: ${{ github.sha }}
           sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
+          core-revision: ${{ github.workflow_sha }}
           artifact-root: artifacts
           bundle: ${{ steps.route.outputs.bundle }}
           agent-payload: ${{ steps.route.outputs['agent-payload'] }}
@@ -629,8 +630,8 @@ jobs:
       - id: handoff
         name: Create artifact handoff descriptor
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/create-artifact-handoff
         with:
           artifact-id: ${{ steps.upload.outputs.artifact-id }}
           artifact-name: ${{ steps.names.outputs['artifact-name'] }}

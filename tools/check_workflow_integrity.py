@@ -61,6 +61,11 @@ def check_file(path: Path, *, composite: bool = False) -> list[str]:
         if reference_match:
             reference = reference_match.group(1).strip("\"'")
             if reference.startswith("$/"):
+                if ".." in reference or not reference.startswith("$/.github/actions/"):
+                    violations.append(
+                        f"{path}:{number}: self-repository reference must name one "
+                        "of this repository's .github/actions/"
+                    )
                 if "@" in reference:
                     violations.append(
                         f"{path}:{number}: self-repository reference must not "

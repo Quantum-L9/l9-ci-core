@@ -2317,8 +2317,13 @@ after the operator decides on the per-consumer canary verdicts.
 
 ## 58. Core references its own actions by `$/`; activation is the Core merge (2026-12-01) — amends §8 and §16 — operator decision M14, campaign ci-core-analyze-01 PIN-2
 
-Operator decision M14: `org-ci.yml` references Core's own composite actions as
-`uses: $/.github/actions/<name>`, not by a Core commit SHA. GitHub documents the
+Operator decision M14, extended by the master's PIN-2 ruling: every Core
+workflow references Core's own composite actions as
+`uses: $/.github/actions/<name>`, not by a Core commit SHA (`org-ci.yml`,
+`central-semgrep.yml` and `nightly-sink.yml` rendered from it,
+`analyze-semgrep.yml`, `normalize-semgrep-report.yml`, `publish-analysis.yml`,
+`publish-sarif.yml`, `profile-normalize-semgrep.yml`). Only the promotion
+canary's rendered legs still pin. GitHub documents the
 form in "Example: Using an action in the same repository as the workflow at
 the running commit (recommended)"
 (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax):
@@ -2374,17 +2379,27 @@ changes both.
   superseded for `org-ci.yml`, which has no Core action pin left.
 - "`tools/advance_core_action_pins.py` rewrites only the SHA on … Never pin a
   branch or tag; never advance to a revision that is not an ancestor of
-  `main`." → the tool's targets are `DEFAULT_WORKFLOWS`
-  (`central-semgrep.yml`); `org-ci.yml` is not one. `tools/check_core_pin_ancestry.py`
-  guards only the workflows that still pin Core by SHA (`analyze-semgrep.yml`,
-  `publish-analysis.yml`, `publish-sarif.yml`, `normalize-semgrep-report.yml`).
-  Never pin a branch or tag.
+  `main`." → no Core workflow keeps a Core action pin, so the tool has no
+  default target and refuses without `--workflow`.
+  `tools/check_core_pin_ancestry.py` guards the one remaining Core SHA
+  reference, `profile-normalize-semgrep.yml`'s reusable-workflow pin. Never
+  pin a branch or tag.
+- **Kill switch.** An SDK rollback is one pull request: set the
+  `.l9/sdk-compatibility.yaml` default to an admitted revision and run
+  `tools/render_sdk_pins.py`; every workflow `sdk-revision` fallback (now
+  including `analyze-semgrep.yml`'s) and the provision default move, and
+  `provision-sdk` / `invoke-sdk` run by `$/` from that same commit.
+- **Evidence.** `build-artifact-manifest` takes a required `core-revision`
+  (`github.workflow_sha`) and records it in `l9.core-artifact-index/v1` as an
+  optional top-level `core` object beside `sdk`; `retrieve-artifacts` checks it
+  (`.l9/artifact-protocol.yaml` identity bindings).
 
 ### Enforcement
 
 - `org-ci.yml` sha-pins (the same rule runs in `nightly-sink.yml` and the
-  promotion canary): `$/x` passes; `$/x@<ref>` and `$/` inside an action
-  definition fail; an `owner/repo` reference without a 40-hex SHA still fails.
+  promotion canary): `$/.github/actions/<x>` passes; `$/` with `@<ref>`,
+  outside `.github/actions/`, with `..`, or inside an action definition fails;
+  an `owner/repo` reference without a 40-hex SHA still fails.
 - `tools/check_workflow_integrity.py`, `.github/actions/validate-release/validate_release.py`
   and `tests/architecture/test_external_action_pins.py` apply the same rule.
 - actionlint 1.7.12 does not know `$/` and reports "ref is missing";

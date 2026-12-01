@@ -958,7 +958,8 @@ def _sdk_step(analyze: str) -> tuple[str, str, dict[str, str]]:
     if len(found) != 1:
         raise CanaryError("org-ci.yml analyze must hold exactly one `id: sdk` step")
     step = found[0]
-    if "/.github/actions/provision-sdk@" not in step:
+    # A SHA-pinned or (AGENTS.md §58) a `$/` provision-sdk reference.
+    if not re.search(r"/\.github/actions/provision-sdk(?:@|\s*$)", step, re.M):
         raise CanaryError("org-ci.yml's `id: sdk` step no longer runs provision-sdk")
     condition = re.search(r"^ {8}if: (.+)$", step, re.M)
     values = re.findall(

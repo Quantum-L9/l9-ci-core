@@ -31,8 +31,9 @@ ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 SCAN = ROOT / ".github" / "workflows" / "central-semgrep.yml"
 LOCKS = ROOT / ".github" / "actions" / "install-semgrep" / "locks"
 
+# AGENTS.md §58: Core's own locked action, by `$/` at this workflow's commit.
 INSTALL_SEMGREP_REF = re.compile(
-    r"uses:\s*Quantum-L9/l9-ci-core/\.github/actions/install-semgrep@([0-9a-f]{40})"
+    r"uses:\s*\$/\.github/actions/install-semgrep\s*$", re.M
 )
 
 
@@ -81,7 +82,7 @@ class ToolchainLockTests(unittest.TestCase):
     def test_semgrep_is_installed_through_the_locked_core_action(self) -> None:
         match = INSTALL_SEMGREP_REF.search(self.text)
         self.assertIsNotNone(
-            match, "central-semgrep.yml must use the pinned install-semgrep action"
+            match, "central-semgrep.yml must use Core's install-semgrep action"
         )
         step = self.step("Install Semgrep")
         self.assertEqual(

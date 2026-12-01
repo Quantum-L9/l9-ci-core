@@ -34,18 +34,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-# The workflows whose Core self-pins run on a required path: analyze-semgrep.yml
-# and publish-analysis.yml run Core's own required `Analyze (semgrep)` check
-# through self-analysis.yml; the publish and normalize reusable workflows are
-# what that path hands off to. org-ci.yml is no longer one: since AGENTS.md §58
-# (operator decision M14, PIN-2) it references Core's actions by `$/`, which
-# resolves at its own running commit and has no pin whose ancestry could drift.
-REQUIRED_WORKFLOWS = (
-    "analyze-semgrep.yml",
-    "publish-analysis.yml",
-    "publish-sarif.yml",
-    "normalize-semgrep-report.yml",
-)
+# The workflows that still reference Core by a commit SHA. Since AGENTS.md §58
+# every Core workflow references Core's own actions by `$/` (its own commit;
+# nothing to drift), so the guard is left with the one cross-workflow pin:
+# profile-normalize-semgrep.yml calls the reusable normalize-semgrep-report.yml
+# at a SHA. The promotion canary's legs pin by construction and are rendered.
+REQUIRED_WORKFLOWS = ("profile-normalize-semgrep.yml",)
 
 # Any Core self-reference, whatever follows the `@`, so a floating or
 # malformed reference is seen and refused rather than skipped.

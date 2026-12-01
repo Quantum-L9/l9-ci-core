@@ -6,9 +6,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/normalize-semgrep-report.yml"
+# AGENTS.md §58: Core's actions are `$/` self-references (this reusable
+# workflow's own commit), never `./` (the caller's checkout) and no SHA pin.
 CORE_ACTION = re.compile(
-    r"^\s*uses:\s*Quantum-L9/l9-ci-core/(\.github/actions/[A-Za-z0-9._/-]+)@"
-    r"([0-9a-f]{40})\s*$",
+    r"^\s*uses:\s*\$/(\.github/actions/[A-Za-z0-9._/-]+)()\s*$",
     re.MULTILINE,
 )
 LOCAL_CORE_ACTION = re.compile(r"^\s*uses:\s*\./\.github/actions/", re.MULTILINE)
@@ -71,10 +72,10 @@ class Phase2WorkflowTests(unittest.TestCase):
             },
             {path for path, _revision in references},
         )
-        self.assertEqual(
-            1,
-            len({revision for _path, revision in references}),
-            "Phase 2 Core primitives must advance together to one immutable revision",
+        self.assertNotIn(
+            "Quantum-L9/l9-ci-core/.github/actions/",
+            text,
+            "Phase 2 Core primitives run at this workflow's own commit (§58)",
         )
 
     def test_complete_relocatable_index_is_built_before_upload(self) -> None:

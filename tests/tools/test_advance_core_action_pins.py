@@ -114,22 +114,25 @@ class CliTests(unittest.TestCase):
 
 
 class LiveWorkflowTests(unittest.TestCase):
-    def test_target_pins_are_discoverable(self) -> None:
-        """Every ``uses:`` of a Core action in each default target matches the
-        tool's pattern, so an advance never silently skips one. org-ci.yml is
-        no target since AGENTS.md §58 (it references Core by ``$/``)."""
-        for target in module.DEFAULT_WORKFLOWS:
-            with self.subTest(workflow=str(target)):
-                text = (ROOT / target).read_text(encoding="utf-8")
-                expected = sum(
-                    1
-                    for line in text.splitlines()
-                    if "uses:" in line
-                    and "Quantum-L9/l9-ci-core/.github/actions/" in line
-                )
-                self.assertGreater(expected, 0)
-                self.assertEqual(expected, len(module.pins(text)))
+    def test_no_core_workflow_outside_the_canary_carries_a_core_action_pin(
+        self,
+    ) -> None:
+        """AGENTS.md §58: every Core workflow references Core's actions by
+        ``$/``, so the tool finds no pin (and no floating reference) in any of
+        them; only the promotion canary's rendered legs still pin."""
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+            if path.name == "promotion-canary.yml":
+                continue
+            with self.subTest(workflow=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual([], module.pins(text))
                 self.assertEqual([], module.floating(text))
+
+    def test_no_default_target_refuses_with_a_reason(self) -> None:
+        self.assertEqual((), tuple(module.DEFAULT_WORKFLOWS))
+        code, _, err = run(NEW)
+        self.assertEqual(2, code)
+        self.assertIn("§58", err)
 
 
 # --- Operator decision M13 PIN-1: one hand-written SDK revision ----------------

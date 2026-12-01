@@ -9,7 +9,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "analyze-semgrep.yml"
-GOVERNANCE_RESOLVER_PIN = "a0c717893a444778c8a6993ec4db5d5fd9ce28d5"
 
 
 def _workflow() -> dict:
@@ -67,8 +66,6 @@ class AnalyzeSemgrepEventClassTests(unittest.TestCase):
 
     def test_governance_resolver_pin_exports_the_identity_map_output(self) -> None:
         step = _governance_step(_workflow())
-        assert step["uses"] == (
-            "Quantum-L9/l9-ci-core/.github/actions/resolve-governance"
-            f"@{GOVERNANCE_RESOLVER_PIN}"
-        )
+        # AGENTS.md §58: Core's own action at this workflow's own commit.
+        assert step["uses"] == "$/.github/actions/resolve-governance"
         assert step["with"]["event-name"] == "${{ steps.contract.outputs.event }}"

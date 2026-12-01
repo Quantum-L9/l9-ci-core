@@ -187,6 +187,12 @@ def main() -> int:
             raise ManifestError("repository-revision must be a full commit SHA")
         if not FULL_SHA.fullmatch(sdk_revision):
             raise ManifestError("sdk-revision must be a full commit SHA")
+        # The Core revision the actions ran at (AGENTS.md §58: `$/` resolves at
+        # the workflow's own commit, `workflow_sha`). Recorded beside the SDK
+        # revision when given; a value that is not a full SHA fails.
+        core_revision = os.environ.get("L9_CORE_REVISION", "").strip().lower()
+        if core_revision and not FULL_SHA.fullmatch(core_revision):
+            raise ManifestError("core-revision must be a full commit SHA")
 
         artifact_root = workspace_path(
             required("L9_ARTIFACT_ROOT"),
@@ -301,6 +307,11 @@ def main() -> int:
             },
             "entries": entries,
         }
+        if core_revision:
+            document["core"] = {
+                "repository": "Quantum-L9/l9-ci-core",
+                "revision": core_revision,
+            }
         write_atomic(output, document)
         return 0
     except (ManifestError, OSError) as error:

@@ -21,7 +21,12 @@ class ExternalActionPinTests(unittest.TestCase):
                 if reference.startswith("$/"):
                     # Self-repository reference (AGENTS.md §58): no @ref, and
                     # never inside an action definition (§8 leaf rule).
-                    if "@" in reference or workflow.name == "action.yml":
+                    if (
+                        "@" in reference
+                        or ".." in reference
+                        or not reference.startswith("$/.github/actions/")
+                        or workflow.name == "action.yml"
+                    ):
                         violations.append(f"{workflow.relative_to(ROOT)}:{reference}")
                     continue
                 if reference == INSTALLER_V2:

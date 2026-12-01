@@ -41,13 +41,14 @@ CORE_ACTION_PIN = re.compile(
     r"[A-Za-z0-9._-]+@)(?P<sha>[^\s#]+)(?P<suffix>\s*(?:#.*)?)$"
 )
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
-#: Workflows whose Core action pins this tool advances in one step, all to one
-#: revision. ``org-ci.yml`` is not one (§58: ``$/``). The §34 publish workflows
-#: are not either: they name deliberately different revisions, guarded by
-#: tools/check_core_pin_ancestry.py.
-DEFAULT_WORKFLOWS = (Path(".github/workflows/central-semgrep.yml"),)
-#: The first default target, for single-workflow callers.
-DEFAULT_WORKFLOW = DEFAULT_WORKFLOWS[0]
+#: Workflows whose Core action pins this tool advances by default: none since
+#: AGENTS.md §58. Every Core workflow references Core's actions by ``$/``,
+#: which resolves at its own commit, so no Core action pin is left to advance;
+#: only the promotion canary's rendered legs still pin, and the canary renders
+#: those. A workflow that still pins can be named with ``--workflow``.
+DEFAULT_WORKFLOWS: tuple[Path, ...] = ()
+#: The single-workflow default, retired with the pin advance (§58).
+DEFAULT_WORKFLOW: Path | None = None
 
 
 def floating(text: str) -> list[tuple[int, str]]:
@@ -105,10 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         action="append",
         default=None,
-        help=(
-            "workflow to rewrite; repeatable "
-            f"(default {', '.join(str(path) for path in DEFAULT_WORKFLOWS)})"
-        ),
+        help=("workflow to rewrite; repeatable (no default since AGENTS.md §58)"),
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="verify, never write")
@@ -123,6 +121,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     workflows: list[Path] = args.workflow or list(DEFAULT_WORKFLOWS)
+    if not workflows:
+        print(
+            "advance-core-action-pins: no default target: every Core workflow "
+            "references Core's actions by $/ (AGENTS.md §58); name a workflow "
+            "that still pins Core with --workflow",
+            file=sys.stderr,
+        )
+        return 2
     return max(_advance(workflow, args) for workflow in workflows)
 
 

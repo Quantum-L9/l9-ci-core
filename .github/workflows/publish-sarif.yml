@@ -58,9 +58,9 @@ jobs:
     steps:
       - id: artifacts
         name: Retrieve and verify immutable analysis artifact
-        # CORE_ACTIONS_PIN; descriptor mode selects producer/run/artifact identity
+        # CORE_SELF_REFERENCE (AGENTS.md §58); descriptor mode selects producer/run/artifact identity
         # from the closed handoff. Current-run exact-name mode remains compatible.
-        uses: Quantum-L9/l9-ci-core/.github/actions/retrieve-artifacts@c6f256a1c06dcb837b377d58b0247e2892a3ef0f
+        uses: $/.github/actions/retrieve-artifacts
         with:
           artifact-name: ${{ inputs.artifact-name }}
           handoff-descriptor: ${{ inputs.artifact-handoff }}
@@ -73,8 +73,8 @@ jobs:
           destination: .l9/runtime/publication/download
       - id: sdk
         name: Provision immutable SDK
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@44d85a66149b0d22d1b298af9b0ee14f1ee24473
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/provision-sdk
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -82,8 +82,8 @@ jobs:
           # AGENTS.md §27: private l9-ci-sdk; read-only org token, header-only.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
       - name: Revalidate downloaded canonical bundle
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@75c74f1693535897ecc7cba20815921256f6fac6
+        # CORE_SELF_REFERENCE (AGENTS.md §58)
+        uses: $/.github/actions/validate-bundle
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: ${{ steps.artifacts.outputs.bundle }}
@@ -97,8 +97,8 @@ jobs:
             exit 2
           fi
       - name: Preflight SARIF envelope
-        # CORE_ACTIONS_PIN; parses transport structure only and has no write token.
-        uses: Quantum-L9/l9-ci-core/.github/actions/publish-check@75c74f1693535897ecc7cba20815921256f6fac6
+        # CORE_SELF_REFERENCE (AGENTS.md §58); parses transport structure only and has no write token.
+        uses: $/.github/actions/publish-check
         with:
           repository: ${{ github.repository }}
           publication: "sarif-only"

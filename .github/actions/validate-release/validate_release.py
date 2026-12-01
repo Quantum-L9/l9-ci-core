@@ -218,7 +218,12 @@ def validate_external_action_pins(root: Path) -> None:
                 # A self-repository reference resolves at the running commit
                 # (AGENTS.md §58): it takes no @ref, and an action definition
                 # stays a local leaf (§8), so it may not hold one.
-                if "@" in reference or workflow.name in ("action.yml", "action.yaml"):
+                if (
+                    "@" in reference
+                    or ".." in reference
+                    or not reference.startswith("$/.github/actions/")
+                    or workflow.name in ("action.yml", "action.yaml")
+                ):
                     invalid.append(
                         f"{workflow.relative_to(root)}:{line_number}:{reference}"
                     )
