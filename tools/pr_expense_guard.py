@@ -2414,18 +2414,26 @@ _GIT_FETCHES = frozenset({"clone", "submodule", "fetch", "pull"})
 _DOWNLOADERS = frozenset({"curl", "wget"})
 # Test runners whose path options choose what runs, and the launchers that
 # run them (npx vitest, pnpm exec jest, yarn vitest, bunx vitest, npm exec --).
-_TEST_RUNNERS = frozenset(
-    {"vitest", "jest", "mocha", "playwright", "cypress", "tsx", *_PYTEST_COMMANDS}
-)
+# Test runners whose path options choose what runs or loads, each with those
+# options (`--opt value`, `--opt=value`; short `-o value`).
+_PYTEST_PATH_OPTIONS = frozenset({"-c", "--config-file", "--rootdir", "--confcutdir"})
+_RUNNER_PATH_OPTIONS: Mapping[str, frozenset[str]] = {
+    **dict.fromkeys(_PYTEST_COMMANDS, _PYTEST_PATH_OPTIONS),
+    "unittest": frozenset({"-s", "-t", "--start-directory", "--top-level-directory"}),
+    "vitest": frozenset({"--config", "-c", "--dir", "--root", "-r"}),
+    "jest": frozenset({"--config", "-c", "--rootDir", "--roots"}),
+    "mocha": frozenset({"--config", "-r", "--require", "--file"}),
+    "node": frozenset({"--require", "-r", "--import"}),
+    "playwright": frozenset({"--config", "-c"}),
+    "cypress": frozenset({"--config-file", "-C", "--project", "-P"}),
+    "tsx": frozenset({"--tsconfig", "--require", "-r", "--import"}),
+}
 _RUNNER_LAUNCHERS = frozenset(
     {"npx", "bunx", "pnpx", "pnpm", "yarn", "npm", "uv", "uvx", "poetry", "pdm"}
-    | {"hatch", "pipx", "coverage"}
+    | {"hatch", "pipx", "pipenv", "coverage"}
 )
 # Words a launcher takes before the runner it runs (`uv run`, `pnpm exec`).
 _LAUNCHER_VERBS = frozenset({"exec", "dlx", "run", "--"})
-_RUNNER_PATH_OPTIONS = frozenset(
-    {"--config", "-c", "--dir", "--root", "-r", "--rootdir", "--config-file"}
-)
 # A path rooted at the home directory: ~, $HOME, ${HOME} or $(HOME). Any
 # other variable root is undecidable, so it is accepted as phase content.
 _HOME_ROOTED = re.compile(r"^(?:~|\$(?:HOME|\{HOME\}|\(HOME\)))(?:/|$)")
@@ -2727,9 +2735,11 @@ class _ProvenanceScan:
     ) -> None:
         if self.outside(command, directory):
             self.escape(command)
-        elif _runner_words(command, rest):
-            self.check_runner(_runner_words(command, rest), directory)
-        elif "/" in command and "$" not in command:
+            return
+        runner = _runner_words(command, rest)
+        if runner:
+            self.check_runner(runner, directory)
+        if "/" in command and "$" not in command:
             self.follow(command, directory, depth)
         elif command.rsplit("/", 1)[-1] in _INTERPRETERS:
             self.check_interpreter(command, rest, directory, depth)
@@ -2738,9 +2748,10 @@ class _ProvenanceScan:
         """A test runner's path options that provably leave the revision."""
 
         runner = words[0]
+        options = _RUNNER_PATH_OPTIONS[runner]
         for index, word in enumerate(words[1:], start=1):
             option, separator, value = word.partition("=")
-            if option not in _RUNNER_PATH_OPTIONS:
+            if option not in options:
                 continue
             if not separator:
                 value = words[index + 1] if index + 1 < len(words) else ""
@@ -2787,7 +2798,7 @@ def _runner_words(command: str, rest: list[str]) -> list[str]:
     while unwrapped is not None:
         words = unwrapped
         unwrapped = _unwrap_launcher(words)
-    if words and words[0] in _TEST_RUNNERS:
+    if words and words[0] in _RUNNER_PATH_OPTIONS:
         return words
     return []
 
