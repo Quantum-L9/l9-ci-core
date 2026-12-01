@@ -158,10 +158,8 @@ class OrgRuntimeContractTests(unittest.TestCase):
         self.assertNotIn(".github/org-governance-defaults", text)
         self.assertNotIn("governance-root", text)
 
-    def test_entrypoint_composes_only_core_self_references(self) -> None:
-        """The entrypoint and the central scan compose one Core revision: since
-        AGENTS.md §58 each Core action is a `$/` self-reference, which resolves
-        at the workflow's own commit, and no Core action SHA pin is left."""
+    def test_entrypoint_composes_only_full_sha_core_primitives(self) -> None:
+        """The entrypoint and the central scan compose one Core revision."""
         text = ENTRYPOINT_PATH.read_text(encoding="utf-8") + SCAN_PATH.read_text(
             encoding="utf-8"
         )
@@ -175,26 +173,35 @@ class OrgRuntimeContractTests(unittest.TestCase):
             "build-artifact-manifest",
             "create-artifact-handoff",
         )
-        for action in (*actions, "detect-language"):
-            with self.subTest(action=action):
-                self.assertRegex(
-                    text, rf"(?m)uses:\s*\$/\.github/actions/{re.escape(action)}\s*$"
-                )
-        self.assertNotIn("Quantum-L9/l9-ci-core/.github/actions/", text)
+        pins: set[str] = set()
+        for action in actions:
+            match = re.search(
+                rf"Quantum-L9/l9-ci-core/\.github/actions/{re.escape(action)}@([0-9a-f]{{40}})",
+                text,
+            )
+            self.assertIsNotNone(match, action)
+            assert match is not None
+            pins.add(match.group(1))
+        self.assertEqual(1, len(pins), pins)
+        detect = re.search(
+            r"Quantum-L9/l9-ci-core/\.github/actions/detect-language@([0-9a-f]{40})",
+            text,
+        )
+        self.assertIsNotNone(detect, "detect-language")
+        assert detect is not None
+        self.assertRegex(detect.group(1), r"^[0-9a-f]{40}$")
         self.assertNotIn("publish-analysis.yml@", text)
 
     def test_sdk_owns_capability_detection(self) -> None:
         text = SCAN_PATH.read_text(encoding="utf-8")
-        self.assertNotIn(
-            ".github/actions/detect-language", ENTRYPOINT_PATH.read_text("utf-8")
-        )
+        self.assertNotIn("detect-language@", ENTRYPOINT_PATH.read_text("utf-8"))
         helper = (
             ROOT / ".github" / "actions" / "detect-language" / "detect.py"
         ).read_text(encoding="utf-8")
         action = (
             ROOT / ".github" / "actions" / "detect-language" / "action.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn("uses: $/.github/actions/detect-language\n", text)  # §58
+        self.assertIn("detect-language@", text)
         self.assertNotIn("SDK capability detection is ambiguous", text)
         self.assertIn("providers detect --root", action)
         self.assertIn(

@@ -60,7 +60,6 @@ integrity_index:
     - analyzed repository and full revision
     - provider and matrix_id
     - exact SDK revision and integration contract
-    - Core revision the producing actions ran at, when recorded (optional top-level `core`, AGENTS.md §58)
   semantic_scope: >-
     Core hashes bytes and records routes only. It never parses, reconstructs,
     merges, or reserializes SDK-owned finding bundles, agent-review payloads,

@@ -18,11 +18,6 @@ inputs:
     required: true
   sdk-revision:
     required: true
-  core-revision:
-    description: >-
-      Full Core revision the actions ran at; with `$/` (AGENTS.md §58) the
-      workflow's own commit, `github.workflow_sha`.
-    required: true
   artifact-root:
     description: Root of the complete tree that will be uploaded.
     required: false
@@ -53,7 +48,6 @@ runs:
         L9_REPOSITORY: ${{ inputs.repository }}
         L9_REPOSITORY_REVISION: ${{ inputs.repository-revision }}
         L9_SDK_REVISION: ${{ inputs.sdk-revision }}
-        L9_CORE_REVISION: ${{ inputs.core-revision }}
         L9_ARTIFACT_ROOT: ${{ inputs.artifact-root }}
         L9_BUNDLE: ${{ inputs.bundle }}
         L9_AGENT_PAYLOAD: ${{ inputs.agent-payload }}

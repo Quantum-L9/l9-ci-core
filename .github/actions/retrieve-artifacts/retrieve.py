@@ -249,22 +249,10 @@ def main() -> int:
             "subject",
             "entries",
         }
-        # `core` (AGENTS.md §58) is optional: the Core revision the producing
-        # actions ran at, recorded beside the SDK revision when given.
-        if not required_keys <= set(index) <= required_keys | {"core"}:
+        if set(index) != required_keys:
             raise RetrievalError(
                 "artifact index has unknown or missing top-level fields"
             )
-        if "core" in index:
-            core = index["core"]
-            if (
-                not isinstance(core, dict)
-                or set(core) != {"repository", "revision"}
-                or core["repository"] != "Quantum-L9/l9-ci-core"
-                or not isinstance(core["revision"], str)
-                or not FULL_SHA.fullmatch(core["revision"])
-            ):
-                raise RetrievalError("artifact index Core identity is malformed")
         if index["schema"] != "l9.core-artifact-index/v1":
             raise RetrievalError("unsupported artifact index schema")
         if index["artifact_root"] != "." or index["hash_algorithm"] != "sha256":

@@ -71,9 +71,9 @@ jobs:
     steps:
       - id: artifacts
         name: Retrieve and verify immutable analysis artifact
-        # CORE_SELF_REFERENCE (AGENTS.md §58); descriptor mode selects producer/run/artifact identity
+        # CORE_ACTIONS_PIN; descriptor mode selects producer/run/artifact identity
         # from the closed handoff. Current-run exact-name mode remains compatible.
-        uses: $/.github/actions/retrieve-artifacts
+        uses: Quantum-L9/l9-ci-core/.github/actions/retrieve-artifacts@c6f256a1c06dcb837b377d58b0247e2892a3ef0f
         with:
           artifact-name: ${{ inputs.artifact-name }}
           handoff-descriptor: ${{ inputs.artifact-handoff }}
@@ -86,8 +86,8 @@ jobs:
           destination: .l9/runtime/publication/download
       - id: sdk
         name: Provision immutable SDK
-        # CORE_SELF_REFERENCE (AGENTS.md §58)
-        uses: $/.github/actions/provision-sdk
+        # CORE_ACTIONS_PIN
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@44d85a66149b0d22d1b298af9b0ee14f1ee24473
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -95,15 +95,15 @@ jobs:
           # AGENTS.md §27: private l9-ci-sdk; read-only org token, header-only.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
       - name: Revalidate downloaded canonical bundle
-        # CORE_SELF_REFERENCE (AGENTS.md §58)
-        uses: $/.github/actions/validate-bundle
+        # CORE_ACTIONS_PIN
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@75c74f1693535897ecc7cba20815921256f6fac6
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: ${{ steps.artifacts.outputs.bundle }}
       - id: render
         name: Render publication payload
-        # CORE_SELF_REFERENCE (AGENTS.md §58)
-        uses: $/.github/actions/render-publication
+        # CORE_ACTIONS_PIN
+        uses: Quantum-L9/l9-ci-core/.github/actions/render-publication@75c74f1693535897ecc7cba20815921256f6fac6
         with:
           agent-payload: ${{ steps.artifacts.outputs.agent-payload }}
           gate-result: ${{ steps.artifacts.outputs.gate-result }}
@@ -118,8 +118,8 @@ jobs:
           artifact-url: ${{ inputs.artifact-url }}
           output: .l9/runtime/publication/publication.json
       - name: Preflight publication envelope
-        # CORE_SELF_REFERENCE (AGENTS.md §58); no token means local validation only.
-        uses: $/.github/actions/publish-check
+        # CORE_ACTIONS_PIN; no token means local validation only.
+        uses: Quantum-L9/l9-ci-core/.github/actions/publish-check@75c74f1693535897ecc7cba20815921256f6fac6
         with:
           repository: ${{ github.repository }}
           publication: .l9/runtime/publication/publication.json
@@ -141,8 +141,8 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
       - id: publish
         name: Create or update GitHub check
-        # CORE_SELF_REFERENCE (AGENTS.md §58); this is the job's only remote publication write.
-        uses: $/.github/actions/publish-check
+        # CORE_ACTIONS_PIN; this is the job's only remote publication write.
+        uses: Quantum-L9/l9-ci-core/.github/actions/publish-check@75c74f1693535897ecc7cba20815921256f6fac6
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}

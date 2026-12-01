@@ -104,11 +104,8 @@ REPOSITORY = re.compile(r"^Quantum-L9/[A-Za-z0-9_.-]+$")
 BRANCH = re.compile(r"^[A-Za-z0-9._/-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
-# A Core action org-ci.yml calls: a SHA-pinned reference, or (AGENTS.md §58) a
-# `$/` self-reference, which resolves at the workflow's own commit.
 CORE_ACTION = re.compile(
-    r"uses:\s*(?:Quantum-L9/l9-ci-core/|\$/)\.github/actions/([A-Za-z0-9._-]+)(?:@|\s|$)",
-    re.MULTILINE,
+    r"uses:\s*Quantum-L9/l9-ci-core/\.github/actions/([A-Za-z0-9._-]+)@"
 )
 NO_VERDICT = ("incomplete", "cancelled", "error")
 BASE_BEGIN = (
@@ -958,8 +955,7 @@ def _sdk_step(analyze: str) -> tuple[str, str, dict[str, str]]:
     if len(found) != 1:
         raise CanaryError("org-ci.yml analyze must hold exactly one `id: sdk` step")
     step = found[0]
-    # A SHA-pinned or (AGENTS.md §58) a `$/` provision-sdk reference.
-    if not re.search(r"/\.github/actions/provision-sdk(?:@|\s*$)", step, re.M):
+    if "/.github/actions/provision-sdk@" not in step:
         raise CanaryError("org-ci.yml's `id: sdk` step no longer runs provision-sdk")
     condition = re.search(r"^ {8}if: (.+)$", step, re.M)
     values = re.findall(

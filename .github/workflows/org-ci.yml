@@ -1640,8 +1640,8 @@ jobs:
         if: >-
           steps.biome_scope.outputs.applies == 'true'
           && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
-        # CORE_SELF_REFERENCE — this workflow's own commit (AGENTS.md §58; was a Core SHA pin)
-        uses: $/.github/actions/install-biome
+        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
 
       - name: Run Biome check (blocking)
         id: biome_check
@@ -1936,8 +1936,8 @@ jobs:
       # this pinned Core revision.
       - id: toolchain
         name: Report toolchain alignment (advisory)
-        # CORE_SELF_REFERENCE — this workflow's own commit (AGENTS.md §58; was a Core SHA pin)
-        uses: $/.github/actions/check-toolchain-alignment
+        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
+        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
 
       # Trusted Core judge. The only source is this workflow revision's
       # tools/pr_expense_guard.py, checked out beside the consumer. The step
@@ -2012,13 +2012,13 @@ jobs:
 
       - id: consumer
         name: Resolve optional consumer metadata
-        # CORE_SELF_REFERENCE — this workflow's own commit (AGENTS.md §58; was a Core SHA pin)
-        uses: $/.github/actions/resolve-consumer-metadata
+        # CORE_ACTIONS_PIN
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
 
       - id: gov
         name: Resolve central governance
-        # CORE_SELF_REFERENCE — this workflow's own commit (AGENTS.md §58; was a Core SHA pin)
-        uses: $/.github/actions/resolve-governance
+        # CORE_ACTIONS_PIN
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -2091,8 +2091,8 @@ jobs:
 
       - id: repository_verify
         name: Run repository verification contract
-        # CORE_SELF_REFERENCE — this workflow's own commit (AGENTS.md §58; was a Core SHA pin)
-        uses: $/.github/actions/run-repository-verification
+        # CORE_ACTIONS_PIN
+        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
         with:
           workspace: .
           # AGENTS.md §27: held only by the registry snapshot and the composer

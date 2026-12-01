@@ -105,7 +105,7 @@ class OrgRuntimeInterfaceTests(unittest.TestCase):
         helper = (
             ROOT / ".github" / "actions" / "detect-language" / "detect.py"
         ).read_text(encoding="utf-8")
-        self.assertIn("uses: $/.github/actions/detect-language\n", text)  # §58
+        self.assertIn("detect-language@", text)
         self.assertNotIn("SDK capability detection is ambiguous", text)
         self.assertIn(
             "consumer repo_class=python conflicts with SDK capability detection",

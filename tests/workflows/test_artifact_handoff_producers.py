@@ -83,12 +83,7 @@ class ArtifactHandoffProducerWorkflowTests(unittest.TestCase):
         actual = {
             path.name
             for path in WORKFLOWS.glob("*.yml")
-            # A SHA pin, or (AGENTS.md §58) a `$/` self-reference.
-            if re.search(
-                r"\.github/actions/create-artifact-handoff(?:@|\s*$)",
-                path.read_text(encoding="utf-8"),
-                re.MULTILINE,
-            )
+            if "create-artifact-handoff@" in path.read_text(encoding="utf-8")
         }
         self.assertEqual(expected, actual)
 

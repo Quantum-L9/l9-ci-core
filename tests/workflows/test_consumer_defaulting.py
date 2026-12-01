@@ -59,7 +59,7 @@ class ConsumerDefaultingTests(unittest.TestCase):
         detect = text.index("name: Detect repository language (SDK)")
         run = text.index("name: Run + normalize semgrep (SDK)")
         self.assertLess(detect, run)
-        self.assertIn("uses: $/.github/actions/detect-language\n", text)  # §58
+        self.assertIn("actions/detect-language@", text)
         self.assertIn("language: ${{ steps.language.outputs.language }}", text)
         self.assertIn("steps.language.outputs.language != 'none'", text)
         self.assertIn("Validate compatibility language assertion", text)

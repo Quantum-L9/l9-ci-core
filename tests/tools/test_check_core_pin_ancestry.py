@@ -146,9 +146,7 @@ class CommandTests(unittest.TestCase):
             code, printed = self.run_main(["--main", "main", "--repository", str(repo)])
         # Core's real pins are not commits of this throwaway repository.
         self.assertEqual(1, code)
-        # org-ci.yml is no longer guarded (AGENTS.md §58); the first guarded
-        # workflow is reported first.
-        self.assertIn(f"::error::{guard.REQUIRED_WORKFLOWS[0]}:", printed)
+        self.assertIn("::error::org-ci.yml:", printed)
         self.assertIn("not a commit in this clone", printed)
 
 

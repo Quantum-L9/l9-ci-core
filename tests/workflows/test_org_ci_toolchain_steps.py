@@ -5,8 +5,7 @@ PR-A landed ``check-toolchain-alignment``, ``install-biome`` and
 Biome is its own check, the ``biome`` job (operator, 2026-11-21;
 docs/biome-check.md), which installs Biome with ``install-biome`` and runs it
 itself on the changed files. These tests keep the activation honest: every
-edge is a ``$/`` self-reference to Core at the workflow's own running commit
-(AGENTS.md §58; before it, a full-SHA pin shared across org-ci.yml), the jobs stay
+edge is a full-SHA Core action pin shared across org-ci.yml, the jobs stay
 ``contents: read``, alignment is advisory (it runs before, and never as part
 of, any enforcement step), Biome is not downloaded for a consumer without a
 Biome config, and no SDK Biome workflow is referenced.
@@ -26,8 +25,9 @@ ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 # The job each toolchain action runs in. run-biome-check is not used by
 # org-ci.yml any more: the Biome job runs `biome ci` on the changed files itself.
 ACTIONS = {"check-toolchain-alignment": "analyze", "install-biome": "biome"}
-# AGENTS.md §58 (operator decision M14): Core's own actions are `$/` references.
-PIN = re.compile(r"^\$/\.github/actions/(?P<action>[a-z-]+)$")
+PIN = re.compile(
+    r"^Quantum-L9/l9-ci-core/\.github/actions/(?P<action>[a-z-]+)@(?P<sha>[0-9a-f]{40})$"
+)
 
 
 def job_steps(job: str = "analyze") -> list[dict[str, Any]]:
@@ -52,23 +52,27 @@ class ToolchainActivationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.steps = analyze_steps()
 
-    def test_each_action_is_a_self_reference_without_a_ref(self) -> None:
+    def test_each_action_is_pinned_to_one_shared_full_sha(self) -> None:
+        shas = set()
         for action, job in ACTIONS.items():
             with self.subTest(action=action):
                 steps = job_steps(job)
                 step = steps[step_index(steps, action)]
-                self.assertEqual(f"$/.github/actions/{action}", step["uses"])
+                match = PIN.match(step["uses"])
+                assert match is not None
+                shas.add(match.group("sha"))
+        self.assertEqual(1, len(shas), f"toolchain actions must share one pin: {shas}")
 
-    def test_self_references_are_marked(self) -> None:
+    def test_pins_are_marked_as_core_action_pins(self) -> None:
         text = ORG_CI.read_text(encoding="utf-8").splitlines()
         for action in ACTIONS:
             with self.subTest(action=action):
                 line = next(
                     number
                     for number, content in enumerate(text)
-                    if content.strip().endswith(f"uses: $/.github/actions/{action}")
+                    if f"/.github/actions/{action}@" in content
                 )
-                self.assertIn("# CORE_SELF_REFERENCE", text[line - 1])
+                self.assertIn("# CORE_ACTIONS_PIN", text[line - 1])
 
     def test_job_stays_read_only(self) -> None:
         document = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
