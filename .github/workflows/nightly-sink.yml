@@ -2023,7 +2023,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --only-binary :all: "bandit[sarif]==1.8.6"
-          exclude="./venv,./.venv,./tests,./build,./dist,*/tests/*,*/test_*.py"
+          exclude="./venv,./.venv,./.l9/runtime,./tests,./build,./dist,*/tests/*,*/test_*.py"
           sarif_dir="${RUNNER_TEMP}/nightly-sarif"
           mkdir -p "${sarif_dir}"
           for format in json sarif; do
@@ -2121,7 +2121,9 @@ jobs:
             --repository "${REPOSITORY}" \
             --commit "${REVISION}" \
             --ref "refs/heads/${BRANCH}" \
-            --sarif-dir "${RUNNER_TEMP}/nightly-sarif"
+            --sarif-dir "${RUNNER_TEMP}/nightly-sarif" \
+            --workspace "${GITHUB_WORKSPACE}" \
+            --dropped-file "${RUNNER_TEMP}/nightly-dropped.json"
 
       - name: Update the nightly findings issue and apply the ratchet
         if: ${{ !cancelled() && steps.upload_sarif.outcome == 'success' }}
@@ -2154,4 +2156,5 @@ jobs:
             --pip-audit-packages "${PIP_AUDIT_PACKAGES}" \
             --pip-audit-report "${RUNNER_TEMP}/pip-audit.json" \
             --lock-dir "${GITHUB_WORKSPACE}" \
+            --dropped-file "${RUNNER_TEMP}/nightly-dropped.json" \
             --run-url "${RUN_URL}"

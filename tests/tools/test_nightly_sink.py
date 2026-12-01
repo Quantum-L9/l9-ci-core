@@ -16,6 +16,7 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
@@ -1613,6 +1614,503 @@ class A3IssueBodyTests(unittest.TestCase):
         self.assertIn("snapshot", str(raised.exception).lower())
         self.assertEqual([], github.made("POST", "/issues"), "no partial snapshot")
         self.assertEqual([], [c for c in github.calls if c[0] == "PATCH"])
+
+
+# --- Campaign ci-core-analyze-01 lane L5 part (a) (F7): tracked files only ----
+
+SDK_SOURCE = ".l9/runtime/sdk/source/x.py"
+TRACKED = "app/x.py"
+
+
+def location(uri: str, *, base: str | None = None) -> dict[str, Any]:
+    artifact: dict[str, Any] = {"uri": uri}
+    if base is not None:
+        artifact["uriBaseId"] = base
+        artifact["index"] = 0
+    return {
+        "physicalLocation": {
+            "artifactLocation": artifact,
+            "region": {"startLine": 1, "startColumn": 1},
+        }
+    }
+
+
+def tool_result(tool: str, uri: str) -> dict[str, Any]:
+    """One result in the SARIF shape each nightly producer writes.
+
+    Sources: semgrep, the SDK's ``bundle project-sarif``
+    (l9_ci/integration/sarif.py: ``artifactLocation.uri`` is the normalized
+    repository-relative path); CodeQL, ``uriBaseId: %SRCROOT%`` plus an artifact
+    index; gitleaks, actionlint, no-bytecode and sha-pins, the org-ci.yml
+    projections (a bare relative ``uri``, ``./`` stripped); bandit, a real
+    ``bandit[sarif]==1.8.6 -r . -f sarif`` run (a bare relative ``uri`` with a
+    region snippet).
+    """
+    rule = {
+        "python": "l9.runtime.sdk.source.l9.baseline.python.sql-string-format",
+        "codeql-python": "py/command-line-injection",
+        "actionlint": "actionlint",
+        "gitleaks": "generic-api-key",
+        "no-bytecode": "no-bytecode",
+        "sha-pins": "sha-pins",
+        "bandit": "B602",
+    }[tool]
+    loc = location(uri, base="%SRCROOT%" if tool.startswith("codeql-") else None)
+    if tool == "bandit":
+        loc["physicalLocation"]["region"]["snippet"] = {"text": "x\n"}
+    return {
+        "ruleId": rule,
+        "level": "error",
+        "message": {"text": f"{tool} finding"},
+        "locations": [loc],
+    }
+
+
+TOOLS = (
+    "python",
+    "codeql-python",
+    "actionlint",
+    "gitleaks",
+    "no-bytecode",
+    "sha-pins",
+    "bandit",
+)
+
+
+def tool_sarif(tool: str, *uris: str) -> dict[str, Any]:
+    return {
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": {"name": tool}},
+                "results": [tool_result(tool, uri) for uri in uris],
+            }
+        ],
+    }
+
+
+def uris_of(document: Mapping[str, Any]) -> list[str]:
+    return [
+        result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        for run in document["runs"]
+        for result in run.get("results", [])
+    ]
+
+
+class L5aTrackedFilesOnlyTests(unittest.TestCase):
+    """Lane L5 part (a) (EVIDENCE F7): judge and upload tracked files only.
+
+    Spec: docs/campaigns/ci-core-analyze-01/lanes/L5-sink-scan-scope.md, part
+    (a) items 1-4, and operator decision D7 (a). Written failing first by the
+    auditor. The contract these tests fix for the builder:
+
+    - ``sink.tracked_files(workspace) -> frozenset[str]``: ``git ls-files`` of
+      the scanned consumer checkout, repository-relative POSIX paths.
+    - ``sink.tracked_only(sarif, tracked) -> (document, dropped)``: one place,
+      tool-agnostic; a new document without the results whose primary location
+      is not a tracked path, and how many it dropped. The input is untouched.
+    - ``sink.publish(..., tracked=...)`` applies it before every upload, and
+      each upload record carries ``"dropped"`` for its category.
+    - ``sink.render(..., dropped=...)`` / ``sink.report(..., dropped=...)``
+      take ``{category: count}`` and the rolling issue states each category's
+      dropped count; the machine snapshot is unchanged in format and value.
+
+    Item 4, decided here: **fail-closed.** A result with no location, or with a
+    location that cannot be resolved against the tracked list (no ``uri``, an
+    absolute or ``file:`` URI, a ``..`` escape, or a ``uriBaseId`` other than
+    the source root), raises ``SinkError`` naming its category, and nothing is
+    uploaded. Reason: operator decision D1b ("Unknown stays fail-closed"); a
+    count would still hide which file the finding is in, and keeping it would
+    judge a location nobody can attribute to the consumer.
+    """
+
+    tracked = frozenset({TRACKED, "src/b.py", ".github/workflows/ci.yml"})
+
+    def test_l5a_untracked_sdk_source_is_dropped_and_counted_per_tool(self) -> None:
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                document = tool_sarif(tool, SDK_SOURCE, TRACKED)
+                out, dropped = sink.tracked_only(document, self.tracked)
+                self.assertEqual(1, dropped)
+                self.assertEqual([TRACKED], uris_of(out))
+                self.assertEqual([SDK_SOURCE, TRACKED], uris_of(document))
+
+    def test_l5a_tracked_results_are_kept_per_tool(self) -> None:
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                document = tool_sarif(tool, TRACKED, "src/b.py")
+                out, dropped = sink.tracked_only(document, self.tracked)
+                self.assertEqual(0, dropped)
+                self.assertEqual([TRACKED, "src/b.py"], uris_of(out))
+
+    def test_l5a_publish_drops_before_upload_and_reports_per_category(self) -> None:
+        github = FakeGitHub()
+        github.processing = ["complete"] * len(TOOLS)
+        files = {
+            tool: tool_sarif(tool, SDK_SOURCE, SDK_SOURCE, TRACKED) for tool in TOOLS
+        }
+        results = sink.publish(
+            github,
+            REPO,
+            SHA,
+            "refs/heads/main",
+            files,
+            sleep=lambda _: None,
+            tracked=self.tracked,
+        )
+        self.assertEqual(
+            {tool: 2 for tool in TOOLS}, {r["name"]: r["dropped"] for r in results}
+        )
+        uploads = github.made("POST", "/code-scanning/sarifs")
+        self.assertEqual(len(TOOLS), len(uploads))
+        for body in uploads:
+            sent = json.loads(gzip.decompress(base64.b64decode(body["sarif"])))
+            self.assertEqual([TRACKED], uris_of(sent))
+
+    def test_l5a_tracked_files_is_git_ls_files_of_the_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app").mkdir()
+            (root / TRACKED).write_text("x = 1\n", encoding="utf-8")
+            (root / SDK_SOURCE).parent.mkdir(parents=True)
+            (root / SDK_SOURCE).write_text("x = 1\n", encoding="utf-8")
+            env = {
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "PATH": os.environ.get("PATH", ""),
+            }
+            for command in (
+                ["git", "init", "-q"],
+                ["git", "add", TRACKED],
+            ):
+                subprocess.run(command, cwd=root, env=env, check=True)
+            self.assertEqual(frozenset({TRACKED}), sink.tracked_files(root))
+
+    def test_l5a_unlocated_or_unresolvable_results_fail_closed(self) -> None:
+        unlocated = {"ruleId": "r", "message": {"text": "m"}}
+        cases = {
+            "no locations": unlocated,
+            "empty locations": {**unlocated, "locations": []},
+            "no uri": {
+                **unlocated,
+                "locations": [{"physicalLocation": {"artifactLocation": {}}}],
+            },
+            "absolute file uri": {
+                **unlocated,
+                "locations": [location("file:///home/runner/work/r/r/app/x.py")],
+            },
+            "absolute path": {**unlocated, "locations": [location("/etc/x.py")]},
+            "escapes the root": {**unlocated, "locations": [location("../x.py")]},
+            "unknown base": {
+                **unlocated,
+                "locations": [location(TRACKED, base="%OTHER%")],
+            },
+        }
+        for name, result in cases.items():
+            with self.subTest(case=name):
+                document = tool_sarif("python", TRACKED)
+                document["runs"][0]["results"].append(result)
+                github = FakeGitHub()
+                with self.assertRaises(sink.SinkError) as raised:
+                    sink.publish(
+                        github,
+                        REPO,
+                        SHA,
+                        "refs/heads/main",
+                        {"python": document},
+                        sleep=lambda _: None,
+                        tracked=self.tracked,
+                    )
+                self.assertIn("python", str(raised.exception))
+                self.assertEqual([], github.made("POST", "/code-scanning/sarifs"))
+
+    def render_with(self, dropped: Mapping[str, int] | None) -> str:
+        alerts = {
+            1: {
+                "category": "l9-central/python/",
+                "line": "1",
+                "rule": "r",
+                "severity": "high",
+                "path": "src/a.py",
+                "url": "u",
+            }
+        }
+        kwargs = {} if dropped is None else {"dropped": dropped}
+        return sink.render(
+            REPO,
+            SHA,
+            [],
+            alerts,
+            sink.judge(None, alerts, {}),
+            "2026-12-02",
+            "https://github.com/Quantum-L9/l9-ci-core/actions/runs/1",
+            **kwargs,
+        )
+
+    def test_l5a_rendered_issue_states_dropped_count_per_category(self) -> None:
+        dropped = {"python": 469, "bandit": 12, "codeql-python": 3}
+        body = self.render_with(dropped)
+        lines = body.splitlines()
+        for category, count in dropped.items():
+            with self.subTest(category=category):
+                self.assertTrue(
+                    [
+                        line
+                        for line in lines
+                        if category in line
+                        and str(count) in line
+                        and "untracked" in line.lower()
+                    ],
+                    f"no line states {category}'s {count} untracked results",
+                )
+        self.assertEqual(
+            sink.snapshot_of(self.render_with(None)),
+            sink.snapshot_of(body),
+            "the snapshot round-trips unchanged",
+        )
+        self.assertEqual(1, len(sink.SNAPSHOT.findall(body)))
+
+    def test_l5a_report_carries_dropped_counts_into_the_issue(self) -> None:
+        github = FakeGitHub()
+        github.alerts = [alert(1)]
+        sink.report(
+            github,
+            REPO,
+            SHA,
+            "refs/heads/main",
+            CREATOR,
+            [],
+            {},
+            "2026-12-02",
+            "https://github.com/Quantum-L9/l9-ci-core/actions/runs/1",
+            dropped={"python": 7},
+        )
+        [created] = github.made("POST", "/issues")
+        self.assertTrue(
+            [
+                line
+                for line in created["body"].splitlines()
+                if "python" in line and "7" in line and "untracked" in line.lower()
+            ]
+        )
+        self.assertIsNotNone(sink.snapshot_of(created["body"]))
+
+    def test_l5a_rendered_bandit_exclude_contains_the_sdk_runtime(self) -> None:
+        scan = (ROOT / sink.SCAN).read_text(encoding="utf-8")
+        org_ci = (ROOT / sink.ORG_CI).read_text(encoding="utf-8")
+        rendered = sink.render_workflow(scan, org_ci)
+        committed = (ROOT / sink.WORKFLOW).read_text(encoding="utf-8")
+        self.assertEqual(committed, rendered, "the committed workflow is the render")
+        import yaml  # noqa: PLC0415
+
+        steps = yaml.safe_load(committed)["jobs"]["sink"]["steps"]
+        [bandit] = [s for s in steps if s.get("id") == "bandit"]
+        [exclude] = [
+            line.strip()
+            for line in bandit["run"].splitlines()
+            if line.strip().startswith("exclude=")
+        ]
+        self.assertIn("./.l9/runtime", exclude.split("=", 1)[1].strip('"').split(","))
+
+
+# --- Lane L5 part (a): command line and workflow wiring (builder) -------------
+# The auditor's L5aTrackedFilesOnlyTests above fix the library contract; these
+# fix how the generated workflow reaches it: publish reads the checkout's
+# tracked files from --workspace and writes each category's dropped count to
+# --dropped-file, report reads that file into the rolling issue, and the two
+# steps name the same file.
+
+
+def l5a_result(uri: str) -> dict[str, Any]:
+    return {
+        "ruleId": "r",
+        "message": {"text": "m"},
+        "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+    }
+
+
+def l5a_document(*uris: str) -> dict[str, Any]:
+    return {
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": {"name": "Semgrep"}},
+                "results": [l5a_result(uri) for uri in uris],
+            }
+        ],
+    }
+
+
+def l5a_git_workspace(root: Path) -> None:
+    for name in (TRACKED, SDK_SOURCE):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("x = 1\n", encoding="utf-8")
+    env = {
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "PATH": os.environ.get("PATH", ""),
+    }
+    for command in (["git", "init", "-q"], ["git", "add", TRACKED]):
+        subprocess.run(command, cwd=root, env=env, check=True)
+
+
+class L5aPublishCommandTests(unittest.TestCase):
+    def run_publish(self, tmp: Path, extra: list[str]) -> tuple[int, FakeGitHub]:
+        github = FakeGitHub()
+        github.processing = ["complete"]
+        args = [
+            "publish",
+            "--repository",
+            REPO,
+            "--commit",
+            SHA,
+            "--sarif-dir",
+            str(tmp / "sarif"),
+            *extra,
+        ]
+        with (
+            mock.patch.dict("os.environ", {sink.TOKEN_ENV: "t"}),
+            mock.patch.object(
+                sink.nightly_apply, "http_transport", return_value=github
+            ),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            return sink.main(args), github
+
+    def test_publish_drops_untracked_and_writes_the_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            workspace = tmp / "consumer"
+            workspace.mkdir()
+            l5a_git_workspace(workspace)
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(SDK_SOURCE, SDK_SOURCE, TRACKED))
+            )
+            dropped = tmp / "dropped.json"
+            code, github = self.run_publish(
+                tmp, ["--workspace", str(workspace), "--dropped-file", str(dropped)]
+            )
+            self.assertEqual(0, code)
+            self.assertEqual({"python": 2}, json.loads(dropped.read_text()))
+            [body] = github.made("POST", "/code-scanning/sarifs")
+            sent = json.loads(gzip.decompress(base64.b64decode(body["sarif"])))
+            uris = [
+                r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                for r in sent["runs"][0]["results"]
+            ]
+            self.assertEqual([TRACKED], uris)
+
+    def test_publish_requires_the_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(TRACKED))
+            )
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as end:
+                self.run_publish(tmp, [])
+            self.assertEqual(2, end.exception.code)
+
+    def test_publish_fails_when_the_workspace_is_not_a_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(TRACKED))
+            )
+            (tmp / "plain").mkdir()
+            with mock.patch.dict("os.environ", {"GIT_CEILING_DIRECTORIES": str(tmp)}):
+                code, github = self.run_publish(
+                    tmp, ["--workspace", str(tmp / "plain")]
+                )
+            self.assertEqual(2, code, "no tracked list: cannot conclude")
+            self.assertEqual([], github.made("POST", "/code-scanning/sarifs"))
+
+
+class L5aReportCommandTests(unittest.TestCase):
+    def report_args(self, tmp: Path, dropped: Path) -> list[str]:
+        bundles = tmp / "bundles"
+        bundles.mkdir()
+        (bundles / "python.json").write_text(json.dumps({"findings": []}))
+        return [
+            "report",
+            "--repository",
+            REPO,
+            "--commit",
+            SHA,
+            "--creator",
+            CREATOR,
+            "--ledger",
+            str(ledger_file(str(tmp))),
+            "--bundle-dir",
+            str(bundles),
+            "--python-project",
+            "false",
+            "--pip-audit-outcome",
+            "",
+            "--pip-audit-packages",
+            "",
+            "--pip-audit-report",
+            str(tmp / "pip-audit.json"),
+            "--lock-dir",
+            str(tmp),
+            "--dropped-file",
+            str(dropped),
+        ]
+
+    def run_report(self, args: list[str]) -> tuple[int, FakeGitHub]:
+        github = FakeGitHub()
+        github.alerts = [alert(1)]
+        with (
+            mock.patch.dict("os.environ", {sink.TOKEN_ENV: "t"}),
+            mock.patch.object(
+                sink.nightly_apply, "http_transport", return_value=github
+            ),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            return sink.main(args), github
+
+    def test_report_states_the_published_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            dropped = tmp / "dropped.json"
+            dropped.write_text(json.dumps({"python": 469, "bandit": 0}))
+            code, github = self.run_report(self.report_args(tmp, dropped))
+            self.assertEqual(0, code, "a first night sets the baseline")
+            [created] = github.made("POST", "/issues")
+            lines = created["body"].splitlines()
+            self.assertTrue(
+                [line for line in lines if "`python`" in line and "469" in line]
+            )
+            self.assertFalse([line for line in lines if "`bandit`" in line])
+
+    def test_report_refuses_an_unreadable_or_malformed_count_file(self) -> None:
+        for content in (None, "not json", '["python"]', '{"python": -1}'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as name:
+                tmp = Path(name)
+                dropped = tmp / "dropped.json"
+                if content is not None:
+                    dropped.write_text(content)
+                code, github = self.run_report(self.report_args(tmp, dropped))
+                self.assertEqual(2, code)
+                self.assertEqual([], github.made("POST", "/issues"))
+
+
+class L5aWorkflowWiringTests(unittest.TestCase):
+    def test_publish_and_report_share_the_count_file_and_the_checkout(self) -> None:
+        import yaml  # noqa: PLC0415
+
+        workflow = yaml.safe_load((ROOT / sink.WORKFLOW).read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["sink"]["steps"]
+        [publish] = [s for s in steps if s.get("id") == "upload_sarif"]
+        [report] = [s for s in steps if 'nightly_sink.py" report' in s.get("run", "")]
+        count_file = '--dropped-file "${RUNNER_TEMP}/nightly-dropped.json"'
+        self.assertIn(count_file, publish["run"])
+        self.assertIn(count_file, report["run"])
+        self.assertIn('--workspace "${GITHUB_WORKSPACE}"', publish["run"])
 
 
 if __name__ == "__main__":

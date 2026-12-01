@@ -13,6 +13,14 @@ results here:
     close themselves when the code is fixed. Waits for processing to finish; a
     rejected or unfinished upload fails.
 
+    Only the consumer's own code is judged: before any upload, every result
+    whose primary location is not a path in ``git ls-files`` of the scanned
+    checkout (``--workspace``) is dropped and counted per category (the SDK
+    the scan installs under ``.l9/runtime`` is untracked). A result with no
+    location, or one that cannot be resolved against the tracked list, fails
+    the publish and nothing is uploaded: an unknown location is never dropped
+    silently nor judged as the consumer's.
+
 ``report``
     Reads the repository's open code scanning alerts in the ``l9-central/``
     categories and updates one rolling issue in place (created once, never one
@@ -42,13 +50,16 @@ import gzip
 import hashlib
 import json
 import os
+import posixpath
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Set, Callable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -114,6 +125,120 @@ def encode(sarif: Mapping[str, Any]) -> str:
     return base64.b64encode(gzip.compress(raw)).decode("ascii")
 
 
+#: ``uriBaseId`` values that name the scanned checkout's root (CodeQL writes
+#: ``%SRCROOT%``); a location relative to anything else cannot be resolved.
+SOURCE_ROOTS = frozenset({"%SRCROOT%", "SRCROOT"})
+URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def tracked_files(workspace: Path) -> frozenset[str]:
+    """``git ls-files`` of the scanned checkout: repository-relative POSIX paths."""
+    try:
+        completed = subprocess.run(
+            ["git", "-c", "core.quotepath=off", "ls-files", "-z"],
+            cwd=workspace,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as error:
+        raise SinkError(f"cannot list the tracked files of {workspace}: {error}")
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip()[:300]
+        raise SinkError(
+            f"git ls-files failed in {workspace} (exit {completed.returncode}): "
+            f"{detail}"
+        )
+    return frozenset(
+        name for name in completed.stdout.decode("utf-8").split("\0") if name
+    )
+
+
+def _artifact_location(
+    run: Mapping[str, Any], result: Mapping[str, Any]
+) -> tuple[Any, Any]:
+    """The ``uri`` and ``uriBaseId`` of a result's primary location.
+
+    When the location names no ``uri``, its ``index`` into the run's
+    ``artifacts`` supplies one (SARIF 2.1.0 section 3.4.5).
+    """
+    locations = result.get("locations")
+    if not isinstance(locations, list) or not locations:
+        raise SinkError(f"result {result.get('ruleId')!r} has no location")
+    physical = (locations[0] or {}).get("physicalLocation") or {}
+    artifact = physical.get("artifactLocation") or {}
+    uri, base, index = (artifact.get(k) for k in ("uri", "uriBaseId", "index"))
+    artifacts = run.get("artifacts") or []
+    if uri is None and isinstance(index, int) and 0 <= index < len(artifacts):
+        listed = (artifacts[index] or {}).get("location") or {}
+        return listed.get("uri"), listed.get("uriBaseId", base)
+    return uri, base
+
+
+def _result_path(run: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """The repository-relative path of a result's primary location.
+
+    Raises ``SinkError`` when the result has no location, or one that cannot
+    be resolved against the checkout root: no ``uri``, an absolute or
+    scheme-qualified URI, a ``..`` escape, or a ``uriBaseId`` other than the
+    source root.
+    """
+    uri, base = _artifact_location(run, result)
+    rule = result.get("ruleId")
+    if not isinstance(uri, str) or not uri:
+        raise SinkError(f"result {rule!r} has no location uri")
+    if base is not None and base not in SOURCE_ROOTS:
+        raise SinkError(f"result {rule!r} is relative to {base!r}, not the source root")
+    if URI_SCHEME.match(uri) or uri.startswith("/"):
+        raise SinkError(f"result {rule!r} has a non-relative location {uri!r}")
+    path = posixpath.normpath(unquote(uri))
+    if path in (".", "") or path == ".." or path.startswith(("../", "/")):
+        raise SinkError(f"result {rule!r} location {uri!r} escapes the checkout")
+    return path
+
+
+def tracked_only(
+    sarif: Mapping[str, Any], tracked: Set[str]
+) -> tuple[dict[str, Any], int]:
+    """The SARIF without results outside the tracked files, and how many it lost.
+
+    One place for every tool: a result is kept only when its primary location
+    is a tracked path of the scanned checkout. The input is not modified.
+    Every result must resolve to a path first (``_result_path``): an
+    unresolvable one fails the whole document rather than vanish or count.
+    """
+    document = json.loads(json.dumps(sarif))
+    dropped = 0
+    for run in document.get("runs") or []:
+        results = run.get("results")
+        if not isinstance(results, list):
+            continue
+        kept = [r for r in results if _result_path(run, r) in tracked]
+        dropped += len(results) - len(kept)
+        run["results"] = kept
+    return document, dropped
+
+
+def _tracked_files_only(
+    files: Mapping[str, Mapping[str, Any]], tracked: Set[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    """Every file reduced to its tracked results, and each one's dropped count.
+
+    All files are reduced before anything is uploaded, so one unresolvable
+    location stops the whole publish with nothing sent.
+    """
+    reduced: dict[str, dict[str, Any]] = {}
+    dropped: dict[str, int] = {}
+    for name, sarif in sorted(files.items()):
+        try:
+            reduced[name], dropped[name] = tracked_only(sarif, tracked)
+        except SinkError as error:
+            raise SinkError(
+                f"{name}: {error}; nothing was uploaded (an unresolvable "
+                "location is neither dropped nor judged)"
+            ) from None
+    return reduced, dropped
+
+
 def publish(
     transport: Transport,
     repository: str,
@@ -121,8 +246,15 @@ def publish(
     ref: str,
     files: Mapping[str, Mapping[str, Any]],
     sleep: Callable[[float], None] = time.sleep,
-) -> list[dict[str, str]]:
+    tracked: Set[str] | None = None,
+) -> list[dict[str, Any]]:
     """Upload each named SARIF and wait for code scanning to accept it.
+
+    With ``tracked`` (the scanned checkout's ``git ls-files``), every file is
+    first reduced to its tracked results (``tracked_only``), all of them
+    before any upload, so an unresolvable location stops the publish with
+    nothing sent; each upload record then carries ``dropped``, the count of
+    untracked results its category lost.
 
     A refused CodeQL upload (``codeql-<language>``) does not stop the others:
     code scanning refuses CodeQL analyses while a repository's CodeQL default
@@ -132,7 +264,10 @@ def publish(
     night stays red until default setup is turned off. Any other refusal
     fails at once, as before.
     """
-    results = []
+    dropped: dict[str, int] = {}
+    if tracked is not None:
+        files, dropped = _tracked_files_only(files, tracked)
+    results: list[dict[str, Any]] = []
     refused = []
     for name, sarif in sorted(files.items()):
         body = {
@@ -150,7 +285,10 @@ def publish(
             raise SinkError(f"code scanning refused the {name} upload (HTTP {status})")
         upload = str(response["id"])
         state = _await_processing(transport, repository, upload, sleep)
-        results.append({"name": name, "upload": upload, "status": state})
+        record: dict[str, Any] = {"name": name, "upload": upload, "status": state}
+        if name in dropped:
+            record["dropped"] = dropped[name]
+        results.append(record)
     if refused:
         raise SinkError(
             "code scanning refused the CodeQL upload(s) "
@@ -567,6 +705,7 @@ def render(
     night: str,
     run_url: str,
     audit: Mapping[str, Any] = NOT_AUDITED,
+    dropped: Mapping[str, int] | None = None,
 ) -> str:
     owner = " ".join(owners) if owners else "no CODEOWNERS owner for `*`"
     previous = verdict["previous_open"]
@@ -590,6 +729,8 @@ def render(
     audited = dependencies.get("status", "not_applicable") != "not_applicable"
     if audited:
         lines[7:7] = [_dependency_count(dependencies)]
+    if dropped is not None:
+        lines[-1:-1] = _dropped_lines(dropped)
     header = len(lines)
     if verdict["new"]:
         lines += ["### New", ""]
@@ -656,6 +797,20 @@ def _bounded(
     omitted = entries - sum(1 for line in kept if line.startswith("- "))
     marker = _omitted_marker(omitted, repository, run_url)
     return "\n".join([*header, *kept, "", marker, "", snapshot]) + "\n"
+
+
+def _dropped_lines(dropped: Mapping[str, int]) -> list[str]:
+    """Per category, the untracked results dropped before upload."""
+    counted = {name: n for name, n in sorted(dropped.items()) if n}
+    if not counted:
+        return ["- Untracked results dropped before upload: none"]
+    return [
+        "- Untracked results dropped before upload (not in the scanned "
+        f"revision's tracked files, never counted): {sum(counted.values())}"
+    ] + [
+        f"  - `{name}`: {count} untracked result(s) dropped"
+        for name, count in counted.items()
+    ]
 
 
 def _omitted_marker(omitted: int, repository: str, run_url: str) -> str:
@@ -781,6 +936,7 @@ def report(
     night: str,
     run_url: str,
     audit: Mapping[str, Any] = NOT_AUDITED,
+    dropped: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     alerts = open_alerts(transport, repository)
     by_key = waived_findings(bundles, ledger)
@@ -799,7 +955,9 @@ def report(
     verdict["dependencies"] = dependencies
     if dependencies["ratchet"] == "fail":
         verdict["ratchet"] = "fail"
-    body = render(repository, commit, owners, alerts, verdict, night, run_url, audit)
+    body = render(
+        repository, commit, owners, alerts, verdict, night, run_url, audit, dropped
+    )
     number = _upsert_issue(transport, repository, issue, body)
     notes = _ratchet_notes(verdict, dependencies)
     if notes:
@@ -1164,7 +1322,7 @@ SINK = """\
         run: |
           set -euo pipefail
           python -m pip install --only-binary :all: "bandit[sarif]==1.8.6"
-          exclude="./venv,./.venv,./tests,./build,./dist,*/tests/*,*/test_*.py"
+          exclude="./venv,./.venv,./.l9/runtime,./tests,./build,./dist,*/tests/*,*/test_*.py"
           sarif_dir="${RUNNER_TEMP}/nightly-sarif"
           mkdir -p "${sarif_dir}"
           for format in json sarif; do
@@ -1262,7 +1420,9 @@ SINK = """\
             --repository "${REPOSITORY}" \\
             --commit "${REVISION}" \\
             --ref "refs/heads/${BRANCH}" \\
-            --sarif-dir "${RUNNER_TEMP}/nightly-sarif"
+            --sarif-dir "${RUNNER_TEMP}/nightly-sarif" \\
+            --workspace "${GITHUB_WORKSPACE}" \\
+            --dropped-file "${RUNNER_TEMP}/nightly-dropped.json"
 
       - name: Update the nightly findings issue and apply the ratchet
         if: ${{ !cancelled() && steps.upload_sarif.outcome == 'success' }}
@@ -1295,6 +1455,7 @@ SINK = """\
             --pip-audit-packages "${PIP_AUDIT_PACKAGES}" \\
             --pip-audit-report "${RUNNER_TEMP}/pip-audit.json" \\
             --lock-dir "${GITHUB_WORKSPACE}" \\
+            --dropped-file "${RUNNER_TEMP}/nightly-dropped.json" \\
             --run-url "${RUN_URL}"
 """
 
@@ -1768,11 +1929,22 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         files[path.stem] = json.loads(path.read_text(encoding="utf-8"))
     if not files:
         raise SinkError(f"no SARIF files in {args.sarif_dir}")
+    tracked = tracked_files(Path(args.workspace))
     transport = _transport(args.repository)
     retire = retired(open_alerts(transport, args.repository), files)
     results = publish(
-        transport, args.repository, args.commit, args.ref, {**files, **retire}
+        transport,
+        args.repository,
+        args.commit,
+        args.ref,
+        {**files, **retire},
+        tracked=tracked,
     )
+    if args.dropped_file:
+        Path(args.dropped_file).write_text(
+            json.dumps({r["name"]: r["dropped"] for r in results}, sort_keys=True),
+            encoding="utf-8",
+        )
     print(
         json.dumps(
             {
@@ -1818,6 +1990,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         today.isoformat(),
         args.run_url,
         audit,
+        _dropped_counts(args.dropped_file),
     )
     print(json.dumps({"repository": args.repository, **result}))
     if result["ratchet"] == "fail":
@@ -1828,6 +2001,22 @@ def _cmd_report(args: argparse.Namespace) -> int:
         )
         return 1
     return 0
+
+
+def _dropped_counts(path: str) -> dict[str, int] | None:
+    """The publish step's per-category untracked counts, when it wrote them."""
+    if not path:
+        return None
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SinkError(f"cannot read the dropped counts {path}: {error}") from None
+    if not isinstance(data, dict) or not all(
+        isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+        for k, v in data.items()
+    ):
+        raise SinkError(f"{path} is not a {{category: count}} object")
+    return data
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
@@ -1877,6 +2066,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--commit", required=True)
         command.add_argument("--ref", default="refs/heads/main")
     sub.choices["publish"].add_argument("--sarif-dir", required=True)
+    sub.choices["publish"].add_argument("--workspace", required=True)
+    for name in ("publish", "report"):
+        sub.choices[name].add_argument("--dropped-file", default="")
     sub.choices["report"].add_argument("--creator", required=True)
     sub.choices["report"].add_argument("--ledger", required=True)
     sub.choices["report"].add_argument("--bundle-dir", required=True)
