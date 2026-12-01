@@ -78,6 +78,7 @@ REPO_TEST_MODULES := \
 	tests/tools/test_audit_core_toolchain.py \
 	tests/tools/test_check_core_pin_ancestry.py \
 	tests/tools/test_check_toolchain_versions.py \
+	tests/tools/test_render_sdk_pins.py \
 	tests/tools/test_check_workflow_integrity.py \
 	tests/tools/test_manifest_integrity.py \
 	tests/tools/test_nightly_sink.py \

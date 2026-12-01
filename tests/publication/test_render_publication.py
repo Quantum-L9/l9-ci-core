@@ -193,7 +193,7 @@ class RenderPublicationTests(unittest.TestCase):
 # GATE_RESULT_1_0_0 is that run's own l9/self-semgrep/gate-result.json, written
 # by Core's self SDK pin.
 # GATE_RESULT_1_1_0 is the same bundle evaluated by l9-ci-sdk
-# 7de738e9d33193f2ca72bbd6f8de4d1b92f5011c (#149 merge, which carries #147,
+# 7de738e9 (the l9-ci-sdk#149 merge, which carries #147,
 # gate-result schema_version 1.1.0 with reason_details, ADR 0025):
 #   git -C l9-ci-sdk archive 7de738e9 | tar -x -C sdk-7de738e9
 #   pip install -r sdk-7de738e9/requirements.txt
