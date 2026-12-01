@@ -172,7 +172,8 @@ def _pin1_tool():
     if not PIN1_TOOL.is_file():
         raise AssertionError(f"{PIN1_TOOL.relative_to(ROOT)} does not exist (PIN-1)")
     spec = importlib.util.spec_from_file_location("render_sdk_pins", PIN1_TOOL)
-    assert spec and spec.loader
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
