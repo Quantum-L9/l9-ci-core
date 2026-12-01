@@ -53,14 +53,11 @@ PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "me
 PR_TEST_BUDGET_CEILING_SECONDS = 120
 _BUDGET_KEY = "pr_test_budget_seconds"
 _PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
-# Every finding that a command runs code not proven to be in the revision
-# says one of these: a path that leaves it, or a node script or vitest config
-# the judge cannot find inside it. A budget bounds how long a phase runs,
-# never where its code comes from, so such a finding keeps its verdict under
-# a budget.
+# How the judge words code that leaves the revision ("escapes", always kept
+# under a budget) and a node script or vitest config it cannot find there
+# ("is not in", kept under a budget only when the path provably leaves it).
 _ESCAPES = "escapes the revision"
 _NOT_IN_REVISION = "is not in the revision"
-_OUTSIDE_THE_REVISION = (_ESCAPES, _NOT_IN_REVISION)
 # The one contract a budget is enforced for (run-repository-verification
 # times the phase only for it); a budget in any other document is ignored.
 _V2_SCHEMA = "l9.repo-execution/v2"
@@ -2332,7 +2329,7 @@ def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) 
 
     walked: list[_Hit] = []
     _walk_make_target(root, phase, walked, "", set())
-    hits.extend(hit for hit in walked if _keeps_verdict_under_budget(hit))
+    hits.extend(hit for hit in walked if _keeps_verdict_under_budget(hit, root))
     hits.extend(_provenance_hits(root, phase))
     # A make recipe the phase runs may come from a makefile included from
     # outside the revision; the walk reads it like any other, so name it here.
@@ -2356,14 +2353,26 @@ def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) 
     )
 
 
-def _keeps_verdict_under_budget(hit: _Hit) -> bool:
-    """A finding of the budgeted phase that the budget does not absorb."""
+def _keeps_verdict_under_budget(hit: _Hit, root: Path) -> bool:
+    """A finding of the budgeted phase that the budget does not absorb.
+
+    "escapes the revision" is always kept. "is not in the revision" (a node
+    script or vitest config the judge cannot find) is kept only when its path
+    provably leaves the revision; a path rooted at a variable other than HOME
+    is undecidable and is phase content under a budget.
+    """
 
     if hit.code == "PRE_COMMIT_PYTEST":
         return True
-    return hit.code == "UNKNOWN_SCRIPT" and any(
-        marker in hit.detail for marker in _OUTSIDE_THE_REVISION
-    )
+    if hit.code != "UNKNOWN_SCRIPT":
+        return False
+    if _ESCAPES in hit.detail:
+        return True
+    if not hit.detail.endswith(_NOT_IN_REVISION):
+        return False
+    named = hit.detail[: -len(_NOT_IN_REVISION)].split()
+    path = named[-1].strip("'\"").replace("$$", "$") if named else ""
+    return _leaves_revision(path, "", root)
 
 
 # ── Provenance under a budget ───────────────────────────────────────────────
