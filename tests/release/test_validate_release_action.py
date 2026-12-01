@@ -423,5 +423,52 @@ class GitHubYamlSurfaceDiscoveryTests(unittest.TestCase):
         self.module.validate_external_action_pins(self.tmp)
 
 
+class Pin2SelfReferenceTests(unittest.TestCase):
+    """Operator decision M14 PIN-2 (b) for the release validator."""
+
+    SELF = "$/.github/actions/resolve-governance"
+
+    def setUp(self) -> None:
+        self.module = load_validator()
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def write(self, relative: str, uses: str) -> None:
+        target = self.tmp / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if relative.endswith("action.yml"):
+            body = "runs:\n  using: composite\n  steps:\n"
+        else:
+            body = "jobs:\n  j:\n    steps:\n"
+        target.write_text(body + f"      - uses: {uses}\n", encoding="utf-8")
+
+    def test_self_reference_in_a_workflow_is_accepted(self) -> None:
+        self.write(".github/workflows/org-ci.yml", self.SELF)
+        self.module.validate_external_action_pins(self.tmp)
+
+    def test_self_reference_with_a_ref_fails_closed(self) -> None:
+        for ref in ("a" * 40, "main"):
+            with self.subTest(ref=ref):
+                self.write(".github/workflows/org-ci.yml", f"{self.SELF}@{ref}")
+                with self.assertRaises(self.module.ReleaseError):
+                    self.module.validate_external_action_pins(self.tmp)
+
+    def test_self_reference_in_a_composite_action_fails_closed(self) -> None:
+        self.write(".github/actions/leaf/action.yml", self.SELF)
+        with self.assertRaises(self.module.ReleaseError):
+            self.module.validate_external_action_pins(self.tmp)
+
+    def test_unpinned_floating_and_core_main_still_fail_closed(self) -> None:
+        for spec in (
+            "actions/checkout",
+            "actions/checkout@v4",
+            "Quantum-L9/l9-ci-core/.github/actions/resolve-governance@main",
+        ):
+            with self.subTest(spec=spec):
+                self.write(".github/workflows/org-ci.yml", spec)
+                with self.assertRaises(self.module.ReleaseError):
+                    self.module.validate_external_action_pins(self.tmp)
+
+
 if __name__ == "__main__":
     unittest.main()

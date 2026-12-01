@@ -191,5 +191,36 @@ class CheckFileTests(unittest.TestCase):
                 self.assertEqual(0, integrity.main())
 
 
+class Pin2SelfReferenceTests(unittest.TestCase):
+    """Operator decision M14 PIN-2 (b): `$/x` is a self-repository reference
+    that resolves at the running commit; it carries no ref and is never a
+    composite-action edge (AGENTS.md §8 leaf rule)."""
+
+    SELF = "      - uses: $/.github/actions/resolve-governance\n"
+    _check = CheckFileTests._check
+
+    def test_self_reference_in_a_workflow_is_clean(self) -> None:
+        self.assertEqual([], self._check(self.SELF))
+
+    def test_self_reference_with_a_ref_is_flagged(self) -> None:
+        for ref in ("a" * 40, "main", "v2"):
+            with self.subTest(ref=ref):
+                body = f"      - uses: $/.github/actions/resolve-governance@{ref}\n"
+                self.assertNotEqual([], self._check(body))
+
+    def test_self_reference_in_a_composite_action_is_flagged(self) -> None:
+        violations = self._check(self.SELF, composite=True)
+        self.assertTrue(any("local leaf" in v for v in violations), violations)
+
+    def test_unpinned_floating_and_core_main_are_still_flagged(self) -> None:
+        for spec in (
+            "actions/checkout",
+            "actions/checkout@v4",
+            "Quantum-L9/l9-ci-core/.github/actions/resolve-governance@main",
+        ):
+            with self.subTest(spec=spec):
+                self.assertNotEqual([], self._check(f"      - uses: {spec}\n"))
+
+
 if __name__ == "__main__":
     unittest.main()
