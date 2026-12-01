@@ -59,6 +59,11 @@ jobs:
         continue-on-error: true
         uses: ./../../_temp/pin2-core/.github/actions/resolve-consumer-metadata
 
+      - id: self
+        name: Self-repository action syntax (no checkout)
+        continue-on-error: true
+        uses: $/.github/actions/resolve-consumer-metadata
+
       - name: Record the outcomes
         if: always()
         env:
@@ -66,6 +71,10 @@ jobs:
           INSIDE_PRESENT: ${{ steps.inside.outputs.present }}
           OUTSIDE: ${{ steps.outside.outcome }}
           OUTSIDE_PRESENT: ${{ steps.outside.outputs.present }}
+          SELF: ${{ steps.self.outcome }}
+          SELF_PRESENT: ${{ steps.self.outputs.present }}
         run: |
           echo "PIN2 inside outcome=${INSIDE} present=${INSIDE_PRESENT}"
           echo "PIN2 outside outcome=${OUTSIDE} present=${OUTSIDE_PRESENT}"
+          echo "PIN2 self outcome=${SELF} present=${SELF_PRESENT}"
+          ls -d "${RUNNER_TEMP}"/../../_actions/* 2>/dev/null || true
