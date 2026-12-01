@@ -284,3 +284,14 @@ describes the closed switch; both predate the 2026-11-20 opening recorded at
 - Effect, observed in F9: any SDK rule fix that carries its false-positive fixtures is red until the Core pin advances to that fix.
 - Options for the operator: (a) exclude declared rule-fixture paths (`tests/fixtures/semgrep/rules/**`) from the central scan of l9-ci-sdk only, by an SDK `scan-scope` entry with a reason; (b) keep the full scope and accept a two-phase pattern for every rule fix (M5 precedent); (c) judge fixture paths in advisory mode only.
 - Not designed further until asked.
+
+**F11 (lane L11): render-publication refuses gate-result 1.1.0.**
+`render.py:23,71` accepts only `1.0.0`, while l9-ci-sdk #147 (in `7de738e9`)
+emits `1.1.0`. The only caller is Core's self-analysis, which runs on self SDK
+pin `bc678190`, so no consumer is affected. It is a latent break for Core's
+next self-SDK advance.
+
+**L9a canary (#395 @`cd87094`, run 46724137029).** On all six matrix consumers
+the gate passed with SDK `4a887396` and with SDK `7de738e9`, and blocking
+findings went 0 → 0. Per-rule advisory counts are not in the canary leg record
+(`l9.promotion-canary-leg/v2`).

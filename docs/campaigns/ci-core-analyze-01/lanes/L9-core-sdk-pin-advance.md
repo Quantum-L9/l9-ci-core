@@ -39,7 +39,7 @@ fixtures turn red again under the old rules.
 
 ## Exclusive write paths
 
-- L9a: `.l9/sdk-compatibility.yaml`, plus the lock files the repository's SDK tooling regenerates.
+- L9a (amended 2026-12-01T19:07Z by the spec owner on the #324 precedent, accepted by the master): the manifest, plus the SDK-revision mirrors that #324 advanced together: `provision-sdk` (`action.yml` default, `provision.py` `EXPECTED_REVISION`, `lock_runtime.py` docstring), `sdk-contract-check.yml`, `analyze-semgrep.yml`, `.l9/architecture.yaml`, `.l9/artifact-protocol.yaml`, and the test constants. Excluded: `org-ci.yml`, every §16 `uses:` pin, `promotion-canary.yml`'s matrix, and the scan's SDK fallback literals in `central-semgrep.yml` / `nightly-sink.yml` (moving those in L9a broke six nightly-scan legs). Those belong to L9b. L9a = #395.
 - L9b: the pin lines that `tools/advance_core_action_pins.py` rewrites, the pin-constant tests, and one dated AGENTS.md section (as in L2).
 
 ## Linked lane: L8b (opened at the same time as L9a)

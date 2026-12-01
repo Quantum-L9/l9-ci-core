@@ -14,6 +14,7 @@
 | L9 | builder: Core SDK default → L8a (L9a), then §16 pin advance (L9b); build for evidence (M5) | [L9 spec](lanes/L9-core-sdk-pin-advance.md) | `main` | L8a merged | — | specified; no ready line |
 | L8b | auditor: restore the three deferred raw-dict `ok:` cases (l9-ci-sdk) | the two fixture files only | l9-ci-sdk `main` | opened with L9a; merges after L9b | squash | specified; expected red until L9b |
 | L10 | judge resolves a squash/rebase merge_group | [L10 spec](lanes/L10-merge-group-scope.md) | `main` | operator release | — | HELD (design only) |
+| L11 | auditor tests first, then builder: render-publication accepts gate-result 1.0.0 and 1.1.0 (F11) | [L11 spec](lanes/L11-render-gate-schema.md) | `main` | — | squash | released (master 19:32Z) |
 | X1 | `.github` declaration + shape V2 (D3) | none in Core — `Quantum-L9/.github` `.l9/repo-workflow.json`, `Repo.mk`, `ops/validate-starters.sh`, owned by the `.github` CTO | — | L2 merged | n/a | cross-CTO, via master |
 
 Pool (CTO session_013kCcgMJhgAbGdAQ3qtoDwH, from 2026-12-01T16:24Z): one auditor
