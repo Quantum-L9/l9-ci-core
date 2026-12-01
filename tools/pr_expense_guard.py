@@ -2411,6 +2411,15 @@ _WRAPPERS: Mapping[str, tuple[frozenset[str], int]] = {
 # Git subcommands that bring code that is not in the revision.
 _GIT_FETCHES = frozenset({"clone", "submodule", "fetch", "pull"})
 _DOWNLOADERS = frozenset({"curl", "wget"})
+# Test runners whose path options choose what runs, and the launchers that
+# run them (npx vitest, pnpm exec jest, yarn vitest, bunx vitest, npm exec --).
+_TEST_RUNNERS = frozenset(
+    {"vitest", "jest", "mocha", "pytest", "py.test", "playwright", "cypress", "tsx"}
+)
+_RUNNER_LAUNCHERS = frozenset({"npx", "bunx", "pnpx", "pnpm", "yarn", "npm"})
+_RUNNER_PATH_OPTIONS = frozenset(
+    {"--config", "-c", "--dir", "--root", "-r", "--rootdir", "--config-file"}
+)
 # A path rooted at the home directory: ~, $HOME, ${HOME} or $(HOME). Any
 # other variable root is undecidable, so it is accepted as phase content.
 _HOME_ROOTED = re.compile(r"^(?:~|\$(?:HOME|\{HOME\}|\(HOME\)))(?:/|$)")
@@ -2712,10 +2721,25 @@ class _ProvenanceScan:
     ) -> None:
         if self.outside(command, directory):
             self.escape(command)
+        elif _runner_words(command, rest):
+            self.check_runner(_runner_words(command, rest), directory)
         elif "/" in command and "$" not in command:
             self.follow(command, directory, depth)
         elif command.rsplit("/", 1)[-1] in _INTERPRETERS:
             self.check_interpreter(command, rest, directory, depth)
+
+    def check_runner(self, words: list[str], directory: str) -> None:
+        """A test runner's path options that provably leave the revision."""
+
+        runner = words[0]
+        for index, word in enumerate(words[1:], start=1):
+            option, separator, value = word.partition("=")
+            if option not in _RUNNER_PATH_OPTIONS:
+                continue
+            if not separator:
+                value = words[index + 1] if index + 1 < len(words) else ""
+            if self.outside(value, directory):
+                self.escape(f"{runner} {option} {value}")
 
     def check_interpreter(
         self, command: str, rest: list[str], directory: str, depth: int
@@ -2746,6 +2770,20 @@ class _ProvenanceScan:
             if "/" in literal and self.outside(literal, directory):
                 self.escape(f"{name} -c {literal}")
                 return
+
+
+def _runner_words(command: str, rest: list[str]) -> list[str]:
+    """``[runner, *arguments]`` when the command runs a test runner, directly
+    or through a package launcher; otherwise an empty list."""
+
+    words = [command.rsplit("/", 1)[-1], *rest]
+    while words and words[0] in _RUNNER_LAUNCHERS:
+        words = [word for word in words[1:] if word not in {"exec", "dlx", "--"}]
+        while words and words[0].startswith("-"):
+            words = words[1:]
+    if words and words[0] in _TEST_RUNNERS:
+        return words
+    return []
 
 
 def _inline_code(rest: list[str]) -> str | None:
