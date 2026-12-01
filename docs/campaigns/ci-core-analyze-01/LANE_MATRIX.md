@@ -7,17 +7,20 @@
 | L2 | builder: §16 pin advance | `.github/workflows/org-ci.yml` (pin lines only), files `tools/advance_core_action_pins.py` rewrites, AGENTS.md (append one dated section) | `main` after L1 merges | L1 merged | merge commit | build for evidence (D4); merge only on operator decision |
 | L3 | builder: name the missing external token | `.github/actions/checkout-external/checkout.py`, `tests/` | `main` | operator declines F4 fix (A) | merge tool's choice | HELD (D6) |
 | L4 | auditor tests first, then builder: sink logs the 422 body and bounds the issue body (F5) | `tools/nightly_sink.py`, `tests/tools/` | `main` | — | squash | PR #390, audit PASS@`5ff6082`, ready line sent 2026-12-01T16:4xZ |
-| L5 | auditor tests first, then builder: sink judges tracked files only (F7, F8) | [L5 spec](lanes/L5-sink-scan-scope.md): `tools/nightly_sink.py`, `.github/workflows/nightly-sink.yml` (re-render), `tests/tools/` | `main` after L4 merges | L4 merged (same file) | merge tool's choice | part (a) released (master 12:5xZ); part (b) HELD (operator) |
+| L5 | auditor tests first, then builder: sink judges tracked files only (F7, F8) | [L5 spec](lanes/L5-sink-scan-scope.md): `tools/nightly_sink.py`, `.github/workflows/nightly-sink.yml` (re-render), `tests/tools/` | `main` after L4 merges | L4 merged (same file) | merge tool's choice | part (a) = PR #393, audit PASS (code) @`8e931c3`; part (b) HELD (operator) |
 | L6 | builder: Core central waivers for CEG's remaining test findings | [L6 spec](lanes/L6-core-central-waivers.md): `.github/actions/resolve-governance/finding-waivers.yaml`, `tests/` | `main` | L8 merged + SDK pin advance + real counts | — | HELD (operator) |
-| L7 | auditor tests first, then builder: admit Constellation.Gate as a deep entry point (M2) | [L7 spec](lanes/L7-gate-deep-entrypoint.md): `.github/nightly/deep-entrypoints.json`, `docs/nightly-deep-consumer-contract.md`, `tests/workflows/` | `main` | Gate PR (retire `l9-nightly.yml`, add `deep-plan.yml`) merged **first** | squash | released (master 16:37Z) |
-| L8 | auditor tests first, then builder, **in l9-ci-sdk**: narrow 4 routing/transport rules (M3) | [L8 spec](lanes/L8-sdk-routing-rule-narrowing.md) | l9-ci-sdk `main` | — | squash | released (master 16:37Z); no SDK tag/release without GATE |
+| L7 | auditor tests first, then builder: admit Constellation.Gate as a deep entry point (M2) | [L7 spec](lanes/L7-gate-deep-entrypoint.md): `.github/nightly/deep-entrypoints.json`, `docs/nightly-deep-consumer-contract.md`, `tests/workflows/` | `main` | Gate PR (retire `l9-nightly.yml`, add `deep-plan.yml`) merged **first** | squash | PR #392, audit PASS@`9c7160c`; ready line held for Gate #86 |
+| L8 | auditor tests first, then builder, **in l9-ci-sdk**: narrow 4 routing/transport rules (M3) | [L8 spec](lanes/L8-sdk-routing-rule-narrowing.md) | l9-ci-sdk `main` | — | squash | L8a = l9-ci-sdk#149 (two-phase, M5); no SDK tag/release without GATE |
+| L9 | builder: Core SDK default → L8a (L9a), then §16 pin advance (L9b); build for evidence (M5) | [L9 spec](lanes/L9-core-sdk-pin-advance.md) | `main` | L8a merged | — | specified; no ready line |
+| L8b | auditor: restore the three deferred raw-dict `ok:` cases (l9-ci-sdk) | the two fixture files only | l9-ci-sdk `main` | opened with L9a; merges after L9b | squash | specified; expected red until L9b |
+| L10 | judge resolves a squash/rebase merge_group | [L10 spec](lanes/L10-merge-group-scope.md) | `main` | operator release | — | HELD (design only) |
 | X1 | `.github` declaration + shape V2 (D3) | none in Core — `Quantum-L9/.github` `.l9/repo-workflow.json`, `Repo.mk`, `ops/validate-starters.sh`, owned by the `.github` CTO | — | L2 merged | n/a | cross-CTO, via master |
 
 Pool (CTO session_013kCcgMJhgAbGdAQ3qtoDwH, from 2026-12-01T16:24Z): one auditor
 (session_013kCcgLURJKLqwVqvA9hxom) and up to three builders, cap four plus one auditor
 (operator 2026-12-01). Builder A: #384 upkeep, then L5(a) after L4 merges (same file as L4,
-serial). Builder B: L7 (disjoint paths). Builder C: L8 (l9-ci-sdk). Builder session ids are
-recorded in `.l9/cto-mode/campaign.json` and in the next pack update.
+serial). Builder B: L7 (disjoint paths). Builder C: L8 (l9-ci-sdk). Builders: A session_013kCcgL3yNz1knTXgAVd41d (L2 upkeep → L5a),
+B session_013kCcgPDWh1bYNL6Nw6qTkR (L7), C session_013kCcgKZEVHrFQB29xBzmre (L8, l9-ci-sdk).
 
 ## Audit loop (L1 and L2)
 

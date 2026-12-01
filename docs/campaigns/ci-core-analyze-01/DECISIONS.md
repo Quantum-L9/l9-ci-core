@@ -21,6 +21,9 @@ This file is its retained, reviewable copy.
 | D9 | CEG's 91 central Semgrep false positives | Core lane L6 (central waivers) **HELD**, operator call; SDK rule narrowing put to the operator as M3 | master `CTO ANSWER` 2026-12-01T16:31Z |
 | M1 | Merge rule | **STANDING**: the master merges on each ready line with required checks green and auditor PASS bound to the exact head; docs-only exempt | operator via master 2026-12-01T16:31Z |
 | M2 | Admit Constellation.Gate as a deep nightly entry point? | **A**: Core admits it ([L7](lanes/L7-gate-deep-entrypoint.md)); the Gate CTO retires `l9-nightly.yml` in one Gate PR in the same change set; merge order is the CTO's to propose | operator ("Use recommended") via master 2026-12-01T16:37Z |
+| M4 | Merge L2 (#384)? | **MERGE**: merged as `f1962f4` (squash; spec declared merge commit, see G02 in EVIDENCE) | operator via master 2026-12-01T17:33Z |
+| M5 | Publishing L8 under the Core SDK pin lag | **(1) two-phase rules/95 exception**: L8a without three raw-dict `ok:` cases (removed by the auditor), L9 build-for-evidence pin advance, L8b restores them; no `L9_CI_PARITY` bypass, no waiver, no reshaped fixtures | master `CTO ANSWER` 2026-12-01T17:52Z |
+| M6 | X1 | released under its own CTO (session_013kCcgL6oYXWxm6KFJcEUBU) | operator via master 2026-12-01T17:54Z |
 | M3 | Who fixes the 59 routing/transport false positives? | **SDK**: l9-ci-sdk joins the set for lane [L8](lanes/L8-sdk-routing-rule-narrowing.md) only; one extra coding agent allowed; L6 stays HELD until L8 merges and real counts exist; no SDK tag/release without GATE | operator ("Use recommended") via master 2026-12-01T16:37Z |
 
 ## D2 detail
