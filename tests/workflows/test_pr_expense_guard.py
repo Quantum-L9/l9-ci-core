@@ -1941,5 +1941,51 @@ class A1BudgetHomeRootedVitestTests(unittest.TestCase):
                     self.assertEqual(1, decision.exit_code, decision)
 
 
+class A1BudgetRunnerLauncherTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 final audit A1 round 7 at a4a592f (D2c).
+
+    55b2095 fails a test runner's outside path options (-c, --rootdir, ...)
+    when pytest is the command word or behind a node launcher, but not when
+    the same pytest runs as `python -m pytest` or `uv run pytest`.
+    """
+
+    def test_a1_budget_keeps_outside_runner_options_failing_behind_python_m(
+        self,
+    ) -> None:
+        recipes = (
+            "pytest -c ../outside/pytest.ini tests",
+            "python -m pytest -c $$HOME/pytest.ini tests",
+            "python3 -m pytest --rootdir=$$HOME tests",
+            "python3 -m pytest -c ../outside/pytest.ini tests",
+            "uv run pytest -c /opt/pytest.ini tests",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk(recipe), budget=60)
+                    bounded_test(root)
+                    decision = judge(root)
+                    self.assertNotEqual("BUDGETED_FULL", decision.status, decision)
+                    self.assertEqual(1, decision.exit_code, decision)
+
+    def test_a1_guard_inside_runner_options_stay_budgeted_full(self) -> None:
+        recipes = (
+            "python -m pytest -c pytest.ini tests",
+            "uv run pytest -rA tests",
+            "python3 -m pytest --rootdir=$$ORG_ROOT tests",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk(recipe), budget=60)
+                    bounded_test(root)
+                    write(root, "pytest.ini", "[pytest]\n")
+                    decision = judge(root)
+                    self.assertEqual("BUDGETED_FULL", decision.status, decision)
+                    self.assertEqual(0, decision.exit_code, decision)
+
+
 if __name__ == "__main__":
     unittest.main()
