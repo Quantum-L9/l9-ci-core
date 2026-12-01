@@ -26,10 +26,10 @@ GitHub state (rulesets, run timings) was read through the REST API on
   - CodeQL: OC:1129.
   - actionlint: OC:1355.
   - Biome: OC:1553.
-  - `Analyze (central Core)`: OC:1748.
+  - `analyze`, the required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`): OC:1748.
   - Every job shares one `if:` that is false only for a non-default-branch push (OC:162-165, 507-510, 761-764, 832-835, 963-966, 1130-1133, 1356-1359, 1555-1558; `analyze` adds `!cancelled()` at 1755-1759).
   - No job has a path or label condition.
-- **Only one check is required today, by the org ruleset `l9-canonical-ci-required` (21895545): `Analyze (central Core)`.**
+- **Only one check is required today, by the org ruleset `l9-canonical-ci-required` (21895545): the `analyze` job's check, named by `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`.**
   - The contract is `.l9/org-runtime-contract.yaml:27-39`; `tests/workflows/test_required_check_name.py` pins its name.
   - The org ruleset's `strict_required_status_checks_policy` is `false`. That was read live from `rules/branches/main` on all 9 org repositories.
   - Docs mark the other eight checks as "pending operator action" (`docs/security-checks.md:65-78`, `docs/hygiene-checks.md:39-43`, `docs/codeql-check.md:106-109`, `docs/actionlint-check.md:78-82`, `docs/biome-check.md:64-73`).
@@ -156,7 +156,7 @@ skipped by `if:` reports Success (OC:54-61), and that is not evidence.
 
 So no job is skipped by `if:`. On a docs-class run each job keeps its name and
 runs a short body that ends with a recorded `not applicable` or a real pass.
-The lean `Analyze (central Core)` still proves all of the following:
+The lean `analyze` job, under the required check's name, still proves all of the following:
 
 - **Event and revision identity:** the runtime step (OC:1779-1857) and the checkout of `github.sha` (OC:1908-1930).
 - **The class, computed from the diff with its reason** (section 2).
@@ -209,7 +209,7 @@ This was read live from each default branch's `rules/branches/<branch>` on
 |---|---|---|---|
 | **Cursor-Governance** | 5, from ruleset 20855699: `Lint and Type Check`, `Test Suite`, `Root-file append-only gate`, `governance-self-check`, `repo-hygiene` | true | See below. |
 | **l9-ci-sdk** | 1, from ruleset 20147356: `Lint, type-check, test, coverage` (`ci.yml`) | true | A class-aware short path under the same check name. Its `semgrep rule fixtures` and pytest steps must stay `code` for `l9_ci/**`, `tests/**` and the fixtures. Turn strict off, or add a queue. |
-| **Enrichment.Inference.Engine** | none found: only the org `Analyze (central Core)` is required on `main` | false | Nothing for Core's part. The brief mentions EIE's "CI Gate", but it is not required on `main` today. Whether it is enforced elsewhere (another branch, an environment) is UNKNOWN. |
+| **Enrichment.Inference.Engine** | none found: only the org required check (Core `analyze`) is required on `main` | false | Nothing for Core's part. The brief mentions EIE's "CI Gate", but it is not required on `main` today. Whether it is enforced elsewhere (another branch, an environment) is UNKNOWN. |
 | CEG, Constellation.Gate, Gate_SDK, l9-graphiti-memory, l9-semantic-compiler-engine, l9-ci-core | none: org check only | false | Nothing. A Core change is enough. |
 
 **Cursor-Governance input.** The figures are the CTO's measurements on docs PR
@@ -223,7 +223,7 @@ PR was open 21:02-21:21Z, 19 minutes.
 | Lint and Type Check | 11 s | For docs, only the conflict-marker scan (`l9-lint-test.yml:128`) is needed. |
 | Test Suite | 258 s | About nothing for docs, except docs that tests read: campaign and pack files that tests digest, `rules/*.mdc`, `skills/**/SKILL.md`, `commands/*.md`. Those must be declared code-docs. |
 | governance-self-check | 204 s | Docs need only steps `:43`, `:56`, and `:65` when docs feed a generator. Not `:123` or `:135`. |
-| Analyze (central Core) | 225 s | Core's docs class (−304 s median on recent runs). |
+| Core `analyze` (the org required check) | 225 s | Core's docs class (−304 s median on recent runs). |
 
 - **Code-class trees** to declare in Cursor-Governance:
   - `environment/program-execution/**`, which is digested by `MANIFEST.yaml`;
