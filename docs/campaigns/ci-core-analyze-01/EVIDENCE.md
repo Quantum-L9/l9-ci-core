@@ -62,13 +62,18 @@ Baseline verdicts for the post-change comparison:
 
 ## E5 Follow-up findings (not fixed here)
 
-| Id | Finding | Why excluded |
-|---|---|---|
-| A1 | followed scripts are scanned without `test_recipe` (`:2069-2077`); the message names a dependency's recipe line (`:2221-2228`) | changes verdicts for other consumers |
-| A2 | `if`/`elif`/`while`/`until`/`!` taken as `argv[0]` (`_strip_command_prefix`, `:1709`) | same |
-| B-core | `_follow_path` reports any absolute path as `UNKNOWN_SCRIPT` even outside a test recipe (`:2053-2056`) | same; `.github` fixed its side in #285 |
-| F1 | a `repo-test` recipe of `cd sub && make test` sends the judge into unbounded recursion (`RecursionError`, `_classify_make` → `_walk_make_target` → `_scan_shell`); found by the L1 builder, present at `20261b6` | parser defect, same family |
-| F2 | `curl … \| bash` passes the judge **without** a budget on `main` (found by the L1 auditor) | pre-existing gap; L1 leaves the no-budget path unchanged |
+Owner of every row: the l9-ci-core CTO (role `ci-core-architect`,
+`governance/cto-mode/ownership.yaml`). Each is a separate, scoped Core PR with
+its own canary evidence, because each can change another consumer's verdict.
+
+| Id | Finding | Why excluded | Next step |
+|---|---|---|---|
+| A1 | followed scripts are scanned without `test_recipe` (`:2069-2077`); the message names a dependency's recipe line (`:2221-2228`) | changes verdicts for other consumers | lane: pass `test_recipe` through `_follow_path`; canary every consumer |
+| A2 | `if`/`elif`/`while`/`until`/`!` taken as `argv[0]` (`_strip_command_prefix`, `:1709`) | same | lane: strip compound keywords in `_strip_command_prefix`; canary |
+| B-core | `_follow_path` reports any absolute path as `UNKNOWN_SCRIPT` even outside a test recipe (`:2053-2056`) | same; `.github` fixed its side in #285 | lane: apply the test-recipe condition before the escape hit; canary |
+| F1 | a `repo-test` recipe of `cd sub && make test` sends the judge into unbounded recursion (`RecursionError`, `_classify_make` → `_walk_make_target` → `_scan_shell`); found by the L1 builder, present at `20261b6` | parser defect, same family | lane: bound the make walk (depth/seen set) with a failing test first |
+| F2 | `curl … \| bash` passes the judge **without** a budget on `main` (found by the L1 auditor) | pre-existing gap; L1 leaves the no-budget path unchanged | lane: fetch-and-execute fails without a budget too; canary (verdicts can change) |
+| F3 | under a budget the judge does not see network I/O: `curl`/`wget` to a file only marks a download (`check_download`), and JavaScript/Python test code is never read (`check_interpreter` follows shell scripts only). Measured at `4d35a36`: `curl … -o s.json && node t.js` and `node t.js` calling `fetch()` → `BUDGETED_FULL` exit 0 with a budget; `UNKNOWN_SCRIPT` exit 1 without (same as `main`) | a static judge cannot see it; the faithful fix is runtime | operator decision: run the budgeted test phase with network egress denied in `run-repository-verification` (and optionally fail a visible `curl`/`wget` under a budget); pin advance + canary |
 
 ## E6 Proofs (CTO, the judge extracted with `git show` and run as `org-ci.yml` runs it)
 
@@ -138,4 +143,27 @@ Consumers with a budget injected: Cursor-Governance `943a7e7` (make-v2) →
 | 2 | `90be6ca` | node/vitest code "not in the revision" passed under a budget | `7294bb3` | only added lines |
 | 3 | `7294bb3` | provenance escapes (CTO ruling D2c) | `19748fe`, `07c5b93` | only added lines |
 | 4 | `07c5b93` | narrowed rule; `$ORG_ROOT`/`$case_dir` guard (auditor amended its own tests) | `d3f6fe6`, `9ad67af`, `1f99ea3` | no deletions |
-| 5 | live head | explicit git network cases (D3); final verdict | pending | — |
+| 5 | `26a3352` | explicit git network cases (D3); `node ${ORG_ROOT}/…` wrongly failing | `4d35a36` | no |
+| 6 | `4d35a36` | `vitest --config/--dir/--root` rooted at `$HOME` passed | `55b2095`, `a4a592f` | no |
+| 7 | `a4a592f` | runner path options behind `python -m` / `uv run` passed | `d215827`, `32460e9` | no |
+| 8 | `32460e9` | class sweep: 4592-cell runner × launcher × option × value matrix, 1662 wrong | `e8252c0` | no |
+| 9 | `e8252c0` | **PASS** — matrix green (3556 must-fail, 1036 guard), all earlier tests and guards green | — | — |
+
+## E11 Authoritative `.github` run and merge
+
+- `.github` #285 at `5579279d` (shape V2: `repo-test` without the `repo-setup`
+  prerequisite; the composer fetch lives only in setup), judge at L1 `e8252c0`:
+  no budget → `UNKNOWN_SCRIPT` exit 1 (identical to `main`'s judge);
+  `pr_test_budget_seconds=60` → `BUDGETED_FULL` exit 0, no blocking line. No
+  shell script reachable from the judged phase names a git network subcommand
+  or a downloader; JavaScript stubs are subject to F3.
+- No-field output at `e8252c0` byte-identical to `20261b6` on `.github`
+  `d0d2927`, `bd4f713a`, `5579279d`, Cursor-Governance `943a7e7`, l9-ci-core
+  `ad21239`.
+- L1 merged as #381 (squash) → Core `main` `626a7440`, 2026-12-01T06:00:02Z,
+  after audit PASS at `e8252c0`, 85 checks success / 15 skipped, 0 threads.
+- Activation: the judge is live for consumers at `main`; the contract key and
+  the timeout reach consumers only at L2 (§16 pin advance), which also carries
+  #374 (`reconcile --facade`) and #371 (registry receipt source pointer, member
+  list unchanged). #375, #378, `b0b2e16` and the tool-ownership manifest are
+  not in any pinned action Core's workflows use, so L2 does not activate them.
