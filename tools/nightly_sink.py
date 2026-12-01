@@ -874,22 +874,33 @@ def _refusal(status: int, response: Any) -> str:
     be told apart from another. Each field is bounded and token-shaped strings
     are redacted, so the excerpt is safe to log and never long.
     """
-    if isinstance(response, Mapping):
-        parts = [_excerpt(response["message"])] if response.get("message") else []
-        errors = response.get("errors")
-        errors = errors if isinstance(errors, list) else [errors] if errors else []
-        for error in errors[:REFUSAL_ERRORS]:
-            detail = error
-            if isinstance(error, Mapping) and error.get("message"):
-                detail = error["message"]
-            parts.append(_excerpt(detail))
-        if len(errors) > REFUSAL_ERRORS:
-            parts.append(f"{len(errors) - REFUSAL_ERRORS} more errors")
-    elif response:
-        parts = [_excerpt(response)]
-    else:
-        parts = []
+    parts = _reason_parts(response)
     return f"HTTP {status}" + (f": {'; '.join(parts)}" if parts else "")
+
+
+def _reason_parts(response: Any) -> list[str]:
+    """The excerpted fields of a refusal body: message first, then errors."""
+    if not isinstance(response, Mapping):
+        return [_excerpt(response)] if response else []
+    parts = [_excerpt(response["message"])] if response.get("message") else []
+    errors = _error_list(response.get("errors"))
+    parts += [_excerpt(_error_detail(error)) for error in errors[:REFUSAL_ERRORS]]
+    if len(errors) > REFUSAL_ERRORS:
+        parts.append(f"{len(errors) - REFUSAL_ERRORS} more errors")
+    return parts
+
+
+def _error_list(errors: Any) -> list[Any]:
+    if isinstance(errors, list):
+        return errors
+    return [errors] if errors else []
+
+
+def _error_detail(error: Any) -> Any:
+    """An error entry's own message when it has one, else the whole entry."""
+    if isinstance(error, Mapping) and error.get("message"):
+        return error["message"]
+    return error
 
 
 def _ratchet_notes(
