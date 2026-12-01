@@ -11,13 +11,20 @@ merge even when the named required check passed. That was observed on
 Cognitive.Engine.Graphs #626. Sections 0, 3, 4, 6 and 9 change, and the
 "report success without running" design is reworked job by job in section 3.
 
+**Revision 3 (2026-12-01):** corrects revision 2 (`1ff4d45a`). The claim that
+a job skipped by `if:` does not fail the whole-workflow rule had no org-ci
+evidence: the "3-22 skipped jobs" cited were runs of other workflows. In
+section 3 that cell becomes UNKNOWN. Section 3 also records the master's
+decision of 2026-12-01 (option (c)): job-level `if:` skipping of a required
+org-ci job is forbidden in CI-CLASS. Sections 0, 3 and 9 change.
+
 **Operator direction (2026-12-01, verbatim):** "i think what CI scans and checks
 run on what PR's can be further optimized especially once tags become fully
 implemented - docs pr's should get minimal if any scans and never hold up
 another code pr's merge - not all pr's are created equal so they should NOT be
 treated equal - this would be an upstream CI change".
 
-**Read at:** l9-ci-core `main` `1640a609` (revision 1) and `1ff4d45a` (revision 2). Here OC is
+**Read at:** l9-ci-core `main` `1640a609` (revision 1), `1ff4d45a` (revision 2) and `ed279785` (revision 3). Here OC is
 `.github/workflows/org-ci.yml` and PEG is `tools/pr_expense_guard.py`. Live
 GitHub state (rulesets, run timings) was read through the REST API on
 2026-12-01 between 21:30Z and 21:45Z. UNKNOWN marks what could not be read.
@@ -68,7 +75,7 @@ GitHub state (rulesets, run timings) was read through the REST API on
   - A docs-only diff in a repo without a bounded selection is still `ZERO_TESTS`, which blocks (`tests/workflows/test_pr_expense_guard.py:242-243`).
 - **A job skipped by `if:` reports Success.** OC:54-61 uses that fact to never skip `edited` events.
   - GitHub documents it: "A job that is skipped will report its status as "Success". It will not prevent a pull request from merging, even if it is a required check." ("Using conditions to control job execution").
-  - The run is not failed by it either. On this repository's #401 head `7461cd88`, "Promotion canary (Core)" runs with 21 and 22 skipped jobs, and "Core self analysis" with 3, all concluded `success`.
+  - Whether an org-ci run is failed by a skipped job is UNKNOWN (section 3). The runs revision 2 cited with 21 and 22 skipped jobs ("Promotion canary (Core)") and 3 ("Core self analysis") on #401 head `7461cd88` concluded `success`, but they are other workflows, not `org-ci.yml`.
 - **Ruleset workflows ignore path filters and always run** on the default activity types of `pull_request`, `pull_request_target` and `merge_group` ("Available rules for rulesets", enterprise-cloud). So a `paths:` filter cannot make org CI skip a PR.
 - **Concurrency is keyed on `github.sha` and the event name, with `cancel-in-progress: false`** (OC:146-149).
 
@@ -179,15 +186,23 @@ required context. How each way of not doing a job's work behaves:
 
 | Mechanism | Named required context (`analyze`) | Whole-workflow `workflows` rule | Evidence left |
 |---|---|---|---|
-| Job **skipped** by `if:` | Reports "Success"; does not block (GitHub docs; OC:54-61) | Does not fail the run (observed: runs with 3-22 skipped jobs concluded `success`) | **None.** "This check was skipped" records no class and no reason |
+| Job **skipped** by `if:` | Reports "Success"; does not block (GitHub docs; OC:54-61) | **UNKNOWN.** No skipped org-ci job has been observed: org-ci runs 46751601147 (#401, `7461cd88`) and 46755518882 (#402, `b549b9fd`) had 9 of 9 jobs succeed and 0 skipped, and none was found in the last ~60 org-ci runs of Cognitive.Engine.Graphs, Enrichment.Inference.Engine, Cursor-Governance, Constellation.Gate, Gate_SDK and l9-ci-sdk. Revision 2's "3-22 skipped jobs" were other workflows | **None.** "This check was skipped" records no class and no reason |
 | Job **runs a short step** that records `class=docs: not applicable` and exits 0 | Success | Success | The class, reason and path digest in the job summary |
 | Job **runs and fails** (any step, any job) | Blocks if it is `analyze` | **Blocks** (observed: CEG #626, `gitleaks`) | The failure |
 | Workflow **never triggered** | Pending, blocks ("Associated checks stay in a "Pending" state and block merging", required-checks troubleshooting) | Cannot happen through filters: ruleset workflows ignore them | None |
 
-So both a skip and a short success step pass both rules. The difference is
-evidence. The spec therefore keeps its rule: **no job is skipped by `if:` for
-class reasons**. Each job runs a short body under its own name that records
-the class and ends `not applicable`, or a real pass.
+A short success step is known to pass both rules. A skip is known to pass the
+named required context, but its effect under the whole-workflow rule is
+unverified. Therefore:
+
+job-level `if:` skipping of a required org-ci job is forbidden in CI-CLASS because its effect under the workflows rule is unverified
+
+The design is option (c), the master's decision of 2026-12-01. A lean class
+runs a short step under the same job name that exits 0 and leaves the class
+evidence. On any classifier error it falls back to the full body. Each job
+therefore records the class and ends `not applicable`, or runs in full. The
+required check is named by `.l9/org-runtime-contract.yaml`
+`entrypoint.required_check.name`; this spec does not write the name itself.
 
 The whole-workflow rule adds a stricter one: **a lean body must not be able to
 fail for a reason a full body would not**. Every job's class step is the same
@@ -343,7 +358,7 @@ first by an auditor, as in L8 and L11.
   - Not removed: an undeclared file a test or generator reads. The consumer owns that list, and the canary is the backstop.
 - **Post-merge drift is still caught by the next run on a code class.** A push to the default branch is not classed lean (the spec classes only pull_request and merge_group). The nightly central Semgrep also runs (`central-semgrep.yml`).
 - **CodeQL N/A on docs** means no CodeQL result for that PR. Docs carry no analysable source, and the deny list keeps workflow files out of `docs`.
-- **The whole-workflow rule's semantics are observed, not documented.** If GitHub ever treated a skipped or short-circuited job differently, the short-step design (section 3) is the safe one: it reports Success under any reading.
+- **The whole-workflow rule's semantics are partly observed, not documented.** A failed job blocks (CEG #626). How a skipped org-ci job counts is UNKNOWN (section 3), which is why skipping is forbidden. The short-step design (section 3, option (c)) is the safe one: it reports Success under any reading.
 - **Every org-ci job is on the merge path.** A lean body that could fail would block docs PRs. The classifier therefore fails closed upward to the full body, never to a failure (section 3).
 - **Strict repositories keep the catch-up cost until they turn strict off or adopt a queue.** That decision belongs to Cursor-Governance and l9-ci-sdk, not Core.
 
