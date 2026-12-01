@@ -20,7 +20,11 @@ MAX_TEXT = 60_000
 MAX_ANNOTATIONS = 50
 MAX_MESSAGE = 64_000
 GATE_PROTOCOL = "l9.gate-result/v1"
-GATE_SCHEMA_VERSION = "1.0.0"
+#: Every l9.gate-result/v1 schema_version this renderer reads, listed, never
+#: matched by pattern. 1.1.0 (l9-ci-sdk 7de738e9, ADR 0025) adds the optional
+#: reason_details array; ``reasons`` keeps the same subjects as text and is all
+#: the rendering uses, so the two versions render alike.
+GATE_SCHEMA_VERSIONS = frozenset({"1.0.0", "1.1.0"})
 
 
 class PublicationError(RuntimeError):
@@ -68,7 +72,8 @@ def load_object(path: Path, label: str) -> dict[str, Any]:
 def validate_gate_result(document: dict[str, Any]) -> str:
     if document.get("schema") != GATE_PROTOCOL:
         raise PublicationError("gate result has unsupported protocol")
-    if document.get("schema_version") != GATE_SCHEMA_VERSION:
+    version = document.get("schema_version")
+    if not isinstance(version, str) or version not in GATE_SCHEMA_VERSIONS:
         raise PublicationError("gate result has unsupported schema version")
     status = document.get("status")
     if status not in ALLOWED_GATE_STATUSES:
