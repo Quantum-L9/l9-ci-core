@@ -21,7 +21,7 @@ advance to a Core commit that contains it. That makes two steps:
 ## Evidence required (per consumer of the required check)
 
 Use the promotion canary on L9b, plus the "admitted SDK" legs on L9a. For
-each consumer, record the Analyze (central Core) verdict and the **Semgrep
+each consumer, record the required-check verdict (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`) and the **Semgrep
 finding counts per rule before and after**.
 
 The four narrowed rules are expected to fall on CEG (59 → 0). Any other

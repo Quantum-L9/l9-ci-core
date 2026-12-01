@@ -260,7 +260,7 @@ describes the closed switch; both predate the 2026-11-20 opening recorded at
 - No functional impact. The pins name `626a744`, and the rollback target `7657bbf` is an ancestor of `main`. `tools/advance_core_action_pins.py` has no ancestry logic.
 
 **#384 post-merge watch.**
-- Constellation.Gate: Analyze (central Core) success, run 46705234093 (17:37:51Z, Gate#89 @`813d45a`). The baseline was success, so there is no verdict change.
+- Constellation.Gate: required check (`entrypoint.required_check.name`) success, run 46705234093 (17:37:51Z, Gate#89 @`813d45a`). The baseline was success, so there is no verdict change.
 - `.github`: NOT_RUN. The pre-merge baseline was failure on #295/#286/#285 (no budget declared; X1 is now released).
 
 **L4 (#390 → `d4018c3`).** The runtime proof is NOT_RUN until the first scheduled sink run (2026-12-02 ~08:47Z).
