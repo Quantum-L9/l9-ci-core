@@ -76,6 +76,9 @@ its own canary evidence, because each can change another consumer's verdict.
 | F3 | under a budget the judge does not see network I/O: `curl`/`wget` to a file only marks a download (`check_download`), and JavaScript/Python test code is never read (`check_interpreter` follows shell scripts only). Measured at `4d35a36`: `curl … -o s.json && node t.js` and `node t.js` calling `fetch()` → `BUDGETED_FULL` exit 0 with a budget; `UNKNOWN_SCRIPT` exit 1 without (same as `main`) | a static judge cannot see it; the faithful fix is runtime | operator decision: run the budgeted test phase with network egress denied in `run-repository-verification` (and optionally fail a visible `curl`/`wget` under a budget); pin advance + canary |
 | F4 | Dependabot PRs on Cognitive.Engine.Graphs (#589, #590) fail the required check: run 46458438000 / job 141987731309 shows `L9_EXTERNAL_READ_TOKEN` empty (log line 375) while `L9_GITHUB_READ_TOKEN` is present (356/365/374); `checkout.py:136-148` falls back to the org token → `403` on `cryptoxdog/IB-Odoo_19` (379). Only declarer of an outside-org `.l9/external-checkout.json`: Cognitive.Engine.Graphs (indexed repos; others UNKNOWN) | not a Core code defect; the secret is absent from the Dependabot secret store | (A) operator/admin: add `L9_EXTERNAL_READ_TOKEN` to the org Dependabot secrets, scoped to CEG; (B) held lane [L3](lanes/L3-external-checkout-signal.md) only if (A) is declined |
 | F5 | nightly sink cannot open Cognitive.Engine.Graphs' rolling issue: run 46611383828 / job 142517315924 `nightly sink: cannot open the rolling issue (HTTP 422)` (`tools/nightly_sink.py:771-791` discards the response body); cause unproven (hypothesis: body > 65,536 chars) | Core sink defect in diagnosability at least | lane [L4](lanes/L4-sink-issue-body.md): log GitHub's body, bound the rendered body, keep the snapshot intact |
+| F6 | Constellation.Gate `l9-nightly.yml` (cron `0 3`) calls `l9-ci-core/.github/workflows/nightly.yml@0d3d8d3c…`; 87 runs since 2026-09-06 end as startup failure. The callee exists at that sha (workflow_call only, 14 optional inputs, no declared secrets) and was deleted on main by `06a70587` (2026-10-22). The failure predates the deletion: callee top-level `packages: read` and nested `analyze-semgrep.yml@01f5b16b` `security-events: write` exceed the caller job's grant (`actions: read, checks: write, contents: read`) | consumer calls a retired, mis-permissioned workflow | no build (D8); see E13 |
+| F7 | nightly sink scans the SDK it installs inside the consumer checkout (`nightly-sink.yml:165`, `:219`, `:363`, `:2026`, `:2033`; `provision-sdk/action.yml:31-34`); applies to every sink consumer | Core sink scope defect | lane [L5](lanes/L5-sink-scan-scope.md) part (a) |
+| F8 | the ratchet compares one global set (`tools/nightly_sink.py:526-556`); Cursor-Governance 35 → 1661 when nine categories started (run 45045102416 vs 44931898648: + actionlint, bandit, biome, codeql-actions, codeql-javascript, codeql-python, gitleaks, no-bytecode, sha-pins; bandit and biome advisory) | design gap: new categories have no baseline | lane L5 part (b), HELD for the operator (D7) |
 
 ## E6 Proofs (CTO, the judge extracted with `git show` and run as `org-ci.yml` runs it)
 
@@ -190,3 +193,35 @@ environment, operator; Cursor-Governance 35 → 1703 and
 Enrichment.Inference.Engine 11 → 541 open findings over the accepted bar —
 consumer findings, ratchet working as designed; Cognitive.Engine.Graphs HTTP
 422 — F5.
+
+## E13 Consumer nightly findings (2026-12-01)
+
+Gate nightly (F6). Callers of the retired path
+`l9-ci-core/.github/workflows/nightly.yml`, by code search on default branches:
+
+| Repository | File | Status |
+|---|---|---|
+| Constellation.Gate | `.github/workflows/l9-nightly.yml` | confirmed caller (dead) |
+| l9-pr-repair | `.github/workflows/l9-nightly.yml` | confirmed caller (dead) |
+| LLM-Router | `.github/workflows/l9-nightly.yml` | confirmed caller (dead) |
+| l9-harness | `.github/workflows/deep-plan.yml` | search match only; caller or mention UNKNOWN |
+| l9-observability-core | `.github/workflows/deep-plan.yml` | search match only; caller or mention UNKNOWN |
+| l9-assurance | `.github/workflows/deep-plan.yml` | search match only; caller or mention UNKNOWN |
+
+The repository's Actions access-for-reuse setting is UNKNOWN (the endpoint is
+refused by this session's proxy).
+
+**What admitting a consumer as a deep entry point requires.** The supported
+nightly is Core's `org-nightly-dispatch.yml` (plan at 07:17 UTC; apply closed
+by default) over the admitted entry points, plus the central nightly sink.
+
+| Requirement | Where |
+|---|---|
+| The repository is a current member of Core's registry projection | `.github/actions/run-repository-verification/required-repositories.receipt.json` (Constellation.Gate is a member; Cognitive.Engine.Graphs is a member) |
+| One admission entry: `repository`, `workflow`, `contract`, `scheduling` (`dispatch`) | `.github/nightly/deep-entrypoints.json` (schema `l9.nightly-deep-entrypoints/v1`, read by `tools/nightly_dispatch.py:742-760`) — a Core PR |
+| The consumer exposes one `workflow_dispatch`-only workflow with inputs `expected_sha`, `utc_slot`, `deep_contract`, `dispatch_key`, `mode`, the load-bearing `run-name`, admission before any heavy step, slot concurrency, `contents: read` | [`docs/nightly-deep-consumer-contract.md`](../../nightly-deep-consumer-contract.md) — a consumer PR, owned by that consumer's CTO |
+| Approval | `.github/**` in Core is CODEOWNERS-gated to `@Quantum-L9/platform` and the operator; whether to admit is the operator's decision (D8) |
+
+Cognitive.Engine.Graphs is **already admitted** (`deep-plan.yml`,
+`ceg-deep/v1`, `dispatch`); it runs once apply is opened. Constellation.Gate
+is not admitted.
