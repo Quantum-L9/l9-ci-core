@@ -18,7 +18,7 @@ inputs:
       Full 40-character immutable SDK commit SHA whose checkout requirements
       digest and runtime platform lock are present in Core's compatibility entry.
     required: false
-    default: 4a887396990a59ffb4a7108790b2fa1005c7865d
+    default: 7de738e9d33193f2ca72bbd6f8de4d1b92f5011c
   github-read-token:
     description: >
       Read-only token for the private SDK repository (organization secret

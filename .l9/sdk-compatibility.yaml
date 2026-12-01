@@ -6,8 +6,47 @@ metadata:
 default:
   source: git
   repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-  revision: 4a887396990a59ffb4a7108790b2fa1005c7865d
+  revision: 7de738e9d33193f2ca72bbd6f8de4d1b92f5011c
 supported:
+  # 7de738e9 (l9-ci-sdk#145-#149, #115, #116 on 4a887396, SDK main): the
+  # default from ci-core-analyze-01 L9a (2026-12-01, build for evidence, M5).
+  # #149 (L8a) narrows four routing/transport rules by code shape for
+  # in-process test clients; #145 honours usedforsecurity=False for the
+  # registry SHA-1 rule (ADR 0024); #147 names every gate-result reason's
+  # subjects (gate-result schema_version 1.1.0, ADR 0025); #146 pins Semgrep
+  # 1.186.0, mirroring Core's lock; #148, #115 and #116 are SDK CI and dev
+  # dependencies. No CLI path, integration-contract or artifact-protocol
+  # change; requirements.txt is byte-identical to 4a887396, so
+  # requirements_sha256 and the runtime lock are unchanged. Inert for
+  # consumers until L9b advances the Core action pins (provision-sdk reads
+  # this file at the pinned action revision). 4a887396 below is the tested
+  # rollback.
+  - source: git
+    repository: https://github.com/Quantum-L9/l9-ci-sdk.git
+    revision: 7de738e9d33193f2ca72bbd6f8de4d1b92f5011c
+    integration_contract: l9.integration-contract/v1
+    requirements_sha256: 96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3
+    runtime_locks:
+      - cpython-3.12.14-linux-x86_64.txt
+    artifact_protocols:
+      - l9.finding-bundle/v1
+      - l9.agent-review-payload/v1
+      - l9.sarif-log/v1
+    required_cli_paths:
+      - providers detect
+      - providers inventory
+      - semgrep run
+      - semgrep normalize
+      - semgrep consumer-run
+      - gate evaluate
+      - bundle validate
+      - bundle project-agent-payload
+      - bundle project-sarif
+      - compatibility check
+      - baseline compare-tests
+      - baseline scan-packet-envelope
+      - baseline compare-scan
+      - baseline validate-ledger
   # 4a887396 (l9-ci-sdk main: #134, #135, #143, #136, #138, #139, #144 on
   # 47ae3ac5): the default from PIN-ADVANCE-3 step two, activated together
   # with Core's CENTRAL-DIFF wiring in org-ci.yml. #144 classifies findings
