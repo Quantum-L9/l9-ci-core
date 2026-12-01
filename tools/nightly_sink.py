@@ -153,6 +153,27 @@ def tracked_files(workspace: Path) -> frozenset[str]:
     )
 
 
+def _artifact_location(
+    run: Mapping[str, Any], result: Mapping[str, Any]
+) -> tuple[Any, Any]:
+    """The ``uri`` and ``uriBaseId`` of a result's primary location.
+
+    When the location names no ``uri``, its ``index`` into the run's
+    ``artifacts`` supplies one (SARIF 2.1.0 section 3.4.5).
+    """
+    locations = result.get("locations")
+    if not isinstance(locations, list) or not locations:
+        raise SinkError(f"result {result.get('ruleId')!r} has no location")
+    physical = (locations[0] or {}).get("physicalLocation") or {}
+    artifact = physical.get("artifactLocation") or {}
+    uri, base, index = (artifact.get(k) for k in ("uri", "uriBaseId", "index"))
+    artifacts = run.get("artifacts") or []
+    if uri is None and isinstance(index, int) and 0 <= index < len(artifacts):
+        listed = (artifacts[index] or {}).get("location") or {}
+        return listed.get("uri"), listed.get("uriBaseId", base)
+    return uri, base
+
+
 def _result_path(run: Mapping[str, Any], result: Mapping[str, Any]) -> str:
     """The repository-relative path of a result's primary location.
 
@@ -161,20 +182,7 @@ def _result_path(run: Mapping[str, Any], result: Mapping[str, Any]) -> str:
     scheme-qualified URI, a ``..`` escape, or a ``uriBaseId`` other than the
     source root.
     """
-    locations = result.get("locations")
-    if not isinstance(locations, list) or not locations:
-        raise SinkError(f"result {result.get('ruleId')!r} has no location")
-    physical = (locations[0] or {}).get("physicalLocation") or {}
-    artifact = physical.get("artifactLocation") or {}
-    uri = artifact.get("uri")
-    base = artifact.get("uriBaseId")
-    index = artifact.get("index")
-    if uri is None and isinstance(index, int) and index >= 0:
-        artifacts = run.get("artifacts") or []
-        if index < len(artifacts):
-            listed = (artifacts[index] or {}).get("location") or {}
-            uri = listed.get("uri")
-            base = listed.get("uriBaseId", base)
+    uri, base = _artifact_location(run, result)
     rule = result.get("ruleId")
     if not isinstance(uri, str) or not uri:
         raise SinkError(f"result {rule!r} has no location uri")
@@ -210,6 +218,27 @@ def tracked_only(
     return document, dropped
 
 
+def _tracked_files_only(
+    files: Mapping[str, Mapping[str, Any]], tracked: Set[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    """Every file reduced to its tracked results, and each one's dropped count.
+
+    All files are reduced before anything is uploaded, so one unresolvable
+    location stops the whole publish with nothing sent.
+    """
+    reduced: dict[str, dict[str, Any]] = {}
+    dropped: dict[str, int] = {}
+    for name, sarif in sorted(files.items()):
+        try:
+            reduced[name], dropped[name] = tracked_only(sarif, tracked)
+        except SinkError as error:
+            raise SinkError(
+                f"{name}: {error}; nothing was uploaded (an unresolvable "
+                "location is neither dropped nor judged)"
+            ) from None
+    return reduced, dropped
+
+
 def publish(
     transport: Transport,
     repository: str,
@@ -237,16 +266,7 @@ def publish(
     """
     dropped: dict[str, int] = {}
     if tracked is not None:
-        reduced = {}
-        for name, sarif in sorted(files.items()):
-            try:
-                reduced[name], dropped[name] = tracked_only(sarif, tracked)
-            except SinkError as error:
-                raise SinkError(
-                    f"{name}: {error}; nothing was uploaded (an unresolvable "
-                    "location is neither dropped nor judged)"
-                ) from None
-        files = reduced
+        files, dropped = _tracked_files_only(files, tracked)
     results: list[dict[str, Any]] = []
     refused = []
     for name, sarif in sorted(files.items()):
