@@ -431,5 +431,63 @@ class ArtifactIntegrityTests(unittest.TestCase):
                 outside.rmdir()
 
 
+
+class Pin2NightlyEvidenceRevisionTests(unittest.TestCase):
+    """PIN-2 extension item 3: the nightly scan's evidence records the Core
+    revision it ran with beside the SDK revision. With `$/` the actions run at
+    the workflow's own commit, so the Core revision is `workflow_sha`. Input
+    `core-revision` / `L9_CORE_REVISION` mirrors `sdk-revision` /
+    `L9_SDK_REVISION`; where it lands in the index is the builder's choice."""
+
+    CORE_REVISION = "c" * 40
+    create_tree = ArtifactIntegrityTests.create_tree
+
+    def test_the_index_records_both_revisions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            environment = self.create_tree(workspace)
+            environment["L9_CORE_REVISION"] = self.CORE_REVISION
+            with patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(0, manifest.main())
+            text = (
+                workspace / "artifacts/metadata/python-3.12/artifact-index.json"
+            ).read_text(encoding="utf-8")
+        self.assertIn(self.CORE_REVISION, text)
+        self.assertIn(SDK_REVISION, text)
+
+    def test_a_malformed_core_revision_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            environment = self.create_tree(workspace)
+            environment["L9_CORE_REVISION"] = "main"
+            with patch.dict(os.environ, environment, clear=True):
+                self.assertNotEqual(0, manifest.main())
+
+    def test_the_action_and_the_nightly_step_carry_the_core_revision(self) -> None:
+        import yaml  # noqa: PLC0415
+
+        action = yaml.safe_load(
+            (ROOT / ".github/actions/build-artifact-manifest/action.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertIn("core-revision", action["inputs"])
+        self.assertTrue(action["inputs"]["core-revision"].get("required"))
+        sink = yaml.safe_load(
+            (ROOT / ".github/workflows/nightly-sink.yml").read_text(encoding="utf-8")
+        )
+        steps = [
+            step
+            for job in sink["jobs"].values()
+            for step in (job or {}).get("steps") or []
+            if "build-artifact-manifest" in str(step.get("uses", ""))
+        ]
+        self.assertTrue(steps, "nightly-sink builds no artifact manifest")
+        for step in steps:
+            with self.subTest(step=step.get("name")):
+                self.assertIn("workflow_sha", str(step["with"].get("core-revision")))
+                self.assertIn("sdk-revision", step["with"])
+
+
 if __name__ == "__main__":
     unittest.main()

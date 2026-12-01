@@ -412,5 +412,134 @@ class Pin2OrgCiSelfReferenceTests(unittest.TestCase):
                 self.assertIn(needle, text)
 
 
+# --- PIN-2 extension (master ruling): every Core workflow uses `$/` ----------
+#
+# CTO ASSIGN TESTS-PIN-2 extension. Every Core action reference inside Core's
+# own workflows becomes `$/`; only the promotion canary's head and base legs
+# keep explicit SHA pins, matched by the explicit allowlist below (workflow,
+# job), never by a broad exclusion.
+
+PIN2_WORKFLOWS = ROOT / ".github" / "workflows"
+PIN2_CORE_ACTION = "Quantum-L9/l9-ci-core/.github/actions/"
+#: The only (workflow, job) pairs that may keep a Core action SHA pin: the
+#: promotion canary's legs that judge a pull request at its head pins and at
+#: its base pins (tools/promotion_canary.py renders both).
+PIN2_SHA_PIN_ALLOWLIST = frozenset(
+    {
+        ("promotion-canary.yml", "head__biome"),
+        ("promotion-canary.yml", "head"),
+        ("promotion-canary.yml", "scan"),
+        ("promotion-canary.yml", "admitted"),
+        ("promotion-canary.yml", "base__biome"),
+        ("promotion-canary.yml", "base"),
+        ("promotion-canary.yml", "scanbase"),
+    }
+)
+#: Workflows whose Core action references the ruling converts to `$/`; the
+#: lane doc carries one NOT_RUN trigger-context line for each (item 5).
+PIN2_CONVERTED = (
+    "org-ci.yml",
+    "central-semgrep.yml",
+    "nightly-sink.yml",
+    "analyze-semgrep.yml",
+    "normalize-semgrep-report.yml",
+    "publish-analysis.yml",
+    "publish-sarif.yml",
+    "profile-normalize-semgrep.yml",
+)
+
+
+def _pin2_core_action_refs(path: Path) -> list[tuple[str, str]]:
+    """(job, reference) for every Core action `uses:` in one workflow."""
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    found = []
+    for job, spec in (data.get("jobs") or {}).items():
+        spec = spec or {}
+        refs = [spec.get("uses")] + [
+            (step or {}).get("uses") for step in spec.get("steps") or []
+        ]
+        found.extend(
+            (job, str(ref))
+            for ref in refs
+            if ref and str(ref).startswith(PIN2_CORE_ACTION)
+        )
+    return found
+
+
+class Pin2EveryCoreWorkflowSelfReferenceTests(unittest.TestCase):
+    """(1) No Core action SHA pin outside the canary's allowlisted legs."""
+
+    def test_no_core_action_sha_pin_outside_the_canary_legs(self) -> None:
+        offenders = [
+            f"{path.name} job {job}: {ref}"
+            for path in sorted(PIN2_WORKFLOWS.glob("*.y*ml"))
+            for job, ref in _pin2_core_action_refs(path)
+            if (path.name, job) not in PIN2_SHA_PIN_ALLOWLIST
+        ]
+        self.assertEqual([], offenders)
+
+    def test_the_allowlist_names_only_legs_that_still_pin(self) -> None:
+        """An allowlist entry that pins nothing is a stale exemption."""
+        pinned = {
+            (path.name, job)
+            for path in PIN2_WORKFLOWS.glob("*.y*ml")
+            for job, _ in _pin2_core_action_refs(path)
+        }
+        self.assertEqual(set(), set(PIN2_SHA_PIN_ALLOWLIST) - pinned)
+
+    def test_each_converted_workflow_uses_self_references(self) -> None:
+        for name in PIN2_CONVERTED:
+            with self.subTest(workflow=name):
+                text = (PIN2_WORKFLOWS / name).read_text(encoding="utf-8")
+                self.assertTrue(
+                    "uses: $/.github/actions/" in text, f"{name} has no `$/` use"
+                )
+
+    def test_lane_doc_records_one_trigger_context_line_per_workflow(self) -> None:
+        """(5) The builder proves the trigger context by real runs; until then
+        it is a NOT_RUN acceptance item, one line per converted workflow."""
+        lines = PIN2_LANE_DOC.read_text(encoding="utf-8").splitlines()
+        for name in PIN2_CONVERTED:
+            with self.subTest(workflow=name):
+                hits = [
+                    line
+                    for line in lines
+                    if name in line and "NOT_RUN" in line and "trigger" in line
+                ]
+                self.assertEqual(1, len(hits), f"{name}: {hits}")
+
+
+class Pin2ShaPinsScopeTests(unittest.TestCase):
+    """(4) sha-pins accepts `$/` only for the repository's own actions."""
+
+    def check(self, change: dict[str, str]):
+        return run_check("sha-pins", "sha_pins", {}, change)
+
+    def test_self_reference_outside_github_actions_fails(self) -> None:
+        for spec in (
+            "$/tools/act",
+            "$/.github/workflows/reusable.yml",
+            "$/../other/.github/actions/x",
+        ):
+            with self.subTest(spec=spec):
+                completed, _, _ = self.check(
+                    {".github/workflows/ci.yml": workflow(spec)}
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+
+    def test_owner_repo_at_a_branch_or_tag_fails(self) -> None:
+        for spec in (
+            "actions/checkout@main",
+            "actions/checkout@releases/v4",
+            "actions/checkout@v4.2.0",
+            "actions/checkout@v4",
+        ):
+            with self.subTest(spec=spec):
+                completed, _, _ = self.check(
+                    {".github/workflows/ci.yml": workflow(spec)}
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

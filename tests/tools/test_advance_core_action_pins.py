@@ -402,8 +402,103 @@ class Pin2AdvanceToolReductionTests(unittest.TestCase):
         names = [Path(target).name for target in self.targets()]
         self.assertNotIn("org-ci.yml", names)
 
+    def test_no_converted_workflow_is_a_target(self) -> None:
+        names = {Path(target).name for target in self.targets()}
+        self.assertEqual(set(), names & set(PIN2_CONVERTED))
+
     def test_every_target_still_pins_core_by_sha(self) -> None:
         for target in self.targets():
             with self.subTest(workflow=str(target)):
                 text = (ROOT / target).read_text(encoding="utf-8")
                 self.assertTrue(module.pins(text), f"{target} carries no Core pin")
+
+
+# --- PIN-2 extension (master ruling) item 2: the one-PR kill switch -----------
+
+#: Workflows whose Core action references become `$/` under the PIN-2 ruling.
+PIN2_CONVERTED = (
+    "org-ci.yml",
+    "central-semgrep.yml",
+    "nightly-sink.yml",
+    "analyze-semgrep.yml",
+    "normalize-semgrep-report.yml",
+    "publish-analysis.yml",
+    "publish-sarif.yml",
+    "profile-normalize-semgrep.yml",
+)
+#: An `sdk-revision` workflow fallback: `<expr> || '<40-hex>'`.
+PIN2_FALLBACK = r"sdk-revision:.*\|\|\s*'([0-9a-f]{40})'"
+#: Core actions that decide which SDK a consumer runs.
+PIN2_SDK_ACTIONS = ("provision-sdk", "invoke-sdk")
+
+
+def _pin2_known_good(root: Path) -> str:
+    """A tested, admitted revision other than the default (the rollback)."""
+    import yaml  # noqa: PLC0415
+
+    data = yaml.safe_load((root / PIN1_MANIFEST).read_text(encoding="utf-8"))
+    default = str(data["default"]["revision"])
+    others = [
+        str(e["revision"]) for e in data["supported"] if str(e["revision"]) != default
+    ]
+    if not others:
+        raise AssertionError("the manifest lists no admitted rollback revision")
+    return others[0]
+
+
+class Pin2KillSwitchTests(unittest.TestCase):
+    """A rollback is ONE pull request: set the manifest default to a known-good
+    admitted revision and render; every consumer-facing scan fallback and the
+    provision default move together, `--check` passes, and the actions that
+    read them run from that same commit (`$/`), so no pin advance follows."""
+
+    def test_one_manifest_edit_and_render_move_every_sdk_default(self) -> None:
+        import re  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = _pin1_copy(Path(directory))
+            old = _pin1_default(root)
+            good = _pin2_known_good(root)
+            manifest = root / PIN1_MANIFEST
+            text = manifest.read_text(encoding="utf-8")
+            head = text.split("supported:", 1)
+            manifest.write_text(
+                head[0].replace(f"revision: {old}", f"revision: {good}")
+                + "supported:"
+                + head[1],
+                encoding="utf-8",
+            )
+            rendered = _pin1_run(root)
+            self.assertEqual(0, rendered.returncode, rendered.stdout + rendered.stderr)
+            checked = _pin1_run(root, "--check")
+            self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+
+            stale = []
+            for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
+                if path.name == Path(PIN1_CANARY).name:
+                    continue  # the canary's legs are the comparison, not a default
+                for number, line in enumerate(
+                    path.read_text(encoding="utf-8").splitlines(), 1
+                ):
+                    found = re.search(PIN2_FALLBACK, line)
+                    if found and found.group(1) != good:
+                        stale.append(f"{path.name}:{number}: {found.group(1)}")
+            self.assertEqual([], stale, "every scan fallback moves")
+            provision = (root / ".github/actions/provision-sdk/action.yml").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(good, provision)
+            self.assertNotIn(old, provision)
+
+    def test_sdk_actions_run_from_the_same_commit_as_the_manifest(self) -> None:
+        """A SHA-pinned provision-sdk reads the manifest at the PINNED commit,
+        so a manifest edit would wait for a pin advance (two PRs)."""
+        offenders = []
+        for name in PIN2_CONVERTED:
+            text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            for number, line in enumerate(text.splitlines(), 1):
+                for action in PIN2_SDK_ACTIONS:
+                    if f"/.github/actions/{action}" in line and "uses:" in line:
+                        if "uses: $/.github/actions/" not in line:
+                            offenders.append(f"{name}:{number}: {line.strip()}")
+        self.assertEqual([], offenders)
