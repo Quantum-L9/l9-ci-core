@@ -386,3 +386,24 @@ class Pin1SingleSourceSdkRevisionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- Operator decision M14 PIN-2: reduce the advance tool (d) -------------------
+
+
+class Pin2AdvanceToolReductionTests(unittest.TestCase):
+    """org-ci.yml references Core by `$/` after PIN-2, so the advance tool
+    targets only workflows that still pin Core by SHA; no half-used path."""
+
+    def targets(self) -> tuple[Path, ...]:
+        return tuple(getattr(module, "DEFAULT_WORKFLOWS", (module.DEFAULT_WORKFLOW,)))
+
+    def test_org_ci_is_no_longer_a_target(self) -> None:
+        names = [Path(target).name for target in self.targets()]
+        self.assertNotIn("org-ci.yml", names)
+
+    def test_every_target_still_pins_core_by_sha(self) -> None:
+        for target in self.targets():
+            with self.subTest(workflow=str(target)):
+                text = (ROOT / target).read_text(encoding="utf-8")
+                self.assertTrue(module.pins(text), f"{target} carries no Core pin")

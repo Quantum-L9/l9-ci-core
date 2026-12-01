@@ -252,5 +252,165 @@ class PinTests(unittest.TestCase):
         self.assertIn("not applicable: no workflow or action files", summary)
 
 
+# --- Operator decision M14 PIN-2: Core references its own actions by `$/` ----
+#
+# Tests-first (CTO ASSIGN TESTS-PIN-2). GitHub's self-repository reference
+# `uses: $/<path>` resolves at the running commit and must not carry `@ref`
+# (GitHub docs, "Example: Using an action in the same repository as the
+# workflow at the running commit (recommended)"). L9's §8 leaf rule still
+# forbids any Core edge inside a composite action.
+
+PIN2_CORE_ACTIONS = (
+    "install-biome",
+    "check-toolchain-alignment",
+    "resolve-consumer-metadata",
+    "resolve-governance",
+    "run-repository-verification",
+)
+PIN2_SELF = "$/.github/actions/resolve-governance"
+PIN2_LANE_DOC = ROOT / "docs/campaigns/ci-core-analyze-01/lanes/PIN-2-self-reference.md"
+PIN2_ACTIONLINT = ROOT / ".github" / "actionlint.yaml"
+PIN2_AGENTS = ROOT / "AGENTS.md"
+PIN2_REF_MISSING = "ref is missing"
+#: sha256 of AGENTS.md §8 and §16 bodies on main 1ff4d45a (append-only guard).
+PIN2_SECTION_DIGESTS = {
+    "## 8. Cross-repository execution rules": (
+        "a80479a58fd0acfac5f8e9d7df77b1314a2e077126623757fb8341a33f8b00be"
+    ),
+    "## 16. Enforcement capability and the pin-advance step (2026-10-22)": (
+        "6907987b077311cdf522e8204443b95af538d28b41b11b72cb88a0b85803ba86"
+    ),
+}
+
+
+def _pin2_composite(*uses: str) -> str:
+    return "runs:\n  using: composite\n  steps:\n" + "".join(
+        f"    - uses: {u}\n" for u in uses
+    )
+
+
+class Pin2ShaPinsSelfReferenceTests(unittest.TestCase):
+    """(b) sha-pins accepts `$/x`, refuses `$/x@ref` and `$/` in a composite."""
+
+    def check(self, change: dict[str, str]):
+        return run_check("sha-pins", "sha_pins", {}, change)
+
+    def test_self_reference_without_a_ref_passes(self) -> None:
+        completed, _, _ = self.check({".github/workflows/ci.yml": workflow(PIN2_SELF)})
+        self.assertEqual(0, completed.returncode, completed.stdout)
+
+    def test_self_reference_with_a_ref_fails(self) -> None:
+        for ref in (SHA, "main", "v2"):
+            with self.subTest(ref=ref):
+                completed, _, _ = self.check(
+                    {".github/workflows/ci.yml": workflow(f"{PIN2_SELF}@{ref}")}
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+                self.assertIn("file=.github/workflows/ci.yml,line=6,", completed.stdout)
+
+    def test_self_reference_inside_a_composite_action_fails(self) -> None:
+        completed, _, _ = self.check(
+            {".github/actions/leaf/action.yml": _pin2_composite(PIN2_SELF)}
+        )
+        self.assertEqual(1, completed.returncode, completed.stdout)
+        self.assertIn("file=.github/actions/leaf/action.yml,line=4,", completed.stdout)
+
+    def test_unpinned_floating_and_core_main_still_fail(self) -> None:
+        for spec in (
+            "actions/checkout",
+            "actions/checkout@v4",
+            "Quantum-L9/l9-ci-core/.github/actions/resolve-governance@main",
+        ):
+            with self.subTest(spec=spec):
+                completed, _, _ = self.check(
+                    {".github/workflows/ci.yml": workflow(spec)}
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+
+
+class Pin2OrgCiSelfReferenceTests(unittest.TestCase):
+    """(a) org-ci.yml, (c) actionlint scope, (e) AGENTS.md, (f) lane doc."""
+
+    def test_org_ci_references_the_five_core_actions_by_self_reference(self) -> None:
+        text = ORG_CI.read_text(encoding="utf-8")
+        uses = [
+            line.split("uses:", 1)[1].split("#", 1)[0].strip().strip("'\"")
+            for line in text.splitlines()
+            if line.strip().removeprefix("- ").startswith("uses:")
+        ]
+        for name in PIN2_CORE_ACTIONS:
+            with self.subTest(action=name):
+                self.assertIn(f"$/.github/actions/{name}", uses)
+        self.assertEqual([], [u for u in uses if u.startswith("$/") and "@" in u])
+
+    def test_org_ci_keeps_no_core_action_sha_pin(self) -> None:
+        offenders = [
+            f"{number}: {line.strip()}"
+            for number, line in enumerate(
+                ORG_CI.read_text(encoding="utf-8").splitlines(), start=1
+            )
+            if "uses:" in line and "Quantum-L9/l9-ci-core/.github/actions/" in line
+        ]
+        self.assertEqual([], offenders)
+
+    def test_actionlint_ignores_ref_is_missing_only_for_org_ci(self) -> None:
+        config = yaml.safe_load(PIN2_ACTIONLINT.read_text(encoding="utf-8"))
+        paths = config.get("paths") or {}
+        holders = {
+            path: [i for i in (entry or {}).get("ignore", []) if PIN2_REF_MISSING in i]
+            for path, entry in paths.items()
+        }
+        self.assertEqual(
+            [".github/workflows/org-ci.yml"],
+            [path for path, hits in holders.items() if hits],
+        )
+        self.assertEqual([PIN2_REF_MISSING], holders[".github/workflows/org-ci.yml"])
+        self.assertEqual({"paths"}, set(config), "no global ignore")
+
+    def test_agents_md_appends_a_dated_self_reference_section(self) -> None:
+        text = PIN2_AGENTS.read_text(encoding="utf-8")
+        import re  # noqa: PLC0415
+
+        heading = re.compile(
+            r"^## (\d+)\. Core references its own actions by `\$/`.*\(\d{4}-\d{2}-\d{2}\)"
+            r".*amends §8 and §16.*$",
+            re.MULTILINE,
+        )
+        found = heading.findall(text)
+        self.assertEqual(1, len(found), "one dated self-reference section")
+        numbers = re.findall(r"^## (\d+)\.", text, re.MULTILINE)
+        self.assertEqual(1, numbers.count(found[0]), f"§{found[0]} number is unique")
+        start = heading.search(text)
+        assert start is not None
+        body = text[start.end() :].split("\n## ", 1)[0]
+        self.assertIn("Using an action in the same repository as the workflow", body)
+        self.assertIn("docs.github.com", body)
+
+    def test_agents_md_sections_8_and_16_are_unchanged(self) -> None:
+        """Root files are append-only: §8 and §16 are amended, not edited."""
+        import hashlib  # noqa: PLC0415
+
+        text = PIN2_AGENTS.read_text(encoding="utf-8")
+        for title, digest in PIN2_SECTION_DIGESTS.items():
+            with self.subTest(section=title):
+                section = text.split(title, 1)[1].split("\n## ", 1)[0]
+                self.assertEqual(
+                    digest, hashlib.sha256(section.encode("utf-8")).hexdigest()
+                )
+
+    def test_lane_doc_records_the_not_run_acceptance_items(self) -> None:
+        self.assertTrue(PIN2_LANE_DOC.is_file(), f"{PIN2_LANE_DOC} missing")
+        text = PIN2_LANE_DOC.read_text(encoding="utf-8")
+        for needle in (
+            "NOT_RUN",
+            "consumer ruleset run",
+            "merge_group",
+            "CORE_SHA",
+            "first consumer merge_group run",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+
+
 if __name__ == "__main__":
     unittest.main()
