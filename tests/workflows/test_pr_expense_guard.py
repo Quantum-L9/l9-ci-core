@@ -1395,5 +1395,73 @@ class BudgetedFullSuiteTests(unittest.TestCase):
         self.assert_blocks(judge(self.root), "PRE_COMMIT_PYTEST")
 
 
+class A1BudgetAuditTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 audit A1 findings against PR #381.
+
+    D1b: unknown stays fail-closed. D2: the judge accepts the required make
+    phase as BUDGETED_FULL only because the required workflow enforces the
+    budget, and a file the walk cannot read keeps its verdict.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "repo"
+        self.root.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a1_budget_outside_a_v2_contract_never_passes(self) -> None:
+        # The required workflow enforces a budget only for an
+        # l9.repo-execution/v2 contract (run.py run_v2). A schema_version 1
+        # contract accepts extra keys and run_v1 runs `make test` with no
+        # timer in migration mode; a schema-less document is no contract at
+        # all. The judge must not pass a budget nothing enforces.
+        documents = {
+            "v1": {
+                "schema_version": 1,
+                "commands": {"test": [["make", "test"]]},
+                BUDGET_KEY: 60,
+            },
+            "schema-less": {BUDGET_KEY: 60},
+            "unknown-v2-schema": {
+                "schema": "l9.repo-execution/v9",
+                "facade": "make-v1",
+                "required_phases": ["setup", "validate", "check", "test"],
+                BUDGET_KEY: 60,
+            },
+        }
+        for name, document in documents.items():
+            with self.subTest(contract=name):
+                _github_shape(self.root)
+                write(self.root, ".l9/repo-workflow.json", json.dumps(document))
+                decision = judge(self.root)
+                self.assertNotEqual("BUDGETED_FULL", decision.status, decision)
+                self.assertEqual(1, decision.exit_code, decision)
+
+    def test_a1_budget_never_admits_a_script_escaping_the_revision(self) -> None:
+        # _walk_budgeted_phase claims "a file the walk cannot read still fails
+        # the whole judgement". A test recipe that runs code outside the
+        # revision is exactly such a file: a budget bounds its time, not what
+        # it runs, so the escape must keep its UNKNOWN_SCRIPT verdict.
+        outside = Path(self._tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "run-tests.sh").write_text("pytest\n", encoding="utf-8")
+        (self.root / "ops").mkdir()
+        (self.root / "ops" / "run-tests.sh").symlink_to(outside / "run-tests.sh")
+        for recipe in ("bash ../outside/run-tests.sh", "bash ops/run-tests.sh"):
+            with self.subTest(recipe=recipe):
+                _consumer(self.root, _repo_mk(recipe), budget=60)
+                decision = judge(self.root)
+                self.assertEqual(1, decision.exit_code, decision)
+                self.assertTrue(
+                    any(
+                        "escapes the revision" in finding
+                        for finding in decision.findings
+                    ),
+                    decision.findings,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

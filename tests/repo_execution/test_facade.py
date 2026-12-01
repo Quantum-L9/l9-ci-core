@@ -589,5 +589,46 @@ class FacadeMigrationTests(unittest.TestCase):
             RepositoryExecution(root).validate()
 
 
+class A1BudgetWriterAuditTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 audit A1: contract writers and the budget.
+
+    L1 scope: writers preserve a declared budget; an invalid value is rejected
+    with a message naming it. A writer that re-renders the contract must
+    never turn an invalid declaration into silence by deleting it.
+    """
+
+    def test_a1_writers_never_silently_drop_an_invalid_budget(self) -> None:
+        writers = {
+            "stamp": lambda root: stamp(root, "python", REVISION),
+            "reconcile --facade make-v2": lambda root: main(
+                ["--workspace", str(root), "reconcile", "--facade", "make-v2"]
+            ),
+        }
+        for bad in (121, 0, "60", True, 60.5):
+            for name, write_contract in writers.items():
+                with self.subTest(budget=bad, writer=name):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = pathlib.Path(tmp)
+                        write_consumer(
+                            root,
+                            contract=v2_contract(pr_test_budget_seconds=bad),
+                            repo_mk=v2_repo_mk("pytest tests/unit"),
+                        )
+                        sink = io.StringIO()
+                        with (
+                            contextlib.redirect_stdout(sink),
+                            contextlib.redirect_stderr(sink),
+                            contextlib.suppress(ContractError, SystemExit),
+                        ):
+                            write_contract(root)
+                        document = json.loads(
+                            (root / ".l9" / "repo-workflow.json").read_text(
+                                encoding="utf-8"
+                            )
+                        )
+                        self.assertIn("pr_test_budget_seconds", document)
+                        self.assertEqual(bad, document["pr_test_budget_seconds"])
+
+
 if __name__ == "__main__":
     unittest.main()
