@@ -79,11 +79,14 @@ from .contract import (
     CONTRACT_PATH,
     FACADE_TEMPLATES,
     MAKEFILE_PATH,
+    PR_TEST_BUDGET_CEILING_SECONDS,
     REPO_MK_PATH,
+    TEST_BUDGET_KEY,
     V2_SCHEMA_NAME,
     ContractError,
     facade_phases,
     render_facade,
+    valid_test_budget,
     validate_repo_mk_text,
 )
 
@@ -209,14 +212,58 @@ def declared_facade(root: pathlib.Path) -> str:
     return STAMP_FACADE
 
 
-def render_contract(facade: str = STAMP_FACADE) -> bytes:
-    """The exact three-field V2 contract, in its canonical byte form."""
+def declared_budget(root: pathlib.Path, *, strict: bool = False) -> int | None:
+    """The valid ``pr_test_budget_seconds`` the repository's contract declares.
 
-    document = {
+    The budget is the repository's declaration inside a Core-owned file, so
+    every writer of that file carries it over. Only an admissible value is
+    rendered. With ``strict`` (every writer) an invalid declared value raises
+    ``ContractError`` naming it, before anything is written: a writer never
+    erases a declaration it cannot carry. Without it (the stamp check) an
+    invalid value renders no budget, so the file is reported as drift, and
+    contract validation names the value.
+    """
+
+    path = root / CONTRACT_PATH
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != V2_SCHEMA_NAME:
+        return None
+    if TEST_BUDGET_KEY not in data:
+        return None
+    value = data[TEST_BUDGET_KEY]
+    if valid_test_budget(value):
+        assert isinstance(value, int)
+        return value
+    if strict:
+        _fail(
+            f"{CONTRACT_PATH}: {TEST_BUDGET_KEY} must be an integer from 1 to "
+            f"{PR_TEST_BUDGET_CEILING_SECONDS}; got {json.dumps(value)}; "
+            "fix the declaration, nothing was written"
+        )
+    return None
+
+
+def render_contract(facade: str = STAMP_FACADE, budget: int | None = None) -> bytes:
+    """The exact V2 contract, in its canonical byte form.
+
+    Three fields, plus ``pr_test_budget_seconds`` last when a budget is
+    declared. Without one the bytes are exactly the three-field contract.
+    """
+
+    document: dict[str, object] = {
         "schema": V2_SCHEMA_NAME,
         "facade": facade,
         "required_phases": list(facade_phases(facade)),
     }
+    if budget is not None:
+        if not valid_test_budget(budget):
+            _fail(f"invalid {TEST_BUDGET_KEY}: {json.dumps(budget)}")
+        document[TEST_BUDGET_KEY] = budget
     return (json.dumps(document, indent=2) + "\n").encode("utf-8")
 
 
@@ -356,12 +403,15 @@ def profile_files(profile: str) -> tuple[str, ...]:
     return files
 
 
-def render_profile(profile: str, facade: str = STAMP_FACADE) -> dict[str, bytes]:
+def render_profile(
+    profile: str, facade: str = STAMP_FACADE, budget: int | None = None
+) -> dict[str, bytes]:
     """Every Core-owned file of ``profile``. Only the contract and the
-    ``Makefile`` depend on the facade; every other path is facade-free."""
+    ``Makefile`` depend on the facade, and only the contract on a declared
+    budget; every other path is facade-free."""
 
     facade_owned = {
-        CONTRACT_PATH.as_posix(): render_contract(facade),
+        CONTRACT_PATH.as_posix(): render_contract(facade, budget),
         MAKEFILE_PATH.as_posix(): render_facade(facade),
     }
     return {
@@ -442,7 +492,9 @@ def stamp(
             f"Core revision must be a full 40-character commit SHA: {core_revision!r}"
         )
     inherited = normalize_inherit(profile, inherit)
-    everything = render_profile(profile, facade or declared_facade(root))
+    everything = render_profile(
+        profile, facade or declared_facade(root), declared_budget(root, strict=True)
+    )
     rendered = {
         relative: data
         for relative, data in everything.items()
@@ -594,7 +646,9 @@ def migrate_facade(root: pathlib.Path, facade: str) -> list[str]:
         _fail(f"missing repository implementation: {REPO_MK_PATH}")
     validate_repo_mk_text(repo_mk.read_text(encoding="utf-8", errors="replace"), facade)
     outputs = {
-        CONTRACT_PATH.as_posix(): render_contract(facade),
+        CONTRACT_PATH.as_posix(): render_contract(
+            facade, declared_budget(root, strict=True)
+        ),
         MAKEFILE_PATH.as_posix(): render_facade(facade),
     }
     # The record is refreshed from the bytes this call is about to write, so it
@@ -697,7 +751,9 @@ def classify_stamp(
     modified: list[str] = []
     behind: list[str] = []
     inherited = set(inherited_paths(record))
-    rendered = render_profile(record["profile"], declared_facade(root))
+    rendered = render_profile(
+        record["profile"], declared_facade(root), declared_budget(root)
+    )
     for relative, expected in rendered.items():
         path = root / relative
         if relative in inherited:

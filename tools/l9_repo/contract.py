@@ -6,7 +6,15 @@ The portable consumer contract is three declarative fields::
      "facade": "make-v1",
      "required_phases": ["setup", "validate", "check", "test"]}
 
-It carries no commands. The facade named by the contract is a versioned,
+It carries no commands. One optional key may follow them:
+``pr_test_budget_seconds``, an integer from 1 to
+``PR_TEST_BUDGET_CEILING_SECONDS`` (120). It declares that the required make
+test phase is a cheap whole suite: the pull-request expense judge then accepts
+that phase as ``BUDGETED_FULL`` and the required workflow runs it under the
+budget as a timeout (``docs/repository-execution-runtime.md``, "Budgeted full
+suite").
+
+The facade named by the contract is a versioned,
 immutable Core-owned Make template that routes each phase to a leaf the
 repository implements in its own ``Repo.mk``::
 
@@ -37,6 +45,12 @@ CONTRACT_PATH = pathlib.Path(".l9/repo-workflow.json")
 MAKEFILE_PATH = pathlib.Path("Makefile")
 REPO_MK_PATH = pathlib.Path("Repo.mk")
 _CONTRACT_KEYS = frozenset({"schema", "facade", "required_phases"})
+
+# The one optional contract key. Core owns the ceiling; the pull-request
+# expense judge runs standalone and mirrors it (an equality test binds them).
+TEST_BUDGET_KEY = "pr_test_budget_seconds"
+PR_TEST_BUDGET_CEILING_SECONDS = 120
+_OPTIONAL_CONTRACT_KEYS = frozenset({TEST_BUDGET_KEY})
 
 # Facade identity maps explicitly to its artifact. A released facade is
 # immutable: an incompatible change is a new entry (make-v2), never an edit of
@@ -131,13 +145,41 @@ def load_contract(path: pathlib.Path) -> dict[str, Any]:
     return data
 
 
+def valid_test_budget(value: object) -> bool:
+    """Whether ``value`` is an admissible ``pr_test_budget_seconds``.
+
+    An integer (never a bool, a float or a string) from 1 to the ceiling.
+    """
+
+    return type(value) is int and 1 <= value <= PR_TEST_BUDGET_CEILING_SECONDS
+
+
+def declared_test_budget(data: Mapping[str, Any]) -> int | None:
+    """The contract's ``pr_test_budget_seconds``; ``None`` when it declares none.
+
+    A declared value that is not admissible raises ``ContractError`` naming it.
+    """
+
+    if TEST_BUDGET_KEY not in data:
+        return None
+    value = data[TEST_BUDGET_KEY]
+    if not valid_test_budget(value):
+        _fail(
+            f"repo-execution/v2 contract {TEST_BUDGET_KEY} must be an integer "
+            f"from 1 to {PR_TEST_BUDGET_CEILING_SECONDS}; got {json.dumps(value)}"
+        )
+    assert isinstance(value, int)
+    return value
+
+
 def validate_v2_contract_data(data: object) -> dict[str, Any]:
-    """Fail closed unless ``data`` is exactly the three-field V2 contract."""
+    """Fail closed unless ``data`` is exactly the V2 contract: the three
+    required fields plus, optionally, a valid ``pr_test_budget_seconds``."""
 
     if not isinstance(data, dict) or not all(isinstance(key, str) for key in data):
         _fail("repo-execution/v2 contract must be a JSON object")
     keys = set(data)
-    unknown = sorted(keys - _CONTRACT_KEYS)
+    unknown = sorted(keys - _CONTRACT_KEYS - _OPTIONAL_CONTRACT_KEYS)
     if unknown:
         _fail(f"repo-execution/v2 contract has unsupported keys: {', '.join(unknown)}")
     missing = sorted(_CONTRACT_KEYS - keys)
@@ -158,6 +200,7 @@ def validate_v2_contract_data(data: object) -> dict[str, Any]:
             f"repo-execution/v2 contract required_phases for {facade} must be "
             "exactly " + json.dumps(expected)
         )
+    declared_test_budget(data)
     return data
 
 

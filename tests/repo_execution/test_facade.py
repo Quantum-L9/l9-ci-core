@@ -550,6 +550,85 @@ class FacadeMigrationTests(unittest.TestCase):
                     ),
                 )
 
+    def test_migration_preserves_a_declared_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_consumer(
+                root,
+                contract=v2_contract(pr_test_budget_seconds=60),
+                repo_mk=v2_repo_mk("pytest tests/unit"),
+            )
+            stamp(root, "python", REVISION)
+            contract = root / ".l9" / "repo-workflow.json"
+            self.assertEqual(render_contract("make-v1", 60), contract.read_bytes())
+            for facade in ("make-v2", "make-v1"):
+                with self.subTest(facade=facade):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = main(
+                            ["--workspace", str(root), "reconcile", "--facade", facade]
+                        )
+                    self.assertEqual(0, code)
+                    self.assertEqual(render_contract(facade, 60), contract.read_bytes())
+                    self.assertEqual(
+                        60, json.loads(contract.read_text())["pr_test_budget_seconds"]
+                    )
+                    RepositoryExecution(root).validate()
+                    self.assertEqual([], verify_stamp(root)[1])
+
+    def test_plain_reconcile_never_touches_a_budgeted_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_consumer(root, contract=v2_contract(pr_test_budget_seconds=60))
+            contract = (root / ".l9" / "repo-workflow.json").read_bytes()
+            (root / "Makefile").write_text("drift\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, main(["--workspace", str(root), "reconcile"]))
+            self.assertEqual(
+                contract, (root / ".l9" / "repo-workflow.json").read_bytes()
+            )
+            RepositoryExecution(root).validate()
+
+
+class A1BudgetWriterAuditTests(unittest.TestCase):
+    """Campaign ci-core-analyze-01 audit A1: contract writers and the budget.
+
+    L1 scope: writers preserve a declared budget; an invalid value is rejected
+    with a message naming it. A writer that re-renders the contract must
+    never turn an invalid declaration into silence by deleting it.
+    """
+
+    def test_a1_writers_never_silently_drop_an_invalid_budget(self) -> None:
+        writers = {
+            "stamp": lambda root: stamp(root, "python", REVISION),
+            "reconcile --facade make-v2": lambda root: main(
+                ["--workspace", str(root), "reconcile", "--facade", "make-v2"]
+            ),
+        }
+        for bad in (121, 0, "60", True, 60.5):
+            for name, write_contract in writers.items():
+                with self.subTest(budget=bad, writer=name):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = pathlib.Path(tmp)
+                        write_consumer(
+                            root,
+                            contract=v2_contract(pr_test_budget_seconds=bad),
+                            repo_mk=v2_repo_mk("pytest tests/unit"),
+                        )
+                        sink = io.StringIO()
+                        with (
+                            contextlib.redirect_stdout(sink),
+                            contextlib.redirect_stderr(sink),
+                            contextlib.suppress(ContractError, SystemExit),
+                        ):
+                            write_contract(root)
+                        document = json.loads(
+                            (root / ".l9" / "repo-workflow.json").read_text(
+                                encoding="utf-8"
+                            )
+                        )
+                        self.assertIn("pr_test_budget_seconds", document)
+                        self.assertEqual(bad, document["pr_test_budget_seconds"])
+
 
 if __name__ == "__main__":
     unittest.main()

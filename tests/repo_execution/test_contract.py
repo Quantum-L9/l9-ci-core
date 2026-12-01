@@ -13,9 +13,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from v2_fixtures import ROOT, v2_contract  # noqa: E402
 
 from l9_repo.contract import (  # noqa: E402
+    FACADE_PHASES,
     FACADE_TEMPLATES,
     PHASES,
+    PR_TEST_BUDGET_CEILING_SECONDS,
     ContractError,
+    declared_test_budget,
     load_contract,
     validate_v2_contract_data,
 )
@@ -134,6 +137,61 @@ class BridgeAgreementTests(unittest.TestCase):
                 with self.assertRaises(bridge.ContractError):
                     bridge.classify_contract(document)
         self.assertEqual("v2", bridge.classify_contract(v2_contract()))
+
+
+class TestBudgetTests(unittest.TestCase):
+    """``pr_test_budget_seconds``: the one optional key of the V2 contract."""
+
+    def test_a_valid_budget_is_accepted_and_the_ceiling_is_120(self) -> None:
+        self.assertEqual(120, PR_TEST_BUDGET_CEILING_SECONDS)
+        for seconds in (1, 60, PR_TEST_BUDGET_CEILING_SECONDS):
+            with self.subTest(seconds=seconds):
+                document = v2_contract(pr_test_budget_seconds=seconds)
+                self.assertIs(document, validate_v2_contract_data(document))
+                self.assertEqual(seconds, declared_test_budget(document))
+
+    def test_a_budget_is_accepted_under_make_v2(self) -> None:
+        document = v2_contract(
+            facade="make-v2",
+            required_phases=list(FACADE_PHASES["make-v2"]),
+            pr_test_budget_seconds=30,
+        )
+        self.assertIs(document, validate_v2_contract_data(document))
+
+    def test_each_invalid_budget_is_rejected_naming_the_value(self) -> None:
+        for value in (0, -1, 121, "60", True, False, 60.5, None, [60], {"s": 60}):
+            with self.subTest(value=value):
+                with self.assertRaises(ContractError) as raised:
+                    validate_v2_contract_data(v2_contract(pr_test_budget_seconds=value))
+                message = str(raised.exception)
+                self.assertIn("pr_test_budget_seconds", message)
+                self.assertIn(json.dumps(value), message)
+                self.assertIn("1 to 120", message)
+                with self.assertRaises(ContractError):
+                    declared_test_budget(v2_contract(pr_test_budget_seconds=value))
+
+    def test_an_unknown_extra_key_is_still_rejected_beside_a_budget(self) -> None:
+        with self.assertRaisesRegex(ContractError, "unsupported keys: commands"):
+            validate_v2_contract_data(
+                v2_contract(pr_test_budget_seconds=60, commands={})
+            )
+
+    def test_the_budget_is_optional_and_the_three_keys_stay_required(self) -> None:
+        self.assertIsNone(declared_test_budget(v2_contract()))
+        for missing in ("schema", "facade", "required_phases"):
+            with self.subTest(missing=missing):
+                document = v2_contract(pr_test_budget_seconds=60)
+                del document[missing]
+                with self.assertRaisesRegex(ContractError, "missing keys"):
+                    validate_v2_contract_data(document)
+
+    def test_the_bridge_admits_a_budgeted_contract(self) -> None:
+        bridge = BridgeAgreementTests().bridge()
+        self.assertEqual(
+            "v2", bridge.classify_contract(v2_contract(pr_test_budget_seconds=60))
+        )
+        with self.assertRaises(bridge.ContractError):
+            bridge.classify_contract(v2_contract(pr_test_budget_seconds=121))
 
 
 if __name__ == "__main__":

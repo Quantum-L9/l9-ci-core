@@ -39,6 +39,7 @@ from l9_repo.stamp import (  # noqa: E402
     STAMP_RECORD_PATH,
     classify_stamp,
     load_stamp_record,
+    render_contract,
     render_file,
     stamp,
     verify_stamp,
@@ -303,6 +304,64 @@ class StampTests(unittest.TestCase):
         with self.assertRaises(ContractError):
             stamp(self.root, "python", REVISION)
         self.assertEqual([], list(pathlib.Path(outside.name).iterdir()))
+
+    def _declare_budget(self, seconds: object, *, canonical: bool = True) -> None:
+        contract = self.root / ".l9" / "repo-workflow.json"
+        document = json.loads(contract.read_text(encoding="utf-8"))
+        document["pr_test_budget_seconds"] = seconds
+        text = json.dumps(document, indent=2) if canonical else json.dumps(document)
+        contract.write_text(text + "\n", encoding="utf-8")
+
+    def test_stamp_preserves_a_declared_budget(self) -> None:
+        stamp(self.root, "python", REVISION)
+        # Hand-written, not in Core's canonical form: the stamp re-renders the
+        # contract and must carry the declaration into the new bytes.
+        self._declare_budget(60, canonical=False)
+        self.assertEqual(
+            [".l9/repo-workflow.json", ".l9/core-stamp.json"],
+            stamp(self.root, "python", REVISION),
+        )
+        contract = self.root / ".l9" / "repo-workflow.json"
+        document = json.loads(contract.read_text(encoding="utf-8"))
+        self.assertEqual(60, document["pr_test_budget_seconds"])
+        self.assertEqual(render_contract("make-v1", 60), contract.read_bytes())
+        self.assertEqual([], verify_stamp(self.root)[1])
+        self.assertEqual([], stamp(self.root, "python", REVISION))
+        RepositoryExecution(self.root).contract()
+
+    def test_a_budget_changed_after_the_stamp_is_reported_for_re_stamping(
+        self,
+    ) -> None:
+        stamp(self.root, "python", REVISION)
+        self._declare_budget(60)
+        stamp(self.root, "python", REVISION)
+        self._declare_budget(90)
+        _, modified, behind = classify_stamp(self.root)
+        self.assertEqual([], modified)
+        self.assertEqual(
+            [".l9/repo-workflow.json: stamp record digest does not match the file"],
+            behind,
+        )
+
+    def test_an_invalid_budget_is_never_rendered_into_the_contract(self) -> None:
+        stamp(self.root, "python", REVISION)
+        self._declare_budget(121)
+        findings = verify_stamp(self.root)[1]
+        self.assertTrue(
+            any(finding.startswith(".l9/repo-workflow.json") for finding in findings),
+            findings,
+        )
+        execution = RepositoryExecution(self.root)
+        with self.assertRaisesRegex(ContractError, "pr_test_budget_seconds"):
+            execution.contract()
+
+    def test_without_a_budget_the_contract_bytes_are_unchanged(self) -> None:
+        self.assertEqual(
+            b'{\n  "schema": "l9.repo-execution/v2",\n  "facade": "make-v1",\n'
+            b'  "required_phases": [\n    "setup",\n    "validate",\n'
+            b'    "check",\n    "test"\n  ]\n}\n',
+            render_contract(),
+        )
 
 
 class RenderedContentTests(unittest.TestCase):

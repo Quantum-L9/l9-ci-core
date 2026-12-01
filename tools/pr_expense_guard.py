@@ -16,6 +16,18 @@ the whole suite and the required workflow does not run it on a judged event.
 A ``bash -c "$VAR"`` install command is not a nested script. An unresolved
 literal script path, or a pytest/unittest/make selection whose arguments are
 not literals, blocks as ``UNKNOWN_SCRIPT``.
+
+Budgeted full suite. A repository whose contract declares
+``pr_test_budget_seconds`` (an integer from 1 to
+``PR_TEST_BUDGET_CEILING_SECONDS``) states that its required make phase is a
+cheap whole suite, and the required workflow runs that phase under the budget
+as a timeout. The findings the phase itself produces are then replaced by one
+passing ``BUDGETED_FULL`` naming the phase and the budget. Nothing else
+changes: workflow and pre-commit findings, a Makefile or contract the judge
+cannot read, and a ``test-fast`` phase make-v2 does not define keep their
+verdicts, and every failing status outranks ``BUDGETED_FULL``. An invalid
+budget is ``UNKNOWN_SCRIPT`` naming the value. With no field the judge's
+output is unchanged.
 """
 
 from __future__ import annotations
@@ -23,6 +35,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -34,6 +47,21 @@ JUDGED_EVENTS = frozenset(
     {"pull_request", "pull_request_target", "merge_group", "merge", "push"}
 )
 PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "merge"})
+# Mirrors tools/l9_repo/contract.py, which defines the ceiling: this module
+# runs standalone (`python3 -I`) and imports nothing from Core. A test binds
+# the two values.
+PR_TEST_BUDGET_CEILING_SECONDS = 120
+_BUDGET_KEY = "pr_test_budget_seconds"
+_PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
+_PYTEST_COMMANDS = frozenset({"pytest", "py.test"})
+# How the judge words code that leaves the revision ("escapes", always kept
+# under a budget) and a node script or vitest config it cannot find there
+# ("is not in", kept under a budget only when the path provably leaves it).
+_ESCAPES = "escapes the revision"
+_NOT_IN_REVISION = "is not in the revision"
+# The one contract a budget is enforced for (run-repository-verification
+# times the phase only for it); a budget in any other document is ignored.
+_V2_SCHEMA = "l9.repo-execution/v2"
 _FULL_ROOTS = frozenset({"", ".", "tests", "test"})
 _STATUS_ORDER = (
     "FULL_PYTEST",
@@ -126,6 +154,8 @@ class GuardDecision:
 class _Hit:
     code: str
     detail: str
+    # The protocol's selected_suite for a passing hit (BUDGETED_FULL).
+    selection: str = ""
 
 
 @dataclass
@@ -153,13 +183,15 @@ def _decide(
     selected: str = "none",
     changed: Sequence[str] = (),
 ) -> GuardDecision:
-    passed = status in {"BOUNDED_FAST", "NOT_APPLICABLE"}
+    passed = status in _PASSING
     return GuardDecision(
         status=status,
         exit_code=0 if passed else 1,
         heavy=False,
         suite_pass=False,
-        selected_suite=selected if status == "BOUNDED_FAST" else "none",
+        selected_suite=(
+            selected if status in {"BOUNDED_FAST", "BUDGETED_FULL"} else "none"
+        ),
         receipt="static",
         findings=tuple(f"{hit.code} {hit.detail}" for hit in findings),
         changed_files=tuple(changed),
@@ -196,6 +228,12 @@ def judge(
             (_Hit("UNKNOWN_SCRIPT", str(error)),),
             changed=changed,
         )
+    return _verdict(hits, changed)
+
+
+def _verdict(hits: Sequence[_Hit], changed: Sequence[str]) -> GuardDecision:
+    """The decision for a complete set of hits: any failing status first."""
+
     codes = {hit.code for hit in hits}
     if "BOUNDED" in codes:
         codes.discard("SKIPPED_REQUIRED")
@@ -203,6 +241,14 @@ def judge(
     for status in _STATUS_ORDER:
         if status in codes:
             return _decide(status, hits, changed=changed)
+    budgeted = [hit for hit in hits if hit.code == "BUDGETED_FULL"]
+    if budgeted:
+        return _decide(
+            "BUDGETED_FULL",
+            hits,
+            selected=budgeted[0].selection,
+            changed=changed,
+        )
     bounded = [hit for hit in hits if hit.code == "BOUNDED"]
     if bounded:
         return _decide(
@@ -1133,7 +1179,7 @@ def _vitest_select(
     if parsed.scan is not None:
         target = (package / parsed.scan).resolve()
         if not _node_inside(root, target):
-            return _Hit("UNKNOWN_SCRIPT", "vitest --dir escapes the revision")
+            return _Hit("UNKNOWN_SCRIPT", f"vitest --dir {_ESCAPES}")
         prefix = target.relative_to(package).as_posix() if target != package else ""
         if prefix:
             selected = [
@@ -1223,9 +1269,7 @@ def _vitest_config_file(
         return next((item for item in found if item.is_file()), None)
     path = (package / explicit).resolve()
     if not _node_inside(root, path) or not path.is_file():
-        return _Hit(
-            "UNKNOWN_SCRIPT", f"vitest config {explicit} is not in the revision"
-        )
+        return _Hit("UNKNOWN_SCRIPT", f"vitest config {explicit} {_NOT_IN_REVISION}")
     return path
 
 
@@ -1389,7 +1433,7 @@ def _classify_node(
     script = parsed.script
     path = (_node_base(root, directory) / script.strip("'\"")).resolve()
     if "$" in script or not _node_inside(root, path) or not path.is_file():
-        detail = f"node script {script} is not in the revision"
+        detail = f"node script {script} {_NOT_IN_REVISION}"
     else:
         detail = f"node {script} decides its test selection when it runs"
     hits.append(_Hit("UNKNOWN_SCRIPT", detail))
@@ -1453,7 +1497,7 @@ def _node_test_matches(
         return [path for path in files if regex.fullmatch(path)]
     target = (package / pattern).resolve()
     if not _node_inside(root, target):
-        return _Hit("UNKNOWN_SCRIPT", "node --test path escapes the revision")
+        return _Hit("UNKNOWN_SCRIPT", f"node --test path {_ESCAPES}")
     relative = target.relative_to(package).as_posix() if target != package else ""
     if target.is_file():
         return [relative]
@@ -1545,7 +1589,7 @@ def _classify_argv(
         )
         return
     base = Path(command).name
-    if base in {"pytest", "py.test"}:
+    if base in _PYTEST_COMMANDS:
         hits.append(_retag(_classify_pytest(root, argv[1:], directory), via))
         return
     if base in {"python", "python3"} or base.startswith("python3."):
@@ -1920,7 +1964,7 @@ def _selection(
     for token in positionals:
         path = _safe_path(root, token, directory)
         if path is None:
-            return _Hit("UNKNOWN_SCRIPT", f"{kind} path escapes the revision")
+            return _Hit("UNKNOWN_SCRIPT", f"{kind} path {_ESCAPES}")
         if path.is_file() and path.stat().st_size > 0 and _file_is_test(path):
             existing += 1
         elif path.is_dir() and _directory_has_tests(path):
@@ -2052,7 +2096,7 @@ def _follow_path(
         return
     path = _safe_path(root, token, directory)
     if path is None:
-        hits.append(_Hit("UNKNOWN_SCRIPT", f"script escapes the revision {token}"))
+        hits.append(_Hit("UNKNOWN_SCRIPT", f"script {_ESCAPES} {token}"))
         return
     key = str(path)
     if key in seen:
@@ -2175,6 +2219,18 @@ _CONTRACT = Path(".l9/repo-workflow.json")
 _FAST_TEST_FACADES = frozenset({"make-v2"})
 
 
+def _contract_document(root: Path) -> object:
+    """The parsed contract, ``None`` when absent; unreadable is a parse error."""
+
+    path = root / _CONTRACT
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise GuardParseError(f"unreadable {_CONTRACT}: {error}") from error
+
+
 def required_test_phase(root: Path) -> str:
     """The make phase the required workflow runs on a judged event.
 
@@ -2183,16 +2239,41 @@ def required_test_phase(root: Path) -> str:
     ``GuardParseError``: the judge never guesses which phase runs.
     """
 
-    path = root / _CONTRACT
-    if not path.is_file():
-        return "test"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise GuardParseError(f"unreadable {_CONTRACT}: {error}") from error
+    data = _contract_document(root)
     if isinstance(data, dict) and data.get("facade") in _FAST_TEST_FACADES:
         return "test-fast"
     return "test"
+
+
+def required_test_budget(root: Path) -> tuple[int | None, _Hit | None]:
+    """The declared ``pr_test_budget_seconds`` and, when invalid, its finding.
+
+    Returns ``(None, None)`` when the contract declares no budget,
+    ``(seconds, None)`` for a valid one and ``(None, hit)`` for any other
+    value: an integer (never a bool) from 1 to the ceiling, else
+    ``UNKNOWN_SCRIPT`` naming the value. Unreadable is a ``GuardParseError``.
+
+    Only an ``l9.repo-execution/v2`` contract can declare a budget: it is the
+    only one whose phase the required workflow runs under the timer. The key
+    in a V1, schema-less or other-schema document is not a declaration and the
+    judgement is the one without it.
+    """
+
+    data = _contract_document(root)
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != _V2_SCHEMA
+        or _BUDGET_KEY not in data
+    ):
+        return None, None
+    value = data[_BUDGET_KEY]
+    if type(value) is int and 1 <= value <= PR_TEST_BUDGET_CEILING_SECONDS:
+        return value, None
+    return None, _Hit(
+        "UNKNOWN_SCRIPT",
+        f"{_BUDGET_KEY} must be an integer from 1 to "
+        f"{PR_TEST_BUDGET_CEILING_SECONDS}: {json.dumps(value)}",
+    )
 
 
 def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
@@ -2200,6 +2281,9 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
     if not makefile.is_file():
         return
     phase = required_test_phase(root)
+    budget, invalid = required_test_budget(root)
+    if invalid is not None:
+        hits.append(invalid)
     try:
         targets, _variables = _parse_make_tree(makefile)
     except GuardParseError as error:
@@ -2212,6 +2296,9 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
             hits.append(_Hit("UNKNOWN_SCRIPT", f"make target {phase} is absent"))
         # A Makefile that does not define test has no make test suite. An
         # explicit `make test` in a workflow still fails closed below.
+        return
+    if budget is not None:
+        _walk_budgeted_phase(root, phase, budget, hits)
         return
     before = len(hits)
     _walk_make_target(root, phase, hits, "", set())
@@ -2226,6 +2313,556 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
                     f"make {phase} runs no command the judge can classify: {recipe}",
                 )
             )
+
+
+def _walk_budgeted_phase(root: Path, phase: str, budget: int, hits: list[_Hit]) -> None:
+    """The required phase under a declared budget: one ``BUDGETED_FULL``.
+
+    The phase is still walked, so a file the walk cannot parse still fails the
+    whole judgement. Two kinds of finding keep their verdict: a pre-commit
+    finding the phase reaches, and code the judge cannot place inside the
+    revision (a relative path or a symlink that leaves it, or a node script or
+    vitest config it cannot find there), because a budget bounds how
+    long the phase runs, never where its code comes from. Every other finding
+    of the phase is what the budget accepts: the required workflow bounds it
+    by time, not by selection.
+    """
+
+    walked: list[_Hit] = []
+    _walk_make_target(root, phase, walked, "", set())
+    hits.extend(hit for hit in walked if _keeps_verdict_under_budget(hit, root))
+    hits.extend(_provenance_hits(root, phase))
+    # A make recipe the phase runs may come from a makefile included from
+    # outside the revision; the walk reads it like any other, so name it here.
+    read: list[Path] = []
+    _parse_make_tree(root / "Makefile", read)
+    inside = root.resolve()
+    for makefile in dict.fromkeys(read):
+        if not makefile.is_relative_to(inside):
+            hits.append(
+                _Hit(
+                    "UNKNOWN_SCRIPT",
+                    f"makefile {os.path.relpath(makefile, inside)} {_ESCAPES}",
+                )
+            )
+    hits.append(
+        _Hit(
+            "BUDGETED_FULL",
+            f"make {phase} runs under {_BUDGET_KEY}={budget}",
+            selection=f"budgeted:{phase}:{budget}s",
+        )
+    )
+
+
+def _keeps_verdict_under_budget(hit: _Hit, root: Path) -> bool:
+    """A finding of the budgeted phase that the budget does not absorb.
+
+    "escapes the revision" is always kept. "is not in the revision" (a node
+    script or vitest config the judge cannot find) is kept only when its path
+    provably leaves the revision; a path rooted at a variable other than HOME
+    is undecidable and is phase content under a budget.
+    """
+
+    if hit.code == "PRE_COMMIT_PYTEST":
+        return True
+    if hit.code != "UNKNOWN_SCRIPT":
+        return False
+    if _ESCAPES in hit.detail:
+        return True
+    if not hit.detail.endswith(_NOT_IN_REVISION):
+        return False
+    named = hit.detail[: -len(_NOT_IN_REVISION)].split()
+    path = named[-1].strip("'\"").replace("$$", "$") if named else ""
+    return _leaves_revision(path, "", root)
+
+
+# ── Provenance under a budget ───────────────────────────────────────────────
+# A budget bounds how long the required phase runs, never where its code comes
+# from. Under a budget the phase's recipes (its target and every make target
+# they reach), the shell functions of the makefiles it reads, and the shell
+# scripts they run are read once more for code that is run or loaded from
+# provably outside the revision: an absolute path, a home-rooted path, a
+# literal `..` past it or a symlink leaving it; code fetched by git or
+# downloaded; code piped or found into a shell. Each keeps a failing
+# UNKNOWN_SCRIPT. A path rooted at any other variable is undecidable and is
+# accepted as phase content. This runs only under a budget, so the judge's
+# output without one is unchanged.
+_PROVENANCE_DEPTH = 8
+_SHELL_NAMES = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+_INTERPRETERS = frozenset(
+    {"python", "python3", "node", "perl", "ruby", "php", "pwsh", *_SHELL_NAMES}
+)
+_COMPOUND_WORDS = frozenset(
+    {"do", "then", "else", "if", "elif", "while", "until", "!", "{", "(", "time"}
+)
+# Wrappers that run the command after them; each maps to the options that take
+# a value, and how many leading operands belong to the wrapper itself.
+_WRAPPERS: Mapping[str, tuple[frozenset[str], int]] = {
+    "sudo": (frozenset({"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t"}), 0),
+    "nohup": (frozenset(), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "ionice": (frozenset({"-c", "-n", "-p", "-P", "-u"}), 0),
+    "stdbuf": (frozenset({"-i", "-o", "-e"}), 0),
+    "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), 1),
+    "setsid": (frozenset(), 0),
+    "chrt": (frozenset(), 1),
+    "taskset": (frozenset(), 1),
+}
+# Git subcommands that bring code that is not in the revision.
+_GIT_FETCHES = frozenset({"clone", "submodule", "fetch", "pull"})
+_DOWNLOADERS = frozenset({"curl", "wget"})
+# Test runners whose path options choose what runs, and the launchers that
+# run them (npx vitest, pnpm exec jest, yarn vitest, bunx vitest, npm exec --).
+# Test runners whose path options choose what runs or loads, each with those
+# options (`--opt value`, `--opt=value`; short `-o value`).
+_PYTEST_PATH_OPTIONS = frozenset({"-c", "--config-file", "--rootdir", "--confcutdir"})
+_RUNNER_PATH_OPTIONS: Mapping[str, frozenset[str]] = {
+    **dict.fromkeys(_PYTEST_COMMANDS, _PYTEST_PATH_OPTIONS),
+    "unittest": frozenset({"-s", "-t", "--start-directory", "--top-level-directory"}),
+    "vitest": frozenset({"--config", "-c", "--dir", "--root", "-r"}),
+    "jest": frozenset({"--config", "-c", "--rootDir", "--roots"}),
+    "mocha": frozenset({"--config", "-r", "--require", "--file"}),
+    "node": frozenset({"--require", "-r", "--import"}),
+    "playwright": frozenset({"--config", "-c"}),
+    "cypress": frozenset({"--config-file", "-C", "--project", "-P"}),
+    "tsx": frozenset({"--tsconfig", "--require", "-r", "--import"}),
+}
+_RUNNER_LAUNCHERS = frozenset(
+    {"npx", "bunx", "pnpx", "pnpm", "yarn", "npm", "uv", "uvx", "poetry", "pdm"}
+    | {"hatch", "pipx", "pipenv", "coverage"}
+)
+# Words a launcher takes before the runner it runs (`uv run`, `pnpm exec`).
+_LAUNCHER_VERBS = frozenset({"exec", "dlx", "run", "--"})
+# A path rooted at the home directory: ~, $HOME, ${HOME} or $(HOME). Any
+# other variable root is undecidable, so it is accepted as phase content.
+_HOME_ROOTED = re.compile(r"^(?:~|\$(?:HOME|\{HOME\}|\(HOME\)))(?:/|$)")
+_MAKE_WORDS = frozenset({"make", "gmake", "$(MAKE)", "${MAKE}", "$MAKE"})
+# A pipe into a bare shell: whatever flows down the pipe is run as code.
+_PIPE_INTO_SHELL = re.compile(
+    r"\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env\s+)?(?:ba|da|z|k)?sh\b\s*(?:-s\b)?\s*"
+    r"(?:$|[;&|)])"
+)
+# Fetch-and-execute: a download piped (through any stages) into, substituted
+# into, or evaluated by an interpreter.
+_FETCH_EXECUTE = re.compile(
+    r"\b(?:curl|wget)\b.*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env\s+)?"
+    r"(?:(?:ba|da|z|k)?sh|python3?|node|perl|ruby)\b|<\(\s*(?:curl|wget)\b|"
+    r"\beval\b[^;&|]*\$\(\s*(?:curl|wget)\b"
+)
+# A quoted literal inside interpreter code (`python3 -c "...'/abs/x.py'..."`).
+_QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)\"""")
+_MAKE_SHELL_CALL = "$(shell "
+_MAKE_VARIABLE_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"
+)
+
+
+def _provenance_hits(root: Path, phase: str) -> list[_Hit]:
+    """Commands of the budgeted phase that run or load code from outside it."""
+
+    return _ProvenanceScan(root).run(phase)
+
+
+_MAKE_PLACE_OPTIONS = ("-C", "--directory", "-f", "--file", "--makefile")
+
+
+def _make_option_value(words: list[str], index: int) -> tuple[str, str, int] | None:
+    """``(option, value, words consumed)`` when ``words[index]`` places make."""
+
+    word = words[index]
+    for option in _MAKE_PLACE_OPTIONS:
+        if word == option and index + 1 < len(words):
+            return option, words[index + 1], 2
+        if option.startswith("--") and word.startswith(option + "="):
+            return option, word.split("=", 1)[1], 1
+        if len(option) == 2 and word.startswith(option) and len(word) > 2:
+            return option, word[2:], 1
+    return None
+
+
+def _unwrap(words: list[str]) -> list[str]:
+    """Drop one wrapper (``timeout 60``, ``nice -n 5``, ``sudo -E``) and its
+    own options and operands, leaving the command it runs."""
+
+    value_options, operands = _WRAPPERS[words[0]]
+    rest = words[1:]
+    while rest and rest[0].startswith("-") and rest[0] != "--":
+        rest = rest[2:] if rest[0] in value_options else rest[1:]
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    return rest[operands:]
+
+
+def _provenance_command(words: list[str]) -> list[str]:
+    """Drop compound keywords, subshell parentheses, wrappers, make recipe
+    prefixes (``@ - +``) and environment assignments before the command."""
+
+    while words:
+        head = words[0]
+        if head in _COMPOUND_WORDS:
+            words = words[1:]
+        elif head in _WRAPPERS:
+            words = _unwrap(words)
+        elif head.startswith("(") and head != "(":
+            words = [head.lstrip("("), *words[1:]]
+        elif head != "-" and head.lstrip("@-+") != head:
+            words = [head.lstrip("@-+"), *words[1:]]
+        elif _ASSIGNMENT.match(head):
+            words = words[1:]
+        else:
+            break
+    return words
+
+
+def _operands(words: list[str]) -> list[str]:
+    return [word for word in words if not word.startswith("-")]
+
+
+def _make_shell_calls(text: str) -> list[str]:
+    """Every ``$(shell ...)`` body and ``VAR != ...`` command in a makefile."""
+
+    calls: list[str] = []
+    start = text.find(_MAKE_SHELL_CALL)
+    while start != -1:
+        depth = 0
+        for index in range(start + 1, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            if depth == 0:
+                calls.append(text[start + len(_MAKE_SHELL_CALL) : index])
+                break
+        start = text.find(_MAKE_SHELL_CALL, start + 1)
+    for line in text.splitlines():
+        name, separator, command = line.strip().partition("!=")
+        name = name.strip()
+        if separator and name and set(name) <= _MAKE_VARIABLE_CHARS:
+            calls.append(command.strip())
+    return calls
+
+
+class _ProvenanceScan:
+    """Read the budgeted phase for code run or loaded from outside the revision."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.inside = root.resolve()
+        self.read: list[Path] = []
+        self.targets, _variables = _parse_make_tree(root / "Makefile", self.read)
+        self.found: list[_Hit] = []
+        self.visited: set[str] = set()
+        self.scripts: set[Path] = set()
+        self.downloaded = False
+
+    def run(self, phase: str) -> list[_Hit]:
+        for makefile in dict.fromkeys(self.read):
+            try:
+                text = makefile.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for call in _make_shell_calls(text):
+                self.scan(call, "", 0, make_recipe=True)
+        self.walk_target(phase)
+        return self.found
+
+    def escape(self, what: str) -> None:
+        hit = _Hit("UNKNOWN_SCRIPT", f"{what} {_ESCAPES}")
+        if hit not in self.found:
+            self.found.append(hit)
+
+    def outside(self, path: str, directory: str) -> bool:
+        return _leaves_revision(path, directory, self.root)
+
+    def walk_target(self, name: str) -> None:
+        if name in self.visited or name not in self.targets:
+            return
+        self.visited.add(name)
+        target = self.targets[name]
+        for dep in target.deps:
+            if not dep.startswith("."):
+                self.walk_target(dep)
+        self.scan("\n".join(target.recipe), "", 0, make_recipe=True)
+
+    def scan(self, text: str, directory: str, depth: int, *, make_recipe: bool) -> None:
+        if depth > _PROVENANCE_DEPTH:
+            return
+        stripped = _strip_shell_comments(_strip_heredocs(text))
+        for line in _join_continuations(stripped.splitlines()):
+            if make_recipe:
+                line = line.replace("$$", "$")
+            self.check_line(line, directory)
+            for statement in _split_statements(line):
+                self.check(_tokenize(statement), directory, depth)
+
+    def check_line(self, line: str, directory: str) -> None:
+        """Pipes: a download or outside code flowing into a shell."""
+
+        if _FETCH_EXECUTE.search(line):
+            self.escape("fetch-and-execute")
+        elif _PIPE_INTO_SHELL.search(line) and any(
+            self.outside(word, directory)
+            for word in _tokenize(line)
+            if "/" in word or word.startswith(("~", ".."))
+        ):
+            self.escape("code piped into a shell")
+
+    def follow(self, path_word: str, directory: str, depth: int) -> None:
+        """Read a script the phase runs, in its caller's working directory."""
+
+        relative = posixpath.normpath(posixpath.join(directory or ".", path_word))
+        path = (self.root / relative).resolve()
+        if not path.is_relative_to(self.inside):
+            self.escape(path_word)
+            return
+        if not path.is_file():
+            if self.downloaded:
+                self.escape("fetch-and-execute")
+            return
+        if path in self.scripts:
+            return
+        self.scripts.add(path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        first = text.split("\n", 1)[0]
+        is_shell = path.suffix in {".sh", ".bash"} or (
+            first.startswith("#!") and "sh" in first.rsplit("/", 1)[-1]
+        )
+        if is_shell:
+            self.scan(text, directory, depth + 1, make_recipe=False)
+
+    def check(self, words: list[str], directory: str, depth: int) -> None:
+        words = _provenance_command(words)
+        if not words or not words[0]:
+            return
+        command, rest = words[0], words[1:]
+        if command in _MAKE_WORDS:
+            self.check_make(rest, directory)
+            return
+        handlers = {
+            "env": self.check_env,
+            "command": self.check_builtin_command,
+            "cd": self.check_cd,
+            "pushd": self.check_cd,
+            "source": self.check_source,
+            ".": self.check_source,
+            "git": self.check_git,
+            "find": self.check_find,
+            **dict.fromkeys(_DOWNLOADERS, self.check_download),
+        }
+        handler = handlers.get(command, self.check_execution)
+        handler(command, rest, directory, depth)
+
+    def check_env(
+        self, _command: str, rest: list[str], directory: str, depth: int
+    ) -> None:
+        kept = [word for word in rest if not _ASSIGNMENT.match(word)]
+        self.check(kept, directory, depth)
+
+    def check_builtin_command(
+        self, _command: str, rest: list[str], directory: str, depth: int
+    ) -> None:
+        # `command -v NAME` only looks a command up; it runs nothing.
+        if "-v" not in rest and "-V" not in rest:
+            self.check(rest, directory, depth)
+
+    def check_git(
+        self, _command: str, rest: list[str], _directory: str, _depth: int
+    ) -> None:
+        fetched = _GIT_FETCHES.intersection(_operands(rest))
+        if fetched:
+            self.escape(f"git {min(fetched)}")
+
+    def check_download(
+        self, command: str, _rest: list[str], _directory: str, _depth: int
+    ) -> None:
+        # A download is code from outside only once something runs it; a
+        # script run later that the revision does not hold is that code.
+        del command
+        self.downloaded = True
+
+    def check_find(
+        self, _command: str, rest: list[str], directory: str, _depth: int
+    ) -> None:
+        if not {"-exec", "-execdir", "-ok", "-okdir"}.intersection(rest):
+            return
+        for word in rest:
+            if word.startswith("-"):
+                break
+            if self.outside(word, directory):
+                self.escape(f"find {word} -exec")
+                return
+
+    def check_cd(
+        self, command: str, rest: list[str], directory: str, _depth: int
+    ) -> None:
+        operands = _operands(rest)
+        place = operands[0] if operands else "~"
+        if self.outside(place, directory):
+            self.escape(f"{command} {place}")
+
+    def check_source(
+        self, command: str, rest: list[str], directory: str, depth: int
+    ) -> None:
+        operands = _operands(rest)
+        if not operands:
+            return
+        if self.outside(operands[0], directory):
+            self.escape(f"{command} {operands[0]}")
+        else:
+            self.follow(operands[0], directory, depth)
+
+    def check_make(self, rest: list[str], directory: str) -> None:
+        names: list[str] = []
+        index = 0
+        while index < len(rest):
+            placed = _make_option_value(rest, index)
+            if placed is not None:
+                option, value, consumed = placed
+                if self.outside(value, directory):
+                    self.escape(f"make {option} {value}")
+                index += consumed
+                continue
+            word = rest[index]
+            if not word.startswith("-") and "=" not in word:
+                names.append(word)
+            index += 1
+        for name in names:
+            self.walk_target(name)
+
+    def check_execution(
+        self, command: str, rest: list[str], directory: str, depth: int
+    ) -> None:
+        if self.outside(command, directory):
+            self.escape(command)
+            return
+        runner = _runner_words(command, rest)
+        if runner:
+            self.check_runner(runner, directory)
+        if "/" in command and "$" not in command:
+            self.follow(command, directory, depth)
+        elif command.rsplit("/", 1)[-1] in _INTERPRETERS:
+            self.check_interpreter(command, rest, directory, depth)
+
+    def check_runner(self, words: list[str], directory: str) -> None:
+        """A test runner's path options that provably leave the revision."""
+
+        runner = words[0]
+        options = _RUNNER_PATH_OPTIONS[runner]
+        for index, word in enumerate(words[1:], start=1):
+            option, separator, value = word.partition("=")
+            if option not in options:
+                continue
+            if not separator:
+                value = words[index + 1] if index + 1 < len(words) else ""
+            if self.outside(value, directory):
+                self.escape(f"{runner} {option} {value}")
+
+    def check_interpreter(
+        self, command: str, rest: list[str], directory: str, depth: int
+    ) -> None:
+        name = command.rsplit("/", 1)[-1]
+        is_shell = name in _SHELL_NAMES
+        code = _inline_code(rest)
+        if code is not None:
+            if is_shell:
+                self.scan(code, directory, depth + 1, make_recipe=False)
+            else:
+                self.check_inline_code(name, code, directory)
+            return
+        operands = _operands(rest)
+        if "-m" in rest or not operands:
+            return
+        script = operands[0]
+        if self.outside(script, directory):
+            self.escape(f"{name} {script}")
+        elif "$" not in script and (is_shell or self.downloaded):
+            self.follow(script, directory, depth)
+
+    def check_inline_code(self, name: str, code: str, directory: str) -> None:
+        """Path literals in ``-c``/``-e`` code that provably leave the revision."""
+
+        for match in _QUOTED_LITERAL.finditer(code):
+            literal = match.group(1) or match.group(2) or ""
+            if "/" in literal and self.outside(literal, directory):
+                self.escape(f"{name} -c {literal}")
+                return
+
+
+def _runner_words(command: str, rest: list[str]) -> list[str]:
+    """``[runner, *arguments]`` when the command runs a test runner, directly
+    or through a package launcher; otherwise an empty list."""
+
+    words = [command.rsplit("/", 1)[-1], *rest]
+    unwrapped = _unwrap_launcher(words)
+    while unwrapped is not None:
+        words = unwrapped
+        unwrapped = _unwrap_launcher(words)
+    if words and words[0] in _RUNNER_PATH_OPTIONS:
+        return words
+    return []
+
+
+def _unwrap_launcher(words: list[str]) -> list[str] | None:
+    """The words after one launcher (``uv run``, ``npx``, ``python -m``), or
+    ``None`` when ``words`` does not start with one."""
+
+    if not words:
+        return None
+    if _is_python(words[0]) and words[1:2] == ["-m"]:
+        return words[2:]
+    if words[0] not in _RUNNER_LAUNCHERS:
+        return None
+    rest = words[1:]
+    while (
+        rest
+        and rest[0] != "-m"
+        and (rest[0] in _LAUNCHER_VERBS or rest[0].startswith("-"))
+    ):
+        rest = rest[1:]
+    return rest[1:] if rest[:1] == ["-m"] else rest
+
+
+def _is_python(word: str) -> bool:
+    return word in {"python", "python3"} or word.startswith("python3.")
+
+
+def _inline_code(rest: list[str]) -> str | None:
+    """The code of ``-c CODE`` / ``-e CODE``, if the interpreter is given any."""
+
+    for flag in ("-c", "-e"):
+        if flag in rest:
+            index = rest.index(flag)
+            return rest[index + 1] if index + 1 < len(rest) else ""
+    return None
+
+
+def _leaves_revision(path: str, directory: str, root: Path | None = None) -> bool:
+    """Whether ``path`` (from ``directory``) provably names a place outside
+    the revision: absolute, home-rooted, a literal ``..`` past it, or (given
+    ``root``) a symlink that resolves outside it.
+
+    A path rooted at any other variable is undecidable and does not count:
+    only its literal segments before the first variable are judged.
+    """
+
+    if not path:
+        return False
+    if path.startswith("/") or _HOME_ROOTED.match(path):
+        return True
+    literal: list[str] = []
+    for segment in path.split("/"):
+        if "$" in segment:
+            break
+        literal.append(segment)
+    if not literal:
+        return False
+    normal = posixpath.normpath(posixpath.join(directory or ".", *literal))
+    if normal == ".." or normal.startswith("../"):
+        return True
+    if root is None:
+        return False
+    return not (root / normal).resolve().is_relative_to(root.resolve())
 
 
 def _first_recipe_line(
@@ -2309,10 +2946,17 @@ def _walk_loaded_target(
         )
 
 
-def _parse_make_tree(path: Path) -> tuple[dict[str, _Target], dict[str, str]]:
+def _parse_make_tree(
+    path: Path, read: list[Path] | None = None
+) -> tuple[dict[str, _Target], dict[str, str]]:
+    """Parse ``path`` and everything it includes.
+
+    ``read``, when given, collects the resolved path of every makefile read.
+    """
+
     targets: dict[str, _Target] = {}
     variables: dict[str, str] = {}
-    _parse_makefile(path, targets, variables, [])
+    _parse_makefile(path, targets, variables, [], read)
     return targets, variables
 
 
@@ -2321,8 +2965,11 @@ def _parse_makefile(
     targets: dict[str, _Target],
     variables: dict[str, str],
     stack: list[Path],
+    read: list[Path] | None = None,
 ) -> None:
     resolved = path.resolve()
+    if read is not None:
+        read.append(resolved)
     if resolved in stack:
         raise GuardParseError(f"makefile include cycle at {path.name}")
     if not path.is_file():
@@ -2376,7 +3023,7 @@ def _parse_makefile(
                 included = path.parent / name
                 if not included.is_file() and optional:
                     continue
-                _parse_makefile(included, targets, variables, [*stack, resolved])
+                _parse_makefile(included, targets, variables, [*stack, resolved], read)
             current = None
             continue
         assignment = re.match(
@@ -2603,7 +3250,7 @@ def _walk_hook(root: Path, hook: Mapping[str, object], hits: list[_Hit]) -> None
         extra = _tokenize(args)
     if isinstance(entry, str) and entry.strip():
         argv = _tokenize(entry) + extra
-        if argv and Path(argv[0]).name in {"pytest", "py.test"}:
+        if argv and Path(argv[0]).name in _PYTEST_COMMANDS:
             hits.append(_retag(_classify_pytest(root, argv[1:], ""), "pre-commit"))
             return
         if argv and Path(argv[0]).name in {"python", "python3"}:
