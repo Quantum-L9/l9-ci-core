@@ -179,5 +179,155 @@ class RenderPublicationTests(unittest.TestCase):
         )
 
 
+# --- Campaign ci-core-analyze-01 lane L11 (F11): gate-result 1.0.0 and 1.1.0 --
+
+# Real gate results, not hand-written.
+#
+# Input: the canonical finding bundle of Core's own self-analysis, GitHub
+# Actions run 46728391130 (workflow "Core self analysis", push to main at
+# 11f22a7e99710c058cd3823b14e6d7e1daa234f7), artifact
+# l9-semgrep-self-semgrep-46728391130-1 (id 15531112740),
+# l9/self-semgrep/finding-bundle.json (l9.finding-bundle/v1 1.0.0, one
+# finding). Nothing needed redacting: a gate result carries ids and counts only.
+#
+# GATE_RESULT_1_0_0 is that run's own l9/self-semgrep/gate-result.json, written
+# by Core's self SDK pin.
+# GATE_RESULT_1_1_0 is the same bundle evaluated by l9-ci-sdk
+# 7de738e9d33193f2ca72bbd6f8de4d1b92f5011c (#149 merge, which carries #147,
+# gate-result schema_version 1.1.0 with reason_details, ADR 0025):
+#   git -C l9-ci-sdk archive 7de738e9 | tar -x -C sdk-7de738e9
+#   pip install -r sdk-7de738e9/requirements.txt
+#   l9-ci gate evaluate --bundle finding-bundle.json \
+#     --output gate-1.1.0.json --format json        # (sdk-7de738e9 on sys.path)
+GATE_RESULT_1_0_0 = {
+    "blocking_finding_ids": [],
+    "fatal_provider_ids": [],
+    "incomplete_provider_ids": [],
+    "reasons": [],
+    "schema": "l9.gate-result/v1",
+    "schema_version": "1.0.0",
+    "status": "pass",
+    "summary": {
+        "blocking_count": 0,
+        "fatal_provider_count": 0,
+        "incomplete_provider_count": 0,
+        "unresolved_count": 0,
+    },
+    "unresolved_finding_ids": [],
+}
+GATE_RESULT_1_1_0 = {
+    "blocking_finding_ids": [],
+    "fatal_provider_ids": [],
+    "incomplete_provider_ids": [],
+    "reason_details": [],
+    "reasons": [],
+    "schema": "l9.gate-result/v1",
+    "schema_version": "1.1.0",
+    "status": "pass",
+    "summary": {
+        "blocking_count": 0,
+        "fatal_provider_count": 0,
+        "incomplete_provider_count": 0,
+        "unresolved_count": 0,
+    },
+    "unresolved_finding_ids": [],
+}
+# sha256 of the publication bytes main's render.py (11f22a7) writes for
+# GATE_RESULT_1_0_0 with the payload and environment of render_bytes below.
+MAIN_1_0_0_PUBLICATION_SHA256 = (
+    "398ed769d2246907801d5b1f77c91862f76127b3965f15c8e6fa321cf874d5cc"
+)
+UNSUPPORTED_SCHEMA_VERSION = "gate result has unsupported schema version"
+
+
+class L11GateSchemaVersionTests(unittest.TestCase):
+    """Lane L11 (F11): render-publication reads gate-result 1.0.0 and 1.1.0.
+
+    Spec: docs/campaigns/ci-core-analyze-01/lanes/L11-render-gate-schema.md
+    (tests first, by the auditor). Exactly {"1.0.0", "1.1.0"} are accepted;
+    every other value, a missing value and a non-string are refused with the
+    existing PublicationError message. 1.0.0 renders byte-identically to main.
+    """
+
+    def render_bytes(self, document: dict) -> tuple[int, bytes]:
+        import contextlib  # noqa: PLC0415
+        import io  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            payload = workspace / "payload.json"
+            gate = workspace / "gate.json"
+            output = workspace / "out.json"
+            payload.write_text(
+                json.dumps(
+                    {
+                        "title": "L9 review",
+                        "summary": "SDK-generated summary",
+                        "annotations": [
+                            {
+                                "path": "src/example.py",
+                                "start_line": 4,
+                                "end_line": 4,
+                                "annotation_level": "warning",
+                                "message": "SDK-generated annotation",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            gate.write_text(json.dumps(document), encoding="utf-8")
+            environment = RenderPublicationTests.environment(
+                self, workspace, payload, gate, output
+            )
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                result = module.main()
+            return result, output.read_bytes() if output.exists() else b""
+
+    def test_l11_real_1_1_0_gate_result_is_accepted(self) -> None:
+        self.assertEqual("pass", module.validate_gate_result(dict(GATE_RESULT_1_1_0)))
+
+    def test_l11_real_1_1_0_gate_result_renders(self) -> None:
+        result, data = self.render_bytes(GATE_RESULT_1_1_0)
+        self.assertEqual(0, result)
+        publication = json.loads(data)
+        self.assertEqual("success", publication["conclusion"])
+        self.assertEqual("pass", publication["metadata"]["gate_status"])
+
+    def test_l11_1_0_0_renders_byte_identically_to_main(self) -> None:
+        import hashlib  # noqa: PLC0415
+
+        result, data = self.render_bytes(GATE_RESULT_1_0_0)
+        self.assertEqual(0, result)
+        self.assertEqual(
+            MAIN_1_0_0_PUBLICATION_SHA256, hashlib.sha256(data).hexdigest()
+        )
+
+    def test_l11_other_versions_are_refused_with_the_existing_error(self) -> None:
+        cases: dict[str, object] = {
+            "1.2.0": "1.2.0",
+            "2.0.0": "2.0.0",
+            "empty": "",
+            "int 1": 1,
+        }
+        for name, version in cases.items():
+            with self.subTest(version=name):
+                document = dict(GATE_RESULT_1_1_0, schema_version=version)
+                with self.assertRaises(module.PublicationError) as raised:
+                    module.validate_gate_result(document)
+                self.assertEqual(UNSUPPORTED_SCHEMA_VERSION, str(raised.exception))
+        with self.subTest(version="missing"):
+            document = {
+                k: v for k, v in GATE_RESULT_1_1_0.items() if k != "schema_version"
+            }
+            with self.assertRaises(module.PublicationError) as raised:
+                module.validate_gate_result(document)
+            self.assertEqual(UNSUPPORTED_SCHEMA_VERSION, str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
