@@ -1,0 +1,743 @@
+#!/usr/bin/env python3
+"""Count CI-CLASS shadow mismatches (SHADOW-MISMATCH-COUNTER).
+
+CI-CLASS spec section 8.2: a repository leaves ``shadow`` only after at least
+48 hours and at least 10 docs-classed pull-request runs with zero
+lean-versus-full mismatches. In shadow every org-ci job runs its full body
+and its class step logs what ``on`` would have done. This tool reads those
+runs back from GitHub and counts them.
+
+For every completed org-ci run (``pull_request`` or ``merge_group``) of each
+repository Core has in ``shadow`` (``.l9/pr-classes.json``), it reads the jobs
+and their logs, and records one verdict:
+
+* ``mismatch``: a docs-classed shadow run whose full run failed (any job), or
+  whose full run produced a finding the lean run would not have produced:
+  repository verification not ``PASS`` (the step lean skips in ``analyze``),
+  or any new CodeQL result (the analysis the short step skips in ``codeql``).
+* ``unknown``: a docs-classed (or unclassifiable) shadow run whose evidence is
+  missing or unreadable: a job log, a class line, the verification line or the
+  CodeQL verdict line. Never folded into ``clean``.
+* ``clean``: a docs-classed shadow run with none of the above.
+* ``not_docs``: a shadow run of another class; listed, not counted.
+* ``superseded``: a cancelled run (a newer event replaced it, CI-CONCURRENCY);
+  listed, not counted.
+* ``not_shadow``: a run whose class lines say ``off`` or ``on``; not listed.
+
+Records are kept in the rolling issue's snapshot, keyed by run id, so a run
+once read is never re-read and survives log retention. The tool changes no
+class and no mode: it only reads and reports.
+
+    L9_SHADOW_READ_TOKEN=<actions: read, shadow repositories> \\
+    L9_SHADOW_WRITE_TOKEN=<issues: write, l9-ci-core only> \\
+        python3 tools/shadow_mismatch.py run --creator <app-slug>[bot] --run-url <url>
+
+Two tokens, each used only where it is needed: the read token only for runs,
+jobs and logs (GET, ``/actions/`` paths), the write token only for the count
+issue (``/repos/Quantum-L9/l9-ci-core/issues``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+
+import nightly_apply  # noqa: E402
+
+Transport = Callable[[str, str, Any], tuple[int, Any]]
+ReadLog = Callable[[str, int], str | None]
+
+ROOT = TOOLS.parent
+CONFIG = ROOT / ".l9" / "pr-classes.json"
+#: actions: read, minted for the shadow repositories only; runs, jobs, logs.
+READ_TOKEN_ENV = "L9_SHADOW_READ_TOKEN"
+#: issues: write, minted for l9-ci-core only; the count issue.
+WRITE_TOKEN_ENV = "L9_SHADOW_WRITE_TOKEN"
+CORE = "Quantum-L9/l9-ci-core"
+READ_PREFIX = "/repos/Quantum-L9/"
+ISSUES_PREFIX = f"/repos/{CORE}/issues"
+WORKFLOW_PATH = ".github/workflows/org-ci.yml"
+EVENTS = ("pull_request", "merge_group")
+ISSUE_TITLE = "CI-CLASS shadow mismatch count"
+ISSUE_MARKER = "<!-- l9-shadow-mismatch -->"
+SNAPSHOT = re.compile(r"<!-- l9-shadow-snapshot (\{[^\n]*?\}) -->")
+SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v1"
+ISSUE_BODY_LIMIT = 65_536
+#: Runs still in progress at a scan, or created just before it, are read again.
+OVERLAP = timedelta(days=1)
+COUNTED = ("clean", "mismatch", "unknown")
+EXIT_DOCS = 10
+#: The back-read start: before Shadow opt-in 1 (#412), so every shadow run is
+#: read from its log, including those that ran before this counter existed.
+BACK_READ_SINCE = "2026-12-02T00:00:00Z"
+EXIT_HOURS = 48
+
+# The class step's log lines (tools/pr_class.py main): the outputs line, and in
+# shadow the would-be line. A reason holds spaces, so the fields are anchored
+# on the keys that follow it.
+CLASS_LINE = re.compile(
+    r"CI-CLASS (?P<job>[A-Za-z0-9_-]+): class=(?P<cls>[a-z]+) reason=.*? "
+    r"mode=(?P<mode>off|shadow|on) lean=(?P<lean>true|false) "
+    r"codeql=(?P<codeql>full|short)(?: |$)"
+)
+NO_FETCH_LINE = re.compile(
+    r"CI-CLASS (?P<job>[A-Za-z0-9_-]+): class=(?P<cls>[a-z]+) \(.*\); no fetch"
+)
+WOULD_LINE = re.compile(
+    r"CI-CLASS (?P<job>[A-Za-z0-9_-]+): shadow: would be "
+    r"lean=(?P<lean>true|false) codeql=(?P<codeql>full|short); ran full"
+)
+VERIFICATION_LINE = re.compile(r"repository verification: (?P<result>[A-Z_]+)")
+CODEQL_LINE = re.compile(
+    r"- CodeQL \([^)]*\): (?:(?P<pass>pass): (?P<new>\d+) new result|"
+    r"(?P<findings>findings): (?P<failing>\d+) new result|no base)"
+)
+TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z ")
+
+
+class CounterError(Exception):
+    """A step that cannot conclude: the run fails rather than report a guess."""
+
+
+def read_only(transport: Transport) -> Transport:
+    """The read path: GET on run, job and log paths only, nothing else."""
+
+    def call(method: str, path: str, body: Any) -> tuple[int, Any]:
+        if method != "GET" or "/actions/" not in path:
+            raise CounterError(
+                f"the read token is for GET /actions/ only: {method} {path}"
+            )
+        return transport(method, path, body)
+
+    return call
+
+
+# --- configuration -------------------------------------------------------------
+
+
+def shadow_repositories(path: Path = CONFIG) -> list[str]:
+    """The repositories Core has in ``shadow``: the one declared source."""
+
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CounterError(f"cannot read {path}: {error}") from None
+    repositories = config.get("repositories") if isinstance(config, dict) else None
+    if not isinstance(repositories, dict):
+        raise CounterError(f"{path} has no repositories object")
+    if config.get("kill_switch") is True:
+        return []
+    return sorted(
+        name
+        for name, entry in repositories.items()
+        if isinstance(entry, dict) and entry.get("mode") == "shadow"
+    )
+
+
+# --- reading a run -------------------------------------------------------------
+
+
+def _clean(log: str) -> list[str]:
+    return [TIMESTAMP.sub("", line.rstrip("\r")) for line in log.splitlines()]
+
+
+def class_record(log: str) -> dict[str, str] | None:
+    """The class step's verdict for one job's log, or None when absent."""
+
+    record: dict[str, str] | None = None
+    for line in _clean(log):
+        if "[36;1m" in line:  # the step's echoed script, not its output
+            continue
+        found = CLASS_LINE.search(line)
+        if found:
+            record = {
+                "job": found["job"],
+                "class": found["cls"],
+                "mode": found["mode"],
+                "lean": found["lean"],
+                "codeql": found["codeql"],
+            }
+            continue
+        found = NO_FETCH_LINE.search(line)
+        if found and record is None:
+            record = {
+                "job": found["job"],
+                "class": found["cls"],
+                "mode": "off",
+                "lean": "false",
+                "codeql": "full",
+            }
+            continue
+        found = WOULD_LINE.search(line)
+        if found and record is not None:
+            record["would_lean"] = found["lean"]
+            record["would_codeql"] = found["codeql"]
+    return record
+
+
+def verification_result(log: str) -> str | None:
+    found = None
+    for line in _clean(log):
+        if "[36;1m" in line:
+            continue
+        match = VERIFICATION_LINE.search(line)
+        if match:
+            found = match["result"]
+    return found
+
+
+def codeql_new_results(log: str) -> int | None:
+    """New CodeQL results the full run reported, or None when unreported."""
+
+    for line in _clean(log):
+        if "[36;1m" in line:
+            continue
+        match = CODEQL_LINE.search(line)
+        if not match:
+            continue
+        if match["pass"]:
+            return int(match["new"])
+        if match["findings"]:
+            return max(1, int(match["failing"]))
+        return 0  # no base: nothing is new
+    return None
+
+
+#: Job conclusions of a run that completed its full body.
+COMPLETE = frozenset({"success", "skipped"})
+
+
+def _skipped_step_findings(
+    by_step: Mapping[str, Mapping[str, Any]],
+    classes: Mapping[str, Mapping[str, str]],
+    logs: Mapping[int, str | None],
+) -> list[str]:
+    """Findings from the steps `on` would have skipped, per the would-be verdict.
+
+    A finding is a mismatch only where the would-be verdict says the step
+    would not have run: repository verification when analyze would be lean,
+    CodeQL's analysis when codeql would be short. Where the would-be verdict is
+    missing, the run is unknown; where it says the step would have run anyway,
+    the finding is no mismatch.
+    """
+
+    reasons = []
+    by_job = {record.get("job"): record for record in classes.values()}
+    analyze, codeql = by_step.get("analyze"), by_step.get("codeql")
+    if analyze is None:
+        reasons.append("unknown: no readable analyze job")
+    else:
+        would = by_job["analyze"].get("would_lean")
+        result = verification_result(str(logs[int(analyze["id"])]))
+        if would is None:
+            reasons.append("unknown: analyze logs no would-be lean verdict")
+        elif result is None:
+            reasons.append("unknown: analyze reports no repository verification result")
+        elif result != "PASS" and would == "true":
+            reasons.append(
+                f"mismatch: repository verification {result} (lean skips it)"
+            )
+    if codeql is None:
+        reasons.append("unknown: no readable CodeQL job")
+    else:
+        would = by_job["codeql"].get("would_codeql")
+        new = codeql_new_results(str(logs[int(codeql["id"])]))
+        if would is None:
+            reasons.append("unknown: CodeQL logs no would-be verdict")
+        elif new is None:
+            reasons.append("unknown: CodeQL reports no verdict line")
+        elif new > 0 and would == "short":
+            reasons.append(
+                f"mismatch: CodeQL found {new} new result(s) (short skips it)"
+            )
+    return reasons
+
+
+def judge_run(
+    run: Mapping[str, Any],
+    jobs: Sequence[Mapping[str, Any]],
+    logs: Mapping[int, str | None],
+) -> dict[str, Any]:
+    """One record for one org-ci run."""
+
+    record: dict[str, Any] = {
+        "run": int(run["id"]),
+        "url": str(run.get("html_url") or ""),
+        "event": str(run.get("event") or ""),
+        "head": str(run.get("head_sha") or ""),
+        "pr": [
+            int(p["number"]) for p in run.get("pull_requests") or [] if "number" in p
+        ],
+        "created": str(run.get("created_at") or ""),
+        "class": "",
+        "mode": "",
+        "verdict": "",
+        "reasons": [],
+    }
+    reasons: list[str] = record["reasons"]
+    if run.get("conclusion") == "cancelled":
+        record["verdict"] = "superseded"
+        reasons.append("cancelled: a newer event on the pull request replaced it")
+        return record
+    classes: dict[str, dict[str, str]] = {}
+    #: Each job by its class step's own job id (``analyze``, ``codeql``, ...),
+    #: which its log names, never by its display name.
+    by_step: dict[str, Mapping[str, Any]] = {}
+    unreadable: list[str] = []
+    for job in jobs:
+        name = str(job.get("name") or job.get("id"))
+        log = logs.get(int(job["id"]))
+        if log is None:
+            unreadable.append(name)
+            continue
+        found = class_record(log)
+        if found is None:
+            unreadable.append(f"{name} (no class line)")
+            continue
+        classes[name] = found
+        by_step[found["job"]] = job
+    modes = {c["mode"] for c in classes.values()}
+    if modes and modes <= {"off", "on"} and not unreadable:
+        record["verdict"] = "not_shadow"
+        record["mode"] = "/".join(sorted(modes))
+        return record
+    record["mode"] = (
+        "shadow" if "shadow" in modes else "/".join(sorted(modes)) or "unknown"
+    )
+    kinds = {c["class"] for c in classes.values()}
+    if len(kinds) > 1:
+        reasons.append(f"jobs disagree on the class: {sorted(kinds)}")
+    record["class"] = kinds.pop() if len(kinds) == 1 else "unknown"
+    if record["class"] not in ("docs", "unknown"):
+        if unreadable:
+            reasons.append("unreadable: " + ", ".join(sorted(unreadable)))
+        record["verdict"] = "not_docs"
+        return record
+    if unreadable:
+        reasons.append("unreadable: " + ", ".join(sorted(unreadable)))
+    if not jobs:
+        reasons.append("the run lists no jobs")
+    if record["class"] == "unknown" and not reasons:
+        reasons.append("no job carries a class")
+    for job in jobs:
+        conclusion = job.get("conclusion")
+        if conclusion == "failure":
+            reasons.append(f"mismatch: job {job.get('name')} failed in the full run")
+        elif conclusion not in COMPLETE:
+            # timed_out, startup_failure, cancelled, action_required, ...: the
+            # full run did not finish, so it is no evidence of a clean one.
+            reasons.append(
+                f"unknown: job {job.get('name')} concluded {conclusion!r}, not a full run"
+            )
+    reasons += _skipped_step_findings(by_step, classes, logs)
+    if any(r.startswith("mismatch") for r in reasons):
+        record["verdict"] = "mismatch"
+    elif reasons:
+        record["verdict"] = "unknown"
+    else:
+        record["verdict"] = "clean"
+    return record
+
+
+# --- GitHub ----------------------------------------------------------------------
+
+
+def org_ci_runs(
+    transport: Transport, repository: str, since: str
+) -> list[dict[str, Any]]:
+    """Completed Core org-ci runs of the repository created at or after ``since``."""
+
+    runs: list[dict[str, Any]] = []
+    for event in EVENTS:
+        page = 1
+        while True:
+            query = urllib.parse.urlencode(
+                {
+                    "event": event,
+                    "status": "completed",
+                    "created": f">={since}",
+                    "per_page": 100,
+                    "page": page,
+                }
+            )
+            status, response = transport(
+                "GET", f"/repos/{repository}/actions/runs?{query}", None
+            )
+            if status != 200 or not isinstance(response, dict):
+                raise CounterError(f"cannot list {repository} runs (HTTP {status})")
+            batch = response.get("workflow_runs") or []
+            runs += [r for r in batch if r.get("path") == WORKFLOW_PATH]
+            if len(batch) < 100:
+                break
+            page += 1
+    return sorted(runs, key=lambda r: int(r["id"]))
+
+
+def run_jobs(transport: Transport, repository: str, run: int) -> list[dict[str, Any]]:
+    status, response = transport(
+        "GET", f"/repos/{repository}/actions/runs/{run}/jobs?per_page=100", None
+    )
+    if status != 200 or not isinstance(response, dict):
+        raise CounterError(
+            f"cannot list the jobs of {repository} run {run} (HTTP {status})"
+        )
+    return list(response.get("jobs") or [])
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def http_log_reader(token: str) -> ReadLog:
+    """Read a job log: GitHub answers with a redirect to signed storage.
+
+    The redirect is followed once, to an https URL, without the token, so the
+    credential never leaves api.github.com. Any failure is None (unreadable).
+    """
+
+    def read(repository: str, job: int) -> str | None:
+        request = urllib.request.Request(
+            f"{nightly_apply.API}/repos/{repository}/actions/jobs/{int(job)}/logs",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "l9-ci-core-shadow-mismatch",
+            },
+        )
+        opener = urllib.request.build_opener(_NoRedirect())
+        try:
+            with opener.open(request, timeout=30) as response:
+                return response.read(20_000_000).decode("utf-8", "replace")
+        except urllib.error.HTTPError as error:
+            location = (
+                error.headers.get("Location") if error.code in (301, 302, 307) else None
+            )
+            if not location or urllib.parse.urlparse(location).scheme != "https":
+                return None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return None
+        try:
+            with urllib.request.urlopen(location, timeout=60) as response:  # noqa: S310
+                return response.read(20_000_000).decode("utf-8", "replace")
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return None
+
+    return read
+
+
+def collect(
+    transport: Transport,
+    read_log: ReadLog,
+    repository: str,
+    since: str,
+    known: Iterable[int] = (),
+) -> list[dict[str, Any]]:
+    """A record for every run not already recorded."""
+
+    seen = set(known)
+    records = []
+    for run in org_ci_runs(transport, repository, since):
+        if int(run["id"]) in seen:
+            continue
+        jobs = run_jobs(transport, repository, int(run["id"]))
+        logs = {int(job["id"]): read_log(repository, int(job["id"])) for job in jobs}
+        record = judge_run(run, jobs, logs)
+        record["repository"] = repository
+        if record["verdict"] != "not_shadow":
+            records.append(record)
+    return records
+
+
+# --- the report --------------------------------------------------------------------
+
+
+def snapshot_of(body: str) -> dict[str, Any] | None:
+    match = SNAPSHOT.search(body or "")
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(1))
+    except ValueError:
+        raise CounterError("the issue's snapshot is not valid JSON") from None
+    if not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA:
+        raise CounterError("the issue's snapshot has an unknown schema")
+    if not isinstance(data.get("runs"), list):
+        raise CounterError("the issue's snapshot has no runs list")
+    return data
+
+
+def tally(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per repository: counts per verdict and the docs window."""
+
+    out: dict[str, dict[str, Any]] = {}
+    for record in records:
+        entry = out.setdefault(
+            str(record["repository"]),
+            {verdict: 0 for verdict in (*COUNTED, "not_docs", "superseded")}
+            | {"first": "", "last": ""},
+        )
+        entry[record["verdict"]] = entry.get(record["verdict"], 0) + 1
+        if record["verdict"] == "clean" and record.get("event") == "pull_request":
+            # The exit criterion counts pull requests, not runs: a PR's re-runs
+            # and its merge-group run count once. A merge-group mismatch or
+            # unknown still counts against the criterion.
+            entry.setdefault("prs", set()).add(
+                tuple(record.get("pr") or []) or ("head", str(record.get("head")))
+            )
+        if record["verdict"] in COUNTED:
+            created = str(record["created"])
+            entry["first"] = min(
+                filter(None, (entry["first"], created)), default=created
+            )
+            entry["last"] = max(entry["last"], created)
+    for entry in out.values():
+        entry["docs"] = sum(entry[v] for v in COUNTED)
+        entry["docs_prs"] = len(entry.pop("prs", set()))
+        entry["hours"] = _hours(entry["first"], entry["last"])
+        entry["exit_met"] = (
+            entry["docs_prs"] >= EXIT_DOCS
+            and entry["hours"] >= EXIT_HOURS
+            and entry["mismatch"] == 0
+            and entry["unknown"] == 0
+        )
+    return out
+
+
+def _hours(first: str, last: str) -> float:
+    if not first or not last:
+        return 0.0
+    start = datetime.fromisoformat(first.replace("Z", "+00:00"))
+    end = datetime.fromisoformat(last.replace("Z", "+00:00"))
+    return round((end - start).total_seconds() / 3600, 1)
+
+
+def render(
+    records: Sequence[Mapping[str, Any]],
+    scanned: str,
+    run_url: str,
+    repositories: Sequence[str],
+) -> str:
+    counts = tally(records)
+    lines = [
+        ISSUE_MARKER,
+        "CI-CLASS shadow evidence (spec section 8.2), read back from Core's org-ci "
+        "run logs. This counter changes no class and no mode: moving a repository "
+        "to `on` is the master's ruling on this evidence.",
+        "",
+        f"- Scanned: {scanned}, run {run_url or 'n/a'}",
+        f"- Exit criterion: at least {EXIT_HOURS} h and at least {EXIT_DOCS} "
+        "clean docs-classed pull requests (distinct; re-runs and merge-group "
+        "runs count once), with zero mismatches and zero unknowns.",
+        "",
+        "| Repository | Docs-classed runs | Clean | Clean docs PRs | Mismatches "
+        "| Unknown | Window (h) | Not docs | Superseded | Exit criterion |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for repository in sorted(set(repositories) | set(counts)):
+        c = counts.get(repository) or {
+            "docs": 0,
+            "docs_prs": 0,
+            "clean": 0,
+            "mismatch": 0,
+            "unknown": 0,
+            "hours": 0.0,
+            "not_docs": 0,
+            "superseded": 0,
+            "exit_met": False,
+            "first": "",
+            "last": "",
+        }
+        window = f"{c['hours']} ({c['first'] or '-'} → {c['last'] or '-'})"
+        lines.append(
+            f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
+            f"**{c['mismatch']}** | "
+            f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
+            f"{'met' if c['exit_met'] else 'not met'} |"
+        )
+    lines += [
+        "",
+        "### Runs",
+        "",
+        "| Run | Repository | PR | Head | Class | Verdict | Reasons |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for record in sorted(
+        records, key=lambda r: (str(r["created"]), int(r["run"])), reverse=True
+    ):
+        pr = ", ".join(f"#{n}" for n in record["pr"]) or "-"
+        reasons = "; ".join(record["reasons"]) or "-"
+        lines.append(
+            f"| [{record['run']}]({record['url']}) | `{record['repository']}` | {pr} | "
+            f"`{str(record['head'])[:12]}` | {record['class'] or '-'} | "
+            f"**{record['verdict']}** | {reasons} |"
+        )
+    snapshot = {
+        "schema": SNAPSHOT_SCHEMA,
+        "scanned": scanned,
+        "runs": [dict(r) for r in sorted(records, key=lambda r: int(r["run"]))],
+    }
+    tail = f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
+    body = "\n".join([*lines, "", tail]) + "\n"
+    if len(body) > ISSUE_BODY_LIMIT:
+        keep = lines[: lines.index("### Runs")]
+        body = (
+            "\n".join(
+                [
+                    *keep,
+                    "_Run list truncated to GitHub's issue-body limit; every run "
+                    "is in the snapshot and the job summary._",
+                    "",
+                    tail,
+                ]
+            )
+            + "\n"
+        )
+        if len(body) > ISSUE_BODY_LIMIT:
+            raise CounterError(
+                "the snapshot no longer fits an issue body; nothing posted"
+            )
+    return body
+
+
+def find_issue(transport: Transport, creator: str) -> dict[str, Any] | None:
+    page = 1
+    found: dict[str, Any] | None = None
+    while True:
+        status, response = transport(
+            "GET",
+            f"/repos/{CORE}/issues?state=all&creator={urllib.parse.quote(creator)}"
+            f"&per_page=100&page={page}",
+            None,
+        )
+        if status != 200 or not isinstance(response, list):
+            raise CounterError(f"cannot list issues (HTTP {status})")
+        for issue in response:
+            if "pull_request" not in issue and ISSUE_MARKER in str(
+                issue.get("body") or ""
+            ):
+                if found is None or int(issue["number"]) > int(found["number"]):
+                    found = issue
+        if len(response) < 100:
+            return found
+        page += 1
+
+
+def publish(transport: Transport, issue: Mapping[str, Any] | None, body: str) -> int:
+    if issue is None:
+        status, response = transport(
+            "POST", f"/repos/{CORE}/issues", {"title": ISSUE_TITLE, "body": body}
+        )
+        if status != 201 or not isinstance(response, dict):
+            raise CounterError(f"cannot open the count issue (HTTP {status})")
+        return int(response["number"])
+    number = int(issue["number"])
+    status, _ = transport("PATCH", f"/repos/{CORE}/issues/{number}", {"body": body})
+    if status != 200:
+        raise CounterError(f"cannot update issue #{number} (HTTP {status})")
+    return number
+
+
+def run(
+    read: Transport,
+    read_log: ReadLog,
+    repositories: Sequence[str],
+    since: str,
+    creator: str,
+    now: str,
+    run_url: str,
+    *,
+    write: Transport,
+) -> dict[str, Any]:
+    """Read runs with ``read`` and ``read_log``; find and publish the issue with ``write``."""
+    issue = find_issue(write, creator)
+    previous = snapshot_of(str(issue.get("body") or "")) if issue else None
+    kept = [dict(r) for r in (previous or {}).get("runs", [])]
+    start = since
+    if previous and previous.get("scanned"):
+        rescan = datetime.fromisoformat(str(previous["scanned"]).replace("Z", "+00:00"))
+        start = max(since, (rescan - OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    known = {int(r["run"]) for r in kept}
+    for repository in repositories:
+        kept += collect(read, read_log, repository, start, known)
+    body = render(kept, now, run_url, repositories)
+    number = publish(write, issue, body)
+    return {"issue": number, "counts": tally(kept), "runs": len(kept)}
+
+
+def summary(result: Mapping[str, Any]) -> list[str]:
+    lines = [
+        f"CI-CLASS shadow mismatch count: issue #{result['issue']}, {result['runs']} run(s) recorded"
+    ]
+    for repository, c in sorted(result["counts"].items()):
+        lines.append(
+            f"- {repository}: {c['docs']} docs-classed run(s), {c['clean']} clean, "
+            f"{c['docs_prs']} clean docs PR(s), "
+            f"{c['mismatch']} mismatch(es), {c['unknown']} unknown, window {c['hours']} h; "
+            f"exit criterion {'met' if c['exit_met'] else 'not met'}"
+        )
+    return lines
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="shadow_mismatch")
+    sub = parser.add_subparsers(dest="command", required=True)
+    command = sub.add_parser("run")
+    command.add_argument("--since", default=BACK_READ_SINCE)
+    command.add_argument("--creator", required=True)
+    command.add_argument("--run-url", default="")
+    args = parser.parse_args(argv)
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", args.since):
+            raise CounterError(f"--since {args.since!r} is not an ISO UTC time")
+        write_token = os.environ.get(WRITE_TOKEN_ENV, "")
+        if not write_token:
+            raise CounterError(f"{WRITE_TOKEN_ENV} is not set")
+        repositories = shadow_repositories()
+        read_token = os.environ.get(READ_TOKEN_ENV, "")
+        # No shadow repository: nothing to read, and no read token is minted
+        # (an empty repository list would mint one for the whole installation).
+        if repositories and not read_token:
+            raise CounterError(f"{READ_TOKEN_ENV} is not set")
+        read = read_only(nightly_apply.http_transport(read_token, READ_PREFIX))
+        write = nightly_apply.http_transport(write_token, ISSUES_PREFIX)
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        result = run(
+            read,
+            http_log_reader(read_token),
+            repositories,
+            args.since,
+            args.creator,
+            now,
+            args.run_url,
+            write=write,
+        )
+    except CounterError as error:
+        print(f"::error title=shadow mismatch counter::{error}")
+        return 1
+    lines = summary(result)
+    for line in lines:
+        print(line)
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
