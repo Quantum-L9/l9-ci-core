@@ -2113,3 +2113,226 @@ class A1RunnerOptionProvenanceMatrixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- DEEP-GUARD: a declared changed-file selection ---------------------------
+
+
+def selection_step(
+    command: str = "python -m pytest tests/integration -p no:xdist --timeout=300",
+    **env: str,
+) -> str:
+    declared = {"L9_PR_SELECTION": "changed-files", **env}
+    lines = "".join(
+        f"          {key}: {json.dumps(value)}\n" for key, value in declared.items()
+    )
+    return workflow(
+        "  changed-integration:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Run the changed integration tests\n"
+        "        env:\n" + lines + f"        run: {command}\n"
+    )
+
+
+class DeclaredSelectionTests(unittest.TestCase):
+    """DEEP-GUARD (docs/campaigns/ci-core-analyze-01/lanes/DEEP-GUARD.md)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        bounded_test(self.root)
+        for name in ("test_api.py", "test_seam.py", "test_store_pg.py"):
+            write(self.root, f"tests/integration/{name}", "def test_ok():\n    pass\n")
+        write(self.root, "tests/integration/conftest.py", "")
+
+    def declared(self, changed: tuple[str, ...], **env: str) -> guard.GuardDecision:
+        write(self.root, ".github/workflows/ci.yml", selection_step(**env))
+        return judge(self.root, changed_files=changed)
+
+    def test_the_selection_is_declared_exactly_and_never_as_full_coverage(
+        self,
+    ) -> None:
+        decision = self.declared(
+            (
+                "tests/integration/test_api.py",
+                "tests/integration/test_store_pg.py",
+                "tests/integration/test_gone.py",
+                "app/engine.py",
+            ),
+            L9_PR_SELECTION_EXCLUDE="tests/integration/*_pg.py",
+        )
+        self.assertEqual("BOUNDED_FAST", decision.status)
+        self.assertEqual(0, decision.exit_code)
+        [line] = decision.declarations
+        self.assertIn(
+            "changed under `tests/integration`: 1 file(s): `tests/integration/test_api.py`",
+            line,
+        )
+        self.assertIn("deleted, not run: `tests/integration/test_gone.py`", line)
+        self.assertNotIn("test_store_pg.py", line)
+        self.assertTrue(line.endswith(guard.DEEP_NOT_RUN))
+        self.assertIn(
+            "ci.yml:changed-integration:Run the changed integration tests", line
+        )
+
+    def test_an_engine_only_change_selects_nothing(self) -> None:
+        decision = self.declared(("app/engine.py",))
+        self.assertEqual("BOUNDED_FAST", decision.status)
+        [line] = decision.declarations
+        self.assertIn("0 file(s): none", line)
+        self.assertIn(guard.DEEP_NOT_RUN, line)
+
+    def test_a_shared_fixture_or_declared_path_selects_the_full_set(self) -> None:
+        for changed, env, reason in (
+            (("tests/integration/conftest.py",), {}, "is not a test file under"),
+            (
+                ("tests/conftest.py",),
+                {"L9_PR_SELECTION_FULL_ON": "tests/conftest.py uv.lock"},
+                "matches L9_PR_SELECTION_FULL_ON",
+            ),
+            (
+                ("tools/deps/install_locked.sh",),
+                {"L9_PR_SELECTION_FULL_ON": "tools/deps/**"},
+                "matches L9_PR_SELECTION_FULL_ON",
+            ),
+        ):
+            with self.subTest(changed=changed):
+                decision = self.declared(
+                    changed, L9_PR_SELECTION_EXCLUDE="tests/integration/*_pg.py", **env
+                )
+                [line] = decision.declarations
+                self.assertIn("full under `tests/integration`: 2 file(s)", line)
+                self.assertIn(reason, line)
+                self.assertNotIn("test_store_pg.py", line)
+
+    def test_a_declaration_needs_one_literal_directory(self) -> None:
+        for command in (
+            "python -m pytest tests/integration/test_api.py",
+            "python -m pytest tests/integration tests/unit",
+            "python -m pytest tests",
+            "python -m pytest $SELECTED",
+            "echo nothing",
+        ):
+            with self.subTest(command=command):
+                write(self.root, ".github/workflows/ci.yml", selection_step(command))
+                decision = judge(self.root, changed_files=("app/engine.py",))
+                self.assertNotEqual(0, decision.exit_code)
+                self.assertEqual((), decision.declarations)
+
+    def test_an_unknown_or_partial_declaration_fails_closed(self) -> None:
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            selection_step().replace('"changed-files"', '"all"'),
+        )
+        self.assertEqual("UNKNOWN_SCRIPT", judge(self.root).status)
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            selection_step().replace(
+                "L9_PR_SELECTION:", "L9_PR_SELECTION_EXCLUDE: x\n          OTHER:"
+            ),
+        )
+        self.assertEqual("UNKNOWN_SCRIPT", judge(self.root).status)
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            selection_step(L9_PR_SELECTION_FULL_ON="../outside.py"),
+        )
+        self.assertEqual("UNKNOWN_SCRIPT", judge(self.root).status)
+
+    def test_no_declaration_leaves_the_judgement_unchanged(self) -> None:
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            workflow(
+                "  integration:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - run: python -m pytest tests/integration\n"
+            ),
+        )
+        decision = judge(self.root, changed_files=("tests/integration/test_api.py",))
+        self.assertEqual("BOUNDED_FAST", decision.status)
+        self.assertEqual((), decision.declarations)
+
+    def test_main_writes_the_declaration_to_the_job_summary_only_when_declared(
+        self,
+    ) -> None:
+        git = ["git", "-C", str(self.root)]
+        identity = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        }
+        for declared, expected in ((True, 1), (False, 0)):
+            with self.subTest(declared=declared):
+                write(
+                    self.root,
+                    "tests/integration/test_api.py",
+                    "def test_ok():\n    pass\n",
+                )
+                write(
+                    self.root,
+                    ".github/workflows/ci.yml",
+                    selection_step()
+                    if declared
+                    else workflow(
+                        "  t:\n    runs-on: ubuntu-latest\n    steps:\n"
+                        "      - run: python -m pytest tests/unit\n"
+                    ),
+                )
+                subprocess.run(
+                    [*git, "init", "-q", "-b", "main"], check=True, env=identity
+                )
+                subprocess.run([*git, "add", "-A"], check=True, env=identity)
+                subprocess.run(
+                    [*git, "commit", "-qm", "base"], check=True, env=identity
+                )
+                base = subprocess.run(
+                    [*git, "rev-parse", "HEAD"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                subprocess.run(
+                    [*git, "switch", "-qc", f"pr{expected}"], check=True, env=identity
+                )
+                write(
+                    self.root,
+                    "tests/integration/test_api.py",
+                    "def test_ok():\n    assert 1\n",
+                )
+                subprocess.run([*git, "commit", "-qam", "pr"], check=True, env=identity)
+                subprocess.run(
+                    [*git, "switch", "-q", "--detach", base], check=True, env=identity
+                )
+                subprocess.run(
+                    [*git, "merge", "-q", "--no-ff", f"pr{expected}", "-m", "merge"],
+                    check=True,
+                    env=identity,
+                )
+                summary = self.root.parent / f"summary-{expected}.md"
+                summary.write_text("", encoding="utf-8")
+                completed = subprocess.run(
+                    [sys.executable, str(GUARD_SOURCE)],
+                    env={
+                        **os.environ,
+                        "GH_EVENT": "pull_request",
+                        "GUARD_WORKSPACE": str(self.root),
+                        "GITHUB_STEP_SUMMARY": str(summary),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                text = summary.read_text(encoding="utf-8")
+                self.assertEqual(expected, text.count(guard.DEEP_NOT_RUN), text)
+                if declared:
+                    self.assertIn("`tests/integration/test_api.py`", text)
+                subprocess.run(["rm", "-rf", str(self.root / ".git")], check=True)

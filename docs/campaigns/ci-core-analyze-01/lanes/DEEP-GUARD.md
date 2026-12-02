@@ -1,6 +1,6 @@
 # DEEP-GUARD — run the integration tests a pull request changes (Enrichment.Inference.Engine)
 
-**State: SPEC (phase 1), awaiting the CTO before build.** Master ruling
+**State: BUILDING.** The CTO approved placement A on 2026-12-02. The Core part is built in this PR. Master ruling
 DEEP-GUARD = A (2026-12-02 09:24Z): build (c′) and design (d). Do not build (c″),
 the whole integration suite on any engine or test change.
 
@@ -96,22 +96,46 @@ required org-ci jobs only.
 | **A. EIE consumer workflow, declared to Core's judge (recommended)** | EIE's `ci.yml` gains `changed-select` (no services) and `changed-integration` (services and peers; job `if:` on the selection). The test step is one literal command, `python -m pytest tests/integration -p tests.integration.changed_selection …`. Its literal root keeps PEG `BOUNDED`. The EIE plugin deselects everything the selection did not name. | The services and pins live in EIE, so it is buildable in EIE alone. One Core change is needed, below |
 | B. A Core judge hook running the tests | Core's `analyze` would have to start Neo4j Enterprise, Redis, Postgres and two pinned peers for every consumer | Rejected: Core would own EIE's service matrix and peer pins (AGENTS.md §1, a repository describes itself) |
 
-**The Core change under A: PEG must declare, never pretend.** As it stands,
-PEG would judge the EIE step as `BOUNDED tests/integration`, which reads as
-the whole directory. With A built, PEG recognises a step that carries
-`L9_PR_SELECTION: changed-files` and runs pytest on one literal directory:
+**The Core change under A: PEG must declare, never pretend (built).** As it
+stands, PEG would judge the EIE step `BOUNDED tests/integration`, which reads
+as the whole directory. A pytest step now declares its selection in its own
+env:
 
-- it computes the same selection from the diff evidence it already receives
-  (`changed_files`);
-- it reports `CHANGED_SELECTION <dir>: <exact files>` (or "none selected"),
-  plus "deep suite not run", in the judge's summary line;
-- it judges the step `BOUNDED`, as a literal directory already is.
+| Env | Meaning |
+|---|---|
+| `L9_PR_SELECTION: changed-files` | the only accepted value; any other is `UNKNOWN_SCRIPT` |
+| `L9_PR_SELECTION_EXCLUDE: "<glob> ..."` | never selected (EIE: `tests/integration/*_pg.py`) |
+| `L9_PR_SELECTION_FULL_ON: "<glob> ..."` | a change here selects every test file under the directory (EIE: the fail-closed list of section 1.5) |
 
-The status set (`_PASSING`) and the verdict of every other form are unchanged.
-The change is in `tools/pr_expense_guard.py` and its tests, not the
-`org-ci.yml` body. PEG is fetched at `github.workflow_sha`, so it is **live on
-merge** for every consumer. The declaration applies only to a step carrying
-that env, and no step carries it today.
+On a declaring step, PEG enforces the shape and reports the selection:
+
+- **Shape.** The step must run pytest on exactly one literal directory below
+  the full roots. A file, two paths, a full root, a `$` selection, or no
+  pytest at all is `UNKNOWN_SCRIPT`.
+- **Globs.** They must be literal and relative. An `_EXCLUDE` or `_FULL_ON`
+  without `L9_PR_SELECTION` is `UNKNOWN_SCRIPT`.
+- **What PEG computes.** From the diff evidence it already receives
+  (`changed_files`), with the same rule as section 1
+  (`tools/pr_expense_guard.py` `changed_selection`):
+  - a changed non-test file under the directory, or a `_FULL_ON` match, means
+    the full set;
+  - otherwise, the changed `test_*.py` files that exist at head, minus
+    `_EXCLUDE`;
+  - deleted ones are listed separately.
+- **What PEG writes.** One line in the job summary (`GITHUB_STEP_SUMMARY`) and
+  in the log: `- Pull-request test selection (declared, <workflow:job:step>):
+  <changed|full> under <dir>: <n> file(s): <exact files>[; full set because
+  <reason>][; deleted, not run: …]; deep suite not run: this is a changed-file
+  selection, not full coverage`.
+- **What does not change.** The verdict stays `BOUNDED` and the status set
+  (`_PASSING`) is unchanged. A workflow without the env is judged exactly as
+  before, and nothing is written to the summary.
+- **Live on merge.** PEG is fetched at `github.workflow_sha`, so the change is
+  live on merge for every consumer. No step carries the env today.
+  `org-ci.yml` is not changed.
+- **One source for both sides.** The EIE job's selection step and its pytest
+  step carry the same three values, and EIE's tests hold them equal. EIE
+  computes the selection with the same rule.
 
 **Requiredness is the owner's.** The EIE job blocks a merge only if EIE's
 ruleset requires its check. That is a GitHub settings change, which is
@@ -179,7 +203,8 @@ Further residual:
    `changed-integration`; `tests/integration/changed_selection.py` (the pytest
    plugin, a no-op without `L9_CHANGED_INTEGRATION`); `tools/changed_integration.py`
    (the selection rule); and tests of the rule.
-2. **Core PR**: `tools/pr_expense_guard.py` declares `CHANGED_SELECTION`;
-   tests in `tests/workflows/test_pr_expense_guard.py`; and this spec. It is
+2. **Core PR**: `tools/pr_expense_guard.py` declares the selection (section 3);
+   `DeclaredSelectionTests` in `tests/workflows/test_pr_expense_guard.py`; and
+   this spec. It is
    live on merge. It must merge before the EIE PR, or EIE's `analyze` judges
    the new step without the declaration. Both PRs go through AUDIT-FLOW.
