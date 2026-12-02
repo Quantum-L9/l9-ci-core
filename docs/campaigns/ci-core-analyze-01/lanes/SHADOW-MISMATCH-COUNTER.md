@@ -176,10 +176,8 @@ A GET is now retried, through `retrying()` for the API and
 | 401, 403, 404, 422 and every other 4xx | **no**, it fails at once |
 | any write (`POST`, `PATCH`) | **no** |
 
-- **Attempts:** 3 in all. The tool sleeps 2 s after the first failure and 4 s
-  after the second. `RETRY_BACKOFF` is `(2, 4, 8)`: under a 3-attempt budget
-  the 8 s step is never reached. It would apply only if `RETRY_ATTEMPTS` were
-  raised to 4.
+- **Attempts:** 3 attempts, waits 2 s and 4 s (`RETRY_BACKOFF = (2, 4)`;
+  `RETRY_ATTEMPTS` is derived from it, so the two cannot drift).
 - **After the last attempt** the last answer is returned unchanged. The caller
   then fails the run red, naming the run and the status, for example "cannot
   list the jobs of <repo> run <id> (HTTP 502)". Nothing is published, a run is

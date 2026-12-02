@@ -74,9 +74,9 @@ READ_PREFIX = "/repos/Quantum-L9/"
 #: that failed (reset, refused, timed out) or a body that was not JSON.
 #: 4xx is never retried: 401/403/404/422 do not change on a second ask.
 RETRY_STATUSES = frozenset({0, 502, 503, 504})
-RETRY_ATTEMPTS = 3
-#: Seconds slept after attempt 1 and attempt 2 fail (8 would follow a fourth).
-RETRY_BACKOFF = (2, 4, 8)
+#: Seconds slept between attempts: 3 attempts in all, waits of 2 s and 4 s.
+RETRY_BACKOFF = (2, 4)
+RETRY_ATTEMPTS = len(RETRY_BACKOFF) + 1
 Sleep = Callable[[float], None]
 ISSUES_PREFIX = f"/repos/{CORE}/issues"
 WORKFLOW_PATH = ".github/workflows/org-ci.yml"
@@ -450,6 +450,54 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _read_api_log(
+    token: str, repository: str, job: int
+) -> tuple[str | None, str | None, bool]:
+    """GET the job-log endpoint: (text, redirect location, transient failure)."""
+    request = urllib.request.Request(
+        f"{nightly_apply.API}/repos/{repository}/actions/jobs/{int(job)}/logs",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "l9-ci-core-shadow-mismatch",
+        },
+    )
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(request, timeout=30) as response:
+            return response.read(20_000_000).decode("utf-8", "replace"), None, False
+    except urllib.error.HTTPError as error:
+        if error.code in RETRY_STATUSES:
+            return None, None, True
+        if error.code in (301, 302, 307):
+            return None, error.headers.get("Location"), False
+        return None, None, False
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, None, True
+
+
+def _read_storage_log(location: str) -> tuple[str | None, bool]:
+    """GET the signed storage URL, without the token: (text, transient failure)."""
+    try:
+        with urllib.request.urlopen(location, timeout=60) as response:  # noqa: S310
+            return response.read(20_000_000).decode("utf-8", "replace"), False
+    except urllib.error.HTTPError as error:
+        return None, error.code in RETRY_STATUSES
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, True
+
+
+def _read_log_once(token: str, repository: str, job: int) -> tuple[str | None, bool]:
+    """One read of a job log: (text or None, whether the failure was transient)."""
+    text, location, transient = _read_api_log(token, repository, job)
+    if text is not None or transient:
+        return text, transient
+    if not location or urllib.parse.urlparse(location).scheme != "https":
+        return None, False
+    return _read_storage_log(location)
+
+
 def http_log_reader(token: str, sleep: Sleep | None = None) -> ReadLog:
     """Read a job log: GitHub answers with a redirect to signed storage.
 
@@ -460,44 +508,13 @@ def http_log_reader(token: str, sleep: Sleep | None = None) -> ReadLog:
     """
 
     def read(repository: str, job: int) -> str | None:
-        for attempt in range(1, RETRY_ATTEMPTS + 1):
-            text, transient = _read_once(repository, job)
-            if not transient or attempt == RETRY_ATTEMPTS:
-                return text
-            _sleep(sleep, RETRY_BACKOFF[attempt - 1])
-        return None  # pragma: no cover - the loop always returns
-
-    def _read_once(repository: str, job: int) -> tuple[str | None, bool]:
-        request = urllib.request.Request(
-            f"{nightly_apply.API}/repos/{repository}/actions/jobs/{int(job)}/logs",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "l9-ci-core-shadow-mismatch",
-            },
-        )
-        opener = urllib.request.build_opener(_NoRedirect())
-        try:
-            with opener.open(request, timeout=30) as response:
-                return response.read(20_000_000).decode("utf-8", "replace"), False
-        except urllib.error.HTTPError as error:
-            if error.code in RETRY_STATUSES:
-                return None, True
-            location = (
-                error.headers.get("Location") if error.code in (301, 302, 307) else None
-            )
-            if not location or urllib.parse.urlparse(location).scheme != "https":
-                return None, False
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return None, True
-        try:
-            with urllib.request.urlopen(location, timeout=60) as response:  # noqa: S310
-                return response.read(20_000_000).decode("utf-8", "replace"), False
-        except urllib.error.HTTPError as error:
-            return None, error.code in RETRY_STATUSES
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return None, True
+        text, transient = _read_log_once(token, repository, job)
+        for wait in RETRY_BACKOFF:
+            if not transient:
+                break
+            _sleep(sleep, wait)
+            text, transient = _read_log_once(token, repository, job)
+        return text
 
     return read
 
