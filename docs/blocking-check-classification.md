@@ -42,6 +42,7 @@ Classes:
 | Judge pull-request test expense | BLOCKING_CORRECTNESS | A pull request is judged on the tests it would run (`test` under make-v1, `test-fast` under make-v2); an unreadable guard, an unreadable contract, a non-literal suite or a whole-tree selection blocks |
 | Checkout immutable event revision | PLUMBING | Fixes the evaluated revision |
 | Report toolchain alignment (advisory) | HOUSEKEEPING | Tool-version drift; a consumer finding never fails the job, only an unreadable Core lock does |
+| Classify the change (CI-CLASS) | PLUMBING | Records the change's class (`tools/pr_class.py`, AGENTS.md §59); never fails the job: any error is class `code`, which runs every step below |
 | Validate native push event context | BLOCKING_CORRECTNESS | A push evaluation must name the revision it judges |
 | Resolve optional consumer metadata | PLUMBING | |
 | Resolve central governance | PLUMBING | |

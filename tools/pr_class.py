@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""Diff-derived pull-request class for Core's org CI (CI-CLASS, AGENTS.md §59).
+
+Every org-ci job runs this module, fetched from the workflow's own revision
+(``github.workflow_sha``), as its class step. It reads one thing a pull request
+cannot change, Core's ``.l9/pr-classes.json`` at that same revision, and one
+thing it can, the base..head diff. It decides:
+
+* ``class``: ``docs``, ``tests``, ``ci``, ``pin`` or ``code``. A mixed diff takes
+  the strictest class it touches: code > ci > pin > tests > docs.
+* ``lean``: ``true`` only when the class is ``docs`` and Core has the
+  repository ``on``. A lean job runs its class step and reports
+  ``not applicable``. Every other value runs the job's full body.
+* ``codeql``: ``short`` only when Core has the repository ``on`` and the diff
+  touches no file of a language CodeQL analyses. Every other value is ``full``.
+
+It fails closed upward, never to a failure: an unreadable base, an unknown
+event, an empty diff, a missing or malformed configuration, or any error is
+class ``code``, ``lean=false``, ``codeql=full``, and the exit status is 0. The
+job then runs its full body, as it did before this module existed.
+
+    python3 -I tools/pr_class.py --config <core>/.l9/pr-classes.json \\
+        --job <name> --repository <owner/name> --event <event> \\
+        --base <sha> --head <sha> [--labels <json>] [--output <file>]
+
+``--output`` receives ``key=value`` lines for ``$GITHUB_OUTPUT``; stdout
+carries the human line and the job-summary line.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+
+SCHEMA = "l9.pr-classes/v1"
+CLASSES = ("docs", "tests", "pin", "ci", "code")  # weakest to strictest
+RANK = {name: index for index, name in enumerate(CLASSES)}
+MODES = ("off", "shadow", "on")
+CLASSED_EVENTS = frozenset({"pull_request", "merge_group"})
+RAISING_LABEL = "ci:full"
+REGULAR_FILE = "100644"
+ABSENT = "000000"
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+CONFIG_KEYS = frozenset({"schema", "kill_switch", "repositories"})
+REPOSITORY_KEYS = frozenset({"mode", "docs_allowlist", "code_docs", "test_roots"})
+
+# Paths that are never docs, whatever a repository declares (spec section 2.4).
+CI_GLOBS = (
+    ".github/**",
+    "**/action.yml",
+    "**/action.yaml",
+    ".l9/**",
+    "**/Makefile",
+    "**/Repo.mk",
+    "**/*.mk",
+)
+PIN_PATTERN = re.compile(
+    r"(^|/)(pyproject\.toml|uv\.lock|setup\.py|setup\.cfg|requirements[^/]*\.txt"
+    r"|constraints[^/]*\.txt|Pipfile(\.lock)?|poetry\.lock|pdm\.lock|package\.json"
+    r"|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml"
+    r"|bun\.lockb?|Cargo\.(toml|lock)|Gemfile(\.lock)?|go\.(mod|sum))$"
+)
+CORE_CODE_GLOBS = ("generated/**", "tools/pr_class.py")
+# Files whose text names the paths they run; a docs path one of them names is code.
+REFERENCE_GLOBS = (
+    ".github/workflows/*.yml",
+    ".github/workflows/*.yaml",
+    "**/action.yml",
+    "**/action.yaml",
+    "**/Makefile",
+    "**/Repo.mk",
+    "**/*.mk",
+)
+
+# CodeQL (org-ci.yml `Resolve CodeQL's languages and base`). A changed path that
+# matches any of these runs CodeQL in full. Each is that step's detection regex
+# widened to the files the language's extractor also reads, so a doubt always
+# lands on the full side.
+CODEQL_TOUCH = (
+    ("actions", re.compile(r"(^|/)\.github/|(^|/)action\.ya?ml$", re.IGNORECASE)),
+    ("python", re.compile(r"\.py[iw]?$", re.IGNORECASE)),
+    (
+        "javascript",
+        re.compile(r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|svelte|html?|hbs|ejs|njk)$", re.IGNORECASE),
+    ),
+    ("ruby", re.compile(r"\.(rb|erb|rake|gemspec)$|(^|/)(Gemfile|Rakefile)(\.lock)?$", re.IGNORECASE)),
+    ("java", re.compile(r"\.(java|kt|kts)$", re.IGNORECASE)),
+    ("csharp", re.compile(r"\.(cs|cshtml|razor|csproj|sln)$", re.IGNORECASE)),
+    ("rust", re.compile(r"\.rs$|(^|/)Cargo\.(toml|lock)$", re.IGNORECASE)),
+)
+# The JavaScript extractor also reads JSON and YAML; they count only where the
+# repository has JavaScript to analyse.
+CODEQL_JS_DATA = re.compile(r"\.(json|ya?ml|xml|raml)$", re.IGNORECASE)
+CODEQL_JS_SOURCE = re.compile(r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$", re.IGNORECASE)
+
+
+class ClassError(Exception):
+    """A condition that forces class ``code``; the message is the reason."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Entry:
+    path: str
+    src_mode: str
+    dst_mode: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Policy:
+    mode: str
+    docs_allowlist: tuple[str, ...] = ()
+    code_docs: tuple[str, ...] = ()
+    test_roots: tuple[str, ...] = ()
+
+
+@dataclasses.dataclass
+class Result:
+    pr_class: str = "code"
+    reason: str = ""
+    mode: str = "off"
+    lean: bool = False
+    codeql: str = "full"
+    codeql_reason: str = ""
+    decisive: str = ""
+    count: int = 0
+    digest: str = ""
+    notes: list[str] = dataclasses.field(default_factory=list)
+
+    def outputs(self) -> dict[str, str]:
+        return {
+            "class": self.pr_class,
+            "reason": _line(self.reason),
+            "mode": self.mode,
+            "lean": "true" if self.lean else "false",
+            "codeql": self.codeql,
+            "codeql-reason": _line(self.codeql_reason),
+            "decisive-path": _line(self.decisive),
+            "path-count": str(self.count),
+            "path-digest": self.digest,
+        }
+
+
+def _line(text: str) -> str:
+    return " ".join(str(text).split())[:500]
+
+
+# --- globs -------------------------------------------------------------------
+
+
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a repository glob: ``**`` spans directories, ``*`` and ``?`` do not."""
+
+    if not pattern or pattern.startswith("/") or "\\" in pattern:
+        raise ClassError(f"glob {pattern!r} is not a relative repository glob")
+    out = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            out.append("(?:.*/)?")
+            index += 3
+        elif pattern.startswith("**", index):
+            out.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            out.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            out.append("[^/]")
+            index += 1
+        else:
+            out.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def _matches(path: str, globs: Iterable[str]) -> bool:
+    return any(glob_regex(glob).match(path) for glob in globs)
+
+
+# --- configuration -----------------------------------------------------------
+
+
+def _globs(value: object, name: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ClassError(f"{name} must be a list of non-empty globs")
+    for glob in value:
+        glob_regex(glob)
+    return tuple(value)
+
+
+def load_config(path: Path) -> dict[str, object]:
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ClassError(f"Core class configuration unreadable ({error.__class__.__name__})") from None
+    if not isinstance(config, dict) or config.get("schema") != SCHEMA:
+        raise ClassError(f"Core class configuration is not {SCHEMA}")
+    unknown = sorted(set(config) - CONFIG_KEYS)
+    if unknown:
+        raise ClassError(f"Core class configuration has unknown keys {unknown}")
+    if not isinstance(config.get("kill_switch"), bool):
+        raise ClassError("Core class configuration kill_switch must be a boolean")
+    repositories = config.get("repositories")
+    if not isinstance(repositories, dict):
+        raise ClassError("Core class configuration repositories must be an object")
+    for name, entry in repositories.items():
+        _policy(name, entry)
+    return config
+
+
+def _policy(name: str, entry: object) -> Policy:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", name):
+        raise ClassError(f"repository key {name!r} is not owner/name")
+    if not isinstance(entry, dict):
+        raise ClassError(f"{name}: entry must be an object")
+    unknown = sorted(set(entry) - REPOSITORY_KEYS)
+    if unknown:
+        raise ClassError(f"{name}: unknown keys {unknown}")
+    mode = entry.get("mode")
+    if mode not in MODES:
+        raise ClassError(f"{name}: mode must be one of {list(MODES)}")
+    return Policy(
+        mode=str(mode),
+        docs_allowlist=_globs(entry.get("docs_allowlist", []), f"{name}.docs_allowlist"),
+        code_docs=_globs(entry.get("code_docs", []), f"{name}.code_docs"),
+        test_roots=_globs(entry.get("test_roots", []), f"{name}.test_roots"),
+    )
+
+
+def resolve_policy(config: dict[str, object], repository: str) -> tuple[Policy, str]:
+    """The repository's policy and why. The kill switch turns every repository off."""
+
+    if config["kill_switch"]:
+        return Policy(mode="off"), "kill switch: Core forces every repository to full"
+    repositories = config["repositories"]
+    assert isinstance(repositories, dict)
+    lowered = {key.lower(): key for key in repositories}
+    key = lowered.get(repository.lower())
+    if key is None:
+        return Policy(mode="off"), "repository not opted in"
+    policy = _policy(key, repositories[key])
+    if policy.mode == "off":
+        return policy, "repository off"
+    return policy, f"repository {policy.mode}"
+
+
+# --- git ---------------------------------------------------------------------
+
+
+def _git(root: Path, *args: str) -> bytes:
+    completed = subprocess.run(  # noqa: S603 - fixed git argv, no shell
+        ["git", "-C", str(root), *args],
+        check=False,
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        raise ClassError(f"git {args[0]} exited {completed.returncode}")
+    return completed.stdout
+
+
+def _commit(root: Path, sha: str, name: str) -> str:
+    if not SHA.match(sha) or not sha.strip("0"):
+        raise ClassError(f"{name} {sha!r} is not a full commit id")
+    try:
+        _git(root, "cat-file", "-e", f"{sha}^{{commit}}")
+    except ClassError:
+        raise ClassError(f"{name} {sha} is not in this clone") from None
+    return sha
+
+
+def diff_entries(root: Path, base: str, head: str) -> list[Entry]:
+    raw = _git(root, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head, "--")
+    fields = raw.split(b"\0")
+    entries: list[Entry] = []
+    index = 0
+    while index < len(fields) and fields[index]:
+        meta = fields[index].decode("ascii")
+        if not meta.startswith(":") or index + 1 >= len(fields):
+            raise ClassError("unparseable git diff --raw record")
+        parts = meta[1:].split()
+        if len(parts) < 5:
+            raise ClassError("unparseable git diff --raw record")
+        try:
+            path = fields[index + 1].decode("utf-8")
+        except UnicodeDecodeError:
+            raise ClassError("a changed path is not UTF-8") from None
+        entries.append(Entry(path=path, src_mode=parts[0], dst_mode=parts[1]))
+        index += 2
+    return entries
+
+
+def _tree(root: Path, head: str) -> list[str]:
+    listing = _git(root, "ls-tree", "-r", "--name-only", "-z", head)
+    return [item.decode("utf-8", "replace") for item in listing.split(b"\0") if item]
+
+
+def _blob(root: Path, head: str, path: str) -> bytes:
+    return _git(root, "cat-file", "blob", f"{head}:{path}")
+
+
+# --- classification ----------------------------------------------------------
+
+
+def path_class(entry: Entry, policy: Policy) -> tuple[str, str]:
+    """Class of one changed path before the docs-only content checks."""
+
+    for mode in (entry.src_mode, entry.dst_mode):
+        if mode not in (REGULAR_FILE, ABSENT):
+            return "code", f"mode {mode} is not a regular non-executable file"
+    path = entry.path
+    if _matches(path, CORE_CODE_GLOBS):
+        return "code", "Core code-docs or classifier source"
+    if _matches(path, policy.code_docs):
+        return "code", "declared code-docs"
+    if _matches(path, CI_GLOBS):
+        return "ci", "workflow, action, .l9 or make file"
+    if PIN_PATTERN.search(path):
+        return "pin", "dependency manifest or lockfile"
+    if _matches(path, policy.test_roots):
+        return "tests", "declared test root"
+    if _matches(path, policy.docs_allowlist):
+        return "docs", "docs allowlist"
+    return "code", "not on the docs allowlist"
+
+
+def _docs_refusals(root: Path, head: str, docs: Sequence[Entry]) -> dict[str, str]:
+    """Docs-allowlisted paths that something executes, imports or names."""
+
+    if not docs:
+        return {}
+    tracked = _tree(root, head)
+    packages = {str(Path(path).parent) for path in tracked if Path(path).name == "__init__.py"}
+    references = [path for path in tracked if _matches(path, REFERENCE_GLOBS)]
+    texts = [_blob(root, head, path).decode("utf-8", "replace") for path in references]
+    refused: dict[str, str] = {}
+    for entry in docs:
+        path = entry.path
+        parents = {str(parent) for parent in Path(path).parents if str(parent) != "."}
+        if parents & packages:
+            refused[path] = "under a Python package"
+            continue
+        if any(path in text for text in texts):
+            refused[path] = "named by a workflow, action or make file"
+            continue
+        if entry.dst_mode != ABSENT and _blob(root, head, path)[:2] == b"#!":
+            refused[path] = "starts with a shebang"
+    return refused
+
+
+def codeql_decision(root: Path, head: str, entries: Sequence[Entry]) -> tuple[str, str]:
+    if not entries:
+        return "full", "empty diff"
+    for entry in entries:
+        for mode in (entry.src_mode, entry.dst_mode):
+            if mode not in (REGULAR_FILE, ABSENT):
+                return "full", f"{entry.path}: mode {mode}"
+    javascript = any(CODEQL_JS_SOURCE.search(path) for path in _tree(root, head))
+    for entry in entries:
+        for language, pattern in CODEQL_TOUCH:
+            if pattern.search(entry.path):
+                return "full", f"{entry.path} is {language}"
+        if javascript and CODEQL_JS_DATA.search(entry.path):
+            return "full", f"{entry.path} is read by the javascript extractor"
+    return "short", "no analysed-language file changed"
+
+
+def classify(
+    root: Path,
+    config_path: Path,
+    repository: str,
+    event: str,
+    base: str,
+    head: str,
+    labels: Sequence[str] = (),
+) -> Result:
+    result = Result()
+    try:
+        config = load_config(config_path)
+        policy, why = resolve_policy(config, repository)
+        result.mode = policy.mode
+        if policy.mode == "off":
+            result.reason = why
+            result.codeql_reason = why
+            return result
+        if event not in CLASSED_EVENTS:
+            raise ClassError(f"event {event!r} is not classed")
+        head = _commit(root, head, "head")
+        base = _commit(root, base, "base")
+        entries = diff_entries(root, base, head)
+        if not entries:
+            raise ClassError("empty diff")
+        paths = sorted(entry.path for entry in entries)
+        result.count = len(paths)
+        result.digest = hashlib.sha256("\0".join(paths).encode("utf-8")).hexdigest()
+        verdicts = {entry.path: path_class(entry, policy) for entry in entries}
+        docs = [entry for entry in entries if verdicts[entry.path][0] == "docs"]
+        for path, why_not in _docs_refusals(root, head, docs).items():
+            verdicts[path] = ("code", why_not)
+        strictest = max(verdicts.values(), key=lambda verdict: RANK[verdict[0]])[0]
+        decisive = sorted(path for path, verdict in verdicts.items() if verdict[0] == strictest)[0]
+        result.pr_class = strictest
+        result.decisive = decisive
+        if strictest == "docs":
+            result.reason = "all paths allowlisted"
+        else:
+            result.reason = f"{decisive}: {verdicts[decisive][1]}"
+        if RAISING_LABEL in labels and result.pr_class != "code":
+            result.notes.append(f"label {RAISING_LABEL} raised {result.pr_class} to code")
+            result.pr_class = "code"
+            result.reason = f"label {RAISING_LABEL}"
+        for label in labels:
+            if label.startswith("ci:") and label != RAISING_LABEL:
+                result.notes.append(f"label {label} ignored: a label can only raise the class")
+        result.codeql, result.codeql_reason = codeql_decision(root, head, entries)
+        if RAISING_LABEL in labels:
+            result.codeql, result.codeql_reason = "full", f"label {RAISING_LABEL}"
+    except ClassError as error:
+        return dataclasses.replace(
+            Result(mode=result.mode, notes=result.notes),
+            reason=str(error),
+            codeql_reason=str(error),
+        )
+    if policy.mode == "on":
+        result.lean = result.pr_class == "docs"
+    else:
+        result.codeql = "full"
+        result.codeql_reason = f"shadow: would be {result.codeql_reason}"
+    return result
+
+
+def summary_line(job: str, result: Result) -> str:
+    if job == "codeql":
+        acting = result.codeql == "short"
+    else:
+        acting = result.lean
+    effect = "not applicable" if acting else "full"
+    line = (
+        f"- {job}: class=`{result.pr_class}` ({_line(result.reason) or 'no reason'}); "
+        f"pr_classes `{result.mode}`; {effect}"
+    )
+    if job == "codeql":
+        line += f"; CodeQL `{result.codeql}` ({_line(result.codeql_reason)})"
+    if result.count:
+        line += f"; {result.count} path(s), sha256 `{result.digest[:16]}`"
+    return line
+
+
+def _labels(text: str) -> list[str]:
+    if not text.strip() or text.strip() == "null":
+        return []
+    value = json.loads(text)
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ClassError("labels are not a JSON list of strings")
+    return value
+
+
+def event_base_and_labels(path: Path, event: str) -> tuple[str, list[str]]:
+    """The base revision and label names the event payload carries."""
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ClassError("the event payload is unreadable") from None
+    if not isinstance(payload, dict):
+        raise ClassError("the event payload is not an object")
+    if event == "pull_request":
+        request = payload.get("pull_request")
+        if not isinstance(request, dict):
+            raise ClassError("the pull_request payload carries no pull request")
+        base = (request.get("base") or {}).get("sha", "")
+        labels = [
+            label.get("name")
+            for label in request.get("labels") or []
+            if isinstance(label, dict) and isinstance(label.get("name"), str)
+        ]
+        return str(base or ""), labels
+    if event == "merge_group":
+        group = payload.get("merge_group")
+        if not isinstance(group, dict):
+            raise ClassError("the merge_group payload carries no merge group")
+        return str(group.get("base_sha") or ""), []
+    return "", []
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--job", required=True)
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--event", required=True)
+    parser.add_argument("--base", default="")
+    parser.add_argument("--head", required=True)
+    parser.add_argument("--labels", default="[]")
+    parser.add_argument(
+        "--event-path",
+        type=Path,
+        help="the event payload ($GITHUB_EVENT_PATH); supplies --base and --labels",
+    )
+    parser.add_argument(
+        "--expected-head",
+        default=None,
+        help="the run's own revision ($GITHUB_SHA); a different --head is class code",
+    )
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--output", type=Path)
+    arguments = parser.parse_args(argv)
+    try:
+        base, labels = arguments.base, _labels(arguments.labels)
+        if arguments.event_path is not None:
+            base, labels = event_base_and_labels(arguments.event_path, arguments.event)
+        if arguments.expected_head is not None and arguments.head != arguments.expected_head:
+            raise ClassError("the evaluated revision is not this run's own revision")
+        result = classify(
+            arguments.root,
+            arguments.config,
+            arguments.repository,
+            arguments.event,
+            base,
+            arguments.head,
+            labels,
+        )
+    except ClassError as error:
+        result = Result(reason=str(error))
+        result.codeql_reason = result.reason
+    except Exception as error:  # noqa: BLE001 - fail closed upward, never to a failure
+        result = Result(reason=f"classifier error: {error.__class__.__name__}: {error}")
+        result.codeql_reason = result.reason
+    outputs = result.outputs()
+    if arguments.output is not None:
+        with arguments.output.open("a", encoding="utf-8") as stream:
+            for key, value in outputs.items():
+                stream.write(f"{key}={value}\n")
+    print(f"CI-CLASS {arguments.job}: " + " ".join(f"{k}={v}" for k, v in outputs.items()))
+    for note in result.notes:
+        print(f"CI-CLASS {arguments.job}: {note}")
+    print("SUMMARY " + summary_line(arguments.job, result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

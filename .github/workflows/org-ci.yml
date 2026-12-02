@@ -173,6 +173,55 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: gitleaks
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Secret scan (gitleaks)
         id: gitleaks
         env:
@@ -518,8 +567,58 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: pip-audit
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Detect project languages
         id: detect
+        if: steps.pr_class.outputs.lean != 'true'
         run: |
           set -euo pipefail
           python_project=false
@@ -755,6 +854,10 @@ jobs:
           print(f"::error title=pip-audit::{len(vulnerable)} known vulnerability(ies) in the locked dependencies; each is annotated")
           sys.exit(1)
           PY
+      - name: Report not applicable (CI-CLASS docs)
+        if: steps.pr_class.outputs.lean == 'true'
+        run: |
+          echo "- pip-audit (blocking): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
   npm-audit:
     name: npm-audit
@@ -772,8 +875,58 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: npm-audit
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Node dependency audit (npm audit)
         id: npm_audit
+        if: steps.pr_class.outputs.lean != 'true'
         env:
           # Opt-in, as before the split (operator, 2026-11-21: modes stay as
           # they are): org-ci never enabled it, so the check reports not
@@ -820,6 +973,10 @@ jobs:
             echo "::error file=package-lock.json,title=npm-audit::npm audit found high or critical advisories (exit ${status}); see the log"
           fi
           exit "${status}"
+      - name: Report not applicable (CI-CLASS docs)
+        if: steps.pr_class.outputs.lean == 'true'
+        run: |
+          echo "- npm-audit (opt-in, blocking when enabled): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
   # no-bytecode and sha-pins are org-wide checks (operator, 2026-11-21;
   # docs/hygiene-checks.md), blocking, always reporting: a pull request, merge
@@ -843,6 +1000,55 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: no-bytecode
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Check for tracked Python bytecode (blocking)
         id: no_bytecode
         env:
@@ -973,8 +1179,58 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: sha-pins
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Check action pins (blocking)
         id: sha_pins
+        if: steps.pr_class.outputs.lean != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -1111,6 +1367,10 @@ jobs:
               print(f"::error title={CHECK}::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
+      - name: Report not applicable (CI-CLASS docs)
+        if: steps.pr_class.outputs.lean == 'true'
+        run: |
+          echo "- sha-pins (blocking): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
 
   # CodeQL is one org-wide check (operator, 2026-11-21; docs/codeql-check.md),
@@ -1141,8 +1401,58 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: codeql
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve CodeQL's languages and base
         id: codeql_scope
+        if: steps.pr_class.outputs.codeql != 'short'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -1186,6 +1496,7 @@ jobs:
           echo "CodeQL languages: ${languages}; base: ${base:-none (nothing is new)}"
       - name: Install CodeQL (checksum-pinned bundle)
         id: codeql_install
+        if: steps.pr_class.outputs.codeql != 'short'
         run: |
           set -euo pipefail
           CODEQL_VERSION="2.27.5"
@@ -1205,6 +1516,7 @@ jobs:
           echo "executable=${RUNNER_TEMP}/codeql/codeql" >> "$GITHUB_OUTPUT"
       - name: Analyze with CodeQL (security-extended)
         id: codeql_analyze
+        if: steps.pr_class.outputs.codeql != 'short'
         env:
           CODEQL: ${{ steps.codeql_install.outputs.executable }}
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
@@ -1247,6 +1559,7 @@ jobs:
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
       - name: Judge new CodeQL results (blocking at error / high)
         id: codeql_verdict
+        if: steps.pr_class.outputs.codeql != 'short'
         env:
           RESULTS: ${{ steps.codeql_analyze.outputs.directory }}
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
@@ -1338,6 +1651,12 @@ jobs:
               print(f"::error title=CodeQL::{len(failing)} new result(s) at error / high or above; each is annotated at its file and line")
               sys.exit(1)
           PY
+      - name: Report no analysed-language change (CI-CLASS)
+        if: steps.pr_class.outputs.codeql == 'short'
+        run: |
+          echo "- CodeQL (blocking at error / high): pass: class=\`${CLASS}\`: no analysed-language file changed" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CLASS: ${{ steps.pr_class.outputs.class }}
 
   # actionlint is one org-wide check (operator, 2026-11-21;
   # docs/actionlint-check.md), blocking, always reporting. A pull request,
@@ -1367,8 +1686,58 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: actionlint
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve actionlint's scope
         id: actionlint_scope
+        if: steps.pr_class.outputs.lean != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -1537,6 +1906,10 @@ jobs:
               print(f"::error title=actionlint::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
+      - name: Report not applicable (CI-CLASS docs)
+        if: steps.pr_class.outputs.lean == 'true'
+        run: |
+          echo "- actionlint (blocking): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
   # Biome is its own check (operator, 2026-11-21; docs/biome-check.md). It runs
   # beside gitleaks, pip-audit, npm-audit and `analyze`, for every repository the organization
@@ -1580,6 +1953,55 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: biome
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve Biome's scope
         id: biome_scope
         env:
@@ -1775,6 +2197,8 @@ jobs:
       mode: ${{ steps.gov.outputs.mode }}
       enabled: ${{ steps.gov.outputs.enabled }}
       governance-digest: ${{ steps.gov.outputs['governance-digest'] }}
+      pr-class: ${{ steps.pr_class.outputs.class }}
+      pr-class-reason: ${{ steps.pr_class.outputs.reason }}
     steps:
       - id: runtime
         name: Resolve central runtime class
@@ -1939,6 +2363,56 @@ jobs:
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
         uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
 
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: analyze
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
+
       # Trusted Core judge. The only source is this workflow revision's
       # tools/pr_expense_guard.py, checked out beside the consumer. The step
       # does not call a consumer-relative copy and does not paste the module.
@@ -2057,6 +2531,7 @@ jobs:
       # Cache-service errors only warn, so this can never fail verification.
       - id: apt_archive_cache_dir
         name: Route apt package archives to the verification cache
+        if: steps.pr_class.outputs.lean != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -2080,6 +2555,7 @@ jobs:
 
       - id: apt_archive_cache
         name: Restore cached apt package archives
+        if: steps.pr_class.outputs.lean != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.apt_archive_cache_dir.outputs.path }}/*.deb
@@ -2091,6 +2567,8 @@ jobs:
 
       - id: repository_verify
         name: Run repository verification contract
+        # CI-CLASS: a lean docs change does not run the consumer's make phases.
+        if: steps.pr_class.outputs.lean != 'true'
         # CORE_ACTIONS_PIN
         uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
         with:
@@ -2158,6 +2636,9 @@ jobs:
           MODE: ${{ steps.gov.outputs.mode }}
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status || steps.repository_verify.outcome }}
           TOOLCHAIN_ALIGNMENT: ${{ steps.toolchain.outcome }}
+          PR_CLASS: ${{ steps.pr_class.outputs.class || 'unavailable' }}
+          PR_CLASS_MODE: ${{ steps.pr_class.outputs.mode || 'unavailable' }}
+          PR_CLASS_REASON: ${{ steps.pr_class.outputs.reason }}
         run: |
           {
             echo "### L9 central CI"
@@ -2167,6 +2648,7 @@ jobs:
             echo "- Mode: \`${MODE:-unknown}\`"
             echo "- Repository verification: \`${REPOSITORY_VERIFY:-unavailable}\`"
             echo "- Toolchain alignment (advisory): \`${TOOLCHAIN_ALIGNMENT:-unavailable}\`"
+            echo "- Change class (CI-CLASS): \`${PR_CLASS}\` (pr_classes \`${PR_CLASS_MODE}\`; ${PR_CLASS_REASON:-no reason})"
             echo "- Biome: its own check, \`Biome\` (docs/biome-check.md)"
             echo "- Semgrep: not run on pull requests; central-semgrep.yml runs it nightly (docs/semgrep-runs-nightly.md)"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -2180,8 +2662,21 @@ jobs:
           REPOSITORY_VERIFY_STATUS: ${{ steps.repository_verify.outputs.status }}
           REPOSITORY_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
           REPOSITORY_VERIFY_FAILURE: ${{ steps.repository_verify.outputs.failure-kind }}
+          REPOSITORY_VERIFY_OUTCOME: ${{ steps.repository_verify.outcome }}
+          PR_CLASS: ${{ steps.pr_class.outputs.class }}
+          PR_CLASS_LEAN: ${{ steps.pr_class.outputs.lean }}
         run: |
           set -euo pipefail
+          # CI-CLASS (AGENTS.md §59): the one status a lean docs run carries.
+          # Accepted only when the classifier said lean for a `docs` change and
+          # verification was skipped for it, never ran: a run that verified is
+          # judged below as before, and no other class can reach this branch.
+          if [ "${PR_CLASS_LEAN:-}" = "true" ] && [ "${PR_CLASS:-}" = "docs" ] \
+            && [ "${REPOSITORY_VERIFY_OUTCOME:-}" = "skipped" ] && [ -z "${REPOSITORY_VERIFY_STATUS:-}" ]; then
+            echo "Repository verification: class:not_applicable (CI-CLASS docs change)"
+            echo "- Repository verification: \`class:not_applicable\` (a \`docs\` change; CI-CLASS)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          fi
           # An absent contract is tolerated only where Core's bundled policy
           # resolved migration mode; required mode accepts pass only.
           case "${REPOSITORY_VERIFY_MODE}:${REPOSITORY_VERIFY_STATUS}" in
