@@ -326,7 +326,7 @@ class BackReadTests(unittest.TestCase):
         self.assertEqual(1, result["counts"][REPO]["clean"])
         body = github.issues[0]["body"]
         self.assertIn(
-            "| `Quantum-L9/Cursor-Governance` | 1 | 1 | **0** | **0** |", body
+            "| `Quantum-L9/Cursor-Governance` | 1 | 1 | 1 | **0** | **0** |", body
         )
         self.assertIn(f"[{docs_run['id']}]", body)
         self.assertEqual(
@@ -440,6 +440,257 @@ class ConfigurationTests(unittest.TestCase):
                 )
             )
             self.assertEqual([], counter.shadow_repositories(path))
+
+
+class ReviewFindingTests(unittest.TestCase):
+    """Codex review on #413."""
+
+    def test_a_job_that_did_not_finish_is_unknown_never_clean(self) -> None:
+        for conclusion in ("timed_out", "startup_failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                jobs = recorded_jobs()
+                jobs[5]["conclusion"] = conclusion  # Biome
+                record = counter.judge_run(recorded_run(), jobs, shadow_logs())
+                self.assertEqual("unknown", record["verdict"], record["reasons"])
+
+    def test_codeql_results_are_a_mismatch_only_where_codeql_would_be_short(
+        self,
+    ) -> None:
+        # A docs change to an analysed-language file: CodeQL would run in full
+        # under `on` too, so its results are no lean-versus-full mismatch.
+        logs = shadow_logs(
+            path="docs/tool.py",
+            codeql="2026-12-02T10:17:43Z - CodeQL (blocking at error / high): pass: 2 new result(s), none at error / high or above",
+        )
+        record = counter.judge_run(recorded_run(), recorded_jobs(), logs)
+        self.assertNotIn("mismatch", record["verdict"])
+
+    def test_a_missing_would_be_verdict_is_unknown(self) -> None:
+        logs = {
+            job: "\n".join(
+                line for line in str(text).splitlines() if "would be lean" not in line
+            )
+            for job, text in shadow_logs().items()
+        }
+        record = counter.judge_run(recorded_run(), recorded_jobs(), logs)
+        self.assertEqual("unknown", record["verdict"])
+        self.assertIn(
+            "unknown: analyze logs no would-be lean verdict", record["reasons"]
+        )
+
+    def test_the_exit_count_is_distinct_pull_requests(self) -> None:
+        def record(run: int, event: str, pr: list[int]) -> dict[str, Any]:
+            return {
+                "run": run,
+                "event": event,
+                "pr": pr,
+                "head": f"{run:040d}",
+                "created": f"2026-12-0{2 + run // 24}T{run % 24:02d}:00:00Z",
+                "verdict": "clean",
+                "repository": REPO,
+            }
+
+        records = [record(n, "pull_request", [n]) for n in range(9)]
+        records += [record(30, "pull_request", [1]), record(31, "merge_group", [])]
+        records += [record(60, "pull_request", [])]
+        counts = counter.tally(records)[REPO]
+        self.assertEqual((12, 10), (counts["docs"], counts["docs_prs"]))
+        self.assertTrue(counts["exit_met"])
+        records.append({**record(70, "merge_group", []), "verdict": "mismatch"})
+        self.assertFalse(counter.tally(records)[REPO]["exit_met"])
+
+
+class Response(io.BytesIO):
+    def __enter__(self) -> "Response":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+class TransportTests(unittest.TestCase):
+    def test_runs_are_paged_filtered_to_org_ci_and_sorted(self) -> None:
+        page = [
+            {"id": n, "path": counter.WORKFLOW_PATH, "event": "pull_request"}
+            for n in range(100, 0, -1)
+        ]
+        calls: list[str] = []
+
+        def transport(method: str, path: str, body: Any) -> tuple[int, Any]:
+            calls.append(path)
+            if "event=merge_group" in path:
+                return 200, {"workflow_runs": [{"id": 500, "path": "other.yml"}]}
+            if path.endswith("&page=1"):
+                return 200, {"workflow_runs": page}
+            return 200, {"workflow_runs": [{"id": 300, "path": counter.WORKFLOW_PATH}]}
+
+        runs = counter.org_ci_runs(transport, REPO, "2026-12-02T00:00:00Z")
+        self.assertEqual(list(range(1, 101)) + [300], [r["id"] for r in runs])
+        self.assertTrue(all("created=%3E%3D2026-12-02" in c for c in calls))
+
+    def test_an_api_refusal_fails_the_scan(self) -> None:
+        def refuse(method: str, path: str, body: Any) -> tuple[int, Any]:
+            return 403, {}
+
+        for call in (
+            lambda: counter.org_ci_runs(refuse, REPO, "x"),
+            lambda: counter.run_jobs(refuse, REPO, 1),
+            lambda: counter.find_issue(refuse, "bot"),
+            lambda: counter.publish(refuse, None, "b"),
+            lambda: counter.publish(refuse, {"number": 3}, "b"),
+        ):
+            with self.subTest(call=call):
+                with self.assertRaises(counter.CounterError):
+                    call()
+
+    def test_the_newest_rolling_issue_across_pages(self) -> None:
+        first = [{"number": n, "body": "x"} for n in range(100)]
+        first[3] = {"number": 3, "body": counter.ISSUE_MARKER}
+
+        def transport(method: str, path: str, body: Any) -> tuple[int, Any]:
+            if path.endswith("&page=1"):
+                return 200, first
+            return 200, [
+                {"number": 9, "body": counter.ISSUE_MARKER},
+                {"number": 11, "body": counter.ISSUE_MARKER, "pull_request": {}},
+            ]
+
+        self.assertEqual(9, counter.find_issue(transport, "bot")["number"])
+
+    def test_the_log_reader_follows_the_redirect_without_the_token(self) -> None:
+        import urllib.error
+        from unittest import mock
+
+        sent: list[Any] = []
+
+        class Opener:
+            def open(self, request: Any, timeout: int) -> Any:
+                sent.append(request)
+                raise urllib.error.HTTPError(
+                    request.full_url,
+                    302,
+                    "Found",
+                    {"Location": "https://blob.example/log"},
+                    None,
+                )
+
+        def urlopen(url: Any, timeout: int) -> Response:
+            sent.append(url)
+            return Response(b"line one\n")
+
+        reader = counter.http_log_reader("secret-token")
+        with (
+            mock.patch.object(
+                counter.urllib.request, "build_opener", return_value=Opener()
+            ),
+            mock.patch.object(counter.urllib.request, "urlopen", urlopen),
+        ):
+            self.assertEqual("line one\n", reader(REPO, 7))
+        self.assertIn("Bearer secret-token", sent[0].get_header("Authorization"))
+        self.assertEqual("https://blob.example/log", sent[1])
+
+    def test_an_unreadable_log_is_none(self) -> None:
+        import urllib.error
+        from unittest import mock
+
+        class Refuses:
+            def open(self, request: Any, timeout: int) -> Any:
+                raise urllib.error.HTTPError(
+                    request.full_url, 404, "Not Found", {}, None
+                )
+
+        class Plain:
+            def open(self, request: Any, timeout: int) -> Response:
+                return Response(b"direct\n")
+
+        class Insecure:
+            def open(self, request: Any, timeout: int) -> Any:
+                raise urllib.error.HTTPError(
+                    request.full_url, 302, "Found", {"Location": "http://x/log"}, None
+                )
+
+        reader = counter.http_log_reader("t")
+        for opener, expected in (
+            (Refuses(), None),
+            (Plain(), "direct\n"),
+            (Insecure(), None),
+        ):
+            with self.subTest(opener=type(opener).__name__):
+                with mock.patch.object(
+                    counter.urllib.request, "build_opener", return_value=opener
+                ):
+                    self.assertEqual(expected, reader(REPO, 1))
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_a_bad_since_or_a_missing_token_fails(self) -> None:
+        from unittest import mock
+
+        for argv, env in (
+            (
+                ["run", "--creator", "b", "--since", "yesterday"],
+                {"L9_SHADOW_TOKEN": "t"},
+            ),
+            (["run", "--creator", "b"], {}),
+        ):
+            with self.subTest(argv=argv):
+                with (
+                    mock.patch.dict("os.environ", env, clear=True),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                ):
+                    self.assertEqual(1, counter.main(argv))
+                self.assertIn("::error title=shadow mismatch counter::", out.getvalue())
+
+    def test_a_scan_prints_and_summarises_the_counts(self) -> None:
+        from unittest import mock
+
+        github = FakeGitHub([], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp, "summary.md")
+            with (
+                mock.patch.dict(
+                    "os.environ",
+                    {"L9_SHADOW_TOKEN": "t", "GITHUB_STEP_SUMMARY": str(summary)},
+                    clear=True,
+                ),
+                mock.patch.object(
+                    counter.nightly_apply, "http_transport", return_value=github
+                ),
+                mock.patch.object(counter, "shadow_repositories", return_value=[REPO]),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(
+                    0, counter.main(["run", "--creator", "bot[bot]", "--run-url", "U"])
+                )
+            self.assertIn("CI-CLASS shadow mismatch count: issue #5", out.getvalue())
+            self.assertIn("issue #5", summary.read_text(encoding="utf-8"))
+        self.assertIn(
+            "| `Quantum-L9/Cursor-Governance` | 0 |", github.issues[0]["body"]
+        )
+
+
+class RenderBoundTests(unittest.TestCase):
+    def test_a_long_run_list_is_cut_and_the_snapshot_kept(self) -> None:
+        records = [
+            {
+                "run": n,
+                "url": f"https://github.com/{REPO}/actions/runs/{46858121610 + n}",
+                "event": "pull_request",
+                "head": "a" * 40,
+                "pr": [n],
+                "created": "2026-12-02T12:00:00Z",
+                "class": "docs",
+                "mode": "shadow",
+                "verdict": "clean",
+                "reasons": [],
+                "repository": REPO,
+            }
+            for n in range(170)
+        ]
+        body = counter.render(records, "now", "U", [REPO])
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        self.assertIn("Run list truncated", body)
+        self.assertEqual(170, len(counter.snapshot_of(body)["runs"]))
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@ means none. Each run gets one verdict.
 | Verdict | Counted | When |
 |---|---|---|
 | `mismatch` | yes | A docs-classed shadow run whose full run **failed** (any job's conclusion is `failure`), or whose full run produced a **finding the lean run would not have produced**. |
-| `unknown` | yes | A docs-classed (or unclassifiable) shadow run whose evidence is missing or unreadable: a job log, a class line, the verification result or the CodeQL verdict. Also when the jobs disagree on the class. Never folded into `clean`. |
+| `unknown` | yes | A docs-classed (or unclassifiable) shadow run whose evidence is missing or unreadable: a job log, a class line, the would-be verdict, the verification result or the CodeQL verdict. Also when the jobs disagree on the class, or a job concluded anything but `success`, `skipped` or `failure` (`timed_out`, `startup_failure`, …): such a run did not complete its full body. Never folded into `clean`. |
 | `clean` | yes | A docs-classed shadow run with none of the above. |
 | `not_docs` | no, listed | A shadow run of another class. |
 | `superseded` | no, listed | A cancelled run, replaced by a newer event on the same pull request (CI-CONCURRENCY, #409). |
@@ -72,9 +72,17 @@ The comparison sources, per job:
 | Source | What lean or short skips | Read from | Mismatch | Unknown |
 |---|---|---|---|---|
 | Every job's conclusion | — | jobs API | any job `failure` | — |
-| `analyze`: repository verification | `Run repository verification contract`, which lean skips | analyze log line `repository verification: <RESULT>` | `<RESULT>` is not `PASS` | no such line |
-| `codeql`: CodeQL analysis and verdict | scope, install, analyze and verdict steps, which short skips | codeql log line `- CodeQL (…): pass: N new result(s)` or `findings: N …` | `N > 0` new results, warnings included, or `findings` | no such line |
+| `analyze`: repository verification | `Run repository verification contract`, which lean skips | analyze log line `repository verification: <RESULT>` | `<RESULT>` is not `PASS`, **and** analyze's would-be lean is `true` | no such line, or no would-be line |
+| `codeql`: CodeQL analysis and verdict | scope, install, analyze and verdict steps, which short skips | codeql log line `- CodeQL (…): pass: N new result(s)` or `findings: N …` | `N > 0` new results (warnings included) or `findings`, **and** codeql's would-be mode is `short` | no such line, or no would-be line |
 | The other seven jobs (gitleaks, pip-audit, npm-audit, no-bytecode, sha-pins, actionlint, Biome) | nothing: they run in full in every mode | jobs API | job `failure` | log unreadable |
+
+The analyze and CodeQL findings follow the would-be verdict. A finding counts
+as a mismatch only where `on` would have skipped the step that produced it. A
+docs change to an analysed-language file is one example: CodeQL's would-be
+mode is `full`, so its results would appear under `on` too and are not a
+mismatch. A missing would-be line makes the run unknown. Before the jobs are
+read, they are matched by the job id their own class line names
+(`CI-CLASS analyze: …`), never by a display name.
 
 The seven jobs that are never lean still count:
 - A failure in any of them is counted as a mismatch, as the master's
@@ -107,7 +115,11 @@ The issue is opened and edited by the nightly App
 ## Exit criterion as read
 
 A repository meets the criterion when **all** of these hold:
-- docs-classed runs (clean + mismatch + unknown) ≥ 10;
+- at least 10 **distinct** clean docs-classed pull requests. The criterion
+  counts pull requests, not runs: a pull request's re-runs and its
+  merge-group run count once, keyed by PR number, or by head when GitHub
+  lists no PR. Mismatches and unknowns from merge-group runs still count
+  against the criterion;
 - at least 48 h between its first and last docs-classed run;
 - mismatches = 0;
 - unknowns = 0.
@@ -144,6 +156,12 @@ tests.
 | a clean docs run | `test_a_clean_docs_run` |
 | a non-docs run not counted | `test_a_non_docs_run_is_listed_and_not_counted` (also superseded and off) |
 | back-read over recorded fixtures | `test_back_read_over_recorded_runs`: the recorded off run is read and dropped; a shadow run is recorded, published and never re-read on the next scan |
+
+Review findings on #413 (Codex) are covered by `ReviewFindingTests`:
+- a job that did not finish is unknown;
+- CodeQL results count as a mismatch only where CodeQL would be short;
+- a missing would-be verdict is unknown;
+- the exit count is distinct pull requests.
 
 There are also tests for:
 - the exit criterion: 10 clean runs over 48 h; one unknown or one mismatch;
