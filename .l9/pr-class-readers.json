@@ -96,6 +96,176 @@
           }
         ]
       }
+    },
+    "Quantum-L9/l9-ci-core": {
+      "verified_at": "56af81c62488a057d18723e079d907355956a72b",
+      "entries": {
+        "AGENTS.md": [
+          {
+            "reader": "tests/workflows/test_org_ci_hygiene_checks.py",
+            "contains": "PIN2_AGENTS = ROOT / \"AGENTS.md\"",
+            "check": "AGENTS.md section-body pins (:264-347)"
+          },
+          {
+            "reader": ".l9/core-repo-policy.json",
+            "contains": "\"AGENTS.md\",",
+            "check": "core-validate's authority documents (make validate)"
+          }
+        ],
+        "AGENTS-ADDENDUM.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "SECURITY.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/ACTIVATION.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/RELEASING.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/actionlint-check.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/biome-check.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/blocking-check-classification.md": [
+          {
+            "reader": "tests/workflows/test_blocking_check_classification.py",
+            "contains": "DOC = ROOT / \"docs\" / \"blocking-check-classification.md\"",
+            "check": "the classification table check (:18)"
+          },
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/codeql-check.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/consumer-lint-test.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/gitleaks-core-rules.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/hygiene-checks.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/nightly-deep-consumer-contract.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/repository-execution-runtime.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/security-checks.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/semgrep-runs-nightly.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/supply-chain.md": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/adr/**": [
+          {
+            "reader": "tests/governance/test_ci_runtime_invariants.py",
+            "contains": "ADR_DIR = ROOT / \"docs\" / \"adr\"",
+            "check": "the ADR invariant witnesses (:39)"
+          },
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/campaigns/**": [
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ],
+        "docs/release/**": [
+          {
+            "reader": "tests/workflows/test_merge_queue_triggers.py",
+            "contains": "RULESET = ROOT / \"docs\" / \"release\" / \"rulesets\" / \"core-main-protection.json\"",
+            "check": "the merge-queue ruleset check (:23)"
+          },
+          {
+            "reader": "tests/repo_execution/test_boundary.py",
+            "contains": "for path in ROOT.rglob(\"*\"):",
+            "check": "the governance-target boundary scan of every non-Markdown file (:145)"
+          },
+          {
+            "reader": "tests/workflows/test_required_check_name.py",
+            "contains": "[\"git\", \"-C\", str(ROOT), \"ls-files\", \"-z\"],",
+            "check": "test_no_live_file_writes_the_literal (:74-110): every tracked file outside DEFINING, HISTORICAL and reports/ must not write the check name"
+          }
+        ]
+      }
     }
   }
 }
