@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 8750bfffc93de7b4a04f453308ef20345b40fefd295467f955701880f9e46da0
+# and issues: write. Analyze steps digest: dea1c87ad145c6020ac6fbfc0122008714977977d2aad480970bbbad19d4cc39
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1656,13 +1656,19 @@ jobs:
           CODEQL: ${{ steps.codeql_install.outputs.executable }}
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
           BASE: ${{ steps.codeql_scope.outputs.base }}
-          REUSED: ${{ steps.codeql_base_reuse.outputs.reused }}
-          SOURCES: ${{ steps.codeql_base_reuse.outputs.source }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
-          reused() { [[ " ${REUSED:-} " == *" $1 "* ]] && [ -s "${out}/base-$1.sarif" ]; }
+          # CODEQL-BASE-REUSE hand-off ("<language>:<run id>" lines), written
+          # only by the reuse step; absent means every base is analysed.
+          SOURCES=""
+          if [ -s "${RUNNER_TEMP}/codeql-base-reused" ]; then
+            SOURCES="$(cat -- "${RUNNER_TEMP}/codeql-base-reused")"
+          fi
+          reused() {
+            [[ " ${SOURCES//$'\n'/ } " == *" $1:"* ]] && [ -s "${out}/base-$1.sarif" ]
+          }
           sides=("head=${PWD}")
           if [ -n "${BASE}" ]; then
             pending=""
@@ -1706,7 +1712,9 @@ jobs:
             for language in ${LANGUAGES}; do
               if reused "${language}"; then
                 run=""
-                for pair in ${SOURCES:-}; do [ "${pair%%:*}" = "${language}" ] && run="${pair#*:}"; done
+                for pair in ${SOURCES}; do
+                  if [ "${pair%%:*}" = "${language}" ]; then run="${pair#*:}"; fi
+                done
                 echo "- CodeQL ${language} base: reused from run ${run:-unknown}" >> "$GITHUB_STEP_SUMMARY"
               else
                 echo "- CodeQL ${language} base: analysed" >> "$GITHUB_STEP_SUMMARY"

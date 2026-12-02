@@ -1798,9 +1798,14 @@ jobs:
           L9_CODEQL_BASE_REUSE: "on"
         run: |
           set -uo pipefail
+          # The hand-off to the analyse step: "<language>:<run id>" per
+          # reused language. Only this step writes it; absent means none.
+          record="${RUNNER_TEMP}/codeql-base-reused"
+          rm -f "${record}"
           none() {
             echo "reused=" >> "$GITHUB_OUTPUT"
             echo "source=" >> "$GITHUB_OUTPUT"
+            rm -f "${record}"
             echo "CodeQL base reuse: none ($1); the base is analysed"
             exit 0
           }
@@ -1824,7 +1829,7 @@ jobs:
           timeout 600 python3 -I "${core}/tools/codeql_base_reuse.py" fetch \
             --workflow "${core}/.github/workflows/org-ci.yml" --base "${BASE}" \
             --languages "${LANGUAGES}" --codeql "${CODEQL}" \
-            --out "${RUNNER_TEMP}/codeql-results" || none "the reuse tool failed"
+            --out "${RUNNER_TEMP}/codeql-results" --record "${record}" || none "the reuse tool failed"
       - name: Analyze with CodeQL (security-extended)
         id: codeql_analyze
         if: steps.pr_class.outputs.codeql != 'short'
@@ -1832,13 +1837,19 @@ jobs:
           CODEQL: ${{ steps.codeql_install.outputs.executable }}
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
           BASE: ${{ steps.codeql_scope.outputs.base }}
-          REUSED: ${{ steps.codeql_base_reuse.outputs.reused }}
-          SOURCES: ${{ steps.codeql_base_reuse.outputs.source }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
-          reused() { [[ " ${REUSED:-} " == *" $1 "* ]] && [ -s "${out}/base-$1.sarif" ]; }
+          # CODEQL-BASE-REUSE hand-off ("<language>:<run id>" lines), written
+          # only by the reuse step; absent means every base is analysed.
+          SOURCES=""
+          if [ -s "${RUNNER_TEMP}/codeql-base-reused" ]; then
+            SOURCES="$(cat -- "${RUNNER_TEMP}/codeql-base-reused")"
+          fi
+          reused() {
+            [[ " ${SOURCES//$'\n'/ } " == *" $1:"* ]] && [ -s "${out}/base-$1.sarif" ]
+          }
           sides=("head=${PWD}")
           if [ -n "${BASE}" ]; then
             pending=""
@@ -1882,7 +1893,9 @@ jobs:
             for language in ${LANGUAGES}; do
               if reused "${language}"; then
                 run=""
-                for pair in ${SOURCES:-}; do [ "${pair%%:*}" = "${language}" ] && run="${pair#*:}"; done
+                for pair in ${SOURCES}; do
+                  if [ "${pair%%:*}" = "${language}" ]; then run="${pair#*:}"; fi
+                done
                 echo "- CodeQL ${language} base: reused from run ${run:-unknown}" >> "$GITHUB_STEP_SUMMARY"
               else
                 echo "- CodeQL ${language} base: analysed" >> "$GITHUB_STEP_SUMMARY"
@@ -1940,7 +1953,7 @@ jobs:
         if: steps.codeql_base_upload.outcome == 'success'
         env:
           LINES: ${{ steps.codeql_base_stage.outputs.lines }}
-        run: cat -- "${LINES}" || true
+        run: cat -- "${LINES}"
       - name: Judge new CodeQL results (blocking at error / high)
         id: codeql_verdict
         if: steps.pr_class.outputs.codeql != 'short'

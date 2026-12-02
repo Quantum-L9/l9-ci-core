@@ -433,6 +433,15 @@ def _cmd_fetch(
         print(f"CodeQL base reuse: none ({error}); the base is analysed")
         reused = []
         sources = {}
+    if args.record:
+        record = Path(args.record)
+        if reused:
+            record.write_text(
+                "".join(f"{lang}:{sources[lang]}\n" for lang in reused),
+                encoding="utf-8",
+            )
+        else:
+            record.unlink(missing_ok=True)
     out(f"reused={' '.join(reused)}")
     out(f"source={' '.join(f'{lang}:{sources[lang]}' for lang in reused)}")
     print(f"CodeQL base reuse: {' '.join(reused) or 'none'}")
@@ -451,6 +460,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     sub.choices["fetch"].add_argument("--languages", required=True)
     sub.choices["fetch"].add_argument("--codeql", required=True)
     sub.choices["fetch"].add_argument("--out", required=True)
+    # The analyse step's hand-off: one "<language>:<run id>" line per reuse.
+    sub.choices["fetch"].add_argument("--record", default="")
     for option in (
         "--languages",
         "--skip",

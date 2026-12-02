@@ -683,6 +683,40 @@ class BaseReuseTests(unittest.TestCase):
         reuse.fetch(self.api(), WORKFLOW, BASE, ["python"], OWN_RUN, sources)
         self.assertEqual({"python": OLD_RUN}, sources)
 
+    def test_the_analyse_step_reads_the_hand_off_record_not_another_step(self) -> None:
+        """The sink copies the analyse step alone, so it may name no other step."""
+        # It may read only steps the nightly sink also carries (scope, install).
+        self.assertNotIn("codeql_base_", yaml.safe_dump(step("codeql_analyze")))
+        script = step("codeql_analyze")["run"]
+        self.assertIn('"${RUNNER_TEMP}/codeql-base-reused"', script)
+        self.assertNotIn("|| true", yaml.safe_dump(job()))
+
+    def test_the_command_records_each_reused_language_and_its_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp, "record")
+            record.write_text("stale:1\n", encoding="utf-8")
+            output = Path(tmp, "out")
+            output.write_text("", encoding="utf-8")
+            reuse.main(
+                [
+                    "fetch",
+                    "--workflow",
+                    str(ORG_CI),
+                    "--base",
+                    BASE,
+                    "--languages",
+                    "python",
+                    "--codeql",
+                    "/nonexistent",
+                    "--out",
+                    tmp,
+                    "--record",
+                    str(record),
+                ],
+                env={"GITHUB_OUTPUT": str(output), reuse.KILL_SWITCH_ENV: "on"},
+            )
+            self.assertFalse(record.exists(), "no reuse leaves no record")
+
     def test_the_kill_switch_reuses_nothing(self) -> None:
         for value in ("off", "", "ON", "1"):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
