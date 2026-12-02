@@ -90,7 +90,7 @@ REFERENCE_GLOBS = (
 CODEQL_TOUCH = (
     (
         "actions",
-        re.compile(r"(?:(^|/)\.github/)|(?:(^|/)action\.ya?ml$)", re.IGNORECASE),
+        re.compile(r"(?:^|/)(?:\.github/|action\.ya?ml$)", re.IGNORECASE),
     ),
     ("python", re.compile(r"\.py[iw]?$", re.IGNORECASE)),
     (
@@ -103,18 +103,38 @@ CODEQL_TOUCH = (
     (
         "ruby",
         re.compile(
-            r"(?:\.(rb|erb|rake|gemspec)$)|(?:(^|/)(Gemfile|Rakefile)(\.lock)?$)",
+            r"(?:\.(?:rb|erb|rake|gemspec)|(?:^|/)(?:Gemfile|Rakefile)(?:\.lock)?)$",
             re.IGNORECASE,
         ),
     ),
     ("java", re.compile(r"\.(java|kt|kts)$", re.IGNORECASE)),
     ("csharp", re.compile(r"\.(cs|cshtml|razor|csproj|sln)$", re.IGNORECASE)),
-    ("rust", re.compile(r"(?:\.rs$)|(?:(^|/)Cargo\.(toml|lock)$)", re.IGNORECASE)),
+    ("rust", re.compile(r"(?:\.rs|(?:^|/)Cargo\.(?:toml|lock))$", re.IGNORECASE)),
 )
-# The JavaScript extractor also reads JSON and YAML; they count only where the
-# repository has JavaScript to analyse.
-CODEQL_JS_DATA = re.compile(r"\.(json|ya?ml|xml|raml)$", re.IGNORECASE)
-CODEQL_JS_SOURCE = re.compile(r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$", re.IGNORECASE)
+# Configuration a language's extractor or security-extended queries read. Each
+# counts only where the repository tracks that language's source, so a doubt
+# runs CodeQL in full without making every data file full elsewhere. Java's
+# Spring Boot actuator and Android manifest queries read .properties, .yml and
+# .xml; C#'s web queries read Web.config / app.config; the JavaScript extractor
+# reads JSON, YAML and XML. Which of these build-mode-none indexes is UNKNOWN,
+# so each counts.
+CODEQL_DATA = (
+    (
+        "javascript",
+        re.compile(r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$", re.IGNORECASE),
+        re.compile(r"\.(json|ya?ml|xml|raml)$", re.IGNORECASE),
+    ),
+    (
+        "java",
+        re.compile(r"\.(java|kt|kts)$", re.IGNORECASE),
+        re.compile(r"\.(properties|xml|ya?ml|gradle|kts)$", re.IGNORECASE),
+    ),
+    (
+        "csharp",
+        re.compile(r"\.(cs|cshtml|razor)$", re.IGNORECASE),
+        re.compile(r"\.(config|xml|json|resx|csproj|props|targets)$", re.IGNORECASE),
+    ),
+)
 
 
 class ClassError(Exception):
@@ -390,14 +410,15 @@ def _irregular(entry: Entry) -> str:
     return ""
 
 
-def _language(path: str, javascript: bool) -> str:
+def _language(path: str, analysed: frozenset[str]) -> str:
     """The CodeQL language a changed path counts as, or ``""``."""
 
     for language, pattern in CODEQL_TOUCH:
         if pattern.search(path):
             return language
-    if javascript and CODEQL_JS_DATA.search(path):
-        return "javascript (data the extractor reads)"
+    for language, _, data in CODEQL_DATA:
+        if language in analysed and data.search(path):
+            return f"{language} (configuration its extractor or queries read)"
     return ""
 
 
@@ -408,9 +429,14 @@ def codeql_decision(root: Path, head: str, entries: Sequence[Entry]) -> tuple[st
         mode = _irregular(entry)
         if mode:
             return "full", f"{entry.path}: mode {mode}"
-    javascript = any(CODEQL_JS_SOURCE.search(path) for path in _tree(root, head))
+    tracked = _tree(root, head)
+    analysed = frozenset(
+        language
+        for language, source, _ in CODEQL_DATA
+        if any(source.search(path) for path in tracked)
+    )
     for entry in entries:
-        language = _language(entry.path, javascript)
+        language = _language(entry.path, analysed)
         if language:
             return "full", f"{entry.path} is {language}"
     return "short", "no analysed-language file changed"

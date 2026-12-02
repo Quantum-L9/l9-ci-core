@@ -357,8 +357,9 @@ This applies in every class, not only docs.
   - `python`: `.py`, `.pyi`, `.pyw`, anywhere, docs included.
   - `javascript`: `.js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte .html .htm .hbs .ejs .njk`. Where the repository tracks any JavaScript or TypeScript source, `.json .yml .yaml .xml .raml` count too.
   - `ruby`: `.rb .erb .rake .gemspec`, `Gemfile`, `Rakefile`.
-  - `java`: `.java .kt .kts`.
-  - `csharp`: `.cs .cshtml .razor .csproj .sln`.
+  - `java`: `.java .kt .kts`. Where the repository tracks Java or Kotlin source, `.properties .xml .yml .yaml .gradle` count too. security-extended's Spring Boot actuator and Android manifest queries read `application.properties`, `application.yml`, `AndroidManifest.xml`, `pom.xml` and `web.xml` (auditor finding on #410).
+  - `csharp`: `.cs .cshtml .razor .csproj .sln`. Where the repository tracks C# source, `.config .xml .json .resx .props .targets` count too. The `cs/web/*` and `cs/empty-password-in-configuration` queries read `Web.config` and `app.config`.
+  - Which of these configuration files the build-mode-none extractors index is UNKNOWN, so each one counts as a doubt.
   - `rust`: `.rs`, `Cargo.toml`, `Cargo.lock`.
 - **What else forces full CodeQL.** Any doubt runs the full CodeQL on head and base, as today:
   - a mode other than `100644` (symlink, executable, submodule);
