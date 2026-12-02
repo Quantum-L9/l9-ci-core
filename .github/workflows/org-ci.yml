@@ -139,14 +139,34 @@ on:
       L9_EXTERNAL_READ_TOKEN:
         description: Read-only token for a declared external checkout owned outside Quantum-L9 (cryptoxdog/IB-Odoo_19). Optional.
         required: false
-# Keyed by repository, revision, and event family so a pull_request evaluation and
-# a push evaluation of the same tree never collapse into one another. Queued, never
-# cancelled: a canonical evaluation of an immutable SHA must complete and stay
-# citable, so a later event cannot revoke an in-flight attestation of that revision.
+# Two concurrency classes (CI-CONCURRENCY, docs/campaigns/ci-core-analyze-01/
+# lanes/CI-CONCURRENCY.md).
+#
+# A direct pull_request run (the ruleset's required run: no `inputs.event`)
+# with a pull-request number: one group per pull request,
+# cancel-in-progress. A newer event on the same pull request (a new head, a
+# reopen, a base retarget or a title/body edit) cancels the older in-flight run,
+# which evaluates a superseded head or a superseded event. Nothing is skipped:
+# the newer run re-evaluates the pull request's current head in full, so the
+# required check on the current head always comes from a run that completed. A
+# cancelled run concludes `cancelled`, never success.
+#
+# A reusable call keeps the caller's event_name, so the resolver identifies it
+# by its required `inputs.event`, and so does this key: a workflow_call from a
+# consumer's pull_request workflow never joins the required run's group and
+# can never cancel it.
+#
+# Every other event (merge_group, workflow_dispatch, any reusable call) keeps the
+# key by repository, revision and event family, and is queued, never cancelled:
+# a merge-queue or push evaluation of an immutable SHA must complete and stay
+# citable. An event that names no pull-request number falls back to that key
+# (fail closed).
 concurrency:
   group: >-
-    l9-core-${{ github.repository }}-${{ github.sha }}-${{ github.event_name }}
-  cancel-in-progress: false
+    ${{ (github.event_name == 'pull_request' && inputs.event == '' && github.event.pull_request.number > 0)
+    && format('l9-core-{0}-pr-{1}', github.repository, github.event.pull_request.number)
+    || format('l9-core-{0}-{1}-{2}', github.repository, github.sha, github.event_name) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && inputs.event == '' && github.event.pull_request.number > 0 }}
 
 permissions:
   contents: read
