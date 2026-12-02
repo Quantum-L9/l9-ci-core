@@ -601,11 +601,19 @@ class KillSwitchTests(ClassifierCase):
         self.assertEqual("full", result.codeql)
         self.assertIn("kill switch", result.reason)
 
-    def test_the_shipped_configuration_opts_no_repository_in(self) -> None:
+    def test_the_shipped_configuration_opts_in_shadow_only(self) -> None:
+        """Shadow opt-in 1 (CI-CLASS spec): Core and Cursor-Governance are in
+        shadow; no repository is `on`, and the kill switch is off."""
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
         self.assertEqual("l9.pr-classes/v1", config["schema"])
         self.assertIs(False, config["kill_switch"])
-        self.assertEqual({}, config["repositories"])
+        self.assertEqual(
+            {
+                "Quantum-L9/Cursor-Governance": "shadow",
+                "Quantum-L9/l9-ci-core": "shadow",
+            },
+            {name: entry["mode"] for name, entry in config["repositories"].items()},
+        )
         pr_class.load_config(CONFIG)
 
     def test_the_shipped_configuration_classes_every_change_code(self) -> None:
@@ -618,15 +626,40 @@ class KillSwitchTests(ClassifierCase):
             with self.subTest(path=path):
                 self.repo.write(path, "changed\n")
                 head = self.repo.commit(path)
-                for repository in (
-                    REPO,
-                    "Quantum-L9/Cursor-Governance",
-                    "Quantum-L9/l9-ci-core",
+                for repository, mode in (
+                    (REPO, "off"),
+                    ("Quantum-L9/Cursor-Governance", "shadow"),
+                    ("Quantum-L9/l9-ci-core", "shadow"),
                 ):
                     result = self.classify(head, config=CONFIG, repository=repository)
-                    self.assert_full(result)
+                    self.assertFalse(result.lean, (repository, path))
                     self.assertEqual("full", result.codeql)
-                    self.assertEqual("off", result.mode)
+                    self.assertEqual(mode, result.mode)
+
+    def test_the_shipped_shadow_entries_class_but_never_act(self) -> None:
+        """A docs path is docs in shadow (would be lean) but runs in full; a
+        declared code-docs path is code (the tests read it)."""
+        cases = (
+            ("Quantum-L9/l9-ci-core", "docs/a-new-note.md", "docs", True),
+            ("Quantum-L9/l9-ci-core", "AGENTS.md", "code", False),
+            ("Quantum-L9/l9-ci-core", "docs/campaigns/x/y.md", "code", False),
+            ("Quantum-L9/Cursor-Governance", "docs/memory/note.md", "docs", True),
+            ("Quantum-L9/Cursor-Governance", "docs/plans/p.plan.md", "code", False),
+            ("Quantum-L9/Cursor-Governance", "CLAUDE.md", "code", False),
+        )
+        for repository, path, expected, would in cases:
+            with self.subTest(repository=repository, path=path):
+                repo_dir = self.tmp / f"r-{abs(hash((repository, path)))}"
+                repo_dir.mkdir()
+                repo = Repo(repo_dir)
+                repo.write(path, "# changed\n")
+                head = repo.commit(path)
+                result = pr_class.classify(
+                    repo.root, CONFIG, repository, "pull_request", repo.base, head
+                )
+                self.assertEqual((expected, "shadow"), (result.pr_class, result.mode))
+                self.assertEqual((False, "full"), (result.lean, result.codeql))
+                self.assertEqual(would, result.would_lean)
 
 
 class CodeqlShortCircuitTests(ClassifierCase):
@@ -1169,6 +1202,54 @@ class ClassStepExecutionTests(unittest.TestCase):
         self.head = payload_head
         self.assertEqual(0, completed.returncode, completed.stderr)
         self.assertEqual("code", values.get("class"))
+
+
+class ShadowRunsEveryStepInFullTests(ClassStepExecutionTests):
+    """Shadow opt-in 1: in shadow every job runs its full body (lean=false,
+    CodeQL full), and the class and the would-be verdict are logged."""
+
+    def test_every_job_runs_full_and_logs_what_on_would_do(self) -> None:
+        self.shim(config=write_config(self.tmp, "shadow"))
+        for job in JOBS:
+            with self.subTest(job=job):
+                summary = self.tmp / "summary"
+                summary.write_text("", encoding="utf-8")
+                completed, values = self.run_step(
+                    PR_CLASS_REPOSITORIES=REPO, PR_CLASS_JOB=job
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                self.assertEqual(
+                    ("docs", "shadow", "false", "full"),
+                    (
+                        values.get("class"),
+                        values.get("mode"),
+                        values.get("lean"),
+                        values.get("codeql"),
+                    ),
+                )
+                self.assertIn(
+                    f"CI-CLASS {job}: shadow: would be lean=true", completed.stdout
+                )
+                line = summary.read_text(encoding="utf-8")
+                self.assertIn(f"- {job}: class=`docs`", line)
+                self.assertIn(
+                    "pr_classes `shadow`; full (shadow: would be not applicable)", line
+                )
+
+    def test_every_lean_gate_reads_lean_or_codeql_which_shadow_keeps_full(
+        self,
+    ) -> None:
+        """No step condition reads the would-be verdict: shadow cannot skip."""
+        text = ORG_CI.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "would",
+            "".join(
+                str(step.get("if", ""))
+                for job in _workflow()["jobs"].values()
+                for step in job.get("steps", [])
+            ),
+        )
+        self.assertIn("steps.pr_class.outputs.lean", text)
 
 
 class SummaryLineTests(unittest.TestCase):

@@ -170,6 +170,9 @@ class Result:
     count: int = 0
     digest: str = ""
     notes: list[str] = dataclasses.field(default_factory=list)
+    #: In shadow only: what ``on`` would have decided. Logged, never acted on.
+    would_lean: bool = False
+    would_codeql: str = ""
 
     def outputs(self) -> dict[str, str]:
         return {
@@ -525,6 +528,15 @@ def classify(
     if policy.mode == "on":
         result.lean = result.pr_class == "docs"
     else:
+        # Shadow: everything runs in full; what `on` would have decided is
+        # recorded beside it, for the shadow canary to compare with the full
+        # run (spec section 8.2).
+        result.would_lean = result.pr_class == "docs"
+        result.would_codeql = result.codeql
+        result.notes.append(
+            f"shadow: would be lean={'true' if result.would_lean else 'false'} "
+            f"codeql={result.would_codeql}; ran full"
+        )
         result.codeql = "full"
         result.codeql_reason = f"shadow: would be {result.codeql_reason}"
     return result
@@ -536,6 +548,9 @@ def summary_line(job: str, result: Result) -> str:
     else:
         acting = result.lean
     effect = "not applicable" if acting else "full"
+    if result.mode == "shadow":
+        would = result.would_codeql == "short" if job == "codeql" else result.would_lean
+        effect += f" (shadow: would be {'not applicable' if would else 'full'})"
     line = (
         f"- {job}: class=`{result.pr_class}` ({_line(result.reason) or 'no reason'}); "
         f"pr_classes `{result.mode}`; {effect}"
