@@ -170,6 +170,9 @@ class Result:
     count: int = 0
     digest: str = ""
     notes: list[str] = dataclasses.field(default_factory=list)
+    #: In shadow only: what ``on`` would have decided. Logged, never acted on.
+    would_lean: bool = False
+    would_codeql: str = ""
 
     def outputs(self) -> dict[str, str]:
         return {
@@ -525,17 +528,38 @@ def classify(
     if policy.mode == "on":
         result.lean = result.pr_class == "docs"
     else:
+        # Shadow: everything runs in full; what `on` would have decided is
+        # recorded beside it, for the shadow canary to compare with the full
+        # run (spec section 8.2).
+        result.would_lean = result.pr_class == "docs"
+        result.would_codeql = result.codeql
+        result.notes.append(
+            f"shadow: would be lean={'true' if result.would_lean else 'false'} "
+            f"codeql={result.would_codeql}; ran full"
+        )
         result.codeql = "full"
         result.codeql_reason = f"shadow: would be {result.codeql_reason}"
     return result
 
 
-def summary_line(job: str, result: Result) -> str:
+#: The jobs whose steps a class can act on: ``analyze`` gates its lean branch
+#: on ``lean``, and ``codeql`` its short step on ``codeql``. Every other job
+#: runs its full body in every mode, so its effect is always ``full``.
+ACTING_JOBS = frozenset({"analyze", "codeql"})
+
+
+def _acts(job: str, lean: bool, codeql: str) -> bool:
     if job == "codeql":
-        acting = result.codeql == "short"
-    else:
-        acting = result.lean
+        return codeql == "short"
+    return job in ACTING_JOBS and lean
+
+
+def summary_line(job: str, result: Result) -> str:
+    acting = _acts(job, result.lean, result.codeql)
     effect = "not applicable" if acting else "full"
+    if result.mode == "shadow":
+        would = _acts(job, result.would_lean, result.would_codeql)
+        effect += f" (shadow: would be {'not applicable' if would else 'full'})"
     line = (
         f"- {job}: class=`{result.pr_class}` ({_line(result.reason) or 'no reason'}); "
         f"pr_classes `{result.mode}`; {effect}"

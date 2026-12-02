@@ -69,9 +69,47 @@ TOKEN_ENV = "L9_NIGHTLY_SINK_TOKEN"
 CATEGORY_PREFIX = "l9-central/"
 # org-ci.yml's CodeQL check publishes one category per language: codeql-<language>.
 CODEQL_PREFIX = "codeql-"
+#: The categories this sink uploads that are not a Semgrep instance, by their
+#: SARIF name (the workflow's nightly-sarif/<name>.sarif). Every other
+#: l9-central category is a Semgrep instance (a language or a consumer pack).
+SINGLE_TOOL_CATEGORIES = frozenset(
+    {"biome", "bandit", "gitleaks", "no-bytecode", "sha-pins", "actionlint"}
+)
+NOT_RUN_CODEQL = (
+    "NOT_RUN codeql-upload {repository}: CodeQL default setup is enabled; "
+    "advanced-configuration uploads are rejected (owner setting)"
+)
+
+
+def category_name(category: str) -> str:
+    """The instance name of an ``l9-central/<name>/`` category, either form.
+
+    The sink uploads ``automationDetails.id`` as ``l9-central/<name>/``. GitHub
+    stores as the category "everything in the string until the last forward
+    slash" (docs: SARIF support, runAutomationDetails), so an alert reads back
+    ``l9-central/<name>`` with no trailing slash. Both spellings name the same
+    instance; anything outside ``l9-central/`` is returned unchanged.
+    """
+    if not category.startswith(CATEGORY_PREFIX):
+        return category
+    name = category[len(CATEGORY_PREFIX) :]
+    return name[:-1] if name.endswith("/") else name
+
+
+def tool_of(name: str) -> str:
+    """The tool that owns an instance name, for the issue's per-tool counts."""
+    if name.startswith(CODEQL_PREFIX):
+        return "CodeQL"
+    if name in SINGLE_TOOL_CATEGORIES:
+        return name
+    return "Semgrep"
+
+
 ISSUE_TITLE = "Nightly findings (Core central scan)"
 ISSUE_MARKER = "<!-- l9-nightly-findings -->"
-SNAPSHOT = re.compile(r"<!-- l9-nightly-snapshot (\{[^}]*\}) -->")
+# One line; the object may nest (per-category baselines), so it runs to the
+# first "} -->", never to the first "}".
+SNAPSHOT = re.compile(r"<!-- l9-nightly-snapshot (\{[^\n]*?\}) -->")
 SNAPSHOT_SCHEMA = "l9.nightly-findings-snapshot/v1"
 #: GitHub refuses an issue body longer than this many characters (HTTP 422).
 ISSUE_BODY_LIMIT = 65_536
@@ -297,6 +335,53 @@ def publish(
             " repository's CodeQL default setup (docs/codeql-check.md)"
         )
     return results
+
+
+def codeql_default_setup(transport: Transport, repository: str) -> str | None:
+    """The repository's CodeQL default-setup state, or None when unreadable.
+
+    ``configured`` or ``not-configured`` (REST: code-scanning/default-setup).
+    Anything else, a refusal included, is None: the caller then keeps today's
+    behaviour and attempts the upload, so an unknown state fails closed.
+    """
+    status, response = transport(
+        "GET", f"/repos/{repository}/code-scanning/default-setup", None
+    )
+    if status != 200 or not isinstance(response, dict):
+        return None
+    state = response.get("state")
+    return state if state in ("configured", "not-configured") else None
+
+
+def skip_default_setup_codeql(
+    transport: Transport,
+    repository: str,
+    files: Mapping[str, Mapping[str, Any]],
+) -> tuple[dict[str, Mapping[str, Any]], list[str]]:
+    """Tonight's files without the CodeQL ones code scanning will refuse.
+
+    Only when the repository's CodeQL default setup reads ``configured``:
+    code scanning rejects "CodeQL analyses from advanced configurations ...
+    when the default setup is enabled" (run 46845785547). The skip is named by
+    a ``NOT_RUN`` line, never a silent pass, and every other category still
+    uploads. An unreadable state skips nothing.
+    """
+    codeql = sorted(name for name in files if name.startswith(CODEQL_PREFIX))
+    if not codeql or codeql_default_setup(transport, repository) != "configured":
+        return dict(files), []
+    kept = {k: v for k, v in files.items() if not k.startswith(CODEQL_PREFIX)}
+    line = NOT_RUN_CODEQL.format(repository=repository)
+    return kept, [f"{line} ({', '.join(codeql)})"]
+
+
+def _summarise(lines: Sequence[str]) -> None:
+    """Print each line and append it to the job summary when there is one."""
+    for line in lines:
+        print(line)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and lines:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write("".join(f"- {line}\n" for line in lines))
 
 
 def retired(
@@ -658,9 +743,144 @@ ADVISORY_CATEGORIES = frozenset({"biome", "bandit"})
 
 
 def advisory_alerts(alerts: Mapping[int, Mapping[str, str]]) -> set[int]:
-    """Alert numbers whose category belongs to an advisory tool."""
-    names = {f"{CATEGORY_PREFIX}{name}/" for name in ADVISORY_CATEGORIES}
-    return {n for n, alert in alerts.items() if alert.get("category") in names}
+    """Alert numbers whose category belongs to an advisory tool.
+
+    Compared by instance name (``category_name``), so the category GitHub
+    reads back without its trailing slash still matches: comparing the
+    uploaded spelling exactly matched no alert, and every bandit and Biome
+    alert was counted as blocking (nightly-sink run 46845785547).
+    """
+    return {
+        n
+        for n, alert in alerts.items()
+        if category_name(str(alert.get("category") or "")) in ADVISORY_CATEGORIES
+    }
+
+
+def _previous_categories(previous: Mapping[str, Any]) -> dict[str, list[int]] | None:
+    """The per-category accepted alerts of a snapshot, or None for an old one.
+
+    A snapshot written before per-category judging has no ``categories`` key.
+    One that has the key but not a ``{name: [alert numbers]}`` object is
+    malformed, and the ratchet fails closed rather than guess a baseline.
+    """
+    if "categories" not in previous:
+        return None
+    raw = previous["categories"]
+    if not isinstance(raw, dict) or not all(
+        isinstance(name, str)
+        and isinstance(numbers, list)
+        and all(isinstance(n, int) and not isinstance(n, bool) for n in numbers)
+        for name, numbers in raw.items()
+    ):
+        raise SinkError(
+            "the previous nightly snapshot's categories are malformed; the "
+            "ratchet cannot judge against an unreadable baseline"
+        )
+    return {name: list(numbers) for name, numbers in raw.items()}
+
+
+#: A judgement: rose, per-category records, baseline names, accepted lists
+#: (None keeps the previous snapshot as the bar).
+Judged = tuple[bool, dict[str, dict[str, Any]], list[str], dict[str, list[int]] | None]
+
+
+def _name_of(current: Mapping[int, Mapping[str, str]], number: int) -> str:
+    return category_name(str(current[number].get("category") or ""))
+
+
+def _tonight_by_category(
+    current: Mapping[int, Mapping[str, str]],
+    now: Set[int],
+    advisory: Set[int],
+    uploaded: Set[str],
+) -> dict[str, list[int]]:
+    """Tonight's counted alerts by category, with clean uploaded categories."""
+    tonight: dict[str, list[int]] = {}
+    for number in sorted(now):
+        tonight.setdefault(_name_of(current, number), []).append(number)
+    advisory_names = {_name_of(current, n) for n in advisory if n in current}
+    for name in uploaded:
+        if name not in ADVISORY_CATEGORIES and name not in advisory_names:
+            tonight.setdefault(name, [])
+    return tonight
+
+
+def _judge_first_night(tonight: Mapping[str, list[int]]) -> Judged:
+    """The repository's first night: every category is recorded, none judged."""
+    categories = {
+        name: {"open": numbers, "previous": None, "rose": False}
+        for name, numbers in tonight.items()
+    }
+    return False, categories, [], {k: list(v) for k, v in tonight.items()}
+
+
+def _judge_held(tonight: Mapping[str, list[int]], held: dict[str, list[int]]) -> Judged:
+    """Per category against a per-category snapshot."""
+    categories: dict[str, dict[str, Any]] = {}
+    baseline: list[str] = []
+    accepted: dict[str, list[int]] = {}
+    for name in sorted(set(tonight) | set(held)):
+        numbers = tonight.get(name, [])
+        if name not in held and tool_of(name) == "Semgrep":
+            # Semgrep ran on every night a snapshot exists for: a Semgrep
+            # category the snapshot does not hold held zero alerts, and its
+            # first alert is a rise, never a first night.
+            held[name] = []
+        if name not in held:
+            baseline.append(name)
+            categories[name] = {"open": numbers, "previous": None, "rose": False}
+            accepted[name] = list(numbers)
+            continue
+        last = held[name]
+        up = len(numbers) > len(last)
+        categories[name] = {"open": numbers, "previous": len(last), "rose": up}
+        accepted[name] = list(last) if up else list(numbers)
+    rose = any(c["rose"] for c in categories.values())
+    return rose, categories, baseline, accepted
+
+
+def _judge_migration(
+    tonight: Mapping[str, list[int]],
+    before: Set[int],
+    current: Mapping[int, Mapping[str, str]],
+    previous_categories: Mapping[int, str],
+) -> Judged:
+    """Once, from a snapshot without per-category baselines."""
+    lookup = dict(previous_categories)
+    for number in before & set(current):
+        lookup.setdefault(number, _name_of(current, number))
+    # An advisory alert the old snapshot accepted (bandit and Biome were
+    # counted before their category matched) is not part of the bar: left in,
+    # it would let a blocking rise hide behind it.
+    bar = {
+        n
+        for n in before
+        if category_name(str(lookup.get(n, ""))) not in ADVISORY_CATEGORIES
+    }
+    # Semgrep was the snapshot's own subject: a Semgrep category is held
+    # whether or not one of its alerts was in it, so no Semgrep instance gets
+    # a first night from the migration.
+    established = {category_name(lookup[n]) for n in bar if n in lookup} | {
+        name for name in tonight if tool_of(name) == "Semgrep"
+    }
+    counted = [n for name in established for n in tonight.get(name, [])]
+    rose = len(counted) > len(bar)
+    categories: dict[str, dict[str, Any]] = {}
+    baseline: list[str] = []
+    for name in sorted(tonight):
+        held = name in established
+        if not held:
+            baseline.append(name)
+        categories[name] = {
+            "open": tonight[name],
+            "previous": None,
+            "rose": rose and held,
+        }
+    # A failed migration keeps the old snapshot as the bar, so the next night
+    # migrates again against the same count.
+    accepted = None if rose else {k: list(v) for k, v in tonight.items()}
+    return rose, categories, baseline, accepted
 
 
 def judge(
@@ -668,26 +888,64 @@ def judge(
     current: Mapping[int, Mapping[str, str]],
     waived: Mapping[int, str],
     advisory: Set[int] = frozenset(),
+    *,
+    uploaded: Set[str] = frozenset(),
+    previous_categories: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
     """New, fixed, still-open and waived alerts, and the ratchet verdict.
 
-    Waived alerts are open in code scanning but are not counted: the ratchet
-    compares tonight's counted alerts with last night's. Advisory alerts are
-    neither counted nor waived: they are listed apart.
+    Waived alerts are open in code scanning but are not counted. Advisory
+    alerts are neither counted nor waived: they are listed apart.
+
+    The ratchet is judged per category (SINK-RATCHET-TOOL-CLASSES). A counted
+    category the previous accepted night did not hold sets its own baseline
+    tonight ("baseline set <name>") and is never judged a rise; a category it
+    did hold fails when its count rises, exactly as the whole-repository count
+    did before. ``uploaded`` names the categories published tonight, so a
+    category that ran clean (no alerts) is recorded and a later alert in it is
+    a rise, not a baseline.
+
+    A snapshot from before per-category judging is migrated once: its
+    categories are the categories of its alerts (``previous_categories``,
+    looked up by the caller for alerts no longer open), and the categories it
+    held are judged together against its count, as before. A category none of
+    its alerts belonged to sets a baseline, except a Semgrep instance: Semgrep
+    ran on every night a snapshot exists for, so every Semgrep category is held
+    (with zero alerts when it had none) and never gets a first night.
     """
     before = set(previous.get("alerts", [])) if previous else set()
     listed = set(current) - set(waived)
     now = listed - set(advisory)
     previous_open = len(before) if previous else None
-    rose = previous_open is not None and len(now) > previous_open
+
+    tonight = _tonight_by_category(current, now, advisory, uploaded)
+    if previous is None:
+        judged = _judge_first_night(tonight)
+    else:
+        held = _previous_categories(previous)
+        if held is not None:
+            judged = _judge_held(tonight, held)
+        else:
+            judged = _judge_migration(
+                tonight, before, current, previous_categories or {}
+            )
+    rose, categories, baseline, accepted_by_category = judged
+
+    if accepted_by_category is None:
+        accepted = sorted(before)
+    else:
+        accepted = sorted({n for v in accepted_by_category.values() for n in v})
     return {
         "new": sorted(now - before) if previous else [],
         "fixed": sorted(before - now),
         "open": sorted(now),
-        # The snapshot the next night compares with: tonight's alerts, unless
-        # the ratchet failed, when the last accepted night stays the bar, so
-        # re-running or waiting a night cannot clear a rise.
-        "accepted": sorted(before) if rose else sorted(now),
+        # The snapshot the next night compares with: tonight's alerts, except
+        # in a category whose ratchet failed, where the last accepted night
+        # stays the bar, so re-running or waiting a night cannot clear a rise.
+        "accepted": accepted,
+        "accepted_categories": accepted_by_category,
+        "categories": categories,
+        "baseline": baseline,
         "waived": dict(sorted(waived.items())),
         "advisory": sorted(listed & set(advisory)),
         "previous_open": previous_open,
@@ -706,9 +964,11 @@ def render(
     run_url: str,
     audit: Mapping[str, Any] = NOT_AUDITED,
     dropped: Mapping[str, int] | None = None,
+    not_run: Sequence[str] = (),
 ) -> str:
     owner = " ".join(owners) if owners else "no CODEOWNERS owner for `*`"
     previous = verdict["previous_open"]
+    counts = _tool_lines(verdict)
     lines = [
         ISSUE_MARKER,
         f"Core's nightly central scan of `{repository}` main (no baseline, whole tree).",
@@ -716,11 +976,16 @@ def render(
         "",
         f"- Owner: {owner}",
         f"- Night: {night}, commit `{commit[:12]}`, run {run_url or 'n/a'}",
-        f"- Semgrep, open in code scanning: **{len(verdict['open'])}**"
-        + ("" if previous is None else f" (previous night {previous})"),
+        *counts,
         f"- New: {len(verdict['new'])} · Fixed: {len(verdict['fixed'])}",
         f"- Waived (central finding-waiver ledger, not counted): {len(verdict['waived'])}",
-        f"- Advisory tools (reported, never counted): {len(verdict.get('advisory', []))}",
+        _advisory_line(verdict, alerts),
+        *(
+            f"- baseline set {name}: {len(verdict['categories'][name]['open'])} "
+            "open, the first night for this tool (recorded, not judged)"
+            for name in verdict.get("baseline", [])
+        ),
+        *(not_run or []),
         f"- Ratchet: **{verdict['ratchet']}**"
         + (" (first night sets the baseline)" if previous is None else ""),
         "",
@@ -728,7 +993,8 @@ def render(
     dependencies: Mapping[str, Any] = verdict.get("dependencies") or {}
     audited = dependencies.get("status", "not_applicable") != "not_applicable"
     if audited:
-        lines[7:7] = [_dependency_count(dependencies)]
+        at = 6 + len(counts)
+        lines[at:at] = [_dependency_count(dependencies)]
     if dropped is not None:
         lines[-1:-1] = _dropped_lines(dropped)
     header = len(lines)
@@ -761,6 +1027,65 @@ def render(
     if len(body) <= ISSUE_BODY_LIMIT:
         return body
     return _bounded(lines[:header], lines[header:], snapshot, repository, run_url)
+
+
+TOOL_ORDER = ("Semgrep", "CodeQL")
+
+
+def _tool_lines(verdict: Mapping[str, Any]) -> list[str]:
+    """One count per counted tool; "Semgrep, open" is Semgrep's count only.
+
+    A tool's previous night is shown when every one of its judged categories
+    has a per-category previous count. The total of every counted tool keeps
+    the whole-repository figure the ratchet used to judge alone.
+    """
+    tools: dict[str, list[str]] = {"Semgrep": []}
+    categories: Mapping[str, Mapping[str, Any]] = verdict.get("categories") or {}
+    for name in sorted(categories):
+        tools.setdefault(tool_of(name), []).append(name)
+    if not categories and verdict["open"]:
+        # A verdict without per-category data: every counted alert is listed
+        # under Semgrep, as before.
+        tools["Semgrep"] = []
+    order = [t for t in TOOL_ORDER if t in tools] + sorted(
+        t for t in tools if t not in TOOL_ORDER
+    )
+    baseline = set(verdict.get("baseline", []))
+    lines = []
+    for tool in order:
+        names = tools[tool]
+        count = (
+            sum(len(categories[n]["open"]) for n in names)
+            if categories
+            else len(verdict["open"])
+        )
+        judged = [n for n in names if n not in baseline]
+        known = [categories[n]["previous"] for n in judged]
+        suffix = ""
+        if judged and all(isinstance(k, int) for k in known):
+            suffix = f" (previous night {sum(known)})"
+        lines.append(f"- {tool}, open in code scanning: **{count}**{suffix}")
+    previous = verdict["previous_open"]
+    lines.append(
+        f"- All counted tools, open in code scanning: **{len(verdict['open'])}**"
+        + ("" if previous is None else f" (previous night {previous})")
+    )
+    return lines
+
+
+def _advisory_line(
+    verdict: Mapping[str, Any], alerts: Mapping[int, Mapping[str, str]]
+) -> str:
+    """Advisory tools, labelled and counted apart from the ratchet."""
+    per: dict[str, int] = {}
+    for number in verdict.get("advisory", []):
+        name = category_name(str(alerts[number].get("category") or ""))
+        per[name] = per.get(name, 0) + 1
+    detail = ", ".join(f"{name} {count}" for name, count in sorted(per.items()))
+    return (
+        f"- Advisory tools (reported, never counted): {len(verdict.get('advisory', []))}"
+        + (f" ({detail})" if detail else "")
+    )
 
 
 def _bounded(
@@ -839,6 +1164,8 @@ def _snapshot_line(night: str, commit: str, verdict: Mapping[str, Any]) -> str:
         "commit": commit,
         "alerts": verdict["accepted"],
     }
+    if verdict.get("accepted_categories") is not None:
+        snapshot["categories"] = verdict["accepted_categories"]
     dependencies = verdict.get("dependencies")
     if dependencies and dependencies["accepted"] is not None:
         snapshot["dependencies"] = dependencies["accepted"]
@@ -948,7 +1275,19 @@ def report(
     owners = codeowners(transport, repository, ref)
     issue = find_issue(transport, repository, creator)
     previous = snapshot_of(str(issue.get("body") or "")) if issue else None
-    verdict = judge(previous, alerts, waived, advisory_alerts(alerts))
+    verdict = judge(
+        previous,
+        alerts,
+        waived,
+        advisory_alerts(alerts),
+        uploaded=frozenset(dropped or {}),
+        previous_categories=_migrated_categories(
+            transport, repository, previous, alerts
+        ),
+    )
+    not_run: list[str] = []
+    if codeql_default_setup(transport, repository) == "configured":
+        not_run.append("- " + NOT_RUN_CODEQL.format(repository=repository))
     dependencies = judge_dependencies(
         previous, audit, waived_dependencies(audit, ledger)
     )
@@ -956,7 +1295,16 @@ def report(
     if dependencies["ratchet"] == "fail":
         verdict["ratchet"] = "fail"
     body = render(
-        repository, commit, owners, alerts, verdict, night, run_url, audit, dropped
+        repository,
+        commit,
+        owners,
+        alerts,
+        verdict,
+        night,
+        run_url,
+        audit,
+        dropped,
+        not_run,
     )
     number = _upsert_issue(transport, repository, issue, body)
     notes = _ratchet_notes(verdict, dependencies)
@@ -976,6 +1324,38 @@ def report(
                 f"({_refusal(status, response)})"
             )
     return {"issue": number, **verdict}
+
+
+def _migrated_categories(
+    transport: Transport,
+    repository: str,
+    previous: Mapping[str, Any] | None,
+    alerts: Mapping[int, Mapping[str, str]],
+) -> dict[int, str] | None:
+    """For a snapshot without per-category baselines, each alert's category.
+
+    Open alerts carry theirs; an alert fixed since is read back by number.
+    An alert that cannot be read fails the night: a migration that guessed a
+    category could turn an established category's rise into a first night.
+    """
+    if previous is None or "categories" in previous:
+        return None
+    found: dict[int, str] = {}
+    for number in sorted(set(previous.get("alerts", []))):
+        if number in alerts:
+            found[number] = alerts[number]["category"]
+            continue
+        status, response = transport(
+            "GET", f"/repos/{repository}/code-scanning/alerts/{int(number)}", None
+        )
+        if status != 200 or not isinstance(response, dict):
+            raise SinkError(
+                f"cannot read code scanning alert {number}, which the previous "
+                f"night's snapshot holds (HTTP {status}); its category is "
+                "needed to migrate the ratchet to per-category baselines"
+            )
+        found[number] = _alert_record(response)["category"]
+    return found
 
 
 def _upsert_issue(
@@ -1065,10 +1445,20 @@ def _ratchet_notes(
     verdict: Mapping[str, Any], dependencies: Mapping[str, Any]
 ) -> list[str]:
     notes = []
-    if verdict["rose"]:
+    risen = [
+        (name, c)
+        for name, c in sorted((verdict.get("categories") or {}).items())
+        if c["rose"] and isinstance(c["previous"], int)
+    ]
+    for name, c in risen:
         notes.append(
-            f"open Semgrep alerts rose from {verdict['previous_open']} to "
-            f"{len(verdict['open'])}"
+            f"open {tool_of(name)} alerts in `{name}` rose from {c['previous']} "
+            f"to {len(c['open'])}"
+        )
+    if verdict["rose"] and not risen:
+        notes.append(
+            f"open alerts of the established tools rose from "
+            f"{verdict['previous_open']} to {len(verdict['open'])}"
         )
     if dependencies["rose"]:
         notes.append(
@@ -1940,7 +2330,12 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         raise SinkError(f"no SARIF files in {args.sarif_dir}")
     tracked = tracked_files(Path(args.workspace))
     transport = _transport(args.repository)
+    files, not_run = skip_default_setup_codeql(transport, args.repository, files)
+    _summarise(not_run)
     retire = retired(open_alerts(transport, args.repository), files)
+    if not_run:
+        # A skipped CodeQL category is not gone: its alerts stay as they are.
+        retire = {k: v for k, v in retire.items() if not k.startswith(CODEQL_PREFIX)}
     results = publish(
         transport,
         args.repository,

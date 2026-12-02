@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 6f9a700fcb8d198b7c2a7c3ce65b9fc04261baf0c73f85e850add689a64c0af2
+# worse. Head steps digest: b59407e413a9e2293fb50d97a4bf6fb3f0fc59507c0a968679b5409f0b9ab27e
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -120,7 +120,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -579,7 +579,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -948,7 +948,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -1134,7 +1134,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -1379,7 +1379,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -1662,7 +1662,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -2107,7 +2107,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -2486,7 +2486,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -3067,7 +3067,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -3489,7 +3489,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 6f9a700fcb8d198b7c2a7c3ce65b9fc04261baf0c73f85e850add689a64c0af2
+          DIGEST: b59407e413a9e2293fb50d97a4bf6fb3f0fc59507c0a968679b5409f0b9ab27e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4300,7 +4300,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 6f9a700fcb8d198b7c2a7c3ce65b9fc04261baf0c73f85e850add689a64c0af2
+          DIGEST: b59407e413a9e2293fb50d97a4bf6fb3f0fc59507c0a968679b5409f0b9ab27e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5121,7 +5121,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 6f9a700fcb8d198b7c2a7c3ce65b9fc04261baf0c73f85e850add689a64c0af2
+          DIGEST: b59407e413a9e2293fb50d97a4bf6fb3f0fc59507c0a968679b5409f0b9ab27e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5253,7 +5253,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -5712,7 +5712,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -6081,7 +6081,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -6267,7 +6267,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -6512,7 +6512,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -6795,7 +6795,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -7147,7 +7147,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -7526,7 +7526,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -8107,7 +8107,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -8529,7 +8529,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
+          DIGEST: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -9340,7 +9340,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
+          DIGEST: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

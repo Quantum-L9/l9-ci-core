@@ -1,5 +1,70 @@
 {
 	"schema": "l9.pr-classes/v1",
 	"kill_switch": false,
-	"repositories": {}
+	"repositories": {
+		"Quantum-L9/Cursor-Governance": {
+			"mode": "shadow",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"code_docs": [
+				"docs/ACCOUNT_FIELDS.md",
+				"docs/CLAUDE_CODE_PRESERVATION_CONTRACT.md",
+				"docs/CLAUDE_SURFACE_PARITY.md",
+				"docs/DEGRADED_MODE_CONTRACT.md",
+				"docs/L9_DISPATCHER.md",
+				"docs/L9_RELEASE.md",
+				"docs/MEMORY_PIPELINE_MAP.md",
+				"docs/NETWORK_POSTURE.md",
+				"docs/rules-frontmatter-archive.yaml",
+				"docs/rules-standard.md",
+				"docs/skills-standard.md",
+				"docs/account-fields/**",
+				"docs/campaigns/**",
+				"docs/decisions/**",
+				"docs/end-session-briefs/**",
+				"docs/evidence/**",
+				"docs/governance/**",
+				"docs/handoffs/**",
+				"docs/plans/**",
+				"environment/program-execution/**",
+				"generated/governance/**"
+			],
+			"test_roots": [
+				"tests/**"
+			]
+		},
+		"Quantum-L9/l9-ci-core": {
+			"mode": "shadow",
+			"docs_allowlist": [
+				"docs/**",
+				"*.md"
+			],
+			"code_docs": [
+				"AGENTS.md",
+				"AGENTS-ADDENDUM.md",
+				"SECURITY.md",
+				"docs/ACTIVATION.md",
+				"docs/RELEASING.md",
+				"docs/actionlint-check.md",
+				"docs/biome-check.md",
+				"docs/blocking-check-classification.md",
+				"docs/codeql-check.md",
+				"docs/consumer-lint-test.md",
+				"docs/gitleaks-core-rules.md",
+				"docs/hygiene-checks.md",
+				"docs/nightly-deep-consumer-contract.md",
+				"docs/repository-execution-runtime.md",
+				"docs/security-checks.md",
+				"docs/semgrep-runs-nightly.md",
+				"docs/supply-chain.md",
+				"docs/adr/**",
+				"docs/campaigns/**",
+				"docs/release/**"
+			],
+			"test_roots": [
+				"tests/**"
+			]
+		}
+	}
 }
