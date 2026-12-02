@@ -104,6 +104,70 @@ Tightenings (a) and (b) narrow this case but do not remove it. The `::notice`
 annotation and the summary table make every pairing visible on the pull
 request.
 
+## 4a. Proposed AGENTS.md §50 amendment (owner decision)
+
+AGENTS.md §50 is an operator decision (record `docs/codeql-check.md`). It
+defines a new result as one the base lacks by its exact `(rule, path,
+primaryLocationLineHash)`. Pass 2 narrows that definition. Amending Core's
+AGENTS.md is the owner's decision, so this pull request does **not** edit
+AGENTS.md or `docs/codeql-check.md`. It is held for the owner because it
+changes what §50 blocks. Codex's review thread on #414 (r4768850250) is left
+open for the owner.
+
+**Proposed append-only section**, verbatim, to be appended to AGENTS.md if the
+owner approves:
+
+> ## 60. A moved CodeQL finding is not a new one (2026-12-02) — amends §50 — campaign ci-core-analyze-01 JUDGE-FINGERPRINT
+>
+> Spec: `docs/campaigns/ci-core-analyze-01/lanes/JUDGE-FINGERPRINT.md`.
+> Evidence: Enrichment.Inference.Engine #488 (run 46848574100).
+>
+> - **§50 "Only new results", as amended.** A head result is first matched
+>   against the base by its exact `(rule, path, primaryLocationLineHash)`,
+>   counted, as before (pass 1). Only what pass 1 leaves unmatched, on both
+>   sides, enters pass 2. There a head result pairs one-to-one with a base
+>   result when all of these hold:
+>   - the same rule, the same path and the same normalised message (link
+>     markup stripped, whitespace collapsed);
+>   - both carry a line hash and a message;
+>   - the same number of codeFlow steps and of relatedLocations;
+>   - the base result's flagged line text no longer exists in the head file.
+>
+>   A paired result is not new. Every other unmatched result is new and is
+>   judged as §50 says: a result moved to another file, one without a hash or
+>   message, and any doubt.
+> - **Never silent.** Every pairing is a `::notice` on the head line ("matched
+>   as moved, not judged new") and a row in the job summary.
+> - **Unchanged.** Where pass 2 pairs nothing, the check's exit status,
+>   annotations and summary are byte for byte §50's
+>   (`PassOneUnchangedTests`).
+> - **Residual.** If in one PR a finding is fixed and a different finding of
+>   the same rule and message appears in the same file, with the same number
+>   of codeFlow steps and relatedLocations, and the fixed finding's line no
+>   longer exists in the head file, pass 2 pairs them and the new finding is
+>   not blocked on the PR; the nightly sink still records it on main.
+>
+> Tests: `tests/workflows/test_org_ci_codeql_job.py` (`MovedResultTests`,
+> `PassOneUnchangedTests`).
+
+The section number is the next free one on main when the owner applies it. §59
+is the highest on main at the time of writing (`d5c03e15` and later), so it is
+§60 if nothing lands first.
+
+**Proposed note for `docs/codeql-check.md`**, to be appended to "Mechanism
+(verified)" after the "Only new results" bullet:
+
+> - **Moved results (2026-12-02, AGENTS.md §60, amends this bullet).** A
+>   result whose code moved and whose line was rewritten gets a new line hash.
+>   A second pass, over what the exact key left unmatched, pairs it one-to-one
+>   with the base result of the same rule, path and message, when the codeFlow
+>   and relatedLocations counts agree and the base line no longer exists in
+>   the head file. A paired result is not new, and is reported as a
+>   `::notice`. Residual: a fixed finding and a different new finding of the
+>   same rule and message in the same file can pair. The nightly sink still
+>   records the new one on main.
+>   Spec: `docs/campaigns/ci-core-analyze-01/lanes/JUDGE-FINGERPRINT.md`.
+
 ## 5. Tests
 
 All in `tests/workflows/test_org_ci_codeql_job.py`. The verdict step runs
@@ -132,6 +196,8 @@ against a real git base commit, so check (b) reads a real file.
 - This spec.
 
 ## Non-goals
+
+- No edit to AGENTS.md or `docs/codeql-check.md` in this pull request (section 4a: owner decision).
 
 - No change to pass 1, to the blocking threshold, or to what counts as error / high.
 - No change to the CI-CLASS steps (#410), the nightly sink, or any other job.
