@@ -1295,6 +1295,33 @@ class SummaryLineTests(unittest.TestCase):
         self.assertIn("not applicable", line)
         self.assertIn("2 path(s), sha256 `aaaaaaaaaaaaaaaa`", line)
 
+    def test_shadow_reports_what_on_would_do_per_job(self) -> None:
+        """In process (the step tests run the classifier in a subprocess)."""
+        result = pr_class.Result(
+            pr_class="docs",
+            mode="shadow",
+            codeql="full",
+            would_lean=True,
+            would_codeql="short",
+        )
+        expected = {
+            "analyze": "full (shadow: would be not applicable)",
+            "codeql": "full (shadow: would be not applicable)",
+            "gitleaks": "full (shadow: would be full)",
+        }
+        for job, effect in expected.items():
+            with self.subTest(job=job):
+                self.assertIn(
+                    f"pr_classes `shadow`; {effect}", pr_class.summary_line(job, result)
+                )
+        code = pr_class.Result(pr_class="code", mode="shadow", would_codeql="full")
+        self.assertIn(
+            "full (shadow: would be full)", pr_class.summary_line("analyze", code)
+        )
+        self.assertIn(
+            "full (shadow: would be full)", pr_class.summary_line("codeql", code)
+        )
+
     def test_globs(self) -> None:
         self.assertTrue(pr_class.glob_regex("docs/**").match("docs/a/b.md"))
         self.assertFalse(pr_class.glob_regex("docs/*.md").match("docs/a/b.md"))
