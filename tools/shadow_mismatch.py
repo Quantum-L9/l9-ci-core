@@ -44,6 +44,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,6 +69,15 @@ READ_TOKEN_ENV = "L9_SHADOW_READ_TOKEN"
 WRITE_TOKEN_ENV = "L9_SHADOW_WRITE_TOKEN"
 CORE = "Quantum-L9/l9-ci-core"
 READ_PREFIX = "/repos/Quantum-L9/"
+#: A GET answered with one of these is retried: 502/503/504 are GitHub's
+#: transient gateway errors, and 0 is nightly_apply's status for a connection
+#: that failed (reset, refused, timed out) or a body that was not JSON.
+#: 4xx is never retried: 401/403/404/422 do not change on a second ask.
+RETRY_STATUSES = frozenset({0, 502, 503, 504})
+#: Seconds slept between attempts: 3 attempts in all, waits of 2 s and 4 s.
+RETRY_BACKOFF = (2, 4)
+RETRY_ATTEMPTS = len(RETRY_BACKOFF) + 1
+Sleep = Callable[[float], None]
 ISSUES_PREFIX = f"/repos/{CORE}/issues"
 WORKFLOW_PATH = ".github/workflows/org-ci.yml"
 EVENTS = ("pull_request", "merge_group")
@@ -112,15 +122,53 @@ class CounterError(Exception):
     """A step that cannot conclude: the run fails rather than report a guess."""
 
 
+def _actions_path(path: str) -> bool:
+    """``/repos/<owner>/<repo>/actions/...``, judged by path segment, not substring."""
+    segments = path.split("?", 1)[0].split("/")
+    return (
+        len(segments) >= 6
+        and segments[:2] == ["", "repos"]
+        and all(segments[2:4])
+        and segments[4] == "actions"
+        and not any(s in (".", "..") for s in segments)
+    )
+
+
 def read_only(transport: Transport) -> Transport:
     """The read path: GET on run, job and log paths only, nothing else."""
 
     def call(method: str, path: str, body: Any) -> tuple[int, Any]:
-        if method != "GET" or "/actions/" not in path:
+        if method != "GET" or not _actions_path(path):
             raise CounterError(
-                f"the read token is for GET /actions/ only: {method} {path}"
+                f"the read token is for GET /repos/<owner>/<repo>/actions/ only: "
+                f"{method} {path}"
             )
         return transport(method, path, body)
+
+    return call
+
+
+def _sleep(sleep: Sleep | None, seconds: float) -> None:
+    """``time.sleep`` looked up at call time, so a test can stand it in."""
+    (sleep or time.sleep)(seconds)
+
+
+def retrying(transport: Transport, sleep: Sleep | None = None) -> Transport:
+    """Retry a GET on a transient failure (RETRY_STATUSES), RETRY_ATTEMPTS in all.
+
+    The last answer is returned as it came, so the caller still fails red and
+    names the run and the status: a run is never skipped or counted as zero.
+    Writes are never retried.
+    """
+
+    def call(method: str, path: str, body: Any) -> tuple[int, Any]:
+        status, response = transport(method, path, body)
+        attempt = 1
+        while method == "GET" and status in RETRY_STATUSES and attempt < RETRY_ATTEMPTS:
+            _sleep(sleep, RETRY_BACKOFF[attempt - 1])
+            attempt += 1
+            status, response = transport(method, path, body)
+        return status, response
 
     return call
 
@@ -402,40 +450,71 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http_log_reader(token: str) -> ReadLog:
+def _read_api_log(
+    token: str, repository: str, job: int
+) -> tuple[str | None, str | None, bool]:
+    """GET the job-log endpoint: (text, redirect location, transient failure)."""
+    request = urllib.request.Request(
+        f"{nightly_apply.API}/repos/{repository}/actions/jobs/{int(job)}/logs",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "l9-ci-core-shadow-mismatch",
+        },
+    )
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(request, timeout=30) as response:
+            return response.read(20_000_000).decode("utf-8", "replace"), None, False
+    except urllib.error.HTTPError as error:
+        if error.code in RETRY_STATUSES:
+            return None, None, True
+        if error.code in (301, 302, 307):
+            return None, error.headers.get("Location"), False
+        return None, None, False
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, None, True
+
+
+def _read_storage_log(location: str) -> tuple[str | None, bool]:
+    """GET the signed storage URL, without the token: (text, transient failure)."""
+    try:
+        with urllib.request.urlopen(location, timeout=60) as response:  # noqa: S310
+            return response.read(20_000_000).decode("utf-8", "replace"), False
+    except urllib.error.HTTPError as error:
+        return None, error.code in RETRY_STATUSES
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, True
+
+
+def _read_log_once(token: str, repository: str, job: int) -> tuple[str | None, bool]:
+    """One read of a job log: (text or None, whether the failure was transient)."""
+    text, location, transient = _read_api_log(token, repository, job)
+    if text is not None or transient:
+        return text, transient
+    if not location or urllib.parse.urlparse(location).scheme != "https":
+        return None, False
+    return _read_storage_log(location)
+
+
+def http_log_reader(token: str, sleep: Sleep | None = None) -> ReadLog:
     """Read a job log: GitHub answers with a redirect to signed storage.
 
     The redirect is followed once, to an https URL, without the token, so the
-    credential never leaves api.github.com. Any failure is None (unreadable).
+    credential never leaves api.github.com. A transient failure (502/503/504
+    or a connection error) is retried as ``retrying`` does. Any failure left is
+    None (unreadable), which makes the run unknown, never clean.
     """
 
     def read(repository: str, job: int) -> str | None:
-        request = urllib.request.Request(
-            f"{nightly_apply.API}/repos/{repository}/actions/jobs/{int(job)}/logs",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "l9-ci-core-shadow-mismatch",
-            },
-        )
-        opener = urllib.request.build_opener(_NoRedirect())
-        try:
-            with opener.open(request, timeout=30) as response:
-                return response.read(20_000_000).decode("utf-8", "replace")
-        except urllib.error.HTTPError as error:
-            location = (
-                error.headers.get("Location") if error.code in (301, 302, 307) else None
-            )
-            if not location or urllib.parse.urlparse(location).scheme != "https":
-                return None
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return None
-        try:
-            with urllib.request.urlopen(location, timeout=60) as response:  # noqa: S310
-                return response.read(20_000_000).decode("utf-8", "replace")
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return None
+        text, transient = _read_log_once(token, repository, job)
+        for wait in RETRY_BACKOFF:
+            if not transient:
+                break
+            _sleep(sleep, wait)
+            text, transient = _read_log_once(token, repository, job)
+        return text
 
     return read
 
@@ -713,8 +792,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # (an empty repository list would mint one for the whole installation).
         if repositories and not read_token:
             raise CounterError(f"{READ_TOKEN_ENV} is not set")
-        read = read_only(nightly_apply.http_transport(read_token, READ_PREFIX))
-        write = nightly_apply.http_transport(write_token, ISSUES_PREFIX)
+        read = read_only(
+            retrying(nightly_apply.http_transport(read_token, READ_PREFIX))
+        )
+        write = retrying(nightly_apply.http_transport(write_token, ISSUES_PREFIX))
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         result = run(
             read,

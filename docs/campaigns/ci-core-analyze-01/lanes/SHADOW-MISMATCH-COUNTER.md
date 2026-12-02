@@ -140,7 +140,10 @@ auditor note a).
 | write | `issues: write` only | `Quantum-L9/l9-ci-core` alone | finding, opening and editing the count issue | `L9_SHADOW_WRITE_TOKEN` |
 
 The tool enforces the split as well:
-- the read transport accepts only `GET` on `/actions/` paths;
+- the read transport accepts only a `GET` whose path is
+  `/repos/<owner>/<repo>/actions/…`. The check is by path segment, not
+  substring, so `/repos/…/issues?q=/actions/` or `/orgs/…/actions/…` is
+  refused;
 - the write transport is bound to `/repos/Quantum-L9/l9-ci-core/issues`;
 - logs are read with the read token.
 
@@ -155,6 +158,32 @@ silent zero. A missing read token while a shadow repository is configured is
 also an error. Granting `actions: read` to the App is an owner setting, and
 nothing here widens it. It is **UNKNOWN** whether the App already holds it.
 The first scheduled run answers that.
+
+## Transient failures (SHADOW-COUNTER-RETRY)
+
+The first scheduled run, 46885940656, failed: job 143477005015 reported
+"cannot list the jobs of Quantum-L9/Cursor-Governance run 46868392134
+(HTTP 502)". Both tokens had minted. One transient GitHub gateway error was
+enough to fail the whole count.
+
+A GET is now retried, through `retrying()` for the API and
+`http_log_reader()` for logs, under these rules:
+
+| Answer | Retried? |
+|---|---|
+| 502, 503, 504 | yes |
+| connection failure (reset, refused, timed out; `nightly_apply` status 0) | yes |
+| 401, 403, 404, 422 and every other 4xx | **no**, it fails at once |
+| any write (`POST`, `PATCH`) | **no** |
+
+- **Attempts:** 3 attempts, waits 2 s and 4 s (`RETRY_BACKOFF = (2, 4)`;
+  `RETRY_ATTEMPTS` is derived from it, so the two cannot drift).
+- **After the last attempt** the last answer is returned unchanged. The caller
+  then fails the run red, naming the run and the status, for example "cannot
+  list the jobs of <repo> run <id> (HTTP 502)". Nothing is published, a run is
+  never skipped, and a count is never zero by omission.
+- **A log that stays unreadable** after its retries is `None`, which makes the
+  run `unknown`, never `clean`.
 
 ## Tests
 
@@ -186,6 +215,15 @@ The token split is covered by `TokenScopeTests`:
 - the read token is `actions: read` only and carries no write permission;
 - the read token is not minted for an empty scope;
 - a missing read token is red, never a silent zero.
+
+The retry is covered by `RetryTests` and `ActionsGuardTests`:
+- a 502 then a 200 succeeds;
+- three 502s fail red, naming the run and the status;
+- a 403 (and 401, 404, 422) fails at once without a retry;
+- 0, 503 and 504 are retried, and a write is never retried;
+- a run whose jobs cannot be read fails the count, with nothing published;
+- log reads retry a 502 and a reset, both before and after the redirect;
+- the `/actions/` guard judges path segments.
 
 There are also tests for:
 - the exit criterion: 10 clean runs over 48 h; one unknown or one mismatch;

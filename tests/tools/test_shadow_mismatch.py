@@ -824,6 +824,217 @@ class TokenScopeTests(unittest.TestCase):
                     self.assertIn(counter.READ_TOKEN_ENV, out.getvalue())
 
 
+class Scripted:
+    """A transport that answers from a script of (status, body), recording calls."""
+
+    def __init__(self, answers: list[tuple[int, Any]]) -> None:
+        self.answers = list(answers)
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+        self.calls.append((method, path))
+        return self.answers.pop(0)
+
+
+JOBS_PATH = f"/repos/{REPO}/actions/runs/46868392134/jobs?per_page=100"
+
+
+class RetryTests(unittest.TestCase):
+    """SHADOW-COUNTER-RETRY: run 46885940656 failed on one GitHub 502."""
+
+    def setUp(self) -> None:
+        self.slept: list[float] = []
+
+    def transport(self, answers: list[tuple[int, Any]]) -> tuple[Scripted, Any]:
+        scripted = Scripted(answers)
+        return scripted, counter.read_only(
+            counter.retrying(scripted, sleep=self.slept.append)
+        )
+
+    def test_a_502_then_a_200_succeeds(self) -> None:
+        scripted, read = self.transport([(502, None), (200, {"jobs": []})])
+        self.assertEqual([], counter.run_jobs(read, REPO, 46868392134))
+        self.assertEqual(2, len(scripted.calls))
+        self.assertEqual([2], self.slept)
+
+    def test_each_transient_status_and_a_reset_is_retried(self) -> None:
+        for status in (0, 502, 503, 504):
+            with self.subTest(status=status):
+                self.slept.clear()
+                scripted, read = self.transport([(status, None), (200, {"jobs": []})])
+                self.assertEqual([], counter.run_jobs(read, REPO, 1))
+                self.assertEqual(2, len(scripted.calls))
+
+    def test_three_502s_fail_red_naming_the_run_and_the_status(self) -> None:
+        scripted, read = self.transport([(502, None)] * 3)
+        with self.assertRaises(counter.CounterError) as caught:
+            counter.run_jobs(read, REPO, 46868392134)
+        self.assertEqual(
+            f"cannot list the jobs of {REPO} run 46868392134 (HTTP 502)",
+            str(caught.exception),
+        )
+        self.assertEqual(3, len(scripted.calls))
+        self.assertEqual([2, 4], self.slept)
+
+    def test_a_4xx_fails_at_once_without_a_retry(self) -> None:
+        for status in (401, 403, 404, 422):
+            with self.subTest(status=status):
+                self.slept.clear()
+                scripted, read = self.transport([(status, None)])
+                with self.assertRaises(counter.CounterError) as caught:
+                    counter.run_jobs(read, REPO, 7)
+                self.assertIn(f"(HTTP {status})", str(caught.exception))
+                self.assertEqual(1, len(scripted.calls))
+                self.assertEqual([], self.slept)
+
+    def test_a_run_whose_jobs_cannot_be_read_fails_the_count_not_zero(self) -> None:
+        github = FakeGitHub([recorded_run(id=46868392134)], recorded_jobs())
+
+        def flaky(method: str, path: str, body: Any) -> tuple[int, Any]:
+            if path.endswith("/jobs?per_page=100"):
+                return 502, None
+            return github(method, path, body)
+
+        with self.assertRaises(counter.CounterError):
+            counter.run(
+                counter.read_only(counter.retrying(flaky, sleep=self.slept.append)),
+                lambda repository, job: None,
+                [REPO],
+                "2026-12-02T00:00:00Z",
+                "bot",
+                "2026-12-02T13:00:00Z",
+                "RUN",
+                write=github,
+            )
+        self.assertEqual([], github.issues, "nothing is published on a failed count")
+
+    def test_writes_are_never_retried(self) -> None:
+        scripted = Scripted([(502, None)])
+        write = counter.retrying(scripted, sleep=self.slept.append)
+        self.assertEqual(502, write("POST", counter.ISSUES_PREFIX, {"b": 1})[0])
+        self.assertEqual(1, len(scripted.calls))
+        self.assertEqual([], self.slept)
+
+    def test_main_reads_and_writes_through_the_retry(self) -> None:
+        from unittest import mock
+
+        answers = {"read": [(502, None)], "write": [(503, None)]}
+        github = FakeGitHub([], [])
+
+        def transport(token: str, prefix: str) -> Any:
+            side = "read" if prefix == counter.READ_PREFIX else "write"
+
+            def call(method: str, path: str, body: Any) -> tuple[int, Any]:
+                if method == "GET" and answers[side]:
+                    return answers[side].pop(0)
+                return github(method, path, body)
+
+            return call
+
+        with (
+            mock.patch.dict(
+                "os.environ",
+                {counter.READ_TOKEN_ENV: "R", counter.WRITE_TOKEN_ENV: "W"},
+                clear=True,
+            ),
+            mock.patch.object(counter.nightly_apply, "http_transport", transport),
+            mock.patch.object(counter.time, "sleep", self.slept.append),
+            mock.patch.object(counter, "shadow_repositories", return_value=[REPO]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(0, counter.main(["run", "--creator", "bot[bot]"]))
+        self.assertEqual({"read": [], "write": []}, answers)
+        self.assertEqual([2, 2], self.slept)
+
+    def test_the_log_reader_retries_a_transient_failure(self) -> None:
+        import urllib.error
+        from unittest import mock
+
+        class Flaky:
+            def __init__(self, failures: list[BaseException]) -> None:
+                self.failures = failures
+                self.calls = 0
+
+            def open(self, request: Any, timeout: int) -> Any:
+                self.calls += 1
+                if self.failures:
+                    raise self.failures.pop(0)
+                return Response(b"log\n")
+
+        def gateway() -> urllib.error.HTTPError:
+            return urllib.error.HTTPError("u", 502, "Bad Gateway", {}, None)
+
+        for failures, expected, calls, slept in (
+            ([gateway()], "log\n", 2, [2]),
+            ([ConnectionResetError("reset")], "log\n", 2, [2]),
+            ([gateway(), gateway(), gateway()], None, 3, [2, 4]),
+            ([urllib.error.HTTPError("u", 403, "Forbidden", {}, None)], None, 1, []),
+        ):
+            with self.subTest(failures=[type(f).__name__ for f in failures]):
+                slept_now: list[float] = []
+                opener = Flaky(list(failures))
+                reader = counter.http_log_reader("t", sleep=slept_now.append)
+                with mock.patch.object(
+                    counter.urllib.request, "build_opener", return_value=opener
+                ):
+                    self.assertEqual(expected, reader(REPO, 1))
+                self.assertEqual(calls, opener.calls)
+                self.assertEqual(slept, slept_now)
+
+    def test_the_redirected_storage_read_is_retried_too(self) -> None:
+        import urllib.error
+        from unittest import mock
+
+        class Redirects:
+            def open(self, request: Any, timeout: int) -> Any:
+                raise urllib.error.HTTPError(
+                    request.full_url, 302, "Found", {"Location": "https://b/log"}, None
+                )
+
+        storage = [urllib.error.HTTPError("u", 503, "Unavailable", {}, None)]
+
+        def urlopen(url: Any, timeout: int) -> Response:
+            if storage:
+                raise storage.pop(0)
+            return Response(b"stored\n")
+
+        reader = counter.http_log_reader("t", sleep=self.slept.append)
+        with (
+            mock.patch.object(
+                counter.urllib.request, "build_opener", return_value=Redirects()
+            ),
+            mock.patch.object(counter.urllib.request, "urlopen", urlopen),
+        ):
+            self.assertEqual("stored\n", reader(REPO, 1))
+        self.assertEqual([2], self.slept)
+
+
+class ActionsGuardTests(unittest.TestCase):
+    """The read guard checks path segments, not a substring (auditor note)."""
+
+    def test_actions_paths_pass_and_look_alikes_do_not(self) -> None:
+        read = counter.read_only(Scripted([(200, {})] * 3))
+        for path in (
+            f"/repos/{REPO}/actions/runs?per_page=100",
+            f"/repos/{REPO}/actions/runs/1/jobs?per_page=100",
+            f"/repos/{REPO}/actions/jobs/2/logs",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(200, read("GET", path, None)[0])
+        for path in (
+            f"/repos/{counter.CORE}/issues?q=/actions/",
+            f"/repos/{counter.CORE}/issues/actions/runs",
+            "/orgs/Quantum-L9/actions/runners",
+            f"/repos/{REPO}/actions",
+            f"/repos/{REPO}/actions/../issues",
+            "/repos//x/actions/runs",
+            "/repos/Quantum-L9/x/y/actions/runs",
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(counter.CounterError):
+                    read("GET", path, None)
+
+
 class RenderBoundTests(unittest.TestCase):
     def test_a_long_run_list_is_cut_and_the_snapshot_kept(self) -> None:
         records = [
