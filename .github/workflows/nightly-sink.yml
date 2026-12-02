@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: dea1c87ad145c6020ac6fbfc0122008714977977d2aad480970bbbad19d4cc39
+# and issues: write. Analyze steps digest: 99ca198b6ee3f26a007014912165a7ef88367fc3bbf20824079a9243c8dad8ce
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1667,7 +1667,8 @@ jobs:
             SOURCES="$(cat -- "${RUNNER_TEMP}/codeql-base-reused")"
           fi
           reused() {
-            [[ " ${SOURCES//$'\n'/ } " == *" $1:"* ]] && [ -s "${out}/base-$1.sarif" ]
+            local language="$1"
+            [[ " ${SOURCES//$'\n'/ } " == *" ${language}:"* ]] && [ -s "${out}/base-${language}.sarif" ]
           }
           sides=("head=${PWD}")
           if [ -n "${BASE}" ]; then

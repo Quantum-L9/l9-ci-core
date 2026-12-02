@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: b274c09541a325aaf7c67fc805559d0ef14fb93af9d011f223ebe9847d49b664
+# worse. Head steps digest: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -1827,8 +1827,9 @@ jobs:
           none() {
             echo "reused=" >> "$GITHUB_OUTPUT"
             echo "source=" >> "$GITHUB_OUTPUT"
+            local reason="$1"
             rm -f "${record}"
-            echo "CodeQL base reuse: none ($1); the base is analysed"
+            echo "CodeQL base reuse: none (${reason}); the base is analysed"
             exit 0
           }
           [ -n "${BASE}" ] || none "no base for this event"
@@ -1847,11 +1848,17 @@ jobs:
             timeout "${REUSE_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
               > "${core}/${file}" || none "Core ${file} is unavailable at ${CORE_SHA}"
           done
+          # The key binds org-ci.yml's git blob sha, read from git itself.
+          blob="$(git -C "${core}" rev-parse "${CORE_SHA}:.github/workflows/org-ci.yml")" \
+            || none "org-ci.yml has no blob at ${CORE_SHA}"
+          version="$(timeout 60 "${CODEQL}" version --format=terse)" || none "CodeQL reports no version"
           echo "core=${core}" >> "$GITHUB_OUTPUT"
-          timeout 600 python3 -I "${core}/tools/codeql_base_reuse.py" fetch \
-            --workflow "${core}/.github/workflows/org-ci.yml" --base "${BASE}" \
-            --languages "${LANGUAGES}" --codeql "${CODEQL}" \
-            --out "${RUNNER_TEMP}/codeql-results" --record "${record}" || none "the reuse tool failed"
+          echo "blob=${blob}" >> "$GITHUB_OUTPUT"
+          # Inputs by environment only; files are fixed names under RUNNER_TEMP.
+          L9_CODEQL_BASE="${BASE}" L9_CODEQL_LANGUAGES="${LANGUAGES}" \
+            L9_CODEQL_WORKFLOW_BLOB="${blob}" L9_CODEQL_VERSION="${version}" \
+            timeout 600 python3 -I "${core}/tools/codeql_base_reuse.py" fetch \
+            || none "the reuse tool failed"
       - name: Analyze with CodeQL (security-extended)
         id: codeql__codeql_analyze
         if: steps.codeql__pr_class.outputs.codeql != 'short'
@@ -1870,7 +1877,8 @@ jobs:
             SOURCES="$(cat -- "${RUNNER_TEMP}/codeql-base-reused")"
           fi
           reused() {
-            [[ " ${SOURCES//$'\n'/ } " == *" $1:"* ]] && [ -s "${out}/base-$1.sarif" ]
+            local language="$1"
+            [[ " ${SOURCES//$'\n'/ } " == *" ${language}:"* ]] && [ -s "${out}/base-${language}.sarif" ]
           }
           sides=("head=${PWD}")
           if [ -n "${BASE}" ]; then
@@ -1939,33 +1947,25 @@ jobs:
           && steps.codeql__codeql_base_reuse.outputs.core != ''
         env:
           CORE: ${{ steps.codeql__codeql_base_reuse.outputs.core }}
-          LANGUAGES: ${{ steps.codeql__codeql_scope.outputs.languages }}
-          BASE: ${{ steps.codeql__codeql_scope.outputs.base }}
-          REUSED: ${{ steps.codeql__codeql_base_reuse.outputs.reused }}
-          RESULTS: ${{ steps.codeql__codeql_analyze.outputs.directory }}
+          L9_CODEQL_WORKFLOW_BLOB: ${{ steps.codeql__codeql_base_reuse.outputs.blob }}
+          L9_CODEQL_LANGUAGES: ${{ steps.codeql__codeql_scope.outputs.languages }}
+          L9_CODEQL_BASE: ${{ steps.codeql__codeql_scope.outputs.base }}
+          L9_CODEQL_SKIP: ${{ steps.codeql__codeql_base_reuse.outputs.reused }}
         run: |
           set -uo pipefail
-          stage="${RUNNER_TEMP}/codeql-base-stage"
-          lines="${RUNNER_TEMP}/codeql-base-lines"
-          rm -rf "${stage}" "${lines}"
-          if ! python3 -I "${CORE}/tools/codeql_base_reuse.py" stage \
-            --workflow "${CORE}/.github/workflows/org-ci.yml" --base "${BASE}" \
-            --languages "${LANGUAGES}" --skip "${REUSED}" --results "${RESULTS}" \
-            --stage "${stage}" --run-id "${GITHUB_RUN_ID}" --lines "${lines}"; then
+          # Inputs by environment only; it writes ${RUNNER_TEMP}/codeql-base-stage
+          # and ${RUNNER_TEMP}/codeql-base-lines and outputs count.
+          if ! python3 -I "${CORE:-}/tools/codeql_base_reuse.py" stage; then
             echo "count=0" >> "$GITHUB_OUTPUT"
             echo "CodeQL base staged: none (the stage tool failed); nothing is published"
-            exit 0
           fi
-          echo "count=$(wc -l < "${lines}")" >> "$GITHUB_OUTPUT"
-          echo "stage=${stage}" >> "$GITHUB_OUTPUT"
-          echo "lines=${lines}" >> "$GITHUB_OUTPUT"
       - name: Upload the analysed base CodeQL result
         id: codeql__codeql_base_upload
         if: steps.codeql__codeql_base_stage.outputs.count != '' && steps.codeql__codeql_base_stage.outputs.count != '0'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-codeql-base-${{ steps.codeql__codeql_scope.outputs.base }}
-          path: ${{ steps.codeql__codeql_base_stage.outputs.stage }}
+          path: ${{ runner.temp }}/codeql-base-stage
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -1974,9 +1974,7 @@ jobs:
         # The provenance lines, printed by this job only after its own upload
         # succeeded. A later run trusts the artifact only through these lines.
         if: steps.codeql__codeql_base_upload.outcome == 'success'
-        env:
-          LINES: ${{ steps.codeql__codeql_base_stage.outputs.lines }}
-        run: cat -- "${LINES}"
+        run: cat -- "${RUNNER_TEMP}/codeql-base-lines"
       - name: Judge new CodeQL results (blocking at error / high)
         id: codeql__codeql_verdict
         if: steps.codeql__pr_class.outputs.codeql != 'short'
@@ -3532,7 +3530,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: b274c09541a325aaf7c67fc805559d0ef14fb93af9d011f223ebe9847d49b664
+          DIGEST: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4343,7 +4341,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: b274c09541a325aaf7c67fc805559d0ef14fb93af9d011f223ebe9847d49b664
+          DIGEST: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5164,7 +5162,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: b274c09541a325aaf7c67fc805559d0ef14fb93af9d011f223ebe9847d49b664
+          DIGEST: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

@@ -448,6 +448,7 @@ import http.server  # noqa: E402
 import importlib.util  # noqa: E402
 import io  # noqa: E402
 import threading  # noqa: E402
+from unittest import mock  # noqa: E402
 import zipfile  # noqa: E402
 
 
@@ -455,7 +456,8 @@ def _reuse_module() -> Any:
     spec = importlib.util.spec_from_file_location(
         "codeql_base_reuse", ROOT / "tools" / "codeql_base_reuse.py"
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -465,6 +467,10 @@ reuse = _reuse_module()
 WORKFLOW = ORG_CI.read_text(encoding="utf-8")
 FIXTURE = ROOT / "tests" / "fixtures" / "codeql-base-reuse" / "base-python.sarif"
 BASE = "b" * 40
+# org-ci.yml's git blob sha, as the reuse step takes it from git.
+BLOB = subprocess.run(
+    ["git", "hash-object", str(ORG_CI)], capture_output=True, text=True, check=True
+).stdout.strip()
 OWN_RUN, OLD_RUN, WORKFLOW_ID = 900, 800, 346276019
 OLD_HEAD = "c" * 40
 CODEQL_JOB_ID, ARTIFACT_ID, ANALYZE_JOB_ID = 7001, 5001, 7002
@@ -496,6 +502,31 @@ def zipped(members: dict[str, bytes]) -> bytes:
 
 def log_line(key: str, digest: str, run: int = OLD_RUN, head: str = OLD_HEAD) -> str:
     return f"2026-12-02T03:25:11.1234567Z {reuse.MARKER} key={key} sha256={digest} run={run} head={head}"
+
+
+def cli(command: str, temp: Path, **overrides: str) -> tuple[int, str]:
+    """Run the tool's CLI as the workflow does: inputs by env, files under temp."""
+    workflows = temp / reuse.CORE_DIR / ".github" / "workflows"
+    workflows.mkdir(parents=True, exist_ok=True)
+    (workflows / "org-ci.yml").write_text(WORKFLOW, encoding="utf-8")
+    output = temp / "github-output"
+    output.write_text("", encoding="utf-8")
+    env = {
+        "RUNNER_TEMP": str(temp),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_API_URL": "http://127.0.0.1:9",
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "GITHUB_TOKEN": "t",
+        "GITHUB_RUN_ID": str(OWN_RUN),
+        "L9_CODEQL_BASE": BASE,
+        "L9_CODEQL_LANGUAGES": "python",
+        "L9_CODEQL_WORKFLOW_BLOB": BLOB,
+        "L9_CODEQL_VERSION": reuse.bundle(WORKFLOW)[0],
+        reuse.KILL_SWITCH_ENV: "on",
+        **overrides,
+    }
+    status = reuse.main([command], env=env)
+    return status, output.read_text(encoding="utf-8")
 
 
 class FakeApi:
@@ -571,7 +602,7 @@ class BaseReuseTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.data = FIXTURE.read_bytes()
-        self.key = reuse.key(WORKFLOW, BASE, "python")
+        self.key = reuse.key(WORKFLOW, BLOB, BASE, "python")
         self.digest = hashlib.sha256(self.data).hexdigest()
 
     def api(self, **overrides: Any) -> FakeApi:
@@ -590,7 +621,7 @@ class BaseReuseTests(unittest.TestCase):
     def fetch(
         self, api: FakeApi, workflow: str = WORKFLOW, language: str = "python"
     ) -> dict[str, bytes]:
-        return reuse.fetch(api, workflow, BASE, [language], OWN_RUN)
+        return reuse.fetch(api, workflow, BLOB, BASE, [language], OWN_RUN)
 
     def test_a_hit_with_every_key_part_equal_reuses_the_exact_bytes(self) -> None:
         self.assertEqual({"python": self.data}, self.fetch(self.api()))
@@ -598,41 +629,47 @@ class BaseReuseTests(unittest.TestCase):
     def test_any_key_part_different_is_a_different_key(self) -> None:
         version, checksum = reuse.bundle(WORKFLOW)
         variants = {
-            "base": reuse.key(WORKFLOW, "e" * 40, "python"),
-            "language": reuse.key(WORKFLOW, BASE, "javascript"),
+            "base": reuse.key(WORKFLOW, BLOB, "e" * 40, "python"),
+            "language": reuse.key(WORKFLOW, BLOB, BASE, "javascript"),
             "bundle version": reuse.key(
                 WORKFLOW.replace(
                     f'CODEQL_VERSION="{version}"', 'CODEQL_VERSION="9.9.9"'
                 ),
+                BLOB,
                 BASE,
                 "python",
             ),
             "bundle checksum": reuse.key(
-                WORKFLOW.replace(checksum, "0" * 64), BASE, "python"
+                WORKFLOW.replace(checksum, "0" * 64), BLOB, BASE, "python"
             ),
             # Any byte of the workflow file: its git blob sha is in the key.
-            "workflow blob": reuse.key(WORKFLOW + "# moved\n", BASE, "python"),
+            "workflow blob": reuse.key(WORKFLOW, "f" * 40, BASE, "python"),
         }
         for part, other in variants.items():
             with self.subTest(part=part):
                 self.assertNotEqual(self.key, other)
         self.assertIn("security-extended.qls", reuse.SUITE)
 
-    def test_the_workflow_blob_is_git_s_own_blob_sha(self) -> None:
+    def test_the_workflow_blob_comes_from_git_and_must_be_an_object_id(self) -> None:
+        script = step("codeql_base_reuse")["run"]
+        self.assertIn(
+            'git -C "${core}" rev-parse "${CORE_SHA}:.github/workflows/org-ci.yml"',
+            script,
+        )
+        self.assertIn('L9_CODEQL_WORKFLOW_BLOB="${blob}"', script)
+        for bad in ("", "f" * 39, "F" * 40, "../org-ci.yml"):
+            with self.subTest(blob=bad), self.assertRaises(reuse.ReuseError):
+                reuse.key(WORKFLOW, bad, BASE, "python")
+
+    def test_an_installed_codeql_other_than_the_pin_reuses_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "f").write_text(WORKFLOW, encoding="utf-8")
-            expected = subprocess.run(
-                ["git", "hash-object", str(Path(tmp, "f"))],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-        self.assertEqual(expected, reuse.workflow_blob(WORKFLOW))
+            status, output = cli("fetch", Path(tmp), L9_CODEQL_VERSION="1.0.0")
+        self.assertEqual((0, "reused=\nsource=\n"), (status, output))
 
     def test_a_stale_bundle_key_is_analysed(self) -> None:
         """A result keyed under an older bundle is never found under the new one."""
         old_bundle = WORKFLOW.replace(reuse.bundle(WORKFLOW)[0], "2.27.4")
-        stale = reuse.key(old_bundle, BASE, "python")
+        stale = reuse.key(old_bundle, BLOB, BASE, "python")
         api = self.api(
             log=log_line(stale, self.digest),
             archive=zipped({f"{stale}.sarif": self.data}),
@@ -680,7 +717,7 @@ class BaseReuseTests(unittest.TestCase):
 
     def test_the_source_run_is_reported_per_language(self) -> None:
         sources: dict[str, int] = {}
-        reuse.fetch(self.api(), WORKFLOW, BASE, ["python"], OWN_RUN, sources)
+        reuse.fetch(self.api(), WORKFLOW, BLOB, BASE, ["python"], OWN_RUN, sources)
         self.assertEqual({"python": OLD_RUN}, sources)
 
     def test_the_analyse_step_reads_the_hand_off_record_not_another_step(self) -> None:
@@ -692,56 +729,56 @@ class BaseReuseTests(unittest.TestCase):
         self.assertNotIn("|| true", yaml.safe_dump(job()))
 
     def test_the_command_records_each_reused_language_and_its_run(self) -> None:
+        fake = self.api()
         with tempfile.TemporaryDirectory() as tmp:
-            record = Path(tmp, "record")
-            record.write_text("stale:1\n", encoding="utf-8")
-            output = Path(tmp, "out")
-            output.write_text("", encoding="utf-8")
-            reuse.main(
-                [
-                    "fetch",
-                    "--workflow",
-                    str(ORG_CI),
-                    "--base",
-                    BASE,
-                    "--languages",
-                    "python",
-                    "--codeql",
-                    "/nonexistent",
-                    "--out",
-                    tmp,
-                    "--record",
-                    str(record),
-                ],
-                env={"GITHUB_OUTPUT": str(output), reuse.KILL_SWITCH_ENV: "on"},
+            temp = Path(tmp)
+            (temp / reuse.RECORD_FILE).write_text("stale:1\n", encoding="utf-8")
+            with mock.patch.object(reuse, "Api", lambda *_: fake):
+                status, output = cli("fetch", temp)
+            record = (temp / reuse.RECORD_FILE).read_text(encoding="utf-8")
+            reused = (temp / reuse.RESULTS_DIR / "base-python.sarif").read_bytes()
+        self.assertEqual(0, status)
+        self.assertEqual(f"reused=python\nsource=python:{OLD_RUN}\n", output)
+        self.assertEqual(f"python:{OLD_RUN}\n", record)
+        self.assertEqual(self.data, reused)
+
+    def test_a_failed_fetch_leaves_no_record(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            (temp / reuse.RECORD_FILE).write_text("stale:1\n", encoding="utf-8")
+            status, output = cli("fetch", temp)  # the API is unreachable
+            self.assertFalse((temp / reuse.RECORD_FILE).exists())
+        self.assertEqual((0, "reused=\nsource=\n"), (status, output))
+
+    def test_the_stage_command_stages_under_the_key_and_writes_the_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            (temp / reuse.RESULTS_DIR).mkdir()
+            (temp / reuse.RESULTS_DIR / "base-python.sarif").write_bytes(self.data)
+            status, output = cli(
+                "stage",
+                temp,
+                GITHUB_RUN_ID=str(OLD_RUN),
+                GITHUB_SHA=OLD_HEAD,
+                GITHUB_EVENT_NAME="merge_group",
             )
-            self.assertFalse(record.exists(), "no reuse leaves no record")
+            staged = sorted(p.name for p in (temp / reuse.STAGE_DIR).iterdir())
+            lines = (temp / reuse.LINES_FILE).read_text(encoding="utf-8")
+        self.assertEqual((0, "count=1\n"), (status, output))
+        self.assertEqual([f"{self.key}.sarif"], staged)
+        self.assertEqual(
+            log_line(self.key, self.digest).split("Z ", 1)[1] + "\n", lines
+        )
 
     def test_the_kill_switch_reuses_nothing(self) -> None:
+        fake = self.api()
         for value in ("off", "", "ON", "1"):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
-                output = Path(tmp, "out")
-                output.write_text("", encoding="utf-8")
-                status = reuse.main(
-                    [
-                        "fetch",
-                        "--workflow",
-                        str(ORG_CI),
-                        "--base",
-                        BASE,
-                        "--languages",
-                        "python",
-                        "--codeql",
-                        "codeql",
-                        "--out",
-                        tmp,
-                    ],
-                    env={"GITHUB_OUTPUT": str(output), reuse.KILL_SWITCH_ENV: value},
-                )
-                self.assertEqual(0, status)
-                self.assertEqual(
-                    "reused=\nsource=\n", output.read_text(encoding="utf-8")
-                )
+                with mock.patch.object(reuse, "Api", lambda *_: fake):
+                    status, output = cli(
+                        "fetch", Path(tmp), **{reuse.KILL_SWITCH_ENV: value}
+                    )
+                self.assertEqual((0, "reused=\nsource=\n"), (status, output))
         step_env = step("codeql_base_reuse")["env"]
         self.assertEqual("on", step_env[reuse.KILL_SWITCH_ENV])
         with tempfile.TemporaryDirectory() as tmp:
@@ -841,34 +878,21 @@ class BaseReuseTests(unittest.TestCase):
         for path in ("actions/runs/800", "/jobs?", "/logs", "/zip"):
             with self.subTest(failing=path):
                 self.assertEqual({}, self.fetch(self.api(fail=path)))
-        with self.assertRaises(reuse.ReuseError):
-            self.fetch(self.api(fail="actions/runs/900"))
-        with self.assertRaises(reuse.ReuseError):
-            self.fetch(self.api(fail="actions/artifacts?name="))
+        for path in ("actions/runs/900", "actions/artifacts?name="):
+            failing = self.api(fail=path)
+            with self.subTest(failing=path), self.assertRaises(reuse.ReuseError):
+                self.fetch(failing)
 
     def test_the_command_never_fails_and_reports_no_reuse_on_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp, "out")
-            output.write_text("", encoding="utf-8")
-            status = reuse.main(
-                [
-                    "fetch",
-                    "--workflow",
-                    str(ORG_CI),
-                    "--base",
-                    BASE,
-                    "--languages",
-                    "python",
-                    "--codeql",
-                    "/nonexistent/codeql",
-                    "--out",
-                    tmp,
-                ],
-                env={"GITHUB_OUTPUT": str(output), reuse.KILL_SWITCH_ENV: "on"},
-            )
-            self.assertEqual(0, status)
-            self.assertEqual("reused=\nsource=\n", output.read_text(encoding="utf-8"))
-            self.assertFalse(Path(tmp, "base-python.sarif").exists())
+        for broken in (
+            {"RUNNER_TEMP": ""},
+            {"L9_CODEQL_LANGUAGES": "../x"},
+            {"L9_CODEQL_BASE": "main"},
+            {},
+        ):
+            with self.subTest(env=broken), tempfile.TemporaryDirectory() as tmp:
+                status, output = cli("fetch", Path(tmp), **broken)
+                self.assertEqual((0, "reused=\nsource=\n"), (status, output))
 
     def test_staged_lines_round_trip_and_skip_reused_or_unreadable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -878,6 +902,7 @@ class BaseReuseTests(unittest.TestCase):
             (results / "base-actions.sarif").write_bytes(b"not json")
             lines = reuse.stage(
                 WORKFLOW,
+                BLOB,
                 BASE,
                 ["python", "actions", "javascript"],
                 ["javascript"],
@@ -921,7 +946,7 @@ class BaseReuseTests(unittest.TestCase):
                 (directory / "head-python.sarif").write_text(head, encoding="utf-8")
             (analysed / "base-python.sarif").write_bytes(self.data)
             [line] = reuse.stage(
-                WORKFLOW, BASE, ["python"], [], analysed, stage, OLD_RUN, OLD_HEAD
+                WORKFLOW, BLOB, BASE, ["python"], [], analysed, stage, OLD_RUN, OLD_HEAD
             )
             api = self.api(
                 log=f"2026-12-02T03:25:11.1Z {line}",
@@ -1035,9 +1060,7 @@ class BaseReuseWiringTests(unittest.TestCase):
                         "BASE": "",
                         "CORE_SHA": "x",
                         "CORE": "/nonexistent",
-                        "LANGUAGES": "python",
-                        "REUSED": "",
-                        "RESULTS": tmp,
+                        "L9_CODEQL_LANGUAGES": "python",
                         "GITHUB_RUN_ID": "1",
                     },
                 )

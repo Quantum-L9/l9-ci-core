@@ -21,6 +21,11 @@ jobs:
   call:
     name: Default-branch push
     if: github.ref_name == github.event.repository.default_branch
+    # A caller grants what its callee's jobs request: org-ci's codeql job reads
+    # an earlier run of the workflow to verify a base result (CODEQL-BASE-REUSE).
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/org-ci.yml
     with:
       event: push

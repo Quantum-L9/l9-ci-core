@@ -15,45 +15,45 @@ use that job's Actions runtime token to upload artifacts, and can add workflows
 of its own. So neither an Actions cache nor an artifact name proves anything.
 A base result is reused only when all of these hold:
 
-1. the artifact's run has the same ``workflow_id`` as this run (GitHub assigns
-   it to Core's required workflow; a workflow a pull request adds gets another);
-2. that run has exactly one job named ``CodeQL`` and it concluded ``success``;
-3. that job's own log carries, at the start of a line, exactly one
-   ``L9-CODEQL-BASE v1`` line for the key, naming that run's id and head sha
-   (a commit cannot contain its own hash and a run id does not exist before the
-   run, so repository content the job reads cannot forge the line);
+1. the artifact's run has the same ``workflow_id`` as this run, an event in
+   ``SOURCE_EVENTS``, and this repository as its head repository (no fork);
+2. that run has exactly one job named ``CodeQL``, of that run, which concluded
+   ``success``, and its base-analysis step concluded ``success``;
+3. that job's own log (fetched by job id) carries, at the start of a line,
+   exactly one ``L9-CODEQL-BASE v1`` line for the key, naming that run's id and
+   head sha (a commit cannot contain its own hash and a run id does not exist
+   before the run, so repository content the job reads cannot forge the line);
 4. the artifact's member for the key hashes to the logged sha256 and is a SARIF
    document.
 
-The key binds the base sha, the CodeQL bundle version and checksum, the
-language, the query suite, and the digest of the analyse step's script, all
-read from org-ci.yml at the workflow's own revision.
+The key binds the base sha, the CodeQL bundle version and checksum (read from
+org-ci.yml at the workflow's own revision), the language, the query suite, and
+org-ci.yml's git blob sha, which the step takes from git itself.
 
-    codeql_base_reuse.py key     --workflow F --base SHA --language L
-    codeql_base_reuse.py fetch   --workflow F --base SHA --languages "L ..." \\
-                                 --codeql EXE --out DIR    (prints reused=...)
-    codeql_base_reuse.py stage   --workflow F --base SHA --languages "L ..." \\
-                                 --skip "L ..." --results DIR --stage DIR \\
-                                 --run-id ID --head SHA --lines FILE
+Every input is the environment, never argv, and every file is a fixed name
+under ``RUNNER_TEMP`` (as ``tools/pr_class.py`` does):
+
+    codeql_base_reuse.py fetch   # L9_CODEQL_BASE, L9_CODEQL_LANGUAGES,
+                                 # L9_CODEQL_WORKFLOW_BLOB, L9_CODEQL_VERSION
+    codeql_base_reuse.py stage   # L9_CODEQL_BASE, L9_CODEQL_LANGUAGES,
+                                 # L9_CODEQL_WORKFLOW_BLOB, L9_CODEQL_SKIP
 
 ``fetch`` never fails: any error reuses nothing and the base is analysed.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import io
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +77,17 @@ MAX_CANDIDATES = 5
 MAX_LOG_BYTES = 64 * 1024 * 1024
 MAX_ZIP_BYTES = 64 * 1024 * 1024
 TIMEOUT_S = 30
+#: The languages org-ci's scope step can name; a path component is one of these.
+LANGUAGES = frozenset(
+    {"actions", "python", "javascript", "ruby", "java", "csharp", "rust"}
+)
+# Fixed file names under RUNNER_TEMP (no path ever comes from an argument).
+CORE_DIR = "l9-ci-core-codeql-reuse"
+WORKFLOW_PATH = ".github/workflows/org-ci.yml"
+RESULTS_DIR = "codeql-results"
+RECORD_FILE = "codeql-base-reused"
+STAGE_DIR = "codeql-base-stage"
+LINES_FILE = "codeql-base-lines"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 # A runner log line: an ISO timestamp, one space, then the step's own output.
@@ -94,18 +105,43 @@ class ReuseError(Exception):
 # --------------------------------------------------------------------------- key
 
 
+def _job_lines(workflow: str, name: str) -> list[str]:
+    """The lines of one top-level job of org-ci.yml (two-space-indented key)."""
+    lines = workflow.splitlines()
+    try:
+        start = lines.index(f"  {name}:") + 1
+    except ValueError as error:
+        raise ReuseError(f"org-ci.yml has no {name} job") from error
+    end = start
+    while end < len(lines):
+        line = lines[end]
+        if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+            break
+        end += 1
+    return lines[start:end]
+
+
 def _step_block(workflow: str, identifier: str) -> str:
     """The text of the org-ci.yml codeql job step with this id."""
-    job = re.search(r"(?ms)^  codeql:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow)
-    if job is None:
-        raise ReuseError("org-ci.yml has no codeql job")
-    steps = re.split(r"(?m)^(?= {6}- )", job.group(1))
-    found = [
-        s for s in steps if re.search(rf"(?m)^ {{8}}id: {re.escape(identifier)}$", s)
-    ]
+    steps: list[list[str]] = []
+    for line in _job_lines(workflow, "codeql"):
+        if line.startswith("      - "):
+            steps.append([])
+        if steps:
+            steps[-1].append(line)
+    wanted = f"        id: {identifier}"
+    found = [s for s in steps if wanted in s]
     if len(found) != 1:
         raise ReuseError(f"the codeql job has no single {identifier!r} step")
-    return found[0]
+    return "\n".join(found[0]) + "\n"
+
+
+def language_of(value: str) -> str:
+    """``value`` as one of the known CodeQL languages, else refuse."""
+    for language in sorted(LANGUAGES):
+        if value == language:
+            return language
+    raise ReuseError(f"not a CodeQL language: {value!r}")
 
 
 def bundle(workflow: str) -> tuple[str, str]:
@@ -120,19 +156,13 @@ def bundle(workflow: str) -> tuple[str, str]:
     return version[0], checksum[0]
 
 
-def workflow_blob(workflow: str) -> str:
-    """The git blob sha of org-ci.yml at the workflow's own revision."""
-    data = workflow.encode("utf-8")
-    return hashlib.sha1(
-        b"blob %d\0" % len(data) + data, usedforsecurity=False
-    ).hexdigest()
-
-
-def key(workflow: str, base: str, language: str) -> str:
+def key(workflow: str, blob: str, base: str, language: str) -> str:
+    """The reuse key; ``blob`` is org-ci.yml's git blob sha, as git reports it."""
     if not SHA.match(base):
         raise ReuseError("the base is not a full commit sha")
-    if not re.fullmatch(r"[a-z]+", language):
-        raise ReuseError(f"not a CodeQL language: {language!r}")
+    if not SHA.match(blob):
+        raise ReuseError("the workflow blob is not a full git object id")
+    language = language_of(language)
     version, checksum = bundle(workflow)
     document = {
         "schema": SCHEMA,
@@ -141,7 +171,7 @@ def key(workflow: str, base: str, language: str) -> str:
         "bundle_sha256": checksum,
         "language": language,
         "suite": SUITE.format(language=language),
-        "workflow_blob": workflow_blob(workflow),
+        "workflow_blob": blob,
     }
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -181,7 +211,7 @@ class Api:
                 # The signed download URL needs no credential: never forward it.
                 return self._open(location, {}, limit)
             raise ReuseError(f"GitHub API {error.code} for {url}") from error
-        except (urllib.error.URLError, OSError, TimeoutError) as error:
+        except OSError as error:  # URLError and TimeoutError are OSErrors
             raise ReuseError(f"GitHub API unreachable: {error}") from error
         if len(data) > limit:
             raise ReuseError(f"response over {limit} bytes: {url}")
@@ -240,13 +270,8 @@ def is_sarif(data: bytes) -> bool:
     )
 
 
-def verify_candidate(
-    api: Api, artifact: Mapping[str, Any], workflow_id: int, wanted: Mapping[str, str]
-) -> dict[str, bytes]:
-    """language -> SARIF bytes for every wanted key this artifact proves."""
-    if artifact.get("expired"):
-        raise ReuseError("artifact expired")
-    run_id = int(artifact.get("workflow_run", {}).get("id", 0))
+def _source_codeql_job(api: Api, run_id: int, workflow_id: int) -> tuple[str, int]:
+    """(head sha, CodeQL job id) of a run that may supply a base result."""
     run = api.json(f"actions/runs/{run_id}")
     if int(run.get("workflow_id", -1)) != workflow_id:
         raise ReuseError(f"run {run_id} is not this required workflow")
@@ -254,34 +279,31 @@ def verify_candidate(
         raise ReuseError(
             f"run {run_id} event {run.get('event')!r} is not a source event"
         )
-    head_repository = (run.get("head_repository") or {}).get("full_name")
-    if not head_repository or str(head_repository).lower() != api.repository.lower():
+    head_repository = str((run.get("head_repository") or {}).get("full_name") or "")
+    if head_repository.lower() != api.repository.lower():
         raise ReuseError(
             f"run {run_id} head repository {head_repository!r} is not this one"
         )
     head = str(run.get("head_sha", ""))
     if not SHA.match(head):
         raise ReuseError(f"run {run_id} has no head sha")
-    jobs = api.json(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100").get(
-        "jobs", []
-    )
-    named = [j for j in jobs if j.get("name") == JOB_NAME]
+    path = f"actions/runs/{run_id}/jobs?filter=latest&per_page=100"
+    named = [j for j in api.json(path).get("jobs", []) if j.get("name") == JOB_NAME]
     if len(named) != 1 or named[0].get("conclusion") != "success":
         raise ReuseError(f"run {run_id} has no single successful {JOB_NAME} job")
-    if int(named[0].get("run_id", run_id)) != run_id:
+    job = named[0]
+    if int(job.get("run_id", run_id)) != run_id:
         raise ReuseError(f"the {JOB_NAME} job is not of run {run_id}")
-    base_steps = [
-        s for s in named[0].get("steps") or [] if s.get("name") == BASE_STEP_NAME
-    ]
+    base_steps = [s for s in job.get("steps") or [] if s.get("name") == BASE_STEP_NAME]
     if len(base_steps) != 1 or base_steps[0].get("conclusion") != "success":
         raise ReuseError(f"run {run_id}: the base-analysis step did not succeed")
-    log = api.raw(f"actions/jobs/{int(named[0]['id'])}/logs", MAX_LOG_BYTES)
-    digests = logged_digests(log.decode("utf-8", "replace"), run_id, head)
-    archive = api.raw(f"actions/artifacts/{int(artifact['id'])}/zip", MAX_ZIP_BYTES)
-    try:
-        members = zipfile.ZipFile(io.BytesIO(archive))
-    except zipfile.BadZipFile as error:
-        raise ReuseError("artifact is not a zip") from error
+    return head, int(job["id"])
+
+
+def _proven(
+    members: zipfile.ZipFile, digests: Mapping[str, set[str]], wanted: Mapping[str, str]
+) -> dict[str, bytes]:
+    """language -> SARIF bytes whose member hashes to the one logged digest."""
     proven: dict[str, bytes] = {}
     for language, wanted_key in wanted.items():
         logged = digests.get(wanted_key, set())
@@ -291,15 +313,33 @@ def verify_candidate(
             data = members.read(f"{wanted_key}.sarif")
         except KeyError:
             continue
-        if hashlib.sha256(data).hexdigest() != next(iter(logged)) or not is_sarif(data):
-            continue
-        proven[language] = data
+        if hashlib.sha256(data).hexdigest() == next(iter(logged)) and is_sarif(data):
+            proven[language] = data
     return proven
+
+
+def verify_candidate(
+    api: Api, artifact: Mapping[str, Any], workflow_id: int, wanted: Mapping[str, str]
+) -> dict[str, bytes]:
+    """language -> SARIF bytes for every wanted key this artifact proves."""
+    if artifact.get("expired"):
+        raise ReuseError("artifact expired")
+    run_id = int(artifact.get("workflow_run", {}).get("id", 0))
+    head, job_id = _source_codeql_job(api, run_id, workflow_id)
+    log = api.raw(f"actions/jobs/{job_id}/logs", MAX_LOG_BYTES)
+    digests = logged_digests(log.decode("utf-8", "replace"), run_id, head)
+    archive = api.raw(f"actions/artifacts/{int(artifact['id'])}/zip", MAX_ZIP_BYTES)
+    try:
+        members = zipfile.ZipFile(io.BytesIO(archive))
+    except zipfile.BadZipFile as error:
+        raise ReuseError("artifact is not a zip") from error
+    return _proven(members, digests, wanted)
 
 
 def fetch(
     api: Api,
     workflow: str,
+    blob: str,
     base: str,
     languages: Iterable[str],
     run_id: int,
@@ -309,7 +349,7 @@ def fetch(
 
     ``sources`` receives language -> the run id the result was analysed in.
     """
-    wanted = {language: key(workflow, base, language) for language in languages}
+    wanted = {language: key(workflow, blob, base, language) for language in languages}
     if not wanted:
         return {}
     workflow_id = int(api.json(f"actions/runs/{run_id}")["workflow_id"])
@@ -342,6 +382,7 @@ def fetch(
 
 def stage(
     workflow: str,
+    blob: str,
     base: str,
     languages: Iterable[str],
     skip: Iterable[str],
@@ -356,13 +397,14 @@ def stage(
     skipped = set(skip)
     destination.mkdir(parents=True, exist_ok=True)
     lines = []
-    for language in languages:
+    for value in languages:
+        language = language_of(value)
         if language in skipped:
             continue
         data = (results / f"base-{language}.sarif").read_bytes()
         if not is_sarif(data):
             continue
-        wanted = key(workflow, base, language)
+        wanted = key(workflow, blob, base, language)
         (destination / f"{wanted}.sarif").write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
         lines.append(f"{MARKER} key={wanted} sha256={digest} run={run_id} head={head}")
@@ -387,129 +429,102 @@ def run_head(env: Mapping[str, str]) -> str:
     return env.get("GITHUB_SHA", "")
 
 
-def _installed_version(codeql: str) -> str:
-    completed = subprocess.run(
-        [codeql, "version", "--format=terse"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    return completed.stdout.strip()
+def _temp(env: Mapping[str, str]) -> Path:
+    root = env.get("RUNNER_TEMP", "")
+    if not root:
+        raise ReuseError("RUNNER_TEMP is not set")
+    return Path(root)
 
 
-def _cmd_fetch(
-    args: argparse.Namespace, env: Mapping[str, str], out: Callable[[str], None]
-) -> int:
-    reused: list[str] = []
+def _languages(env: Mapping[str, str], name: str) -> list[str]:
+    return [language_of(value) for value in env.get(name, "").split()]
+
+
+def _write_output(env: Mapping[str, str], line: str) -> None:
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+        stream.write(line + "\n")
+
+
+def _reuse(env: Mapping[str, str], temp: Path) -> dict[str, tuple[bytes, int]]:
+    if env.get(KILL_SWITCH_ENV, "") != "on":
+        raise ReuseError(f"{KILL_SWITCH_ENV} is not on: reuse is switched off")
+    workflow = (temp / CORE_DIR / WORKFLOW_PATH).read_text(encoding="utf-8")
+    version, _ = bundle(workflow)
+    if env.get("L9_CODEQL_VERSION", "").strip() != version:
+        raise ReuseError("installed CodeQL is not the pinned bundle version")
+    api = Api(env["GITHUB_API_URL"], env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
     sources: dict[str, int] = {}
+    proven = fetch(
+        api,
+        workflow,
+        env.get("L9_CODEQL_WORKFLOW_BLOB", ""),
+        env.get("L9_CODEQL_BASE", ""),
+        _languages(env, "L9_CODEQL_LANGUAGES"),
+        int(env["GITHUB_RUN_ID"]),
+        sources,
+    )
+    return {language: (data, sources[language]) for language, data in proven.items()}
+
+
+def cmd_fetch(env: Mapping[str, str]) -> int:
+    """Write verified base SARIF and the hand-off record; never fails."""
+    reused: dict[str, tuple[bytes, int]] = {}
     try:
-        if env.get(KILL_SWITCH_ENV, "") != "on":
-            raise ReuseError(f"{KILL_SWITCH_ENV} is not on: reuse is switched off")
-        workflow = Path(args.workflow).read_text(encoding="utf-8")
-        version, _ = bundle(workflow)
-        if _installed_version(args.codeql) != version:
-            raise ReuseError("installed CodeQL is not the pinned bundle version")
-        api = Api(env["GITHUB_API_URL"], env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
-        proven = fetch(
-            api,
-            workflow,
-            args.base,
-            args.languages.split(),
-            int(env["GITHUB_RUN_ID"]),
-            sources,
-        )
-        results = Path(args.out)
+        temp = _temp(env)
+        # A record left by anything earlier never describes this run.
+        (temp / RECORD_FILE).unlink(missing_ok=True)
+        reused = _reuse(env, temp)
+        results = temp / RESULTS_DIR
         results.mkdir(parents=True, exist_ok=True)
-        for language, data in sorted(proven.items()):
+        for language, (data, _) in sorted(reused.items()):
             (results / f"base-{language}.sarif").write_bytes(data)
-            reused.append(language)
-    except (
-        ReuseError,
-        KeyError,
-        ValueError,
-        OSError,
-        subprocess.SubprocessError,
-    ) as error:
-        print(f"CodeQL base reuse: none ({error}); the base is analysed")
-        reused = []
-        sources = {}
-    if args.record:
-        record = Path(args.record)
         if reused:
-            record.write_text(
-                "".join(f"{lang}:{sources[lang]}\n" for lang in reused),
-                encoding="utf-8",
+            pairs = "".join(
+                f"{lang}:{run}\n" for lang, (_, run) in sorted(reused.items())
             )
-        else:
-            record.unlink(missing_ok=True)
-    out(f"reused={' '.join(reused)}")
-    out(f"source={' '.join(f'{lang}:{sources[lang]}' for lang in reused)}")
-    print(f"CodeQL base reuse: {' '.join(reused) or 'none'}")
+            (temp / RECORD_FILE).write_text(pairs, encoding="utf-8")
+    except (ReuseError, KeyError, ValueError, OSError) as error:
+        print(f"CodeQL base reuse: none ({error}); the base is analysed")
+        reused = {}
+    names = sorted(reused)
+    _write_output(env, f"reused={' '.join(names)}")
+    _write_output(env, f"source={' '.join(f'{n}:{reused[n][1]}' for n in names)}")
+    print(f"CodeQL base reuse: {' '.join(names) or 'none'}")
+    return 0
+
+
+def cmd_stage(env: Mapping[str, str]) -> int:
+    """Stage the analysed base under its key and write the lines to log."""
+    temp = _temp(env)
+    workflow = (temp / CORE_DIR / WORKFLOW_PATH).read_text(encoding="utf-8")
+    lines = stage(
+        workflow,
+        env.get("L9_CODEQL_WORKFLOW_BLOB", ""),
+        env.get("L9_CODEQL_BASE", ""),
+        _languages(env, "L9_CODEQL_LANGUAGES"),
+        _languages(env, "L9_CODEQL_SKIP"),
+        temp / RESULTS_DIR,
+        temp / STAGE_DIR,
+        int(env["GITHUB_RUN_ID"]),
+        run_head(env),
+    )
+    (temp / LINES_FILE).write_text(
+        "".join(f"{line}\n" for line in lines), encoding="utf-8"
+    )
+    _write_output(env, f"count={len(lines)}")
+    print(f"CodeQL base staged: {len(lines)} language(s)")
     return 0
 
 
 def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     env = os.environ if env is None else env
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("key", "fetch", "stage"):
-        command = sub.add_parser(name)
-        command.add_argument("--workflow", required=True)
-        command.add_argument("--base", required=True)
-    sub.choices["key"].add_argument("--language", required=True)
-    sub.choices["fetch"].add_argument("--languages", required=True)
-    sub.choices["fetch"].add_argument("--codeql", required=True)
-    sub.choices["fetch"].add_argument("--out", required=True)
-    # The analyse step's hand-off: one "<language>:<run id>" line per reuse.
-    sub.choices["fetch"].add_argument("--record", default="")
-    for option in (
-        "--languages",
-        "--skip",
-        "--results",
-        "--stage",
-        "--run-id",
-        "--lines",
-    ):
-        sub.choices["stage"].add_argument(
-            option, required=option != "--skip", default=""
-        )
-    # The run's head as the runs API reports it (``head_sha``): the pull
-    # request's head on pull_request, else GITHUB_SHA. Default: the runner's.
-    sub.choices["stage"].add_argument("--head", default="")
-    args = parser.parse_args(argv)
-
-    def write_output(line: str) -> None:
-        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            stream.write(line + "\n")
-
-    if args.command == "key":
-        print(
-            key(
-                Path(args.workflow).read_text(encoding="utf-8"),
-                args.base,
-                args.language,
-            )
-        )
-        return 0
-    if args.command == "fetch":
-        return _cmd_fetch(args, env, write_output)
-    workflow = Path(args.workflow).read_text(encoding="utf-8")
-    head = args.head or run_head(env)
-    lines = stage(
-        workflow,
-        args.base,
-        args.languages.split(),
-        args.skip.split(),
-        Path(args.results),
-        Path(args.stage),
-        int(args.run_id),
-        head,
-    )
-    Path(args.lines).write_text(
-        "".join(f"{line}\n" for line in lines), encoding="utf-8"
-    )
-    print(f"CodeQL base staged: {len(lines)} language(s)")
-    return 0
+    command = (sys.argv[1:] if argv is None else argv)[:1]
+    if command == ["fetch"]:
+        return cmd_fetch(env)
+    if command == ["stage"]:
+        return cmd_stage(env)
+    print("usage: codeql_base_reuse.py fetch|stage (inputs from the environment)")
+    return 2
 
 
 if __name__ == "__main__":
