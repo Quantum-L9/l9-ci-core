@@ -1,0 +1,162 @@
+# Lane CODEQL-BASE-REUSE — reuse a verified base CodeQL result
+
+Campaign: ci-core-analyze-01. Assigned by the CTO on 2026-12-02 (CTO ANSWER
+CODEQL-BASE-REUSE: option (a)). This file is the spec, committed in the same PR
+as the change (SPEC-IN-PR).
+
+## Problem
+
+`.github/workflows/org-ci.yml`'s `codeql` job ("Analyze with CodeQL
+(security-extended)") builds and analyses a database for the evaluated revision
+**and** for the event's base on every run, then judges only results the base
+does not have. The base half is recomputed on every push of a pull request even
+when the base sha has not moved.
+
+Measured on Cursor-Governance PR #1347 (job 143188115639): the CodeQL job took
+545 s; its base half (`CodeQL base actions|python|javascript: analyzed`,
+03:20:47 → 03:25:10) took about 263 s. Cursor-Governance averages 7.5 pushes per
+PR. In a sample of 8 recent Cursor-Governance org-ci pull-request runs, 6 had a
+base an earlier run had already analysed, and all 4 consecutive pushes of the
+same PR kept their base (small sample; the live watch measures the real rate).
+
+## Threat model
+
+The `analyze` job of the same org-ci run executes pull-request code (`make
+setup/validate/check/test-fast`). That code can reach that job's Actions runtime
+token, so it can upload artifacts and write caches for the run's ref; and a pull
+request can add workflows of its own, which run on `pull_request`. A reused base
+result that marks a new finding as known would let a pull request (or a planted
+result shared by every PR on the same base) pass CodeQL with a new high finding.
+So the reuse source must carry provenance the CodeQL job itself can verify
+against facts a pull request cannot control.
+
+### Sources considered
+
+| Source | Verdict | Why |
+|---|---|---|
+| Actions cache, PR scope | rejected | GitHub docs (dependency caching, "Restrictions for accessing a cache"): "When a cache is created by a workflow run triggered on a pull request, the cache is created for the merge ref (`refs/pull/.../merge`)". Any job of that PR's runs (the `analyze` job's PR code) or a workflow the PR adds can write keys there; "Multiple workflow runs in a repository can share caches" and no per-workflow or per-job key isolation is documented. A key proves nothing about who wrote it. |
+| Actions cache, default-branch scope | rejected | Consumer repositories run no Core org-ci on push to the default branch (Cursor-Governance: no push-event "Organization CI (Core)" run exists), so there is nothing to read; and the consumer's own push workflows (e.g. Cursor-Governance `codeql.yml`, `l9-lint-test.yml`) can write default-branch keys. |
+| Code scanning analyses (`/code-scanning/analyses`) | rejected | Needs `security-events: read`; uploads are attributed by client-supplied category/analysis key, and consumer workflows upload SARIF on push (Cursor-Governance `codeql.yml`), so an analysis's producer cannot be told apart. |
+| Earlier run of the same required workflow: artifact + digest in its CodeQL job's own log | **chosen** | Every link below is a fact the pull request cannot set. |
+
+### Provenance chain (all must hold, per language)
+
+1. **Same required workflow.** The artifact's run has the same `workflow_id` as
+   this run. GitHub assigns it to Core's required workflow; it is not in the
+   consumer's own workflow list, and a workflow a pull request adds gets a
+   different id.
+2. **The CodeQL job succeeded.** That run has exactly one job named `CodeQL` and
+   its conclusion is `success`.
+3. **The job's own log binds the result.** That job's log (no other job can
+   write to it) contains, at the start of a runner log line, exactly one line
+   `L9-CODEQL-BASE v1 key=<key> sha256=<digest> run=<run id> head=<head sha>`
+   for the key, where run id and head sha equal the candidate run's own.
+   Binding the run id and head sha closes a log-forgery path: the CodeQL job's
+   log also carries text derived from repository content (CodeQL stderr naming
+   files, the CI-CLASS classifier's path list), and git paths may contain
+   newlines. Repository content cannot name its own run id (assigned after the
+   commit exists) or its own commit sha (a commit cannot contain its own hash).
+   Two digests for one key is doubt, and the language is analysed.
+4. **The bytes match.** The artifact (`l9-codeql-base-<base sha>`) member
+   `<key>.sarif` hashes to the logged sha256 and parses as a one-run SARIF.
+
+The CodeQL job executes no consumer code (`build-mode=none` on a worktree of the
+base), so the SARIF it logs is Core's own output.
+
+### Key
+
+`key = sha256(canonical JSON {schema, base, bundle_version, bundle_sha256,
+language, suite, config})`, where the bundle version and checksum are read from
+the `codeql_install` step and `config` is the sha256 of the `codeql_analyze`
+step's text, both from org-ci.yml at the workflow's own revision
+(`github.workflow_sha`), and the suite is
+`codeql/<language>-queries:codeql-suites/<language>-security-extended.qls`. Any
+part different gives a different key, so nothing is found and the base is
+analysed. Before fetching, the installed CodeQL's version must equal the pinned
+bundle version.
+
+### Fail closed
+
+Any miss, mismatch, expired artifact, non-zip, missing member, corrupt SARIF,
+API 403 / 5xx / timeout, redirect off HTTPS, or a response over 64 MiB rejects
+that candidate (at most 5, newest first). Nothing verified means the base is
+analysed in full, exactly as before this lane. The reuse step never fails the
+job. The token is sent to the GitHub API only; signed download redirects are
+followed without it.
+
+### Residual risks
+
+- **Upload failure.** The upload step (`actions/upload-artifact`, pinned
+  v4.6.2) cannot be `continue-on-error` (Core forbids it). It uses
+  `overwrite: true`, so a job re-run or a same-name artifact another job planted
+  does not fail it; a transient artifact-service failure can still fail the
+  CodeQL job, as artifact uploads already can in other required jobs.
+- **Planted overwrite.** PR code may overwrite the artifact after the CodeQL job
+  uploads it. The bytes then fail the logged digest and the next push analyses
+  the base: a lost saving, never a false pass.
+- **Required-workflow identity.** If GitHub ever assigned the same
+  `workflow_id` to a consumer-authored workflow, link 1 would weaken; links 3
+  and 4 still require the CodeQL job's own log line bound to that run and head.
+
+## Change
+
+- `org-ci.yml`, job `codeql` (and the generated `promotion-canary.yml` and
+  `nightly-sink.yml`, re-rendered by their tools):
+  - `permissions` gains `actions: read` (the only change outside the
+    base-analysis steps; read-only, so L9-CI-CORE-005 holds).
+  - **Reuse a verified base CodeQL result** (`codeql_base_reuse`), after the
+    install: fetches `tools/codeql_base_reuse.py` and `org-ci.yml` from Core at
+    `github.workflow_sha` and writes verified `base-<language>.sarif` files.
+  - **Analyze with CodeQL** skips the base analysis for a reused language (and
+    the base worktree when every language is reused).
+  - **Stage / Upload / Record** (`codeql_base_stage`, `codeql_base_upload`, then
+    a record step): stages the analysed base under its key, uploads it, and only
+    after a successful upload prints the provenance lines.
+  - Untouched: the judge step (`codeql_verdict`, owned by JUDGE-FINGERPRINT) and
+    the CI-CLASS class steps from #410. The new steps gate on
+    `steps.codeql_install.outcome`, never on `pr_class`.
+- `tools/ci_runtime_invariants.py`: the L9-CI-CORE-005 checker allows exactly
+  `actions: read` on job `codeql` and nothing else; its witnesses now also prove
+  `actions: read` on any other job, and `actions: write` on `codeql`, are
+  reported.
+- `tests/tools/test_advance_core_action_pins.py`: the canary SDK-revision
+  mirror moved from line 3646 to 3750 with the re-render (the same update #410
+  made).
+
+## Tests
+
+`tests/workflows/test_org_ci_codeql_job.py`:
+
+| Case | Expected |
+|---|---|
+| all key parts equal, every link verifies | reuse, exact bytes |
+| base / language / bundle version / bundle checksum / analyse step differ | different key, analyse |
+| different `workflow_id` | analyse |
+| CodeQL job missing, failed, or two of them | analyse |
+| planted artifact, no logged digest | analyse |
+| digest mismatch | analyse |
+| line for another run or head, not at line start, or with trailing text | analyse |
+| two digests for one key | analyse |
+| corrupt SARIF, missing member, not a zip, expired, own run only | analyse |
+| API 403 on any call | analyse (the command still exits 0, `reused=`) |
+| real HTTP 403 / 502 / non-HTTPS redirect | `ReuseError`; token sent to the API only |
+| recorded fixture (`tests/fixtures/codeql-base-reuse/base-python.sarif`, a real CodeQL 2.27.4 python security-extended result) | judge input byte-identical, and the judge's exit, annotations and summary identical, reused vs analysed |
+
+## Expected saving
+
+On a reuse hit: the base half, about 263 s per push on Cursor-Governance
+(48 % of the 545 s CodeQL job), less about 10 s to fetch and verify. A miss
+costs the same fetch-and-verify overhead plus the upload (seconds). The first
+push on a new base always analyses it.
+
+## Live on merge, watch and rollback
+
+Org-ci is the organization's required check, so this is live for every consumer
+on merge.
+
+- **Watch (1 hour after merge):** on consumer pull-request runs, the CodeQL job
+  log shows `CodeQL base reuse: <languages>` or `none (<reason>)`; verdicts on
+  re-pushes must match the analysed path; any CodeQL job failure in the upload
+  step is a rollback trigger.
+- **Rollback:** revert the merge commit. Nothing else holds state: artifacts
+  expire in 7 days and are never read without verification.

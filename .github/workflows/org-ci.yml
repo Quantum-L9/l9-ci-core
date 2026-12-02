@@ -1608,8 +1608,13 @@ jobs:
       || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # actions: read (CODEQL-BASE-REUSE, docs/campaigns/ci-core-analyze-01/lanes/
+    # CODEQL-BASE-REUSE.md): read an earlier run of this workflow, its CodeQL
+    # job's log and its base artifact to verify a base result before reusing it.
+    # Read-only; no write scope reaches this pull-request job (L9-CI-CORE-005).
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout (full history)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
@@ -1771,6 +1776,50 @@ jobs:
           rm -f "${bundle}"
           "${RUNNER_TEMP}/codeql/codeql" version --format=terse
           echo "executable=${RUNNER_TEMP}/codeql/codeql" >> "$GITHUB_OUTPUT"
+      - name: Reuse a verified base CodeQL result
+        # CODEQL-BASE-REUSE: a base result an earlier run of this workflow
+        # produced, reused only when its whole provenance verifies (same
+        # workflow_id; that run's CodeQL job succeeded and its own log binds the
+        # key, run id and head sha to the SARIF's sha256; the artifact hashes to
+        # it). The key is the base sha, the bundle version and checksum, the
+        # language, the suite and the analyse step's digest. Any miss, mismatch
+        # or error reuses nothing and the base is analysed below. Never fails.
+        id: codeql_base_reuse
+        if: steps.codeql_install.outcome == 'success'
+        env:
+          CODEQL: ${{ steps.codeql_install.outputs.executable }}
+          LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
+          BASE: ${{ steps.codeql_scope.outputs.base }}
+          CORE_SHA: ${{ github.workflow_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REUSE_TIMEOUT: "60"
+        run: |
+          set -uo pipefail
+          none() {
+            echo "reused=" >> "$GITHUB_OUTPUT"
+            echo "CodeQL base reuse: none ($1); the base is analysed"
+            exit 0
+          }
+          [ -n "${BASE}" ] || none "no base for this event"
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || none "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-codeql-reuse"
+          rm -rf "${core}"
+          git init -q "${core}" || none "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          timeout "${REUSE_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || none "Core ${CORE_SHA} could not be fetched"
+          for file in tools/codeql_base_reuse.py .github/workflows/org-ci.yml; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            timeout "${REUSE_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || none "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          echo "core=${core}" >> "$GITHUB_OUTPUT"
+          timeout 600 python3 -I "${core}/tools/codeql_base_reuse.py" fetch \
+            --workflow "${core}/.github/workflows/org-ci.yml" --base "${BASE}" \
+            --languages "${LANGUAGES}" --codeql "${CODEQL}" \
+            --out "${RUNNER_TEMP}/codeql-results" || none "the reuse tool failed"
       - name: Analyze with CodeQL (security-extended)
         id: codeql_analyze
         if: steps.pr_class.outputs.codeql != 'short'
@@ -1778,19 +1827,29 @@ jobs:
           CODEQL: ${{ steps.codeql_install.outputs.executable }}
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
           BASE: ${{ steps.codeql_scope.outputs.base }}
+          REUSED: ${{ steps.codeql_base_reuse.outputs.reused }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
+          reused() { [[ " ${REUSED:-} " == *" $1 "* ]] && [ -s "${out}/base-$1.sarif" ]; }
           sides=("head=${PWD}")
           if [ -n "${BASE}" ]; then
-            git worktree add --detach "${RUNNER_TEMP}/codeql-base" "${BASE}" > /dev/null
-            sides+=("base=${RUNNER_TEMP}/codeql-base")
+            pending=""
+            for language in ${LANGUAGES}; do reused "${language}" || pending="${pending} ${language}"; done
+            if [ -n "${pending}" ]; then
+              git worktree add --detach "${RUNNER_TEMP}/codeql-base" "${BASE}" > /dev/null
+              sides+=("base=${RUNNER_TEMP}/codeql-base")
+            fi
           fi
           for side in "${sides[@]}"; do
             name="${side%%=*}"
             root="${side#*=}"
             for language in ${LANGUAGES}; do
+              if [ "${name}" = "base" ] && reused "${language}"; then
+                echo "CodeQL base ${language}: reused (verified)"
+                continue
+              fi
               db="${RUNNER_TEMP}/codeql-db/${name}-${language}"
               status=0
               "${CODEQL}" database create "${db}" --language="${language}" \
@@ -1814,6 +1873,55 @@ jobs:
             done
           done
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
+      - name: Stage the analysed base CodeQL result
+        # CODEQL-BASE-REUSE: publish the base this job analysed, for a later push
+        # on the same base. Nothing here changes this run's verdict: the judge
+        # reads the same files, staging and recording never fail (any error stages
+        # nothing), and the upload overwrites, so a re-run or a same-name artifact
+        # another job planted cannot fail it (replaced bytes fail verification).
+        id: codeql_base_stage
+        if: >-
+          steps.codeql_analyze.outcome == 'success'
+          && steps.codeql_base_reuse.outputs.core != ''
+        env:
+          CORE: ${{ steps.codeql_base_reuse.outputs.core }}
+          LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
+          BASE: ${{ steps.codeql_scope.outputs.base }}
+          REUSED: ${{ steps.codeql_base_reuse.outputs.reused }}
+          RESULTS: ${{ steps.codeql_analyze.outputs.directory }}
+        run: |
+          set -uo pipefail
+          stage="${RUNNER_TEMP}/codeql-base-stage"
+          lines="${RUNNER_TEMP}/codeql-base-lines"
+          rm -rf "${stage}" "${lines}"
+          if ! python3 -I "${CORE}/tools/codeql_base_reuse.py" stage \
+            --workflow "${CORE}/.github/workflows/org-ci.yml" --base "${BASE}" \
+            --languages "${LANGUAGES}" --skip "${REUSED}" --results "${RESULTS}" \
+            --stage "${stage}" --run-id "${GITHUB_RUN_ID}" --lines "${lines}"; then
+            echo "count=0" >> "$GITHUB_OUTPUT"
+            echo "CodeQL base staged: none (the stage tool failed); nothing is published"
+            exit 0
+          fi
+          echo "count=$(wc -l < "${lines}")" >> "$GITHUB_OUTPUT"
+          echo "stage=${stage}" >> "$GITHUB_OUTPUT"
+          echo "lines=${lines}" >> "$GITHUB_OUTPUT"
+      - name: Upload the analysed base CodeQL result
+        id: codeql_base_upload
+        if: steps.codeql_base_stage.outputs.count != '' && steps.codeql_base_stage.outputs.count != '0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-codeql-base-${{ steps.codeql_scope.outputs.base }}
+          path: ${{ steps.codeql_base_stage.outputs.stage }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Record the base CodeQL result's digest
+        # The provenance lines, printed by this job only after its own upload
+        # succeeded. A later run trusts the artifact only through these lines.
+        if: steps.codeql_base_upload.outcome == 'success'
+        env:
+          LINES: ${{ steps.codeql_base_stage.outputs.lines }}
+        run: cat -- "${LINES}" || true
       - name: Judge new CodeQL results (blocking at error / high)
         id: codeql_verdict
         if: steps.pr_class.outputs.codeql != 'short'

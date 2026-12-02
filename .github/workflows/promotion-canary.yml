@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
+# worse. Head steps digest: 468d861ac9caf881bc0147ba06a930d9225bae335266c0ec37759069addb111e
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -1798,6 +1798,50 @@ jobs:
           rm -f "${bundle}"
           "${RUNNER_TEMP}/codeql/codeql" version --format=terse
           echo "executable=${RUNNER_TEMP}/codeql/codeql" >> "$GITHUB_OUTPUT"
+      - name: Reuse a verified base CodeQL result
+        # CODEQL-BASE-REUSE: a base result an earlier run of this workflow
+        # produced, reused only when its whole provenance verifies (same
+        # workflow_id; that run's CodeQL job succeeded and its own log binds the
+        # key, run id and head sha to the SARIF's sha256; the artifact hashes to
+        # it). The key is the base sha, the bundle version and checksum, the
+        # language, the suite and the analyse step's digest. Any miss, mismatch
+        # or error reuses nothing and the base is analysed below. Never fails.
+        id: codeql__codeql_base_reuse
+        if: steps.codeql__codeql_install.outcome == 'success'
+        env:
+          CODEQL: ${{ steps.codeql__codeql_install.outputs.executable }}
+          LANGUAGES: ${{ steps.codeql__codeql_scope.outputs.languages }}
+          BASE: ${{ steps.codeql__codeql_scope.outputs.base }}
+          CORE_SHA: ${{ github.workflow_sha }}
+          GITHUB_TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}
+          REUSE_TIMEOUT: "60"
+        run: |
+          set -uo pipefail
+          none() {
+            echo "reused=" >> "$GITHUB_OUTPUT"
+            echo "CodeQL base reuse: none ($1); the base is analysed"
+            exit 0
+          }
+          [ -n "${BASE}" ] || none "no base for this event"
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || none "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-codeql-reuse"
+          rm -rf "${core}"
+          git init -q "${core}" || none "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          timeout "${REUSE_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || none "Core ${CORE_SHA} could not be fetched"
+          for file in tools/codeql_base_reuse.py .github/workflows/org-ci.yml; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            timeout "${REUSE_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || none "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          echo "core=${core}" >> "$GITHUB_OUTPUT"
+          timeout 600 python3 -I "${core}/tools/codeql_base_reuse.py" fetch \
+            --workflow "${core}/.github/workflows/org-ci.yml" --base "${BASE}" \
+            --languages "${LANGUAGES}" --codeql "${CODEQL}" \
+            --out "${RUNNER_TEMP}/codeql-results" || none "the reuse tool failed"
       - name: Analyze with CodeQL (security-extended)
         id: codeql__codeql_analyze
         if: steps.codeql__pr_class.outputs.codeql != 'short'
@@ -1805,19 +1849,29 @@ jobs:
           CODEQL: ${{ steps.codeql__codeql_install.outputs.executable }}
           LANGUAGES: ${{ steps.codeql__codeql_scope.outputs.languages }}
           BASE: ${{ steps.codeql__codeql_scope.outputs.base }}
+          REUSED: ${{ steps.codeql__codeql_base_reuse.outputs.reused }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
+          reused() { [[ " ${REUSED:-} " == *" $1 "* ]] && [ -s "${out}/base-$1.sarif" ]; }
           sides=("head=${PWD}")
           if [ -n "${BASE}" ]; then
-            git worktree add --detach "${RUNNER_TEMP}/codeql-base" "${BASE}" > /dev/null
-            sides+=("base=${RUNNER_TEMP}/codeql-base")
+            pending=""
+            for language in ${LANGUAGES}; do reused "${language}" || pending="${pending} ${language}"; done
+            if [ -n "${pending}" ]; then
+              git worktree add --detach "${RUNNER_TEMP}/codeql-base" "${BASE}" > /dev/null
+              sides+=("base=${RUNNER_TEMP}/codeql-base")
+            fi
           fi
           for side in "${sides[@]}"; do
             name="${side%%=*}"
             root="${side#*=}"
             for language in ${LANGUAGES}; do
+              if [ "${name}" = "base" ] && reused "${language}"; then
+                echo "CodeQL base ${language}: reused (verified)"
+                continue
+              fi
               db="${RUNNER_TEMP}/codeql-db/${name}-${language}"
               status=0
               "${CODEQL}" database create "${db}" --language="${language}" \
@@ -1841,6 +1895,56 @@ jobs:
             done
           done
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
+      - name: Stage the analysed base CodeQL result
+        # CODEQL-BASE-REUSE: publish the base this job analysed, for a later push
+        # on the same base. Nothing here changes this run's verdict: the judge
+        # reads the same files, staging and recording never fail (any error stages
+        # nothing), and the upload overwrites, so a re-run or a same-name artifact
+        # another job planted cannot fail it (replaced bytes fail verification).
+        id: codeql__codeql_base_stage
+        if: >-
+          steps.codeql__codeql_analyze.outcome == 'success'
+          && steps.codeql__codeql_base_reuse.outputs.core != ''
+        env:
+          CORE: ${{ steps.codeql__codeql_base_reuse.outputs.core }}
+          LANGUAGES: ${{ steps.codeql__codeql_scope.outputs.languages }}
+          BASE: ${{ steps.codeql__codeql_scope.outputs.base }}
+          REUSED: ${{ steps.codeql__codeql_base_reuse.outputs.reused }}
+          RESULTS: ${{ steps.codeql__codeql_analyze.outputs.directory }}
+        run: |
+          set -uo pipefail
+          stage="${RUNNER_TEMP}/codeql-base-stage"
+          lines="${RUNNER_TEMP}/codeql-base-lines"
+          rm -rf "${stage}" "${lines}"
+          if ! python3 -I "${CORE}/tools/codeql_base_reuse.py" stage \
+            --workflow "${CORE}/.github/workflows/org-ci.yml" --base "${BASE}" \
+            --languages "${LANGUAGES}" --skip "${REUSED}" --results "${RESULTS}" \
+            --stage "${stage}" --run-id "${GITHUB_RUN_ID}" --lines "${lines}"; then
+            echo "count=0" >> "$GITHUB_OUTPUT"
+            echo "CodeQL base staged: none (the stage tool failed); nothing is published"
+            exit 0
+          fi
+          echo "count=$(wc -l < "${lines}")" >> "$GITHUB_OUTPUT"
+          echo "stage=${stage}" >> "$GITHUB_OUTPUT"
+          echo "lines=${lines}" >> "$GITHUB_OUTPUT"
+      - name: Upload the analysed base CodeQL result
+        id: codeql__codeql_base_upload
+        if: steps.codeql__codeql_base_stage.outputs.count != '' && steps.codeql__codeql_base_stage.outputs.count != '0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-codeql-base-${{ steps.codeql__codeql_scope.outputs.base }}
+          path: ${{ steps.codeql__codeql_base_stage.outputs.stage }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Record the base CodeQL result's digest
+        id: codeql__s8
+        # The provenance lines, printed by this job only after its own upload
+        # succeeded. A later run trusts the artifact only through these lines.
+        if: steps.codeql__codeql_base_upload.outcome == 'success'
+        env:
+          LINES: ${{ steps.codeql__codeql_base_stage.outputs.lines }}
+        run: cat -- "${LINES}" || true
       - name: Judge new CodeQL results (blocking at error / high)
         id: codeql__codeql_verdict
         if: steps.codeql__pr_class.outputs.codeql != 'short'
@@ -1936,7 +2040,7 @@ jobs:
               sys.exit(1)
           PY
       - name: Report no analysed-language change (CI-CLASS)
-        id: codeql__s6
+        id: codeql__s10
         if: steps.codeql__pr_class.outputs.codeql == 'short'
         run: |
           echo "- CodeQL (blocking at error / high): pass: class=\`${CLASS}\`: no analysed-language file changed" >> "$GITHUB_STEP_SUMMARY"
@@ -3396,7 +3500,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
+          DIGEST: 468d861ac9caf881bc0147ba06a930d9225bae335266c0ec37759069addb111e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4207,7 +4311,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
+          DIGEST: 468d861ac9caf881bc0147ba06a930d9225bae335266c0ec37759069addb111e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5028,7 +5132,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
+          DIGEST: 468d861ac9caf881bc0147ba06a930d9225bae335266c0ec37759069addb111e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5160,7 +5264,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -5619,7 +5723,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -5988,7 +6092,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -6174,7 +6278,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -6419,7 +6523,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -6702,7 +6806,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -7054,7 +7158,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -7433,7 +7537,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -8014,7 +8118,7 @@ jobs:
           # (test_pr_class holds the two equal). Any other repository, and
           # any event but a pull request or merge group, is class code here,
           # with no network step at all.
-          PR_CLASS_REPOSITORIES: ""
+          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
           # Seconds for the Core fetch, each blob read, and the classifier.
           PR_CLASS_TIMEOUT: "60"
         run: |
@@ -8436,7 +8540,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
+          DIGEST: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -9247,7 +9351,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
+          DIGEST: 0b271e0c1a436f362f4b3951472834aec947ea0f54ae16a9e66d21a204f7058f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
