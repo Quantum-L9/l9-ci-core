@@ -143,6 +143,16 @@ The CTO took the finding above as lane NIGHTLY-RETIRE-FIX.
   spellings name one instance: the live `l9-central/<name>` and the upload
   form `l9-central/<name>/`. `files`, tonight's published instances, is
   subtracted as before. No other function changes.
+- **The retired run's tool (Codex on #418).** Code scanning closes alerts
+  only for the same tool and category. Before this lane, the empty run always
+  took the driver of tonight's first non-CodeQL file, so a dropped `biome` or
+  `gitleaks` category would have got an `actionlint` run and stayed open. Each
+  alert record now keeps its own `tool` name. A retired category's empty run
+  is named for that tool, with `informationUri` and `version` taken from
+  tonight's file by the same tool when one ran; otherwise the run carries the
+  name alone. A category whose tool cannot be told (no name, or two names) is
+  left as it is, so its alerts stay open rather than being closed under the
+  wrong tool.
 - **What the first nightly after merge closes.** For each repository, every
   open alert in an `l9-central/<name>` category for which no SARIF is
   published that night gets an empty analysis under that night's tool driver.
@@ -209,6 +219,13 @@ and pass on the fix:
   expression yields nothing on that category; `retired()` now yields it.
 - `test_only_l9_central_categories_are_ever_retired`: `/language:python` and
   `codeql-python` are never retired.
+- `test_a_retired_category_keeps_the_tool_that_raised_its_alerts`: `biome`,
+  `typescript` and `gitleaks` are retired under Biome, Semgrep and gitleaks,
+  never under tonight's first file (`actionlint`).
+- `test_a_category_whose_tool_cannot_be_told_is_left_open`: no empty run is
+  made for a category with two tools, or with none.
+- `test_the_alert_record_keeps_its_tool`: the record reads `tool.name` from
+  the alert.
 
 ## Blast radius and rollback
 

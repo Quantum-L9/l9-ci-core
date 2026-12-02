@@ -390,37 +390,54 @@ def retired(
 ) -> dict[str, dict[str, Any]]:
     """An empty analysis for every category with open alerts and no file tonight.
 
-    A repository that drops a secondary language or its consumer rulepack
-    publishes no SARIF for that instance any more, and code scanning closes an
-    alert only when a new analysis of its category omits it. Each such
-    category gets an empty run under tonight's tool driver, so its alerts
-    close and the issue reports them fixed.
+    A repository that drops a secondary language, its consumer rulepack or a
+    tool's configuration publishes no SARIF for that instance any more, and
+    code scanning closes an alert only when a new analysis of the same tool and
+    category omits it. Each such category gets an empty run whose driver is
+    the tool that raised its alerts, so they close and the issue reports them
+    fixed. A category whose tool cannot be told (no tool name, or two) is left
+    as it is: its alerts stay open rather than being closed under the wrong
+    tool.
     """
     # GitHub stores a category without its trailing slash, so a live alert
     # reads `l9-central/<name>`; category_name accepts both spellings. Only
     # l9-central categories are this sink's to retire (NIGHTLY-RETIRE-FIX).
-    gone = sorted(
-        {
-            category_name(alert["category"])
-            for alert in alerts.values()
-            if alert["category"].startswith(CATEGORY_PREFIX)
-        }
-        - set(files)
-    )
+    tools: dict[str, set[str]] = {}
+    for alert in alerts.values():
+        if alert["category"].startswith(CATEGORY_PREFIX):
+            tools.setdefault(category_name(alert["category"]), set()).add(
+                str(alert.get("tool") or "")
+            )
+    gone = sorted(set(tools) - set(files))
     if not gone:
         return {}
-    plain = [name for name in files if not name.startswith(CODEQL_PREFIX)]
-    first = files[min(plain or files)]
-    runs = first.get("runs") or []
-    if not runs:
-        raise SinkError("tonight's SARIF has no run to take the tool driver from")
-    driver = {
-        key: value
-        for key, value in ((runs[0].get("tool") or {}).get("driver") or {}).items()
-        if key in ("name", "informationUri", "version")
-    }
-    version = first.get("version", "2.1.0")
-    return {name: _empty_analysis(version, driver) for name in gone}
+    drivers = _tonight_drivers(files)
+    version = next(
+        (str(f.get("version")) for f in files.values() if f.get("version")), "2.1.0"
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for name in gone:
+        (tool,) = tools[name] if len(tools[name]) == 1 else ("",)
+        if tool:
+            out[name] = _empty_analysis(version, drivers.get(tool, {"name": tool}))
+    return out
+
+
+def _tonight_drivers(
+    files: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Tonight's tool drivers by name: name, informationUri and version only."""
+    drivers: dict[str, dict[str, Any]] = {}
+    for document in files.values():
+        for run in document.get("runs") or []:
+            driver = (run.get("tool") or {}).get("driver") or {}
+            if driver.get("name") and driver["name"] not in drivers:
+                drivers[str(driver["name"])] = {
+                    key: value
+                    for key, value in driver.items()
+                    if key in ("name", "informationUri", "version")
+                }
+    return drivers
 
 
 def _empty_analysis(version: str, driver: Mapping[str, Any]) -> dict[str, Any]:
@@ -485,6 +502,9 @@ def _alert_record(alert: Mapping[str, Any]) -> dict[str, str]:
     severity = rule.get("security_severity_level") or rule.get("severity") or ""
     return {
         "category": str(instance.get("category") or ""),
+        # The tool that raised the alert: a retired category's empty run must
+        # be that same tool, or code scanning does not close its alerts.
+        "tool": str((alert.get("tool") or {}).get("name") or ""),
         "line": str(where.get("start_line") or ""),
         "rule": str(rule.get("id") or rule.get("name") or "?"),
         "severity": str(severity),
