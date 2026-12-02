@@ -2124,6 +2124,10 @@ CODEQL_JOB = "codeql"
 CODEQL_STEPS = ("codeql_scope", "codeql_install", "codeql_analyze")
 
 
+#: org-ci.yml's CI-CLASS gate on a CodeQL step; a night runs it unconditionally.
+CODEQL_CLASS_GATE = "        if: steps.pr_class.outputs.codeql != 'short'\n"
+
+
 def codeql_steps(org_ci: str) -> str:
     """org-ci.yml's CodeQL check, run on the whole default branch.
 
@@ -2149,6 +2153,11 @@ def codeql_steps(org_ci: str) -> str:
         if len(found) != 1:
             raise SinkError(f"the CodeQL check no longer has one {identifier!r} step")
         text = found[0].rstrip("\n") + "\n"
+        # A night has no change to classify (CI-CLASS, AGENTS.md §59): the
+        # pull-request short-circuit is dropped and the step always runs.
+        if text.count(CODEQL_CLASS_GATE) > 1:
+            raise SinkError(f"the CodeQL {identifier!r} step repeats its class gate")
+        text = text.replace(CODEQL_CLASS_GATE, "")
         name = re.match(r"      - name: [^\n]+\n", text)
         if name is None:
             raise SinkError(

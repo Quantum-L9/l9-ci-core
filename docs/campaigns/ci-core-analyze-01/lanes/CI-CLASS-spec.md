@@ -1,8 +1,12 @@
 # CI-CLASS — diff-derived pull-request classes for Core's org CI (SPEC)
 
-**State: SPEC ONLY. Nothing is built until the master and the operator have seen
-it.** This is the upstream form of Cursor-Governance lane E6 (the docs-only fast
-path), which now defers to it.
+**State: BUILT, OFF BY DEFAULT (revision 4).** The master ruled CICLASS-DESIGN =
+A on 2026-12-02. The build rides in the same pull request as this revision
+(SPEC-IN-PR): `tools/pr_class.py`, `.l9/pr-classes.json`, the class steps in
+`org-ci.yml`, `tests/workflows/test_pr_class.py` and AGENTS.md §59. As
+shipped, no repository is opted in, so every run is class `code` and runs
+exactly as before. This is the upstream form of Cursor-Governance lane E6 (the
+docs-only fast path), which now defers to it.
 
 **Revision 2 (2026-12-01):** corrects revision 1 (#401, `1ff4d45a`). The org
 ruleset also carries a whole-workflow `workflows` rule. Every job in org CI is
@@ -18,13 +22,38 @@ section 3 that cell becomes UNKNOWN. Section 3 also records the master's
 decision of 2026-12-01 (option (c)): job-level `if:` skipping of a required
 org-ci job is forbidden in CI-CLASS. Sections 0, 3 and 9 change.
 
+**Revision 4 (2026-12-02):** the build revision. It keeps revision 3 and adds:
+
+- (a) **Item 10, the CodeQL language short-circuit, for every class** (section 3a).
+- (b) **The shadow exit criterion** (section 8): at least 48 hours and at least
+  10 docs-class pull requests with zero lean-versus-full mismatches.
+- (c) **The kill switch** (section 8a).
+- (d) **Item 12 stays UNKNOWN** (section 9). The throwaway-repository experiment
+  is not run.
+- (e) **Citation drift fixed** against main `02f74d2` (sections 0 and 3).
+- (f) **`Enforce repository verification` accepts the lean path explicitly**
+  (section 3). The section also states how the full-suite fallback refusal,
+  the toolchain step and the drift report behave on a lean run.
+
+Built, it also changes two things revision 3 proposed:
+
+- **The opt-in lives in Core, not in the consumer's `.l9/ci.json`** (section 8).
+  `.l9/ci.json` accepts only five fields and fails closed on any other
+  (`.l9/org-runtime-interface.yaml` `consumer-metadata-bounded`, VALIDATED).
+  AGENTS.md §1 says a repository "may not define how Quantum-L9 CI governs
+  it". A consumer-owned switch would break both.
+- **Only CodeQL and `analyze` get a lean body.** pip-audit, npm-audit, sha-pins
+  and actionlint already pass on a docs diff with their own short-circuits.
+  Gating them saves nothing measurable, and their steps are inlined verbatim
+  into the nightly sink. They print the class and run as before.
+
 **Operator direction (2026-12-01, verbatim):** "i think what CI scans and checks
 run on what PR's can be further optimized especially once tags become fully
 implemented - docs pr's should get minimal if any scans and never hold up
 another code pr's merge - not all pr's are created equal so they should NOT be
 treated equal - this would be an upstream CI change".
 
-**Read at:** l9-ci-core `main` `1640a609` (revision 1), `1ff4d45a` (revision 2) and `ed279785` (revision 3). Here OC is
+**Read at:** l9-ci-core `main` `1640a609` (revision 1), `1ff4d45a` (revision 2), `ed279785` (revision 3; #402, the revision 2 commit) and `02f74d2` (revision 4). Between `ed279785` and `02f74d2`, `org-ci.yml` changed only in PIN-2a `af95084` (#403), which edited 7 lines in place, so revision 3's line numbers still held. Line numbers in sections 0-3 are main `02f74d2`, before this build. Here OC is
 `.github/workflows/org-ci.yml` and PEG is `tools/pr_expense_guard.py`. Live
 GitHub state (rulesets, run timings) was read through the REST API on
 2026-12-01 between 21:30Z and 21:45Z. UNKNOWN marks what could not be read.
@@ -36,12 +65,12 @@ GitHub state (rulesets, run timings) was read through the REST API on
   - pip-audit: OC:506.
   - npm-audit: OC:760.
   - no-bytecode: OC:831.
-  - sha-pins: OC:962.
+  - sha-pins: OC:961.
   - CodeQL: OC:1129.
   - actionlint: OC:1355.
   - Biome: OC:1553.
   - `analyze`, the required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`): OC:1748.
-  - Every job shares one `if:` that is false only for a non-default-branch push (OC:162-165, 507-510, 761-764, 832-835, 963-966, 1130-1133, 1356-1359, 1555-1558; `analyze` adds `!cancelled()` at 1755-1759).
+  - Every job shares one `if:` that is false only for a non-default-branch push (OC:162-165, 507-510, 761-764, 832-835, 962-965, 1130-1133, 1356-1359, 1555-1558; `analyze` adds `!cancelled()` at 1755-1759).
   - No job has a path or label condition.
 - **The org ruleset `l9-canonical-ci-required` (21895545) carries two rules, and both apply to every consumer** (section 6):
   - **A `workflows` rule** requires the whole `org-ci.yml` run, from Core `refs/heads/main`.
@@ -66,11 +95,11 @@ GitHub state (rulesets, run timings) was read through the REST API on
   - CodeQL detects languages from the whole tracked tree (OC:1159-1168) and analyses both the head and a base worktree (OC:1216-1246). A docs-only PR therefore runs full CodeQL twice.
   - `analyze` always runs repository verification (OC:2092-2111).
 - **No path classification exists.**
-  - `docs-only` appears only in `DECISIONS.md:22`.
+  - `docs-only` appears only in `docs/campaigns/ci-core-analyze-01/DECISIONS.md:22`.
   - `paths-ignore` is asserted absent (`tests/workflows/test_promotion_canary.py:322`).
   - Nothing reads PR labels.
 - **PEG's changed-file list is evidence only.**
-  - The docstring says so: "It never exempts a workflow-only change" (PEG:8-9, 210-211). `_collect` takes no changed files (PEG:267-283).
+  - The docstring says so twice. The module docstring says "A diff that only touches workflow files is not an exemption" (PEG:8-9). The function docstring says "It never exempts a workflow-only change" (PEG:210-211). `_collect` takes no changed files (PEG:267-283).
   - `NOT_APPLICABLE` is returned only for an event outside `JUDGED_EVENTS` (PEG:46-48, 215-216).
   - A docs-only diff in a repo without a bounded selection is still `ZERO_TESTS`, which blocks (`tests/workflows/test_pr_expense_guard.py:242-243`).
 - **A job skipped by `if:` reports Success.** OC:54-61 uses that fact to never skip `edited` events.
@@ -109,14 +138,20 @@ summary says `class=<c>: not applicable` (section 3).
 
 | Class | Definition (all changed paths …) | gitleaks | pip-audit | npm-audit | no-bytecode | sha-pins | CodeQL | actionlint | Biome | analyze |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **docs** | …match the docs allowlist and none matches a deny rule (section 2) | **run** | report N/A | report N/A | run (cheap) | report N/A | **report N/A** | report N/A | run (it already only judges changed files) | **lean**: runtime, class, judge, governance, waivers, summary; **no** setup/validate/check/test-fast |
-| **tests** | …are under the consumer's declared test roots | run | as today | as today | run | as today | run | as today | run | full (setup, validate, check, test-fast) |
-| **ci** | …include any workflow or action file, or any `.l9/**` / Makefile / `Repo.mk` | run | as today | as today | run | run | run (`actions` and code languages) | run (every workflow) | run | full |
-| **pin** | …are dependency manifests, lockfiles or SHA-pinned references only (ties to PIN-4) | run | **run (forced)** | run if enabled | run | run | run | as today | run | full |
-| **code** | anything else, including any mixed diff | run | as today | as today | run | as today | run | as today | run | full |
+| **docs** | …match the docs allowlist and none matches a deny rule (section 2) | **run** | as today (its own "dependencies unchanged" pass) | as today (opt-in, off) | run (cheap) | as today (its own "no changed workflow or action files" pass) | **short step** (section 3a) | as today (its own pass) | run (it already only judges changed files) | **lean**: runtime, refusal, checkout, toolchain, class, judge, governance, waivers, summary, enforce (class:not_applicable), drift; **no** apt cache, setup/validate/check/test-fast |
+| **tests** | …are under the consumer's declared test roots | run | as today | as today | run | as today | full, or short when no analysed-language file changed (3a) | as today | run | full (setup, validate, check, test-fast) |
+| **ci** | …include any workflow or action file, or any `.l9/**` / Makefile / `Repo.mk` | run | as today | as today | run | run | full (`actions` always counts) | run (every workflow) | run | full |
+| **pin** | …are dependency manifests or lockfiles only (ties to PIN-4) | run | as today (a manifest change already forces the audit) | run if enabled | run | as today | full, or short (3a) | as today | run | full |
+| **code** | anything else, including any mixed diff | run | as today | as today | run | as today | full, or short (3a) | as today | run | full |
 
-The only class that skips anything is **docs**. The other four classes run what
-runs today. The spec names them for two reasons:
+Built, every job prints its class line, whatever the class. Two things act on
+the class:
+
+- **docs** makes `analyze` lean.
+- **The CodeQL short step** (section 3a) applies in every class.
+
+Everything else runs what runs today. The spec names the other classes for two
+reasons:
 
 - the class is recorded as evidence;
 - a later lane can narrow tests or pin on measured data, not by this spec.
@@ -151,11 +186,29 @@ For **tests**, **ci**, **pin** and **code** the saving is 0 by design.
 On two consumers (Cursor-Governance, l9-ci-sdk) Core is not the slowest
 required check. A Core-only change does not shorten their docs PRs (section 6).
 
+### Expected runner time per class (revision 4, built)
+
+The baselines are this spec's medians (section 0), plus Cursor-Governance PR
+1347: CodeQL 545 s, and `analyze` repository verification about 320 s. The
+class step adds a blob-less depth-1 Core fetch of two files and one classifier
+run to every job. Its cost is NOT RUN (unmeasured); 1-3 s per job is assumed
+below. Every figure here is a projection until the shadow canary (section 8)
+measures it.
+
+| Class (repository `on`) | CodeQL | `analyze` | Other 7 jobs | Merge-path wall |
+|---|---|---|---|---|
+| **docs** | short step: about the class step (no bundle, no database), vs 82-545 s | lean: the measured residual 6-16 s plus the class step, vs 33-320 s | as today (5-11 s each) plus the class step | **about 15-25 s**, vs 84-438 s (Cursor-Governance #1347: about 560 s) |
+| **tests / pin / ci / code, no analysed-language file changed** (for example a non-allowlisted `.md`, a `.txt`, a `.csv` or a lockfile) | short step, vs 82-545 s | full, as today (33-320 s of verification) | as today plus the class step | `analyze`'s full time: CodeQL leaves the merge path. On Cursor-Governance about 545 → about 335 s |
+| **tests / pin / ci / code, an analysed-language file changed** | full, as today | full, as today | as today plus the class step | as today, plus about 1-3 s |
+| **repository `off` or not listed** (as shipped: every repository) | full, as today | full, as today | as today; the class step makes no network call | as today |
+| **repository `shadow`, or the kill switch on** | full, as today | full, as today | as today plus the bounded Core fetch | as today, plus about 1-3 s |
+
 ## 2. How Core computes the class
 
-1. **From the diff only.** One new step early in `analyze` computes the class:
-   - command: `git diff --raw --no-renames -z <base> <github.sha>`;
-   - base: `pull_request.base.sha` for a pull request, `merge_group.base_sha` for a merge group (as Biome and gitleaks already do; OC:192-195, 1625-1632).
+1. **From the diff only.** Every job's class step computes the class:
+   - command: `git diff --raw --no-renames --no-abbrev -z <base> <github.sha>`;
+   - base: `pull_request.base.sha` for a pull request, `merge_group.base_sha` for a merge group, read from the event payload (`$GITHUB_EVENT_PATH`), the same values Biome and gitleaks take from expressions (OC:192-195, 1605-1610). Built, the payload is read instead of an expression: the promotion canary renders `analyze` verbatim and refuses any `github.event.*` expression it cannot retarget (`tools/promotion_canary.py` `TARGET_SHAPED`).
+   - head: `github.sha`, and it must equal the runner's `GITHUB_SHA`. A canary leg retargets `github.sha` to a consumer's main head while `GITHUB_SHA` stays Core's, so every canary leg is class `code` and runs in full.
    - The class is computed once per run over the whole base..head diff. It is never cached and never incremental.
    - Each job then recomputes the class from the same base and revision, because jobs have no `needs:`. A shared tool, `tools/pr_class.py`, guarantees they agree. No job reads another job's output.
 2. **Fail closed.**
@@ -164,7 +217,7 @@ required check. A Core-only change does not shorten their docs PRs (section 6).
 3. **Allowlist, never an extension.** A path is docs only if it matches the consumer's docs allowlist (section 8) and the Core deny list does not match it. `*.md` alone means nothing.
 4. **The Core deny list always wins.** A matching path forces at least `ci`, and otherwise `code`:
    - `.github/**`, `**/action.yml`, `**/action.yaml`;
-   - `.l9/**`, `Makefile`, `Repo.mk`, `*.mk`;
+   - `.l9/**`, `Makefile`, `GNUmakefile`, `makefile`, `Repo.mk`, `*.mk`;
    - lockfiles and manifests: `uv.lock`, `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, and any file the consumer pins by digest;
    - the consumer's declared code-docs: files tests digest or parse, generator inputs, rules, skills, commands, policies, `generated/**`, protected root files;
    - the classifier's own configuration.
@@ -176,6 +229,7 @@ required check. A Core-only change does not shorten their docs PRs (section 6).
    - No label can lower a class. A label naming a lower class is ignored, and the summary says so.
 8. **Evidence.**
    - `analyze` gains outputs `pr-class` and `pr-class-reason`, next to the current outputs (OC:1771-1777).
+   - The class step's own outputs are `class`, `reason`, `mode`, `lean`, `codeql`, `codeql-reason`, `decisive-path`, `path-count` and `path-digest`.
    - The job summary prints the class, the reason, the first denying path (or "all paths allowlisted"), the path count, and a sha256 of the sorted path list.
    - Every other job prints its own class line.
 
@@ -213,29 +267,111 @@ Job by job, on a **docs**-class run:
 
 | Job | Docs-class body | Can it block? |
 |---|---|---|
-| gitleaks | **Full scan, unchanged** (6-11 s) | Yes, on a finding. That is intended: a secret in a doc must block |
-| pip-audit | Class step, then the existing "dependencies unchanged" pass (OC:577-583, 729-733) | Only on a classifier error, which falls back to the full body |
-| npm-audit | Class step, then the existing "not applicable" (OC:790-793) | As pip-audit |
-| no-bytecode | **Full check, unchanged** (5-7 s; it already scans only the changed files, OC:891) | Yes, on a compiled file. Intended |
-| sha-pins | Class step, then the existing "no changed workflow or action files" pass (OC:1065-1067) | As pip-audit |
-| CodeQL | Class step, then `not applicable` (**no** database build, no base worktree) | As pip-audit. This is the largest saving (82-431 s) |
-| actionlint | Class step, then the existing "no changed workflow or action files" pass (OC:1410-1414) | As pip-audit |
-| Biome | Unchanged: it already judges only changed files and passes when none are Biome-handled (OC:1680-1683, 1707-1710) | As today |
+| gitleaks | Class step, then the **full scan, unchanged** (6-11 s) | Yes, on a finding. That is intended: a secret in a doc must block |
+| pip-audit | Class step, then the existing body, whose "dependencies unchanged" pass covers a docs diff (OC:577-583, 729-733). No gate | As today. The class step cannot fail |
+| npm-audit | Class step, then the existing body: "not applicable" while opt-in is off (OC:790-793). No gate | As today |
+| no-bytecode | Class step, then the **full check, unchanged** (5-7 s; it already scans only the changed files, OC:891) | Yes, on a compiled file. Intended |
+| sha-pins | Class step, then the existing body, whose "no changed workflow or action files" pass covers a docs diff (OC:1065-1067). No gate | As today |
+| CodeQL | Class step, then the short step when `codeql=short` (section 3a): **no** bundle download, database build or base worktree. Otherwise the four CodeQL steps in full | Only on a full run's finding. This is the largest saving (82-545 s) |
+| actionlint | Class step, then the existing body, whose "no changed workflow or action files" pass covers a docs diff (OC:1410-1414). No gate | As today |
+| Biome | Class step, then unchanged: it already judges only changed files and passes when none are Biome-handled (OC:1680-1683, 1707-1710) | As today |
 | `analyze` | Lean body below | Yes, on any of its proofs. Intended |
+
+Built, the class step never fails a job. It runs under `set -uo pipefail`
+(never `-e`). Each of these falls back to `class=code`, `lean=false`,
+`codeql=full`, with a `::warning title=CI-CLASS::` line, and exits 0:
+
+- a workflow SHA that is not a full revision;
+- a Core fetch failure;
+- a missing classifier or configuration;
+- a non-zero exit of the classifier, or an empty output.
+
+The classifier itself also exits 0 on any exception (`tools/pr_class.py`
+`main`). A lean body therefore cannot fail for a reason a full body would not:
+the only new code on a lean run's path is this step.
 
 The lean `analyze` job, under the required check's name, still proves all of the following:
 
-- **Event and revision identity:** the runtime step (OC:1779-1857) and the checkout of `github.sha` (OC:1908-1930).
+- **Event and revision identity:** the runtime step (OC:1779-1857) and the checkout of `github.sha` (OC:1908-1936).
 - **The class, computed from the diff with its reason** (section 2).
 - **The expense judge still passes on the tree** (OC:1946-1980).
   - It is static and cheap.
   - A docs PR must not turn a red judge green, so a pre-existing judge failure still blocks.
   - This is today's behaviour (`test_pr_expense_guard.py:242-243`).
-- **Consumer metadata, central governance and waiver pointers resolve** (OC:2013-2043).
-- **The summary carries the class evidence** (OC:2153-2172).
+- **Consumer metadata, central governance and waiver pointers resolve** (OC:2013-2057).
+- **The summary carries the class evidence** (OC:2153-2173).
 
 It does not prove that the consumer's tests pass. A docs diff cannot change
 them, given the deny list in section 2.
+
+How the lean `analyze` treats every step (OC line numbers on `02f74d2`):
+
+| Step | On a lean docs run |
+|---|---|
+| Resolve central runtime class (1779) | Runs |
+| Refuse a pull-request full-suite fallback (1863) | **Runs, unchanged.** It runs before checkout and before the class step, so a forbidden `L9_CI_FULL_SUITE` or an unknown `L9_PR_SCOPE_STATUS` still fails a docs run, exactly as it fails a full one |
+| Checkout immutable event revision (1908-1936) | Runs |
+| Report toolchain alignment (advisory) (1937) | **Runs, unchanged.** The judge does not need it: it is the advisory alignment report, a pinned Core action that reads the consumer's declarations. The judge runs on the runner's own `python3`. It stays because the drift report below reads its output, and it never fails the job |
+| Classify the change (CI-CLASS) | New. Right after the toolchain step, so the toolchain step still runs right after the checkout (`test_org_ci_toolchain_steps`) |
+| Judge pull-request test expense (1946-1981) | Runs |
+| Validate native push event context (1982) | Runs (not applicable to a pull request) |
+| Resolve optional consumer metadata (2013), Resolve central governance (2018), Validate consumer waiver pointers (2030) | Run |
+| apt cache routing (2058), apt cache restore (2081), Run repository verification contract (2092-2118) | **Skipped** by `if: steps.pr_class.outputs.lean != 'true'` (step level) |
+| Inventory apt package archives (2119), Save apt package archives (2146) | Skipped by their existing conditions, because the routing step did not succeed |
+| Write central CI summary (2153-2173) | Runs; adds `Change class (CI-CLASS)` |
+| Enforce repository verification (2174) | **Accepts `class:not_applicable`**, below |
+| Report toolchain alignment drift (advisory) (2235) | **Runs, unchanged.** It reads the toolchain step's report, which a lean run still writes. It never fails the job |
+
+**`Enforce repository verification` (OC:2174), item (f).** Its existing case
+accepts only `migration:pass`, `migration:not_applicable` and `required:pass`.
+Unchanged, a skipped verification (empty mode and status) would fail every
+docs run. Built, one branch before that case accepts a lean run when all four
+of these hold:
+
+- `PR_CLASS` is `docs`;
+- `PR_CLASS_LEAN` is `true`;
+- `steps.repository_verify.outcome` is `skipped`;
+- `steps.repository_verify.outputs.status` is empty.
+
+Then the step prints `class:not_applicable` and exits 0. Anything else falls
+through to the existing case unchanged:
+
+- another class;
+- docs without lean, that is shadow or off;
+- a verification that ran or failed;
+- no class at all.
+
+So the branch cannot fail a docs run that a full run would pass, and it cannot
+let a non-docs run pass without verification. `EnforceLeanAcceptanceTests` in
+`tests/workflows/test_pr_class.py` holds both directions.
+
+## 3a. Item 10: the CodeQL language short-circuit, every class
+
+When the base→head diff touches no file of a language CodeQL analyses, CodeQL
+runs the short step: `class=<c>: no analysed-language file changed`, exit 0.
+This applies in every class, not only docs.
+
+- **What counts as touched.** A changed path matching any of these runs CodeQL
+  in full. Each is OC:1159-1168's detection regex, widened to the files that
+  language's extractor also reads:
+  - `actions`: anything under `.github/`, or any `action.yml` / `action.yaml`.
+  - `python`: `.py`, `.pyi`, `.pyw`, anywhere, docs included.
+  - `javascript`: `.js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte .html .htm .hbs .ejs .njk`. Where the repository tracks any JavaScript or TypeScript source, `.json .yml .yaml .xml .raml` count too.
+  - `ruby`: `.rb .erb .rake .gemspec`, `Gemfile`, `Rakefile`.
+  - `java`: `.java .kt .kts`. Where the repository tracks Java or Kotlin source, `.properties .xml .yml .yaml .gradle` count too. security-extended's Spring Boot actuator and Android manifest queries read `application.properties`, `application.yml`, `AndroidManifest.xml`, `pom.xml` and `web.xml` (auditor finding on #410).
+  - `csharp`: `.cs .cshtml .razor .csproj .sln`. Where the repository tracks C# source, `.config .xml .json .resx .props .targets` count too. The `cs/web/*` and `cs/empty-password-in-configuration` queries read `Web.config` and `app.config`.
+  - Which of these configuration files the build-mode-none extractors index is UNKNOWN, so each one counts as a doubt.
+  - `rust`: `.rs`, `Cargo.toml`, `Cargo.lock`.
+- **What else forces full CodeQL.** Any doubt runs the full CodeQL on head and base, as today:
+  - a mode other than `100644` (symlink, executable, submodule);
+  - an empty diff;
+  - an unreadable base;
+  - an unclassed event (push, dispatch, schedule);
+  - a classifier error;
+  - `shadow` or `off`;
+  - the `ci:full` label.
+- **Where it acts.** The four CodeQL steps carry `if: steps.pr_class.outputs.codeql != 'short'` (step level), and a report step writes the summary line when it is `short`.
+- **The nightly sink runs CodeQL without this gate** (`tools/nightly_sink.py` `CODEQL_CLASS_GATE`). A night has no change to classify, and its SARIF must cover the whole tree.
 
 ## 4. What a docs PR must still get (non-negotiable)
 
@@ -338,18 +474,60 @@ first by an auditor, as in L8 and L11.
 
 ## 8. Rollout
 
-1. **Off by default.** A consumer opts in through its `.l9/ci.json`. The field names are proposed, not built:
-   - `pr_classes.enabled` (default `false`);
-   - `pr_classes.docs_allowlist`: globs;
-   - `pr_classes.code_docs`: globs forced to `code`.
-   - With `enabled: false` every run is `code` and nothing changes.
-2. **A shadow canary for one week per consumer.** With `enabled: shadow`, the class is computed and recorded but everything runs in full.
-   - A canary compares, per run, the class verdict ("docs: lean would pass") with the full run's verdict.
-   - Any docs-classed run whose full run failed, or whose full run produced a finding a lean run would not have, stops trusting the class for that consumer.
-   - The mismatch is the evidence; it is never ignored.
-   - This extends `tools/promotion_canary.py`'s differential model (AGENTS.md §40-41).
-3. **Then `enabled: true`.** A per-consumer decision, recorded with the canary's run count and mismatch count.
-4. **Pin.** The build lands in Core and reaches consumers through the §16 pin advance (`tools/advance_core_action_pins.py`), like every Core action change.
+1. **Off by default, opted in by Core.** Built, the switch is Core's own
+   `.l9/pr-classes.json` (schema `l9.pr-classes/v1`), never the consumer's
+   `.l9/ci.json`. Revision 3 proposed the consumer's file, but that would break
+   `consumer-metadata-bounded` and AGENTS.md §1 (see Revision 4). The fields:
+   - `kill_switch`: a boolean (section 8a).
+   - `repositories`: an object keyed by `owner/name`, each entry carrying:
+     - `mode`: `off`, `shadow` or `on`;
+     - `docs_allowlist`: globs;
+     - `code_docs`: globs forced to `code`;
+     - `test_roots`: globs.
+   - Any unknown key, mode or glob fails closed to `code` for every repository.
+   - A repository not listed is `off`: every run is `code` and nothing changes.
+   - As shipped, `repositories` is `{}`. A consumer's CTO asks Core to add its
+     entry. The consumer's code-docs list (spec section 6) is written into that
+     entry by Core.
+2. **Shadow, then on, per consumer, item (b).** With `mode: shadow`, the class
+   is computed and recorded in every job summary (class, reason, decisive
+   path, path count, path digest), but everything runs in full.
+   - **Exit criterion.** A consumer leaves shadow only after **at least 48
+     hours AND at least 10 docs-class pull requests** classified with **zero**
+     lean-versus-full mismatches.
+   - **A mismatch** is a docs-classed run whose full run failed, or whose full
+     run produced a finding a lean run would not have.
+   - **One mismatch stops trust for that consumer.** The canary reports it with
+     the diff (the path list and its digest). The mismatch is the evidence; it
+     is never ignored.
+   - **Building the comparison** is a later lane. It extends
+     `tools/promotion_canary.py`'s differential model (AGENTS.md §40-41), which
+     is outside this lane's paths. This build records what that comparison
+     reads.
+3. **Then `mode: on`.** A per-consumer decision, recorded with the canary's run
+   count and mismatch count.
+4. **Activation needs no pin advance.** Each job fetches `tools/pr_class.py`
+   and `.l9/pr-classes.json` at `github.workflow_sha`, which is Core `main`
+   under the org ruleset. A merged change to `.l9/pr-classes.json` therefore
+   reaches every consumer on its next run. The class steps themselves land in
+   `org-ci.yml` with this pull request. They reach consumers through the org
+   ruleset's `refs/heads/main` reference, after the promotion canary has judged
+   them on this pull request.
+
+### 8a. Kill switch, item (c)
+
+**One change turns every consumer back to full: `"kill_switch": true` in
+Core's `.l9/pr-classes.json`.**
+
+- `tools/pr_class.py` reads it first and returns `mode=off` and `class=code`
+  for every repository, with the reason "kill switch: Core forces every
+  repository to full".
+- It takes effect on every consumer's next run after the change merges, with
+  no pin advance (section 8.4).
+- `KillSwitchTests.test_the_kill_switch_turns_every_repository_to_full` proves
+  it.
+- Removing a repository's entry, or setting its `mode` to `off`, does the same
+  for one consumer.
 
 ## 9. Residual risk
 
@@ -359,17 +537,36 @@ first by an auditor, as in L8 and L11.
 - **Post-merge drift is still caught by the next run on a code class.** A push to the default branch is not classed lean (the spec classes only pull_request and merge_group). The nightly central Semgrep also runs (`central-semgrep.yml`).
 - **CodeQL N/A on docs** means no CodeQL result for that PR. Docs carry no analysable source, and the deny list keeps workflow files out of `docs`.
 - **The whole-workflow rule's semantics are partly observed, not documented.** A failed job blocks (CEG #626). How a skipped org-ci job counts is UNKNOWN (section 3), which is why skipping is forbidden. The short-step design (section 3, option (c)) is the safe one: it reports Success under any reading.
+- **Item 12 stays UNKNOWN (revision 4, item (d)).** Whether a job that a ruleset-required workflow skips by `if:` fails the `workflows` rule is still unobserved. The throwaway-repository experiment that would settle it is **not run**. CI-CLASS does not depend on the answer: no job is skipped by `if:`, and every gate is on a step (`WorkflowTests.test_no_job_is_skipped_by_its_class`).
+- **The CodeQL short step trusts the extractor file lists in section 3a.** A file an extractor reads that is outside those lists would go unanalysed on a pull request that changes nothing else. The nightly sink's whole-tree CodeQL run is the backstop.
+- **Off pays nothing (CTO REMEDIATE on #410).** The class step decides `off` before any network step. The event must be `pull_request` or `merge_group`, and the repository must be in the step's own `PR_CLASS_REPOSITORIES`. That list is the space-separated set of `.l9/pr-classes.json` entries whose mode is not `off`, and `test_the_opted_in_list_is_the_configurations_non_off_repositories` holds the two equal. Anything else is class `code` with `mode=off`, with no fetch, no warning and no new dependency. As shipped the list is empty, so no consumer runs a new network step. A consumer is opted in by two edits in one Core pull request: its entry in `.l9/pr-classes.json`, and its name in the list.
+- **The Core fetch is bounded** (opted-in repositories only). A stalled transfer aborts below 1 kB/s for 20 s (`http.lowSpeedLimit` / `http.lowSpeedTime`). The fetch, each blob read and the classifier each run under `timeout ${PR_CLASS_TIMEOUT}` (60 s). A timeout falls back to the full body with the reason printed ("Core fetch timed out after 60 s"), as any other fetch error does. It is never a job timeout. The cost of the fetch is NOT RUN (unmeasured): a depth-1, blob-less fetch of two files.
 - **Every org-ci job is on the merge path.** A lean body that could fail would block docs PRs. The classifier therefore fails closed upward to the full body, never to a failure (section 3).
 - **Strict repositories keep the catch-up cost until they turn strict off or adopt a queue.** That decision belongs to Cursor-Governance and l9-ci-sdk, not Core.
 
-## Exclusive write paths (when built; not part of this spec PR)
+## Write paths (built, revision 4)
+
+Lane paths:
 
 - `tools/pr_class.py` (new).
-- `.github/workflows/org-ci.yml`: one class step per job, and a lean `analyze` branch.
+- `.l9/pr-classes.json` (new): Core's switch (section 8).
+- `.github/workflows/org-ci.yml`: one class step per job, the CodeQL short
+  step, and the lean `analyze` branch with its `Enforce repository
+  verification` acceptance.
 - `tests/workflows/test_pr_class.py` (new).
-- A docs section in AGENTS.md (append-only).
+- AGENTS.md §59 (append-only).
+- This spec.
 
-Consumer `.l9` metadata changes belong to each consumer's CTO.
+Paths existing tests force:
+
+- `.github/workflows/promotion-canary.yml` and `.github/workflows/nightly-sink.yml`: both are rendered from `org-ci.yml`, and their tests fail on a stale render.
+- `tools/nightly_sink.py`: drops the CodeQL class gate from the nightly leg.
+- `docs/blocking-check-classification.md`: one row for the new `analyze` step.
+- `Repo.mk` and `tests/repo_execution/test_core_self_hosting.py`: the PR census lists the new test module (`test_self_ci_gating`).
+- `tests/tools/test_advance_core_action_pins.py`: the SDK-pin mirror's line anchor in the re-rendered canary, 2794 → 3268, with the same line content.
+
+Consumer metadata is not touched. A consumer's opt-in is a Core change to
+`.l9/pr-classes.json`.
 
 ## Non-goals
 
@@ -377,4 +574,4 @@ Consumer `.l9` metadata changes belong to each consumer's CTO.
 - No change to the expense judge's verdict logic.
 - No `paths:` or `paths-ignore` filters.
 - No label that lowers a class.
-- No build in this PR.
+- No change to a consumer's `.l9/ci.json` contract.
