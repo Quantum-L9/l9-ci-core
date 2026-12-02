@@ -169,7 +169,10 @@ The CTO took the finding above as lane NIGHTLY-RETIRE-FIX.
   publishes SARIF that night is in `files` and is subtracted, so it gets no
   empty analysis. Its alerts stay exactly as the night's real analysis leaves
   them. Categories outside `l9-central/` (CodeQL default setup, `codeql-*`)
-  are never retired.
+  are never retired. Neither are the sink's own `l9-central/codeql-*`
+  categories (audit of #418). Their upload is skipped while CodeQL default
+  setup is enabled, so a missing file tonight does not mean the instance is
+  gone. `test_the_sinks_own_codeql_category_is_never_retired` pins this.
 
 ## Tests
 

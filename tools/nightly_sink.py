@@ -404,10 +404,16 @@ def retired(
     # l9-central categories are this sink's to retire (NIGHTLY-RETIRE-FIX).
     tools: dict[str, set[str]] = {}
     for alert in alerts.values():
-        if alert["category"].startswith(CATEGORY_PREFIX):
-            tools.setdefault(category_name(alert["category"]), set()).add(
-                str(alert.get("tool") or "")
-            )
+        if not alert["category"].startswith(CATEGORY_PREFIX):
+            continue
+        name = category_name(alert["category"])
+        # The sink's own codeql-<language> categories are never retired: their
+        # upload is skipped while CodeQL default setup is enabled (an owner
+        # setting), so "no file tonight" does not mean the instance is gone,
+        # and their alerts must stay as they are.
+        if name.startswith(CODEQL_PREFIX):
+            continue
+        tools.setdefault(name, set()).add(str(alert.get("tool") or ""))
     gone = sorted(set(tools) - set(files))
     if not gone:
         return {}
