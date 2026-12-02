@@ -2382,7 +2382,13 @@ should NOT be treated equal".
   the run's own (`GITHUB_SHA`) is `code`.
 - **Core decides, never the consumer.** `.l9/pr-classes.json` is Core's: a kill
   switch and, per repository, `mode` (`off`, `shadow`, `on`), `docs_allowlist`,
-  `code_docs` and `test_roots`. A repository not listed is `off`. Consumer
+  `code_docs` and `test_roots`. A repository not listed is `off`. The class
+  step also carries `PR_CLASS_REPOSITORIES`, the non-`off` entries of that
+  file (held equal by a test). A repository not in it, or an event other than
+  a pull request or merge group, is `code` before any network step, so an
+  `off` consumer pays nothing. The fetch, blob reads and classifier are
+  bounded by `PR_CLASS_TIMEOUT` (60 s) and git's low-speed limit; a timeout is
+  `code`. Consumer
   `.l9/ci.json` is unchanged (`consumer-metadata-bounded`, §1: a repository may
   not define how CI governs it). As shipped, `kill_switch` is `false` and no
   repository is listed, so every run is `code` and runs exactly as before.

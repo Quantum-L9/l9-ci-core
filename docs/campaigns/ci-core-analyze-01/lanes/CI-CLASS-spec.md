@@ -200,7 +200,8 @@ measures it.
 | **docs** | short step: about the class step (no bundle, no database), vs 82-545 s | lean: the measured residual 6-16 s plus the class step, vs 33-320 s | as today (5-11 s each) plus the class step | **about 15-25 s**, vs 84-438 s (Cursor-Governance #1347: about 560 s) |
 | **tests / pin / ci / code, no analysed-language file changed** (for example a non-allowlisted `.md`, a `.txt`, a `.csv` or a lockfile) | short step, vs 82-545 s | full, as today (33-320 s of verification) | as today plus the class step | `analyze`'s full time: CodeQL leaves the merge path. On Cursor-Governance about 545 → about 335 s |
 | **tests / pin / ci / code, an analysed-language file changed** | full, as today | full, as today | as today plus the class step | as today, plus about 1-3 s |
-| **any class, repository `shadow` or `off`, or the kill switch on** (as shipped: every repository) | full, as today | full, as today | as today plus the class step | as today, plus about 1-3 s |
+| **repository `off` or not listed** (as shipped: every repository) | full, as today | full, as today | as today; the class step makes no network call | as today |
+| **repository `shadow`, or the kill switch on** | full, as today | full, as today | as today plus the bounded Core fetch | as today, plus about 1-3 s |
 
 ## 2. How Core computes the class
 
@@ -216,7 +217,7 @@ measures it.
 3. **Allowlist, never an extension.** A path is docs only if it matches the consumer's docs allowlist (section 8) and the Core deny list does not match it. `*.md` alone means nothing.
 4. **The Core deny list always wins.** A matching path forces at least `ci`, and otherwise `code`:
    - `.github/**`, `**/action.yml`, `**/action.yaml`;
-   - `.l9/**`, `Makefile`, `Repo.mk`, `*.mk`;
+   - `.l9/**`, `Makefile`, `GNUmakefile`, `makefile`, `Repo.mk`, `*.mk`;
    - lockfiles and manifests: `uv.lock`, `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, and any file the consumer pins by digest;
    - the consumer's declared code-docs: files tests digest or parse, generator inputs, rules, skills, commands, policies, `generated/**`, protected root files;
    - the classifier's own configuration.
@@ -538,7 +539,8 @@ Core's `.l9/pr-classes.json`.**
 - **The whole-workflow rule's semantics are partly observed, not documented.** A failed job blocks (CEG #626). How a skipped org-ci job counts is UNKNOWN (section 3), which is why skipping is forbidden. The short-step design (section 3, option (c)) is the safe one: it reports Success under any reading.
 - **Item 12 stays UNKNOWN (revision 4, item (d)).** Whether a job that a ruleset-required workflow skips by `if:` fails the `workflows` rule is still unobserved. The throwaway-repository experiment that would settle it is **not run**. CI-CLASS does not depend on the answer: no job is skipped by `if:`, and every gate is on a step (`WorkflowTests.test_no_job_is_skipped_by_its_class`).
 - **The CodeQL short step trusts the extractor file lists in section 3a.** A file an extractor reads that is outside those lists would go unanalysed on a pull request that changes nothing else. The nightly sink's whole-tree CodeQL run is the backstop.
-- **The Core fetch costs each job about 1-3 s** (NOT RUN: not yet measured), even with no repository opted in. It is a depth-1, blob-less fetch of two files. A fetch failure is a warning and class `code`, never a job failure.
+- **Off pays nothing (CTO REMEDIATE on #410).** The class step decides `off` before any network step. The event must be `pull_request` or `merge_group`, and the repository must be in the step's own `PR_CLASS_REPOSITORIES`. That list is the space-separated set of `.l9/pr-classes.json` entries whose mode is not `off`, and `test_the_opted_in_list_is_the_configurations_non_off_repositories` holds the two equal. Anything else is class `code` with `mode=off`, with no fetch, no warning and no new dependency. As shipped the list is empty, so no consumer runs a new network step. A consumer is opted in by two edits in one Core pull request: its entry in `.l9/pr-classes.json`, and its name in the list.
+- **The Core fetch is bounded** (opted-in repositories only). A stalled transfer aborts below 1 kB/s for 20 s (`http.lowSpeedLimit` / `http.lowSpeedTime`). The fetch, each blob read and the classifier each run under `timeout ${PR_CLASS_TIMEOUT}` (60 s). A timeout falls back to the full body with the reason printed ("Core fetch timed out after 60 s"), as any other fetch error does. It is never a job timeout. The cost of the fetch is NOT RUN (unmeasured): a depth-1, blob-less fetch of two files.
 - **Every org-ci job is on the merge path.** A lean body that could fail would block docs PRs. The classifier therefore fails closed upward to the full body, never to a failure (section 3).
 - **Strict repositories keep the catch-up cost until they turn strict off or adopt a queue.** That decision belongs to Cursor-Governance and l9-ci-sdk, not Core.
 

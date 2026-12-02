@@ -62,6 +62,8 @@ CI_GLOBS = (
     "**/action.yaml",
     ".l9/**",
     "**/Makefile",
+    "**/GNUmakefile",
+    "**/makefile",
     "**/Repo.mk",
     "**/*.mk",
 )
@@ -79,6 +81,8 @@ REFERENCE_GLOBS = (
     "**/action.yml",
     "**/action.yaml",
     "**/Makefile",
+    "**/GNUmakefile",
+    "**/makefile",
     "**/Repo.mk",
     "**/*.mk",
 )

@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
+# worse. Head steps digest: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -115,8 +115,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -133,19 +161,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -532,8 +574,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -550,19 +620,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -859,8 +943,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -877,19 +989,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1003,8 +1129,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -1021,19 +1175,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1206,8 +1374,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -1224,19 +1420,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1447,8 +1657,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -1465,19 +1703,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1757,8 +2009,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -1775,19 +2055,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -2094,8 +2388,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: push
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -2112,19 +2434,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -2633,8 +2969,36 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           EVENT_NAME: ${{ github.event_name }}
           REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
         run: |
           set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
           fallback() {
             {
               echo "class=code"
@@ -2651,19 +3015,33 @@ jobs:
           rm -rf "${core}"
           git init -q "${core}" || fallback "cannot create the Core checkout"
           git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
           for file in tools/pr_class.py .l9/pr-classes.json; do
             mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
           # Every input is this step's environment and the runner's GITHUB_SHA
           # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
-            || fallback "the classifier exited $?"
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -3018,7 +3396,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
+          DIGEST: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -3829,7 +4207,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
+          DIGEST: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4650,7 +5028,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
+          DIGEST: fb980b6cf0d9feca277925c2ea5475cc2560770e90e93c9eb8ca259d2d42a789
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

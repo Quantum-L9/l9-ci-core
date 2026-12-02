@@ -194,6 +194,9 @@ class DocsClassTests(ClassifierCase):
             "package.json": "pin",
             ".github/workflows/ci.yml": "ci",
             "Makefile": "ci",
+            "GNUmakefile": "ci",
+            "makefile": "ci",
+            "tools/GNUmakefile": "ci",
             "Repo.mk": "ci",
             "src/other.py": "code",
         }
@@ -248,6 +251,8 @@ class AbuseCaseTests(ClassifierCase):
                 "jobs:\n  a:\n    steps:\n      - run: cat docs/check.md\n",
             ),
             ("build/rules.mk", "x:\n\tcat docs/check.md\n"),
+            ("GNUmakefile", "check:\n\tcat docs/check.md\n"),
+            ("makefile", "check:\n\tcat docs/check.md\n"),
         ):
             with self.subTest(referrer=path):
                 with tempfile.TemporaryDirectory() as directory:
@@ -762,7 +767,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('"${CORE_SHA}:${file}"', step["run"])
         self.assertIn("tools/pr_class.py .l9/pr-classes.json", step["run"])
         self.assertIn(
-            'PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py"',
+            'PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py"',
             step["run"],
         )
         self.assertEqual("${{ github.sha }}", step["env"]["REVISION"])
@@ -962,8 +967,18 @@ class ClassStepExecutionTests(unittest.TestCase):
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
 
-    def shim(self, *, fetch_fails: bool = False, config: Path = CONFIG) -> None:
-        """A git that answers Core's fetch and blob reads from this checkout."""
+    def shim(
+        self,
+        *,
+        fetch_fails: bool = False,
+        fetch_hangs: bool = False,
+        config: Path = CONFIG,
+    ) -> None:
+        """A git that answers Core's fetch and blob reads from this checkout,
+        and records every call it receives against the Core checkout."""
+
+        self.calls = self.tmp / "core-git-calls.log"
+        fetch = "sleep 30; exit 0" if fetch_hangs else f"exit {1 if fetch_fails else 0}"
 
         real = subprocess.run(
             ["which", "git"], capture_output=True, text=True, check=True
@@ -974,8 +989,9 @@ class ClassStepExecutionTests(unittest.TestCase):
             f'REAL="{real.stdout.strip()}"\n'
             'if [ "$1" = "-C" ] && [[ "$2" == *l9-ci-core-pr-class ]]; then\n'
             "  shift 2\n"
+            f'  echo "$*" >> "{self.calls}"\n'
             '  case "$*" in\n'
-            f'    *" fetch "*|fetch*) exit {1 if fetch_fails else 0} ;;\n'
+            f'    *" fetch "*|fetch*) {fetch} ;;\n'
             "    remote*) exit 0 ;;\n"
             '    cat-file\\ blob\\ *:tools/pr_class.py) cat "'
             + str(ROOT / "tools" / "pr_class.py")
@@ -992,7 +1008,7 @@ class ClassStepExecutionTests(unittest.TestCase):
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
 
     def run_step(
-        self, event: str = "pull_request"
+        self, event: str = "pull_request", **overrides: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
         payload = self.tmp / "event.json"
         payload.write_text(
@@ -1016,6 +1032,9 @@ class ClassStepExecutionTests(unittest.TestCase):
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(self.tmp / "summary"),
             "RUNNER_TEMP": str(self.tmp / "runner"),
+            "PR_CLASS_REPOSITORIES": step["env"]["PR_CLASS_REPOSITORIES"],
+            "PR_CLASS_TIMEOUT": step["env"]["PR_CLASS_TIMEOUT"],
+            **overrides,
         }
         (self.tmp / "runner").mkdir(exist_ok=True)
         completed = subprocess.run(
@@ -1047,16 +1066,92 @@ class ClassStepExecutionTests(unittest.TestCase):
                 self.assertEqual("false", values.get("lean"))
                 self.assertEqual("full", values.get("codeql"))
 
+    def core_calls(self) -> list[str]:
+        if not self.calls.exists():
+            return []
+        return self.calls.read_text(encoding="utf-8").splitlines()
+
+    def test_a_repository_not_opted_in_makes_no_network_step(self) -> None:
+        """REMEDIATE item 1: off pays nothing. The shipped list is empty, so
+        every consumer today is class code without touching Core."""
+
+        self.shim(config=write_config(self.tmp))
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                completed, values = self.run_step(event)
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                self.assertEqual("code", values.get("class"))
+                self.assertEqual("off", values.get("mode"))
+                self.assertEqual("false", values.get("lean"))
+                self.assertEqual("full", values.get("codeql"))
+                self.assertEqual("repository not opted in", values.get("reason"))
+                self.assertEqual([], self.core_calls())
+                self.assertNotIn("::warning", completed.stdout)
+                self.assertFalse((self.tmp / "runner" / "l9-ci-core-pr-class").exists())
+
+    def test_an_unclassed_event_makes_no_network_step(self) -> None:
+        self.shim(config=write_config(self.tmp))
+        for event in ("push", "workflow_dispatch", "schedule"):
+            with self.subTest(event=event):
+                completed, values = self.run_step(event, PR_CLASS_REPOSITORIES=REPO)
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                self.assertEqual("code", values.get("class"))
+                self.assertEqual(f"event {event} is not classed", values.get("reason"))
+                self.assertEqual([], self.core_calls())
+
+    def test_a_hanging_fetch_times_out_to_the_full_body(self) -> None:
+        """REMEDIATE item 1: a stalled fetch never reaches the job's timeout."""
+
+        self.shim(fetch_hangs=True, config=write_config(self.tmp))
+        completed, values = self.run_step(
+            PR_CLASS_REPOSITORIES=REPO, PR_CLASS_TIMEOUT="1"
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual("code", values.get("class"))
+        self.assertEqual("false", values.get("lean"))
+        self.assertEqual("full", values.get("codeql"))
+        self.assertEqual("Core fetch timed out after 1 s", values.get("reason"))
+        self.assertIn("::warning title=CI-CLASS::", completed.stdout)
+        self.assertIn("timed out after 1 s", completed.stdout)
+
+    def test_the_fetch_is_bounded_and_aborts_a_stalled_transfer(self) -> None:
+        run = _class_step(_workflow()["jobs"]["analyze"])["run"]
+        self.assertIn('timeout "${PR_CLASS_TIMEOUT}" git -C "${core}"', run)
+        self.assertIn("http.lowSpeedLimit 1000", run)
+        self.assertIn("http.lowSpeedTime 20", run)
+        self.assertIn(
+            'timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py"', run
+        )
+        self.assertEqual(
+            "60", _class_step(_workflow()["jobs"]["analyze"])["env"]["PR_CLASS_TIMEOUT"]
+        )
+
+    def test_the_opted_in_list_is_the_configurations_non_off_repositories(
+        self,
+    ) -> None:
+        config = json.loads(CONFIG.read_text(encoding="utf-8"))
+        expected = sorted(
+            name.lower()
+            for name, entry in config["repositories"].items()
+            if entry["mode"] != "off"
+        )
+        for name in JOBS:
+            with self.subTest(job=name):
+                listed = _class_step(_workflow()["jobs"][name])["env"][
+                    "PR_CLASS_REPOSITORIES"
+                ]
+                self.assertEqual(expected, sorted(listed.lower().split()))
+
     def test_an_opted_in_docs_change_is_lean(self) -> None:
         self.shim(config=write_config(self.tmp))
-        completed, values = self.run_step()
+        completed, values = self.run_step(PR_CLASS_REPOSITORIES=REPO)
         self.assertEqual(0, completed.returncode, completed.stderr)
         self.assertEqual("docs", values.get("class"))
         self.assertEqual("true", values.get("lean"))
 
     def test_an_unreachable_core_falls_back_to_code_and_exits_zero(self) -> None:
         self.shim(fetch_fails=True, config=write_config(self.tmp))
-        completed, values = self.run_step()
+        completed, values = self.run_step(PR_CLASS_REPOSITORIES=REPO)
         self.assertEqual(0, completed.returncode, completed.stderr)
         self.assertEqual("code", values.get("class"))
         self.assertEqual("false", values.get("lean"))
@@ -1070,7 +1165,7 @@ class ClassStepExecutionTests(unittest.TestCase):
         self.shim(config=write_config(self.tmp))
         payload_head = self.head
         self.head = self.repo.base
-        completed, values = self.run_step()
+        completed, values = self.run_step(PR_CLASS_REPOSITORIES=REPO)
         self.head = payload_head
         self.assertEqual(0, completed.returncode, completed.stderr)
         self.assertEqual("code", values.get("class"))
