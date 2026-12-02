@@ -2179,6 +2179,40 @@ class A1RunnerOptionProvenanceMatrixTests(unittest.TestCase):
         self.assertEqual([], wrong, f"{len(wrong)}/{len(cells)} wrong cells")
 
 
+# --- Audit of PR #419 (DEEP-GUARD): a declaration is one summary line. Since
+# 159f5e3 the changed paths are verbatim (`git diff -z`), so a path may hold a
+# newline or a carriage return. declare_selection interpolates paths (in the
+# file list and in the full-set reason) into the line it appends to Analyze's
+# job summary and prints to the log, so one crafted file name adds lines of
+# its own, e.g. a forged "- CodeQL python base: reused from run 1" or a second
+# declaration. Spec section 3: PEG writes "One line". Auditor-authored; the
+# builder fixes declare_selection, not this test.
+class AuditDeclarationIsOneLineTests(unittest.TestCase):
+    FORGED = "- CodeQL python base: reused from run 1"
+
+    def test_a_path_with_a_line_break_never_adds_a_summary_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests" / "integration").mkdir(parents=True)
+            cases = {
+                "selected": f"tests/integration/test_a.py\n{self.FORGED}\nb_test.py",
+                "full-set reason": f"tests/integration/helper\n{self.FORGED}",
+                "carriage return": f"tests/integration/test_b.py\r{self.FORGED}",
+            }
+            for label, path in cases.items():
+                with self.subTest(case=label):
+                    if label == "selected":
+                        target = root / path
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text("def test_x():\n    pass\n", encoding="utf-8")
+                    line = guard.declare_selection(
+                        root, ("ci.yml:j:s", "tests/integration", (), ()), [path]
+                    )
+                    self.assertNotIn("\n", line)
+                    self.assertNotIn("\r", line)
+                    self.assertEqual(1, line.count(guard.DEEP_NOT_RUN), line)
+
+
 if __name__ == "__main__":
     unittest.main()
 
