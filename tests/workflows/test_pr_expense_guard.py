@@ -796,6 +796,40 @@ class ScopeResolutionTests(unittest.TestCase):
             self.assertTrue(resolved)
             self.assertEqual(("tests/unit/test_a.py",), files)
 
+    def test_a_non_ascii_path_is_named_verbatim_not_c_quoted(self) -> None:
+        # `git diff --name-only` C-quotes a non-ASCII path
+        # ("tests/integration/test_caf\303\251.py"), which a declared
+        # selection then misses (DEEP-GUARD audit of EIE #500).
+        name = "tests/integration/test_caf\u00e9.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _git(root, ["init", "-b", "main"])
+            write(root, "README.md", "base\n")
+            _git(root, ["add", "README.md"])
+            _commit(root, "base")
+            _git(root, ["checkout", "-b", "pr"])
+            write(root, name, "def test_ok():\n    assert True\n")
+            _git(root, ["add", name])
+            _commit(root, "add a test")
+            _git(root, ["checkout", "main"])
+            _git(
+                root,
+                [
+                    "-c",
+                    "user.email=expense-guard@example.com",
+                    "-c",
+                    "user.name=expense-guard",
+                    "merge",
+                    "--no-ff",
+                    "pr",
+                    "-m",
+                    "merge",
+                ],
+            )
+            resolved, files = guard.resolve_scope(root, "pull_request", "")
+            self.assertTrue(resolved)
+            self.assertEqual((name,), files)
+
 
 class CoreTreeTests(unittest.TestCase):
     def test_this_revision_has_a_bounded_fast_selection(self) -> None:

@@ -4014,6 +4014,16 @@ def _git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _nul_paths(output: str) -> tuple[str, ...]:
+    """Paths from ``git diff --name-only -z``: verbatim, never C-quoted.
+
+    Without ``-z`` git quotes a path holding a non-ASCII byte
+    (``"tests/integration/test_caf\\303\\251.py"``), so a declared selection
+    would miss the file the pull request changed.
+    """
+    return tuple(path for path in output.split("\0") if path)
+
+
 def resolve_scope(root: Path, event: str, before: str) -> tuple[bool, tuple[str, ...]]:
     """Changed paths for one event, or unresolved.
 
@@ -4026,19 +4036,19 @@ def resolve_scope(root: Path, event: str, before: str) -> tuple[bool, tuple[str,
             return False, ()
         if _git(root, ["rev-parse", "--verify", "--quiet", "HEAD^2"]).returncode != 0:
             return False, ()
-        diff = _git(root, ["diff", "--name-only", "HEAD^1", "HEAD^2"])
+        diff = _git(root, ["diff", "--name-only", "-z", "HEAD^1", "HEAD^2"])
         if diff.returncode != 0:
             return False, ()
-        return True, tuple(line for line in diff.stdout.splitlines() if line)
+        return True, _nul_paths(diff.stdout)
     if event == "push":
         if not re.fullmatch(r"[0-9a-f]{40}", before) or before == "0" * 40:
             return False, ()
         if _git(root, ["cat-file", "-e", f"{before}^{{commit}}"]).returncode != 0:
             return False, ()
-        diff = _git(root, ["diff", "--name-only", before, "HEAD"])
+        diff = _git(root, ["diff", "--name-only", "-z", before, "HEAD"])
         if diff.returncode != 0:
             return False, ()
-        return True, tuple(line for line in diff.stdout.splitlines() if line)
+        return True, _nul_paths(diff.stdout)
     return False, ()
 
 
