@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 1983c1383ae8bb0022f5e5c743896fc6db1b8a00128a5b906e2271666c3c0436
+# worse. Head steps digest: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -142,10 +142,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -559,10 +559,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -886,10 +886,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1030,10 +1030,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1233,10 +1233,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1474,10 +1474,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -1784,10 +1784,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -2121,10 +2121,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -2660,10 +2660,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
@@ -3018,7 +3018,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 1983c1383ae8bb0022f5e5c743896fc6db1b8a00128a5b906e2271666c3c0436
+          DIGEST: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -3829,7 +3829,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 1983c1383ae8bb0022f5e5c743896fc6db1b8a00128a5b906e2271666c3c0436
+          DIGEST: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4650,7 +4650,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 1983c1383ae8bb0022f5e5c743896fc6db1b8a00128a5b906e2271666c3c0436
+          DIGEST: ffc09dfd8c55ce8f832162c19bddde286889de311712d1b4332e9488fd6f97f5
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

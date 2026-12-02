@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 4b1d81d99440de64797112e4df0217f95019b0875620960700b23c1d1c057427
+# and issues: write. Analyze steps digest: b63c299dec964a962ed1dde8edbd9ff53b8d7161ff182032ceba55ea8ec1cf03
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -794,10 +794,10 @@ jobs:
           done
           out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
           rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          log="$(PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py")" \
+            || fallback "the classifier exited $?"
           [ -s "${out}" ] || fallback "the classifier wrote no class"
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '

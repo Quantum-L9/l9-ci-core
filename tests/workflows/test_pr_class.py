@@ -480,7 +480,7 @@ class FailClosedTests(ClassifierCase):
             ),
             redirect_stdout(io.StringIO()),
         ):
-            status = pr_class.main(self.argv(output))
+            status = self.main(output)
         self.assertEqual(0, status)
         written = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual("code", written["class"])
@@ -490,39 +490,50 @@ class FailClosedTests(ClassifierCase):
 
     def test_a_head_that_is_not_the_runs_own_revision_is_code(self) -> None:
         output = self.tmp / "out"
-        argv = [*self.argv(output), "--expected-head", "a" * 40]
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(0, pr_class.main(argv))
+            self.assertEqual(0, self.main(output, GITHUB_SHA="a" * 40))
         written = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual("code", written["class"])
         self.assertIn("not this run's own revision", written["reason"])
 
-    def test_malformed_labels_are_code(self) -> None:
-        output = self.tmp / "out"
-        argv = [*self.argv(output), "--labels", '{"a": 1}']
-        with redirect_stdout(io.StringIO()):
-            self.assertEqual(0, pr_class.main(argv))
-        self.assertIn("class=code", output.read_text())
+    def test_a_missing_or_malformed_payload_is_code(self) -> None:
+        for name, text in (("absent", None), ("not json", "{"), ("no pr", "{}")):
+            with self.subTest(payload=name):
+                output = self.tmp / f"out-{name.replace(' ', '-')}"
+                payload = self.tmp / f"event-{name.replace(' ', '-')}.json"
+                if text is not None:
+                    payload.write_text(text, encoding="utf-8")
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(
+                        0, self.main(output, GITHUB_EVENT_PATH=str(payload))
+                    )
+                self.assertIn("class=code\n", output.read_text())
 
-    def argv(self, output: Path) -> list[str]:
-        return [
-            "--config",
-            str(self.config),
-            "--job",
-            "analyze",
-            "--repository",
-            REPO,
-            "--event",
-            "pull_request",
-            "--base",
-            self.repo.base,
-            "--head",
-            _git(self.repo.root, "rev-parse", "HEAD"),
-            "--root",
-            str(self.repo.root),
-            "--output",
-            str(output),
-        ]
+    def test_the_docs_change_is_docs_through_main(self) -> None:
+        output = self.tmp / "out"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, self.main(output))
+        self.assertIn("class=docs\n", output.read_text())
+        self.assertIn("lean=true\n", output.read_text())
+
+    def main(self, output: Path, **overrides: str) -> int:
+        head = _git(self.repo.root, "rev-parse", "HEAD")
+        payload = self.tmp / "event.json"
+        payload.write_text(
+            json.dumps({"pull_request": {"base": {"sha": self.repo.base}}}),
+            encoding="utf-8",
+        )
+        env = {
+            "PR_CLASS_JOB": "analyze",
+            "REPOSITORY": REPO,
+            "EVENT_NAME": "pull_request",
+            "REVISION": head,
+            "GITHUB_SHA": head,
+            "GITHUB_EVENT_PATH": str(payload),
+            "PR_CLASS_OUTPUT": str(output),
+            **overrides,
+        }
+        return pr_class.main(env, config=self.config, root=self.repo.root)
 
 
 class EventPayloadTests(ClassifierCase):
@@ -546,26 +557,17 @@ class EventPayloadTests(ClassifierCase):
                 output = self.tmp / f"out-{expected}"
                 with redirect_stdout(io.StringIO()):
                     pr_class.main(
-                        [
-                            "--config",
-                            str(self.config),
-                            "--job",
-                            "codeql",
-                            "--repository",
-                            REPO,
-                            "--event",
-                            "pull_request",
-                            "--event-path",
-                            str(payload),
-                            "--head",
-                            head,
-                            "--expected-head",
-                            head,
-                            "--root",
-                            str(self.repo.root),
-                            "--output",
-                            str(output),
-                        ]
+                        {
+                            "PR_CLASS_JOB": "codeql",
+                            "REPOSITORY": REPO,
+                            "EVENT_NAME": "pull_request",
+                            "REVISION": head,
+                            "GITHUB_SHA": head,
+                            "GITHUB_EVENT_PATH": str(payload),
+                            "PR_CLASS_OUTPUT": str(output),
+                        },
+                        config=self.config,
+                        root=self.repo.root,
                     )
                 self.assertIn(f"class={expected}\n", output.read_text())
 
@@ -729,8 +731,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual("${{ github.workflow_sha }}", step["env"]["CORE_SHA"])
         self.assertIn('"${CORE_SHA}:${file}"', step["run"])
         self.assertIn("tools/pr_class.py .l9/pr-classes.json", step["run"])
-        self.assertIn('--expected-head "${GITHUB_SHA}"', step["run"])
-        self.assertIn('--event-path "${GITHUB_EVENT_PATH}"', step["run"])
+        self.assertIn(
+            'PR_CLASS_OUTPUT="${out}" python3 -I "${core}/tools/pr_class.py"',
+            step["run"],
+        )
+        self.assertEqual("${{ github.sha }}", step["env"]["REVISION"])
+        # The classifier reads Core's switch beside its own tools/ directory.
+        self.assertEqual(ROOT / ".l9" / "pr-classes.json", pr_class.CONFIG)
 
     def test_no_job_is_skipped_by_its_class(self) -> None:
         for name in JOBS:

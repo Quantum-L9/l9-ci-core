@@ -19,27 +19,30 @@ event, an empty diff, a missing or malformed configuration, or any error is
 class ``code``, ``lean=false``, ``codeql=full``, and the exit status is 0. The
 job then runs its full body, as it did before this module existed.
 
-    python3 -I tools/pr_class.py --config <core>/.l9/pr-classes.json \\
-        --job <name> --repository <owner/name> --event <event> \\
-        --base <sha> --head <sha> [--labels <json>] [--output <file>]
+    PR_CLASS_JOB=<job> REPOSITORY=<owner/name> EVENT_NAME=<event> \\
+    REVISION=<github.sha> PR_CLASS_OUTPUT=<file> python3 -I tools/pr_class.py
 
-``--output`` receives ``key=value`` lines for ``$GITHUB_OUTPUT``; stdout
-carries the human line and the job-summary line.
+Every input is the environment (``main``); ``GITHUB_SHA`` and
+``GITHUB_EVENT_PATH`` are the runner's own. ``PR_CLASS_OUTPUT`` receives
+``key=value`` lines for ``$GITHUB_OUTPUT``; stdout carries the human line and
+the job-summary line.
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 SCHEMA = "l9.pr-classes/v1"
+#: Core's switch, beside this module's tools/ directory at the same revision.
+CONFIG = Path(__file__).resolve().parent.parent / ".l9" / "pr-classes.json"
 CLASSES = ("docs", "tests", "pin", "ci", "code")  # weakest to strictest
 RANK = {name: index for index, name in enumerate(CLASSES)}
 MODES = ("off", "shadow", "on")
@@ -85,7 +88,10 @@ REFERENCE_GLOBS = (
 # widened to the files the language's extractor also reads, so a doubt always
 # lands on the full side.
 CODEQL_TOUCH = (
-    ("actions", re.compile(r"(^|/)\.github/|(^|/)action\.ya?ml$", re.IGNORECASE)),
+    (
+        "actions",
+        re.compile(r"(?:(^|/)\.github/)|(?:(^|/)action\.ya?ml$)", re.IGNORECASE),
+    ),
     ("python", re.compile(r"\.py[iw]?$", re.IGNORECASE)),
     (
         "javascript",
@@ -97,12 +103,13 @@ CODEQL_TOUCH = (
     (
         "ruby",
         re.compile(
-            r"\.(rb|erb|rake|gemspec)$|(^|/)(Gemfile|Rakefile)(\.lock)?$", re.IGNORECASE
+            r"(?:\.(rb|erb|rake|gemspec)$)|(?:(^|/)(Gemfile|Rakefile)(\.lock)?$)",
+            re.IGNORECASE,
         ),
     ),
     ("java", re.compile(r"\.(java|kt|kts)$", re.IGNORECASE)),
     ("csharp", re.compile(r"\.(cs|cshtml|razor|csproj|sln)$", re.IGNORECASE)),
-    ("rust", re.compile(r"\.rs$|(^|/)Cargo\.(toml|lock)$", re.IGNORECASE)),
+    ("rust", re.compile(r"(?:\.rs$)|(?:(^|/)Cargo\.(toml|lock)$)", re.IGNORECASE)),
 )
 # The JavaScript extractor also reads JSON and YAML; they count only where the
 # repository has JavaScript to analyse.
@@ -270,7 +277,8 @@ def resolve_policy(config: dict[str, object], repository: str) -> tuple[Policy, 
 
 
 def _git(root: Path, *args: str) -> bytes:
-    completed = subprocess.run(  # noqa: S603 - fixed git argv, no shell
+    # A fixed git argv, never a shell; every revision is checked by _commit.
+    completed = subprocess.run(  # noqa: S603
         ["git", "-C", str(root), *args],
         check=False,
         capture_output=True,
@@ -328,9 +336,9 @@ def _blob(root: Path, head: str, path: str) -> bytes:
 def path_class(entry: Entry, policy: Policy) -> tuple[str, str]:
     """Class of one changed path before the docs-only content checks."""
 
-    for mode in (entry.src_mode, entry.dst_mode):
-        if mode not in (REGULAR_FILE, ABSENT):
-            return "code", f"mode {mode} is not a regular non-executable file"
+    mode = _irregular(entry)
+    if mode:
+        return "code", f"mode {mode} is not a regular non-executable file"
     path = entry.path
     if _matches(path, CORE_CODE_GLOBS):
         return "code", "Core code-docs or classifier source"
@@ -373,21 +381,87 @@ def _docs_refusals(root: Path, head: str, docs: Sequence[Entry]) -> dict[str, st
     return refused
 
 
+def _irregular(entry: Entry) -> str:
+    """The first mode that is not a regular non-executable file, or ``""``."""
+
+    for mode in (entry.src_mode, entry.dst_mode):
+        if mode not in (REGULAR_FILE, ABSENT):
+            return mode
+    return ""
+
+
+def _language(path: str, javascript: bool) -> str:
+    """The CodeQL language a changed path counts as, or ``""``."""
+
+    for language, pattern in CODEQL_TOUCH:
+        if pattern.search(path):
+            return language
+    if javascript and CODEQL_JS_DATA.search(path):
+        return "javascript (data the extractor reads)"
+    return ""
+
+
 def codeql_decision(root: Path, head: str, entries: Sequence[Entry]) -> tuple[str, str]:
     if not entries:
         return "full", "empty diff"
     for entry in entries:
-        for mode in (entry.src_mode, entry.dst_mode):
-            if mode not in (REGULAR_FILE, ABSENT):
-                return "full", f"{entry.path}: mode {mode}"
+        mode = _irregular(entry)
+        if mode:
+            return "full", f"{entry.path}: mode {mode}"
     javascript = any(CODEQL_JS_SOURCE.search(path) for path in _tree(root, head))
     for entry in entries:
-        for language, pattern in CODEQL_TOUCH:
-            if pattern.search(entry.path):
-                return "full", f"{entry.path} is {language}"
-        if javascript and CODEQL_JS_DATA.search(entry.path):
-            return "full", f"{entry.path} is read by the javascript extractor"
+        language = _language(entry.path, javascript)
+        if language:
+            return "full", f"{entry.path} is {language}"
     return "short", "no analysed-language file changed"
+
+
+def _class_of_diff(
+    root: Path, policy: Policy, base: str, head: str, result: Result
+) -> list[Entry]:
+    """Fill the class, reason and path evidence; return the diff's entries."""
+
+    head = _commit(root, head, "head")
+    base = _commit(root, base, "base")
+    entries = diff_entries(root, base, head)
+    if not entries:
+        raise ClassError("empty diff")
+    paths = sorted(entry.path for entry in entries)
+    result.count = len(paths)
+    result.digest = hashlib.sha256("\0".join(paths).encode("utf-8")).hexdigest()
+    verdicts = {entry.path: path_class(entry, policy) for entry in entries}
+    docs = [entry for entry in entries if verdicts[entry.path][0] == "docs"]
+    for path, why_not in _docs_refusals(root, head, docs).items():
+        verdicts[path] = ("code", why_not)
+    strictest = max(verdicts.values(), key=lambda verdict: RANK[verdict[0]])[0]
+    decisive = min(
+        path for path, verdict in verdicts.items() if verdict[0] == strictest
+    )
+    result.pr_class = strictest
+    result.decisive = decisive
+    if strictest == "docs":
+        result.reason = "all paths allowlisted"
+    else:
+        result.reason = f"{decisive}: {verdicts[decisive][1]}"
+    return entries
+
+
+def _apply_labels(result: Result, labels: Sequence[str]) -> None:
+    """A label only raises: ``ci:full`` forces ``code``; other ``ci:`` labels are noted."""
+
+    if RAISING_LABEL in labels:
+        if result.pr_class != "code":
+            result.notes.append(
+                f"label {RAISING_LABEL} raised {result.pr_class} to code"
+            )
+            result.pr_class = "code"
+            result.reason = f"label {RAISING_LABEL}"
+        result.codeql, result.codeql_reason = "full", f"label {RAISING_LABEL}"
+    for label in labels:
+        if label.startswith("ci:") and label != RAISING_LABEL:
+            result.notes.append(
+                f"label {label} ignored: a label can only raise the class"
+            )
 
 
 def classify(
@@ -410,45 +484,13 @@ def classify(
             return result
         if event not in CLASSED_EVENTS:
             raise ClassError(f"event {event!r} is not classed")
-        head = _commit(root, head, "head")
-        base = _commit(root, base, "base")
-        entries = diff_entries(root, base, head)
-        if not entries:
-            raise ClassError("empty diff")
-        paths = sorted(entry.path for entry in entries)
-        result.count = len(paths)
-        result.digest = hashlib.sha256("\0".join(paths).encode("utf-8")).hexdigest()
-        verdicts = {entry.path: path_class(entry, policy) for entry in entries}
-        docs = [entry for entry in entries if verdicts[entry.path][0] == "docs"]
-        for path, why_not in _docs_refusals(root, head, docs).items():
-            verdicts[path] = ("code", why_not)
-        strictest = max(verdicts.values(), key=lambda verdict: RANK[verdict[0]])[0]
-        decisive = sorted(
-            path for path, verdict in verdicts.items() if verdict[0] == strictest
-        )[0]
-        result.pr_class = strictest
-        result.decisive = decisive
-        if strictest == "docs":
-            result.reason = "all paths allowlisted"
-        else:
-            result.reason = f"{decisive}: {verdicts[decisive][1]}"
-        if RAISING_LABEL in labels and result.pr_class != "code":
-            result.notes.append(
-                f"label {RAISING_LABEL} raised {result.pr_class} to code"
-            )
-            result.pr_class = "code"
-            result.reason = f"label {RAISING_LABEL}"
-        for label in labels:
-            if label.startswith("ci:") and label != RAISING_LABEL:
-                result.notes.append(
-                    f"label {label} ignored: a label can only raise the class"
-                )
+        entries = _class_of_diff(root, policy, base, head, result)
         result.codeql, result.codeql_reason = codeql_decision(root, head, entries)
-        if RAISING_LABEL in labels:
-            result.codeql, result.codeql_reason = "full", f"label {RAISING_LABEL}"
+        _apply_labels(result, labels)
     except ClassError as error:
-        return dataclasses.replace(
-            Result(mode=result.mode, notes=result.notes),
+        return Result(
+            mode=result.mode,
+            notes=result.notes,
             reason=str(error),
             codeql_reason=str(error),
         )
@@ -475,15 +517,6 @@ def summary_line(job: str, result: Result) -> str:
     if result.count:
         line += f"; {result.count} path(s), sha256 `{result.digest[:16]}`"
     return line
-
-
-def _labels(text: str) -> list[str]:
-    if not text.strip() or text.strip() == "null":
-        return []
-    value = json.loads(text)
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ClassError("labels are not a JSON list of strings")
-    return value
 
 
 def event_base_and_labels(path: Path, event: str) -> tuple[str, list[str]]:
@@ -514,63 +547,58 @@ def event_base_and_labels(path: Path, event: str) -> tuple[str, list[str]]:
     return "", []
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--job", required=True)
-    parser.add_argument("--repository", required=True)
-    parser.add_argument("--event", required=True)
-    parser.add_argument("--base", default="")
-    parser.add_argument("--head", required=True)
-    parser.add_argument("--labels", default="[]")
-    parser.add_argument(
-        "--event-path",
-        type=Path,
-        help="the event payload ($GITHUB_EVENT_PATH); supplies --base and --labels",
-    )
-    parser.add_argument(
-        "--expected-head",
-        default=None,
-        help="the run's own revision ($GITHUB_SHA); a different --head is class code",
-    )
-    parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--output", type=Path)
-    arguments = parser.parse_args(argv)
+def main(
+    environ: Mapping[str, str] | None = None,
+    *,
+    config: Path = CONFIG,
+    root: Path | None = None,
+) -> int:
+    """Class this run from the class step's environment; always exits 0.
+
+    Every input is the step's environment, never argv: ``PR_CLASS_JOB``,
+    ``REPOSITORY``, ``EVENT_NAME``, ``REVISION`` (``github.sha``), and the
+    runner's own ``GITHUB_SHA`` and ``GITHUB_EVENT_PATH``. ``PR_CLASS_OUTPUT``
+    names the file that receives the ``key=value`` lines. The configuration is
+    the ``.l9/pr-classes.json`` beside this module's ``tools/`` directory.
+    """
+
+    env = os.environ if environ is None else environ
+    job = env.get("PR_CLASS_JOB", "") or "unknown"
     try:
-        base, labels = arguments.base, _labels(arguments.labels)
-        if arguments.event_path is not None:
-            base, labels = event_base_and_labels(arguments.event_path, arguments.event)
-        if (
-            arguments.expected_head is not None
-            and arguments.head != arguments.expected_head
-        ):
+        event = env.get("EVENT_NAME", "")
+        head = env.get("REVISION", "")
+        if head != env.get("GITHUB_SHA", ""):
             raise ClassError("the evaluated revision is not this run's own revision")
+        payload = env.get("GITHUB_EVENT_PATH", "")
+        if not payload:
+            raise ClassError("the event payload path is not set")
+        base, labels = event_base_and_labels(Path(payload), event)
         result = classify(
-            arguments.root,
-            arguments.config,
-            arguments.repository,
-            arguments.event,
+            Path.cwd() if root is None else root,
+            config,
+            env.get("REPOSITORY", ""),
+            event,
             base,
-            arguments.head,
+            head,
             labels,
         )
     except ClassError as error:
         result = Result(reason=str(error))
         result.codeql_reason = result.reason
-    except Exception as error:  # noqa: BLE001 - fail closed upward, never to a failure
+    # Fail closed upward, never to a failure: any other error is class code too.
+    except Exception as error:  # noqa: BLE001
         result = Result(reason=f"classifier error: {error.__class__.__name__}: {error}")
         result.codeql_reason = result.reason
     outputs = result.outputs()
-    if arguments.output is not None:
-        with arguments.output.open("a", encoding="utf-8") as stream:
+    output = env.get("PR_CLASS_OUTPUT", "")
+    if output:
+        with Path(output).open("a", encoding="utf-8") as stream:
             for key, value in outputs.items():
                 stream.write(f"{key}={value}\n")
-    print(
-        f"CI-CLASS {arguments.job}: " + " ".join(f"{k}={v}" for k, v in outputs.items())
-    )
+    print(f"CI-CLASS {job}: " + " ".join(f"{k}={v}" for k, v in outputs.items()))
     for note in result.notes:
-        print(f"CI-CLASS {arguments.job}: {note}")
-    print("SUMMARY " + summary_line(arguments.job, result))
+        print(f"CI-CLASS {job}: {note}")
+    print("SUMMARY " + summary_line(job, result))
     return 0
 
 
