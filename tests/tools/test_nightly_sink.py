@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -1496,6 +1498,7 @@ class A3IssueBodyTests(unittest.TestCase):
                 "night": "2026-12-01",
                 "commit": SHA,
                 "alerts": list(range(1, 3001)),
+                "categories": {"python": list(range(1, 3001))},
             },
             sink.snapshot_of(body),
             "the snapshot equals the untruncated render's snapshot",
@@ -1571,10 +1574,11 @@ class A3IssueBodyTests(unittest.TestCase):
             "\n"
             "- Owner: @quantum-l9/core\n"
             f"- Night: 2026-12-01, commit `aaaaaaaaaaaa`, run {RUN_URL}\n"
-            "- Semgrep, open in code scanning: **3** (previous night 3)\n"
+            "- Semgrep, open in code scanning: **3**\n"
+            "- All counted tools, open in code scanning: **3** (previous night 3)\n"
             "- New: 1 · Fixed: 1\n"
             "- Waived (central finding-waiver ledger, not counted): 1\n"
-            "- Advisory tools (reported, never counted): 1\n"
+            "- Advisory tools (reported, never counted): 1 (biome 1)\n"
             "- Ratchet: **pass**\n"
             "\n"
             "### New\n"
@@ -1598,7 +1602,8 @@ class A3IssueBodyTests(unittest.TestCase):
             "\n"
             f"- [#5]({url}/5) `rule-1` (high) in `src/m1.py`\n"
             "\n"
-            '<!-- l9-nightly-snapshot {"alerts": [1, 2, 3], "commit": '
+            '<!-- l9-nightly-snapshot {"alerts": [1, 2, 3], '
+            '"categories": {"python": [1, 2, 3]}, "commit": '
             f'"{SHA}", "night": "2026-12-01", '
             '"schema": "l9.nightly-findings-snapshot/v1"} -->\n'
         )
@@ -2111,6 +2116,358 @@ class L5aWorkflowWiringTests(unittest.TestCase):
         self.assertIn(count_file, publish["run"])
         self.assertIn(count_file, report["run"])
         self.assertIn('--workspace "${GITHUB_WORKSPACE}"', publish["run"])
+
+
+class LaneGitHub(FakeGitHub):
+    """FakeGitHub plus code scanning's default-setup and alert-by-number reads.
+
+    ``categories`` serves ``GET .../code-scanning/alerts/<n>`` for an alert no
+    longer open (the old-snapshot migration reads its category back).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.default_setup: tuple[int, Any] = (404, None)
+        self.categories: dict[int, str] = {}
+
+    def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+        base = f"/repos/{REPO}"
+        if method == "GET" and path == f"{base}/code-scanning/default-setup":
+            self.calls.append((method, path, body))
+            return self.default_setup
+        prefix = f"{base}/code-scanning/alerts/"
+        if method == "GET" and path.startswith(prefix) and "?" not in path:
+            self.calls.append((method, path, body))
+            number = int(path[len(prefix) :])
+            if number not in self.categories:
+                return 404, None
+            return 200, alert(number, self.categories[number])
+        return super().__call__(method, path, body)
+
+
+def snapshot_body(alerts: list[int], categories: dict[str, list[int]] | None) -> str:
+    snapshot: dict[str, Any] = {
+        "schema": sink.SNAPSHOT_SCHEMA,
+        "night": "2026-12-01",
+        "commit": SHA,
+        "alerts": alerts,
+    }
+    if categories is not None:
+        snapshot["categories"] = categories
+    return f"{sink.ISSUE_MARKER}\n<!-- l9-nightly-snapshot {json.dumps(snapshot)} -->\n"
+
+
+class SinkRatchetToolClassTests(unittest.TestCase):
+    """SINK-RATCHET-TOOL-CLASSES + SINK-CODEQL-DEFAULT-SETUP (ci-core-analyze-01).
+
+    Spec: docs/campaigns/ci-core-analyze-01/lanes/SINK-RATCHET-TOOL-CLASSES.md.
+    GitHub reads an uploaded ``l9-central/<name>/`` back as the category
+    ``l9-central/<name>`` (everything before the id's last slash), so these
+    fixtures use that spelling, the one live alerts carry.
+    """
+
+    def report(
+        self, github: FakeGitHub, uploaded: dict[str, int] | None = None
+    ) -> dict[str, Any]:
+        return sink.report(
+            github,
+            REPO,
+            SHA,
+            "refs/heads/main",
+            CREATOR,
+            [],
+            {},
+            "2026-12-02",
+            "https://github.com/Quantum-L9/l9-ci-core/actions/runs/46845785547",
+            dropped=uploaded,
+        )
+
+    def issue(
+        self, alerts: list[int], categories: dict[str, list[int]] | None
+    ) -> dict[str, Any]:
+        return {"number": 7, "body": snapshot_body(alerts, categories)}
+
+    # 1. Every advisory-labelled tool is advisory, from one declared source.
+
+    def test_bandit_and_biome_read_back_without_the_slash_are_advisory(self) -> None:
+        alerts = {
+            1: {"category": "l9-central/python"},
+            2: {"category": "l9-central/bandit"},
+            3: {"category": "l9-central/biome"},
+            4: {"category": "l9-central/bandit/"},
+        }
+        self.assertEqual({2, 3, 4}, sink.advisory_alerts(alerts))
+
+    def test_the_advisory_set_is_the_workflows_advisory_steps(self) -> None:
+        """ADVISORY_CATEGORIES is the one list; the workflow's labels must agree."""
+        workflow = yaml.safe_load((ROOT / sink.WORKFLOW).read_text(encoding="utf-8"))
+        labelled = {
+            str(step.get("name", "")).lower()
+            for job in workflow["jobs"].values()
+            for step in job.get("steps", [])
+            if "advisory" in str(step.get("name", "")).lower()
+        }
+        for name in sink.ADVISORY_CATEGORIES:
+            self.assertTrue(any(name in label for label in labelled), name)
+        for label in labelled:
+            self.assertTrue(
+                any(name in label for name in sink.ADVISORY_CATEGORIES), label
+            )
+
+    def test_advisory_tools_are_labelled_and_counted_apart(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([1], {"python": [1]})]
+        github.alerts = [alert(1, "l9-central/python")] + [
+            alert(n, "l9-central/bandit") for n in range(100, 110)
+        ]
+        result = self.report(github)
+        self.assertEqual(
+            ("pass", [1], 10),
+            (result["ratchet"], result["open"], len(result["advisory"])),
+        )
+        body = github.issues[0]["body"]
+        self.assertIn(
+            "- Advisory tools (reported, never counted): 10 (bandit 10)", body
+        )
+        self.assertIn(
+            "- Semgrep, open in code scanning: **1** (previous night 1)", body
+        )
+
+    # 2. A category's first appearance sets its baseline; a real rise fails.
+
+    def test_a_first_night_tool_sets_a_baseline_and_never_fails(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([1], {"python": [1]})]
+        github.alerts = [alert(1, "l9-central/python")] + [
+            alert(n, "l9-central/codeql-python") for n in (20, 21, 22)
+        ]
+        result = self.report(github)
+        self.assertEqual(
+            ("pass", ["codeql-python"]), (result["ratchet"], result["baseline"])
+        )
+        body = github.issues[0]["body"]
+        self.assertIn("baseline set codeql-python", body)
+        self.assertNotIn("CodeQL, open in code scanning: **0**", body)
+        self.assertEqual(
+            {"python": [1], "codeql-python": [20, 21, 22]},
+            sink.snapshot_of(body)["categories"],
+        )
+        self.assertEqual([], github.made("POST", "/comments"))
+
+    def test_an_established_tools_rise_still_fails(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([1, 20], {"python": [1], "codeql-python": [20]})]
+        github.alerts = [alert(1, "l9-central/python")] + [
+            alert(n, "l9-central/codeql-python") for n in (20, 21)
+        ]
+        result = self.report(github)
+        self.assertEqual(("fail", []), (result["ratchet"], result["baseline"]))
+        [comment] = github.made("POST", "/comments")
+        self.assertIn(
+            "open CodeQL alerts in `codeql-python` rose from 1 to 2", comment["body"]
+        )
+        # The last accepted night stays the bar for the risen category only.
+        self.assertEqual(
+            {"python": [1], "codeql-python": [20]},
+            sink.snapshot_of(github.issues[0]["body"])["categories"],
+        )
+
+    def test_a_clean_uploaded_tool_is_recorded_and_its_first_alert_is_a_rise(
+        self,
+    ) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([1], {"python": [1]})]
+        github.alerts = [alert(1, "l9-central/python")]
+        self.assertEqual(
+            "pass", self.report(github, {"python": 0, "gitleaks": 0})["ratchet"]
+        )
+        self.assertEqual(
+            {"python": [1], "gitleaks": []},
+            sink.snapshot_of(github.issues[0]["body"])["categories"],
+        )
+        github.alerts.append(alert(2, "l9-central/gitleaks"))
+        self.assertEqual(
+            "fail", self.report(github, {"python": 0, "gitleaks": 0})["ratchet"]
+        )
+
+    def test_a_semgrep_instance_never_gets_a_first_night(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([], {"gitleaks": []})]
+        github.alerts = [alert(1, "l9-central/typescript")]
+        result = self.report(github)
+        self.assertEqual(("fail", []), (result["ratchet"], result["baseline"]))
+
+    # 3. Per-tool headline; "Semgrep, open" is Semgrep's count only.
+
+    def test_the_headline_names_each_tool(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([1, 2], {"python": [1], "gitleaks": [2]})]
+        github.alerts = [
+            alert(1, "l9-central/python"),
+            alert(2, "l9-central/gitleaks"),
+            alert(3, "l9-central/codeql-actions"),
+        ]
+        self.report(github)
+        body = github.issues[0]["body"]
+        self.assertIn(
+            "- Semgrep, open in code scanning: **1** (previous night 1)", body
+        )
+        self.assertIn(
+            "- gitleaks, open in code scanning: **1** (previous night 1)", body
+        )
+        self.assertIn("- CodeQL, open in code scanning: **1**\n", body)
+        self.assertIn(
+            "- All counted tools, open in code scanning: **3** (previous night 2)", body
+        )
+
+    # 4. Nothing gets more lenient; malformed data fails closed.
+
+    def test_a_malformed_category_snapshot_fails_closed(self) -> None:
+        for categories in ({"python": "1"}, {"python": [True]}, ["python"]):
+            with self.subTest(categories=categories):
+                github = LaneGitHub()
+                github.issues = [self.issue([1], categories)]  # type: ignore[arg-type]
+                github.alerts = [alert(1, "l9-central/python")]
+                with self.assertRaises(sink.SinkError):
+                    self.report(github)
+
+    def test_an_old_snapshots_semgrep_rise_still_fails(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([1, 2], None)]
+        github.alerts = [alert(n, "l9-central/python") for n in (1, 2, 3)] + [
+            alert(9, "l9-central/codeql-python")
+        ]
+        result = self.report(github)
+        self.assertEqual(
+            ("fail", ["codeql-python"]), (result["ratchet"], result["baseline"])
+        )
+
+    def test_an_unreadable_fixed_alert_fails_the_migration_closed(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue([1, 2], None)]
+        github.alerts = [alert(1, "l9-central/python")]
+        with self.assertRaises(sink.SinkError) as raised:
+            self.report(github)
+        self.assertIn("alert 2", str(raised.exception))
+
+    # Replays of run 46845785547 (shape from the job logs; alert numbers and
+    # paths synthetic, no finding content). Before: fail on 35 -> 1246 (CG)
+    # and 11 -> 60 (EIE); after: pass, with the first-night notes.
+
+    def test_replay_cursor_governance_2026_12_02(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue(list(range(1, 36)), None)]
+        # 35 accepted (old snapshot): 34 still open, alert 35 fixed since.
+        github.categories = {35: "l9-central/gitleaks"}
+        github.alerts = (
+            [alert(n, "l9-central/python") for n in range(1, 21)]
+            + [alert(n, "l9-central/gitleaks") for n in range(21, 35)]
+            + [alert(n, "l9-central/bandit") for n in range(1000, 2168)]
+            + [alert(n, "l9-central/codeql-python") for n in range(3000, 3030)]
+            + [alert(n, "l9-central/codeql-actions") for n in range(3030, 3044)]
+        )
+        uploaded = {
+            name: 0
+            for name in (
+                "actionlint",
+                "bandit",
+                "biome",
+                "codeql-actions",
+                "codeql-javascript",
+                "codeql-python",
+                "consumer-quantum-l9.cursor-governance",
+                "gitleaks",
+                "no-bytecode",
+                "python",
+                "sha-pins",
+                "typescript",
+            )
+        }
+        result = self.report(github, uploaded)
+        self.assertEqual("pass", result["ratchet"])
+        self.assertEqual(1168, len(result["advisory"]))
+        self.assertEqual(
+            [
+                "actionlint",
+                "codeql-actions",
+                "codeql-javascript",
+                "codeql-python",
+                "no-bytecode",
+                "sha-pins",
+            ],
+            result["baseline"],
+        )
+        body = github.issues[0]["body"]
+        self.assertIn("baseline set codeql-python: 30 open", body)
+        self.assertIn("(bandit 1168)", body)
+        self.assertEqual([], github.made("POST", "/comments"))
+
+    def test_replay_enrichment_inference_engine_2026_12_02(self) -> None:
+        github = LaneGitHub()
+        github.issues = [self.issue(list(range(1, 12)), None)]
+        github.categories = {n: "l9-central/python" for n in range(5, 12)}
+        github.alerts = (
+            [alert(n, "l9-central/python") for n in range(1, 5)]
+            + [alert(n, "l9-central/bandit") for n in range(100, 125)]
+            + [alert(n, "l9-central/codeql-python") for n in range(200, 231)]
+        )
+        result = self.report(github)
+        self.assertEqual(
+            ("pass", ["codeql-python"]), (result["ratchet"], result["baseline"])
+        )
+        self.assertEqual((25, 35), (len(result["advisory"]), len(result["open"])))
+
+    # SINK-CODEQL-DEFAULT-SETUP.
+
+    def test_default_setup_configured_skips_only_codeql_and_names_it(self) -> None:
+        github = LaneGitHub()
+        github.default_setup = (200, {"state": "configured"})
+        files = {"codeql-python": sarif(), "python": sarif(), "gitleaks": sarif()}
+        kept, lines = sink.skip_default_setup_codeql(github, REPO, files)
+        self.assertEqual({"python", "gitleaks"}, set(kept))
+        self.assertEqual(
+            [
+                f"NOT_RUN codeql-upload {REPO}: CodeQL default setup is enabled; "
+                "advanced-configuration uploads are rejected (owner setting) "
+                "(codeql-python)"
+            ],
+            lines,
+        )
+
+    def test_an_unreadable_or_unconfigured_default_setup_skips_nothing(self) -> None:
+        files = {"codeql-python": sarif(), "python": sarif()}
+        for answer in (
+            (404, None),
+            (500, {}),
+            (200, {"state": "not-configured"}),
+            (200, {"state": "?"}),
+        ):
+            with self.subTest(answer=answer):
+                github = LaneGitHub()
+                github.default_setup = answer
+                kept, lines = sink.skip_default_setup_codeql(github, REPO, files)
+                self.assertEqual((set(files), []), (set(kept), lines))
+
+    def test_the_not_run_line_reaches_the_job_summary_and_the_issue(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp, "summary.md")
+            with (
+                mock.patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": str(summary)}),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                sink._summarise(["NOT_RUN codeql-upload x: y"])
+            self.assertIn(
+                "NOT_RUN codeql-upload x: y", summary.read_text(encoding="utf-8")
+            )
+            self.assertIn("NOT_RUN codeql-upload x: y", out.getvalue())
+        github = LaneGitHub()
+        github.default_setup = (200, {"state": "configured"})
+        github.alerts = [alert(1, "l9-central/python")]
+        self.report(github)
+        self.assertIn(
+            f"- NOT_RUN codeql-upload {REPO}: CodeQL default setup is enabled",
+            github.issues[0]["body"],
+        )
 
 
 if __name__ == "__main__":
