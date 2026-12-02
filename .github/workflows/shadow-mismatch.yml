@@ -1,0 +1,69 @@
+# CI-CLASS shadow mismatch counter (SHADOW-MISMATCH-COUNTER;
+# docs/campaigns/ci-core-analyze-01/lanes/SHADOW-MISMATCH-COUNTER.md).
+#
+# Reads back every org-ci run of each repository Core has in `shadow`
+# (.l9/pr-classes.json, the one declared source) from GitHub's run, job and
+# log APIs, records one verdict per run (mismatch, unknown, clean; not docs and
+# superseded listed apart), and publishes the per-repository count on one
+# rolling issue in l9-ci-core ("CI-CLASS shadow mismatch count") and in this
+# job's summary. It changes no class and no mode; moving a repository to `on`
+# is the master's ruling on that evidence.
+#
+# Its token is the nightly App's, minted for the shadow repositories and Core
+# with `actions: read` (runs, jobs, logs) and `issues: write` (the count issue).
+# Minting fails when the App's installation lacks either grant or a
+# repository: a missing grant is a red run, never a silent zero.
+name: CI-CLASS shadow mismatch count
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shadow-mismatch-count
+  cancel-in-progress: false
+jobs:
+  count:
+    name: Count shadow mismatches
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - id: scope
+        name: Repositories Core has in shadow
+        run: |
+          set -euo pipefail
+          names="$(python3 -I - <<'PY'
+          import json
+          config = json.load(open(".l9/pr-classes.json", encoding="utf-8"))
+          shadow = [] if config.get("kill_switch") is True else sorted(
+              name.split("/", 1)[1]
+              for name, entry in config["repositories"].items()
+              if entry.get("mode") == "shadow"
+          )
+          print(",".join(sorted({"l9-ci-core", *shadow})))
+          PY
+          )"
+          echo "repositories=${names}" >> "$GITHUB_OUTPUT"
+          echo "Shadow scope (plus Core for the count issue): ${names}"
+      - id: token
+        name: Mint the counter token (GitHub App)
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
+          private-key: ${{ secrets.L9_NIGHTLY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.scope.outputs.repositories }}
+          permission-actions: read
+          permission-issues: write
+      - name: Count and publish
+        env:
+          L9_SHADOW_TOKEN: ${{ steps.token.outputs.token }}
+          CREATOR: ${{ steps.token.outputs.app-slug }}[bot]
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/shadow_mismatch.py run --creator "${CREATOR}" --run-url "${RUN_URL}"

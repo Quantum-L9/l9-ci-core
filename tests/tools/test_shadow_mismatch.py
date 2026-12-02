@@ -1,0 +1,434 @@
+"""The CI-CLASS shadow mismatch counter (tools/shadow_mismatch.py).
+
+Spec: docs/campaigns/ci-core-analyze-01/lanes/SHADOW-MISMATCH-COUNTER.md.
+
+The shadow lines in these logs are produced by the real classifier
+(``tools/pr_class.py`` main, in shadow, on a docs change), so a change to what
+the class step prints breaks these tests rather than the counter in
+production. The run, jobs and the other log lines are recorded from
+Cursor-Governance org-ci run 46858121610 (tests/fixtures/shadow_mismatch).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import pr_class  # noqa: E402
+import shadow_mismatch as counter  # noqa: E402
+
+FIXTURES = ROOT / "tests" / "fixtures" / "shadow_mismatch"
+REPO = "Quantum-L9/Cursor-Governance"
+JOB_LOGS = {  # job name -> class-step job id
+    "no-bytecode": "no-bytecode",
+    "Analyze (central Core)": "analyze",
+    "npm-audit": "npm-audit",
+    "gitleaks": "gitleaks",
+    "pip-audit": "pip-audit",
+    "Biome": "biome",
+    "sha-pins": "sha-pins",
+    "CodeQL": "codeql",
+    "actionlint": "actionlint",
+}
+VERIFIED = "2026-12-02T10:12:25.1246306Z repository verification: PASS (required; v2; setup + validate + check + test)"
+CODEQL_PASS = "2026-12-02T10:17:43.9234152Z - CodeQL (blocking at error / high): pass: 0 new result(s), none at error / high or above"
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def class_step_output(
+    job: str, path: str = "docs/note.md", mode: str = "shadow"
+) -> str:
+    """What the real class step prints for one job on a one-file change."""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp, "repo")
+        root.mkdir()
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "config", "user.email", "t@example.invalid")
+        _git(root, "config", "user.name", "t")
+        (root / "README.md").write_text("# r\n", encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "base")
+        base = _git(root, "rev-parse", "HEAD")
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# changed\n", encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "change")
+        head = _git(root, "rev-parse", "HEAD")
+        config = Path(tmp, "pr-classes.json")
+        config.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-classes/v1",
+                    "kill_switch": False,
+                    "repositories": {
+                        REPO: {
+                            "mode": mode,
+                            "docs_allowlist": ["docs/**"],
+                            "code_docs": [],
+                            "test_roots": ["tests/**"],
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        event = Path(tmp, "event.json")
+        event.write_text(
+            json.dumps({"pull_request": {"base": {"sha": base}, "labels": []}}),
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pr_class.main(
+                {
+                    "PR_CLASS_JOB": job,
+                    "REPOSITORY": REPO,
+                    "EVENT_NAME": "pull_request",
+                    "REVISION": head,
+                    "GITHUB_SHA": head,
+                    "GITHUB_EVENT_PATH": str(event),
+                },
+                config=config,
+                root=root,
+            )
+    return "\n".join(
+        f"2026-12-02T12:00:00.0000000Z {line}"
+        for line in out.getvalue().splitlines()
+        if not line.startswith("SUMMARY ")
+    )
+
+
+def recorded_jobs() -> list[dict[str, Any]]:
+    return json.loads((FIXTURES / "jobs.json").read_text(encoding="utf-8"))["jobs"]
+
+
+def shadow_logs(
+    path: str = "docs/note.md",
+    verification: str = VERIFIED,
+    codeql: str = CODEQL_PASS,
+) -> dict[int, str | None]:
+    logs: dict[int, str | None] = {}
+    for job in recorded_jobs():
+        text = class_step_output(JOB_LOGS[job["name"]], path)
+        if job["name"].startswith("Analyze"):
+            text += "\n" + verification
+        if job["name"] == "CodeQL":
+            text += "\n" + codeql
+        logs[int(job["id"])] = text
+    return logs
+
+
+def recorded_run(**overrides: Any) -> dict[str, Any]:
+    run = json.loads((FIXTURES / "run.json").read_text(encoding="utf-8"))
+    run.update(overrides)
+    return run
+
+
+class JudgeRunTests(unittest.TestCase):
+    def judge(
+        self, jobs: list[dict[str, Any]] | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        logs = kwargs.pop("logs", None) or shadow_logs(**kwargs)
+        return counter.judge_run(recorded_run(), jobs or recorded_jobs(), logs)
+
+    def test_a_clean_docs_run(self) -> None:
+        record = self.judge()
+        self.assertEqual(
+            ("docs", "shadow", "clean", []),
+            (record["class"], record["mode"], record["verdict"], record["reasons"]),
+        )
+
+    def test_a_failed_full_job_is_a_mismatch(self) -> None:
+        jobs = recorded_jobs()
+        jobs[3]["conclusion"] = "failure"  # gitleaks
+        record = self.judge(jobs)
+        self.assertEqual("mismatch", record["verdict"])
+        self.assertIn(
+            "mismatch: job gitleaks failed in the full run", record["reasons"]
+        )
+
+    def test_an_extra_codeql_finding_is_a_mismatch(self) -> None:
+        record = self.judge(
+            codeql="2026-12-02T10:17:43Z - CodeQL (blocking at error / high): pass: 2 new result(s), none at error / high or above"
+        )
+        self.assertEqual("mismatch", record["verdict"])
+        self.assertIn(
+            "mismatch: CodeQL found 2 new result(s) (short skips it)", record["reasons"]
+        )
+
+    def test_a_verification_finding_is_a_mismatch(self) -> None:
+        record = self.judge(
+            verification="2026-12-02T10:12:25Z repository verification: FAIL (command; required; v2)"
+        )
+        self.assertEqual("mismatch", record["verdict"])
+        self.assertIn(
+            "mismatch: repository verification FAIL (lean skips it)", record["reasons"]
+        )
+
+    def test_an_unreadable_log_is_unknown_never_clean(self) -> None:
+        logs = shadow_logs()
+        logs[int(recorded_jobs()[0]["id"])] = None
+        record = self.judge(logs=logs)
+        self.assertEqual("unknown", record["verdict"])
+        self.assertIn("unreadable: no-bytecode", record["reasons"])
+
+    def test_a_missing_verdict_line_is_unknown(self) -> None:
+        record = self.judge(codeql="")
+        self.assertEqual("unknown", record["verdict"])
+        self.assertIn("unknown: CodeQL reports no verdict line", record["reasons"])
+
+    def test_a_non_docs_run_is_listed_and_not_counted(self) -> None:
+        record = self.judge(path="src/app.py")
+        self.assertEqual(("code", "not_docs"), (record["class"], record["verdict"]))
+        counts = counter.tally([{**record, "repository": REPO}])[REPO]
+        self.assertEqual((0, 1), (counts["docs"], counts["not_docs"]))
+
+    def test_a_cancelled_run_is_superseded_and_not_counted(self) -> None:
+        record = counter.judge_run(
+            recorded_run(conclusion="cancelled"), recorded_jobs(), {}
+        )
+        self.assertEqual("superseded", record["verdict"])
+
+    def test_an_off_run_is_not_shadow(self) -> None:
+        logs = {
+            int(j["id"]): (FIXTURES / "gitleaks.log").read_text(encoding="utf-8")
+            for j in recorded_jobs()
+        }
+        self.assertEqual(
+            "not_shadow",
+            counter.judge_run(recorded_run(), recorded_jobs(), logs)["verdict"],
+        )
+
+    def test_the_class_line_is_read_as_the_classifier_prints_it(self) -> None:
+        record = counter.class_record(class_step_output("analyze"))
+        assert record is not None
+        self.assertEqual(
+            {"class": "docs", "mode": "shadow", "lean": "false", "codeql": "full"},
+            {k: record[k] for k in ("class", "mode", "lean", "codeql")},
+        )
+        # #412 adds the would-be line; once the classifier carries it, the
+        # counter must read it from the classifier's own output.
+        if hasattr(pr_class.Result(), "would_lean"):
+            self.assertEqual(
+                ("true", "short"), (record["would_lean"], record["would_codeql"])
+            )
+
+    def test_the_would_be_line_412_prints_is_read(self) -> None:
+        log = (
+            "2026-12-02T12:00:00Z CI-CLASS analyze: class=docs reason=all paths allowlisted "
+            "mode=shadow lean=false codeql=full codeql-reason=shadow: would be x "
+            "decisive-path= path-count=1 path-digest=ab\n"
+            "2026-12-02T12:00:00Z CI-CLASS analyze: shadow: would be lean=true codeql=short; ran full"
+        )
+        record = counter.class_record(log)
+        assert record is not None
+        self.assertEqual(
+            ("true", "short"), (record["would_lean"], record["would_codeql"])
+        )
+
+
+class FakeGitHub:
+    """Serves recorded runs and jobs, and the rolling issue."""
+
+    def __init__(self, runs: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> None:
+        self.runs = runs
+        self.jobs = jobs
+        self.issues: list[dict[str, Any]] = []
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+        self.calls.append((method, path))
+        if method == "GET" and "/actions/runs?" in path:
+            event = "merge_group" if "event=merge_group" in path else "pull_request"
+            return 200, {"workflow_runs": [r for r in self.runs if r["event"] == event]}
+        if method == "GET" and path.endswith("/jobs?per_page=100"):
+            return 200, {"jobs": self.jobs}
+        if method == "GET" and "/issues?" in path:
+            return 200, self.issues
+        if method == "POST" and path.endswith("/issues"):
+            issue = {"number": 5, "body": body["body"], "title": body["title"]}
+            self.issues.append(issue)
+            return 201, issue
+        if method == "PATCH" and "/issues/" in path:
+            self.issues[0]["body"] = body["body"]
+            return 200, {}
+        return 404, None
+
+
+class BackReadTests(unittest.TestCase):
+    """Back-read: runs that happened before the counter are read from their logs."""
+
+    def test_back_read_over_recorded_runs(self) -> None:
+        off_run = recorded_run()
+        docs_run = recorded_run(id=46858121611, created_at="2026-12-02T12:00:00Z")
+        github = FakeGitHub([off_run, docs_run], recorded_jobs())
+        off_logs = {
+            "Analyze (central Core)": (FIXTURES / "AnalyzecentralCore.log").read_text(
+                encoding="utf-8"
+            ),
+            "CodeQL": (FIXTURES / "CodeQL.log").read_text(encoding="utf-8"),
+        }
+        shadow = shadow_logs()
+        reads: list[int] = []
+
+        def read_log(repository: str, job: int) -> str | None:
+            reads.append(job)
+            name = next(j["name"] for j in recorded_jobs() if int(j["id"]) == job)
+            if github.calls and f"/runs/{docs_run['id']}/jobs" in github.calls[-1][1]:
+                return shadow[job]
+            return off_logs.get(
+                name, (FIXTURES / "gitleaks.log").read_text(encoding="utf-8")
+            )
+
+        result = counter.run(
+            github,
+            read_log,
+            [REPO],
+            "2026-12-02T00:00:00Z",
+            "bot",
+            "2026-12-02T13:00:00Z",
+            "RUN",
+        )
+        self.assertEqual(
+            1,
+            result["runs"],
+            "the off run is read and dropped; the shadow run is recorded",
+        )
+        self.assertEqual(1, result["counts"][REPO]["clean"])
+        body = github.issues[0]["body"]
+        self.assertIn(
+            "| `Quantum-L9/Cursor-Governance` | 1 | 1 | **0** | **0** |", body
+        )
+        self.assertIn(f"[{docs_run['id']}]", body)
+        self.assertEqual(
+            [docs_run["id"]], [r["run"] for r in counter.snapshot_of(body)["runs"]]
+        )
+
+        before = len(reads)
+        again = counter.run(
+            github,
+            read_log,
+            [REPO],
+            "2026-12-02T00:00:00Z",
+            "bot",
+            "2026-12-02T14:00:00Z",
+            "RUN",
+        )
+        self.assertEqual(1, again["runs"])
+        self.assertEqual(
+            len(recorded_jobs()),
+            len(reads) - before,
+            "only the off run is re-read; a recorded run never is",
+        )
+
+    def test_a_malformed_snapshot_fails_closed(self) -> None:
+        github = FakeGitHub([], [])
+        github.issues = [
+            {
+                "number": 5,
+                "body": counter.ISSUE_MARKER
+                + '\n<!-- l9-shadow-snapshot {"schema": "x"} -->',
+            }
+        ]
+        with self.assertRaises(counter.CounterError):
+            counter.run(
+                github,
+                lambda r, j: None,
+                [REPO],
+                "2026-12-02T00:00:00Z",
+                "bot",
+                "now",
+                "",
+            )
+
+
+class ExitCriterionTests(unittest.TestCase):
+    def record(self, n: int, verdict: str, hour: int) -> dict[str, Any]:
+        return {
+            "run": n,
+            "url": "",
+            "event": "pull_request",
+            "head": "a" * 40,
+            "pr": [n],
+            "created": f"2026-12-0{2 + hour // 24}T{hour % 24:02d}:00:00Z",
+            "class": "docs",
+            "mode": "shadow",
+            "verdict": verdict,
+            "reasons": [],
+            "repository": REPO,
+        }
+
+    def test_ten_clean_docs_runs_over_48_hours_meet_it(self) -> None:
+        records = [self.record(n, "clean", n * 5) for n in range(10)] + [
+            self.record(99, "clean", 49)
+        ]
+        counts = counter.tally(records)[REPO]
+        self.assertTrue(counts["exit_met"], counts)
+
+    def test_one_unknown_or_one_mismatch_does_not(self) -> None:
+        for verdict in ("unknown", "mismatch"):
+            with self.subTest(verdict=verdict):
+                records = [self.record(n, "clean", n * 6) for n in range(11)] + [
+                    self.record(50, verdict, 10)
+                ]
+                self.assertFalse(counter.tally(records)[REPO]["exit_met"])
+
+    def test_too_few_runs_or_too_short_a_window_do_not(self) -> None:
+        self.assertFalse(
+            counter.tally([self.record(n, "clean", n * 10) for n in range(9)])[REPO][
+                "exit_met"
+            ]
+        )
+        self.assertFalse(
+            counter.tally([self.record(n, "clean", n) for n in range(12)])[REPO][
+                "exit_met"
+            ]
+        )
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_the_repositories_are_the_shadow_entries_of_the_one_configuration(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "c.json")
+            path.write_text(
+                json.dumps(
+                    {
+                        "kill_switch": False,
+                        "repositories": {
+                            "a/b": {"mode": "shadow"},
+                            "c/d": {"mode": "on"},
+                            "e/f": {"mode": "off"},
+                        },
+                    }
+                )
+            )
+            self.assertEqual(["a/b"], counter.shadow_repositories(path))
+            path.write_text(
+                json.dumps(
+                    {"kill_switch": True, "repositories": {"a/b": {"mode": "shadow"}}}
+                )
+            )
+            self.assertEqual([], counter.shadow_repositories(path))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -76,6 +76,10 @@ EXPECTED_WORKFLOWS = {
     # under settings/. Scheduled by the factory with the repo-birth App, like
     # release-runner.yml. Never part of the org-CI required workflow.
     "settings-runner.yml",
+    # CI-CLASS shadow mismatch counter (SHADOW-MISMATCH-COUNTER): scheduled,
+    # reads shadow runs back and publishes one count issue. Never part of the
+    # org-CI required workflow; it changes no class and no mode.
+    "shadow-mismatch.yml",
     # Central organization required-workflow source. GitHub org
     # rulesets target repositories and require this workflow directly;
     # consumers do not copy an L9 workflow or governance pack.
