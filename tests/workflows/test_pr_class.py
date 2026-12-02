@@ -678,6 +678,36 @@ class CodeqlShortCircuitTests(ClassifierCase):
         self.repo.commit("javascript")
         self.assertEqual("full", self.change("config/other.yaml").codeql)
 
+    def test_configuration_files_codeql_queries_read_run_full(self) -> None:
+        """Audit of #410: a configuration file a CodeQL query reads is a doubt.
+
+        security-extended ships queries whose subject is a configuration file,
+        not source: java/spring-boot-exposed-actuators-config (severity error,
+        application.properties), the Android manifest queries
+        (AndroidManifest.xml), and cs/web/debug-binary,
+        cs/web/directory-browse-enabled and cs/empty-password-in-configuration
+        (Web.config). GitHub's docs do not say which of these files the
+        build-mode-none extractor indexes (UNKNOWN). Spec section 3a sends
+        every doubt to the full CodeQL on head and base. So where the language
+        is analysed, a change to only such a file must not take the short
+        step: that would drop a new error / high result from the gate.
+        """
+        cases = (
+            ("src/Main.java", "src/main/resources/application.properties"),
+            ("src/Main.java", "src/main/resources/application.yml"),
+            ("src/Main.java", "app/src/main/AndroidManifest.xml"),
+            ("src/Main.java", "pom.xml"),
+            ("src/Main.java", "src/main/webapp/WEB-INF/web.xml"),
+            ("src/App.cs", "Web.config"),
+            ("src/App.cs", "src/App/app.config"),
+        )
+        for source, path in cases:
+            with self.subTest(path=path):
+                self.repo.write(source, f"source for {path}\n")
+                self.repo.commit(f"source {source}")
+                result = self.change(path, f"changed {path}\n")
+                self.assertEqual("full", result.codeql, result.codeql_reason)
+
     def test_deleting_a_python_file_runs_full(self) -> None:
         (self.repo.root / "src" / "app.py").unlink()
         self.repo.commit("delete")
