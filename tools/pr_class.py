@@ -90,7 +90,7 @@ REFERENCE_GLOBS = (
 CODEQL_TOUCH = (
     (
         "actions",
-        re.compile(r"(?:^|/)(?:\.github/|action\.ya?ml$)", re.IGNORECASE),
+        re.compile(r"(?<![^/])(?:\.github/|action\.ya?ml$)", re.IGNORECASE),
     ),
     ("python", re.compile(r"\.py[iw]?$", re.IGNORECASE)),
     (
