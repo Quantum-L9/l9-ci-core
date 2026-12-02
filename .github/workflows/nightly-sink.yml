@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 68bedd87a01c296007ce804cc1b2fe104ed3533e27a5d955851a856d8df7c0a8
+# and issues: write. Analyze steps digest: 1b99a4c31226f328705af8c66db22e4e23238f8e1694ab7beebca68386d8c6f1
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -698,6 +698,49 @@ jobs:
           PY
 
       # --- org-ci.yml's Biome check, whole tree, advisory (generated) ---
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: biome
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ matrix.repository }}
+          EVENT_NAME: push
+          REVISION: ${{ matrix.revision }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve Biome's scope
         id: biome_scope
         env:

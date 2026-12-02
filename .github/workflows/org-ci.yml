@@ -618,7 +618,6 @@ jobs:
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Detect project languages
         id: detect
-        if: steps.pr_class.outputs.lean != 'true'
         run: |
           set -euo pipefail
           python_project=false
@@ -854,10 +853,6 @@ jobs:
           print(f"::error title=pip-audit::{len(vulnerable)} known vulnerability(ies) in the locked dependencies; each is annotated")
           sys.exit(1)
           PY
-      - name: Report not applicable (CI-CLASS docs)
-        if: steps.pr_class.outputs.lean == 'true'
-        run: |
-          echo "- pip-audit (blocking): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
   npm-audit:
     name: npm-audit
@@ -926,7 +921,6 @@ jobs:
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Node dependency audit (npm audit)
         id: npm_audit
-        if: steps.pr_class.outputs.lean != 'true'
         env:
           # Opt-in, as before the split (operator, 2026-11-21: modes stay as
           # they are): org-ci never enabled it, so the check reports not
@@ -973,10 +967,6 @@ jobs:
             echo "::error file=package-lock.json,title=npm-audit::npm audit found high or critical advisories (exit ${status}); see the log"
           fi
           exit "${status}"
-      - name: Report not applicable (CI-CLASS docs)
-        if: steps.pr_class.outputs.lean == 'true'
-        run: |
-          echo "- npm-audit (opt-in, blocking when enabled): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
   # no-bytecode and sha-pins are org-wide checks (operator, 2026-11-21;
   # docs/hygiene-checks.md), blocking, always reporting: a pull request, merge
@@ -1230,7 +1220,6 @@ jobs:
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Check action pins (blocking)
         id: sha_pins
-        if: steps.pr_class.outputs.lean != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -1367,10 +1356,6 @@ jobs:
               print(f"::error title={CHECK}::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
-      - name: Report not applicable (CI-CLASS docs)
-        if: steps.pr_class.outputs.lean == 'true'
-        run: |
-          echo "- sha-pins (blocking): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
 
   # CodeQL is one org-wide check (operator, 2026-11-21; docs/codeql-check.md),
@@ -1737,7 +1722,6 @@ jobs:
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve actionlint's scope
         id: actionlint_scope
-        if: steps.pr_class.outputs.lean != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -1906,10 +1890,6 @@ jobs:
               print(f"::error title=actionlint::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
-      - name: Report not applicable (CI-CLASS docs)
-        if: steps.pr_class.outputs.lean == 'true'
-        run: |
-          echo "- actionlint (blocking): pass: class=\`docs\`: not applicable" >> "$GITHUB_STEP_SUMMARY"
 
   # Biome is its own check (operator, 2026-11-21; docs/biome-check.md). It runs
   # beside gitleaks, pip-audit, npm-audit and `analyze`, for every repository the organization

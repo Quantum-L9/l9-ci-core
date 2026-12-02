@@ -753,10 +753,6 @@ class WorkflowTests(unittest.TestCase):
 
     def test_only_these_steps_are_gated_and_only_upward(self) -> None:
         gated = {
-            "pip-audit": {"detect"},
-            "npm-audit": {"npm_audit"},
-            "sha-pins": {"sha_pins"},
-            "actionlint": {"actionlint_scope"},
             "codeql": {
                 "codeql_scope",
                 "codeql_install",
@@ -776,10 +772,7 @@ class WorkflowTests(unittest.TestCase):
                 condition = str(step.get("if", ""))
                 if "pr_class" not in condition:
                     continue
-                if condition in (
-                    "steps.pr_class.outputs.lean == 'true'",
-                    "steps.pr_class.outputs.codeql == 'short'",
-                ):
+                if condition == "steps.pr_class.outputs.codeql == 'short'":
                     # A report step: it only writes the summary line.
                     self.assertEqual(
                         {"name", "if", "run"} | ({"env"} if "env" in step else set()),
