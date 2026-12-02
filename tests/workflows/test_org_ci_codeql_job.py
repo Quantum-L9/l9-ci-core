@@ -1070,5 +1070,115 @@ class BaseReuseWiringTests(unittest.TestCase):
                 )
 
 
+# --- Audit of PR #416 (CODEQL-BASE-REUSE): one bad candidate rejects that
+# candidate only. Spec, "Fail closed": any miss, mismatch, non-zip, missing
+# member or corrupt SARIF "rejects that candidate (at most 5, newest first)".
+# A same-repository pull request's analyze job can overwrite its own run's
+# artifact after the CodeQL job logged the honest digest; that run is then the
+# newest candidate. Its corrupt archive must not end the search for every pull
+# request on the same base. Auditor-authored; the builder fixes the tool.
+PLANTED_RUN, PLANTED_HEAD, PLANTED_JOB_ID, PLANTED_ARTIFACT_ID = (
+    850,
+    "e" * 40,
+    7101,
+    5101,
+)
+
+
+def _bad_crc(archive: bytes, data: bytes) -> bytes:
+    """A stored zip whose member data was altered after its CRC was written."""
+    index = archive.index(data)
+    flipped = bytes([archive[index] ^ 0x01])
+    return archive[:index] + flipped + archive[index + 1 :]
+
+
+def _stored(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+class _TwoCandidateApi(FakeApi):
+    """An honest older run and a newer planted run of the same workflow."""
+
+    def __init__(
+        self, *, honest_log: str, honest: bytes, planted_log: str, planted: bytes
+    ) -> None:
+        super().__init__(log=honest_log, archive=honest)
+        self.runs[PLANTED_RUN] = {
+            "workflow_id": WORKFLOW_ID,
+            "head_sha": PLANTED_HEAD,
+            "event": "pull_request",
+            "head_repository": {"full_name": REPOSITORY},
+        }
+        self.logs[PLANTED_JOB_ID] = planted_log
+        self.planted = planted
+        self.artifacts = [
+            {
+                "id": PLANTED_ARTIFACT_ID,
+                "expired": False,
+                "created_at": "2026-12-02T04:00:00Z",
+                "workflow_run": {"id": PLANTED_RUN},
+            },
+            *self.artifacts,
+        ]
+
+    def json(self, path: str) -> Any:
+        if path == f"actions/runs/{PLANTED_RUN}/jobs?filter=latest&per_page=100":
+            self._check(path)
+            job = codeql_job()
+            job.update({"id": PLANTED_JOB_ID, "run_id": PLANTED_RUN})
+            return {"jobs": [job]}
+        return super().json(path)
+
+    def raw(self, path: str, limit: int) -> bytes:
+        if path == f"actions/artifacts/{PLANTED_ARTIFACT_ID}/zip":
+            self._check(path)
+            return self.planted
+        return super().raw(path, limit)
+
+
+class AuditBadCandidateRejectedAloneTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data = FIXTURE.read_bytes()
+        self.key = reuse.key(WORKFLOW, BASE, "python")
+        self.digest = hashlib.sha256(self.data).hexdigest()
+        self.honest_log = log_line(self.key, self.digest)
+        self.planted_log = log_line(self.key, self.digest, PLANTED_RUN, PLANTED_HEAD)
+
+    def _api(self, planted: bytes) -> _TwoCandidateApi:
+        return _TwoCandidateApi(
+            honest_log=self.honest_log,
+            honest=zipped({f"{self.key}.sarif": self.data}),
+            planted_log=self.planted_log,
+            planted=planted,
+        )
+
+    def test_the_fixture_harness_reuses_the_honest_run_past_a_tampered_one(
+        self,
+    ) -> None:
+        """Control: a planted member with other bytes is rejected, the older run reused."""
+        api = self._api(zipped({f"{self.key}.sarif": b'{"runs":[{"results":[]}]}'}))
+        sources: dict[str, int] = {}
+        found = reuse.fetch(api, WORKFLOW, BASE, ["python"], OWN_RUN, sources)
+        self.assertEqual({"python": self.data}, found)
+        self.assertEqual({"python": OLD_RUN}, sources)
+
+    def test_a_planted_member_with_a_bad_crc_rejects_that_candidate_only(self) -> None:
+        planted = _bad_crc(_stored({f"{self.key}.sarif": self.data}), self.data)
+        with self.assertRaises(
+            zipfile.BadZipFile
+        ):  # the planted archive really is corrupt
+            zipfile.ZipFile(io.BytesIO(planted)).read(f"{self.key}.sarif")
+        api = self._api(planted)
+        sources: dict[str, int] = {}
+        found = reuse.fetch(api, WORKFLOW, BASE, ["python"], OWN_RUN, sources)
+        self.assertIn(f"actions/artifacts/{PLANTED_ARTIFACT_ID}/zip", api.paths)
+        self.assertEqual({"python": self.data}, found)
+        self.assertEqual({"python": OLD_RUN}, sources)
+
+
 if __name__ == "__main__":
     unittest.main()
