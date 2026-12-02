@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 68bedd87a01c296007ce804cc1b2fe104ed3533e27a5d955851a856d8df7c0a8
+# and issues: write. Analyze steps digest: d406a2523207d6fd66ee7a55a11ebcecbb2e400ce675e4296f9564cae5961b72
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -753,6 +753,97 @@ jobs:
           echo "changed=${count}" >> "$GITHUB_OUTPUT"
           echo "Biome scope: ${count} file(s) the ${EVENT_NAME} changes since ${base}"
 
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: biome
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ matrix.repository }}
+          EVENT_NAME: push
+          REVISION: ${{ matrix.revision }}
+          # Repositories Core has in shadow or on: the entries of
+          # .l9/pr-classes.json whose mode is not off, space-separated
+          # (test_pr_class holds the two equal). Any other repository, and
+          # any event but a pull request or merge group, is class code here,
+          # with no network step at all.
+          PR_CLASS_REPOSITORIES: ""
+          # Seconds for the Core fetch, each blob read, and the classifier.
+          PR_CLASS_TIMEOUT: "60"
+        run: |
+          set -uo pipefail
+          off() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "mode=off"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
+            exit 0
+          }
+          case "${EVENT_NAME}" in
+            pull_request|merge_group) ;;
+            *) off "event ${EVENT_NAME} is not classed" ;;
+          esac
+          case " ${PR_CLASS_REPOSITORIES,,} " in
+            *" ${REPOSITORY,,} "*) ;;
+            *) off "repository not opted in" ;;
+          esac
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
+          # command is bounded: a hang falls back to the full body, never to
+          # the job's timeout.
+          git -C "${core}" config http.lowSpeedLimit 1000
+          git -C "${core}" config http.lowSpeedTime 20
+          status=0
+          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
+            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
+          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            status=0
+            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
+              > "${core}/${file}" || status=$?
+            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
+            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          # Every input is this step's environment and the runner's GITHUB_SHA
+          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
+          status=0
+          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
+            || status=$?
+          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
+          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - id: biome
         name: Install Biome (digest-locked central pin)
         if: >-
