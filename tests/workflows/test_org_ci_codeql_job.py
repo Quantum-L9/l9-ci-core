@@ -450,6 +450,7 @@ import io  # noqa: E402
 import threading  # noqa: E402
 from unittest import mock  # noqa: E402
 import zipfile  # noqa: E402
+import zlib  # noqa: E402
 
 
 def _reuse_module() -> Any:
@@ -1173,6 +1174,62 @@ class AuditBadCandidateRejectedAloneTests(unittest.TestCase):
         self.assertIn(f"actions/artifacts/{PLANTED_ARTIFACT_ID}/zip", api.paths)
         self.assertEqual({"python": self.data}, found)
         self.assertEqual({"python": OLD_RUN}, sources)
+
+
+# --- Audit of PR #416, round 2: F1 named three member failures (a bad CRC, a
+# corrupt deflate stream, an encrypted member). Each is the planted newest
+# candidate's own fault and must reject that candidate only; the older verified
+# run is still reused. Auditor-authored; the builder fixes the tool.
+def _deflated(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def _corrupt_deflate(archive: bytes, name: str) -> bytes:
+    """Flip the first compressed bytes of the (only) member's deflate stream."""
+    data = bytearray(archive)
+    start = 30 + len(name.encode())
+    for index in range(start, start + 6):
+        data[index] ^= 0xFF
+    return bytes(data)
+
+
+def _encrypted_flag(archive: bytes) -> bytes:
+    """Mark the (only) member encrypted in its local and central headers."""
+    data = bytearray(archive)
+    data[6] |= 0x01
+    central = data.rfind(b"PK\x01\x02")
+    data[central + 8] |= 0x01
+    return bytes(data)
+
+
+class AuditEveryCorruptMemberRejectedAloneTests(AuditBadCandidateRejectedAloneTests):
+    def _assert_rejected_alone(
+        self, planted: bytes, error: type[BaseException]
+    ) -> None:
+        name = f"{self.key}.sarif"
+        with self.assertRaises(error):  # the planted member really is unreadable
+            zipfile.ZipFile(io.BytesIO(planted)).read(name)
+        api = self._api(planted)
+        sources: dict[str, int] = {}
+        found = reuse.fetch(api, WORKFLOW, BASE, ["python"], OWN_RUN, sources)
+        self.assertIn(f"actions/artifacts/{PLANTED_ARTIFACT_ID}/zip", api.paths)
+        self.assertEqual({"python": self.data}, found)
+        self.assertEqual({"python": OLD_RUN}, sources)
+
+    def test_a_planted_member_with_a_corrupt_deflate_stream_rejects_that_candidate_only(
+        self,
+    ) -> None:
+        name = f"{self.key}.sarif"
+        planted = _corrupt_deflate(_deflated({name: self.data}), name)
+        self._assert_rejected_alone(planted, zlib.error)
+
+    def test_a_planted_encrypted_member_rejects_that_candidate_only(self) -> None:
+        planted = _encrypted_flag(_deflated({f"{self.key}.sarif": self.data}))
+        self._assert_rejected_alone(planted, RuntimeError)
 
 
 if __name__ == "__main__":
