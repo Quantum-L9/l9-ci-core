@@ -780,6 +780,109 @@ def _previous_categories(previous: Mapping[str, Any]) -> dict[str, list[int]] | 
     return {name: list(numbers) for name, numbers in raw.items()}
 
 
+#: A judgement: rose, per-category records, baseline names, accepted lists
+#: (None keeps the previous snapshot as the bar).
+Judged = tuple[bool, dict[str, dict[str, Any]], list[str], dict[str, list[int]] | None]
+
+
+def _name_of(current: Mapping[int, Mapping[str, str]], number: int) -> str:
+    return category_name(str(current[number].get("category") or ""))
+
+
+def _tonight_by_category(
+    current: Mapping[int, Mapping[str, str]],
+    now: Set[int],
+    advisory: Set[int],
+    uploaded: Set[str],
+) -> dict[str, list[int]]:
+    """Tonight's counted alerts by category, with clean uploaded categories."""
+    tonight: dict[str, list[int]] = {}
+    for number in sorted(now):
+        tonight.setdefault(_name_of(current, number), []).append(number)
+    advisory_names = {_name_of(current, n) for n in advisory if n in current}
+    for name in uploaded:
+        if name not in ADVISORY_CATEGORIES and name not in advisory_names:
+            tonight.setdefault(name, [])
+    return tonight
+
+
+def _judge_first_night(tonight: Mapping[str, list[int]]) -> Judged:
+    """The repository's first night: every category is recorded, none judged."""
+    categories = {
+        name: {"open": numbers, "previous": None, "rose": False}
+        for name, numbers in tonight.items()
+    }
+    return False, categories, [], {k: list(v) for k, v in tonight.items()}
+
+
+def _judge_held(tonight: Mapping[str, list[int]], held: dict[str, list[int]]) -> Judged:
+    """Per category against a per-category snapshot."""
+    categories: dict[str, dict[str, Any]] = {}
+    baseline: list[str] = []
+    accepted: dict[str, list[int]] = {}
+    for name in sorted(set(tonight) | set(held)):
+        numbers = tonight.get(name, [])
+        if name not in held and tool_of(name) == "Semgrep":
+            # Semgrep ran on every night a snapshot exists for: a Semgrep
+            # category the snapshot does not hold held zero alerts, and its
+            # first alert is a rise, never a first night.
+            held[name] = []
+        if name not in held:
+            baseline.append(name)
+            categories[name] = {"open": numbers, "previous": None, "rose": False}
+            accepted[name] = list(numbers)
+            continue
+        last = held[name]
+        up = len(numbers) > len(last)
+        categories[name] = {"open": numbers, "previous": len(last), "rose": up}
+        accepted[name] = list(last) if up else list(numbers)
+    rose = any(c["rose"] for c in categories.values())
+    return rose, categories, baseline, accepted
+
+
+def _judge_migration(
+    tonight: Mapping[str, list[int]],
+    before: Set[int],
+    current: Mapping[int, Mapping[str, str]],
+    previous_categories: Mapping[int, str],
+) -> Judged:
+    """Once, from a snapshot without per-category baselines."""
+    lookup = dict(previous_categories)
+    for number in before & set(current):
+        lookup.setdefault(number, _name_of(current, number))
+    # An advisory alert the old snapshot accepted (bandit and Biome were
+    # counted before their category matched) is not part of the bar: left in,
+    # it would let a blocking rise hide behind it.
+    bar = {
+        n
+        for n in before
+        if category_name(str(lookup.get(n, ""))) not in ADVISORY_CATEGORIES
+    }
+    # Semgrep was the snapshot's own subject: a Semgrep category is held
+    # whether or not one of its alerts was in it, so no Semgrep instance gets
+    # a first night from the migration.
+    established = {category_name(lookup[n]) for n in bar if n in lookup} | {
+        name for name in tonight if tool_of(name) == "Semgrep"
+    }
+    counted = [n for name in established for n in tonight.get(name, [])]
+    rose = len(counted) > len(bar)
+    categories: dict[str, dict[str, Any]] = {}
+    baseline: list[str] = []
+    for name in sorted(tonight):
+        held = name in established
+        if not held:
+            baseline.append(name)
+        categories[name] = {
+            "open": tonight[name],
+            "previous": None,
+            "rose": rose and held,
+        }
+    # A failed migration keeps the old snapshot as the bar, so the next night
+    # migrates again against the same count.
+    accepted = None if rose else {k: list(v) for k, v in tonight.items()}
+    return rose, categories, baseline, accepted
+
+
 def judge(
     previous: Mapping[str, Any] | None,
     current: Mapping[int, Mapping[str, str]],
@@ -815,77 +918,18 @@ def judge(
     now = listed - set(advisory)
     previous_open = len(before) if previous else None
 
-    def name_of(number: int) -> str:
-        return category_name(str(current[number].get("category") or ""))
-
-    tonight: dict[str, list[int]] = {}
-    for number in sorted(now):
-        tonight.setdefault(name_of(number), []).append(number)
-    advisory_names = {name_of(n) for n in advisory if n in current}
-    for name in uploaded:
-        if name not in ADVISORY_CATEGORIES and name not in advisory_names:
-            tonight.setdefault(name, [])
-
-    held = _previous_categories(previous) if previous else None
-    categories: dict[str, dict[str, Any]] = {}
-    baseline: list[str] = []
-    accepted_by_category: dict[str, list[int]] | None
+    tonight = _tonight_by_category(current, now, advisory, uploaded)
     if previous is None:
-        rose = False
-        for name, numbers in tonight.items():
-            categories[name] = {"open": numbers, "previous": None, "rose": False}
-        accepted_by_category = {k: list(v) for k, v in tonight.items()}
-    elif held is not None:
-        accepted_by_category = {}
-        for name in sorted(set(tonight) | set(held)):
-            numbers = tonight.get(name, [])
-            if name not in held and tool_of(name) == "Semgrep":
-                # Semgrep ran on every night a snapshot exists for: a Semgrep
-                # category the snapshot does not hold held zero alerts, and
-                # its first alert is a rise, never a first night.
-                held[name] = []
-            if name not in held:
-                baseline.append(name)
-                categories[name] = {"open": numbers, "previous": None, "rose": False}
-                accepted_by_category[name] = list(numbers)
-                continue
-            last = held[name]
-            up = len(numbers) > len(last)
-            categories[name] = {"open": numbers, "previous": len(last), "rose": up}
-            accepted_by_category[name] = list(last) if up else list(numbers)
-        rose = any(c["rose"] for c in categories.values())
+        judged = _judge_first_night(tonight)
     else:
-        lookup = dict(previous_categories or {})
-        for number in before & set(current):
-            lookup.setdefault(number, name_of(number))
-        # Semgrep was the snapshot's own subject: a Semgrep category is held
-        # whether or not one of its alerts was in it, so no Semgrep instance
-        # gets a first night from the migration.
-        # An advisory alert the old snapshot accepted (bandit and Biome were
-        # counted before their category matched) is not part of the bar: left
-        # in, it would let a blocking rise hide behind it.
-        bar = {
-            n
-            for n in before
-            if category_name(str(lookup.get(n, ""))) not in ADVISORY_CATEGORIES
-        }
-        established = {category_name(lookup[n]) for n in bar if n in lookup} | {
-            name for name in tonight if tool_of(name) == "Semgrep"
-        }
-        judged = sorted(n for name in established for n in tonight.get(name, []))
-        rose = len(judged) > len(bar)
-        for name in sorted(tonight):
-            numbers = tonight[name]
-            if name in established:
-                categories[name] = {"open": numbers, "previous": None, "rose": rose}
-            else:
-                baseline.append(name)
-                categories[name] = {"open": numbers, "previous": None, "rose": False}
-        # A failed migration keeps the old snapshot as the bar, so the next
-        # night migrates again against the same count.
-        accepted_by_category = (
-            None if rose else {k: list(v) for k, v in tonight.items()}
-        )
+        held = _previous_categories(previous)
+        if held is not None:
+            judged = _judge_held(tonight, held)
+        else:
+            judged = _judge_migration(
+                tonight, before, current, previous_categories or {}
+            )
+    rose, categories, baseline, accepted_by_category = judged
 
     if accepted_by_category is None:
         accepted = sorted(before)
@@ -924,7 +968,7 @@ def render(
 ) -> str:
     owner = " ".join(owners) if owners else "no CODEOWNERS owner for `*`"
     previous = verdict["previous_open"]
-    counts = _tool_lines(verdict, alerts)
+    counts = _tool_lines(verdict)
     lines = [
         ISSUE_MARKER,
         f"Core's nightly central scan of `{repository}` main (no baseline, whole tree).",
@@ -988,9 +1032,7 @@ def render(
 TOOL_ORDER = ("Semgrep", "CodeQL")
 
 
-def _tool_lines(
-    verdict: Mapping[str, Any], alerts: Mapping[int, Mapping[str, str]]
-) -> list[str]:
+def _tool_lines(verdict: Mapping[str, Any]) -> list[str]:
     """One count per counted tool; "Semgrep, open" is Semgrep's count only.
 
     A tool's previous night is shown when every one of its judged categories
