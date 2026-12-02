@@ -4,7 +4,7 @@
 		{
 			"conclusion": "success",
 			"id": 143379902322,
-			"name": "Analyze (central Core)"
+			"name": "<required check name>"
 		},
 		{ "conclusion": "success", "id": 143379902345, "name": "npm-audit" },
 		{ "conclusion": "success", "id": 143379902448, "name": "gitleaks" },

@@ -25,13 +25,21 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import pr_class  # noqa: E402
+import yaml  # noqa: E402
 import shadow_mismatch as counter  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "shadow_mismatch"
+# The analyze job's display name is the org's required check; it is written
+# only in its defining source (tests/workflows/test_required_check_name.py), so
+# the recorded jobs.json carries a placeholder filled from that source.
+CHECK_PLACEHOLDER = "<required check name>"
+REQUIRED_CHECK = yaml.safe_load(
+    (ROOT / ".l9" / "org-runtime-contract.yaml").read_text(encoding="utf-8")
+)["entrypoint"]["required_check"]["name"]
 REPO = "Quantum-L9/Cursor-Governance"
 JOB_LOGS = {  # job name -> class-step job id
     "no-bytecode": "no-bytecode",
-    "Analyze (central Core)": "analyze",
+    REQUIRED_CHECK: "analyze",
     "npm-audit": "npm-audit",
     "gitleaks": "gitleaks",
     "pip-audit": "pip-audit",
@@ -116,7 +124,11 @@ def class_step_output(
 
 
 def recorded_jobs() -> list[dict[str, Any]]:
-    return json.loads((FIXTURES / "jobs.json").read_text(encoding="utf-8"))["jobs"]
+    jobs = json.loads((FIXTURES / "jobs.json").read_text(encoding="utf-8"))["jobs"]
+    for job in jobs:
+        if job["name"] == CHECK_PLACEHOLDER:
+            job["name"] = REQUIRED_CHECK
+    return jobs
 
 
 def shadow_logs(
@@ -127,7 +139,7 @@ def shadow_logs(
     logs: dict[int, str | None] = {}
     for job in recorded_jobs():
         text = class_step_output(JOB_LOGS[job["name"]], path)
-        if job["name"].startswith("Analyze"):
+        if job["name"] == REQUIRED_CHECK:
             text += "\n" + verification
         if job["name"] == "CodeQL":
             text += "\n" + codeql
@@ -280,7 +292,7 @@ class BackReadTests(unittest.TestCase):
         docs_run = recorded_run(id=46858121611, created_at="2026-12-02T12:00:00Z")
         github = FakeGitHub([off_run, docs_run], recorded_jobs())
         off_logs = {
-            "Analyze (central Core)": (FIXTURES / "AnalyzecentralCore.log").read_text(
+            REQUIRED_CHECK: (FIXTURES / "AnalyzecentralCore.log").read_text(
                 encoding="utf-8"
             ),
             "CodeQL": (FIXTURES / "CodeQL.log").read_text(encoding="utf-8"),

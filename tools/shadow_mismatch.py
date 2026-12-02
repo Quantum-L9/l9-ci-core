@@ -141,6 +141,7 @@ def class_record(log: str) -> dict[str, str] | None:
         found = CLASS_LINE.search(line)
         if found:
             record = {
+                "job": found["job"],
                 "class": found["cls"],
                 "mode": found["mode"],
                 "lean": found["lean"],
@@ -150,6 +151,7 @@ def class_record(log: str) -> dict[str, str] | None:
         found = NO_FETCH_LINE.search(line)
         if found and record is None:
             record = {
+                "job": found["job"],
                 "class": found["cls"],
                 "mode": "off",
                 "lean": "false",
@@ -218,6 +220,9 @@ def judge_run(
         reasons.append("cancelled: a newer event on the pull request replaced it")
         return record
     classes: dict[str, dict[str, str]] = {}
+    #: Each job by its class step's own job id (``analyze``, ``codeql``, ...),
+    #: which its log names, never by its display name.
+    by_step: dict[str, Mapping[str, Any]] = {}
     unreadable: list[str] = []
     for job in jobs:
         name = str(job.get("name") or job.get("id"))
@@ -230,6 +235,7 @@ def judge_run(
             unreadable.append(f"{name} (no class line)")
             continue
         classes[name] = found
+        by_step[found["job"]] = job
     modes = {c["mode"] for c in classes.values()}
     if modes and modes <= {"off", "on"} and not unreadable:
         record["verdict"] = "not_shadow"
@@ -256,10 +262,9 @@ def judge_run(
     for job in jobs:
         if job.get("conclusion") == "failure":
             reasons.append(f"mismatch: job {job.get('name')} failed in the full run")
-    by_name = {str(job.get("name")): job for job in jobs}
-    analyze = next((j for n, j in by_name.items() if n.startswith("Analyze")), None)
-    codeql = by_name.get("CodeQL")
-    if analyze is not None and logs.get(int(analyze["id"])) is not None:
+    analyze = by_step.get("analyze")
+    codeql = by_step.get("codeql")
+    if analyze is not None:
         result = verification_result(str(logs[int(analyze["id"])]))
         if result is None:
             reasons.append("unknown: analyze reports no repository verification result")
@@ -267,9 +272,9 @@ def judge_run(
             reasons.append(
                 f"mismatch: repository verification {result} (lean skips it)"
             )
-    elif analyze is None:
-        reasons.append("unknown: the run has no analyze job")
-    if codeql is not None and logs.get(int(codeql["id"])) is not None:
+    else:
+        reasons.append("unknown: no readable analyze job")
+    if codeql is not None:
         new = codeql_new_results(str(logs[int(codeql["id"])]))
         if new is None:
             reasons.append("unknown: CodeQL reports no verdict line")
@@ -277,8 +282,8 @@ def judge_run(
             reasons.append(
                 f"mismatch: CodeQL found {new} new result(s) (short skips it)"
             )
-    elif codeql is None:
-        reasons.append("unknown: the run has no CodeQL job")
+    else:
+        reasons.append("unknown: no readable CodeQL job")
     if any(r.startswith("mismatch") for r in reasons):
         record["verdict"] = "mismatch"
     elif reasons:
