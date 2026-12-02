@@ -256,6 +256,146 @@ class JudgeRunTests(unittest.TestCase):
         )
 
 
+# Recorded from Cursor-Governance org-ci run 46905272656, job analyze
+# (CG #1372 at bc65e94b): the class step fell back on an unavailable base.
+BASE_UNAVAILABLE_LINE = (
+    "2026-12-02T14:01:53.0000000Z CI-CLASS analyze: class=code reason=base "
+    "3b01d0c91a93661ea2d2787750bb833b28cf34cb is not in this clone mode=shadow "
+    "lean=false codeql=full codeql-reason=base "
+    "3b01d0c91a93661ea2d2787750bb833b28cf34cb is not in this clone"
+)
+
+
+def fetch_failed_output(job: str) -> str:
+    """What the real class step prints when the base fetch fails."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp, "repo")
+        root.mkdir()
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "config", "user.email", "t@example.invalid")
+        _git(root, "config", "user.name", "t")
+        (root / "README.md").write_text("# r\n", encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "head")
+        head = _git(root, "rev-parse", "HEAD")
+        _git(root, "remote", "add", "origin", str(Path(tmp, "gone")))
+        config = Path(tmp, "pr-classes.json")
+        config.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-classes/v1",
+                    "kill_switch": False,
+                    "repositories": {
+                        REPO: {
+                            "mode": "shadow",
+                            "docs_allowlist": ["docs/**"],
+                            "code_docs": [],
+                            "test_roots": ["tests/**"],
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        event = Path(tmp, "event.json")
+        event.write_text(
+            json.dumps({"pull_request": {"base": {"sha": "e" * 40}, "labels": []}}),
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pr_class.main(
+                {
+                    "PR_CLASS_JOB": job,
+                    "REPOSITORY": REPO,
+                    "EVENT_NAME": "pull_request",
+                    "REVISION": head,
+                    "GITHUB_SHA": head,
+                    "GITHUB_EVENT_PATH": str(event),
+                },
+                config=config,
+                root=root,
+            )
+    return "\n".join(
+        f"2026-12-02T12:00:00.0000000Z {line}"
+        for line in out.getvalue().splitlines()
+        if not line.startswith("SUMMARY ")
+    )
+
+
+def analyze_job_id() -> int:
+    return next(int(j["id"]) for j in recorded_jobs() if j["name"] == REQUIRED_CHECK)
+
+
+class FallbackTests(unittest.TestCase):
+    """CI-CLASS-BASE-FETCH: an environment fallback is not a mismatch."""
+
+    def judge_with_analyze(self, analyze_log: str) -> dict[str, Any]:
+        logs = shadow_logs()
+        logs[analyze_job_id()] = analyze_log + "\n" + VERIFIED
+        return counter.judge_run(recorded_run(), recorded_jobs(), logs)
+
+    def test_a_recorded_base_unavailable_run_is_a_fallback(self) -> None:
+        record = self.judge_with_analyze(BASE_UNAVAILABLE_LINE)
+        self.assertEqual("fallback", record["verdict"])
+        self.assertEqual(["base-unavailable"], record["fallback"])
+        self.assertTrue(
+            any(r.startswith("fallback: base-unavailable") for r in record["reasons"])
+        )
+        self.assertFalse(any(r.startswith("mismatch") for r in record["reasons"]))
+
+    def test_the_real_classifier_s_failed_fetch_is_a_fallback(self) -> None:
+        line = fetch_failed_output("analyze")
+        self.assertIn("reason=base fetch failed: ", line)
+        record = self.judge_with_analyze(line)
+        self.assertEqual(
+            ("fallback", ["base-fetch-failed"]), (record["verdict"], record["fallback"])
+        )
+
+    def test_fallbacks_are_tallied_by_reason_and_never_counted(self) -> None:
+        records = [
+            {**self.judge_with_analyze(BASE_UNAVAILABLE_LINE), "repository": REPO},
+            {
+                **self.judge_with_analyze(fetch_failed_output("analyze")),
+                "repository": REPO,
+            },
+            {
+                **counter.judge_run(recorded_run(), recorded_jobs(), shadow_logs()),
+                "repository": REPO,
+            },
+        ]
+        counts = counter.tally(records)[REPO]
+        self.assertEqual(2, counts["fallback"])
+        self.assertEqual(
+            {"base-unavailable": 1, "base-fetch-failed": 1},
+            counts["fallback_by_reason"],
+        )
+        self.assertEqual(
+            (1, 0, 0, 1),
+            (counts["clean"], counts["mismatch"], counts["unknown"], counts["docs"]),
+        )
+        body = counter.render(records, "2026-12-02T15:00:00Z", "", [REPO])
+        self.assertIn("base-fetch-failed 1, base-unavailable 1", body)
+
+    def test_a_diff_derived_code_class_is_not_a_fallback(self) -> None:
+        self.assertIsNone(
+            counter.fallback_reason("src/app.py: not on the docs allowlist")
+        )
+        self.assertIsNone(counter.fallback_reason("empty diff"))
+        self.assertEqual(
+            "head-unavailable",
+            counter.fallback_reason("head " + "a" * 40 + " is not in this clone"),
+        )
+
+    def test_a_v1_snapshot_is_read_again_from_the_logs(self) -> None:
+        body = '<!-- l9-shadow-snapshot {"schema": "l9.shadow-mismatch-snapshot/v1", "runs": []} -->'
+        self.assertIsNone(counter.snapshot_of(body))
+        with self.assertRaises(counter.CounterError):
+            counter.snapshot_of(
+                '<!-- l9-shadow-snapshot {"schema": "x", "runs": []} -->'
+            )
+
+
 class FakeGitHub:
     """Serves recorded runs and jobs, and the rolling issue."""
 

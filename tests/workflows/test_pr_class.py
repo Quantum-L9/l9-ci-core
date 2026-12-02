@@ -400,6 +400,78 @@ class AbuseCaseTests(ClassifierCase):
                 self.assertFalse(result.lean)
 
 
+class BaseFetchTests(unittest.TestCase):
+    """CI-CLASS-BASE-FETCH: a base the clone lacks is fetched before classifying.
+
+    Evidence: Cursor-Governance org-ci run 46905272656 (#1372 at bc65e94b), job
+    analyze, classed code with "base 3b01d0c9... is not in this clone": the
+    analyze checkout holds the merge commit at depth 2, and the event's base
+    sha is not its first parent when the base branch moved meanwhile.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        (self.tmp / "origin").mkdir()
+        self.origin = Repo(self.tmp / "origin")
+        self.origin.write("docs/guide.md", "# Guide\n")
+        self.head = self.origin.commit("docs")
+        self.clone = self.tmp / "clone"
+        _git(
+            self.tmp,
+            "clone",
+            "-q",
+            "--depth=1",
+            "--no-local",
+            f"file://{self.origin.root}",
+            str(self.clone),
+        )
+        self.config = write_config(self.tmp)
+
+    def classify(self) -> pr_class.Result:
+        return pr_class.classify(
+            self.clone, self.config, REPO, "pull_request", self.origin.base, self.head
+        )
+
+    def present(self, sha: str) -> bool:
+        return (
+            subprocess.run(
+                ["git", "-C", str(self.clone), "cat-file", "-e", f"{sha}^{{commit}}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+
+    def test_an_absent_base_is_fetched_and_the_diff_classified(self) -> None:
+        self.assertFalse(self.present(self.origin.base), "the clone lacks the base")
+        result = self.classify()
+        self.assertTrue(self.present(self.origin.base), "the base was fetched")
+        self.assertEqual("docs", result.pr_class, result.reason)
+        self.assertTrue(result.lean)
+
+    def test_a_failed_fetch_is_code_with_the_fetch_exit_as_reason(self) -> None:
+        _git(self.clone, "remote", "set-url", "origin", str(self.tmp / "gone"))
+        result = self.classify()
+        self.assertEqual("code", result.pr_class)
+        self.assertFalse(result.lean)
+        self.assertRegex(result.reason, r"^base fetch failed: \d+$")
+        self.assertEqual(result.reason, result.codeql_reason)
+
+    def test_a_base_origin_does_not_have_is_code(self) -> None:
+        result = pr_class.classify(
+            self.clone, self.config, REPO, "pull_request", "e" * 40, self.head
+        )
+        self.assertEqual("code", result.pr_class)
+        self.assertRegex(result.reason, r"^base fetch failed: \d+$")
+
+    def test_a_present_base_makes_no_fetch(self) -> None:
+        _git(self.clone, "fetch", "-q", "--depth=1", "origin", self.origin.base)
+        _git(self.clone, "remote", "set-url", "origin", str(self.tmp / "gone"))
+        self.assertEqual("docs", self.classify().pr_class)
+
+
 class FailClosedTests(ClassifierCase):
     def setUp(self) -> None:
         super().setUp()

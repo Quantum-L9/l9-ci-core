@@ -22,6 +22,10 @@ and their logs, and records one verdict:
 * ``not_docs``: a shadow run of another class; listed, not counted.
 * ``superseded``: a cancelled run (a newer event replaced it, CI-CONCURRENCY);
   listed, not counted.
+* ``fallback``: a shadow run where some job's class step fell back to ``code``
+  for an environment reason (the base or head commit unavailable, the base
+  fetch failed), not because of its diff; listed and tallied by reason
+  (``fallback_by_reason``), never counted as a mismatch, an unknown or clean.
 * ``not_shadow``: a run whose class lines say ``off`` or ``on``; not listed.
 
 Records are kept in the rolling issue's snapshot, keyed by run id, so a run
@@ -84,7 +88,11 @@ EVENTS = ("pull_request", "merge_group")
 ISSUE_TITLE = "CI-CLASS shadow mismatch count"
 ISSUE_MARKER = "<!-- l9-shadow-mismatch -->"
 SNAPSHOT = re.compile(r"<!-- l9-shadow-snapshot (\{[^\n]*?\}) -->")
-SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v1"
+SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v2"
+#: A v1 snapshot predates class reasons and the ``fallback`` verdict
+#: (CI-CLASS-BASE-FETCH): its runs are read again from their logs, so a run a
+#: base fallback polluted is told apart from a true mismatch.
+OLD_SNAPSHOT_SCHEMAS = frozenset({"l9.shadow-mismatch-snapshot/v1"})
 ISSUE_BODY_LIMIT = 65_536
 #: Runs still in progress at a scan, or created just before it, are read again.
 OVERLAP = timedelta(days=1)
@@ -99,7 +107,7 @@ EXIT_HOURS = 48
 # shadow the would-be line. A reason holds spaces, so the fields are anchored
 # on the keys that follow it.
 CLASS_LINE = re.compile(
-    r"CI-CLASS (?P<job>[A-Za-z0-9_-]+): class=(?P<cls>[a-z]+) reason=.*? "
+    r"CI-CLASS (?P<job>[A-Za-z0-9_-]+): class=(?P<cls>[a-z]+) reason=(?P<reason>.*?) "
     r"mode=(?P<mode>off|shadow|on) lean=(?P<lean>true|false) "
     r"codeql=(?P<codeql>full|short)(?: |$)"
 )
@@ -109,6 +117,13 @@ NO_FETCH_LINE = re.compile(
 WOULD_LINE = re.compile(
     r"CI-CLASS (?P<job>[A-Za-z0-9_-]+): shadow: would be "
     r"lean=(?P<lean>true|false) codeql=(?P<codeql>full|short); ran full"
+)
+#: Class-step reasons that are an environment fallback, not the diff's class:
+#: tools/pr_class.py's ClassError texts for an unavailable commit.
+FALLBACK_REASONS = (
+    ("base-unavailable", re.compile(r"^base [0-9a-f]{40} is not in this clone$")),
+    ("base-fetch-failed", re.compile(r"^base fetch failed: ")),
+    ("head-unavailable", re.compile(r"^head [0-9a-f]{40} is not in this clone$")),
 )
 VERIFICATION_LINE = re.compile(r"repository verification: (?P<result>[A-Z_]+)")
 CODEQL_LINE = re.compile(
@@ -214,6 +229,7 @@ def class_record(log: str) -> dict[str, str] | None:
             record = {
                 "job": found["job"],
                 "class": found["cls"],
+                "reason": found["reason"],
                 "mode": found["mode"],
                 "lean": found["lean"],
                 "codeql": found["codeql"],
@@ -234,6 +250,14 @@ def class_record(log: str) -> dict[str, str] | None:
             record["would_lean"] = found["lean"]
             record["would_codeql"] = found["codeql"]
     return record
+
+
+def fallback_reason(reason: str) -> str | None:
+    """The fallback category of a class reason, or None for a diff-derived class."""
+    for category, pattern in FALLBACK_REASONS:
+        if pattern.search(reason):
+            return category
+    return None
 
 
 def verification_result(log: str) -> str | None:
@@ -365,6 +389,20 @@ def judge_run(
     record["mode"] = (
         "shadow" if "shadow" in modes else "/".join(sorted(modes)) or "unknown"
     )
+    fallbacks = sorted(
+        (category, name, str(c.get("reason", "")))
+        for name, c in classes.items()
+        if (category := fallback_reason(str(c.get("reason", "")))) is not None
+    )
+    if fallbacks:
+        record["verdict"] = "fallback"
+        record["fallback"] = sorted({category for category, _, _ in fallbacks})
+        record["class"] = "code"
+        reasons.extend(
+            f"fallback: {category} ({name}: {reason})"
+            for category, name, reason in fallbacks
+        )
+        return record
     kinds = {c["class"] for c in classes.values()}
     if len(kinds) > 1:
         reasons.append(f"jobs disagree on the class: {sorted(kinds)}")
@@ -553,6 +591,8 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
         data = json.loads(match.group(1))
     except ValueError:
         raise CounterError("the issue's snapshot is not valid JSON") from None
+    if isinstance(data, dict) and data.get("schema") in OLD_SNAPSHOT_SCHEMAS:
+        return None  # read every run again, from its log
     if not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA:
         raise CounterError("the issue's snapshot has an unknown schema")
     if not isinstance(data.get("runs"), list):
@@ -567,10 +607,14 @@ def tally(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     for record in records:
         entry = out.setdefault(
             str(record["repository"]),
-            {verdict: 0 for verdict in (*COUNTED, "not_docs", "superseded")}
-            | {"first": "", "last": ""},
+            {verdict: 0 for verdict in (*COUNTED, "not_docs", "superseded", "fallback")}
+            | {"first": "", "last": "", "fallback_by_reason": {}},
         )
         entry[record["verdict"]] = entry.get(record["verdict"], 0) + 1
+        if record["verdict"] == "fallback":
+            by_reason = entry["fallback_by_reason"]
+            for category in record.get("fallback") or ["unclassified"]:
+                by_reason[category] = by_reason.get(category, 0) + 1
         if record["verdict"] == "clean" and record.get("event") == "pull_request":
             # The exit criterion counts pull requests, not runs: a PR's re-runs
             # and its merge-group run count once. A merge-group mismatch or
@@ -605,6 +649,10 @@ def _hours(first: str, last: str) -> float:
     return round((end - start).total_seconds() / 3600, 1)
 
 
+def _by_reason(by_reason: Mapping[str, int]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in sorted(by_reason.items())) or "0"
+
+
 def render(
     records: Sequence[Mapping[str, Any]],
     scanned: str,
@@ -624,8 +672,9 @@ def render(
         "runs count once), with zero mismatches and zero unknowns.",
         "",
         "| Repository | Docs-classed runs | Clean | Clean docs PRs | Mismatches "
-        "| Unknown | Window (h) | Not docs | Superseded | Exit criterion |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Unknown | Window (h) | Not docs | Superseded | Fallbacks by reason "
+        "| Exit criterion |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for repository in sorted(set(repositories) | set(counts)):
         c = counts.get(repository) or {
@@ -637,6 +686,8 @@ def render(
             "hours": 0.0,
             "not_docs": 0,
             "superseded": 0,
+            "fallback": 0,
+            "fallback_by_reason": {},
             "exit_met": False,
             "first": "",
             "last": "",
@@ -646,6 +697,7 @@ def render(
             f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
             f"**{c['mismatch']}** | "
             f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
+            f"{_by_reason(c['fallback_by_reason'])} | "
             f"{'met' if c['exit_met'] else 'not met'} |"
         )
     lines += [
@@ -766,7 +818,9 @@ def summary(result: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"- {repository}: {c['docs']} docs-classed run(s), {c['clean']} clean, "
             f"{c['docs_prs']} clean docs PR(s), "
-            f"{c['mismatch']} mismatch(es), {c['unknown']} unknown, window {c['hours']} h; "
+            f"{c['mismatch']} mismatch(es), {c['unknown']} unknown, "
+            f"{c['fallback']} fallback(s) ({_by_reason(c['fallback_by_reason'])}), "
+            f"window {c['hours']} h; "
             f"exit criterion {'met' if c['exit_met'] else 'not met'}"
         )
     return lines
