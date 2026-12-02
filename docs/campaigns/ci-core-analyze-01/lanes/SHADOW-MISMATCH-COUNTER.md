@@ -130,15 +130,31 @@ without the master's ruling on this evidence.
 
 ## Access (owner setting)
 
-The workflow mints the nightly App's token for the shadow repositories plus
-Core, with:
-- `actions: read`, for runs, jobs and logs;
-- `issues: write`, for the count issue.
+The workflow mints two tokens of the nightly App. Each is used only where it is
+needed, and neither carries any other permission (master's merge condition,
+auditor note a).
 
-If the App's installation lacks either grant, or a repository, minting fails
-and the run is red: never a silent zero. Granting `actions: read` to the App
-is an owner setting. It is **UNKNOWN** whether the App already holds it. The
-first scheduled run answers that.
+| Token | Permission | Repositories | Used for | Variable |
+|---|---|---|---|---|
+| read | `actions: read` only | the shadow repositories only | listing and reading runs, jobs and logs | `L9_SHADOW_READ_TOKEN` |
+| write | `issues: write` only | `Quantum-L9/l9-ci-core` alone | finding, opening and editing the count issue | `L9_SHADOW_WRITE_TOKEN` |
+
+The tool enforces the split as well:
+- the read transport accepts only `GET` on `/actions/` paths;
+- the write transport is bound to `/repos/Quantum-L9/l9-ci-core/issues`;
+- logs are read with the read token.
+
+With no shadow repository (a kill switch, or none opted in), no read token is
+minted, because an empty repository list would mint one for the whole
+installation. Nothing is then read, and the issue still records the empty
+count.
+
+If the App's installation lacks `actions: read`, a shadow repository, or
+`issues: write` on l9-ci-core, minting fails and the run is red: never a
+silent zero. A missing read token while a shadow repository is configured is
+also an error. Granting `actions: read` to the App is an owner setting, and
+nothing here widens it. It is **UNKNOWN** whether the App already holds it.
+The first scheduled run answers that.
 
 ## Tests
 
@@ -162,6 +178,14 @@ Review findings on #413 (Codex) are covered by `ReviewFindingTests`:
 - CodeQL results count as a mismatch only where CodeQL would be short;
 - a missing would-be verdict is unknown;
 - the exit count is distinct pull requests.
+
+The token split is covered by `TokenScopeTests`:
+- the read path uses only the read token, and the issue write only the write
+  token;
+- the write token is `issues: write` on exactly `l9-ci-core`;
+- the read token is `actions: read` only and carries no write permission;
+- the read token is not minted for an empty scope;
+- a missing read token is red, never a silent zero.
 
 There are also tests for:
 - the exit criterion: 10 clean runs over 48 h; one unknown or one mismatch;

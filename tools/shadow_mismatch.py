@@ -28,8 +28,13 @@ Records are kept in the rolling issue's snapshot, keyed by run id, so a run
 once read is never re-read and survives log retention. The tool changes no
 class and no mode: it only reads and reports.
 
-    L9_SHADOW_TOKEN=<token> python3 tools/shadow_mismatch.py run \\
-        --creator <app-slug>[bot] --run-url <url>
+    L9_SHADOW_READ_TOKEN=<actions: read, shadow repositories> \\
+    L9_SHADOW_WRITE_TOKEN=<issues: write, l9-ci-core only> \\
+        python3 tools/shadow_mismatch.py run --creator <app-slug>[bot] --run-url <url>
+
+Two tokens, each used only where it is needed: the read token only for runs,
+jobs and logs (GET, ``/actions/`` paths), the write token only for the count
+issue (``/repos/Quantum-L9/l9-ci-core/issues``).
 """
 
 from __future__ import annotations
@@ -57,8 +62,13 @@ ReadLog = Callable[[str, int], str | None]
 
 ROOT = TOOLS.parent
 CONFIG = ROOT / ".l9" / "pr-classes.json"
-TOKEN_ENV = "L9_SHADOW_TOKEN"
+#: actions: read, minted for the shadow repositories only; runs, jobs, logs.
+READ_TOKEN_ENV = "L9_SHADOW_READ_TOKEN"
+#: issues: write, minted for l9-ci-core only; the count issue.
+WRITE_TOKEN_ENV = "L9_SHADOW_WRITE_TOKEN"
 CORE = "Quantum-L9/l9-ci-core"
+READ_PREFIX = "/repos/Quantum-L9/"
+ISSUES_PREFIX = f"/repos/{CORE}/issues"
 WORKFLOW_PATH = ".github/workflows/org-ci.yml"
 EVENTS = ("pull_request", "merge_group")
 ISSUE_TITLE = "CI-CLASS shadow mismatch count"
@@ -100,6 +110,19 @@ TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z ")
 
 class CounterError(Exception):
     """A step that cannot conclude: the run fails rather than report a guess."""
+
+
+def read_only(transport: Transport) -> Transport:
+    """The read path: GET on run, job and log paths only, nothing else."""
+
+    def call(method: str, path: str, body: Any) -> tuple[int, Any]:
+        if method != "GET" or "/actions/" not in path:
+            raise CounterError(
+                f"the read token is for GET /actions/ only: {method} {path}"
+            )
+        return transport(method, path, body)
+
+    return call
 
 
 # --- configuration -------------------------------------------------------------
@@ -630,15 +653,18 @@ def publish(transport: Transport, issue: Mapping[str, Any] | None, body: str) ->
 
 
 def run(
-    transport: Transport,
+    read: Transport,
     read_log: ReadLog,
     repositories: Sequence[str],
     since: str,
     creator: str,
     now: str,
     run_url: str,
+    *,
+    write: Transport,
 ) -> dict[str, Any]:
-    issue = find_issue(transport, creator)
+    """Read runs with ``read`` and ``read_log``; find and publish the issue with ``write``."""
+    issue = find_issue(write, creator)
     previous = snapshot_of(str(issue.get("body") or "")) if issue else None
     kept = [dict(r) for r in (previous or {}).get("runs", [])]
     start = since
@@ -647,9 +673,9 @@ def run(
         start = max(since, (rescan - OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ"))
     known = {int(r["run"]) for r in kept}
     for repository in repositories:
-        kept += collect(transport, read_log, repository, start, known)
+        kept += collect(read, read_log, repository, start, known)
     body = render(kept, now, run_url, repositories)
-    number = publish(transport, issue, body)
+    number = publish(write, issue, body)
     return {"issue": number, "counts": tally(kept), "runs": len(kept)}
 
 
@@ -678,20 +704,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", args.since):
             raise CounterError(f"--since {args.since!r} is not an ISO UTC time")
-        token = os.environ.get(TOKEN_ENV, "")
-        if not token:
-            raise CounterError(f"{TOKEN_ENV} is not set")
+        write_token = os.environ.get(WRITE_TOKEN_ENV, "")
+        if not write_token:
+            raise CounterError(f"{WRITE_TOKEN_ENV} is not set")
         repositories = shadow_repositories()
-        transport = nightly_apply.http_transport(token, "/repos/Quantum-L9/")
+        read_token = os.environ.get(READ_TOKEN_ENV, "")
+        # No shadow repository: nothing to read, and no read token is minted
+        # (an empty repository list would mint one for the whole installation).
+        if repositories and not read_token:
+            raise CounterError(f"{READ_TOKEN_ENV} is not set")
+        read = read_only(nightly_apply.http_transport(read_token, READ_PREFIX))
+        write = nightly_apply.http_transport(write_token, ISSUES_PREFIX)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         result = run(
-            transport,
-            http_log_reader(token),
+            read,
+            http_log_reader(read_token),
             repositories,
             args.since,
             args.creator,
             now,
             args.run_url,
+            write=write,
         )
     except CounterError as error:
         print(f"::error title=shadow mismatch counter::{error}")

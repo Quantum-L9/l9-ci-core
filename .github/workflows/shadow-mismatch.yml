@@ -9,10 +9,15 @@
 # job's summary. It changes no class and no mode; moving a repository to `on`
 # is the master's ruling on that evidence.
 #
-# Its token is the nightly App's, minted for the shadow repositories and Core
-# with `actions: read` (runs, jobs, logs) and `issues: write` (the count issue).
-# Minting fails when the App's installation lacks either grant or a
-# repository: a missing grant is a red run, never a silent zero.
+# Two tokens of the nightly App, each used only where it is needed:
+# - read: `actions: read` only, minted for the shadow repositories only, used
+#   only for runs, jobs and logs;
+# - write: `issues: write` only, minted for l9-ci-core only, used only for the
+#   count issue.
+# Minting fails when the App's installation lacks a grant or a repository: a
+# missing grant is a red run, never a silent zero, and nothing is widened.
+# With no shadow repository no read token is minted: an empty repository list
+# would mint one for the whole installation.
 name: CI-CLASS shadow mismatch count
 on:
   schedule:
@@ -44,13 +49,14 @@ jobs:
               for name, entry in config["repositories"].items()
               if entry.get("mode") == "shadow"
           )
-          print(",".join(sorted({"l9-ci-core", *shadow})))
+          print(",".join(shadow))
           PY
           )"
           echo "repositories=${names}" >> "$GITHUB_OUTPUT"
-          echo "Shadow scope (plus Core for the count issue): ${names}"
-      - id: token
-        name: Mint the counter token (GitHub App)
+          echo "Shadow scope: ${names:-none}"
+      - id: read-token
+        name: Mint the read token (actions read, shadow repositories)
+        if: steps.scope.outputs.repositories != ''
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
@@ -58,11 +64,20 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.scope.outputs.repositories }}
           permission-actions: read
+      - id: write-token
+        name: Mint the write token (issues write, l9-ci-core only)
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
+          private-key: ${{ secrets.L9_NIGHTLY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: l9-ci-core
           permission-issues: write
       - name: Count and publish
         env:
-          L9_SHADOW_TOKEN: ${{ steps.token.outputs.token }}
-          CREATOR: ${{ steps.token.outputs.app-slug }}[bot]
+          L9_SHADOW_READ_TOKEN: ${{ steps.read-token.outputs.token }}
+          L9_SHADOW_WRITE_TOKEN: ${{ steps.write-token.outputs.token }}
+          CREATOR: ${{ steps.write-token.outputs.app-slug }}[bot]
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail

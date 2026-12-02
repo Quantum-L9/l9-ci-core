@@ -317,6 +317,7 @@ class BackReadTests(unittest.TestCase):
             "bot",
             "2026-12-02T13:00:00Z",
             "RUN",
+            write=github,
         )
         self.assertEqual(
             1,
@@ -342,6 +343,7 @@ class BackReadTests(unittest.TestCase):
             "bot",
             "2026-12-02T14:00:00Z",
             "RUN",
+            write=github,
         )
         self.assertEqual(1, again["runs"])
         self.assertEqual(
@@ -368,6 +370,7 @@ class BackReadTests(unittest.TestCase):
                 "bot",
                 "now",
                 "",
+                write=github,
             )
 
 
@@ -629,7 +632,7 @@ class CommandLineTests(unittest.TestCase):
         for argv, env in (
             (
                 ["run", "--creator", "b", "--since", "yesterday"],
-                {"L9_SHADOW_TOKEN": "t"},
+                {"L9_SHADOW_READ_TOKEN": "t", "L9_SHADOW_WRITE_TOKEN": "t"},
             ),
             (["run", "--creator", "b"], {}),
         ):
@@ -650,7 +653,11 @@ class CommandLineTests(unittest.TestCase):
             with (
                 mock.patch.dict(
                     "os.environ",
-                    {"L9_SHADOW_TOKEN": "t", "GITHUB_STEP_SUMMARY": str(summary)},
+                    {
+                        "L9_SHADOW_READ_TOKEN": "r",
+                        "L9_SHADOW_WRITE_TOKEN": "w",
+                        "GITHUB_STEP_SUMMARY": str(summary),
+                    },
                     clear=True,
                 ),
                 mock.patch.object(
@@ -667,6 +674,154 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn(
             "| `Quantum-L9/Cursor-Governance` | 0 |", github.issues[0]["body"]
         )
+
+
+WORKFLOW = ROOT / ".github" / "workflows" / "shadow-mismatch.yml"
+APP_TOKEN = "actions/create-github-app-token@"
+
+
+class TokenScopeTests(unittest.TestCase):
+    """Two App tokens, each used only where it is needed (auditor note a)."""
+
+    def mints(self) -> dict[str, dict[str, Any]]:
+        steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["count"][
+            "steps"
+        ]
+        return {
+            str(s["id"]): s
+            for s in steps
+            if str(s.get("uses", "")).startswith(APP_TOKEN)
+        }
+
+    def test_exactly_a_read_mint_and_a_write_mint(self) -> None:
+        self.assertEqual({"read-token", "write-token"}, set(self.mints()))
+
+    def test_the_read_token_carries_actions_read_only_and_no_write(self) -> None:
+        read = self.mints()["read-token"]["with"]
+        permissions = {k: v for k, v in read.items() if k.startswith("permission-")}
+        self.assertEqual({"permission-actions": "read"}, permissions)
+        self.assertNotIn("write", " ".join(str(v) for v in permissions.values()))
+        self.assertEqual(
+            "${{ steps.scope.outputs.repositories }}", read["repositories"]
+        )
+
+    def test_the_read_token_is_not_minted_for_an_empty_scope(self) -> None:
+        # An empty repository list mints a token for the whole installation.
+        self.assertEqual(
+            "steps.scope.outputs.repositories != ''", self.mints()["read-token"]["if"]
+        )
+
+    def test_the_write_token_is_issues_write_on_l9_ci_core_alone(self) -> None:
+        write = self.mints()["write-token"]["with"]
+        permissions = {k: v for k, v in write.items() if k.startswith("permission-")}
+        self.assertEqual({"permission-issues": "write"}, permissions)
+        self.assertEqual(["l9-ci-core"], str(write["repositories"]).split(","))
+        self.assertNotIn("if", self.mints()["write-token"])
+
+    def test_each_token_reaches_only_its_own_variable(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["count"][
+            "steps"
+        ]
+        env = next(s for s in steps if s.get("name") == "Count and publish")["env"]
+        self.assertEqual(
+            "${{ steps.read-token.outputs.token }}", env[counter.READ_TOKEN_ENV]
+        )
+        self.assertEqual(
+            "${{ steps.write-token.outputs.token }}", env[counter.WRITE_TOKEN_ENV]
+        )
+        tokens = [v for v in env.values() if ".outputs.token" in str(v)]
+        self.assertEqual(2, len(tokens), "no other step sees a token")
+
+    def test_the_read_path_uses_only_the_read_token_and_the_issue_only_the_write(
+        self,
+    ) -> None:
+        reader = FakeGitHub([recorded_run(id=46858121611)], recorded_jobs())
+        writer = FakeGitHub([], [])
+        shadow = shadow_logs()
+        counter.run(
+            counter.read_only(reader),
+            lambda repository, job: shadow[job],
+            [REPO],
+            "2026-12-02T00:00:00Z",
+            "bot",
+            "2026-12-02T13:00:00Z",
+            "RUN",
+            write=writer,
+        )
+        self.assertTrue(reader.calls)
+        for method, path in reader.calls:
+            self.assertEqual("GET", method)
+            self.assertIn("/actions/", path)
+        self.assertTrue(writer.calls)
+        for _, path in writer.calls:
+            self.assertTrue(path.startswith(counter.ISSUES_PREFIX), path)
+
+    def test_the_read_transport_refuses_anything_but_an_actions_get(self) -> None:
+        read = counter.read_only(FakeGitHub([], []))
+        for method, path in (
+            ("POST", f"/repos/{counter.CORE}/issues"),
+            ("PATCH", f"/repos/{counter.CORE}/issues/5"),
+            ("GET", f"/repos/{counter.CORE}/issues?state=all"),
+        ):
+            with self.subTest(method=method, path=path):
+                with self.assertRaises(counter.CounterError):
+                    read(method, path, None)
+
+    def test_main_binds_each_token_to_its_own_prefix(self) -> None:
+        from unittest import mock
+
+        bound: list[tuple[str, str]] = []
+        logs: list[str] = []
+        github = FakeGitHub([], [])
+
+        def transport(token: str, prefix: str) -> Any:
+            bound.append((token, prefix))
+            return github
+
+        with (
+            mock.patch.dict(
+                "os.environ",
+                {counter.READ_TOKEN_ENV: "R", counter.WRITE_TOKEN_ENV: "W"},
+                clear=True,
+            ),
+            mock.patch.object(counter.nightly_apply, "http_transport", transport),
+            mock.patch.object(
+                counter,
+                "http_log_reader",
+                lambda t: logs.append(t) or (lambda r, j: None),
+            ),
+            mock.patch.object(counter, "shadow_repositories", return_value=[REPO]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(0, counter.main(["run", "--creator", "bot[bot]"]))
+        self.assertEqual(
+            {("R", counter.READ_PREFIX), ("W", counter.ISSUES_PREFIX)}, set(bound)
+        )
+        self.assertEqual(["R"], logs, "logs are read with the read token only")
+        self.assertEqual(f"/repos/{counter.CORE}/issues", counter.ISSUES_PREFIX)
+
+    def test_a_missing_read_token_fails_red_never_a_silent_zero(self) -> None:
+        from unittest import mock
+
+        for repositories, expected in (([REPO], 1), ([], 0)):
+            with self.subTest(repositories=repositories):
+                with (
+                    mock.patch.dict(
+                        "os.environ", {counter.WRITE_TOKEN_ENV: "W"}, clear=True
+                    ),
+                    mock.patch.object(
+                        counter.nightly_apply,
+                        "http_transport",
+                        return_value=FakeGitHub([], []),
+                    ),
+                    mock.patch.object(
+                        counter, "shadow_repositories", return_value=repositories
+                    ),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                ):
+                    self.assertEqual(expected, counter.main(["run", "--creator", "b"]))
+                if expected:
+                    self.assertIn(counter.READ_TOKEN_ENV, out.getvalue())
 
 
 class RenderBoundTests(unittest.TestCase):
