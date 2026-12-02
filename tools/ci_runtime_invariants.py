@@ -255,6 +255,10 @@ def retirement_decision(evidence: Mapping[str, Any]) -> Decision:
 # L9-CI-CORE-005: native privileged scanners keep their trust boundary.
 # ---------------------------------------------------------------------------
 READ_ONLY_PERMISSIONS = {"contents": "read"}
+# The one job-scoped read beyond contents (CODEQL-BASE-REUSE, operator-approved
+# 2026-12-02): the CodeQL job reads an earlier run of this workflow, its own job
+# log and its base artifact to verify a base result. Read-only, that job only.
+JOB_READ_ONLY_PERMISSIONS = {"codeql": {"actions": "read"}}
 # Read-only organization token for private SDK and registry reads (AGENTS.md §27),
 # and the read-only token for a declared external checkout owned outside
 # Quantum-L9 (a fine-grained token covers one resource owner; operator,
@@ -267,15 +271,18 @@ SECRET_REFERENCE = re.compile(
 UNTRUSTED_TRIGGERS = frozenset({"pull_request", "merge_group"})
 
 
-def _permission_violations(scope: str, permissions: object) -> list[str]:
+def _permission_violations(
+    scope: str, permissions: object, allowed: Mapping[str, str] | None = None
+) -> list[str]:
     if permissions is None:
         return []
     if not isinstance(permissions, Mapping):
         # `permissions: write-all` and `read-all` are scalar grants.
         return [f"{scope}: permissions is the scalar grant {permissions!r}"]
+    granted = {**READ_ONLY_PERMISSIONS, **(allowed or {})}
     violations = []
     for name, level in permissions.items():
-        if READ_ONLY_PERMISSIONS.get(str(name)) != level:
+        if granted.get(str(name)) != level:
             violations.append(f"{scope}: grants {name}: {level}")
     return violations
 
@@ -306,7 +313,11 @@ def trust_boundary_violations(workflow_text: str) -> list[str]:
     for name, job in jobs.items():
         if not isinstance(job, Mapping):
             continue
-        violations += _permission_violations(f"job {name}", job.get("permissions"))
+        violations += _permission_violations(
+            f"job {name}",
+            job.get("permissions"),
+            JOB_READ_ONLY_PERMISSIONS.get(str(name)),
+        )
         # `secrets: inherit` hands every caller secret to a reusable workflow
         # without naming one, so no named reference exists to allowlist.
         if "secrets" in job and not isinstance(job["secrets"], Mapping):

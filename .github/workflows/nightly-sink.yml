@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: ba0449c0c2933dce63f9eebb04f0508109ee0c73f52826e5d892516991948416
+# and issues: write. Analyze steps digest: 99ca198b6ee3f26a007014912165a7ef88367fc3bbf20824079a9243c8dad8ce
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1660,15 +1660,33 @@ jobs:
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
+          # CODEQL-BASE-REUSE hand-off ("<language>:<run id>" lines), written
+          # only by the reuse step; absent means every base is analysed.
+          SOURCES=""
+          if [ -s "${RUNNER_TEMP}/codeql-base-reused" ]; then
+            SOURCES="$(cat -- "${RUNNER_TEMP}/codeql-base-reused")"
+          fi
+          reused() {
+            local language="$1"
+            [[ " ${SOURCES//$'\n'/ } " == *" ${language}:"* ]] && [ -s "${out}/base-${language}.sarif" ]
+          }
           sides=("head=${PWD}")
           if [ -n "${BASE}" ]; then
-            git worktree add --detach "${RUNNER_TEMP}/codeql-base" "${BASE}" > /dev/null
-            sides+=("base=${RUNNER_TEMP}/codeql-base")
+            pending=""
+            for language in ${LANGUAGES}; do reused "${language}" || pending="${pending} ${language}"; done
+            if [ -n "${pending}" ]; then
+              git worktree add --detach "${RUNNER_TEMP}/codeql-base" "${BASE}" > /dev/null
+              sides+=("base=${RUNNER_TEMP}/codeql-base")
+            fi
           fi
           for side in "${sides[@]}"; do
             name="${side%%=*}"
             root="${side#*=}"
             for language in ${LANGUAGES}; do
+              if [ "${name}" = "base" ] && reused "${language}"; then
+                echo "CodeQL base ${language}: reused (verified)"
+                continue
+              fi
               db="${RUNNER_TEMP}/codeql-db/${name}-${language}"
               status=0
               "${CODEQL}" database create "${db}" --language="${language}" \
@@ -1691,6 +1709,21 @@ jobs:
               echo "CodeQL ${name} ${language}: analyzed"
             done
           done
+          if [ -n "${BASE}" ]; then
+            for language in ${LANGUAGES}; do
+              if reused "${language}"; then
+                run=""
+                for pair in ${SOURCES}; do
+                  if [ "${pair%%:*}" = "${language}" ]; then run="${pair#*:}"; fi
+                done
+                echo "- CodeQL ${language} base: reused from run ${run:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "- CodeQL ${language} base: analysed" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            done
+          else
+            echo "- CodeQL base: none for this event" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
 
       # --- org-ci.yml's actionlint check, every workflow (generated) ---
