@@ -134,6 +134,33 @@ every repository. Fixing it would make the sink upload empty analyses that
 close alerts, which is a behaviour change outside this lane. It is raised to the
 CTO.
 
+## NIGHTLY-RETIRE-FIX (2026-12-02): the finding above, fixed
+
+The CTO took the finding above as lane NIGHTLY-RETIRE-FIX.
+
+- **The fix.** `retired()` now builds its set of gone categories from
+  `category_name(alert["category"])`, for `l9-central/` categories only. Both
+  spellings name one instance: the live `l9-central/<name>` and the upload
+  form `l9-central/<name>/`. `files`, tonight's published instances, is
+  subtracted as before. No other function changes.
+- **What the first nightly after merge closes.** For each repository, every
+  open alert in an `l9-central/<name>` category for which no SARIF is
+  published that night gets an empty analysis under that night's tool driver.
+  Code scanning then closes those alerts, and the sink issue reports them as
+  Fixed. These are instances a repository has dropped (a secondary language or
+  a consumer rulepack) whose alerts have stayed open since the old filter
+  stopped matching. Run 46845785547 printed `retired: []` for every
+  repository.
+- **Which categories that is, per repository: UNKNOWN from the building
+  session.** Code scanning alerts and analyses answer HTTP 403 there, and the
+  sink issues list alerts without their categories. The first nightly's log
+  prints the `retired:` list, and its issue lists the closed alerts.
+- **Nothing open on a live instance is closed.** A category whose instance
+  publishes SARIF that night is in `files` and is subtracted, so it gets no
+  empty analysis. Its alerts stay exactly as the night's real analysis leaves
+  them. Categories outside `l9-central/` (CodeQL default setup, `codeql-*`)
+  are never retired.
+
 ## Tests
 
 The tests are in `tests/tools/test_nightly_sink.py`, class
@@ -172,6 +199,16 @@ pin changed on purpose:
   advisory count, and `categories` in the snapshot.
 - `test_a3_large_render_is_bounded_and_keeps_the_full_snapshot`: `categories`
   in the snapshot.
+
+NIGHTLY-RETIRE-FIX tests (`RetireTests`). All three fail on the pre-fix code
+and pass on the fix:
+- `test_a_live_category_without_the_trailing_slash_is_retired`: a live-shaped
+  `l9-central/typescript` category with no file tonight is retired, and the
+  published `l9-central/python` is not.
+- `test_the_old_filter_would_have_retired_nothing_on_live_data`: the pre-fix
+  expression yields nothing on that category; `retired()` now yields it.
+- `test_only_l9_central_categories_are_ever_retired`: `/language:python` and
+  `codeql-python` are never retired.
 
 ## Blast radius and rollback
 

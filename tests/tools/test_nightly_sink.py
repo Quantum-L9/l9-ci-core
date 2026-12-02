@@ -291,6 +291,41 @@ class RetireTests(unittest.TestCase):
             "the same tool as tonight's analyses, so the category's alerts close",
         )
 
+    def test_a_live_category_without_the_trailing_slash_is_retired(self) -> None:
+        """NIGHTLY-RETIRE-FIX: code scanning reads a category back as
+        `l9-central/<name>` (no trailing slash). The old filter wanted the
+        slash, so on live data it retired nothing."""
+        github = FakeGitHub()
+        github.alerts = [
+            alert(1, "l9-central/python"),  # live shape, published tonight
+            alert(2, "l9-central/typescript"),  # live shape, no file tonight
+            alert(3, "l9-central/consumer-x/"),  # upload spelling, no file
+        ]
+        retire = sink.retired(sink.open_alerts(github, REPO), self.tonight())
+        self.assertEqual(["consumer-x", "typescript"], sorted(retire))
+        self.assertNotIn("python", retire, "a live instance is never retired")
+
+    def test_the_old_filter_would_have_retired_nothing_on_live_data(self) -> None:
+        live = {2: {"category": "l9-central/typescript"}}
+        self.assertEqual(
+            set(),
+            {
+                a["category"][len(sink.CATEGORY_PREFIX) : -1]
+                for a in live.values()
+                if a["category"].endswith("/")
+            },
+            "the pre-fix expression",
+        )
+        self.assertEqual(["typescript"], sorted(sink.retired(live, self.tonight())))
+
+    def test_only_l9_central_categories_are_ever_retired(self) -> None:
+        alerts = {
+            1: {"category": "/language:python"},
+            2: {"category": "codeql-python"},
+            3: {"category": "l9-central/rust"},
+        }
+        self.assertEqual(["rust"], sorted(sink.retired(alerts, self.tonight())))
+
     def test_nothing_to_retire_when_every_category_is_published(self) -> None:
         github = FakeGitHub()
         github.alerts = [alert(1)]

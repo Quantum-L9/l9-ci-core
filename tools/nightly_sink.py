@@ -396,11 +396,14 @@ def retired(
     category gets an empty run under tonight's tool driver, so its alerts
     close and the issue reports them fixed.
     """
+    # GitHub stores a category without its trailing slash, so a live alert
+    # reads `l9-central/<name>`; category_name accepts both spellings. Only
+    # l9-central categories are this sink's to retire (NIGHTLY-RETIRE-FIX).
     gone = sorted(
         {
-            alert["category"][len(CATEGORY_PREFIX) : -1]
+            category_name(alert["category"])
             for alert in alerts.values()
-            if alert["category"].endswith("/")
+            if alert["category"].startswith(CATEGORY_PREFIX)
         }
         - set(files)
     )
