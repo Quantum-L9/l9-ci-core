@@ -2578,5 +2578,29 @@ class SinkRatchetToolClassTests(unittest.TestCase):
         )
 
 
+# --- Audit of PR #418 (NIGHTLY-RETIRE-FIX): the sink's own CodeQL categories.
+# The nightly CodeQL check uploads as `l9-central/codeql-<language>/`
+# (publish -> categorised(sarif, name)), so its alerts read back as
+# `l9-central/codeql-<language>`. On a night CodeQL's analysis fails, the
+# projection step is skipped and no codeql-*.sarif is published, while the
+# repository's default setup is not "configured" (so not_run is empty). The
+# spec says codeql-* categories are never retired: an empty CodeQL analysis
+# would close every open CodeQL alert and report it Fixed. Auditor-authored.
+class AuditCodeqlCategoriesAreNeverRetiredTests(unittest.TestCase):
+    def tonight_without_codeql(self) -> dict[str, Any]:
+        return RetireTests().tonight()
+
+    def test_the_sinks_own_codeql_category_is_never_retired(self) -> None:
+        for category in ("l9-central/codeql-python", "l9-central/codeql-python/"):
+            with self.subTest(category=category):
+                alerts = {
+                    1: {"category": category, "tool": "CodeQL"},
+                    2: {"category": "l9-central/rust", "tool": "Semgrep"},
+                }
+                retire = sink.retired(alerts, self.tonight_without_codeql())
+                self.assertNotIn("codeql-python", retire)
+                self.assertIn("rust", retire)  # the fix itself still works
+
+
 if __name__ == "__main__":
     unittest.main()
