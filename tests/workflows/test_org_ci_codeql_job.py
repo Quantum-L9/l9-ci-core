@@ -403,7 +403,7 @@ class EndToEndTests(unittest.TestCase):
                 temp,
                 {"EVENT_NAME": "pull_request", "PR_BASE": base},
             )
-            completed, analyzed, _ = run_step(
+            completed, analyzed, analyze_summary = run_step(
                 "codeql_analyze",
                 root,
                 temp,
@@ -415,6 +415,9 @@ class EndToEndTests(unittest.TestCase):
             )
             self.assertEqual(0, completed.returncode, completed.stderr[-2000:])
             analyze_log = completed.stdout
+            # CODEQL-BASE-REUSE: every run states where each base came from.
+            for language in scope["languages"].split():
+                self.assertIn(f"- CodeQL {language} base: analysed", analyze_summary)
             completed, _, summary = run_step(
                 "codeql_verdict",
                 root,
@@ -464,7 +467,23 @@ FIXTURE = ROOT / "tests" / "fixtures" / "codeql-base-reuse" / "base-python.sarif
 BASE = "b" * 40
 OWN_RUN, OLD_RUN, WORKFLOW_ID = 900, 800, 346276019
 OLD_HEAD = "c" * 40
-CODEQL_JOB_ID, ARTIFACT_ID = 7001, 5001
+CODEQL_JOB_ID, ARTIFACT_ID, ANALYZE_JOB_ID = 7001, 5001, 7002
+REPOSITORY = "Quantum-L9/Example"
+
+
+def codeql_job(
+    conclusion: str = "success", base_step: str = "success"
+) -> dict[str, Any]:
+    return {
+        "id": CODEQL_JOB_ID,
+        "run_id": OLD_RUN,
+        "name": "CodeQL",
+        "conclusion": conclusion,
+        "steps": [
+            {"name": "Reuse a verified base CodeQL result", "conclusion": "success"},
+            {"name": reuse.BASE_STEP_NAME, "conclusion": base_step},
+        ],
+    }
 
 
 def zipped(members: dict[str, bytes]) -> bytes:
@@ -491,17 +510,24 @@ class FakeApi:
         jobs: list[dict[str, Any]] | None = None,
         fail: str = "",
         artifacts: list[dict[str, Any]] | None = None,
+        event: str = "pull_request",
+        head_repository: str = "Quantum-L9/Example",
+        analyze_log: str = "",
     ) -> None:
         self.log, self.archive, self.fail = log, archive, fail
+        self.repository = REPOSITORY
         self.runs = {
             OWN_RUN: {"workflow_id": WORKFLOW_ID, "head_sha": "d" * 40},
-            OLD_RUN: {"workflow_id": workflow_id, "head_sha": OLD_HEAD},
+            OLD_RUN: {
+                "workflow_id": workflow_id,
+                "head_sha": OLD_HEAD,
+                "event": event,
+                "head_repository": {"full_name": head_repository},
+            },
         }
-        self.jobs = (
-            [{"id": CODEQL_JOB_ID, "name": "CodeQL", "conclusion": "success"}]
-            if jobs is None
-            else jobs
-        )
+        self.jobs = [codeql_job()] if jobs is None else jobs
+        # Every job's own log, by job id: the analyze job runs author code.
+        self.logs = {CODEQL_JOB_ID: log, ANALYZE_JOB_ID: analyze_log}
         self.artifacts = (
             [
                 {
@@ -533,8 +559,8 @@ class FakeApi:
 
     def raw(self, path: str, limit: int) -> bytes:
         self._check(path)
-        if path == f"actions/jobs/{CODEQL_JOB_ID}/logs":
-            return self.log.encode()
+        if path.startswith("actions/jobs/") and path.endswith("/logs"):
+            return self.logs[int(path.split("/")[2])].encode()
         if path == f"actions/artifacts/{ARTIFACT_ID}/zip":
             return self.archive
         raise reuse.ReuseError(f"unexpected {path}")
@@ -571,7 +597,6 @@ class BaseReuseTests(unittest.TestCase):
 
     def test_any_key_part_different_is_a_different_key(self) -> None:
         version, checksum = reuse.bundle(WORKFLOW)
-        analyze = reuse._step_block(WORKFLOW, "codeql_analyze")
         variants = {
             "base": reuse.key(WORKFLOW, "e" * 40, "python"),
             "language": reuse.key(WORKFLOW, BASE, "javascript"),
@@ -585,18 +610,116 @@ class BaseReuseTests(unittest.TestCase):
             "bundle checksum": reuse.key(
                 WORKFLOW.replace(checksum, "0" * 64), BASE, "python"
             ),
-            "config": reuse.key(
-                WORKFLOW.replace(
-                    analyze, analyze.replace("--threads=0", "--threads=1")
-                ),
-                BASE,
-                "python",
-            ),
+            # Any byte of the workflow file: its git blob sha is in the key.
+            "workflow blob": reuse.key(WORKFLOW + "# moved\n", BASE, "python"),
         }
         for part, other in variants.items():
             with self.subTest(part=part):
                 self.assertNotEqual(self.key, other)
         self.assertIn("security-extended.qls", reuse.SUITE)
+
+    def test_the_workflow_blob_is_git_s_own_blob_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "f").write_text(WORKFLOW, encoding="utf-8")
+            expected = subprocess.run(
+                ["git", "hash-object", str(Path(tmp, "f"))],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+        self.assertEqual(expected, reuse.workflow_blob(WORKFLOW))
+
+    def test_a_stale_bundle_key_is_analysed(self) -> None:
+        """A result keyed under an older bundle is never found under the new one."""
+        old_bundle = WORKFLOW.replace(reuse.bundle(WORKFLOW)[0], "2.27.4")
+        stale = reuse.key(old_bundle, BASE, "python")
+        api = self.api(
+            log=log_line(stale, self.digest),
+            archive=zipped({f"{stale}.sarif": self.data}),
+        )
+        self.assertEqual({}, self.fetch(api))
+
+    def test_a_tampered_artifact_is_analysed(self) -> None:
+        tampered = json.loads(self.data)
+        tampered["runs"][0]["results"] = []  # hides the base's finding
+        api = self.api(
+            archive=zipped({f"{self.key}.sarif": json.dumps(tampered).encode()})
+        )
+        self.assertEqual({}, self.fetch(api))
+
+    def test_a_fork_source_run_is_analysed(self) -> None:
+        self.assertEqual({}, self.fetch(self.api(head_repository="someone/Example")))
+        self.assertEqual({}, self.fetch(self.api(head_repository="")))
+
+    def test_a_source_event_outside_the_set_is_analysed(self) -> None:
+        self.assertEqual(
+            frozenset({"pull_request", "merge_group", "workflow_dispatch"}),
+            reuse.SOURCE_EVENTS,
+        )
+        for event in ("push", "schedule", "pull_request_target"):
+            with self.subTest(event=event):
+                self.assertEqual({}, self.fetch(self.api(event=event)))
+        for event in sorted(reuse.SOURCE_EVENTS):
+            with self.subTest(event=event):
+                self.assertEqual(
+                    {"python": self.data}, self.fetch(self.api(event=event))
+                )
+
+    def test_a_digest_line_printed_by_the_analyze_job_is_never_read(self) -> None:
+        """Author code in `analyze` prints a valid-looking line; only the CodeQL job's log counts."""
+        forged = self.api(
+            log="2026-12-02T03:20:00.0Z CodeQL base python: analyzed",
+            analyze_log=log_line(self.key, self.digest),
+        )
+        self.assertEqual({}, self.fetch(forged))
+        self.assertNotIn(f"actions/jobs/{ANALYZE_JOB_ID}/logs", forged.paths)
+
+    def test_a_same_named_artifact_from_a_pr_added_workflow_is_analysed(self) -> None:
+        """A workflow the PR adds runs under its own workflow_id, even with a valid line."""
+        self.assertEqual({}, self.fetch(self.api(workflow_id=WORKFLOW_ID + 7)))
+
+    def test_the_source_run_is_reported_per_language(self) -> None:
+        sources: dict[str, int] = {}
+        reuse.fetch(self.api(), WORKFLOW, BASE, ["python"], OWN_RUN, sources)
+        self.assertEqual({"python": OLD_RUN}, sources)
+
+    def test_the_kill_switch_reuses_nothing(self) -> None:
+        for value in ("off", "", "ON", "1"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "out")
+                output.write_text("", encoding="utf-8")
+                status = reuse.main(
+                    [
+                        "fetch",
+                        "--workflow",
+                        str(ORG_CI),
+                        "--base",
+                        BASE,
+                        "--languages",
+                        "python",
+                        "--codeql",
+                        "codeql",
+                        "--out",
+                        tmp,
+                    ],
+                    env={"GITHUB_OUTPUT": str(output), reuse.KILL_SWITCH_ENV: value},
+                )
+                self.assertEqual(0, status)
+                self.assertEqual(
+                    "reused=\nsource=\n", output.read_text(encoding="utf-8")
+                )
+        step_env = step("codeql_base_reuse")["env"]
+        self.assertEqual("on", step_env[reuse.KILL_SWITCH_ENV])
+        with tempfile.TemporaryDirectory() as tmp:
+            completed, values, _ = run_step(
+                "codeql_base_reuse",
+                Path(tmp),
+                Path(tmp),
+                {"BASE": BASE, reuse.KILL_SWITCH_ENV: "off", "CORE_SHA": "a" * 40},
+            )
+        self.assertEqual(0, completed.returncode)
+        self.assertIn("switched off", completed.stdout)
+        self.assertEqual("", values["reused"])
 
     def test_a_key_part_change_finds_nothing_to_reuse(self) -> None:
         version, _ = reuse.bundle(WORKFLOW)
@@ -614,11 +737,11 @@ class BaseReuseTests(unittest.TestCase):
     ) -> None:
         for jobs in (
             [],
-            [{"id": CODEQL_JOB_ID, "name": "CodeQL", "conclusion": "failure"}],
-            [
-                {"id": CODEQL_JOB_ID, "name": "CodeQL", "conclusion": "success"},
-                {"id": CODEQL_JOB_ID + 1, "name": "CodeQL", "conclusion": "success"},
-            ],
+            [codeql_job(conclusion="failure")],
+            [codeql_job(base_step="skipped")],
+            [codeql_job(base_step="failure")],
+            [codeql_job(), {**codeql_job(), "id": CODEQL_JOB_ID + 1}],
+            [{**codeql_job(), "run_id": OLD_RUN + 1}],
         ):
             with self.subTest(jobs=jobs):
                 self.assertEqual({}, self.fetch(self.api(jobs=jobs)))
@@ -707,10 +830,10 @@ class BaseReuseTests(unittest.TestCase):
                     "--out",
                     tmp,
                 ],
-                env={"GITHUB_OUTPUT": str(output)},
+                env={"GITHUB_OUTPUT": str(output), reuse.KILL_SWITCH_ENV: "on"},
             )
             self.assertEqual(0, status)
-            self.assertEqual("reused=\n", output.read_text(encoding="utf-8"))
+            self.assertEqual("reused=\nsource=\n", output.read_text(encoding="utf-8"))
             self.assertFalse(Path(tmp, "base-python.sarif").exists())
 
     def test_staged_lines_round_trip_and_skip_reused_or_unreadable(self) -> None:

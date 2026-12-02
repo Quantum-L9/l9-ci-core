@@ -57,8 +57,18 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-SCHEMA = 1
+SCHEMA = 2
+# ---- KILL SWITCH ----------------------------------------------------------------
+# The reuse step's env sets this; any value but "on" reuses nothing anywhere:
+# every run reports "base: analysed". One line in org-ci.yml turns reuse off.
+KILL_SWITCH_ENV = "L9_CODEQL_BASE_REUSE"
 MARKER = "L9-CODEQL-BASE v1"
+# ---- ACCEPTED SOURCE EVENTS (master ruling BASE-REUSE-SOURCE = A, 2026-12-02) ----
+# The events whose runs of the required workflow may supply a base result.
+# Narrowing this set is the one-line change that ends reuse from an event.
+SOURCE_EVENTS = frozenset({"pull_request", "merge_group", "workflow_dispatch"})
+# The source CodeQL job's base-analysis step, which must have concluded success.
+BASE_STEP_NAME = "Analyze with CodeQL (security-extended)"
 ARTIFACT_PREFIX = "l9-codeql-base-"
 JOB_NAME = "CodeQL"
 SUITE = "codeql/{language}-queries:codeql-suites/{language}-security-extended.qls"
@@ -110,9 +120,12 @@ def bundle(workflow: str) -> tuple[str, str]:
     return version[0], checksum[0]
 
 
-def config_digest(workflow: str) -> str:
-    """sha256 of the analyse step: any change to how the base is analysed."""
-    return hashlib.sha256(_step_block(workflow, "codeql_analyze").encode()).hexdigest()
+def workflow_blob(workflow: str) -> str:
+    """The git blob sha of org-ci.yml at the workflow's own revision."""
+    data = workflow.encode("utf-8")
+    return hashlib.sha1(
+        b"blob %d\0" % len(data) + data, usedforsecurity=False
+    ).hexdigest()
 
 
 def key(workflow: str, base: str, language: str) -> str:
@@ -128,7 +141,7 @@ def key(workflow: str, base: str, language: str) -> str:
         "bundle_sha256": checksum,
         "language": language,
         "suite": SUITE.format(language=language),
-        "config": config_digest(workflow),
+        "workflow_blob": workflow_blob(workflow),
     }
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -237,6 +250,15 @@ def verify_candidate(
     run = api.json(f"actions/runs/{run_id}")
     if int(run.get("workflow_id", -1)) != workflow_id:
         raise ReuseError(f"run {run_id} is not this required workflow")
+    if run.get("event") not in SOURCE_EVENTS:
+        raise ReuseError(
+            f"run {run_id} event {run.get('event')!r} is not a source event"
+        )
+    head_repository = (run.get("head_repository") or {}).get("full_name")
+    if not head_repository or str(head_repository).lower() != api.repository.lower():
+        raise ReuseError(
+            f"run {run_id} head repository {head_repository!r} is not this one"
+        )
     head = str(run.get("head_sha", ""))
     if not SHA.match(head):
         raise ReuseError(f"run {run_id} has no head sha")
@@ -246,6 +268,13 @@ def verify_candidate(
     named = [j for j in jobs if j.get("name") == JOB_NAME]
     if len(named) != 1 or named[0].get("conclusion") != "success":
         raise ReuseError(f"run {run_id} has no single successful {JOB_NAME} job")
+    if int(named[0].get("run_id", run_id)) != run_id:
+        raise ReuseError(f"the {JOB_NAME} job is not of run {run_id}")
+    base_steps = [
+        s for s in named[0].get("steps") or [] if s.get("name") == BASE_STEP_NAME
+    ]
+    if len(base_steps) != 1 or base_steps[0].get("conclusion") != "success":
+        raise ReuseError(f"run {run_id}: the base-analysis step did not succeed")
     log = api.raw(f"actions/jobs/{int(named[0]['id'])}/logs", MAX_LOG_BYTES)
     digests = logged_digests(log.decode("utf-8", "replace"), run_id, head)
     archive = api.raw(f"actions/artifacts/{int(artifact['id'])}/zip", MAX_ZIP_BYTES)
@@ -269,9 +298,17 @@ def verify_candidate(
 
 
 def fetch(
-    api: Api, workflow: str, base: str, languages: Iterable[str], run_id: int
+    api: Api,
+    workflow: str,
+    base: str,
+    languages: Iterable[str],
+    run_id: int,
+    sources: dict[str, int] | None = None,
 ) -> dict[str, bytes]:
-    """language -> verified base SARIF; empty on any doubt."""
+    """language -> verified base SARIF; empty on any doubt.
+
+    ``sources`` receives language -> the run id the result was analysed in.
+    """
     wanted = {language: key(workflow, base, language) for language in languages}
     if not wanted:
         return {}
@@ -291,7 +328,11 @@ def fetch(
         if not remaining:
             break
         try:
-            proven.update(verify_candidate(api, artifact, workflow_id, remaining))
+            found = verify_candidate(api, artifact, workflow_id, remaining)
+            proven.update(found)
+            if sources is not None:
+                source = int(artifact["workflow_run"]["id"])
+                sources.update(dict.fromkeys(found, source))
         except (ReuseError, KeyError, TypeError, ValueError) as error:
             print(
                 f"CodeQL base reuse: candidate {artifact.get('id')} rejected: {error}"
@@ -360,14 +401,22 @@ def _cmd_fetch(
     args: argparse.Namespace, env: Mapping[str, str], out: Callable[[str], None]
 ) -> int:
     reused: list[str] = []
+    sources: dict[str, int] = {}
     try:
+        if env.get(KILL_SWITCH_ENV, "") != "on":
+            raise ReuseError(f"{KILL_SWITCH_ENV} is not on: reuse is switched off")
         workflow = Path(args.workflow).read_text(encoding="utf-8")
         version, _ = bundle(workflow)
         if _installed_version(args.codeql) != version:
             raise ReuseError("installed CodeQL is not the pinned bundle version")
         api = Api(env["GITHUB_API_URL"], env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
         proven = fetch(
-            api, workflow, args.base, args.languages.split(), int(env["GITHUB_RUN_ID"])
+            api,
+            workflow,
+            args.base,
+            args.languages.split(),
+            int(env["GITHUB_RUN_ID"]),
+            sources,
         )
         results = Path(args.out)
         results.mkdir(parents=True, exist_ok=True)
@@ -383,7 +432,9 @@ def _cmd_fetch(
     ) as error:
         print(f"CodeQL base reuse: none ({error}); the base is analysed")
         reused = []
+        sources = {}
     out(f"reused={' '.join(reused)}")
+    out(f"source={' '.join(f'{lang}:{sources[lang]}' for lang in reused)}")
     print(f"CodeQL base reuse: {' '.join(reused) or 'none'}")
     return 0
 

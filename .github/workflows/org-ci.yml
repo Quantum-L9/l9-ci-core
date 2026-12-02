@@ -1793,14 +1793,19 @@ jobs:
           CORE_SHA: ${{ github.workflow_sha }}
           GITHUB_TOKEN: ${{ github.token }}
           REUSE_TIMEOUT: "60"
+          # Kill switch: any value but "on" reuses nothing; every run analyses
+          # its base and reports "base: analysed".
+          L9_CODEQL_BASE_REUSE: "on"
         run: |
           set -uo pipefail
           none() {
             echo "reused=" >> "$GITHUB_OUTPUT"
+            echo "source=" >> "$GITHUB_OUTPUT"
             echo "CodeQL base reuse: none ($1); the base is analysed"
             exit 0
           }
           [ -n "${BASE}" ] || none "no base for this event"
+          [ "${L9_CODEQL_BASE_REUSE}" = "on" ] || none "switched off (L9_CODEQL_BASE_REUSE)"
           [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || none "workflow SHA is not a full revision"
           core="${RUNNER_TEMP}/l9-ci-core-codeql-reuse"
           rm -rf "${core}"
@@ -1828,6 +1833,7 @@ jobs:
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
           BASE: ${{ steps.codeql_scope.outputs.base }}
           REUSED: ${{ steps.codeql_base_reuse.outputs.reused }}
+          SOURCES: ${{ steps.codeql_base_reuse.outputs.source }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
@@ -1872,6 +1878,19 @@ jobs:
               echo "CodeQL ${name} ${language}: analyzed"
             done
           done
+          if [ -n "${BASE}" ]; then
+            for language in ${LANGUAGES}; do
+              if reused "${language}"; then
+                run=""
+                for pair in ${SOURCES:-}; do [ "${pair%%:*}" = "${language}" ] && run="${pair#*:}"; done
+                echo "- CodeQL ${language} base: reused from run ${run:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "- CodeQL ${language} base: analysed" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            done
+          else
+            echo "- CodeQL base: none for this event" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
       - name: Stage the analysed base CodeQL result
         # CODEQL-BASE-REUSE: publish the base this job analysed, for a later push

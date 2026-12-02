@@ -1,8 +1,16 @@
 # Lane CODEQL-BASE-REUSE — reuse a verified base CodeQL result
 
 Campaign: ci-core-analyze-01. Assigned by the CTO on 2026-12-02 (CTO ANSWER
-CODEQL-BASE-REUSE: option (a)). This file is the spec, committed in the same PR
-as the change (SPEC-IN-PR).
+CODEQL-BASE-REUSE: option (a); master ruling BASE-REUSE-SOURCE = A, 11:22Z).
+This file is the spec, committed in the same PR as the change (SPEC-IN-PR).
+
+## Permission change
+
+The `codeql` job of org-ci.yml gains `actions: read`, and nothing else. It is
+read-only: L9-CI-CORE-005 ("Central CI must not move write-scoped SaaS, CodeQL
+or vendor publication credentials into untrusted read-only pull-request
+execution") holds. The L9-CI-CORE-005 checker (`tools/ci_runtime_invariants.py`)
+allows exactly this scope on exactly this job.
 
 ## Problem
 
@@ -41,14 +49,22 @@ against facts a pull request cannot control.
 
 ### Provenance chain (all must hold, per language)
 
-1. **Same required workflow.** The artifact's run has the same `workflow_id` as
-   this run. GitHub assigns it to Core's required workflow; it is not in the
-   consumer's own workflow list, and a workflow a pull request adds gets a
-   different id.
-2. **The CodeQL job succeeded.** That run has exactly one job named `CodeQL` and
-   its conclusion is `success`.
-3. **The job's own log binds the result.** That job's log (no other job can
-   write to it) contains, at the start of a runner log line, exactly one line
+1. **Same required workflow, same repository, a source event.** The artifact's
+   run has the same `workflow_id` as this run (GitHub assigns it to Core's
+   required workflow; it is not in the consumer's own workflow list, and a
+   workflow a pull request adds gets a different id), its `head_repository` is
+   this repository (no fork run is a source), and its event is in
+   `SOURCE_EVENTS` (`pull_request`, `merge_group`, `workflow_dispatch`; one
+   marked constant in `tools/codeql_base_reuse.py`).
+2. **The CodeQL job and its base half succeeded.** That run has exactly one
+   job named `CodeQL`, of that run, with conclusion `success`, and its step
+   "Analyze with CodeQL (security-extended)" concluded `success`. A run whose
+   base was itself reused publishes nothing for that language (staging skips
+   reused languages), so every published result chains to an analysed run with
+   the same key.
+3. **The job's own log binds the result.** The log of that job, fetched by its
+   job id (never a scan of the run's logs: the `analyze` job runs author code
+   and can print anything), contains, at the start of a runner log line, exactly one line
    `L9-CODEQL-BASE v1 key=<key> sha256=<digest> run=<run id> head=<head sha>`
    for the key, where run id and head sha equal the candidate run's own.
    Binding the run id and head sha closes a log-forgery path: the CodeQL job's
@@ -66,10 +82,10 @@ base), so the SARIF it logs is Core's own output.
 ### Key
 
 `key = sha256(canonical JSON {schema, base, bundle_version, bundle_sha256,
-language, suite, config})`, where the bundle version and checksum are read from
-the `codeql_install` step and `config` is the sha256 of the `codeql_analyze`
-step's text, both from org-ci.yml at the workflow's own revision
-(`github.workflow_sha`), and the suite is
+language, suite, workflow_blob})`, where the bundle version and checksum are
+read from the `codeql_install` step and `workflow_blob` is the git blob sha of
+org-ci.yml itself, both at the workflow's own revision (`github.workflow_sha`),
+so any change to the required workflow is a new key; and the suite is
 `codeql/<language>-queries:codeql-suites/<language>-security-extended.qls`. Any
 part different gives a different key, so nothing is found and the base is
 analysed. Before fetching, the installed CodeQL's version must equal the pinned
@@ -83,6 +99,33 @@ that candidate (at most 5, newest first). Nothing verified means the base is
 analysed in full, exactly as before this lane. The reuse step never fails the
 job. The token is sent to the GitHub API only; signed download redirects are
 followed without it.
+
+### Why a pull_request run's base half is not author-controlled
+
+1. **Base-sha worktree.** The base half analyses `git worktree add --detach
+   <base sha>`: the base commit, never the pull request's tree.
+2. **build-mode none.** CodeQL extracts sources without building; no
+   repository code is executed in the CodeQL job.
+3. **Core's pinned suite and bundle.** The checksum-pinned bundle and
+   `codeql/<language>-queries:codeql-suites/<language>-security-extended.qls`;
+   no consumer CodeQL configuration is read.
+4. **Author code only in `analyze`.** Pull-request code runs only in the
+   `analyze` job, which cannot write the CodeQL job's log; the digest is read
+   from the CodeQL job's log by its job id.
+5. **Digest bound to the full key, bytes verified.** The line binds the key
+   (base, bundle, suite, language, workflow blob) plus run id and head sha to
+   the SARIF's sha256, and the artifact's bytes must hash to it.
+
+### Kill switch
+
+`L9_CODEQL_BASE_REUSE: "on"` in the reuse step's env. Any other value reuses
+nothing anywhere and every run reports `base: analysed` (tested).
+
+### Summary line
+
+Every run's job summary states, per language, `CodeQL <language> base: reused
+from run <id>` or `CodeQL <language> base: analysed` (or `CodeQL base: none for
+this event`).
 
 ### Residual risks
 
@@ -130,7 +173,15 @@ followed without it.
 | Case | Expected |
 |---|---|
 | all key parts equal, every link verifies | reuse, exact bytes |
-| base / language / bundle version / bundle checksum / analyse step differ | different key, analyse |
+| base / language / bundle version / bundle checksum / workflow blob differ | different key, analyse |
+| stale bundle key (result keyed under an older bundle) | analyse |
+| tampered artifact (results removed) | analyse |
+| fork source run (`head_repository` differs or absent) | analyse |
+| source event outside `SOURCE_EVENTS` (push, schedule, pull_request_target) | analyse |
+| digest line printed by the `analyze` job | never read; analyse |
+| same-named artifact from a PR-added workflow (other `workflow_id`) | analyse |
+| base-analysis step skipped or failed in the source run | analyse |
+| kill switch not `on` | analyse, `reused=` |
 | different `workflow_id` | analyse |
 | CodeQL job missing, failed, or two of them | analyse |
 | planted artifact, no logged digest | analyse |

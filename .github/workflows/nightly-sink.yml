@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: c2629235c20d8b9682fae420561c6b1263f8616d043a5645539a61794911651d
+# and issues: write. Analyze steps digest: 8750bfffc93de7b4a04f453308ef20345b40fefd295467f955701880f9e46da0
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1657,6 +1657,7 @@ jobs:
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
           BASE: ${{ steps.codeql_scope.outputs.base }}
           REUSED: ${{ steps.codeql_base_reuse.outputs.reused }}
+          SOURCES: ${{ steps.codeql_base_reuse.outputs.source }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
@@ -1701,6 +1702,19 @@ jobs:
               echo "CodeQL ${name} ${language}: analyzed"
             done
           done
+          if [ -n "${BASE}" ]; then
+            for language in ${LANGUAGES}; do
+              if reused "${language}"; then
+                run=""
+                for pair in ${SOURCES:-}; do [ "${pair%%:*}" = "${language}" ] && run="${pair#*:}"; done
+                echo "- CodeQL ${language} base: reused from run ${run:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "- CodeQL ${language} base: analysed" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            done
+          else
+            echo "- CodeQL base: none for this event" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
 
       # --- org-ci.yml's actionlint check, every workflow (generated) ---
