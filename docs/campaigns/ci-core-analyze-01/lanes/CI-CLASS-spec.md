@@ -575,3 +575,104 @@ Consumer metadata is not touched. A consumer's opt-in is a Core change to
 - No `paths:` or `paths-ignore` filters.
 - No label that lowers a class.
 - No change to a consumer's `.l9/ci.json` contract.
+
+## Shadow opt-in 1 (2026-12-02)
+
+Lane CI-CLASS-SHADOW-OPTIN. Quantum-L9/l9-ci-core and Quantum-L9/Cursor-Governance
+are opted in to CI-CLASS in **shadow** mode only.
+
+### What changes
+
+The opt-in is the two edits section 9 names, made in one PR:
+
+1. **`.l9/pr-classes.json`** gains both repositories with `mode: shadow`. The
+   kill switch stays `false`. Each entry's lists were derived from the
+   repository itself on 2026-12-02. A docs-allowlisted file whose path any
+   tracked test, tool or script names is declared `code_docs`.
+   - **l9-ci-core**:
+     - `docs_allowlist`: `docs/**` and root `*.md`;
+     - `code_docs`: the 27 docs files Core's own tests and tools read, e.g.
+       `AGENTS.md`, `SECURITY.md`, `docs/blocking-check-classification.md`,
+       plus `docs/adr/**`, `docs/campaigns/**` and `docs/release/**`;
+     - `test_roots`: `tests/**`.
+   - **Cursor-Governance**:
+     - `docs_allowlist`: `docs/**` only. Every root `*.md` is read by code, so
+       root `*.md` files stay code.
+     - `code_docs`:
+       - the 11 top-level `docs/` files its code reads;
+       - the 8 `docs/` subtrees its code names (`account-fields`, `campaigns`,
+         `decisions`, `end-session-briefs`, `evidence`, `governance`,
+         `handoffs`, `plans`);
+       - the two trees section 6 names, `environment/program-execution/**` and
+         `generated/governance/**`.
+     - `test_roots`: `tests/**`.
+2. **`PR_CLASS_REPOSITORIES`** lists both repositories in each of org-ci.yml's
+   nine class steps. The promotion canary and the nightly sink are re-rendered.
+   The canary's base leg now renders from current `main`, which carries #410's
+   class steps.
+
+In shadow the lists only decide what is logged. They never decide what runs. A
+list that is too narrow is exactly what the shadow comparison exists to catch.
+
+### Shadow runs every step in full (proof)
+
+- `tools/pr_class.py` sets `lean=false` and `codeql=full` whenever the mode is
+  not `on` (`classify`).
+- Every lean or short gate in org-ci.yml reads only
+  `steps.pr_class.outputs.lean` or `.codeql`
+  (`WorkflowTests.test_no_job_is_skipped_by_its_class`, and the new
+  `test_every_lean_gate_reads_lean_or_codeql_which_shadow_keeps_full`).
+- `ShadowRunsEveryStepInFullTests.test_every_job_runs_full_and_logs_what_on_would_do`
+  runs the real class step for **each of the nine jobs** on a docs change in
+  shadow. Each job gets `class=docs`, `mode=shadow`, `lean=false` and
+  `codeql=full`, and logs the verdict that `on` would have reached.
+- `KillSwitchTests.test_the_shipped_shadow_entries_class_but_never_act` checks
+  the shipped entries:
+  - a docs path is `docs` and would be lean, but runs in full;
+  - a declared code-docs path is `code`.
+
+### Where the shadow record is
+
+This lane adds one record, the would-be verdict. Before it, shadow logged the
+class but not what `on` would have done. Per job and per run:
+
+- **Job log**: `CI-CLASS <job>: class=docs ... mode=shadow lean=false codeql=full`,
+  then `CI-CLASS <job>: shadow: would be lean=true codeql=short; ran full`.
+- **Job summary**: ``- <job>: class=`docs` (all paths allowlisted); pr_classes
+  `shadow`; full (shadow: would be not applicable); N path(s), sha256 `…` ``.
+  - "would be not applicable" appears only for the two jobs a class acts on:
+    `analyze` (lean) and `codeql` (short).
+  - The other seven jobs say "would be full", because they run in full in
+    every mode.
+  - `ACTING_JOBS` is checked against the workflow's gated steps. The Codex
+    review of #412 found this; the same correction applies to the `on`
+    summary.
+- **The `analyze` job's outputs `pr-class` and `pr-class-reason`.**
+  They are unchanged from #410.
+
+**There is no mismatch count yet.** A mismatch (section 8.2) needs a comparison
+of the would-be lean verdict with the full run's outcome and findings. Section
+8.2 assigns that comparison to a later lane, which extends the promotion
+canary's differential model. #410 does not build it, and this lane does not
+build it either; it is raised to the CTO. Until it exists, the records above
+can be read per run, but nothing counts mismatches. The exit criterion
+(≥ 48 h and ≥ 10 docs PRs with zero mismatches) therefore cannot be read yet.
+
+### Cost, blast radius, rollback
+
+- **Cost.** Shadow adds the bounded Core fetch to every class step on these
+  two repositories' pull requests:
+  - a depth-1, blob-less fetch of one commit, then two blob reads;
+  - measured from a cloud container on 2026-12-02, over 3 runs: fetch 441-616
+    ms, plus 611-680 ms for the two blob reads, so about 1.1-1.3 s per job;
+  - about 10-12 s of runner time per org-ci run across the nine jobs;
+  - bounded at 60 s per operation, where a timeout falls back to full;
+  - a runner measurement is NOT RUN until the first post-merge PR in either
+    repository, whose class step duration states it.
+- **Live on merge.** Every job fetches `.l9/pr-classes.json` at
+  `github.workflow_sha`, which is Core `main` (section 8.4). The next org-ci
+  run on either repository's pull requests is in shadow. No other consumer
+  changes, because both the list and the configuration still say `off` for
+  them.
+- **Rollback.** Either set `"kill_switch": true`, which turns every repository
+  full on its next run, or revert this PR.
