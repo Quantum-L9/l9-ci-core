@@ -117,7 +117,7 @@ ORG_CI_JOBS = {
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<string>'[^']*')|(?P<number>\d+)|(?P<op>&&|\|\||==|!=|>)"
-    r"|(?P<punct>[(),])|(?P<path>[A-Za-z_][A-Za-z0-9_.-]*))"
+    r"|(?P<punct>[(),!])|(?P<path>[A-Za-z_][A-Za-z0-9_.-]*))"
 )
 
 
@@ -126,9 +126,9 @@ def evaluate_expression(expression: str, context: dict[str, object]) -> object:
 
     A deliberately narrow model of GitHub's evaluator for the shapes the
     concurrency block uses: context paths, string and number literals, `==`,
-    `!=`, `>`, `&&`, `||` (which return an operand, as GitHub's do),
-    parentheses and `format()`. A missing context path is null, and null
-    compares as 0 in `>`. Anything else raises, so an expression this model
+    `!=`, `>`, `!`, `&&`, `||` (which return an operand, as GitHub's do),
+    parentheses and `format()`. A missing context path is null; null
+    compares as 0 in `>` and equals '' in `==`, as GitHub coerces both to 0. Anything else raises, so an expression this model
     cannot read never passes quietly. Ground truth stays a real run.
     """
     body = " ".join(expression.split())
@@ -188,15 +188,25 @@ def evaluate_expression(expression: str, context: dict[str, object]) -> object:
             return context.get(value)
         raise AssertionError(f"unexpected token {value!r}")
 
+    def unary() -> object:
+        if peek() == ("punct", "!"):
+            take("!")
+            return not truthy(unary())
+        return primary()
+
     def comparison() -> object:
-        left = primary()
+        left = unary()
         token = peek()
         if token is not None and token[1] in ("==", "!=", ">"):
             operator = take()[1]
-            right = primary()
+            right = unary()
             if operator == ">":
                 return (0 if left is None else left) > (0 if right is None else right)
-            equal = left == right
+            # GitHub's loose equality: a missing property (null) equals ''.
+            if {type(left), type(right)} == {type(None), str}:
+                equal = "" in (left, right)
+            else:
+                equal = left == right
             return equal if operator == "==" else not equal
         return left
 
@@ -222,13 +232,17 @@ def evaluate_expression(expression: str, context: dict[str, object]) -> object:
     return result
 
 
-def concurrency_for(event_name: str, pr_number: int | None) -> tuple[str, bool]:
+def concurrency_for(
+    event_name: str, pr_number: int | None, inputs_event: str | None = None
+) -> tuple[str, bool]:
+    """A direct (ruleset) run has no inputs context: `inputs.event` is null."""
     block = load_workflow()["concurrency"]
     context: dict[str, object] = {
         "github.event_name": event_name,
         "github.repository": REPO,
         "github.sha": SHA,
         "github.event.pull_request.number": pr_number,
+        "inputs.event": inputs_event,
     }
     group = evaluate_expression(block["group"], context)
     cancel = evaluate_expression(block["cancel-in-progress"], context)
@@ -336,6 +350,26 @@ class ConcurrencyTests(unittest.TestCase):
             set(document["on"]),
         )
         self.assertEqual({"contents": "read"}, document["permissions"])
+
+    def test_a_reusable_call_from_a_pull_request_never_joins_the_pr_group(
+        self,
+    ) -> None:
+        """A workflow_call keeps the caller's event_name and payload, so a
+        consumer's pull_request workflow calling org-ci would otherwise share
+        the required run's group and could cancel it. The resolver identifies
+        a reusable call by its required `inputs.event`; so does the key."""
+        for inputs_event in ("pull_request", "push", "merge"):
+            with self.subTest(inputs_event=inputs_event):
+                self.assertEqual(
+                    (self.legacy("pull_request"), False),
+                    concurrency_for("pull_request", 408, inputs_event),
+                )
+
+    def test_the_key_uses_the_resolvers_reusable_call_signal(self) -> None:
+        block = load_workflow()["concurrency"]
+        for key in ("group", "cancel-in-progress"):
+            with self.subTest(key=key):
+                self.assertIn("inputs.event == ''", block[key])
 
     def test_the_model_rejects_an_expression_it_cannot_read(self) -> None:
         with self.assertRaises(AssertionError):

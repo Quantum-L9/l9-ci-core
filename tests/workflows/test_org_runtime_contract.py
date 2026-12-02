@@ -101,7 +101,7 @@ class OrgRuntimeContractTests(unittest.TestCase):
         concurrency = document["concurrency"]
         cancel = " ".join(str(concurrency["cancel-in-progress"]).split())
         self.assertEqual(
-            "${{ github.event_name == 'pull_request' && "
+            "${{ github.event_name == 'pull_request' && inputs.event == '' && "
             "github.event.pull_request.number > 0 }}",
             cancel,
         )

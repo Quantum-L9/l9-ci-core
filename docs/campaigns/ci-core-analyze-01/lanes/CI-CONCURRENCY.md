@@ -28,14 +28,16 @@ The workflow-level `concurrency` block is the only thing that changes.
 ```yaml
 concurrency:
   group: >-
-    ${{ (github.event_name == 'pull_request' && github.event.pull_request.number > 0)
+    ${{ (github.event_name == 'pull_request' && inputs.event == '' && github.event.pull_request.number > 0)
     && format('l9-core-{0}-pr-{1}', github.repository, github.event.pull_request.number)
     || format('l9-core-{0}-{1}-{2}', github.repository, github.sha, github.event_name) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.pull_request.number > 0 }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && inputs.event == '' && github.event.pull_request.number > 0 }}
 ```
 
-### 1. pull_request: one group per pull request, cancel-in-progress
+### 1. A direct pull_request run: one group per pull request, cancel-in-progress
 
+- Scope: a `pull_request` run started by the event itself, the org ruleset's
+  required run. A reusable call is excluded (section 2).
 - Group: `l9-core-<repository>-pr-<number>`. `cancel-in-progress` is `true`.
 - A newer `pull_request` event on the same pull request cancels the older
   in-flight run. The events are `opened`, `synchronize` (a new head),
@@ -64,16 +66,32 @@ concurrency:
 
 ### 2. Every other event keeps today's key and is never cancelled
 
-`merge_group`, `workflow_dispatch`, and a called `push` (from
-`org-ci-default-branch-push.yml`) keep
+`merge_group`, `workflow_dispatch`, and every reusable `workflow_call` keep
 `l9-core-<repository>-<sha>-<event_name>` with `cancel-in-progress: false`. A
-merge-queue run is never cancelled. A merge-queue or push evaluation of an
+merge-queue run is never cancelled. The reusable calls include Core's own
+called `push` from `org-ci-default-branch-push.yml`.
+
+A reusable call inherits the caller's `github` context, `github.event_name`
+included. A consumer's `pull_request` workflow that called `org-ci.yml` would
+therefore look like a pull request run, and could cancel the required run or be
+cancelled by it. The key tells the two apart the same way the event resolver
+does, by the required `inputs.event` input. A direct run has no inputs context,
+so `inputs.event` is missing, whether GitHub resolves that to null or to `''`.
+Either way `inputs.event == ''` holds, because GitHub's loose equality coerces
+null and `''` both to 0. It therefore holds only for a direct run. A reusable call always
+carries a non-empty `event`, because the resolver fails a call without one. The
+`!inputs.event` spelling would mean the same thing, but actionlint types that
+`&&` chain as a string, so the boolean comparison is used instead. Raised by the
+Codex review on PR #409. A merge-queue or push evaluation of an
 immutable SHA must still complete and stay citable, as before.
 
 ### 3. Fail closed
 
-The pull-request branch applies only when the event is `pull_request` and
-`github.event.pull_request.number > 0`. An event that resolves no pull-request
+The pull-request branch applies only when all three hold: the event is
+`pull_request`, `inputs.event` is empty (a direct run), and
+`github.event.pull_request.number > 0`. If GitHub evaluated the `inputs.event`
+comparison differently from the docs, the condition would be false and the run
+would keep today's key, which is the safe direction. An event that resolves no pull-request
 number gets a null number, and null compares as 0, so it falls back to today's
 SHA key with `cancel-in-progress: false`. Any other event never selects the
 pull-request group, even if it carries a pull-request number. The group and
@@ -109,6 +127,15 @@ From <https://docs.github.com/en/actions/reference/workflows-and-actions/workflo
 - The workflow-level concurrency expression "can only use github, inputs and
   vars".
 
+On operators, from <https://docs.github.com/en/actions/reference/workflows-and-actions/expressions>:
+- "GitHub performs loose equality comparisons."
+- "If the types do not match, GitHub coerces the type to a number."
+- In the conversion table, Null converts to `0`, and for String: "Note: empty
+  string returns `0`."
+
+That page does not say what a missing context property evaluates to. The key
+does not depend on it: null and `''` both compare equal to `''`.
+
 From <https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks>:
 
 - "Successful check statuses are `success`, `skipped`, and `neutral`."
@@ -121,13 +148,10 @@ successful states quoted above.
 
 ## Residual risk
 
-- **`workflow_call` from a pull_request caller.** A caller's `github` context
-  flows into a called workflow, so a consumer calling `org-ci.yml` from a
-  `pull_request` workflow would land in the pull request's group. Two such calls
-  from one pull request would cancel each other. A code search of the
-  organization's default branches found no workflow that calls `org-ci.yml`
-  (2026-12-02). The only caller is Core's own `org-ci-default-branch-push.yml`,
-  which runs with event `push`.
+- **`workflow_call` from a pull_request caller** is closed by the
+  `inputs.event` term (section 2). Such a call keeps today's SHA key and is
+  never cancelled. A code search of the organization's default branches found
+  no workflow that calls `org-ci.yml` (2026-12-02).
 - **Lost attestation of a superseded head.** A superseded head's run no longer
   completes, so no verdict is recorded for a head nobody can merge. The required
   check on the current head is unaffected.
@@ -143,6 +167,8 @@ GitHub's evaluator, which raises on any expression it cannot read. They check:
 - that different pull requests never share a group;
 - that `merge_group`, `workflow_dispatch`, and `push` keep the SHA key and are
   never cancelled, even when a pull-request number is present;
+- that a reusable call from a `pull_request` caller keeps the SHA key and is
+  never cancelled;
 - that a missing number falls back to today's key;
 - that `cancel-in-progress` is true exactly for the pull-request group;
 - that jobs, triggers, and permissions are unchanged.
