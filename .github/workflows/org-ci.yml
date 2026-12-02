@@ -1933,55 +1933,6 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: biome
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          REVISION: ${{ github.sha }}
-        run: |
-          set -uo pipefail
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
-            || fallback "Core ${CORE_SHA} could not be fetched"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
-              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
-            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
-            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
-            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve Biome's scope
         id: biome_scope
         env:
@@ -2037,6 +1988,55 @@ jobs:
           echo "changed=${count}" >> "$GITHUB_OUTPUT"
           echo "Biome scope: ${count} file(s) the ${EVENT_NAME} changes since ${base}"
 
+      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
+      # tools/pr_class.py at this workflow's own revision from the base..head
+      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
+      # is class `code`, and `code` runs the full body below. `lean` is true
+      # only for a `docs` change in a repository Core has `on`; `codeql` is
+      # `short` only when no analysed-language file changed there.
+      - id: pr_class
+        name: Classify the change (CI-CLASS)
+        env:
+          PR_CLASS_JOB: biome
+          CORE_SHA: ${{ github.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            {
+              echo "class=code"
+              echo "reason=$1"
+              echo "lean=false"
+              echo "codeql=full"
+            } >> "$GITHUB_OUTPUT"
+            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
+            exit 0
+          }
+          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
+          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
+          rm -rf "${core}"
+          git init -q "${core}" || fallback "cannot create the Core checkout"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" \
+            || fallback "Core ${CORE_SHA} could not be fetched"
+          for file in tools/pr_class.py .l9/pr-classes.json; do
+            mkdir -p "${core}/$(dirname "${file}")"
+            git -C "${core}" cat-file blob "${CORE_SHA}:${file}" > "${core}/${file}" \
+              || fallback "Core ${file} is unavailable at ${CORE_SHA}"
+          done
+          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
+          rm -f "${out}"
+          log="$(python3 -I "${core}/tools/pr_class.py" --config "${core}/.l9/pr-classes.json" \
+            --job "${PR_CLASS_JOB}" --repository "${REPOSITORY}" --event "${EVENT_NAME}" \
+            --event-path "${GITHUB_EVENT_PATH}" --head "${REVISION}" --expected-head "${GITHUB_SHA}" \
+            --root "${PWD}" --output "${out}")" || fallback "the classifier exited $?"
+          [ -s "${out}" ] || fallback "the classifier wrote no class"
+          cat -- "${out}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${log}" | grep -v '^SUMMARY '
+          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
       - id: biome
         name: Install Biome (digest-locked central pin)
         if: >-
