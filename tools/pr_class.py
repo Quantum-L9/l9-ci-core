@@ -89,9 +89,17 @@ CODEQL_TOUCH = (
     ("python", re.compile(r"\.py[iw]?$", re.IGNORECASE)),
     (
         "javascript",
-        re.compile(r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|svelte|html?|hbs|ejs|njk)$", re.IGNORECASE),
+        re.compile(
+            r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|svelte|html?|hbs|ejs|njk)$",
+            re.IGNORECASE,
+        ),
     ),
-    ("ruby", re.compile(r"\.(rb|erb|rake|gemspec)$|(^|/)(Gemfile|Rakefile)(\.lock)?$", re.IGNORECASE)),
+    (
+        "ruby",
+        re.compile(
+            r"\.(rb|erb|rake|gemspec)$|(^|/)(Gemfile|Rakefile)(\.lock)?$", re.IGNORECASE
+        ),
+    ),
     ("java", re.compile(r"\.(java|kt|kts)$", re.IGNORECASE)),
     ("csharp", re.compile(r"\.(cs|cshtml|razor|csproj|sln)$", re.IGNORECASE)),
     ("rust", re.compile(r"\.rs$|(^|/)Cargo\.(toml|lock)$", re.IGNORECASE)),
@@ -189,7 +197,9 @@ def _matches(path: str, globs: Iterable[str]) -> bool:
 
 
 def _globs(value: object, name: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item for item in value
+    ):
         raise ClassError(f"{name} must be a list of non-empty globs")
     for glob in value:
         glob_regex(glob)
@@ -200,7 +210,9 @@ def load_config(path: Path) -> dict[str, object]:
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise ClassError(f"Core class configuration unreadable ({error.__class__.__name__})") from None
+        raise ClassError(
+            f"Core class configuration unreadable ({error.__class__.__name__})"
+        ) from None
     if not isinstance(config, dict) or config.get("schema") != SCHEMA:
         raise ClassError(f"Core class configuration is not {SCHEMA}")
     unknown = sorted(set(config) - CONFIG_KEYS)
@@ -229,7 +241,9 @@ def _policy(name: str, entry: object) -> Policy:
         raise ClassError(f"{name}: mode must be one of {list(MODES)}")
     return Policy(
         mode=str(mode),
-        docs_allowlist=_globs(entry.get("docs_allowlist", []), f"{name}.docs_allowlist"),
+        docs_allowlist=_globs(
+            entry.get("docs_allowlist", []), f"{name}.docs_allowlist"
+        ),
         code_docs=_globs(entry.get("code_docs", []), f"{name}.code_docs"),
         test_roots=_globs(entry.get("test_roots", []), f"{name}.test_roots"),
     )
@@ -277,7 +291,9 @@ def _commit(root: Path, sha: str, name: str) -> str:
 
 
 def diff_entries(root: Path, base: str, head: str) -> list[Entry]:
-    raw = _git(root, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head, "--")
+    raw = _git(
+        root, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head, "--"
+    )
     fields = raw.split(b"\0")
     entries: list[Entry] = []
     index = 0
@@ -337,7 +353,9 @@ def _docs_refusals(root: Path, head: str, docs: Sequence[Entry]) -> dict[str, st
     if not docs:
         return {}
     tracked = _tree(root, head)
-    packages = {str(Path(path).parent) for path in tracked if Path(path).name == "__init__.py"}
+    packages = {
+        str(Path(path).parent) for path in tracked if Path(path).name == "__init__.py"
+    }
     references = [path for path in tracked if _matches(path, REFERENCE_GLOBS)]
     texts = [_blob(root, head, path).decode("utf-8", "replace") for path in references]
     refused: dict[str, str] = {}
@@ -405,7 +423,9 @@ def classify(
         for path, why_not in _docs_refusals(root, head, docs).items():
             verdicts[path] = ("code", why_not)
         strictest = max(verdicts.values(), key=lambda verdict: RANK[verdict[0]])[0]
-        decisive = sorted(path for path, verdict in verdicts.items() if verdict[0] == strictest)[0]
+        decisive = sorted(
+            path for path, verdict in verdicts.items() if verdict[0] == strictest
+        )[0]
         result.pr_class = strictest
         result.decisive = decisive
         if strictest == "docs":
@@ -413,12 +433,16 @@ def classify(
         else:
             result.reason = f"{decisive}: {verdicts[decisive][1]}"
         if RAISING_LABEL in labels and result.pr_class != "code":
-            result.notes.append(f"label {RAISING_LABEL} raised {result.pr_class} to code")
+            result.notes.append(
+                f"label {RAISING_LABEL} raised {result.pr_class} to code"
+            )
             result.pr_class = "code"
             result.reason = f"label {RAISING_LABEL}"
         for label in labels:
             if label.startswith("ci:") and label != RAISING_LABEL:
-                result.notes.append(f"label {label} ignored: a label can only raise the class")
+                result.notes.append(
+                    f"label {label} ignored: a label can only raise the class"
+                )
         result.codeql, result.codeql_reason = codeql_decision(root, head, entries)
         if RAISING_LABEL in labels:
             result.codeql, result.codeql_reason = "full", f"label {RAISING_LABEL}"
@@ -477,7 +501,7 @@ def event_base_and_labels(path: Path, event: str) -> tuple[str, list[str]]:
             raise ClassError("the pull_request payload carries no pull request")
         base = (request.get("base") or {}).get("sha", "")
         labels = [
-            label.get("name")
+            str(label["name"])
             for label in request.get("labels") or []
             if isinstance(label, dict) and isinstance(label.get("name"), str)
         ]
@@ -516,7 +540,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         base, labels = arguments.base, _labels(arguments.labels)
         if arguments.event_path is not None:
             base, labels = event_base_and_labels(arguments.event_path, arguments.event)
-        if arguments.expected_head is not None and arguments.head != arguments.expected_head:
+        if (
+            arguments.expected_head is not None
+            and arguments.head != arguments.expected_head
+        ):
             raise ClassError("the evaluated revision is not this run's own revision")
         result = classify(
             arguments.root,
@@ -538,7 +565,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         with arguments.output.open("a", encoding="utf-8") as stream:
             for key, value in outputs.items():
                 stream.write(f"{key}={value}\n")
-    print(f"CI-CLASS {arguments.job}: " + " ".join(f"{k}={v}" for k, v in outputs.items()))
+    print(
+        f"CI-CLASS {arguments.job}: " + " ".join(f"{k}={v}" for k, v in outputs.items())
+    )
     for note in result.notes:
         print(f"CI-CLASS {arguments.job}: {note}")
     print("SUMMARY " + summary_line(arguments.job, result))

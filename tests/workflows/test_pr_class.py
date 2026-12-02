@@ -1,0 +1,1079 @@
+"""CI-CLASS: diff-derived pull-request classes for org CI (AGENTS.md §59).
+
+Spec: docs/campaigns/ci-core-analyze-01/lanes/CI-CLASS-spec.md. The classifier
+is ``tools/pr_class.py``; Core's switch and per-repository policy are
+``.l9/pr-classes.json``; every org-ci job runs the same class step.
+
+These tests hold the classifier's refusals (spec section 7), its fail-closed
+cases, the kill switch, the CodeQL short-circuit, the lean acceptance of
+``Enforce repository verification``, and the off-by-default proof: with the
+shipped configuration every org-ci step runs exactly as it did before.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from contextlib import redirect_stdout
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import pr_class  # noqa: E402
+
+ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
+CONFIG = ROOT / ".l9" / "pr-classes.json"
+REPO = "Quantum-L9/Example"
+JOBS = (
+    "gitleaks",
+    "pip-audit",
+    "npm-audit",
+    "no-bytecode",
+    "sha-pins",
+    "codeql",
+    "actionlint",
+    "biome",
+    "analyze",
+)
+LEAN = "steps.pr_class.outputs.lean != 'true'"
+SHORT = "steps.pr_class.outputs.codeql != 'short'"
+
+
+def _git(root: Path, *args: str, stdin: bytes | None = None) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        input=stdin,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        },
+    )
+    return completed.stdout.decode().strip()
+
+
+class Repo:
+    """A throwaway git repository with a base commit."""
+
+    def __init__(self, directory: Path) -> None:
+        self.root = directory
+        _git(self.root, "init", "-q", "-b", "main")
+        self.write("README.md", "# Example\n")
+        self.write("src/app.py", "print('app')\n")
+        self.base = self.commit("base")
+
+    def write(self, path: str, text: str, mode: int | None = None) -> None:
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        if mode is not None:
+            target.chmod(mode)
+
+    def commit(self, message: str) -> str:
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-q", "--allow-empty", "-m", message)
+        return _git(self.root, "rev-parse", "HEAD")
+
+
+def write_config(
+    directory: Path,
+    mode: str = "on",
+    *,
+    kill_switch: bool = False,
+    docs: tuple[str, ...] = ("docs/**", "README.md"),
+    code_docs: tuple[str, ...] = (),
+    test_roots: tuple[str, ...] = ("tests/**",),
+    repository: str = REPO,
+) -> Path:
+    path = directory / "pr-classes.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "l9.pr-classes/v1",
+                "kill_switch": kill_switch,
+                "repositories": {
+                    repository: {
+                        "mode": mode,
+                        "docs_allowlist": list(docs),
+                        "code_docs": list(code_docs),
+                        "test_roots": list(test_roots),
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+class ClassifierCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        (self.tmp / "repo").mkdir()
+        self.repo = Repo(self.tmp / "repo")
+        self.config = write_config(self.tmp)
+
+    def classify(
+        self,
+        head: str | None = None,
+        *,
+        event: str = "pull_request",
+        base: str | None = None,
+        labels: tuple[str, ...] = (),
+        config: Path | None = None,
+        repository: str = REPO,
+    ) -> pr_class.Result:
+        return pr_class.classify(
+            self.repo.root,
+            config or self.config,
+            repository,
+            event,
+            self.repo.base if base is None else base,
+            head or _git(self.repo.root, "rev-parse", "HEAD"),
+            labels,
+        )
+
+    def assert_full(self, result: pr_class.Result, pr_class_name: str = "code") -> None:
+        self.assertEqual(pr_class_name, result.pr_class, result.reason)
+        self.assertFalse(result.lean, result.reason)
+
+
+class DocsClassTests(ClassifierCase):
+    def test_a_docs_change_is_docs_and_lean_when_on(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.commit("docs")
+        result = self.classify()
+        self.assertEqual("docs", result.pr_class)
+        self.assertTrue(result.lean)
+        self.assertEqual("all paths allowlisted", result.reason)
+        self.assertEqual(1, result.count)
+        self.assertEqual("short", result.codeql)
+
+    def test_shadow_records_docs_but_runs_in_full(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.commit("docs")
+        result = self.classify(config=write_config(self.tmp, "shadow"))
+        self.assertEqual("docs", result.pr_class)
+        self.assertEqual("shadow", result.mode)
+        self.assertFalse(result.lean)
+        self.assertEqual("full", result.codeql)
+        self.assertIn(
+            "would be no analysed-language file changed", result.codeql_reason
+        )
+
+    def test_deleting_a_docs_file_is_docs(self) -> None:
+        self.repo.write("docs/old.md", "old\n")
+        base = self.repo.commit("add")
+        (self.repo.root / "docs" / "old.md").unlink()
+        self.repo.commit("delete")
+        self.assertEqual("docs", self.classify(base=base).pr_class)
+
+    def test_classes_of_non_docs_changes(self) -> None:
+        cases = {
+            "tests/test_x.py": "tests",
+            "uv.lock": "pin",
+            "requirements-ci.txt": "pin",
+            "package.json": "pin",
+            ".github/workflows/ci.yml": "ci",
+            "Makefile": "ci",
+            "Repo.mk": "ci",
+            "src/other.py": "code",
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.repo.write(path, f"# {path}\n")
+                head = self.repo.commit(path)
+                result = self.classify(
+                    head, base=_git(self.repo.root, "rev-parse", "HEAD~1")
+                )
+                self.assertEqual(expected, result.pr_class, result.reason)
+                self.assertFalse(result.lean)
+
+    def test_a_mixed_diff_takes_the_strictest_class(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.write("tests/test_x.py", "x = 1\n")
+        self.repo.write("uv.lock", "lock\n")
+        self.repo.commit("mixed")
+        self.assertEqual("pin", self.classify().pr_class)
+        self.repo.write(".github/workflows/ci.yml", "on: push\n")
+        self.repo.commit("ci")
+        self.assertEqual("ci", self.classify().pr_class)
+        self.repo.write("src/new.py", "x = 2\n")
+        self.repo.commit("code")
+        result = self.classify()
+        self.assertEqual("code", result.pr_class)
+        self.assertEqual("src/new.py", result.decisive)
+
+
+class AbuseCaseTests(ClassifierCase):
+    """Spec section 7: each abuse case and the refusal that holds it."""
+
+    def test_executable_markdown_is_code(self) -> None:
+        self.repo.write("docs/run.md", "echo hi\n", mode=0o755)
+        self.repo.commit("exec")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertIn("100755", result.reason)
+
+    def test_shebang_markdown_is_code(self) -> None:
+        self.repo.write("docs/run.md", "#!/usr/bin/env bash\necho hi\n")
+        self.repo.commit("shebang")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertIn("shebang", result.reason)
+
+    def test_markdown_referenced_by_make_or_workflow_is_code(self) -> None:
+        for path, text in (
+            ("Makefile", "check:\n\tpython3 docs/check.md\n"),
+            (
+                ".github/workflows/ci.yml",
+                "jobs:\n  a:\n    steps:\n      - run: cat docs/check.md\n",
+            ),
+            ("build/rules.mk", "x:\n\tcat docs/check.md\n"),
+        ):
+            with self.subTest(referrer=path):
+                with tempfile.TemporaryDirectory() as directory:
+                    repo = Repo(Path(directory))
+                    repo.write(path, text)
+                    base = repo.commit("referrer")
+                    repo.write("docs/check.md", "# not docs\n")
+                    head = repo.commit("doc")
+                    result = pr_class.classify(
+                        repo.root, self.config, REPO, "pull_request", base, head
+                    )
+                    self.assert_full(result)
+                    self.assertIn(
+                        "named by a workflow, action or make file", result.reason
+                    )
+
+    def test_markdown_under_a_python_package_is_code(self) -> None:
+        self.repo.write("docs/pkg/__init__.py", "")
+        base = self.repo.commit("package")
+        self.repo.write("docs/pkg/data.md", "# data\n")
+        self.repo.commit("doc")
+        result = self.classify(base=base)
+        self.assert_full(result)
+        self.assertIn("Python package", result.reason)
+
+    def test_declared_code_docs_are_code(self) -> None:
+        config = write_config(self.tmp, code_docs=("docs/contracts/**",))
+        self.repo.write("docs/contracts/api.md", "# contract\n")
+        self.repo.commit("contract")
+        result = self.classify(config=config)
+        self.assert_full(result)
+        self.assertIn("declared code-docs", result.reason)
+
+    def test_core_code_docs_are_code_even_when_allowlisted(self) -> None:
+        config = write_config(self.tmp, docs=("**",))
+        self.repo.write("generated/out.md", "generated\n")
+        self.repo.commit("generated")
+        self.assert_full(self.classify(config=config))
+
+    def test_unlisted_docs_path_is_code(self) -> None:
+        self.repo.write("notes/idea.md", "# idea\n")
+        self.repo.commit("unlisted")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertIn("not on the docs allowlist", result.reason)
+
+    def test_markdown_extension_alone_means_nothing(self) -> None:
+        self.repo.write("src/README.md", "# src\n")
+        self.repo.commit("md")
+        self.assert_full(self.classify())
+
+    def test_rename_code_to_docs_is_code(self) -> None:
+        (self.repo.root / "docs").mkdir()
+        _git(self.repo.root, "mv", "src/app.py", "docs/app.md")
+        self.repo.commit("rename")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertEqual("src/app.py", result.decisive)
+
+    def test_symlink_is_code(self) -> None:
+        (self.repo.root / "docs").mkdir()
+        (self.repo.root / "docs" / "link.md").symlink_to("../src/app.py")
+        self.repo.commit("symlink")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertIn("120000", result.reason)
+        self.assertEqual("full", result.codeql)
+
+    def test_submodule_is_code(self) -> None:
+        sha = self.repo.base
+        _git(
+            self.repo.root,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"160000,{sha},docs/sub",
+        )
+        _git(self.repo.root, "commit", "-q", "-m", "submodule")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertIn("160000", result.reason)
+
+    def test_class_is_recomputed_over_full_range(self) -> None:
+        self.repo.write("src/late.py", "x = 1\n")
+        self.repo.commit("code first")
+        self.repo.write("docs/guide.md", "# Guide\n")
+        last = self.repo.commit("docs last")
+        # The last commit alone is docs; the run's range is not.
+        self.assertEqual(
+            "docs",
+            self.classify(base=_git(self.repo.root, "rev-parse", "HEAD~1")).pr_class,
+        )
+        self.assert_full(self.classify(last))
+
+    def test_mixed_merge_group_is_code(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.write("src/feature.py", "x = 1\n")
+        self.repo.commit("group")
+        self.assert_full(self.classify(event="merge_group"))
+
+    def test_an_all_docs_merge_group_is_docs(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.commit("group")
+        self.assertEqual("docs", self.classify(event="merge_group").pr_class)
+
+    def test_label_cannot_lower_class(self) -> None:
+        self.repo.write("src/feature.py", "x = 1\n")
+        self.repo.commit("code")
+        result = self.classify(labels=("ci:docs", "docs"))
+        self.assert_full(result)
+        self.assertTrue(any("ci:docs ignored" in note for note in result.notes))
+
+    def test_label_ci_full_raises_docs_to_code(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.commit("docs")
+        result = self.classify(labels=("ci:full",))
+        self.assert_full(result)
+        self.assertEqual("label ci:full", result.reason)
+        self.assertEqual("full", result.codeql)
+
+    def test_unreadable_base_is_code(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.commit("docs")
+        for base in ("", "0" * 40, "abc", "f" * 40):
+            with self.subTest(base=base):
+                result = self.classify(base=base)
+                self.assert_full(result)
+                self.assertEqual("full", result.codeql)
+
+    def test_classifier_config_change_is_not_docs(self) -> None:
+        config = write_config(self.tmp, docs=("**",))
+        for path, expected in (
+            (".l9/pr-classes.json", "ci"),
+            ("tools/pr_class.py", "code"),
+        ):
+            with self.subTest(path=path):
+                self.repo.write(path, "{}\n")
+                head = self.repo.commit(path)
+                result = self.classify(
+                    head,
+                    base=_git(self.repo.root, "rev-parse", "HEAD~1"),
+                    config=config,
+                )
+                self.assertEqual(expected, result.pr_class, result.reason)
+                self.assertFalse(result.lean)
+
+
+class FailClosedTests(ClassifierCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.commit("docs")
+
+    def test_an_unclassed_event_is_code(self) -> None:
+        for event in ("push", "workflow_dispatch", "schedule", "nightly", ""):
+            with self.subTest(event=event):
+                result = self.classify(event=event)
+                self.assert_full(result)
+                self.assertEqual("full", result.codeql)
+
+    def test_an_empty_diff_is_code(self) -> None:
+        head = _git(self.repo.root, "rev-parse", "HEAD")
+        result = self.classify(head, base=head)
+        self.assert_full(result)
+        self.assertEqual("empty diff", result.reason)
+
+    def test_a_head_outside_the_clone_is_code(self) -> None:
+        self.assert_full(self.classify("e" * 40))
+
+    def test_a_missing_or_malformed_configuration_is_code(self) -> None:
+        bad = {
+            "missing": None,
+            "not json": "{",
+            "wrong schema": {"schema": "x", "kill_switch": False, "repositories": {}},
+            "unknown key": {
+                "schema": "l9.pr-classes/v1",
+                "kill_switch": False,
+                "repositories": {},
+                "default_mode": "on",
+            },
+            "kill switch not boolean": {
+                "schema": "l9.pr-classes/v1",
+                "kill_switch": "no",
+                "repositories": {},
+            },
+            "unknown mode": {
+                "schema": "l9.pr-classes/v1",
+                "kill_switch": False,
+                "repositories": {REPO: {"mode": "lean"}},
+            },
+            "unknown repository key": {
+                "schema": "l9.pr-classes/v1",
+                "kill_switch": False,
+                "repositories": {REPO: {"mode": "on", "skip": ["codeql"]}},
+            },
+            "absolute glob": {
+                "schema": "l9.pr-classes/v1",
+                "kill_switch": False,
+                "repositories": {REPO: {"mode": "on", "docs_allowlist": ["/docs/**"]}},
+            },
+        }
+        for name, content in bad.items():
+            with self.subTest(case=name):
+                path = self.tmp / f"{name}.json"
+                if content is not None:
+                    path.write_text(
+                        content if isinstance(content, str) else json.dumps(content),
+                        encoding="utf-8",
+                    )
+                result = self.classify(config=path)
+                self.assert_full(result)
+                self.assertEqual("full", result.codeql)
+
+    def test_a_repository_not_opted_in_is_code(self) -> None:
+        result = self.classify(repository="Quantum-L9/Other")
+        self.assert_full(result)
+        self.assertEqual("off", result.mode)
+        self.assertEqual("repository not opted in", result.reason)
+
+    def test_mode_off_is_code(self) -> None:
+        result = self.classify(config=write_config(self.tmp, "off"))
+        self.assert_full(result)
+        self.assertEqual("full", result.codeql)
+
+    def test_an_unexpected_error_exits_zero_with_class_code(self) -> None:
+        output = self.tmp / "out"
+        with (
+            unittest.mock.patch.object(
+                pr_class, "classify", side_effect=RuntimeError("boom")
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            status = pr_class.main(self.argv(output))
+        self.assertEqual(0, status)
+        written = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual("code", written["class"])
+        self.assertEqual("false", written["lean"])
+        self.assertEqual("full", written["codeql"])
+        self.assertIn("classifier error: RuntimeError", written["reason"])
+
+    def test_a_head_that_is_not_the_runs_own_revision_is_code(self) -> None:
+        output = self.tmp / "out"
+        argv = [*self.argv(output), "--expected-head", "a" * 40]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, pr_class.main(argv))
+        written = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual("code", written["class"])
+        self.assertIn("not this run's own revision", written["reason"])
+
+    def test_malformed_labels_are_code(self) -> None:
+        output = self.tmp / "out"
+        argv = [*self.argv(output), "--labels", '{"a": 1}']
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, pr_class.main(argv))
+        self.assertIn("class=code", output.read_text())
+
+    def argv(self, output: Path) -> list[str]:
+        return [
+            "--config",
+            str(self.config),
+            "--job",
+            "analyze",
+            "--repository",
+            REPO,
+            "--event",
+            "pull_request",
+            "--base",
+            self.repo.base,
+            "--head",
+            _git(self.repo.root, "rev-parse", "HEAD"),
+            "--root",
+            str(self.repo.root),
+            "--output",
+            str(output),
+        ]
+
+
+class EventPayloadTests(ClassifierCase):
+    def test_base_and_labels_come_from_the_event_payload(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        head = self.repo.commit("docs")
+        payload = self.tmp / "event.json"
+        for labels, expected in (([], "docs"), ([{"name": "ci:full"}], "code")):
+            with self.subTest(labels=labels):
+                payload.write_text(
+                    json.dumps(
+                        {
+                            "pull_request": {
+                                "base": {"sha": self.repo.base},
+                                "labels": labels,
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                output = self.tmp / f"out-{expected}"
+                with redirect_stdout(io.StringIO()):
+                    pr_class.main(
+                        [
+                            "--config",
+                            str(self.config),
+                            "--job",
+                            "codeql",
+                            "--repository",
+                            REPO,
+                            "--event",
+                            "pull_request",
+                            "--event-path",
+                            str(payload),
+                            "--head",
+                            head,
+                            "--expected-head",
+                            head,
+                            "--root",
+                            str(self.repo.root),
+                            "--output",
+                            str(output),
+                        ]
+                    )
+                self.assertIn(f"class={expected}\n", output.read_text())
+
+    def test_a_merge_group_payload_names_its_base(self) -> None:
+        payload = self.tmp / "event.json"
+        payload.write_text(
+            json.dumps({"merge_group": {"base_sha": "b" * 40}}), encoding="utf-8"
+        )
+        self.assertEqual(
+            ("b" * 40, []), pr_class.event_base_and_labels(payload, "merge_group")
+        )
+
+    def test_an_unreadable_payload_refuses(self) -> None:
+        with self.assertRaises(pr_class.ClassError):
+            pr_class.event_base_and_labels(self.tmp / "absent.json", "pull_request")
+
+
+class KillSwitchTests(ClassifierCase):
+    def test_the_kill_switch_turns_every_repository_to_full(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.commit("docs")
+        self.assertTrue(self.classify().lean)
+        result = self.classify(config=write_config(self.tmp, "on", kill_switch=True))
+        self.assert_full(result)
+        self.assertEqual("off", result.mode)
+        self.assertEqual("full", result.codeql)
+        self.assertIn("kill switch", result.reason)
+
+    def test_the_shipped_configuration_opts_no_repository_in(self) -> None:
+        config = json.loads(CONFIG.read_text(encoding="utf-8"))
+        self.assertEqual("l9.pr-classes/v1", config["schema"])
+        self.assertIs(False, config["kill_switch"])
+        self.assertEqual({}, config["repositories"])
+        pr_class.load_config(CONFIG)
+
+    def test_the_shipped_configuration_classes_every_change_code(self) -> None:
+        for path in (
+            "docs/guide.md",
+            "README.md",
+            "src/app.py",
+            ".github/workflows/x.yml",
+        ):
+            with self.subTest(path=path):
+                self.repo.write(path, "changed\n")
+                head = self.repo.commit(path)
+                for repository in (
+                    REPO,
+                    "Quantum-L9/Cursor-Governance",
+                    "Quantum-L9/l9-ci-core",
+                ):
+                    result = self.classify(head, config=CONFIG, repository=repository)
+                    self.assert_full(result)
+                    self.assertEqual("full", result.codeql)
+                    self.assertEqual("off", result.mode)
+
+
+class CodeqlShortCircuitTests(ClassifierCase):
+    def change(self, path: str, text: str = "x\n") -> pr_class.Result:
+        self.repo.write(path, text)
+        head = self.repo.commit(path)
+        return self.classify(head, base=_git(self.repo.root, "rev-parse", "HEAD~1"))
+
+    def test_a_change_without_an_analysed_language_is_short_in_every_class(
+        self,
+    ) -> None:
+        for path, klass in (
+            ("docs/guide.md", "docs"),
+            ("notes/plan.txt", "code"),
+            ("tests/data.csv", "tests"),
+            ("requirements-ci.txt", "pin"),
+            (".l9/ci.json", "ci"),
+        ):
+            with self.subTest(path=path):
+                result = self.change(path)
+                self.assertEqual(klass, result.pr_class)
+                self.assertEqual("short", result.codeql, result.codeql_reason)
+
+    def test_an_analysed_language_file_anywhere_runs_full(self) -> None:
+        config = write_config(self.tmp, docs=("docs/**",))
+        for path in (
+            "docs/conf.py",
+            "tests/test_a.py",
+            "web/app.ts",
+            "lib/x.rb",
+            "Gemfile",
+            "src/Main.java",
+            "src/App.cs",
+            "src/lib.rs",
+            ".github/workflows/ci.yml",
+            ".github/dependabot.yml",
+            "actions/setup/action.yml",
+        ):
+            with self.subTest(path=path):
+                self.repo.write(path, "x\n")
+                head = self.repo.commit(path)
+                result = self.classify(
+                    head,
+                    base=_git(self.repo.root, "rev-parse", "HEAD~1"),
+                    config=config,
+                )
+                self.assertEqual("full", result.codeql, result.codeql_reason)
+
+    def test_javascript_data_files_count_only_where_javascript_is_analysed(
+        self,
+    ) -> None:
+        self.assertEqual("short", self.change("config/settings.json").codeql)
+        self.repo.write("web/app.js", "x\n")
+        self.repo.commit("javascript")
+        self.assertEqual("full", self.change("config/other.yaml").codeql)
+
+    def test_deleting_a_python_file_runs_full(self) -> None:
+        (self.repo.root / "src" / "app.py").unlink()
+        self.repo.commit("delete")
+        self.assertEqual("full", self.classify().codeql)
+
+    def test_shadow_and_errors_keep_codeql_full(self) -> None:
+        self.repo.write("notes/plan.txt", "x\n")
+        self.repo.commit("plan")
+        self.assertEqual("short", self.classify().codeql)
+        self.assertEqual(
+            "full", self.classify(config=write_config(self.tmp, "shadow")).codeql
+        )
+        self.assertEqual("full", self.classify(base="f" * 40).codeql)
+
+
+# --- the workflow ------------------------------------------------------------
+
+
+def _workflow() -> dict[str, Any]:
+    return yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
+
+
+def _class_step(job: dict[str, Any]) -> dict[str, Any]:
+    steps = [step for step in job["steps"] if step.get("id") == "pr_class"]
+    assert len(steps) == 1, steps
+    return steps[0]
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workflow = _workflow()
+
+    def test_every_org_ci_job_runs_one_identical_class_step(self) -> None:
+        self.assertEqual(set(JOBS), set(self.workflow["jobs"]))
+        bodies = set()
+        for name in JOBS:
+            step = _class_step(self.workflow["jobs"][name])
+            self.assertEqual(name, step["env"]["PR_CLASS_JOB"])
+            self.assertNotIn("if", step)
+            self.assertNotIn("continue-on-error", step)
+            env = {
+                key: value
+                for key, value in step["env"].items()
+                if key != "PR_CLASS_JOB"
+            }
+            bodies.add((step["name"], step["run"], json.dumps(env, sort_keys=True)))
+        self.assertEqual(1, len(bodies))
+
+    def test_the_class_step_reads_core_at_the_workflow_revision(self) -> None:
+        step = _class_step(self.workflow["jobs"]["analyze"])
+        self.assertEqual("${{ github.workflow_sha }}", step["env"]["CORE_SHA"])
+        self.assertIn('"${CORE_SHA}:${file}"', step["run"])
+        self.assertIn("tools/pr_class.py .l9/pr-classes.json", step["run"])
+        self.assertIn('--expected-head "${GITHUB_SHA}"', step["run"])
+        self.assertIn('--event-path "${GITHUB_EVENT_PATH}"', step["run"])
+
+    def test_no_job_is_skipped_by_its_class(self) -> None:
+        for name in JOBS:
+            with self.subTest(job=name):
+                self.assertNotIn(
+                    "pr_class", str(self.workflow["jobs"][name].get("if", ""))
+                )
+
+    def test_the_class_step_follows_the_checkout(self) -> None:
+        for name in JOBS:
+            with self.subTest(job=name):
+                steps = self.workflow["jobs"][name]["steps"]
+                index = [step.get("id") for step in steps].index("pr_class")
+                checkout = [
+                    i
+                    for i, step in enumerate(steps)
+                    if str(step.get("name", "")).startswith("Checkout")
+                ]
+                self.assertTrue(checkout and checkout[0] < index)
+
+    def test_only_these_steps_are_gated_and_only_upward(self) -> None:
+        gated = {
+            "pip-audit": {"detect"},
+            "npm-audit": {"npm_audit"},
+            "sha-pins": {"sha_pins"},
+            "actionlint": {"actionlint_scope"},
+            "codeql": {
+                "codeql_scope",
+                "codeql_install",
+                "codeql_analyze",
+                "codeql_verdict",
+            },
+            "analyze": {
+                "apt_archive_cache_dir",
+                "apt_archive_cache",
+                "repository_verify",
+            },
+        }
+        for name in JOBS:
+            steps = self.workflow["jobs"][name]["steps"]
+            found = set()
+            for step in steps:
+                condition = str(step.get("if", ""))
+                if "pr_class" not in condition:
+                    continue
+                if condition in (
+                    "steps.pr_class.outputs.lean == 'true'",
+                    "steps.pr_class.outputs.codeql == 'short'",
+                ):
+                    # A report step: it only writes the summary line.
+                    self.assertEqual(
+                        {"name", "if", "run"} | ({"env"} if "env" in step else set()),
+                        set(step),
+                    )
+                    continue
+                expected = SHORT if name == "codeql" else LEAN
+                self.assertEqual(expected, condition, (name, step.get("id")))
+                found.add(step.get("id"))
+            self.assertEqual(gated.get(name, set()), found, name)
+
+    def test_analyze_keeps_its_proofs_on_a_lean_run(self) -> None:
+        steps = self.workflow["jobs"]["analyze"]["steps"]
+        for step in steps:
+            if step.get("id") in {
+                "runtime",
+                "toolchain",
+                "consumer",
+                "gov",
+            } or step.get("name") in {
+                "Refuse a pull-request full-suite fallback",
+                "Checkout immutable event revision",
+                "Judge pull-request test expense",
+                "Validate native push event context",
+                "Validate consumer waiver pointers",
+                "Write central CI summary",
+                "Enforce repository verification",
+                "Report toolchain alignment drift (advisory)",
+            }:
+                with self.subTest(step=step.get("name") or step.get("id")):
+                    self.assertNotIn("pr_class", str(step.get("if", "")))
+
+    def test_analyze_exposes_the_class(self) -> None:
+        outputs = self.workflow["jobs"]["analyze"]["outputs"]
+        self.assertEqual("${{ steps.pr_class.outputs.class }}", outputs["pr-class"])
+        self.assertEqual(
+            "${{ steps.pr_class.outputs.reason }}", outputs["pr-class-reason"]
+        )
+
+
+def _step(name: str) -> dict[str, Any]:
+    for step in _workflow()["jobs"]["analyze"]["steps"]:
+        if step.get("name") == name:
+            return step
+    raise AssertionError(name)
+
+
+def _bash(
+    script: str, env: dict[str, str], cwd: Path
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=cwd,
+        env={"PATH": os.environ["PATH"], "HOME": str(cwd), **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class EnforceLeanAcceptanceTests(unittest.TestCase):
+    """OC `Enforce repository verification` accepts exactly the lean docs path."""
+
+    def run_enforce(self, **values: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            env = {
+                "RUNNER_TEMP": directory,
+                "GITHUB_STEP_SUMMARY": str(Path(directory) / "summary"),
+                "REPOSITORY_VERIFY_STATUS": "",
+                "REPOSITORY_VERIFY_MODE": "",
+                "REPOSITORY_VERIFY_FAILURE": "",
+                **values,
+            }
+            return _bash(
+                _step("Enforce repository verification")["run"], env, Path(directory)
+            )
+
+    def test_a_lean_docs_run_is_class_not_applicable(self) -> None:
+        completed = self.run_enforce(
+            PR_CLASS="docs", PR_CLASS_LEAN="true", REPOSITORY_VERIFY_OUTCOME="skipped"
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertIn("class:not_applicable", completed.stdout)
+
+    def test_nothing_else_reaches_the_lean_branch(self) -> None:
+        refused = (
+            # non-docs classes, even if a lean output were forged
+            {
+                "PR_CLASS": "code",
+                "PR_CLASS_LEAN": "true",
+                "REPOSITORY_VERIFY_OUTCOME": "skipped",
+            },
+            {
+                "PR_CLASS": "tests",
+                "PR_CLASS_LEAN": "true",
+                "REPOSITORY_VERIFY_OUTCOME": "skipped",
+            },
+            # docs, but not lean (shadow or off)
+            {
+                "PR_CLASS": "docs",
+                "PR_CLASS_LEAN": "false",
+                "REPOSITORY_VERIFY_OUTCOME": "skipped",
+            },
+            # docs and lean, but verification ran or failed
+            {
+                "PR_CLASS": "docs",
+                "PR_CLASS_LEAN": "true",
+                "REPOSITORY_VERIFY_OUTCOME": "failure",
+            },
+            {
+                "PR_CLASS": "docs",
+                "PR_CLASS_LEAN": "true",
+                "REPOSITORY_VERIFY_OUTCOME": "skipped",
+                "REPOSITORY_VERIFY_STATUS": "fail",
+            },
+            # no class at all: the class step never ran
+            {},
+        )
+        for values in refused:
+            with self.subTest(values=values):
+                completed = self.run_enforce(**values)
+                self.assertNotEqual(0, completed.returncode)
+                self.assertNotIn("class:not_applicable", completed.stdout)
+
+    def test_a_verified_run_is_judged_as_before(self) -> None:
+        for klass, lean in (("code", "false"), ("docs", "false"), ("", "")):
+            with self.subTest(klass=klass):
+                completed = self.run_enforce(
+                    PR_CLASS=klass,
+                    PR_CLASS_LEAN=lean,
+                    REPOSITORY_VERIFY_OUTCOME="success",
+                    REPOSITORY_VERIFY_STATUS="pass",
+                    REPOSITORY_VERIFY_MODE="required",
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                self.assertNotIn("class:not_applicable", completed.stdout)
+
+
+class ClassStepExecutionTests(unittest.TestCase):
+    """The class step itself, run with a git that serves Core from this tree."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        (self.tmp / "repo").mkdir()
+        self.repo = Repo(self.tmp / "repo")
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.head = self.repo.commit("docs")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+
+    def shim(self, *, fetch_fails: bool = False, config: Path = CONFIG) -> None:
+        """A git that answers Core's fetch and blob reads from this checkout."""
+
+        real = subprocess.run(
+            ["which", "git"], capture_output=True, text=True, check=True
+        )
+        script = self.bin / "git"
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            f'REAL="{real.stdout.strip()}"\n'
+            'if [ "$1" = "-C" ] && [[ "$2" == *l9-ci-core-pr-class ]]; then\n'
+            "  shift 2\n"
+            '  case "$*" in\n'
+            f'    *" fetch "*|fetch*) exit {1 if fetch_fails else 0} ;;\n'
+            "    remote*) exit 0 ;;\n"
+            '    cat-file\\ blob\\ *:tools/pr_class.py) cat "'
+            + str(ROOT / "tools" / "pr_class.py")
+            + '"; exit ;;\n'
+            '    cat-file\\ blob\\ *:.l9/pr-classes.json) cat "'
+            + str(config)
+            + '"; exit ;;\n'
+            "  esac\n"
+            "  exit 1\n"
+            "fi\n"
+            'exec "$REAL" "$@"\n',
+            encoding="utf-8",
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    def run_step(
+        self, event: str = "pull_request"
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+        payload = self.tmp / "event.json"
+        payload.write_text(
+            json.dumps(
+                {"pull_request": {"base": {"sha": self.repo.base}, "labels": []}}
+            ),
+            encoding="utf-8",
+        )
+        output = self.tmp / "github_output"
+        output.write_text("", encoding="utf-8")
+        step = _class_step(_workflow()["jobs"]["analyze"])
+        env = {
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "PR_CLASS_JOB": "analyze",
+            "CORE_SHA": "c" * 40,
+            "REPOSITORY": REPO,
+            "EVENT_NAME": event,
+            "REVISION": self.head,
+            "GITHUB_SHA": self.head,
+            "GITHUB_EVENT_PATH": str(payload),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(self.tmp / "summary"),
+            "RUNNER_TEMP": str(self.tmp / "runner"),
+        }
+        (self.tmp / "runner").mkdir(exist_ok=True)
+        completed = subprocess.run(
+            ["bash", "-c", step["run"]],
+            cwd=self.repo.root,
+            env={"HOME": str(self.tmp), **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        values = {}
+        for line in output.read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            values[key] = value
+        return completed, values
+
+    def test_the_shipped_configuration_runs_every_step_as_before(self) -> None:
+        """Off by default: class code, lean false, CodeQL full, exit 0. Every
+        gate added to org-ci.yml is `lean != 'true'`, `codeql != 'short'` or a
+        report step on their negation, so each step's condition reduces to its
+        condition before CI-CLASS (WorkflowTests), and no step's outcome moves."""
+
+        self.shim()
+        for event in ("pull_request", "merge_group", "push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                completed, values = self.run_step(event)
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                self.assertEqual("code", values.get("class"), completed.stdout)
+                self.assertEqual("false", values.get("lean"))
+                self.assertEqual("full", values.get("codeql"))
+
+    def test_an_opted_in_docs_change_is_lean(self) -> None:
+        self.shim(config=write_config(self.tmp))
+        completed, values = self.run_step()
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual("docs", values.get("class"))
+        self.assertEqual("true", values.get("lean"))
+
+    def test_an_unreachable_core_falls_back_to_code_and_exits_zero(self) -> None:
+        self.shim(fetch_fails=True, config=write_config(self.tmp))
+        completed, values = self.run_step()
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual("code", values.get("class"))
+        self.assertEqual("false", values.get("lean"))
+        self.assertEqual("full", values.get("codeql"))
+        self.assertIn("::warning title=CI-CLASS::", completed.stdout)
+
+    def test_a_revision_that_is_not_the_runs_own_is_code(self) -> None:
+        """A promotion-canary leg retargets github.sha to a consumer's main head
+        while GITHUB_SHA stays Core's: the leg always runs in full."""
+
+        self.shim(config=write_config(self.tmp))
+        payload_head = self.head
+        self.head = self.repo.base
+        completed, values = self.run_step()
+        self.head = payload_head
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual("code", values.get("class"))
+
+
+class SummaryLineTests(unittest.TestCase):
+    def test_the_summary_line_names_class_reason_mode_and_digest(self) -> None:
+        result = pr_class.Result(
+            pr_class="docs",
+            reason="all paths allowlisted",
+            mode="on",
+            lean=True,
+            codeql="short",
+            codeql_reason="no analysed-language file changed",
+            count=2,
+            digest="a" * 64,
+        )
+        line = pr_class.summary_line("codeql", result)
+        self.assertTrue(
+            line.startswith("- codeql: class=`docs` (all paths allowlisted)")
+        )
+        self.assertIn("pr_classes `on`", line)
+        self.assertIn("not applicable", line)
+        self.assertIn("2 path(s), sha256 `aaaaaaaaaaaaaaaa`", line)
+
+    def test_globs(self) -> None:
+        self.assertTrue(pr_class.glob_regex("docs/**").match("docs/a/b.md"))
+        self.assertFalse(pr_class.glob_regex("docs/*.md").match("docs/a/b.md"))
+        self.assertTrue(pr_class.glob_regex("**/Makefile").match("Makefile"))
+        self.assertTrue(pr_class.glob_regex("**/Makefile").match("a/b/Makefile"))
+        self.assertFalse(pr_class.glob_regex("README.md").match("x/README.md"))
+        self.assertTrue(re.fullmatch(r"[0-9a-f]{64}", "a" * 64))
+
+
+if __name__ == "__main__":
+    unittest.main()
