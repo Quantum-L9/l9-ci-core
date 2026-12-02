@@ -88,10 +88,8 @@ REFERENCE_GLOBS = (
 # widened to the files the language's extractor also reads, so a doubt always
 # lands on the full side.
 CODEQL_TOUCH = (
-    (
-        "actions",
-        re.compile(r"(?<![^/])(?:\.github/|action\.ya?ml$)", re.IGNORECASE),
-    ),
+    ("actions", re.compile(r"(?<![^/])\.github/", re.IGNORECASE)),
+    ("actions", re.compile(r"(?<![^/])action\.ya?ml$", re.IGNORECASE)),
     ("python", re.compile(r"\.py[iw]?$", re.IGNORECASE)),
     (
         "javascript",
