@@ -8,27 +8,14 @@
 				"docs/**"
 			],
 			"code_docs": [
-				"docs/ACCOUNT_FIELDS.md",
-				"docs/CLAUDE_CODE_PRESERVATION_CONTRACT.md",
 				"docs/CLAUDE_SURFACE_PARITY.md",
-				"docs/DEGRADED_MODE_CONTRACT.md",
 				"docs/L9_DISPATCHER.md",
-				"docs/L9_RELEASE.md",
 				"docs/MEMORY_PIPELINE_MAP.md",
-				"docs/NETWORK_POSTURE.md",
-				"docs/rules-frontmatter-archive.yaml",
-				"docs/rules-standard.md",
-				"docs/skills-standard.md",
-				"docs/account-fields/**",
-				"docs/campaigns/**",
 				"docs/decisions/**",
-				"docs/end-session-briefs/**",
-				"docs/evidence/**",
-				"docs/governance/**",
-				"docs/handoffs/**",
-				"docs/plans/**",
-				"environment/program-execution/**",
-				"generated/governance/**"
+				"docs/adr/**",
+				"docs/campaigns/12-01-26/CG_Governance_Friction_Campaign_v1/LANE_MATRIX.md",
+				"docs/plans/BUILT/**",
+				"docs/plans/built/**"
 			],
 			"test_roots": [
 				"tests/**"

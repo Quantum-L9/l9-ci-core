@@ -676,3 +676,165 @@ can be read per run, but nothing counts mismatches. The exit criterion
   them.
 - **Rollback.** Either set `"kill_switch": true`, which turns every repository
   full on its next run, or revert this PR.
+
+## Shadow opt-in 2 (2026-12-02)
+
+Lane CI-CLASS-SHADOW-OPTIN-2. Master ruling CG-CODE-DOCS = A. Both repositories
+stay in **shadow**, and the kill switch stays `false`.
+
+### What changes
+
+1. **Cursor-Governance's `code_docs`** in `.l9/pr-classes.json` becomes exactly
+   the eight entries that a named check in its Analyze reads:
+   - `docs/CLAUDE_SURFACE_PARITY.md`;
+   - `docs/L9_DISPATCHER.md`;
+   - `docs/MEMORY_PIPELINE_MAP.md`;
+   - `docs/decisions/**`;
+   - `docs/adr/**`;
+   - `docs/campaigns/12-01-26/CG_Governance_Friction_Campaign_v1/LANE_MATRIX.md`;
+   - `docs/plans/BUILT/**`;
+   - `docs/plans/built/**`.
+
+   Every other `docs/**` path in Cursor-Governance is `docs`.
+2. **l9-ci-core's `code_docs` is unchanged.** The reason is given under
+   "Why l9-ci-core's list stays" below.
+3. **Every entry names its reader.** `.l9/pr-class-readers.json`
+   (`l9.pr-class-readers/v1`) lists, for each `code_docs` entry of each opted-in
+   repository:
+   - the reader file;
+   - one exact line that the reader carries while it still reads the entry;
+   - the check that the reader is.
+
+   `tools/pr_class_readers.py` reports three findings:
+   - **coverage**: a `code_docs` entry without a reader, or a reader declared
+     for a path that is not in `code_docs`. Each fails, so the list cannot rot
+     in either direction;
+   - **reader**: a reader that no longer exists, or no longer carries its line.
+     It fails when a reader stops reading its entry.
+4. **Replay tool.** `tools/pr_class_replay.py` produces the replay table that
+   every class or opt-in PR now carries.
+   - It runs the classifier's own `_class_of_diff` over each merge commit:
+     base `<merge>^1`, head `<merge>`, real file modes, as `on` would see it.
+   - It never reaches the network. The pull-request list is an input.
+
+### Where each check runs (no network)
+
+`tests/workflows/test_pr_class_readers.py` runs in Core's Analyze subset
+(`REPO_TEST_MODULES`). It checks:
+
+- that the shipped Cursor-Governance list is exactly the ruling, still in
+  shadow;
+- coverage in both directions, for every repository;
+- Core's own readers against this checkout. A Core reader that stops reading
+  its entry therefore fails Core's Analyze;
+- with a fixture repository, that the verifier fails a reader that stops
+  reading, a deleted reader, and a malformed manifest;
+- with a fixture repository, the replay.
+
+A consumer's readers live in the consumer's tree, and Core's Analyze does not
+hold that tree. They are pinned in the manifest by exact line and by the
+`verified_at` commit, and checked against a consumer checkout:
+
+    python3 tools/pr_class_readers.py --repository Quantum-L9/Cursor-Governance \
+        --root <checkout>
+
+The command reads each reader at the manifest's `verified_at` commit. An
+explicit `--revision` that differs from it is refused, so an OK always binds
+to the recorded pin; `--worktree` reads the working tree and says it is not
+bound. The auditor runs this command against Cursor-Governance for every class PR. At
+`a242a43c` it reports `OK Quantum-L9/Cursor-Governance: 8 entries, 15 readers`.
+
+**Limit.** A line pin cannot see one case: a reader that still carries its line
+but adds the entry to an exemption list. `test_required_check_name.py`'s
+`HISTORICAL` set is an example. Such a change edits the reader, which is a test
+file, so that PR is class `tests` or `code` and runs in full. The reviewer
+reads it there.
+
+### Readers
+
+**Cursor-Governance**, verified at `a242a43c9f148e1d9d3a0e63c4ea7d8c0fd20ccf`:
+
+| Entry | Reader |
+|---|---|
+| `docs/CLAUDE_SURFACE_PARITY.md` | `tests/ops/autonomy/test_publish_authority.py:695-706`; `tests/ops/scripts/test_publish_verb_governance_always.py:29-46` |
+| `docs/L9_DISPATCHER.md` | the same two files, plus `test_publish_verb_governance_always.py:51` |
+| `docs/MEMORY_PIPELINE_MAP.md` | `tests/ops/memory/test_no_agent_lane_interposition.py:303-312` |
+| `docs/decisions/**` | `ops/scripts/validate_adr_identity.py:19-32` (`SCAN_DIRS`), run by `tests/ops/scripts/test_validate_adr_identity.py:110-112`; `tests/ops/scripts/test_memory_doctrine_convergence.py:103-117` |
+| `docs/adr/**` | `validate_adr_identity.py:19-32`, run by `test_validate_adr_identity.py:110-112` |
+| `docs/campaigns/12-01-26/CG_Governance_Friction_Campaign_v1/LANE_MATRIX.md` | `tests/ops/autonomy/test_lane_graph.py:24-31,122` (`LIVE_MATRIX`). `test_lane_graph_r13_sequencing.py` reads only the frozen fixture `tests/ops/autonomy/fixtures/lane_matrix_cg_friction_v1.md`, so it is not declared. |
+| `docs/plans/BUILT/**`, `docs/plans/built/**` | `tests/ops/scripts/test_pipeline_audit_built_shelf.py:115-123` |
+
+**l9-ci-core**, verified at the base of this PR. The readers were found by
+tracing every file that `make validate` and the 51 `REPO_TEST_MODULES` open:
+
+| Entry | Reader |
+|---|---|
+| `AGENTS.md` | `tests/workflows/test_org_ci_hygiene_checks.py:264-347`; `.l9/core-repo-policy.json`, read by `make validate` (core-validate) |
+| `docs/blocking-check-classification.md` | `tests/workflows/test_blocking_check_classification.py:18`; `test_required_check_name` |
+| `docs/adr/**` | `tests/governance/test_ci_runtime_invariants.py:39`; `test_required_check_name` |
+| `docs/release/**` | `tests/workflows/test_merge_queue_triggers.py:23`; `tests/repo_execution/test_boundary.py:145`; `test_required_check_name` |
+| the other 16 entries (`AGENTS-ADDENDUM.md`, `SECURITY.md`, 13 `docs/*.md` files, `docs/campaigns/**`) | `tests/workflows/test_required_check_name.py:74-110` (`test_no_live_file_writes_the_literal`) |
+
+### Replay table
+
+The last 100 pull requests merged into `main` in each opted-in repository,
+classed with `pr_class._class_of_diff` under the old file (`main` before this
+PR) and the new file.
+
+**Cursor-Governance** (#1142..#1365):
+
+| Class | Old file | New file |
+|---|---:|---:|
+| docs | 0 | 28 |
+| tests | 2 | 2 |
+| ci | 1 | 1 |
+| code | 97 | 69 |
+
+The 28 PRs that change from code to docs: #1142, 1191, 1193, 1214, 1221, 1224,
+1225, 1231, 1233, 1236, 1239, 1246, 1248, 1252, 1255, 1261, 1265, 1273, 1282,
+1285, 1295, 1296, 1297, 1304, 1312, 1344, 1345, 1346.
+
+**l9-ci-core** (#281..#412). The list is unchanged, so 0 PRs change class:
+docs 0, tests 1, pin 1, ci 14, code 84 under both files. The three candidates
+that were weighed:
+
+| Candidate | docs | ci | code | PRs that change class |
+|---|---:|---:|---:|---|
+| (a) unchanged (this PR) | 0 | 14 | 84 | none |
+| (b) every docs path except `docs/reports/**` | 0 | 14 | 84 | none |
+| (c) only the specific readers (`AGENTS.md`, `docs/adr/**`, `docs/blocking-check-classification.md`, `docs/release/**`) | 13 | 16 | 69 | to docs: #379, 382, 383, 385, 388, 389, 391, 394, 396, 401, 402, 405, 407; code to ci: #304, 409 |
+
+### Why l9-ci-core's list stays
+
+`tests/workflows/test_required_check_name.py::test_no_live_file_writes_the_literal`
+runs in `make test` (`REPO_TEST_MODULES`). It reads every tracked file except:
+
+- `DEFINING`;
+- `HISTORICAL`;
+- `reports/` and `docs/reports/`.
+
+It fails when a file writes the required check's name. Campaign documents
+therefore avoid the literal today.
+
+The test is a named reader that runs in full Analyze but not in the lean docs
+path. Under (c), a docs PR could write the literal into, say, a campaign
+document, take the lean path, and break the test on `main` unseen. That fails
+the evidence standard, so (a) holds.
+
+**Follow-up.** (c) becomes eligible (docs 0 → 13 over the same window) once
+either:
+
+- the literal scan runs in the lean docs path; or
+- the test stops reading those documents.
+
+### Exit clock, live on merge, rollback
+
+- **Exit clock.** Cursor-Governance's exit criterion is at least 48 h and at
+  least 10 docs PRs with zero mismatches (section 8.2). Its clock starts at
+  this PR's merge, because the narrowed list is the one being measured. The
+  mismatch count is still not built; see Shadow opt-in 1.
+- **Live on merge.** Every class step reads `.l9/pr-classes.json` at
+  `github.workflow_sha`, which is Core `main`. The next org-ci run on
+  Cursor-Governance and l9-ci-core is classed with the new lists. It still runs
+  in shadow, so nothing is skipped.
+- **Rollback.** Either set `"kill_switch": true`, or revert this PR.
