@@ -71,7 +71,9 @@ def load_manifest(path: Path = MANIFEST) -> dict[str, dict[str, object]]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise ManifestError(f"{path.name} unreadable ({error.__class__.__name__})") from None
+        raise ManifestError(
+            f"{path.name} unreadable ({error.__class__.__name__})"
+        ) from None
     if not isinstance(document, dict) or document.get("schema") != SCHEMA:
         raise ManifestError(f"{path.name} is not {SCHEMA}")
     if set(document) != {"schema", "repositories"}:
@@ -81,15 +83,21 @@ def load_manifest(path: Path = MANIFEST) -> dict[str, dict[str, object]]:
         raise ManifestError("repositories must be an object")
     for repository, entry in repositories.items():
         if not isinstance(entry, dict) or set(entry) != REPOSITORY_KEYS:
-            raise ManifestError(f"{repository}: keys must be exactly {sorted(REPOSITORY_KEYS)}")
-        if not isinstance(entry["verified_at"], str) or not SHA.match(entry["verified_at"]):
+            raise ManifestError(
+                f"{repository}: keys must be exactly {sorted(REPOSITORY_KEYS)}"
+            )
+        if not isinstance(entry["verified_at"], str) or not SHA.match(
+            entry["verified_at"]
+        ):
             raise ManifestError(f"{repository}: verified_at must be a 40-hex commit")
         entries = entry["entries"]
         if not isinstance(entries, dict) or not entries:
             raise ManifestError(f"{repository}: entries must be a non-empty object")
         for glob, readers in entries.items():
             if not isinstance(readers, list) or not readers:
-                raise ManifestError(f"{repository} {glob}: at least one reader is required")
+                raise ManifestError(
+                    f"{repository} {glob}: at least one reader is required"
+                )
             for reader in readers:
                 if not isinstance(reader, dict) or set(reader) != READER_KEYS:
                     raise ManifestError(
@@ -98,9 +106,13 @@ def load_manifest(path: Path = MANIFEST) -> dict[str, dict[str, object]]:
                 _relative(reader["reader"], f"{repository} {glob} reader")
                 for key in ("contains", "check"):
                     if not isinstance(reader[key], str) or not reader[key].strip():
-                        raise ManifestError(f"{repository} {glob}: {key} must be non-empty")
+                        raise ManifestError(
+                            f"{repository} {glob}: {key} must be non-empty"
+                        )
                 if "\n" in reader["contains"]:
-                    raise ManifestError(f"{repository} {glob}: contains must be one line")
+                    raise ManifestError(
+                        f"{repository} {glob}: contains must be one line"
+                    )
     return repositories
 
 
@@ -113,7 +125,9 @@ def coverage_findings(
     repositories = config.get("repositories")
     if not isinstance(repositories, dict):
         return ["pr-classes configuration has no repositories object"]
-    declared = {name: entry for name, entry in repositories.items() if isinstance(entry, dict)}
+    declared = {
+        name: entry for name, entry in repositories.items() if isinstance(entry, dict)
+    }
     for name, entry in sorted(declared.items()):
         code_docs = entry.get("code_docs") or []
         if not code_docs:
@@ -129,10 +143,14 @@ def coverage_findings(
                 findings.append(f"{name}: code_docs {glob!r} has no declared reader")
         for glob in entries:
             if glob not in code_docs:
-                findings.append(f"{name}: reader declared for {glob!r}, which is not in code_docs")
+                findings.append(
+                    f"{name}: reader declared for {glob!r}, which is not in code_docs"
+                )
     for name in sorted(manifest):
         if name not in declared:
-            findings.append(f"{name}: readers declared for a repository that is not opted in")
+            findings.append(
+                f"{name}: readers declared for a repository that is not opted in"
+            )
     return findings
 
 
@@ -196,8 +214,12 @@ def revision_reader(root: Path, revision: str) -> Callable[[str], str | None]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repository", required=True, help="owner/name of the checkout")
-    parser.add_argument("--root", required=True, type=Path, help="the repository checkout")
+    parser.add_argument(
+        "--repository", required=True, help="owner/name of the checkout"
+    )
+    parser.add_argument(
+        "--root", required=True, type=Path, help="the repository checkout"
+    )
     parser.add_argument("--revision", default="", help="read readers at this commit")
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--config", type=Path, default=CONFIG)

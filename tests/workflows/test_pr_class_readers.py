@@ -163,7 +163,9 @@ class CoverageTests(unittest.TestCase):
         findings = pr_class_readers.coverage_findings(
             manifest, self.config(["docs/a.md", "docs/b.md"])
         )
-        self.assertEqual([f"{CG}: code_docs 'docs/b.md' has no declared reader"], findings)
+        self.assertEqual(
+            [f"{CG}: code_docs 'docs/b.md' has no declared reader"], findings
+        )
 
     def test_a_reader_without_an_entry_fails(self) -> None:
         manifest = _manifest(
@@ -172,7 +174,9 @@ class CoverageTests(unittest.TestCase):
                 "docs/gone.md": [_reader("t.py", "docs/gone.md")],
             }
         )
-        findings = pr_class_readers.coverage_findings(manifest, self.config(["docs/a.md"]))
+        findings = pr_class_readers.coverage_findings(
+            manifest, self.config(["docs/a.md"])
+        )
         self.assertEqual(
             [f"{CG}: reader declared for 'docs/gone.md', which is not in code_docs"],
             findings,
@@ -235,7 +239,9 @@ class ReaderTests(unittest.TestCase):
         tmp = Path(self._tmp.name)
         manifest = tmp / "readers.json"
         manifest.write_text(
-            json.dumps({"schema": pr_class_readers.SCHEMA, "repositories": self.manifest}),
+            json.dumps(
+                {"schema": pr_class_readers.SCHEMA, "repositories": self.manifest}
+            ),
             encoding="utf-8",
         )
         config = tmp / "config.json"
@@ -248,7 +254,9 @@ class ReaderTests(unittest.TestCase):
             "--manifest", str(manifest), "--config", str(config),
         ]  # fmt: skip
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(0, pr_class_readers.main([*argv, "--revision", self.reading]))
+            self.assertEqual(
+                0, pr_class_readers.main([*argv, "--revision", self.reading])
+            )
         self.assertIn("OK", out.getvalue())
         self.repo.write("tests/test_doc.py", "SURFACES = ()\n")
         stopped = self.repo.commit("tests/test_doc.py")
@@ -268,7 +276,11 @@ class ManifestValidationTests(unittest.TestCase):
         good = {"reader": "t.py", "contains": "x", "check": "c"}
         cases = {
             "schema": {"schema": "other", "repositories": {}},
-            "extra key": {"schema": pr_class_readers.SCHEMA, "repositories": {}, "x": 1},
+            "extra key": {
+                "schema": pr_class_readers.SCHEMA,
+                "repositories": {},
+                "x": 1,
+            },
             "short sha": {
                 "schema": pr_class_readers.SCHEMA,
                 "repositories": {CG: {"verified_at": "abc", "entries": {"d": [good]}}},
@@ -289,7 +301,10 @@ class ManifestValidationTests(unittest.TestCase):
             "empty text": {
                 "schema": pr_class_readers.SCHEMA,
                 "repositories": {
-                    CG: {"verified_at": "a" * 40, "entries": {"d": [{**good, "contains": " "}]}}
+                    CG: {
+                        "verified_at": "a" * 40,
+                        "entries": {"d": [{**good, "contains": " "}]},
+                    }
                 },
             },
         }
@@ -328,7 +343,9 @@ class ReplayTests(unittest.TestCase):
 
     def test_a_merge_it_cannot_class_is_reported_not_dropped(self) -> None:
         policy = pr_class_replay.policy_for(_config(self.tmp, []), CG)
-        rows = pr_class_replay.replay(self.repo.root, CG, policy, policy, [(7, "f" * 40)])
+        rows = pr_class_replay.replay(
+            self.repo.root, CG, policy, policy, [(7, "f" * 40)]
+        )
         self.assertEqual("unclassed", rows[0][2])
         self.assertIn("#7", pr_class_replay.render(CG, rows))
 

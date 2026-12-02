@@ -91,7 +91,9 @@ def render(repository: str, rows: Sequence[tuple[int, str, str, str, str, str]])
     numbers = [row[0] for row in rows]
     lines = [
         f"#### {repository}: {len(rows)} merged pull requests "
-        f"(#{min(numbers)}..#{max(numbers)})" if rows else f"#### {repository}: none",
+        f"(#{min(numbers)}..#{max(numbers)})"
+        if rows
+        else f"#### {repository}: none",
         "",
         "| Class | Old file | New file |",
         "|---|---:|---:|",

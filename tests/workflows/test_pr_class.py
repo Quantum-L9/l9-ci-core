@@ -647,7 +647,12 @@ class KillSwitchTests(ClassifierCase):
             # Shadow opt-in 2 (CG-CODE-DOCS = A): only the built shelf of
             # docs/plans is read by a check; an open plan is docs.
             ("Quantum-L9/Cursor-Governance", "docs/plans/p.plan.md", "docs", True),
-            ("Quantum-L9/Cursor-Governance", "docs/plans/BUILT/p.plan.md", "code", False),
+            (
+                "Quantum-L9/Cursor-Governance",
+                "docs/plans/BUILT/p.plan.md",
+                "code",
+                False,
+            ),
             ("Quantum-L9/Cursor-Governance", "CLAUDE.md", "code", False),
         )
         for repository, path, expected, would in cases:

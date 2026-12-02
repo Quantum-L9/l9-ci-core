@@ -95,6 +95,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_org_ci_codeql_job.py \
 	tests/workflows/test_org_ci_actionlint_job.py \
 	tests/workflows/test_pr_class.py \
+	tests/workflows/test_pr_class_readers.py \
 	tests/workflows/test_instance_runner_scan_root_paths.py \
 	tests/workflows/test_security_consumer_scope.py \
 	tests/workflows/test_gitleaks_core_rules.py \
