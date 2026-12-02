@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
+# worse. Head steps digest: c4b279d1e5364d9bb29888e1e493e43eddb5ae5928e204fa12b64f7bc0cd9ff3
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -1848,15 +1848,10 @@ jobs:
             timeout "${REUSE_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
               > "${core}/${file}" || none "Core ${file} is unavailable at ${CORE_SHA}"
           done
-          # The key binds org-ci.yml's git blob sha, read from git itself.
-          blob="$(git -C "${core}" rev-parse "${CORE_SHA}:.github/workflows/org-ci.yml")" \
-            || none "org-ci.yml has no blob at ${CORE_SHA}"
           version="$(timeout 60 "${CODEQL}" version --format=terse)" || none "CodeQL reports no version"
           echo "core=${core}" >> "$GITHUB_OUTPUT"
-          echo "blob=${blob}" >> "$GITHUB_OUTPUT"
           # Inputs by environment only; files are fixed names under RUNNER_TEMP.
-          L9_CODEQL_BASE="${BASE}" L9_CODEQL_LANGUAGES="${LANGUAGES}" \
-            L9_CODEQL_WORKFLOW_BLOB="${blob}" L9_CODEQL_VERSION="${version}" \
+          L9_CODEQL_BASE="${BASE}" L9_CODEQL_LANGUAGES="${LANGUAGES}" L9_CODEQL_VERSION="${version}" \
             timeout 600 python3 -I "${core}/tools/codeql_base_reuse.py" fetch \
             || none "the reuse tool failed"
       - name: Analyze with CodeQL (security-extended)
@@ -1947,7 +1942,6 @@ jobs:
           && steps.codeql__codeql_base_reuse.outputs.core != ''
         env:
           CORE: ${{ steps.codeql__codeql_base_reuse.outputs.core }}
-          L9_CODEQL_WORKFLOW_BLOB: ${{ steps.codeql__codeql_base_reuse.outputs.blob }}
           L9_CODEQL_LANGUAGES: ${{ steps.codeql__codeql_scope.outputs.languages }}
           L9_CODEQL_BASE: ${{ steps.codeql__codeql_scope.outputs.base }}
           L9_CODEQL_SKIP: ${{ steps.codeql__codeql_base_reuse.outputs.reused }}
@@ -3530,7 +3524,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
+          DIGEST: c4b279d1e5364d9bb29888e1e493e43eddb5ae5928e204fa12b64f7bc0cd9ff3
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4341,7 +4335,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
+          DIGEST: c4b279d1e5364d9bb29888e1e493e43eddb5ae5928e204fa12b64f7bc0cd9ff3
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5162,7 +5156,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 71f7f03c18a290866cbcf18477b49ce1c84af98a1f8c6d2472081483a9c3fb84
+          DIGEST: c4b279d1e5364d9bb29888e1e493e43eddb5ae5928e204fa12b64f7bc0cd9ff3
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

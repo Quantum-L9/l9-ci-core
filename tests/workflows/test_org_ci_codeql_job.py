@@ -520,7 +520,6 @@ def cli(command: str, temp: Path, **overrides: str) -> tuple[int, str]:
         "GITHUB_RUN_ID": str(OWN_RUN),
         "L9_CODEQL_BASE": BASE,
         "L9_CODEQL_LANGUAGES": "python",
-        "L9_CODEQL_WORKFLOW_BLOB": BLOB,
         "L9_CODEQL_VERSION": reuse.bundle(WORKFLOW)[0],
         reuse.KILL_SWITCH_ENV: "on",
         **overrides,
@@ -602,7 +601,7 @@ class BaseReuseTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.data = FIXTURE.read_bytes()
-        self.key = reuse.key(WORKFLOW, BLOB, BASE, "python")
+        self.key = reuse.key(WORKFLOW, BASE, "python")
         self.digest = hashlib.sha256(self.data).hexdigest()
 
     def api(self, **overrides: Any) -> FakeApi:
@@ -621,7 +620,7 @@ class BaseReuseTests(unittest.TestCase):
     def fetch(
         self, api: FakeApi, workflow: str = WORKFLOW, language: str = "python"
     ) -> dict[str, bytes]:
-        return reuse.fetch(api, workflow, BLOB, BASE, [language], OWN_RUN)
+        return reuse.fetch(api, workflow, BASE, [language], OWN_RUN)
 
     def test_a_hit_with_every_key_part_equal_reuses_the_exact_bytes(self) -> None:
         self.assertEqual({"python": self.data}, self.fetch(self.api()))
@@ -629,37 +628,34 @@ class BaseReuseTests(unittest.TestCase):
     def test_any_key_part_different_is_a_different_key(self) -> None:
         version, checksum = reuse.bundle(WORKFLOW)
         variants = {
-            "base": reuse.key(WORKFLOW, BLOB, "e" * 40, "python"),
-            "language": reuse.key(WORKFLOW, BLOB, BASE, "javascript"),
+            "base": reuse.key(WORKFLOW, "e" * 40, "python"),
+            "language": reuse.key(WORKFLOW, BASE, "javascript"),
             "bundle version": reuse.key(
                 WORKFLOW.replace(
                     f'CODEQL_VERSION="{version}"', 'CODEQL_VERSION="9.9.9"'
                 ),
-                BLOB,
                 BASE,
                 "python",
             ),
             "bundle checksum": reuse.key(
-                WORKFLOW.replace(checksum, "0" * 64), BLOB, BASE, "python"
+                WORKFLOW.replace(checksum, "0" * 64), BASE, "python"
             ),
             # Any byte of the workflow file: its git blob sha is in the key.
-            "workflow blob": reuse.key(WORKFLOW, "f" * 40, BASE, "python"),
+            "workflow blob": reuse.key(WORKFLOW + "# moved\n", BASE, "python"),
         }
         for part, other in variants.items():
             with self.subTest(part=part):
                 self.assertNotEqual(self.key, other)
         self.assertIn("security-extended.qls", reuse.SUITE)
 
-    def test_the_workflow_blob_comes_from_git_and_must_be_an_object_id(self) -> None:
-        script = step("codeql_base_reuse")["run"]
-        self.assertIn(
-            'git -C "${core}" rev-parse "${CORE_SHA}:.github/workflows/org-ci.yml"',
-            script,
-        )
-        self.assertIn('L9_CODEQL_WORKFLOW_BLOB="${blob}"', script)
-        for bad in ("", "f" * 39, "F" * 40, "../org-ci.yml"):
-            with self.subTest(blob=bad), self.assertRaises(reuse.ReuseError):
-                reuse.key(WORKFLOW, bad, BASE, "python")
+    def test_the_workflow_blob_is_git_s_own_blob_sha_of_the_exact_bytes(self) -> None:
+        self.assertEqual(BLOB, reuse.workflow_blob(WORKFLOW))
+        self.assertNotEqual(BLOB, reuse.workflow_blob(WORKFLOW + "\n"))
+
+    def test_a_language_outside_the_scope_set_is_refused(self) -> None:
+        for bad in ("../x", "Python", "go", ""):
+            with self.subTest(language=bad), self.assertRaises(reuse.ReuseError):
+                reuse.language_of(bad)
 
     def test_an_installed_codeql_other_than_the_pin_reuses_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -669,7 +665,7 @@ class BaseReuseTests(unittest.TestCase):
     def test_a_stale_bundle_key_is_analysed(self) -> None:
         """A result keyed under an older bundle is never found under the new one."""
         old_bundle = WORKFLOW.replace(reuse.bundle(WORKFLOW)[0], "2.27.4")
-        stale = reuse.key(old_bundle, BLOB, BASE, "python")
+        stale = reuse.key(old_bundle, BASE, "python")
         api = self.api(
             log=log_line(stale, self.digest),
             archive=zipped({f"{stale}.sarif": self.data}),
@@ -717,7 +713,7 @@ class BaseReuseTests(unittest.TestCase):
 
     def test_the_source_run_is_reported_per_language(self) -> None:
         sources: dict[str, int] = {}
-        reuse.fetch(self.api(), WORKFLOW, BLOB, BASE, ["python"], OWN_RUN, sources)
+        reuse.fetch(self.api(), WORKFLOW, BASE, ["python"], OWN_RUN, sources)
         self.assertEqual({"python": OLD_RUN}, sources)
 
     def test_the_analyse_step_reads_the_hand_off_record_not_another_step(self) -> None:
@@ -902,7 +898,6 @@ class BaseReuseTests(unittest.TestCase):
             (results / "base-actions.sarif").write_bytes(b"not json")
             lines = reuse.stage(
                 WORKFLOW,
-                BLOB,
                 BASE,
                 ["python", "actions", "javascript"],
                 ["javascript"],
@@ -946,7 +941,7 @@ class BaseReuseTests(unittest.TestCase):
                 (directory / "head-python.sarif").write_text(head, encoding="utf-8")
             (analysed / "base-python.sarif").write_bytes(self.data)
             [line] = reuse.stage(
-                WORKFLOW, BLOB, BASE, ["python"], [], analysed, stage, OLD_RUN, OLD_HEAD
+                WORKFLOW, BASE, ["python"], [], analysed, stage, OLD_RUN, OLD_HEAD
             )
             api = self.api(
                 log=f"2026-12-02T03:25:11.1Z {line}",

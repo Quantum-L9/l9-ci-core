@@ -28,15 +28,15 @@ A base result is reused only when all of these hold:
 
 The key binds the base sha, the CodeQL bundle version and checksum (read from
 org-ci.yml at the workflow's own revision), the language, the query suite, and
-org-ci.yml's git blob sha, which the step takes from git itself.
+org-ci.yml's git blob sha (``git hash-object`` of the exact bytes read).
 
 Every input is the environment, never argv, and every file is a fixed name
 under ``RUNNER_TEMP`` (as ``tools/pr_class.py`` does):
 
     codeql_base_reuse.py fetch   # L9_CODEQL_BASE, L9_CODEQL_LANGUAGES,
-                                 # L9_CODEQL_WORKFLOW_BLOB, L9_CODEQL_VERSION
+                                 # L9_CODEQL_VERSION
     codeql_base_reuse.py stage   # L9_CODEQL_BASE, L9_CODEQL_LANGUAGES,
-                                 # L9_CODEQL_WORKFLOW_BLOB, L9_CODEQL_SKIP
+                                 # L9_CODEQL_SKIP
 
 ``fetch`` never fails: any error reuses nothing and the base is analysed.
 """
@@ -48,6 +48,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -156,12 +157,28 @@ def bundle(workflow: str) -> tuple[str, str]:
     return version[0], checksum[0]
 
 
-def key(workflow: str, blob: str, base: str, language: str) -> str:
-    """The reuse key; ``blob`` is org-ci.yml's git blob sha, as git reports it."""
+def workflow_blob(workflow: str) -> str:
+    """org-ci.yml's git blob sha, as git computes it for these exact bytes."""
+    try:
+        completed = subprocess.run(
+            ["git", "hash-object", "--stdin"],
+            input=workflow.encode("utf-8"),
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ReuseError(f"git cannot name the workflow blob: {error}") from error
+    blob = completed.stdout.decode("ascii", "replace").strip()
+    if not SHA.match(blob):
+        raise ReuseError("git returned no workflow blob sha")
+    return blob
+
+
+def key(workflow: str, base: str, language: str) -> str:
+    """The reuse key: base, bundle version and checksum, language, suite, blob."""
     if not SHA.match(base):
         raise ReuseError("the base is not a full commit sha")
-    if not SHA.match(blob):
-        raise ReuseError("the workflow blob is not a full git object id")
     language = language_of(language)
     version, checksum = bundle(workflow)
     document = {
@@ -171,7 +188,7 @@ def key(workflow: str, blob: str, base: str, language: str) -> str:
         "bundle_sha256": checksum,
         "language": language,
         "suite": SUITE.format(language=language),
-        "workflow_blob": blob,
+        "workflow_blob": workflow_blob(workflow),
     }
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -311,7 +328,7 @@ def _proven(
             continue  # unlogged, or two digests for one key: doubt
         try:
             data = members.read(f"{wanted_key}.sarif")
-        except KeyError:
+        except (KeyError, zipfile.BadZipFile):  # absent, or a corrupt member (CRC)
             continue
         if hashlib.sha256(data).hexdigest() == next(iter(logged)) and is_sarif(data):
             proven[language] = data
@@ -339,7 +356,6 @@ def verify_candidate(
 def fetch(
     api: Api,
     workflow: str,
-    blob: str,
     base: str,
     languages: Iterable[str],
     run_id: int,
@@ -349,7 +365,7 @@ def fetch(
 
     ``sources`` receives language -> the run id the result was analysed in.
     """
-    wanted = {language: key(workflow, blob, base, language) for language in languages}
+    wanted = {language: key(workflow, base, language) for language in languages}
     if not wanted:
         return {}
     workflow_id = int(api.json(f"actions/runs/{run_id}")["workflow_id"])
@@ -373,7 +389,13 @@ def fetch(
             if sources is not None:
                 source = int(artifact["workflow_run"]["id"])
                 sources.update(dict.fromkeys(found, source))
-        except (ReuseError, KeyError, TypeError, ValueError) as error:
+        except (
+            ReuseError,
+            KeyError,
+            TypeError,
+            ValueError,
+            zipfile.BadZipFile,
+        ) as error:
             print(
                 f"CodeQL base reuse: candidate {artifact.get('id')} rejected: {error}"
             )
@@ -382,7 +404,6 @@ def fetch(
 
 def stage(
     workflow: str,
-    blob: str,
     base: str,
     languages: Iterable[str],
     skip: Iterable[str],
@@ -404,7 +425,7 @@ def stage(
         data = (results / f"base-{language}.sarif").read_bytes()
         if not is_sarif(data):
             continue
-        wanted = key(workflow, blob, base, language)
+        wanted = key(workflow, base, language)
         (destination / f"{wanted}.sarif").write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
         lines.append(f"{MARKER} key={wanted} sha256={digest} run={run_id} head={head}")
@@ -436,6 +457,11 @@ def _temp(env: Mapping[str, str]) -> Path:
     return Path(root)
 
 
+def _workflow_text(temp: Path) -> str:
+    """org-ci.yml as fetched, byte for byte (no newline translation)."""
+    return (temp / CORE_DIR / WORKFLOW_PATH).read_bytes().decode("utf-8")
+
+
 def _languages(env: Mapping[str, str], name: str) -> list[str]:
     return [language_of(value) for value in env.get(name, "").split()]
 
@@ -448,7 +474,7 @@ def _write_output(env: Mapping[str, str], line: str) -> None:
 def _reuse(env: Mapping[str, str], temp: Path) -> dict[str, tuple[bytes, int]]:
     if env.get(KILL_SWITCH_ENV, "") != "on":
         raise ReuseError(f"{KILL_SWITCH_ENV} is not on: reuse is switched off")
-    workflow = (temp / CORE_DIR / WORKFLOW_PATH).read_text(encoding="utf-8")
+    workflow = _workflow_text(temp)
     version, _ = bundle(workflow)
     if env.get("L9_CODEQL_VERSION", "").strip() != version:
         raise ReuseError("installed CodeQL is not the pinned bundle version")
@@ -457,7 +483,6 @@ def _reuse(env: Mapping[str, str], temp: Path) -> dict[str, tuple[bytes, int]]:
     proven = fetch(
         api,
         workflow,
-        env.get("L9_CODEQL_WORKFLOW_BLOB", ""),
         env.get("L9_CODEQL_BASE", ""),
         _languages(env, "L9_CODEQL_LANGUAGES"),
         int(env["GITHUB_RUN_ID"]),
@@ -496,10 +521,9 @@ def cmd_fetch(env: Mapping[str, str]) -> int:
 def cmd_stage(env: Mapping[str, str]) -> int:
     """Stage the analysed base under its key and write the lines to log."""
     temp = _temp(env)
-    workflow = (temp / CORE_DIR / WORKFLOW_PATH).read_text(encoding="utf-8")
+    workflow = _workflow_text(temp)
     lines = stage(
         workflow,
-        env.get("L9_CODEQL_WORKFLOW_BLOB", ""),
         env.get("L9_CODEQL_BASE", ""),
         _languages(env, "L9_CODEQL_LANGUAGES"),
         _languages(env, "L9_CODEQL_SKIP"),

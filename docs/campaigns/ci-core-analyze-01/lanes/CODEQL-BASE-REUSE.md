@@ -94,14 +94,15 @@ bundle version.
 ### Tool interface
 
 `tools/codeql_base_reuse.py` takes every input from the step's environment
-(`L9_CODEQL_BASE`, `L9_CODEQL_LANGUAGES`, `L9_CODEQL_WORKFLOW_BLOB`,
-`L9_CODEQL_VERSION`, `L9_CODEQL_SKIP`), never from argv, and reads and writes only
-fixed names under `RUNNER_TEMP`; a language must be one of the seven the scope
-step can name. The org-ci.yml blob sha comes from `git rev-parse`, and the
-installed CodeQL version from `codeql version`, both in the step's shell, so the
-tool computes no SHA-1 and runs no subprocess. The reuse step hands the analyse
-step a `codeql-base-reused` record file, so the analyse step names no other
-step (the nightly sink copies it alone).
+(`L9_CODEQL_BASE`, `L9_CODEQL_LANGUAGES`, `L9_CODEQL_VERSION`, `L9_CODEQL_SKIP`),
+never from argv, and reads and writes only fixed names under `RUNNER_TEMP`; a
+language must be one of the seven the scope step can name. The installed CodeQL
+version comes from `codeql version` in the step's shell. org-ci.yml's blob sha
+is `git hash-object --stdin` of the exact bytes fetched (one constant command,
+the file on stdin), so the tool computes no SHA-1 itself. The reuse step hands
+the analyse step a `codeql-base-reused` record file, so the analyse step names
+no other step (the nightly sink copies it alone). A candidate whose archive
+member fails its CRC is rejected alone; older candidates are still examined.
 
 ### Fail closed
 

@@ -1826,15 +1826,10 @@ jobs:
             timeout "${REUSE_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
               > "${core}/${file}" || none "Core ${file} is unavailable at ${CORE_SHA}"
           done
-          # The key binds org-ci.yml's git blob sha, read from git itself.
-          blob="$(git -C "${core}" rev-parse "${CORE_SHA}:.github/workflows/org-ci.yml")" \
-            || none "org-ci.yml has no blob at ${CORE_SHA}"
           version="$(timeout 60 "${CODEQL}" version --format=terse)" || none "CodeQL reports no version"
           echo "core=${core}" >> "$GITHUB_OUTPUT"
-          echo "blob=${blob}" >> "$GITHUB_OUTPUT"
           # Inputs by environment only; files are fixed names under RUNNER_TEMP.
-          L9_CODEQL_BASE="${BASE}" L9_CODEQL_LANGUAGES="${LANGUAGES}" \
-            L9_CODEQL_WORKFLOW_BLOB="${blob}" L9_CODEQL_VERSION="${version}" \
+          L9_CODEQL_BASE="${BASE}" L9_CODEQL_LANGUAGES="${LANGUAGES}" L9_CODEQL_VERSION="${version}" \
             timeout 600 python3 -I "${core}/tools/codeql_base_reuse.py" fetch \
             || none "the reuse tool failed"
       - name: Analyze with CodeQL (security-extended)
@@ -1925,7 +1920,6 @@ jobs:
           && steps.codeql_base_reuse.outputs.core != ''
         env:
           CORE: ${{ steps.codeql_base_reuse.outputs.core }}
-          L9_CODEQL_WORKFLOW_BLOB: ${{ steps.codeql_base_reuse.outputs.blob }}
           L9_CODEQL_LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
           L9_CODEQL_BASE: ${{ steps.codeql_scope.outputs.base }}
           L9_CODEQL_SKIP: ${{ steps.codeql_base_reuse.outputs.reused }}
