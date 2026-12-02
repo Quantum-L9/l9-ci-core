@@ -1,6 +1,6 @@
 # DEEP-GUARD — run the integration tests a pull request changes (Enrichment.Inference.Engine)
 
-**State: BUILDING.** The CTO approved placement A on 2026-12-02. The Core part is built in this PR. Master ruling
+**State: BUILT.** The CTO approved placement A on 2026-12-02. The Core part is built in this PR; the EIE part is in Enrichment.Inference.Engine branch `ci-core-analyze-01/deep-guard`, with its own gates before/after table in `docs/ci/CI-DEDUP-EIE.md`. Master ruling
 DEEP-GUARD = A (2026-12-02 09:24Z): build (c′) and design (d). Do not build (c″),
 the whole integration suite on any engine or test change.
 
@@ -23,7 +23,8 @@ the whole integration suite on any engine or test change.
     `CEG_REVISION`, and Constellation.Gate at `GATE_SUBJECT_SHA`, each with its own
     hash-locked venv.
 - **So a pull request that breaks a non-`_pg` integration test passes PR CI.**
-  Today that covers 13 of the 24 `tests/integration/test_*.py` files (11 are `_pg`).
+  Today that covers 13 of the 24 `tests/integration/test_*.py` files (11 are `_pg`);
+  two of the 13 are the seam modules, which stay deep-only (section 1).
 - **The deep plan is itself red.** Its last 8 dispatched runs failed at "Run
   the full catalog once" (job ids 139756050634 … 143456754397). Only one of
   them reached "Run Integration Tests" (job 143296436154: 136 s). Deep-only
@@ -35,17 +36,21 @@ the whole integration suite on any engine or test change.
 
 ## 1. The selection rule (c′)
 
-Inputs: the pull request's diff, base `pull_request.base.sha` to
-`github.sha`, read with `git diff --name-status --no-renames -z`.
+Input: the pull request's merge commit, first parent to second
+(`git diff --name-only HEAD^1 HEAD^2`), the same diff Core's judge receives.
 
 1. **An integration test file** is a regular file matching
    `tests/integration/test_*.py`.
 2. **Selected:**
    - every added or modified integration test file that exists at head;
    - minus the `*_pg.py` files, which `pg-integration` already runs on every
-     pull request (no double run).
-3. **Renames.** `--no-renames` reports a rename as a delete plus an add. The
-   added path is selected; the deleted path has nothing to run.
+     pull request (no double run);
+   - minus the two seam modules, `test_l5_guard_seam.py` and
+     `test_two_writer_companion_resync_seam.py`. The deep job runs each in its
+     own configuration passes (`L9_SEAM_*`). One plain pass turns the other
+     configuration's skips into failures, so v1 leaves them deep-only.
+3. **Renames.** `--name-only` lists only the new path of a rename, which is
+   selected; the old path has nothing to run.
 4. **Deletions.** A deleted integration test file selects nothing by itself.
    It is listed in the summary as "deleted, not run".
 5. **Fail closed to the full integration set** (all of `tests/integration`,
@@ -54,15 +59,16 @@ Inputs: the pull request's diff, base `pull_request.base.sha` to
      other non-`test_*.py` file under `tests/integration/` (shared fixtures
      and helpers);
    - `tests/conftest.py` (it provides `skip_or_fail_unavailable`);
-   - `pyproject.toml`'s `[tool.pytest.ini_options]`, `uv.lock`, or
-     `tools/deps/` (how the suite is collected or installed);
+   - `pyproject.toml`, `uv.lock`, or `tools/deps/` (how the suite is
+     collected or installed; the whole of `pyproject.toml`, because a glob
+     cannot see one table);
    - `tests/contracts/ceg_revision.py` (the pinned CEG peer);
-   - the job's own workflow file.
+   - the job's own workflow file, and the selector `tools/changed_integration.py`.
 
-   It also fails closed when the base is unreadable, the event is not
-   `pull_request`, or the diff cannot be listed.
-6. **Nothing selected means nothing runs.** The job reports `class:
-   not_applicable` and exits 0. It never selects the full set because of an
+   It also fails closed when the diff cannot be listed. The jobs run only on
+   `pull_request`.
+6. **Nothing selected means nothing runs.** `changed-integration` is skipped
+   (`CI Gate` expects it skipped), and no service starts. It never selects the full set because of an
    empty selection.
 7. **Exact and declared.** The job summary lists every selected file, every
    deleted one, the fail-closed reason if any, and the literal line
@@ -93,7 +99,7 @@ required org-ci jobs only.
 
 | Option | What runs where | Verdict |
 |---|---|---|
-| **A. EIE consumer workflow, declared to Core's judge (recommended)** | EIE's `ci.yml` gains `changed-select` (no services) and `changed-integration` (services and peers; job `if:` on the selection). The test step is one literal command, `python -m pytest tests/integration -p tests.integration.changed_selection …`. Its literal root keeps PEG `BOUNDED`. The EIE plugin deselects everything the selection did not name. | The services and pins live in EIE, so it is buildable in EIE alone. One Core change is needed, below |
+| **A. EIE consumer workflow, declared to Core's judge (recommended)** | EIE's `ci.yml` gains `changed-select` (no services) and `changed-integration` (services and peers; job `if:` on the selection). The test step is one literal command, `python -m pytest tests/integration …`. Its literal root keeps PEG `BOUNDED`. A `pytest_collection_modifyitems` hook in `tests/integration/conftest.py` deselects everything `L9_CHANGED_INTEGRATION` did not name (a no-op without it). | The services and pins live in EIE, so it is buildable in EIE alone. One Core change is needed, below |
 | B. A Core judge hook running the tests | Core's `analyze` would have to start Neo4j Enterprise, Redis, Postgres and two pinned peers for every consumer | Rejected: Core would own EIE's service matrix and peer pins (AGENTS.md §1, a repository describes itself) |
 
 **The Core change under A: PEG must declare, never pretend (built).** As it
@@ -104,7 +110,7 @@ env:
 | Env | Meaning |
 |---|---|
 | `L9_PR_SELECTION: changed-files` | the only accepted value; any other is `UNKNOWN_SCRIPT` |
-| `L9_PR_SELECTION_EXCLUDE: "<glob> ..."` | never selected (EIE: `tests/integration/*_pg.py`) |
+| `L9_PR_SELECTION_EXCLUDE: "<glob> ..."` | never selected (EIE: `tests/integration/*_pg.py` and the two seam modules) |
 | `L9_PR_SELECTION_FULL_ON: "<glob> ..."` | a change here selects every test file under the directory (EIE: the fail-closed list of section 1.5) |
 
 On a declaring step, PEG enforces the shape and reports the selection:
@@ -133,8 +139,10 @@ On a declaring step, PEG enforces the shape and reports the selection:
 - **Live on merge.** PEG is fetched at `github.workflow_sha`, so the change is
   live on merge for every consumer. No step carries the env today.
   `org-ci.yml` is not changed.
-- **One source for both sides.** The EIE job's selection step and its pytest
-  step carry the same three values, and EIE's tests hold them equal. EIE
+- **One source for both sides.** EIE's `changed-select` job (job env) and its
+  pytest step (step env) carry the same values, and EIE's tests hold them
+  equal. The selection job carries them at job level because PEG reads a
+  declaring step as a pytest step, and that step runs no pytest. EIE
   computes the selection with the same rule.
 
 **Requiredness is the owner's.** The EIE job blocks a merge only if EIE's
@@ -148,7 +156,7 @@ which is required.
 | Measure | Value |
 |---|---|
 | PRs touching `tests/integration/` at all | 5 of 20 (#473, #474, #485, #486, #488) |
-| PRs that would select at least one file (non-`_pg`) | **4 of 20** (#473 and #474: `test_l5_guard_seam.py`; #485: `test_two_writer_companion_resync_seam.py`; #488: `test_converge_api.py`) |
+| PRs that would select at least one file | **1 of 20** (#488: `test_converge_api.py`). #473 and #474 (`test_l5_guard_seam.py`) and #485 (`test_two_writer_companion_resync_seam.py`) changed only seam modules, which v1 excludes; without that exclusion it would be 4 of 20 |
 | PRs where only `_pg` files changed (already run by `pg-integration`) | 1 (#486) |
 | PRs that would fail closed to the full set | 0 of 20 (no conftest, pyproject test config, pin or workflow change among them) |
 | Selection job, every PR | ~10-15 s (a checkout and a `git diff`; no services), projected |
@@ -156,7 +164,8 @@ which is required.
 | Full set when failing closed | setup plus ~136 s, about 3.5-4 min |
 
 Every figure except the measured step times is a projection (NOT RUN) until
-the build's first pull requests measure it.
+the build's first pull requests measure it. The median pull request selects
+nothing and pays only the selection job.
 
 ## 5. (d) The merge_group full deep run (designed, not built)
 
@@ -192,6 +201,8 @@ Only the following would catch it:
 - the deep plan (section 5's (d), or the scheduled run) once it is green.
 
 Further residual:
+- the two seam modules (section 1) stay deep-only; adding their
+  per-configuration passes to the pull-request job is a follow-up;
 - tests outside `tests/integration` that need services, such as
   `tests/e2e`'s converge rail, stay deep-only;
 - a test whose fixture changed in a non-`tests/integration` helper selects
@@ -200,8 +211,8 @@ Further residual:
 ## 7. Build plan (after the CTO's go)
 
 1. **EIE PR** (CI-DEDUP-WRITER A): `ci.yml` jobs `changed-select` and
-   `changed-integration`; `tests/integration/changed_selection.py` (the pytest
-   plugin, a no-op without `L9_CHANGED_INTEGRATION`); `tools/changed_integration.py`
+   `changed-integration`; a `tests/integration/conftest.py` collection hook
+   (a no-op without `L9_CHANGED_INTEGRATION`); `tools/changed_integration.py`
    (the selection rule); and tests of the rule.
 2. **Core PR**: `tools/pr_expense_guard.py` declares the selection (section 3);
    `DeclaredSelectionTests` in `tests/workflows/test_pr_expense_guard.py`; and
