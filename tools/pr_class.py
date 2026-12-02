@@ -542,14 +542,23 @@ def classify(
     return result
 
 
-def summary_line(job: str, result: Result) -> str:
+#: The jobs whose steps a class can act on: ``analyze`` gates its lean branch
+#: on ``lean``, and ``codeql`` its short step on ``codeql``. Every other job
+#: runs its full body in every mode, so its effect is always ``full``.
+ACTING_JOBS = frozenset({"analyze", "codeql"})
+
+
+def _acts(job: str, lean: bool, codeql: str) -> bool:
     if job == "codeql":
-        acting = result.codeql == "short"
-    else:
-        acting = result.lean
+        return codeql == "short"
+    return job in ACTING_JOBS and lean
+
+
+def summary_line(job: str, result: Result) -> str:
+    acting = _acts(job, result.lean, result.codeql)
     effect = "not applicable" if acting else "full"
     if result.mode == "shadow":
-        would = result.would_codeql == "short" if job == "codeql" else result.would_lean
+        would = _acts(job, result.would_lean, result.would_codeql)
         effect += f" (shadow: would be {'not applicable' if would else 'full'})"
     line = (
         f"- {job}: class=`{result.pr_class}` ({_line(result.reason) or 'no reason'}); "

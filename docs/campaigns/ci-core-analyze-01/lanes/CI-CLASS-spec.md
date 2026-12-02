@@ -640,6 +640,13 @@ class but not what `on` would have done. Per job and per run:
   then `CI-CLASS <job>: shadow: would be lean=true codeql=short; ran full`.
 - **Job summary**: ``- <job>: class=`docs` (all paths allowlisted); pr_classes
   `shadow`; full (shadow: would be not applicable); N path(s), sha256 `…` ``.
+  - "would be not applicable" appears only for the two jobs a class acts on:
+    `analyze` (lean) and `codeql` (short).
+  - The other seven jobs say "would be full", because they run in full in
+    every mode.
+  - `ACTING_JOBS` is checked against the workflow's gated steps. The Codex
+    review of #412 found this; the same correction applies to the `on`
+    summary.
 - **The `analyze` job's outputs `pr-class` and `pr-class-reason`.**
   They are unchanged from #410.
 

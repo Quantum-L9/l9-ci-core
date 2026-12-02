@@ -1232,8 +1232,31 @@ class ShadowRunsEveryStepInFullTests(ClassStepExecutionTests):
                 )
                 line = summary.read_text(encoding="utf-8")
                 self.assertIn(f"- {job}: class=`docs`", line)
+                # Only the jobs a class acts on would change under `on`
+                # (Codex review on #412): the other seven always run in full.
+                would = "not applicable" if job in ("analyze", "codeql") else "full"
                 self.assertIn(
-                    "pr_classes `shadow`; full (shadow: would be not applicable)", line
+                    f"pr_classes `shadow`; full (shadow: would be {would})", line
+                )
+
+    def test_the_acting_jobs_are_the_workflows_gated_jobs(self) -> None:
+        """A job acts only if a step of it reads the class's lean or codeql."""
+        gated = {
+            name
+            for name, job in _workflow()["jobs"].items()
+            for step in job.get("steps", [])
+            if "steps.pr_class.outputs.lean" in str(step.get("if", ""))
+            or "steps.pr_class.outputs.codeql" in str(step.get("if", ""))
+        }
+        self.assertEqual(set(pr_class.ACTING_JOBS), gated)
+
+    def test_on_reports_not_applicable_only_for_an_acting_job(self) -> None:
+        result = pr_class.Result(pr_class="docs", mode="on", lean=True)
+        self.assertIn("; not applicable", pr_class.summary_line("analyze", result))
+        for job in ("gitleaks", "biome", "actionlint"):
+            with self.subTest(job=job):
+                self.assertTrue(
+                    pr_class.summary_line(job, result).endswith("pr_classes `on`; full")
                 )
 
     def test_every_lean_gate_reads_lean_or_codeql_which_shadow_keeps_full(
