@@ -16,11 +16,16 @@ from pathlib import Path
 
 import yaml
 
+# The default is a PIN-1 rendered mirror (render_sdk_pins.py rewrites it), not
+# a second hand-written copy: the manifest default stays its only source.
+from tests.provisioning.test_compatibility_manifest import (
+    EXPECTED_SHA as DEFAULT_SHA,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 RENDER = ROOT / "tools" / "render_sdk_pins.py"
 
-DEFAULT_SHA = "7de738e9d33193f2ca72bbd6f8de4d1b92f5011c"
 ADMITTED_SHA = "e9407b71054eca7d2c1c2fdef9e63e6dbf268a02"
 PRIOR_ADMITTED_SHA = "e460ae520fb4a1d96bc50a08a79e680d9ed568fc"
 
@@ -49,6 +54,7 @@ class SdkAdmitE9407b71Tests(unittest.TestCase):
         data = self._load()
         self.assertEqual(data["default"]["revision"], DEFAULT_SHA)
         self.assertEqual(data["supported"][0]["revision"], DEFAULT_SHA)
+        self.assertNotEqual(data["default"]["revision"], ADMITTED_SHA)
 
     def test_prior_admitted_entry_is_retained(self) -> None:
         self._entry(self._load(), PRIOR_ADMITTED_SHA)
