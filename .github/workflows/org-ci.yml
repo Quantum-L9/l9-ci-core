@@ -2046,6 +2046,10 @@ jobs:
           echo "- CodeQL (blocking at error / high): pass: class=\`${CLASS}\`: no analysed-language file changed" >> "$GITHUB_STEP_SUMMARY"
         env:
           CLASS: ${{ steps.pr_class.outputs.class }}
+      - name: Report the CodeQL base on a CI-CLASS short run
+        if: steps.pr_class.outputs.codeql == 'short'
+        run: |
+          echo "- CodeQL base: not run (class short)" >> "$GITHUB_STEP_SUMMARY"
 
   # actionlint is one org-wide check (operator, 2026-11-21;
   # docs/actionlint-check.md), blocking, always reporting. A pull request,

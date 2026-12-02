@@ -82,7 +82,7 @@ base), so the SARIF it logs is Core's own output.
 ### Key
 
 `key = sha256(canonical JSON {schema, base, bundle_version, bundle_sha256,
-language, suite, workflow_blob})`, where the bundle version and checksum are
+language, suite, workflow_blob, tool_blob})`, where the bundle version and checksum are
 read from the `codeql_install` step and `workflow_blob` is the git blob sha of
 org-ci.yml itself, both at the workflow's own revision (`github.workflow_sha`),
 so any change to the required workflow is a new key; and the suite is
@@ -138,7 +138,8 @@ nothing anywhere and every run reports `base: analysed` (tested).
 
 Every run's job summary states, per language, `CodeQL <language> base: reused
 from run <id>` or `CodeQL <language> base: analysed` (or `CodeQL base: none for
-this event`).
+this event`); a CI-CLASS `codeql: short` run, which skips the analysis, writes
+`CodeQL base: not run (class short)` from its own report-only step.
 
 ### Residual risks
 
@@ -150,9 +151,23 @@ this event`).
 - **Planted overwrite.** PR code may overwrite the artifact after the CodeQL job
   uploads it. The bytes then fail the logged digest and the next push analyses
   the base: a lost saving, never a false pass.
-- **Required-workflow identity.** If GitHub ever assigned the same
-  `workflow_id` to a consumer-authored workflow, link 1 would weaken; links 3
-  and 4 still require the CodeQL job's own log line bound to that run and head.
+- **Required-workflow identity (link 1 is the sole defence here).** A workflow
+  that shared the required workflow's `workflow_id` could define its own job
+  named `CodeQL` that prints a matching line and uploads matching bytes, so
+  links 2 to 4 would not stop it. Link 1 alone separates them. The separation
+  was verified live (#416 audit, 2026-12-02): Cursor-Governance's required
+  org-ci runs carry `workflow_id` 346276019, for which
+  `GET /repos/Quantum-L9/Cursor-Governance/actions/workflows/346276019` returns
+  404 (it is not a consumer workflow record, so a consumer-added file cannot
+  carry it); in Core, required runs carry 346942669 while the in-repo
+  `org-ci.yml` workflow is 339562269.
+- **Zip members.** A member is refused before reading when its stated size is
+  over 64 MiB or a stored member's sizes disagree, and after reading when the
+  bytes read differ from the stated size. Any read error (bad CRC, corrupt
+  deflate stream, encrypted member, truncation) rejects that candidate only.
+- **Tool changes.** The key binds the tool's own blob sha (it imports only the
+  standard library), so a fix to staging or verification invalidates every
+  result an older version published.
 
 ## Change
 

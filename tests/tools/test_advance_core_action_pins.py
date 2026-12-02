@@ -148,7 +148,7 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         (".l9/architecture.yaml", 45),
         (".github/workflows/central-semgrep.yml", 251),
         (".github/workflows/nightly-sink.yml", 223),
-        (PIN1_CANARY, 3774),
+        (PIN1_CANARY, 3779),
     }
 )
 #: Test constants that held the default as a literal on main.

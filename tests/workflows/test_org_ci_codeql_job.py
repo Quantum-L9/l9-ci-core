@@ -729,7 +729,7 @@ class BaseReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             temp = Path(tmp)
             (temp / reuse.RECORD_FILE).write_text("stale:1\n", encoding="utf-8")
-            with mock.patch.object(reuse, "Api", lambda *_: fake):
+            with mock.patch.object(reuse, "Api", return_value=fake):
                 status, output = cli("fetch", temp)
             record = (temp / reuse.RECORD_FILE).read_text(encoding="utf-8")
             reused = (temp / reuse.RESULTS_DIR / "base-python.sarif").read_bytes()
@@ -770,7 +770,7 @@ class BaseReuseTests(unittest.TestCase):
         fake = self.api()
         for value in ("off", "", "ON", "1"):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
-                with mock.patch.object(reuse, "Api", lambda *_: fake):
+                with mock.patch.object(reuse, "Api", return_value=fake):
                     status, output = cli(
                         "fetch", Path(tmp), **{reuse.KILL_SWITCH_ENV: value}
                     )
@@ -787,6 +787,74 @@ class BaseReuseTests(unittest.TestCase):
         self.assertEqual(0, completed.returncode)
         self.assertIn("switched off", completed.stdout)
         self.assertEqual("", values["reused"])
+
+    def _planted_after_honest(self, planted: bytes) -> dict[str, bytes]:
+        api = _TwoCandidateApi(
+            honest_log=log_line(self.key, self.digest),
+            honest=zipped({f"{self.key}.sarif": self.data}),
+            planted_log=log_line(self.key, self.digest, PLANTED_RUN, PLANTED_HEAD),
+            planted=planted,
+        )
+        found = reuse.fetch(api, WORKFLOW, BASE, ["python"], OWN_RUN)
+        self.assertIn(f"actions/artifacts/{PLANTED_ARTIFACT_ID}/zip", api.paths)
+        return found
+
+    def test_an_encrypted_member_rejects_that_candidate_only(self) -> None:
+        archive = bytearray(_stored({f"{self.key}.sarif": self.data}))
+        for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            at = archive.index(signature) + offset
+            archive[at] |= 0x01  # general purpose flag: encrypted
+        with self.assertRaises(RuntimeError):
+            zipfile.ZipFile(io.BytesIO(bytes(archive))).read(f"{self.key}.sarif")
+        self.assertEqual(
+            {"python": self.data}, self._planted_after_honest(bytes(archive))
+        )
+
+    def test_a_corrupt_deflate_stream_rejects_that_candidate_only(self) -> None:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(f"{self.key}.sarif", self.data)
+        corrupt = bytearray(buffer.getvalue())
+        start = 30 + len(f"{self.key}.sarif")
+        corrupt[start : start + 64] = b"\xff" * 64
+        self.assertEqual(
+            {"python": self.data}, self._planted_after_honest(bytes(corrupt))
+        )
+
+    def test_a_member_is_refused_on_its_stated_sizes_before_reading(self) -> None:
+        name = f"{self.key}.sarif"
+        with mock.patch.object(reuse, "MAX_MEMBER_BYTES", len(self.data) - 1):
+            members = zipfile.ZipFile(io.BytesIO(_stored({name: self.data})))
+            with self.assertRaisesRegex(reuse.ReuseError, "over the bound"):
+                reuse.read_member(members, name)
+        members = zipfile.ZipFile(io.BytesIO(_stored({name: self.data})))
+        members.getinfo(name).compress_size = len(self.data) + 1
+        with self.assertRaisesRegex(reuse.ReuseError, "unequal sizes"):
+            reuse.read_member(members, name)
+        members = zipfile.ZipFile(io.BytesIO(_stored({name: self.data})))
+        self.assertEqual(self.data, reuse.read_member(members, name))
+
+    def test_the_key_binds_the_tool_s_own_blob(self) -> None:
+        tool = ROOT / "tools" / "codeql_base_reuse.py"
+        expected = subprocess.run(
+            ["git", "hash-object", str(tool)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(expected, reuse.tool_blob())
+        with mock.patch.object(reuse, "tool_blob", return_value="f" * 40):
+            moved = reuse.key(WORKFLOW, BASE, "python")
+        self.assertNotEqual(self.key, moved)
+
+    def test_a_short_class_run_reports_its_base_line(self) -> None:
+        [report] = [
+            s
+            for s in job()["steps"]
+            if s.get("name") == "Report the CodeQL base on a CI-CLASS short run"
+        ]
+        self.assertEqual("steps.pr_class.outputs.codeql == 'short'", report["if"])
+        self.assertIn("- CodeQL base: not run (class short)", report["run"])
 
     def test_a_key_part_change_finds_nothing_to_reuse(self) -> None:
         version, _ = reuse.bundle(WORKFLOW)

@@ -54,6 +54,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
+from functools import cache
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -77,6 +79,22 @@ SUITE = "codeql/{language}-queries:codeql-suites/{language}-security-extended.ql
 MAX_CANDIDATES = 5
 MAX_LOG_BYTES = 64 * 1024 * 1024
 MAX_ZIP_BYTES = 64 * 1024 * 1024
+#: A SARIF member is never read past this, whatever the archive claims.
+MAX_MEMBER_BYTES = 64 * 1024 * 1024
+#: Every way reading a member can fail: absent (KeyError), bad CRC or header
+#: (BadZipFile), a corrupt deflate stream (zlib.error), an encrypted member
+#: (RuntimeError), an unsupported method (NotImplementedError), truncation
+#: (EOFError, OSError). Each rejects that member, or that candidate.
+MEMBER_ERRORS = (
+    KeyError,
+    zipfile.BadZipFile,
+    zlib.error,
+    RuntimeError,
+    NotImplementedError,
+    EOFError,
+    OSError,
+    ValueError,
+)
 TIMEOUT_S = 30
 #: The languages org-ci's scope step can name; a path component is one of these.
 LANGUAGES = frozenset(
@@ -157,26 +175,40 @@ def bundle(workflow: str) -> tuple[str, str]:
     return version[0], checksum[0]
 
 
-def workflow_blob(workflow: str) -> str:
-    """org-ci.yml's git blob sha, as git computes it for these exact bytes."""
+def blob_sha(data: bytes) -> str:
+    """The git blob sha git computes for these exact bytes."""
     try:
         completed = subprocess.run(
             ["git", "hash-object", "--stdin"],
-            input=workflow.encode("utf-8"),
+            input=data,
             capture_output=True,
             check=True,
             timeout=60,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        raise ReuseError(f"git cannot name the workflow blob: {error}") from error
+        raise ReuseError(f"git cannot name the blob: {error}") from error
     blob = completed.stdout.decode("ascii", "replace").strip()
     if not SHA.match(blob):
-        raise ReuseError("git returned no workflow blob sha")
+        raise ReuseError("git returned no blob sha")
     return blob
 
 
+def workflow_blob(workflow: str) -> str:
+    """org-ci.yml's git blob sha."""
+    return blob_sha(workflow.encode("utf-8"))
+
+
+@cache
+def tool_blob() -> str:
+    """This module's own git blob sha. It imports only the standard library, so
+    this binds all of the code that stages and verifies a result: a change to
+    either invalidates every result an older version published."""
+    return blob_sha(Path(__file__).read_bytes())
+
+
 def key(workflow: str, base: str, language: str) -> str:
-    """The reuse key: base, bundle version and checksum, language, suite, blob."""
+    """The reuse key: base, bundle version and checksum, language, suite, and the
+    blob shas of org-ci.yml and of this tool."""
     if not SHA.match(base):
         raise ReuseError("the base is not a full commit sha")
     language = language_of(language)
@@ -189,6 +221,7 @@ def key(workflow: str, base: str, language: str) -> str:
         "language": language,
         "suite": SUITE.format(language=language),
         "workflow_blob": workflow_blob(workflow),
+        "tool_blob": tool_blob(),
     }
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -317,6 +350,24 @@ def _source_codeql_job(api: Api, run_id: int, workflow_id: int) -> tuple[str, in
     return head, int(job["id"])
 
 
+def read_member(members: zipfile.ZipFile, name: str) -> bytes:
+    """One member's bytes, refused before reading when its stated sizes are
+    implausible and after reading when the bytes do not match them."""
+    info = members.getinfo(name)
+    if info.file_size > MAX_MEMBER_BYTES:
+        raise ReuseError(f"{name}: states {info.file_size} bytes, over the bound")
+    if (
+        info.compress_type == zipfile.ZIP_STORED
+        and info.compress_size != info.file_size
+    ):
+        raise ReuseError(f"{name}: stored member with unequal sizes")
+    with members.open(info) as stream:
+        data = stream.read(MAX_MEMBER_BYTES + 1)
+    if len(data) != info.file_size:
+        raise ReuseError(f"{name}: {len(data)} bytes read, {info.file_size} stated")
+    return data
+
+
 def _proven(
     members: zipfile.ZipFile, digests: Mapping[str, set[str]], wanted: Mapping[str, str]
 ) -> dict[str, bytes]:
@@ -327,8 +378,8 @@ def _proven(
         if len(logged) != 1:
             continue  # unlogged, or two digests for one key: doubt
         try:
-            data = members.read(f"{wanted_key}.sarif")
-        except (KeyError, zipfile.BadZipFile):  # absent, or a corrupt member (CRC)
+            data = read_member(members, f"{wanted_key}.sarif")
+        except (ReuseError, *MEMBER_ERRORS):
             continue
         if hashlib.sha256(data).hexdigest() == next(iter(logged)) and is_sarif(data):
             proven[language] = data
@@ -389,13 +440,7 @@ def fetch(
             if sources is not None:
                 source = int(artifact["workflow_run"]["id"])
                 sources.update(dict.fromkeys(found, source))
-        except (
-            ReuseError,
-            KeyError,
-            TypeError,
-            ValueError,
-            zipfile.BadZipFile,
-        ) as error:
+        except (ReuseError, TypeError, *MEMBER_ERRORS) as error:
             print(
                 f"CodeQL base reuse: candidate {artifact.get('id')} rejected: {error}"
             )
