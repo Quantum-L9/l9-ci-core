@@ -91,13 +91,20 @@ class OrgRuntimeContractTests(unittest.TestCase):
 
         Cancelling in-progress runs would let a later event revoke an
         in-flight attestation of a revision that a birth or release record may
-        already cite. The group is keyed by repository, revision, and event
-        family so a push evaluation and a pull_request evaluation of the same
-        tree never collapse into one another.
+        already cite. Every event but a numbered pull_request keeps the group
+        keyed by repository, revision, and event family, so a push evaluation
+        and a pull_request evaluation of the same tree never collapse into one
+        another, and cancel-in-progress is gated on pull_request alone
+        (CI-CONCURRENCY; per-event values in test_org_ci_base_retarget).
         """
         document = yaml.safe_load(ENTRYPOINT_PATH.read_text(encoding="utf-8"))
         concurrency = document["concurrency"]
-        self.assertFalse(concurrency["cancel-in-progress"])
+        cancel = " ".join(str(concurrency["cancel-in-progress"]).split())
+        self.assertEqual(
+            "${{ github.event_name == 'pull_request' && "
+            "github.event.pull_request.number > 0 }}",
+            cancel,
+        )
         for expression in (
             "github.repository",
             "github.sha",
