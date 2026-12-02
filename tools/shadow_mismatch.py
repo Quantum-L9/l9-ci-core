@@ -193,6 +193,56 @@ def codeql_new_results(log: str) -> int | None:
     return None
 
 
+#: Job conclusions of a run that completed its full body.
+COMPLETE = frozenset({"success", "skipped"})
+
+
+def _skipped_step_findings(
+    by_step: Mapping[str, Mapping[str, Any]],
+    classes: Mapping[str, Mapping[str, str]],
+    logs: Mapping[int, str | None],
+) -> list[str]:
+    """Findings from the steps `on` would have skipped, per the would-be verdict.
+
+    A finding is a mismatch only where the would-be verdict says the step
+    would not have run: repository verification when analyze would be lean,
+    CodeQL's analysis when codeql would be short. Where the would-be verdict is
+    missing, the run is unknown; where it says the step would have run anyway,
+    the finding is no mismatch.
+    """
+
+    reasons = []
+    by_job = {record.get("job"): record for record in classes.values()}
+    analyze, codeql = by_step.get("analyze"), by_step.get("codeql")
+    if analyze is None:
+        reasons.append("unknown: no readable analyze job")
+    else:
+        would = by_job["analyze"].get("would_lean")
+        result = verification_result(str(logs[int(analyze["id"])]))
+        if would is None:
+            reasons.append("unknown: analyze logs no would-be lean verdict")
+        elif result is None:
+            reasons.append("unknown: analyze reports no repository verification result")
+        elif result != "PASS" and would == "true":
+            reasons.append(
+                f"mismatch: repository verification {result} (lean skips it)"
+            )
+    if codeql is None:
+        reasons.append("unknown: no readable CodeQL job")
+    else:
+        would = by_job["codeql"].get("would_codeql")
+        new = codeql_new_results(str(logs[int(codeql["id"])]))
+        if would is None:
+            reasons.append("unknown: CodeQL logs no would-be verdict")
+        elif new is None:
+            reasons.append("unknown: CodeQL reports no verdict line")
+        elif new > 0 and would == "short":
+            reasons.append(
+                f"mismatch: CodeQL found {new} new result(s) (short skips it)"
+            )
+    return reasons
+
+
 def judge_run(
     run: Mapping[str, Any],
     jobs: Sequence[Mapping[str, Any]],
@@ -260,30 +310,16 @@ def judge_run(
     if record["class"] == "unknown" and not reasons:
         reasons.append("no job carries a class")
     for job in jobs:
-        if job.get("conclusion") == "failure":
+        conclusion = job.get("conclusion")
+        if conclusion == "failure":
             reasons.append(f"mismatch: job {job.get('name')} failed in the full run")
-    analyze = by_step.get("analyze")
-    codeql = by_step.get("codeql")
-    if analyze is not None:
-        result = verification_result(str(logs[int(analyze["id"])]))
-        if result is None:
-            reasons.append("unknown: analyze reports no repository verification result")
-        elif result != "PASS":
+        elif conclusion not in COMPLETE:
+            # timed_out, startup_failure, cancelled, action_required, ...: the
+            # full run did not finish, so it is no evidence of a clean one.
             reasons.append(
-                f"mismatch: repository verification {result} (lean skips it)"
+                f"unknown: job {job.get('name')} concluded {conclusion!r}, not a full run"
             )
-    else:
-        reasons.append("unknown: no readable analyze job")
-    if codeql is not None:
-        new = codeql_new_results(str(logs[int(codeql["id"])]))
-        if new is None:
-            reasons.append("unknown: CodeQL reports no verdict line")
-        elif new > 0:
-            reasons.append(
-                f"mismatch: CodeQL found {new} new result(s) (short skips it)"
-            )
-    else:
-        reasons.append("unknown: no readable CodeQL job")
+    reasons += _skipped_step_findings(by_step, classes, logs)
     if any(r.startswith("mismatch") for r in reasons):
         record["verdict"] = "mismatch"
     elif reasons:
@@ -433,6 +469,13 @@ def tally(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
             | {"first": "", "last": ""},
         )
         entry[record["verdict"]] = entry.get(record["verdict"], 0) + 1
+        if record["verdict"] == "clean" and record.get("event") == "pull_request":
+            # The exit criterion counts pull requests, not runs: a PR's re-runs
+            # and its merge-group run count once. A merge-group mismatch or
+            # unknown still counts against the criterion.
+            entry.setdefault("prs", set()).add(
+                tuple(record.get("pr") or []) or ("head", str(record.get("head")))
+            )
         if record["verdict"] in COUNTED:
             created = str(record["created"])
             entry["first"] = min(
@@ -441,9 +484,10 @@ def tally(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
             entry["last"] = max(entry["last"], created)
     for entry in out.values():
         entry["docs"] = sum(entry[v] for v in COUNTED)
+        entry["docs_prs"] = len(entry.pop("prs", set()))
         entry["hours"] = _hours(entry["first"], entry["last"])
         entry["exit_met"] = (
-            entry["docs"] >= EXIT_DOCS
+            entry["docs_prs"] >= EXIT_DOCS
             and entry["hours"] >= EXIT_HOURS
             and entry["mismatch"] == 0
             and entry["unknown"] == 0
@@ -474,15 +518,17 @@ def render(
         "",
         f"- Scanned: {scanned}, run {run_url or 'n/a'}",
         f"- Exit criterion: at least {EXIT_HOURS} h and at least {EXIT_DOCS} "
-        "docs-classed runs, with zero mismatches and zero unknowns.",
+        "clean docs-classed pull requests (distinct; re-runs and merge-group "
+        "runs count once), with zero mismatches and zero unknowns.",
         "",
-        "| Repository | Docs-classed runs | Clean | Mismatches | Unknown | Window (h) "
-        "| Not docs | Superseded | Exit criterion |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Repository | Docs-classed runs | Clean | Clean docs PRs | Mismatches "
+        "| Unknown | Window (h) | Not docs | Superseded | Exit criterion |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for repository in sorted(set(repositories) | set(counts)):
         c = counts.get(repository) or {
             "docs": 0,
+            "docs_prs": 0,
             "clean": 0,
             "mismatch": 0,
             "unknown": 0,
@@ -495,7 +541,8 @@ def render(
         }
         window = f"{c['hours']} ({c['first'] or '-'} → {c['last'] or '-'})"
         lines.append(
-            f"| `{repository}` | {c['docs']} | {c['clean']} | **{c['mismatch']}** | "
+            f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
+            f"**{c['mismatch']}** | "
             f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
             f"{'met' if c['exit_met'] else 'not met'} |"
         )
@@ -612,7 +659,8 @@ def summary(result: Mapping[str, Any]) -> list[str]:
     ]
     for repository, c in sorted(result["counts"].items()):
         lines.append(
-            f"- {repository}: {c['docs']} docs-classed, {c['clean']} clean, "
+            f"- {repository}: {c['docs']} docs-classed run(s), {c['clean']} clean, "
+            f"{c['docs_prs']} clean docs PR(s), "
             f"{c['mismatch']} mismatch(es), {c['unknown']} unknown, window {c['hours']} h; "
             f"exit criterion {'met' if c['exit_met'] else 'not met'}"
         )
