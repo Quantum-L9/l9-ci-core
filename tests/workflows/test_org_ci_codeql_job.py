@@ -438,3 +438,271 @@ class EndToEndTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- JUDGE-FINGERPRINT (docs/campaigns/ci-core-analyze-01/lanes/JUDGE-FINGERPRINT.md)
+
+PASS1_FIXTURES = ROOT / "tests" / "fixtures" / "codeql-judge" / "pass1.json"
+HIGH = "py/command-line-injection"
+
+
+def moved_sarif(*results: dict[str, Any]) -> str:
+    """SARIF whose results carry an explicit message, flows and related counts."""
+
+    body = []
+    for item in results:
+        result: dict[str, Any] = {
+            "ruleId": item.get("rule", HIGH),
+            "message": {"text": item.get("message", "Hash of [a key](1) is weak")},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": item["path"]},
+                        "region": {"startLine": item["line"]},
+                    }
+                }
+            ],
+        }
+        if item.get("hash") is not None:
+            result["partialFingerprints"] = {"primaryLocationLineHash": item["hash"]}
+        if item.get("flows"):
+            result["codeFlows"] = [
+                {"threadFlows": [{"locations": [{} for _ in range(item["flows"])]}]}
+            ]
+        if item.get("related"):
+            result["relatedLocations"] = [{} for _ in range(item["related"])]
+        body.append(result)
+    return json.dumps(
+        {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {
+                        "driver": {
+                            "name": "CodeQL",
+                            "rules": [
+                                {"id": key, **value} for key, value in RULES.items()
+                            ],
+                        }
+                    },
+                    "results": body,
+                }
+            ],
+        }
+    )
+
+
+# The shape of Enrichment.Inference.Engine #488 (run 46848574100): the flagged
+# line moved and was rewritten, so its line hash changed.
+BASE_AUTH = (
+    "import hashlib\n"
+    "\n"
+    "\n"
+    "def check(api_key, stored):\n"
+    "    provided_hash = hashlib.sha256(api_key.encode()).hexdigest()\n"
+    "    return provided_hash == stored\n"
+)
+HEAD_AUTH = (
+    "import hashlib\n"
+    "\n"
+    "def digest(key):\n"
+    "    return hashlib.sha256(key.encode()).hexdigest()\n"
+    "\n"
+    "\n"
+    "def check(api_key, stored):\n"
+    "    return digest(api_key) == stored\n"
+)
+
+
+class MovedResultTests(unittest.TestCase):
+    """Pass 2: a moved finding whose line was rewritten is not new."""
+
+    def run_verdict(
+        self,
+        head_files: dict[str, str],
+        head: str,
+        base: str,
+        *,
+        base_files: dict[str, str] | None = None,
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            repo = temp / "repo"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            base_sha = commit(repo, base_files or {"app/auth.py": BASE_AUTH})
+            commit(repo, head_files)
+            results = temp / "results"
+            results.mkdir()
+            (results / "head-python.sarif").write_text(head, encoding="utf-8")
+            (results / "base-python.sarif").write_text(base, encoding="utf-8")
+            completed, _, summary = run_step(
+                "codeql_verdict",
+                repo,
+                temp,
+                {
+                    "RESULTS": str(results),
+                    "LANGUAGES": "python",
+                    "BASE": base_sha,
+                    "L9_CODEQL_MODE": "blocking",
+                },
+            )
+        return completed, summary
+
+    BASE_RESULT = {"path": "app/auth.py", "line": 5, "hash": "base0001:1"}
+    HEAD_RESULT = {"path": "app/auth.py", "line": 4, "hash": "head0002:1"}
+
+    def test_the_488_shape_is_matched_as_moved_not_new(self) -> None:
+        completed, summary = self.run_verdict(
+            {"app/auth.py": HEAD_AUTH},
+            moved_sarif(self.HEAD_RESULT),
+            moved_sarif(self.BASE_RESULT),
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout)
+        self.assertIn("pass: 0 new result(s)", summary)
+        self.assertNotIn("::error", completed.stdout)
+        self.assertIn(
+            "::notice file=app/auth.py,line=4,title=CodeQL py/command-line-injection moved::"
+            "py/command-line-injection: app/auth.py:5 -> app/auth.py:4, "
+            "matched as moved, not judged new",
+            completed.stdout,
+        )
+        self.assertIn("Matched as moved (pass 2), not judged new: 1 result(s)", summary)
+        self.assertIn(
+            "| `py/command-line-injection` | `app/auth.py:5` | `app/auth.py:4` |",
+            summary,
+        )
+
+    def test_the_original_line_still_present_is_a_new_finding(self) -> None:
+        both = HEAD_AUTH + (
+            "\n\ndef legacy(api_key):\n"
+            "    provided_hash = hashlib.sha256(api_key.encode()).hexdigest()\n"
+            "    return provided_hash\n"
+        )
+        completed, summary = self.run_verdict(
+            {"app/auth.py": both},
+            moved_sarif(self.HEAD_RESULT),
+            moved_sarif(self.BASE_RESULT),
+        )
+        self.assertEqual(1, completed.returncode, completed.stdout)
+        self.assertNotIn("::notice", completed.stdout)
+        self.assertNotIn("Matched as moved", summary)
+
+    def test_a_move_to_another_file_is_new(self) -> None:
+        completed, _ = self.run_verdict(
+            {"app/auth.py": "import hashlib\n", "app/keys.py": HEAD_AUTH},
+            moved_sarif({**self.HEAD_RESULT, "path": "app/keys.py"}),
+            moved_sarif(self.BASE_RESULT),
+        )
+        self.assertEqual(1, completed.returncode, completed.stdout)
+        self.assertNotIn("::notice", completed.stdout)
+
+    def test_a_result_without_a_fingerprint_is_new(self) -> None:
+        for head_hash, base_hash in ((None, "base0001:1"), ("head0002:1", None)):
+            with self.subTest(head=head_hash, base=base_hash):
+                completed, _ = self.run_verdict(
+                    {"app/auth.py": HEAD_AUTH},
+                    moved_sarif({**self.HEAD_RESULT, "hash": head_hash}),
+                    moved_sarif({**self.BASE_RESULT, "hash": base_hash}),
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+                self.assertNotIn("::notice", completed.stdout)
+
+    def test_a_different_message_is_new(self) -> None:
+        completed, _ = self.run_verdict(
+            {"app/auth.py": HEAD_AUTH},
+            moved_sarif({**self.HEAD_RESULT, "message": "Another [sink](1)"}),
+            moved_sarif(self.BASE_RESULT),
+        )
+        self.assertEqual(1, completed.returncode, completed.stdout)
+
+    def test_a_codeflow_or_related_location_mismatch_is_new(self) -> None:
+        for head_extra, base_extra in (
+            ({"flows": 3}, {"flows": 4}),
+            ({"flows": 3}, {}),
+            ({"related": 1}, {"related": 2}),
+            ({}, {"related": 1}),
+        ):
+            with self.subTest(head=head_extra, base=base_extra):
+                completed, _ = self.run_verdict(
+                    {"app/auth.py": HEAD_AUTH},
+                    moved_sarif({**self.HEAD_RESULT, **head_extra}),
+                    moved_sarif({**self.BASE_RESULT, **base_extra}),
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+                self.assertNotIn("::notice", completed.stdout)
+
+    def test_matching_codeflow_and_related_counts_still_pair(self) -> None:
+        extra = {"flows": 3, "related": 2}
+        completed, _ = self.run_verdict(
+            {"app/auth.py": HEAD_AUTH},
+            moved_sarif({**self.HEAD_RESULT, **extra}),
+            moved_sarif({**self.BASE_RESULT, **extra}),
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout)
+        self.assertIn("::notice file=app/auth.py,line=4,", completed.stdout)
+
+    def test_pairing_is_one_to_one(self) -> None:
+        second = {"path": "app/auth.py", "line": 8, "hash": "head0003:1"}
+        completed, summary = self.run_verdict(
+            {"app/auth.py": HEAD_AUTH},
+            moved_sarif(self.HEAD_RESULT, second),
+            moved_sarif(self.BASE_RESULT),
+        )
+        self.assertEqual(1, completed.returncode, completed.stdout)
+        self.assertEqual(1, completed.stdout.count("::notice"))
+        self.assertIn("findings: 1 new result(s)", summary)
+
+    def test_an_unreadable_base_line_refuses_the_pairing(self) -> None:
+        for path in ("/abs/auth.py", "../app/auth.py", "file:app/auth.py"):
+            with self.subTest(path=path):
+                completed, _ = self.run_verdict(
+                    {"app/auth.py": HEAD_AUTH},
+                    moved_sarif({**self.HEAD_RESULT, "path": path}),
+                    moved_sarif({**self.BASE_RESULT, "path": path}),
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+        completed, _ = self.run_verdict(
+            {"app/auth.py": HEAD_AUTH},
+            moved_sarif(self.HEAD_RESULT),
+            moved_sarif({**self.BASE_RESULT, "line": 99}),
+        )
+        self.assertEqual(1, completed.returncode, completed.stdout)
+
+
+class PassOneUnchangedTests(unittest.TestCase):
+    """Live on merge: where nothing moves, every output is main's, byte for byte.
+
+    tests/fixtures/codeql-judge/pass1.json holds the exit status, stdout and
+    job summary of main's verdict step (before JUDGE-FINGERPRINT) on each case.
+    """
+
+    def test_recorded_outputs_are_unchanged(self) -> None:
+        recorded = json.loads(PASS1_FIXTURES.read_text(encoding="utf-8"))["cases"]
+        self.assertGreaterEqual(len(recorded), 8)
+        for name, case in sorted(recorded.items()):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                temp = Path(tmp)
+                results = temp / "results"
+                results.mkdir()
+                (results / "head-python.sarif").write_text(
+                    case["head"], encoding="utf-8"
+                )
+                if case["base"] is not None:
+                    (results / "base-python.sarif").write_text(
+                        case["base"], encoding="utf-8"
+                    )
+                completed, _, summary = run_step(
+                    "codeql_verdict",
+                    temp,
+                    temp,
+                    {
+                        "RESULTS": str(results),
+                        "LANGUAGES": "python",
+                        "BASE": "" if case["base"] is None else "b" * 40,
+                        "L9_CODEQL_MODE": case["mode"],
+                    },
+                )
+                self.assertEqual(case["returncode"], completed.returncode)
+                self.assertEqual(case["stdout"], completed.stdout)
+                self.assertEqual(case["summary"], summary)

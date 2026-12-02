@@ -1829,6 +1829,7 @@ jobs:
           import json
           import os
           import re
+          import subprocess
           import sys
           from pathlib import Path
 
@@ -1861,27 +1862,112 @@ jobs:
                       "level": level,
                       "severity": severity,
                       "blocks": level == "error" or severity >= 7.0,
+                      "flows": sum(
+                          len(thread.get("locations") or [])
+                          for flow in result.get("codeFlows") or []
+                          for thread in flow.get("threadFlows") or []
+                      ),
+                      "related": len(result.get("relatedLocations") or []),
                   })
               return found
 
 
-          new, total = [], 0
+          # Pass 2 (JUDGE-FINGERPRINT; docs/campaigns/ci-core-analyze-01/lanes/
+          # JUDGE-FINGERPRINT.md). A result whose code moved and
+          # whose line was rewritten gets a new line hash, so pass 1 calls it new. Only
+          # over what pass 1 left unmatched, a head result pairs one-to-one with a base
+          # result of the same rule, path and message, with the same codeFlow step and
+          # relatedLocations counts, and only when the base result's line text no longer
+          # exists in the head file (still there: a second finding, not a move). Any
+          # doubt (no hash, no message, an unreadable base line, a path that is not a
+          # plain relative one) leaves the result new. Every pairing is printed.
+          base_lines = {}
+
+
+          def base_line(path, line):
+              if (path, line) not in base_lines:
+                  text = None
+                  plain = (
+                      path
+                      and not path.startswith(("/", "-"))
+                      and ":" not in path
+                      and ".." not in path.split("/")
+                  )
+                  if plain and re.fullmatch(r"[0-9a-f]{40}", base):
+                      shown = subprocess.run(
+                          ["git", "show", f"{base}:{path}"], capture_output=True, check=False
+                      )
+                      if shown.returncode == 0:
+                          lines = shown.stdout.decode("utf-8", "replace").splitlines()
+                          if 0 < line <= len(lines) and lines[line - 1].strip():
+                              text = lines[line - 1].strip()
+                  base_lines[(path, line)] = text
+              return base_lines[(path, line)]
+
+
+          def still_in_head(path, text):
+              try:
+                  lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+              except (OSError, ValueError):
+                  return True
+              return any(candidate.strip() == text for candidate in lines)
+
+
+          def pass_two(unmatched, leftover):
+              pool = collections.defaultdict(list)
+              for result in leftover:
+                  if result["hash"] and result["message"]:
+                      pool[(result["rule"], result["path"], result["message"])].append(result)
+              still_new, paired = [], []
+              for result in unmatched:
+                  candidates = pool.get((result["rule"], result["path"], result["message"]), [])
+                  match = None
+                  if result["hash"] and result["message"]:
+                      for candidate in candidates:
+                          if (candidate["flows"], candidate["related"]) != (result["flows"], result["related"]):
+                              continue
+                          text = base_line(candidate["path"], candidate["line"])
+                          if text is None or still_in_head(result["path"], text):
+                              continue
+                          match = candidate
+                          break
+                  if match is None:
+                      still_new.append(result)
+                  else:
+                      candidates.remove(match)
+                      paired.append((result, match))
+              return still_new, paired
+
+
+          new, moved, total = [], [], 0
           for language in env["LANGUAGES"].split():
               head = load(f"head-{language}.sarif")
               total += len(head)
               if not base:
                   continue
-              known = collections.Counter(
-                  (r["rule"], r["path"], r["hash"]) for r in load(f"base-{language}.sarif")
-              )
+              remaining = collections.defaultdict(list)
+              for result in load(f"base-{language}.sarif"):
+                  remaining[(result["rule"], result["path"], result["hash"])].append(result)
+              unmatched = []
               for result in head:
                   key = (result["rule"], result["path"], result["hash"])
-                  if known[key]:
-                      known[key] -= 1
+                  if remaining[key]:
+                      remaining[key].pop(0)
                   else:
-                      new.append({**result, "language": language})
+                      unmatched.append({**result, "language": language})
+              leftover = [result for results in remaining.values() for result in results]
+              still_new, paired = pass_two(unmatched, leftover)
+              new.extend(still_new)
+              moved.extend((result, match, language) for result, match in paired)
 
           failing = [r for r in new if r["blocks"]]
+          for result, match, _ in moved:
+              where = result["path"].replace(",", "%2C").replace(":", "%3A")
+              print(
+                  f"::notice file={where},line={result['line']},title=CodeQL {result['rule']} moved::"
+                  f"{result['rule']}: {match['path']}:{match['line']} -> {result['path']}:{result['line']}, "
+                  "matched as moved, not judged new"
+              )
           for r in new:
               kind = "error" if r["blocks"] and blocking else "warning"
               path = r["path"].replace(",", "%2C").replace(":", "%3A")
@@ -1901,6 +1987,13 @@ jobs:
                   lines.append(f"| {grade} | `{r['rule']}` | `{r['path']}` | {r['line']} |")
               if len(new) > 20:
                   lines.append(f"\n+{len(new) - 20} more: see the annotations")
+          if moved:
+              lines += ["", f"Matched as moved (pass 2), not judged new: {len(moved)} result(s)", ""]
+              lines += ["| Rule | Base | Head |", "|---|---|---|"]
+              for result, match, _ in moved:
+                  lines.append(
+                      f"| `{result['rule']}` | `{match['path']}:{match['line']}` | `{result['path']}:{result['line']}` |"
+                  )
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
               stream.write("\n".join(lines) + "\n")
           print(head_line)
