@@ -2365,3 +2365,42 @@ canary), `tools/check_workflow_integrity.py`,
 passes; `$/` with `@<ref>`, with `..`, outside `.github/actions/`, or inside an
 action definition fails; an `owner/repo` reference without a 40-hex SHA, and
 Core at `@main`, still fail.
+
+## 59. CI-CLASS: a change's class decides what org CI runs, off by default (2026-12-02) — campaign ci-core-analyze-01 CI-CLASS
+
+Spec: `docs/campaigns/ci-core-analyze-01/lanes/CI-CLASS-spec.md` (revision 4).
+Operator direction (2026-12-01): "not all pr's are created equal so they
+should NOT be treated equal".
+
+- **One classifier.** Every org-ci job runs the same class step, `Classify the
+  change (CI-CLASS)`. It fetches `tools/pr_class.py` and `.l9/pr-classes.json`
+  from Core at `github.workflow_sha`, as the expense judge fetches its module,
+  and classes the `pull_request` or `merge_group` diff (base from the event
+  payload, head `github.sha`) as `docs`, `tests`, `pin`, `ci` or `code`. A mixed
+  diff takes the strictest class. It never fails a job: every error, an
+  unclassed event, an unreadable base, an empty diff, or a revision that is not
+  the run's own (`GITHUB_SHA`) is `code`.
+- **Core decides, never the consumer.** `.l9/pr-classes.json` is Core's: a kill
+  switch and, per repository, `mode` (`off`, `shadow`, `on`), `docs_allowlist`,
+  `code_docs` and `test_roots`. A repository not listed is `off`. Consumer
+  `.l9/ci.json` is unchanged (`consumer-metadata-bounded`, §1: a repository may
+  not define how CI governs it). As shipped, `kill_switch` is `false` and no
+  repository is listed, so every run is `code` and runs exactly as before.
+- **What changes, and only under `on`.** A `docs` change runs `analyze` lean:
+  no apt cache and no repository verification, and `Enforce repository
+  verification` accepts `class:not_applicable` only when the class is `docs`,
+  the class step said lean, and verification was skipped, never when it ran.
+  CodeQL runs its short step when the diff touches no file of a language it
+  analyses, in every class; any doubt runs it in full. gitleaks, no-bytecode,
+  Biome, pip-audit, npm-audit, sha-pins and actionlint run as before and print
+  the class. No job is skipped by `if:`; every gate is on a step.
+- **Kill switch.** `"kill_switch": true` in `.l9/pr-classes.json` turns every
+  repository back to `code` on the next run of every consumer, with no pin
+  advance: the classifier reads it at the running workflow's own revision.
+- **Labels only raise.** `ci:full` forces `code`; any other `ci:` label is
+  ignored and the summary says so.
+- **Renders.** The promotion canary's legs retarget `github.sha`, so the class
+  step sees a revision that is not the run's own and runs every leg in full.
+  The nightly sink runs CodeQL without the class gate.
+
+Tests: `tests/workflows/test_pr_class.py`.
