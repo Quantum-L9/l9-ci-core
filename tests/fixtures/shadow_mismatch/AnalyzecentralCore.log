@@ -1,0 +1,2 @@
+2026-12-02T10:08:40.9054864Z CI-CLASS analyze: class=code (repository not opted in); no fetch
+2026-12-02T10:12:25.1246306Z repository verification: PASS (required; v2; setup + validate + check + test)
