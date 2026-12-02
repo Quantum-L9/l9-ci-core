@@ -2342,6 +2342,21 @@ class SinkRatchetToolClassTests(unittest.TestCase):
             ("fail", ["codeql-python"]), (result["ratchet"], result["baseline"])
         )
 
+    def test_an_old_snapshots_advisory_alerts_are_not_part_of_the_bar(self) -> None:
+        """Codex review on #411: 5 Semgrep + 5 bandit accepted, 8 Semgrep tonight."""
+        github = LaneGitHub()
+        github.issues = [self.issue(list(range(1, 11)), None)]
+        github.alerts = (
+            [alert(n, "l9-central/python") for n in range(1, 6)]
+            + [alert(n, "l9-central/bandit") for n in range(6, 11)]
+            + [alert(n, "l9-central/python") for n in range(11, 14)]
+        )
+        result = self.report(github)
+        self.assertEqual("fail", result["ratchet"])
+        self.assertEqual(
+            list(range(1, 11)), sink.snapshot_of(github.issues[0]["body"])["alerts"]
+        )
+
     def test_an_unreadable_fixed_alert_fails_the_migration_closed(self) -> None:
         github = LaneGitHub()
         github.issues = [self.issue([1, 2], None)]

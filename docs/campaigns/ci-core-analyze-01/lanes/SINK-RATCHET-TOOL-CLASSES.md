@@ -81,8 +81,13 @@ its single line.
   - The categories of the old snapshot's alerts are taken from the open alerts.
   - An alert fixed since then is read back by number. If that read fails, the
     night fails closed.
+  - The old snapshot's alerts in advisory categories are removed from the
+    bar. Before the fix they were counted as blocking, and leaving them in
+    would hide a blocking rise. For example, 5 Semgrep plus 5 bandit alerts
+    accepted, then 8 Semgrep alerts tonight, must still fail. This was found
+    by the Codex review of #411.
   - The categories the old snapshot held, plus every Semgrep category, are
-    judged together against the old count, as before.
+    judged together against the remaining count, as before.
   - Any other category sets its baseline.
   - If the migration night still rises, the old snapshot stays the bar.
 - **Malformed `categories`** (not an object, or not lists of integers) raises
@@ -148,6 +153,7 @@ live alerts carry, with no slash.
 - **Point 4**:
   - malformed categories fail closed;
   - a Semgrep rise from an old snapshot still fails;
+  - the old snapshot's advisory alerts are not part of the bar;
   - an unreadable fixed alert fails the migration.
 - **Replays of run 46845785547.**
   - The fixtures take their shape from the job logs: CG had 35 accepted, 34

@@ -861,11 +861,19 @@ def judge(
         # Semgrep was the snapshot's own subject: a Semgrep category is held
         # whether or not one of its alerts was in it, so no Semgrep instance
         # gets a first night from the migration.
-        established = {category_name(c) for c in lookup.values()} | {
+        # An advisory alert the old snapshot accepted (bandit and Biome were
+        # counted before their category matched) is not part of the bar: left
+        # in, it would let a blocking rise hide behind it.
+        bar = {
+            n
+            for n in before
+            if category_name(str(lookup.get(n, ""))) not in ADVISORY_CATEGORIES
+        }
+        established = {category_name(lookup[n]) for n in bar if n in lookup} | {
             name for name in tonight if tool_of(name) == "Semgrep"
         }
         judged = sorted(n for name in established for n in tonight.get(name, []))
-        rose = len(judged) > len(before)
+        rose = len(judged) > len(bar)
         for name in sorted(tonight):
             numbers = tonight[name]
             if name in established:
