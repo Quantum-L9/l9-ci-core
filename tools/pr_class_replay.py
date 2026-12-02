@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import argparse
 import collections
+import os
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -30,6 +32,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pr_class  # noqa: E402
 
 UNCLASSED = "unclassed"
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def confined(path: Path) -> Path:
+    """``path`` resolved, refused unless it lies under an allowed directory.
+
+    A CLI path names a configuration or pull-request list to read. It must
+    resolve inside Core's checkout, the working directory, the runner's temp
+    directory or the system temp directory; a path that escapes them is
+    refused, never followed.
+    """
+    resolved = Path(os.path.realpath(path))
+    roots = [ROOT, Path.cwd(), Path(tempfile.gettempdir())]
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if runner_temp:
+        roots.append(Path(runner_temp))
+    for root in roots:
+        base = Path(os.path.realpath(root))
+        if resolved == base or resolved.is_relative_to(base):
+            return resolved
+    raise pr_class.ClassError(
+        f"{path} is outside Core, the working and temp directories"
+    )
 
 
 def policy_for(config_path: Path, repository: str) -> pr_class.Policy:
@@ -71,7 +96,6 @@ def read_prs(path: Path) -> list[tuple[int, str]]:
 
 def replay(
     root: Path,
-    repository: str,
     old: pr_class.Policy,
     new: pr_class.Policy,
     prs: Sequence[tuple[int, str]],
@@ -124,12 +148,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prs", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        old = policy_for(args.old, args.repository)
-        new = policy_for(args.new, args.repository)
+        old = policy_for(confined(args.old), args.repository)
+        new = policy_for(confined(args.new), args.repository)
+        prs = read_prs(confined(args.prs))
     except pr_class.ClassError as error:
         print(f"pr-class-replay: {error}", file=sys.stderr)
         return 1
-    rows = replay(args.root, args.repository, old, new, read_prs(args.prs))
+    rows = replay(args.root, old, new, prs)
     sys.stdout.write(render(args.repository, rows))
     return 0
 

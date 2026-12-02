@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -295,6 +296,26 @@ class ReaderTests(unittest.TestCase):
         self.assertIn("not the verified_at pin", output)
 
 
+class ConfinementTests(unittest.TestCase):
+    def test_a_cli_path_outside_core_and_temp_is_refused(self) -> None:
+        for module, error in (
+            (pr_class_readers, pr_class_readers.ManifestError),
+            (pr_class_replay, pr_class.ClassError),
+        ):
+            with self.subTest(module=module.__name__), self.assertRaises(error):
+                module.confined(Path("/etc/passwd"))
+
+    def test_a_cli_path_inside_core_or_temp_is_resolved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for module in (pr_class_readers, pr_class_replay):
+                with self.subTest(module=module.__name__):
+                    self.assertEqual(MANIFEST.resolve(), module.confined(MANIFEST))
+                    target = Path(tmp) / "x.json"
+                    self.assertEqual(
+                        Path(os.path.realpath(target)), module.confined(target)
+                    )
+
+
 class ManifestValidationTests(unittest.TestCase):
     def load(self, document: object) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -360,7 +381,7 @@ class ReplayTests(unittest.TestCase):
         old = pr_class_replay.policy_for(_config(self.tmp, ["docs/plans/**"]), CG)
         new = pr_class_replay.policy_for(_config(self.tmp, ["docs/plans/BUILT/**"]), CG)
         rows = pr_class_replay.replay(
-            self.repo.root, CG, old, new, [(1, docs_merge), (2, code_merge)]
+            self.repo.root, old, new, [(1, docs_merge), (2, code_merge)]
         )
         self.assertEqual(
             [(1, "code", "docs"), (2, "code", "code")],
@@ -373,9 +394,7 @@ class ReplayTests(unittest.TestCase):
 
     def test_a_merge_it_cannot_class_is_reported_not_dropped(self) -> None:
         policy = pr_class_replay.policy_for(_config(self.tmp, []), CG)
-        rows = pr_class_replay.replay(
-            self.repo.root, CG, policy, policy, [(7, "f" * 40)]
-        )
+        rows = pr_class_replay.replay(self.repo.root, policy, policy, [(7, "f" * 40)])
         self.assertEqual("unclassed", rows[0][2])
         self.assertIn("#7", pr_class_replay.render(CG, rows))
 

@@ -35,9 +35,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -68,6 +70,57 @@ def _relative(path: object, name: str) -> str:
     return path
 
 
+def confined(path: Path) -> Path:
+    """``path`` resolved, refused unless it lies under an allowed directory.
+
+    A CLI path names a manifest or configuration to read. It must resolve
+    inside Core's checkout, the working directory, the runner's temp directory
+    or the system temp directory; a path that escapes them is refused, never
+    followed.
+    """
+    resolved = Path(os.path.realpath(path))
+    roots = [ROOT, Path.cwd(), Path(tempfile.gettempdir())]
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if runner_temp:
+        roots.append(Path(runner_temp))
+    for root in roots:
+        base = Path(os.path.realpath(root))
+        if resolved == base or resolved.is_relative_to(base):
+            return resolved
+    raise ManifestError(f"{path} is outside Core, the working and temp directories")
+
+
+def _check_reader(where: str, reader: object) -> None:
+    if not isinstance(reader, dict) or set(reader) != READER_KEYS:
+        raise ManifestError(
+            f"{where}: reader keys must be exactly {sorted(READER_KEYS)}"
+        )
+    _relative(reader["reader"], f"{where} reader")
+    for key in ("contains", "check"):
+        if not isinstance(reader[key], str) or not reader[key].strip():
+            raise ManifestError(f"{where}: {key} must be non-empty")
+    if "\n" in reader["contains"]:
+        raise ManifestError(f"{where}: contains must be one line")
+
+
+def _check_repository(repository: str, entry: object) -> None:
+    if not isinstance(entry, dict) or set(entry) != REPOSITORY_KEYS:
+        raise ManifestError(
+            f"{repository}: keys must be exactly {sorted(REPOSITORY_KEYS)}"
+        )
+    verified_at = entry["verified_at"]
+    if not isinstance(verified_at, str) or not SHA.match(verified_at):
+        raise ManifestError(f"{repository}: verified_at must be a 40-hex commit")
+    entries = entry["entries"]
+    if not isinstance(entries, dict) or not entries:
+        raise ManifestError(f"{repository}: entries must be a non-empty object")
+    for glob, readers in entries.items():
+        if not isinstance(readers, list) or not readers:
+            raise ManifestError(f"{repository} {glob}: at least one reader is required")
+        for reader in readers:
+            _check_reader(f"{repository} {glob}", reader)
+
+
 def load_manifest(path: Path = MANIFEST) -> dict[str, dict[str, object]]:
     """The manifest's repositories, validated; any defect raises ManifestError."""
 
@@ -85,38 +138,30 @@ def load_manifest(path: Path = MANIFEST) -> dict[str, dict[str, object]]:
     if not isinstance(repositories, dict):
         raise ManifestError("repositories must be an object")
     for repository, entry in repositories.items():
-        if not isinstance(entry, dict) or set(entry) != REPOSITORY_KEYS:
-            raise ManifestError(
-                f"{repository}: keys must be exactly {sorted(REPOSITORY_KEYS)}"
-            )
-        if not isinstance(entry["verified_at"], str) or not SHA.match(
-            entry["verified_at"]
-        ):
-            raise ManifestError(f"{repository}: verified_at must be a 40-hex commit")
-        entries = entry["entries"]
-        if not isinstance(entries, dict) or not entries:
-            raise ManifestError(f"{repository}: entries must be a non-empty object")
-        for glob, readers in entries.items():
-            if not isinstance(readers, list) or not readers:
-                raise ManifestError(
-                    f"{repository} {glob}: at least one reader is required"
-                )
-            for reader in readers:
-                if not isinstance(reader, dict) or set(reader) != READER_KEYS:
-                    raise ManifestError(
-                        f"{repository} {glob}: reader keys must be exactly {sorted(READER_KEYS)}"
-                    )
-                _relative(reader["reader"], f"{repository} {glob} reader")
-                for key in ("contains", "check"):
-                    if not isinstance(reader[key], str) or not reader[key].strip():
-                        raise ManifestError(
-                            f"{repository} {glob}: {key} must be non-empty"
-                        )
-                if "\n" in reader["contains"]:
-                    raise ManifestError(
-                        f"{repository} {glob}: contains must be one line"
-                    )
+        _check_repository(repository, entry)
     return repositories
+
+
+def _repository_coverage(
+    name: str, code_docs: list[str], readers: Mapping[str, object] | None
+) -> list[str]:
+    if readers is None:
+        return (
+            [f"{name}: no readers are declared for its code_docs"] if code_docs else []
+        )
+    entries = readers["entries"]
+    assert isinstance(entries, dict)
+    findings = [
+        f"{name}: code_docs {glob!r} has no declared reader"
+        for glob in code_docs
+        if glob not in entries
+    ]
+    findings += [
+        f"{name}: reader declared for {glob!r}, which is not in code_docs"
+        for glob in entries
+        if glob not in code_docs
+    ]
+    return findings
 
 
 def coverage_findings(
@@ -124,35 +169,21 @@ def coverage_findings(
 ) -> list[str]:
     """Entries without a reader, and readers without an entry, per repository."""
 
-    findings: list[str] = []
     repositories = config.get("repositories")
     if not isinstance(repositories, dict):
         return ["pr-classes configuration has no repositories object"]
     declared = {
         name: entry for name, entry in repositories.items() if isinstance(entry, dict)
     }
+    findings: list[str] = []
     for name, entry in sorted(declared.items()):
-        code_docs = entry.get("code_docs") or []
-        readers = manifest.get(name)
-        if readers is None:
-            if code_docs:
-                findings.append(f"{name}: no readers are declared for its code_docs")
-            continue
-        entries = readers["entries"]
-        assert isinstance(entries, dict)
-        for glob in code_docs:
-            if glob not in entries:
-                findings.append(f"{name}: code_docs {glob!r} has no declared reader")
-        for glob in entries:
-            if glob not in code_docs:
-                findings.append(
-                    f"{name}: reader declared for {glob!r}, which is not in code_docs"
-                )
-    for name in sorted(manifest):
-        if name not in declared:
-            findings.append(
-                f"{name}: readers declared for a repository that is not opted in"
-            )
+        code_docs = list(entry.get("code_docs") or [])
+        findings += _repository_coverage(name, code_docs, manifest.get(name))
+    findings += [
+        f"{name}: readers declared for a repository that is not opted in"
+        for name in sorted(manifest)
+        if name not in declared
+    ]
     return findings
 
 
@@ -238,8 +269,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=CONFIG)
     args = parser.parse_args(argv)
     try:
-        manifest = load_manifest(args.manifest)
-        config = json.loads(args.config.read_text(encoding="utf-8"))
+        manifest = load_manifest(confined(args.manifest))
+        config = json.loads(confined(args.config).read_text(encoding="utf-8"))
         pinned = manifest.get(args.repository, {}).get("verified_at", "")
         if args.worktree:
             read = worktree_reader(args.root)
