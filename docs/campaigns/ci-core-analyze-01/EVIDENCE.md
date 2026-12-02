@@ -295,3 +295,19 @@ next self-SDK advance.
 the gate passed with SDK `4a887396` and with SDK `7de738e9`, and blocking
 findings went 0 → 0. Per-rule advisory counts are not in the canary leg record
 (`l9.promotion-canary-leg/v2`).
+
+## Evidence added 2026-12-01 evening, to the halt
+
+- **L9b consumers:** the first org-ci runs after `01a053cf` all succeeded, each with CORE_SHA `01a053cf` and actions from `cf7b7eba`:
+  - CEG 46743101142;
+  - EIE 46743388167;
+  - Constellation.Gate 46744118764;
+  - Cursor-Governance 46744498788.
+- org-ci provisions no SDK and runs no Semgrep. The SDK reaches consumers only through the nightly scan and the sink.
+- **Acceptance re-scans** (absolute, no baseline or waivers; recipe in the brief, section 6a):
+  - CEG `73bce660` with SDK 7de738e9: 31 → 2 (both L6-held).
+  - EIE `717a1a08` with SDK `e9407b71`: 24 → 11 (4 TRUE credential, 7 refused routing).
+- **Org ruleset:** every consumer carries the `workflows` rule for the whole org-ci run, so every org-ci job is effectively required (CEG #626). Whether a skipped job passes that rule is UNKNOWN.
+- **Merge queue:** none is live. The earlier "MERGE, ALLGREEN" reading came from disabled ruleset 19344980.
+- **Cursor-Governance fast lane at `51ac9cb2`:** 5696 tests in 216 s, judge verdict BOUNDED_FAST.
+- **Registry mirror:** the campaign ledger could not be mirrored. Registry comment 7298308795 belongs to cto_session `session_017xwbxvDwsnH14WuudDBcCy`. The local `.l9/cto-mode/decisions.json` is authoritative and is copied verbatim in the brief.

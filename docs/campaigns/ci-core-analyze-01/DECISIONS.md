@@ -54,3 +54,25 @@ This file is its retained, reviewable copy.
 5. Audit: one non-builder pool agent audits L1's PR at its exact head with
    `l9-pr-audit` against the L1 spec and Core's invariants; findings land as
    failing tests.
+
+## Decisions after M6, to the 2026-12-01 halt
+
+M13 is in `.l9/cto-mode/decisions.json`. The rest are recorded in the ledger at
+the halt and in [handoff/END_SESSION_BRIEF.md](handoff/END_SESSION_BRIEF.md),
+section 7:
+
+- M14 `$/`;
+- PIN-LAW §6.2.18 approved;
+- PIN order;
+- PIN-2 scope (option 1, conditions a–e);
+- PIN-2 split (2a/2b);
+- SDK-ADVANCE option A;
+- SDK-CRED route A;
+- CI-CLASS option (c);
+- EIE and CEG false-positive rulings;
+- GitGuardian 42529593 (operator);
+- WIND-DOWN.
+
+Still pending with the operator: M18 (org ruleset strictness; the master
+recommends KEEP-LOOSE), approval of the Core §8/§16 amendment wording for
+PIN-2b, and GitGuardian incident 42529593.
