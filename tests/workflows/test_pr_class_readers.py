@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -182,6 +182,14 @@ class CoverageTests(unittest.TestCase):
             findings,
         )
 
+    def test_stale_readers_fail_when_code_docs_becomes_empty(self) -> None:
+        manifest = _manifest({"docs/gone.md": [_reader("t.py", "docs/gone.md")]})
+        findings = pr_class_readers.coverage_findings(manifest, self.config([]))
+        self.assertEqual(
+            [f"{CG}: reader declared for 'docs/gone.md', which is not in code_docs"],
+            findings,
+        )
+
     def test_a_repository_with_code_docs_and_no_readers_fails(self) -> None:
         findings = pr_class_readers.coverage_findings({}, self.config(["docs/a.md"]))
         self.assertEqual([f"{CG}: no readers are declared for its code_docs"], findings)
@@ -235,12 +243,13 @@ class ReaderTests(unittest.TestCase):
             self.findings(deleted),
         )
 
-    def test_the_cli_exits_one_on_a_finding_and_zero_when_clean(self) -> None:
+    def cli(self, verified_at: str, *extra: str) -> tuple[int, str]:
         tmp = Path(self._tmp.name)
         manifest = tmp / "readers.json"
+        repositories = {CG: {**self.manifest[CG], "verified_at": verified_at}}
         manifest.write_text(
             json.dumps(
-                {"schema": pr_class_readers.SCHEMA, "repositories": self.manifest}
+                {"schema": pr_class_readers.SCHEMA, "repositories": repositories}
             ),
             encoding="utf-8",
         )
@@ -251,18 +260,39 @@ class ReaderTests(unittest.TestCase):
         )
         argv = [
             "--repository", CG, "--root", str(self.repo.root),
-            "--manifest", str(manifest), "--config", str(config),
+            "--manifest", str(manifest), "--config", str(config), *extra,
         ]  # fmt: skip
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(
-                0, pr_class_readers.main([*argv, "--revision", self.reading])
-            )
-        self.assertIn("OK", out.getvalue())
+        with (
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            status = pr_class_readers.main(argv)
+        return status, out.getvalue() + err.getvalue()
+
+    def test_the_cli_reads_at_the_pin_by_default(self) -> None:
+        status, output = self.cli(self.reading)
+        self.assertEqual(0, status, output)
+        self.assertIn(f"at verified_at {self.reading}", output)
+
+    def test_the_cli_fails_a_pin_whose_reader_stopped_reading(self) -> None:
         self.repo.write("tests/test_doc.py", "SURFACES = ()\n")
         stopped = self.repo.commit("tests/test_doc.py")
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(1, pr_class_readers.main([*argv, "--revision", stopped]))
-        self.assertIn("FAIL", out.getvalue())
+        status, output = self.cli(stopped)
+        self.assertEqual(1, status)
+        self.assertIn("FAIL", output)
+
+    def test_the_cli_refuses_a_revision_other_than_the_pin(self) -> None:
+        self.repo.write("tests/other.py", "x = 1\n")
+        other = self.repo.commit("tests/other.py")
+        status, output = self.cli(self.reading, "--revision", other)
+        self.assertEqual(1, status)
+        self.assertIn("is not the manifest's verified_at", output)
+        self.assertNotIn("OK", output)
+
+    def test_the_cli_says_a_worktree_read_is_not_bound_to_the_pin(self) -> None:
+        status, output = self.cli("b" * 40, "--worktree")
+        self.assertEqual(0, status, output)
+        self.assertIn("not the verified_at pin", output)
 
 
 class ManifestValidationTests(unittest.TestCase):

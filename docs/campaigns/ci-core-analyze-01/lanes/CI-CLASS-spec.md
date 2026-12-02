@@ -736,9 +736,12 @@ hold that tree. They are pinned in the manifest by exact line and by the
 `verified_at` commit, and checked against a consumer checkout:
 
     python3 tools/pr_class_readers.py --repository Quantum-L9/Cursor-Governance \
-        --root <checkout> --revision <sha>
+        --root <checkout>
 
-The auditor runs this command against Cursor-Governance for every class PR. At
+The command reads each reader at the manifest's `verified_at` commit. An
+explicit `--revision` that differs from it is refused, so an OK always binds
+to the recorded pin; `--worktree` reads the working tree and says it is not
+bound. The auditor runs this command against Cursor-Governance for every class PR. At
 `a242a43c` it reports `OK Quantum-L9/Cursor-Governance: 8 entries, 15 readers`.
 
 **Limit.** A line pin cannot see one case: a reader that still carries its line

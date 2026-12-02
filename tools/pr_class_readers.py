@@ -21,10 +21,13 @@ readers live in the consumer's tree, which Core's Analyze does not have, so
 they are checked against a consumer checkout:
 
     python3 tools/pr_class_readers.py --repository Quantum-L9/Cursor-Governance \\
-        --root <checkout> [--revision <sha>]
+        --root <checkout> [--revision <sha> | --worktree]
 
-``--revision`` reads each reader from that commit (``git cat-file``) instead of
-the working tree. The exit status is 1 when any finding exists, else 0. The
+By default each reader is read (``git cat-file``) at the repository's
+``verified_at`` commit in the manifest, so an OK binds to that pin. An explicit
+``--revision`` must equal it: to verify at a newer commit, record that commit
+as ``verified_at`` first. ``--worktree`` reads the working tree instead and
+says that its result is not bound to the pin. The exit status is 1 when any finding exists, else 0. The
 tool never reaches the network.
 """
 
@@ -130,11 +133,10 @@ def coverage_findings(
     }
     for name, entry in sorted(declared.items()):
         code_docs = entry.get("code_docs") or []
-        if not code_docs:
-            continue
         readers = manifest.get(name)
         if readers is None:
-            findings.append(f"{name}: no readers are declared for its code_docs")
+            if code_docs:
+                findings.append(f"{name}: no readers are declared for its code_docs")
             continue
         entries = readers["entries"]
         assert isinstance(entries, dict)
@@ -220,18 +222,40 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--root", required=True, type=Path, help="the repository checkout"
     )
-    parser.add_argument("--revision", default="", help="read readers at this commit")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument(
+        "--revision",
+        default="",
+        help="read readers at this commit; it must be the manifest's verified_at "
+        "(the default)",
+    )
+    where.add_argument(
+        "--worktree",
+        action="store_true",
+        help="read readers from the working tree; not bound to verified_at",
+    )
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--config", type=Path, default=CONFIG)
     args = parser.parse_args(argv)
     try:
         manifest = load_manifest(args.manifest)
         config = json.loads(args.config.read_text(encoding="utf-8"))
-        read = (
-            revision_reader(args.root, args.revision)
-            if args.revision
-            else worktree_reader(args.root)
-        )
+        pinned = manifest.get(args.repository, {}).get("verified_at", "")
+        if args.worktree:
+            read = worktree_reader(args.root)
+            where_read = "working tree (not the verified_at pin)"
+        else:
+            revision = args.revision or str(pinned)
+            if not revision:
+                raise ManifestError(f"{args.repository}: no readers are declared")
+            if revision != pinned:
+                raise ManifestError(
+                    f"{args.repository}: --revision {revision} is not the manifest's "
+                    f"verified_at {pinned}; record the new revision in "
+                    f"{args.manifest.name} to verify there"
+                )
+            read = revision_reader(args.root, revision)
+            where_read = f"verified_at {revision}"
     except (ManifestError, OSError, ValueError) as error:
         print(f"pr-class-readers: {error}", file=sys.stderr)
         return 1
@@ -244,8 +268,10 @@ def main(argv: list[str] | None = None) -> int:
     entries = manifest[args.repository]["entries"]
     assert isinstance(entries, dict)
     count = sum(len(readers) for readers in entries.values())
-    where = args.revision or "working tree"
-    print(f"OK {args.repository}: {len(entries)} entries, {count} readers, at {where}")
+    print(
+        f"OK {args.repository}: {len(entries)} entries, {count} readers, "
+        f"at {where_read}"
+    )
     return 0
 
 
