@@ -1,4 +1,6 @@
 from __future__ import annotations
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,12 @@ ROLLBACK_SHA = "4a887396990a59ffb4a7108790b2fa1005c7865d"
 # Removed: two generations behind the released contract; lacks the
 # `semgrep run` + `gate evaluate` handoff, so no longer an active rollback.
 REMOVED_SHA = "0779fca8238011f8abea551895f96584676e9d17"
+# SDK-ADMIT (ci-core-analyze-01, 2026-12-02): l9-ci-sdk main e9407b71 is listed,
+# not the default. Spec: docs/campaigns/ci-core-analyze-01/handoff/
+# END_SESSION_BRIEF.md section 5, FIRST NEXT ACTION, step 1 (at 02f74d27).
+ADMITTED_SHA = "e9407b71054eca7d2c1c2fdef9e63e6dbf268a02"
+PRIOR_ADMITTED_SHA = "e460ae520fb4a1d96bc50a08a79e680d9ed568fc"
+RENDER = ROOT / "tools" / "render_sdk_pins.py"
 
 
 class CompatibilityManifestTests(unittest.TestCase):
@@ -88,6 +96,62 @@ class CompatibilityManifestTests(unittest.TestCase):
                 )
                 for name in entry["runtime_locks"]:
                     self.assertTrue((LOCKS / name).is_file())
+
+
+class SdkAdmitE9407b71Tests(unittest.TestCase):
+    """e9407b71 is admitted with the default's fields; the default does not move.
+
+    The default is read from EXPECTED_SHA, the PIN-1 rendered mirror above, so
+    a default advance stays one manifest edit plus one render.
+    """
+
+    def _load(self) -> dict:
+        return yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+
+    def _entry(self, data: dict, revision: str) -> dict:
+        matches = [e for e in data["supported"] if e["revision"] == revision]
+        self.assertEqual(len(matches), 1, f"{revision} listed {len(matches)} times")
+        return matches[0]
+
+    def test_e9407b71_is_listed_once(self) -> None:
+        self._entry(self._load(), ADMITTED_SHA)
+
+    def test_e9407b71_has_the_same_fields_as_the_default(self) -> None:
+        data = self._load()
+        admitted = dict(self._entry(data, ADMITTED_SHA))
+        default = dict(self._entry(data, EXPECTED_SHA))
+        self.assertEqual(admitted.pop("revision"), ADMITTED_SHA)
+        default.pop("revision")
+        self.assertEqual(admitted, default)
+
+    def test_default_is_unchanged(self) -> None:
+        data = self._load()
+        self.assertEqual(data["default"]["revision"], EXPECTED_SHA)
+        self.assertEqual(data["supported"][0]["revision"], EXPECTED_SHA)
+        self.assertNotEqual(data["default"]["revision"], ADMITTED_SHA)
+
+    def test_prior_admitted_entry_is_retained(self) -> None:
+        self._entry(self._load(), PRIOR_ADMITTED_SHA)
+
+    def test_admission_comment_names_the_sdk_prs(self) -> None:
+        text = MANIFEST.read_text(encoding="utf-8")
+        head, _, _ = text.partition(f"revision: {ADMITTED_SHA}")
+        comment = head[head.rfind("  # e9407b71") :]
+        self.assertTrue(comment.startswith("  # e9407b71"), "no e9407b71 comment")
+        for pr in ("#150", "#152", "#153"):
+            with self.subTest(pr=pr):
+                self.assertIn(pr, comment)
+        self.assertIn("2026-12-02", comment)
+
+    def test_render_check_is_clean(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(RENDER), "--check"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
