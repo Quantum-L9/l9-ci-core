@@ -4019,7 +4019,8 @@ def _nul_paths(output: str) -> tuple[str, ...]:
 
     Without ``-z`` git quotes a path holding a non-ASCII byte
     (``"tests/integration/test_caf\\303\\251.py"``), so a declared selection
-    would miss the file the pull request changed.
+    would miss the file the pull request changed. Callers pass
+    ``--no-renames``, so a move names both its old and its new path.
     """
     return tuple(path for path in output.split("\0") if path)
 
@@ -4036,7 +4037,9 @@ def resolve_scope(root: Path, event: str, before: str) -> tuple[bool, tuple[str,
             return False, ()
         if _git(root, ["rev-parse", "--verify", "--quiet", "HEAD^2"]).returncode != 0:
             return False, ()
-        diff = _git(root, ["diff", "--name-only", "-z", "HEAD^1", "HEAD^2"])
+        diff = _git(
+            root, ["diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD^2"]
+        )
         if diff.returncode != 0:
             return False, ()
         return True, _nul_paths(diff.stdout)
@@ -4045,7 +4048,7 @@ def resolve_scope(root: Path, event: str, before: str) -> tuple[bool, tuple[str,
             return False, ()
         if _git(root, ["cat-file", "-e", f"{before}^{{commit}}"]).returncode != 0:
             return False, ()
-        diff = _git(root, ["diff", "--name-only", "-z", before, "HEAD"])
+        diff = _git(root, ["diff", "--no-renames", "--name-only", "-z", before, "HEAD"])
         if diff.returncode != 0:
             return False, ()
         return True, _nul_paths(diff.stdout)

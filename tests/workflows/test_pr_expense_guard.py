@@ -830,6 +830,40 @@ class ScopeResolutionTests(unittest.TestCase):
             self.assertTrue(resolved)
             self.assertEqual((name,), files)
 
+    def test_a_move_names_both_its_old_and_its_new_path(self) -> None:
+        # With rename detection, a shared file moved out of a declared
+        # directory is named only at its destination (DEEP-GUARD, EIE #500).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _git(root, ["init", "-b", "main"])
+            write(root, "tests/integration/helpers.py", "VALUE = 1\n" * 20)
+            _git(root, ["add", "tests/integration/helpers.py"])
+            _commit(root, "base")
+            _git(root, ["checkout", "-b", "pr"])
+            (root / "app").mkdir()
+            _git(root, ["mv", "tests/integration/helpers.py", "app/helpers.py"])
+            _commit(root, "move")
+            _git(root, ["checkout", "main"])
+            _git(
+                root,
+                [
+                    "-c",
+                    "user.email=expense-guard@example.com",
+                    "-c",
+                    "user.name=expense-guard",
+                    "merge",
+                    "--no-ff",
+                    "pr",
+                    "-m",
+                    "merge",
+                ],
+            )
+            resolved, files = guard.resolve_scope(root, "pull_request", "")
+            self.assertTrue(resolved)
+            self.assertEqual(
+                {"app/helpers.py", "tests/integration/helpers.py"}, set(files)
+            )
+
 
 class CoreTreeTests(unittest.TestCase):
     def test_this_revision_has_a_bounded_fast_selection(self) -> None:
