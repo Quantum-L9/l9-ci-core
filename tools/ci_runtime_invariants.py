@@ -255,10 +255,10 @@ def retirement_decision(evidence: Mapping[str, Any]) -> Decision:
 # L9-CI-CORE-005: native privileged scanners keep their trust boundary.
 # ---------------------------------------------------------------------------
 READ_ONLY_PERMISSIONS = {"contents": "read"}
-# The one job-scoped read beyond contents (CODEQL-BASE-REUSE, operator-approved
-# 2026-12-02): the CodeQL job reads an earlier run of this workflow, its own job
-# log and its base artifact to verify a base result. Read-only, that job only.
-JOB_READ_ONLY_PERMISSIONS = {"codeql": {"actions": "read"}}
+# Job-scoped reads beyond contents, by job name. Empty: the CodeQL job's
+# `actions: read` (CODEQL-BASE-REUSE, 2026-12-02) went with its base analysis
+# (AGENTS.md §60, 2026-12-03), so every job holds contents: read only.
+JOB_READ_ONLY_PERMISSIONS: dict[str, dict[str, str]] = {}
 # Read-only organization token for private SDK and registry reads (AGENTS.md §27),
 # and the read-only token for a declared external checkout owned outside
 # Quantum-L9 (a fine-grained token covers one resource owner; operator,
