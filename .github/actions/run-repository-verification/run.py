@@ -53,6 +53,15 @@ One fails the run as a ``contract`` failure in both modes, whether or not the
 repository declares a contract. A lone ``=======`` or an indented sample is
 not a conflict. The SDK runtime (``.l9/runtime``) is never scanned.
 
+On a ``pull_request`` only, the final test phase of a V2 contract can be
+scoped (PR-TEST-SCOPE, ``docs/pr-test-scope.md``): for a repository Core's
+``.l9/pr-test-scope.json`` has ``on``, ``tools/pr_test_scope.py`` selects the
+test files the change can affect and the phase runs with ``PYTEST_ADDOPTS``
+naming an argsfile that deselects the rest and turns coverage off, or is
+skipped when no test file is affected (``scope: no affected tests``).
+``shadow`` only reports what ``on`` would do. Every other event, an unlisted
+repository, and any error run the phase exactly as before.
+
 Every run records typed outputs: ``present``, ``status`` (``pass``,
 ``not_applicable``, or ``fail``), ``contract-mode``, ``contract-version``
 (``absent``, ``v1``, ``v2``, or ``invalid``), and ``failure-kind`` (``none``,
@@ -904,6 +913,262 @@ def budgeted_phase(facade: str, event_name: str) -> str | None:
     return phase
 
 
+# PR-TEST-SCOPE (docs/pr-test-scope.md): on a pull_request only, the final test
+# phase runs the consumer's pytest on the test files the change can affect,
+# without coverage, through PYTEST_ADDOPTS. Core decides per repository in
+# .l9/pr-test-scope.json (off | shadow | on; unlisted is off). Every error is
+# the whole phase, unchanged.
+TEST_SCOPE_POLICY = CORE_ROOT / ".l9" / "pr-test-scope.json"
+TEST_SCOPE_TOOL = CORE_TOOLS / "pr_test_scope.py"
+TEST_SCOPE_SCHEMA = "l9.pr-test-scope/v1"
+TEST_SCOPE_MODES = frozenset({"off", "shadow", "on"})
+TEST_SCOPE_EVENTS = frozenset({"pull_request"})
+TEST_SCOPE_TIMEOUT_SECONDS = 180
+TEST_SCOPE_ENV = "PYTEST_ADDOPTS"
+#: A scoped phase that failed with one of these in its tail failed because of
+#: the scope (every collected test deselected in one pytest call, an argsfile
+#: or option that pytest does not know), so the phase runs again unscoped and
+#: that run decides.
+_SCOPE_MISFIRES = (
+    re.compile(r"no tests ran"),
+    re.compile(r"\b\d+ deselected in [0-9.]+s"),
+    re.compile(r"unrecognized arguments"),
+    re.compile(r"file or directory not found: @"),
+)
+# The tool runs through its own handle so phase execution, which tests observe
+# by replacing ``subprocess.run``, stays distinct.
+_run_scope_tool = subprocess.run
+
+
+class ScopeUnavailable(RuntimeError):
+    """The scope cannot be applied; the whole test phase runs."""
+
+
+def _summary(line: str) -> None:
+    print(line, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary:
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(f"- {line}\n")
+
+
+def test_scope_mode(repository: str, path: Path | None = None) -> str:
+    """``off``, ``shadow`` or ``on`` for ``repository`` from Core's policy.
+
+    An unreadable or malformed policy raises :class:`ScopeUnavailable`; the
+    caller treats that as the whole phase.
+    """
+
+    path = TEST_SCOPE_POLICY if path is None else path
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ScopeUnavailable(f"unreadable {path.name}: {error}") from error
+    if not isinstance(data, dict) or set(data) != {
+        "schema",
+        "kill_switch",
+        "repositories",
+    }:
+        raise ScopeUnavailable(f"{path.name} has an unexpected shape")
+    if data["schema"] != TEST_SCOPE_SCHEMA:
+        raise ScopeUnavailable(f"{path.name} schema must be {TEST_SCOPE_SCHEMA!r}")
+    if not isinstance(data["kill_switch"], bool):
+        raise ScopeUnavailable(f"{path.name} kill_switch must be a boolean")
+    repositories = data["repositories"]
+    if not isinstance(repositories, dict):
+        raise ScopeUnavailable(f"{path.name} repositories must be an object")
+    mode = "off"
+    for name, entry in repositories.items():
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"mode"}
+            or entry["mode"] not in TEST_SCOPE_MODES
+        ):
+            raise ScopeUnavailable(f"{path.name}: {name} needs exactly a valid mode")
+        if repository and name.casefold() == repository.casefold():
+            mode = str(entry["mode"])
+    return "off" if data["kill_switch"] else mode
+
+
+def pull_request_base(environ: MutableMapping[str, str]) -> str:
+    """The pull request's base revision from the runner's event payload."""
+
+    try:
+        payload = json.loads(
+            Path(environ.get("GITHUB_EVENT_PATH", "")).read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ScopeUnavailable(f"the event payload is unreadable: {error}") from error
+    request = payload.get("pull_request") if isinstance(payload, dict) else None
+    base = (request or {}).get("base") if isinstance(request, dict) else None
+    sha = base.get("sha") if isinstance(base, dict) else None
+    if not isinstance(sha, str) or not _FULL_SHA.match(sha):
+        raise ScopeUnavailable("the event payload carries no pull request base")
+    return sha
+
+
+def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
+    """Run ``tools/pr_test_scope.py`` against the checked-out revision.
+
+    The head is the workspace HEAD: on a pull request that is GitHub's merge
+    commit, whose first parent is the base, so ``base...HEAD`` is exactly the
+    change even in the two-commit checkout org-ci makes.
+    """
+
+    try:
+        # Kept for the phase that reads the argsfile; the runner clears it.
+        scratch = tempfile.mkdtemp(
+            prefix="l9-pr-test-scope-", dir=os.environ.get("RUNNER_TEMP") or None
+        )
+        completed = _run_scope_tool(
+            [
+                sys.executable,
+                "-I",
+                str(TEST_SCOPE_TOOL),
+                "--workspace",
+                str(workspace),
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--output-dir",
+                scratch,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ScopeUnavailable(f"the scope tool did not finish: {error}") from error
+    if completed.returncode != 0:
+        raise ScopeUnavailable(
+            f"the scope tool exited {completed.returncode}: "
+            + (completed.stderr.strip().splitlines() or ["no output"])[-1]
+        )
+    try:
+        decision = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise ScopeUnavailable(
+            f"the scope tool printed no decision: {error}"
+        ) from error
+    if not isinstance(decision, dict) or decision.get("mode") not in {
+        "full",
+        "scoped",
+        "none",
+    }:
+        raise ScopeUnavailable("the scope tool printed an unknown decision")
+    return decision
+
+
+def plan_test_scope(
+    workspace: Path, repository: str, environ: MutableMapping[str, str]
+) -> tuple[str, str]:
+    """``(action, addopts)`` for the final test phase.
+
+    ``action`` is ``full`` (run the phase as before), ``scoped`` (run it with
+    ``addopts`` as PYTEST_ADDOPTS) or ``none`` (skip it: no affected test).
+    Only a ``pull_request`` in a repository Core has ``on`` can return
+    anything but ``full``; ``shadow`` reports what ``on`` would do.
+    """
+
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in TEST_SCOPE_EVENTS:
+        return "full", ""
+    try:
+        mode = test_scope_mode(repository)
+        if mode == "off":
+            return "full", ""
+        decision = compute_test_scope(workspace, pull_request_base(environ))
+    except ScopeUnavailable as error:
+        _summary(f"pr-test-scope: full test phase ({error})")
+        return "full", ""
+    action = str(decision["mode"])
+    reason = str(decision.get("reason", ""))
+    selected = decision.get("selected") or []
+    total = decision.get("total") or 0
+    count = len(selected) if isinstance(selected, list) else 0
+    if action == "scoped":
+        argsfile = str(decision.get("argsfile") or "")
+        if not argsfile or not Path(argsfile).is_file():
+            _summary("pr-test-scope: full test phase (the scope wrote no argsfile)")
+            return "full", ""
+        coverage = "; coverage off" if decision.get("no_cov") else ""
+        effect = f"run {count} of {total} test file(s) ({reason}){coverage}"
+    elif action == "none":
+        effect = f"skip the test phase (scope: no affected tests; {reason})"
+    else:
+        effect = f"run the full test phase ({reason})"
+    if mode == "shadow":
+        _summary(f"pr-test-scope (shadow, nothing changed): would {effect}")
+        return "full", ""
+    _summary(f"pr-test-scope: {effect}")
+    if action == "scoped":
+        existing = environ.get(TEST_SCOPE_ENV, "").strip()
+        option = f"@{decision['argsfile']}"
+        return "scoped", f"{existing} {option}".strip()
+    return action, ""
+
+
+@contextlib.contextmanager
+def _phase_environment(name: str, value: str) -> Iterator[None]:
+    """Set one variable for the phase's subprocess only, then restore it."""
+
+    saved = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = saved
+
+
+def scope_misfired(error: PhaseError) -> bool:
+    """True when a scoped phase failed because of the scope itself."""
+
+    if isinstance(error, PhaseBudgetExceeded):
+        return False
+    text = "".join(error.tail)
+    return any(pattern.search(text) for pattern in _SCOPE_MISFIRES)
+
+
+def run_test_phase(
+    phase: str,
+    argv: list[str],
+    workspace: Path,
+    budget: int | None,
+    scope: tuple[str, str],
+) -> None:
+    """The final test phase, scoped when ``scope`` says so.
+
+    A scoped run that fails because of the scope (:func:`scope_misfired`) runs
+    again unscoped, and that run's result is the phase's. Any other failure of
+    the scoped run is the phase's failure: those tests are affected by the
+    change and failed.
+    """
+
+    action, addopts = scope
+    if action == "none":
+        print(f"phase {phase} skipped: scope: no affected tests", flush=True)
+        return
+    if action != "scoped":
+        run_phase(phase, argv, workspace, budget=budget)
+        return
+    try:
+        with _phase_environment(TEST_SCOPE_ENV, addopts):
+            run_phase(phase, argv, workspace, budget=budget)
+    except PhaseError as error:
+        if not scope_misfired(error):
+            raise
+        _summary(
+            f"pr-test-scope: the scoped {phase} failed because of the scope; "
+            "running the full test phase"
+        )
+        run_phase(phase, argv, workspace, budget=budget)
+
+
 def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) -> None:
     """Execute the declared facade's phases in order, argv-only.
 
@@ -920,10 +1185,21 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     materialize_inherited(workspace)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name)
-    for phase in v2_run_phases(facade, event_name):
+    phases = v2_run_phases(facade, event_name)
+    for phase in phases:
         argv = ["make", phase]
+        phase_budget = budget if phase == bounded else None
+        if phase == phases[-1]:
+            scope = plan_test_scope(
+                workspace,
+                os.environ.get("L9_REPOSITORY_IDENTITY", "").strip(),
+                os.environ,
+            )
+            print("+", " ".join(argv), flush=True)
+            run_test_phase(phase, argv, workspace, phase_budget, scope)
+            continue
         print("+", " ".join(argv), flush=True)
-        run_phase(phase, argv, workspace, budget=budget if phase == bounded else None)
+        run_phase(phase, argv, workspace, budget=phase_budget)
 
 
 COMPOSER_WORKFLOW = Path(".github/workflows/governance-pr.yml")

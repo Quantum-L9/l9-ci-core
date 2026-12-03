@@ -1,0 +1,121 @@
+# A pull request runs the consumer tests its change can affect, without coverage (2026-12-03)
+
+A decision record, kept outside `docs/adr/` like
+[`codeql-check.md`](codeql-check.md).
+
+## Status
+
+Accepted 2026-12-03, operator direction: on a pull request, `Analyze (central
+Core)` runs only the consumer's pytest files the change can affect, with
+coverage off, and no consumer edits. The whole suite with its coverage floor
+runs nightly (`nightly-full-suite.yml`, a separate change). Shipped in
+`shadow` for `Quantum-L9/Cursor-Governance` only; every other repository is
+`off`.
+
+**Decision owner:** `Quantum-L9/l9-ci-core`. **Related:** AGENTS.md §59
+(CI-CLASS, the same rollout pattern), [`repository-execution-runtime.md`](repository-execution-runtime.md).
+
+## Why
+
+The required check (`.l9/org-runtime-contract.yaml`
+`entrypoint.required_check.name`) runs the consumer's `make setup validate check
+test-fast` (make-v2) or `... test` (make-v1). pytest is nearly all of it:
+Cursor-Governance ran 7,282 tests with coverage in 6 m 03 s of a 6 m 16 s
+step, for every pull request, whatever it changed.
+
+## Decision
+
+| Where | What runs |
+|---|---|
+| `pull_request`, repository `on` in `.l9/pr-test-scope.json` | the final test phase with `PYTEST_ADDOPTS=@<argsfile>` (appended to any existing value): every unaffected test file `--ignore`d and `--deselect`ed, and `--no-cov` when the repository uses pytest-cov; or no test phase at all when nothing is affected (`scope: no affected tests`) |
+| `pull_request`, repository `shadow` | the test phase exactly as before; the step summary says what `on` would have done (`would run N of M test file(s)`) |
+| repository `off` or unlisted, `kill_switch: true` | exactly as before; the scope tool does not run |
+| `merge_group`, `push` (the promotion canary's push context included), `schedule`, `workflow_dispatch` | exactly as before |
+
+Only the consumer's final test phase is touched, and only a V2 contract's
+(`run_v2`); `setup`, `validate` and `check` never see the variable, and it is
+restored after the phase.
+
+### What a change affects (`tools/pr_test_scope.py`)
+
+Standard library only, run as `python3 -I`, importing nothing from Core (like
+`tools/pr_expense_guard.py`). The change is `git diff --name-only
+--no-renames base...HEAD`: the base is the event payload's
+`pull_request.base.sha`, HEAD is the checked-out revision (GitHub's merge
+commit, whose first parent is the base, so the three-dot diff is exactly the
+change even in org-ci's two-commit checkout). Renames are split so a deleted
+module's importers are still found.
+
+A tracked `test_*.py` / `*_test.py` is selected when:
+
+- it is changed itself;
+- it transitively imports a changed `.py` module (a static `ast` import graph
+  over every tracked `.py`, module names relative to the repository root and to
+  `src/`; `import a.b`, `from a.b import c`, relative imports, a dotted module
+  name as a string literal; an import that names no module of the repository
+  matches by dotted suffix, so `sys.path`-style imports such as
+  `l9_repo.contract` reach `tools/l9_repo/contract.py`; importing a module also
+  depends on its parent packages' `__init__.py`);
+- a `conftest.py` in one of its directories does; or
+- one of its string literals names a changed file, by its repository path or
+  as its basename (`ACTION / "run.py"` names `.../run.py`).
+
+The whole suite runs (`full`) when any of these holds:
+
+- a changed `conftest.py`, `pyproject.toml`, `setup.cfg`, `setup.py`,
+  `pytest.ini`, `tox.ini`, `uv.lock`, `poetry.lock`, `requirements*.txt`,
+  `Makefile`, `Repo.mk`, any `*.mk` or `.python-version`, anywhere;
+- more than 300 changed paths;
+- a changed non-Python file no test names, other than a `docs/**/*.md`, which
+  selects only the tests that name it and nothing by itself;
+- a changed, test or conftest file `ast` cannot parse (any other unparseable
+  file is assumed to import every changed module);
+- no tracked test file, an unknown base, an unreadable diff, or any error.
+
+Every approximation selects more tests, never fewer.
+
+### Why both `--ignore` and `--deselect`
+
+`--ignore=<file>` stops a directory-collected file from being imported, but
+does not remove a file named on the command line, and consumer Makefiles name
+files explicitly (Cursor-Governance's `REPO_TEST_FAST_PATHS`).
+`--deselect=<file path>` removes those (a prefix match on the node id).
+`PYTEST_ADDOPTS` is read after the config file's `addopts` and before the
+command line, and `@argsfile` (pytest 8.2+, one argument per line) works
+inside it, so the list never meets an environment-size limit.
+
+### `--no-cov` only where pytest-cov is used
+
+`--no-cov` turns measurement off and lifts `--cov-fail-under`, but is a usage
+error where pytest-cov is not installed. It is added only when `--cov` appears
+in `Makefile`, `Repo.mk`, a `*.mk` at the root or in `ops/make`,
+`pyproject.toml`, `pytest.ini`, `setup.cfg` or `tox.ini`.
+
+### A scope that misfires runs the whole phase
+
+pytest exits 5 ("no tests ran") when every test of one call is deselected, as
+when a Makefile's explicit paths hold no affected test. A scoped phase that
+fails with that, with `N deselected in` as its result, with `unrecognized
+arguments`, or with pytest not reading `@argsfile` (older than 8.2) runs again
+unscoped, and that run decides. Any other failure of the scoped phase is the
+phase's failure: those tests are affected and failed. A budget overrun
+(`pr_test_budget_seconds`) is never retried.
+
+### Rollout
+
+`.l9/pr-test-scope.json` (`l9.pr-test-scope/v1`) is Core's, read from the
+pinned action's own checkout: a `kill_switch` and, per repository, `mode`
+(`off`, `shadow`, `on`). A repository not listed is `off`; a malformed policy
+is the whole phase, with a summary line. Consumers declare nothing. Move a
+repository to `on` after its `shadow` lines agree with what its changes
+should run.
+
+## Consequences
+
+- A pull request no longer runs the consumer's coverage floor; the nightly
+  full suite does.
+- A test that reaches code only dynamically (a path built from pieces, a
+  plugin loaded by entry point) is not selected by a change to that code. The
+  nightly full suite and the unscoped `merge_group` run catch it before and
+  after merge.
+- Core's own `make test` is unittest, not pytest, and Core is not listed.

@@ -1,0 +1,351 @@
+"""PR-TEST-SCOPE: which of a consumer's pytest files a change can affect.
+
+Every case builds a real git repository: a base commit, then the change, and
+asks ``tools/pr_test_scope.py`` for the decision between the two.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "tools" / "pr_test_scope.py"
+
+
+def _load_tool():
+    spec = importlib.util.spec_from_file_location("l9_pr_test_scope", TOOL)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+scope = _load_tool()
+
+
+def _pytest_version() -> tuple[int, ...]:
+    try:
+        import pytest  # noqa: PLC0415
+    except ImportError:
+        return ()
+    return tuple(int(part) for part in pytest.__version__.split(".")[:2])
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+# A small consumer: a package, its tests, a conftest, data a test reads.
+BASE_FILES = {
+    "pkg/__init__.py": "",
+    "pkg/core.py": "def value():\n    return 1\n",
+    "pkg/helper.py": "from pkg.core import value\n\ndef double():\n"
+    "    return value() * 2\n",
+    "pkg/other.py": "def other():\n    return 3\n",
+    "pkg/sub/__init__.py": "",
+    "pkg/sub/leaf.py": "from ..core import value\n\ndef leaf():\n    return value()\n",
+    "tests/__init__.py": "",
+    "tests/test_helper.py": "from pkg.helper import double\n\n"
+    "def test_double():\n    assert double() == 2\n",
+    "tests/test_other.py": "from pkg.other import other\n\n"
+    "def test_other():\n    assert other() == 3\n",
+    "tests/test_leaf.py": "from pkg.sub import leaf\n\n"
+    "def test_leaf():\n    assert leaf.leaf() == 1\n",
+    "tests/test_data.py": "from pathlib import Path\n\n"
+    "DATA = Path(__file__).parent / 'data' / 'table.yaml'\n\n"
+    "def test_data():\n    assert DATA.read_text()\n",
+    "tests/data/table.yaml": "a: 1\n",
+    "integration/conftest.py": "from pkg.other import other\n",
+    "integration/test_flow.py": "def test_flow():\n    assert True\n",
+    "config/unread.yaml": "b: 2\n",
+    "docs/guide.md": "# Guide\n",
+    "Makefile": "test:\n\tpython -m pytest tests --cov=pkg\n",
+}
+
+
+class ScopeRepository:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.email", "test@example.invalid")
+        git(root, "config", "user.name", "test")
+        self.write(BASE_FILES)
+        self.base = self.commit("base")
+
+    def write(self, files: dict[str, str | None]) -> None:
+        for relative, text in files.items():
+            path = self.root / relative
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def commit(self, message: str) -> str:
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "--allow-empty", "-m", message)
+        return git(self.root, "rev-parse", "HEAD")
+
+    def change(self, files: dict[str, str | None]) -> dict[str, object]:
+        self.write(files)
+        head = self.commit("change")
+        return scope.run(self.root, self.base, head, self.root.parent / "out")
+
+
+class ScopeDecisionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "consumer"
+        self.root.mkdir()
+        self.repo = ScopeRepository(self.root)
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def test_changed_module_selects_its_transitive_importers_only(self) -> None:
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(
+            ["tests/test_helper.py", "tests/test_leaf.py"], decision["selected"]
+        )
+        self.assertIn("tests/test_other.py", decision["ignored"])
+        self.assertIn("integration/test_flow.py", decision["ignored"])
+        self.assertEqual(5, decision["total"])
+
+    def test_relative_import_reaches_the_changed_module(self) -> None:
+        decision = self.repo.change(
+            {
+                "pkg/sub/leaf.py": "from ..core import value\n\n"
+                "def leaf():\n    return value() + 0\n"
+            }
+        )
+        self.assertEqual(["tests/test_leaf.py"], decision["selected"])
+
+    def test_a_changed_test_file_selects_itself(self) -> None:
+        decision = self.repo.change(
+            {"tests/test_other.py": BASE_FILES["tests/test_other.py"] + "\n"}
+        )
+        self.assertEqual(["tests/test_other.py"], decision["selected"])
+
+    def test_conftest_importing_a_changed_module_selects_its_directory(self) -> None:
+        decision = self.repo.change({"pkg/other.py": "def other():\n    return 3\n\n"})
+        self.assertEqual(
+            ["integration/test_flow.py", "tests/test_other.py"], decision["selected"]
+        )
+
+    def test_conftest_change_runs_the_full_suite(self) -> None:
+        decision = self.repo.change({"integration/conftest.py": "import os\n"})
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("conftest.py", decision["reason"])
+
+    def test_lock_and_make_changes_run_the_full_suite(self) -> None:
+        for path in ("uv.lock", "requirements-dev.txt", "ops/make/test.mk", "Repo.mk"):
+            with self.subTest(path=path):
+                decision = self.repo.change({path: f"# {path}\n"})
+                self.assertEqual("full", decision["mode"])
+                self.assertIn(path, decision["reason"])
+
+    def test_yaml_named_by_a_test_selects_that_test(self) -> None:
+        decision = self.repo.change({"tests/data/table.yaml": "a: 2\n"})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(["tests/test_data.py"], decision["selected"])
+
+    def test_yaml_no_test_names_runs_the_full_suite(self) -> None:
+        decision = self.repo.change({"config/unread.yaml": "b: 3\n"})
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("config/unread.yaml", decision["reason"])
+
+    def test_docs_only_change_affects_no_test(self) -> None:
+        decision = self.repo.change({"docs/guide.md": "# Guide\n\nMore.\n"})
+        self.assertEqual("none", decision["mode"], decision["reason"])
+        self.assertEqual([], decision["selected"])
+        self.assertEqual("", decision["argsfile"])
+
+    def test_module_no_test_reaches_affects_no_test(self) -> None:
+        decision = self.repo.change({"pkg/lonely.py": "X = 1\n"})
+        self.assertEqual("none", decision["mode"], decision["reason"])
+
+    def test_deleted_module_selects_the_tests_that_still_import_it(self) -> None:
+        decision = self.repo.change({"pkg/other.py": None})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertIn("tests/test_other.py", decision["selected"])
+
+    def test_unparseable_changed_module_runs_the_full_suite(self) -> None:
+        decision = self.repo.change({"pkg/core.py": "def value(:\n"})
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("cannot parse", decision["reason"])
+
+    def test_unknown_base_runs_the_full_suite(self) -> None:
+        head = git(self.root, "rev-parse", "HEAD")
+        decision = scope.run(self.root, "0" * 40, head, self.root.parent / "out")
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("not in this clone", decision["reason"])
+
+    def test_an_option_shaped_revision_is_refused_before_git_sees_it(self) -> None:
+        head = git(self.root, "rev-parse", "HEAD")
+        for revision in ("--output=/tmp/x", "-c", "main", head[:12]):
+            decision = scope.run(self.root, revision, head, self.root.parent / "out")
+            self.assertEqual("full", decision["mode"], revision)
+            self.assertIn("not a full commit id or HEAD", decision["reason"])
+        decision = scope.run(
+            self.root, head, "--upload-pack=x", self.root.parent / "out"
+        )
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("not a full commit id or HEAD", decision["reason"])
+
+    def test_too_many_changed_paths_run_the_full_suite(self) -> None:
+        files = {f"data/item_{n}.txt": "x\n" for n in range(scope.MAX_CHANGED + 1)}
+        decision = self.repo.change(files)
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("more than", decision["reason"])
+
+    def test_argsfile_deselects_every_unselected_test_and_disables_coverage(
+        self,
+    ) -> None:
+        decision = self.repo.change({"pkg/other.py": "def other():\n    return 3\n\n"})
+        lines = Path(str(decision["argsfile"])).read_text(encoding="utf-8").splitlines()
+        self.assertTrue(decision["no_cov"])
+        self.assertEqual("--no-cov", lines[-1])
+        for path in decision["ignored"]:
+            self.assertIn(f"--deselect={path}", lines)
+            self.assertIn(f"--ignore={(self.root.resolve() / path).as_posix()}", lines)
+        for path in decision["selected"]:
+            self.assertFalse(any(path in line for line in lines))
+
+    def test_no_cov_only_when_the_repository_uses_pytest_cov(self) -> None:
+        self.repo.write({"Makefile": "test:\n\tpython -m pytest tests\n"})
+        self.repo.base = self.repo.commit("no coverage")
+        decision = self.repo.change({"pkg/other.py": "def other():\n    return 3\n\n"})
+        self.assertFalse(decision["no_cov"])
+        lines = Path(str(decision["argsfile"])).read_text(encoding="utf-8").splitlines()
+        self.assertNotIn("--no-cov", lines)
+
+    def test_an_internal_error_is_the_full_suite(self) -> None:
+        original = scope.decide
+        scope.decide = lambda *_: 1 / 0
+        try:
+            decision = scope.run(self.root, self.repo.base, "HEAD", self.root)
+        finally:
+            scope.decide = original
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("ZeroDivisionError", decision["reason"])
+
+    def test_cli_prints_one_json_decision_under_isolated_python(self) -> None:
+        self.repo.write({"pkg/core.py": "def value():\n    return 1\n\n"})
+        head = self.repo.commit("change")
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(TOOL),
+                "--workspace",
+                str(self.root),
+                "--base",
+                self.repo.base,
+                "--head",
+                head,
+                "--output-dir",
+                str(self.root.parent / "cli"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        decision = json.loads(completed.stdout)
+        self.assertEqual("scoped", decision["mode"])
+        self.assertTrue(Path(decision["argsfile"]).is_file())
+
+
+# pytest is not part of Core's own unittest environment (requirements-ci.txt);
+# the end-to-end case needs a pytest that reads @argsfile (>= 8.2). Where it
+# is absent the decision tests above still cover the argsfile's content.
+@unittest.skipUnless(
+    _pytest_version() >= (8, 2), "needs pytest >= 8.2 (@argsfile) on this runner"
+)
+class ScopedPytestEndToEndTests(unittest.TestCase):
+    """The argsfile, through PYTEST_ADDOPTS, scopes a real pytest run."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "consumer"
+        self.root.mkdir()
+        self.repo = ScopeRepository(self.root)
+        self.repo.write({"Makefile": "test:\n\tpython -m pytest tests\n"})
+        self.repo.base = self.repo.commit("no coverage")
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def pytest(self, argsfile: str, *paths: str) -> subprocess.CompletedProcess[str]:
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("PYTEST_")
+        }
+        env["PYTEST_ADDOPTS"] = f"@{argsfile}"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-o",
+                "addopts=",
+                *paths,
+            ],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+
+    def test_explicitly_listed_unselected_files_are_deselected(self) -> None:
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        # The Makefile style that defeats --ignore: every file named on the
+        # command line.
+        result = self.pytest(
+            str(decision["argsfile"]),
+            "tests/test_helper.py",
+            "tests/test_other.py",
+            "tests/test_leaf.py",
+            "tests/test_data.py",
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("2 passed", result.stdout)
+        self.assertIn("2 deselected", result.stdout)
+
+    def test_directory_collection_skips_unselected_files(self) -> None:
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
+        result = self.pytest(str(decision["argsfile"]), "tests", "integration")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("2 passed", result.stdout)
+        self.assertNotIn("failed", result.stdout)
+
+    def test_a_call_whose_every_file_is_deselected_reports_no_tests_ran(
+        self,
+    ) -> None:
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
+        result = self.pytest(str(decision["argsfile"]), "tests/test_other.py")
+        # pytest exit 5; run.py recognises this tail and reruns unscoped.
+        self.assertEqual(5, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"\b1 deselected in [0-9.]+s")
+
+
+if __name__ == "__main__":
+    unittest.main()
