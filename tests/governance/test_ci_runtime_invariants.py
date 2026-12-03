@@ -414,17 +414,12 @@ class RuntimeInvariantWitnessTests(unittest.TestCase):
                 "permissions:\n  contents: read\n", "permissions: write-all\n", 1
             ),
             "vendor token": text.replace(token, "${{ secrets.SONAR_TOKEN }}", 1),
-            # Placed before the permissions key so a job with a second scope
-            # (codeql: actions: read) stays valid YAML and is widened too.
             "inherited secrets": text.replace(
                 job_permissions, "    secrets: inherit\n" + job_permissions
             ),
-            "actions read beyond the CodeQL job": text.replace(
+            # No job holds actions: read, the CodeQL job included (AGENTS.md §60).
+            "actions read on a job": text.replace(
                 job_permissions, job_permissions + "      actions: read\n"
-            ),
-            "actions write on the CodeQL job": text.replace(
-                "      contents: read\n      actions: read\n",
-                "      contents: read\n      actions: write\n",
             ),
         }
         for name, mutated in cases.items():

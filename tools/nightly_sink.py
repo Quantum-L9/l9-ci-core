@@ -2124,8 +2124,13 @@ CODEQL_JOB = "codeql"
 CODEQL_STEPS = ("codeql_scope", "codeql_install", "codeql_analyze")
 
 
-#: org-ci.yml's CI-CLASS gate on a CodeQL step; a night runs it unconditionally.
-CODEQL_CLASS_GATE = "        if: steps.pr_class.outputs.codeql != 'short'\n"
+#: org-ci.yml's CI-CLASS gate on a CodeQL step, with whatever condition follows
+#: it (the install and analyze steps also need a language in scope, AGENTS.md
+#: §60). A night drops the class gate and keeps the rest.
+CODEQL_CLASS_GATE = re.compile(
+    r"(?m)^        if: steps\.pr_class\.outputs\.codeql != 'short'"
+    r"(?: && (?P<rest>[^\n]+))?\n"
+)
 
 
 def codeql_steps(org_ci: str) -> str:
@@ -2155,9 +2160,13 @@ def codeql_steps(org_ci: str) -> str:
         text = found[0].rstrip("\n") + "\n"
         # A night has no change to classify (CI-CLASS, AGENTS.md §59): the
         # pull-request short-circuit is dropped and the step always runs.
-        if text.count(CODEQL_CLASS_GATE) > 1:
+        gates = CODEQL_CLASS_GATE.findall(text)
+        if len(gates) > 1:
             raise SinkError(f"the CodeQL {identifier!r} step repeats its class gate")
-        text = text.replace(CODEQL_CLASS_GATE, "")
+        condition = "!cancelled()"
+        if gates and gates[0]:
+            condition += " && " + gates[0]
+        text = CODEQL_CLASS_GATE.sub("", text)
         name = re.match(r"      - name: [^\n]+\n", text)
         if name is None:
             raise SinkError(
@@ -2165,7 +2174,7 @@ def codeql_steps(org_ci: str) -> str:
             )
         chosen.append(
             text[: name.end()]
-            + "        if: ${{ !cancelled() }}\n"
+            + f"        if: ${{{{ {condition} }}}}\n"
             + text[name.end() :]
         )
     text = "".join(chosen)

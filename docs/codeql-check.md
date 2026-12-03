@@ -20,7 +20,7 @@ proposed at error / high and above.
 
 | Where | What CodeQL judges | Outcome |
 |---|---|---|
-| `org-ci.yml` job `codeql` (`CodeQL`), pull request / merge group / default-branch push | the evaluated revision **and** the event's base, analyzed with the same CodeQL; only results the base does not have | a new result at level `error`, or with security severity 7.0 (high) or above, fails the check, annotated at file and line; any other new result is a warning |
+| `org-ci.yml` job `codeql` (`CodeQL`), pull request / merge group / default-branch push | the evaluated revision only, for the languages whose files the change adds or modifies; only results located on the lines the change adds or modifies (amended 2026-12-03, below) | a result on a changed line at level `error`, or with security severity 7.0 (high) or above, fails the check, annotated at file and line; any other result on a changed line is a warning; results elsewhere are left to the nightly run |
 | … any other event (dispatch, the promotion canary) | the whole tree, no base | nothing is new: the summary reports the count and the check passes |
 | `nightly-sink.yml` | the whole default branch | SARIF to code scanning, one category per language (`l9-central/codeql-<language>/`), counted by the nightly ratchet |
 
@@ -34,7 +34,7 @@ proposed at error / high and above.
   uploads and does not use `codeql-action`. It runs the CodeQL CLI from the
   official bundle (`codeql-bundle-v2.27.5`, `codeql-bundle-linux64.tar.zst`,
   sha256 `141e6eb4…92edf0`), checksum-verified like gitleaks.
-- **Only new results.** Both revisions are analyzed with build-mode none and
+- **Only new results** (superseded 2026-12-03, below). Both revisions were analyzed with build-mode none and
   `codeql/<language>-queries:codeql-suites/<language>-security-extended.qls`.
   A head result is new when the base has no result with the same rule, path
   and `partialFingerprints.primaryLocationLineHash` (the CLI's own line
@@ -110,11 +110,30 @@ repository.
 
 ## Consequences
 
-- A pull request runs CodeQL twice (base and head). Measured on Core with the
-  pinned bundle: python 18 s create + 19 s analyze, actions 5 s + 13 s per
-  side.
+- A pull request runs CodeQL once, on the head, for the languages it touches
+  (until 2026-12-03 it ran twice, base and head: on Cursor-Governance #1325 the
+  base took 211 s of a 424 s analyse step).
 - The promotion canary runs the check as a sibling of every leg (no base:
   whole tree, no verdict failure), so a Core change that breaks the job on a
   canary repository is a regression.
 - Code scanning keeps no pull-request alerts from this check; the record of
   existing alerts is the nightly category.
+
+## Amendment: head only, changed lines (2026-12-03)
+
+Operator decision: "drop the base from PRs entirely". AGENTS.md §60.
+
+- **No base.** The check analyses only the evaluated revision. A result is
+  judged when its region (`startLine`..`endLine`, 1-based, inclusive) overlaps
+  a line the change adds or modifies (`git diff --unified=0 -M
+  --diff-filter=AMR <base> HEAD`); its URI is matched after percent-decoding.
+  Deleted lines and pure renames record no line. Nothing else is judged, so a
+  base result cannot be misattributed and no baseline is trusted.
+- **Only touched languages.** A language is analysed only when git tracks its
+  files and the change adds, modifies or renames one of them. A change that
+  touches none installs no bundle and passes.
+- **The known gap.** A change in one file that produces a result reported in
+  another, untouched file is not judged on the pull request. The nightly full
+  run (`nightly-sink.yml`) reports it the next morning.
+- **Permissions.** The job holds `contents: read` only; the `actions: read` of
+  CODEQL-BASE-REUSE and `tools/codeql_base_reuse.py` are removed.

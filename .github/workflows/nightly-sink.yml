@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 99ca198b6ee3f26a007014912165a7ef88367fc3bbf20824079a9243c8dad8ce
+# and issues: write. Analyze steps digest: 40a317ea801c4463af74899299f8c10623d499601a0815be5c185de0b8ead9e9
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1575,17 +1575,20 @@ jobs:
   # CodeQL is one org-wide check (operator, 2026-11-21; docs/codeql-check.md),
   # replacing per-repository CodeQL workflows and default setup. Read-only,
   # like every pull-request job here (L9-CI-CORE-005): nothing is uploaded on
-  # a pull request. The languages the revision contains are analyzed, always
-  # including `actions`, with build-mode none and the security-extended suite,
-  # once at the evaluated revision and once at the event's base; only results
-  # the base does not have are judged (rule, path and CodeQL's own
-  # primaryLocationLineHash), and a new result at error level or security
-  # severity high or above fails the check. An event with no base (a
-  # dispatch, the nightly sink, the promotion canary) has nothing new: it
-  # reports what it found and passes. The nightly sink runs the same steps on
-  # the whole default branch and sends the SARIF to code scanning.
+  # a pull request. Head only, changed lines (operator, 2026-12-03; AGENTS.md
+  # §60): an event with a base (pull request, merge group, default-branch push)
+  # analyses only the evaluated revision, only for the languages whose files the
+  # change adds or modifies (`actions` for workflow or action files), with
+  # build-mode none and the security-extended suite, and judges only results
+  # located on lines the change adds or modifies: one at error level or security
+  # severity high or above fails the check; any other is a warning. No base is
+  # analysed. A finding the change causes on a line it does not touch is the
+  # nightly sink's to report. An event with no base (a dispatch, the nightly
+  # sink, the promotion canary) analyses every language on the whole tree,
+  # reports what it found and passes. The nightly sink runs the same steps and
+  # sends the SARIF to code scanning.
       # --- org-ci.yml's CodeQL check, whole tree (generated) ---
-      - name: Resolve CodeQL's languages and base
+      - name: Resolve CodeQL's languages, base and changed lines
         if: ${{ !cancelled() }}
         id: codeql_scope
         env:
@@ -1595,22 +1598,6 @@ jobs:
           PUSH_BEFORE: ""
         run: |
           set -euo pipefail
-          # Languages CodeQL analyzes without a build (build-mode none), by the
-          # files git tracks at the evaluated revision. `actions` runs in every
-          # repository with a workflow or action file, which is every governed
-          # one (org-ci reaches them through a workflow); CodeQL refuses a
-          # database for a language with no source, so a repository without
-          # one has no Actions code to scan.
-          languages=""
-          tracked="$(git ls-files)"
-          has() { grep -Eqi "$1" <<< "${tracked}"; }
-          if has '(^|/)\.github/workflows/[^/]+\.ya?ml$|(^|/)action\.ya?ml$'; then languages="actions"; fi
-          if has '\.py$'; then languages="${languages} python"; fi
-          if has '\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$'; then languages="${languages} javascript"; fi
-          if has '\.rb$'; then languages="${languages} ruby"; fi
-          if has '\.java$'; then languages="${languages} java"; fi
-          if has '\.cs$'; then languages="${languages} csharp"; fi
-          if has '\.rs$'; then languages="${languages} rust"; fi
           case "${EVENT_NAME}" in
             pull_request|pull_request_target) base="${PR_BASE}" ;;
             merge_group) base="${MERGE_GROUP_BASE}" ;;
@@ -1619,18 +1606,73 @@ jobs:
           esac
           if [[ "${base}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${base//0/}" ]; then
             if ! git cat-file -e "${base}^{commit}" 2> /dev/null; then
-              echo "::error title=CodeQL::the event's base ${base} is not in this clone; the check cannot tell what is new"
+              echo "::error title=CodeQL::the event's base ${base} is not in this clone; the check cannot tell what the change brings in"
               exit 1
             fi
           else
             base=""
           fi
+          # Languages CodeQL analyzes without a build (build-mode none), by the
+          # files git tracks at the evaluated revision. `actions` runs in every
+          # repository with a workflow or action file; CodeQL refuses a
+          # database for a language with no source. With a base, a language is
+          # analysed only when the change adds, modifies or renames one of its
+          # files: a change that touches no Python file skips the Python pass.
+          tracked="$(git ls-files)"
+          changed=""
+          if [ -n "${base}" ]; then
+            changed="$(git -c core.quotePath=false diff --name-only -M --diff-filter=AMR "${base}" HEAD)"
+          fi
+          languages=""
+          for entry in \
+            'actions=(^|/)\.github/workflows/[^/]+\.ya?ml$|(^|/)action\.ya?ml$' \
+            'python=\.py$' \
+            'javascript=\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$' \
+            'ruby=\.rb$' \
+            'java=\.java$' \
+            'csharp=\.cs$' \
+            'rust=\.rs$'; do
+            language="${entry%%=*}"
+            pattern="${entry#*=}"
+            grep -Eqi "${pattern}" <<< "${tracked}" || continue
+            if [ -n "${base}" ] && ! grep -Eqi "${pattern}" <<< "${changed}"; then
+              continue
+            fi
+            languages="${languages} ${language}"
+          done
           languages="${languages# }"
+          # The lines the change adds or modifies, per file: the only lines the
+          # verdict judges. Written for every event with a base.
+          lines="${RUNNER_TEMP}/codeql-changed-lines.json"
+          rm -f "${lines}"
+          if [ -n "${base}" ]; then
+            git -c core.quotePath=false diff --unified=0 --no-color --no-ext-diff -M \
+              --diff-filter=AMR "${base}" HEAD \
+              | python3 -I -c '
+          import json, re, sys
+          hunk = re.compile(r"^@{2} -\S+ \+(\d+)(?:,(\d+))? @{2}")
+          changed, path = {}, None
+          for line in sys.stdin:
+              if line.startswith("+++ "):
+                  name = line[4:].rstrip("\n")
+                  if name.startswith("\"") and name.endswith("\""):
+                      name = name[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+                  path = name[2:] if name.startswith("b/") else None
+                  continue
+              match = hunk.match(line)
+              if match and path is not None:
+                  start, count = int(match.group(1)), int(match.group(2) or 1)
+                  if count:
+                      changed.setdefault(path, []).append([start, start + count - 1])
+          json.dump(changed, open(sys.argv[1], "w", encoding="utf-8"), sort_keys=True)
+          ' "${lines}"
+            echo "lines=${lines}" >> "$GITHUB_OUTPUT"
+          fi
           echo "languages=${languages}" >> "$GITHUB_OUTPUT"
           echo "base=${base}" >> "$GITHUB_OUTPUT"
-          echo "CodeQL languages: ${languages}; base: ${base:-none (nothing is new)}"
+          echo "CodeQL languages: ${languages:-none}; base: ${base:-none (nothing is new)}"
       - name: Install CodeQL (checksum-pinned bundle)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.codeql_scope.outputs.languages != '' }}
         id: codeql_install
         run: |
           set -euo pipefail
@@ -1650,80 +1692,37 @@ jobs:
           "${RUNNER_TEMP}/codeql/codeql" version --format=terse
           echo "executable=${RUNNER_TEMP}/codeql/codeql" >> "$GITHUB_OUTPUT"
       - name: Analyze with CodeQL (security-extended)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.codeql_scope.outputs.languages != '' }}
         id: codeql_analyze
         env:
           CODEQL: ${{ steps.codeql_install.outputs.executable }}
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
-          BASE: ${{ steps.codeql_scope.outputs.base }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
-          # CODEQL-BASE-REUSE hand-off ("<language>:<run id>" lines), written
-          # only by the reuse step; absent means every base is analysed.
-          SOURCES=""
-          if [ -s "${RUNNER_TEMP}/codeql-base-reused" ]; then
-            SOURCES="$(cat -- "${RUNNER_TEMP}/codeql-base-reused")"
-          fi
-          reused() {
-            local language="$1"
-            [[ " ${SOURCES//$'\n'/ } " == *" ${language}:"* ]] && [ -s "${out}/base-${language}.sarif" ]
-          }
-          sides=("head=${PWD}")
-          if [ -n "${BASE}" ]; then
-            pending=""
-            for language in ${LANGUAGES}; do reused "${language}" || pending="${pending} ${language}"; done
-            if [ -n "${pending}" ]; then
-              git worktree add --detach "${RUNNER_TEMP}/codeql-base" "${BASE}" > /dev/null
-              sides+=("base=${RUNNER_TEMP}/codeql-base")
+          # The evaluated revision only: no base is analysed (AGENTS.md §60).
+          for language in ${LANGUAGES}; do
+            db="${RUNNER_TEMP}/codeql-db/head-${language}"
+            status=0
+            "${CODEQL}" database create "${db}" --language="${language}" \
+              --build-mode=none --source-root="${PWD}" --threads=0 --overwrite > /dev/null || status=$?
+            if [ "${status}" -eq 32 ]; then
+              # CodeQL's "no source code seen" exit: nothing to analyse.
+              echo "CodeQL head ${language}: no source; no results"
+              printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[]}},"results":[]}]}\n' \
+                > "${out}/head-${language}.sarif"
+              continue
+            elif [ "${status}" -ne 0 ]; then
+              echo "::error title=CodeQL::database create for ${language} exited ${status}"
+              exit "${status}"
             fi
-          fi
-          for side in "${sides[@]}"; do
-            name="${side%%=*}"
-            root="${side#*=}"
-            for language in ${LANGUAGES}; do
-              if [ "${name}" = "base" ] && reused "${language}"; then
-                echo "CodeQL base ${language}: reused (verified)"
-                continue
-              fi
-              db="${RUNNER_TEMP}/codeql-db/${name}-${language}"
-              status=0
-              "${CODEQL}" database create "${db}" --language="${language}" \
-                --build-mode=none --source-root="${root}" --threads=0 --overwrite > /dev/null || status=$?
-              if [ "${status}" -eq 32 ]; then
-                # CodeQL's "no source code seen" exit: the language has no code
-                # on this side (a pull request adds the language): no results.
-                echo "CodeQL ${name} ${language}: no source on this side; no results"
-                printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[]}},"results":[]}]}\n' \
-                  > "${out}/${name}-${language}.sarif"
-                continue
-              elif [ "${status}" -ne 0 ]; then
-                echo "::error title=CodeQL::database create for ${language} (${name}) exited ${status}"
-                exit "${status}"
-              fi
-              "${CODEQL}" database analyze "${db}" \
-                "codeql/${language}-queries:codeql-suites/${language}-security-extended.qls" \
-                --format=sarif-latest --sarif-category="/language:${language}" \
-                --output="${out}/${name}-${language}.sarif" --threads=0 > /dev/null
-              echo "CodeQL ${name} ${language}: analyzed"
-            done
+            "${CODEQL}" database analyze "${db}" \
+              "codeql/${language}-queries:codeql-suites/${language}-security-extended.qls" \
+              --format=sarif-latest --sarif-category="/language:${language}" \
+              --output="${out}/head-${language}.sarif" --threads=0 > /dev/null
+            echo "CodeQL head ${language}: analyzed"
           done
-          if [ -n "${BASE}" ]; then
-            for language in ${LANGUAGES}; do
-              if reused "${language}"; then
-                run=""
-                for pair in ${SOURCES}; do
-                  if [ "${pair%%:*}" = "${language}" ]; then run="${pair#*:}"; fi
-                done
-                echo "- CodeQL ${language} base: reused from run ${run:-unknown}" >> "$GITHUB_STEP_SUMMARY"
-              else
-                echo "- CodeQL ${language} base: analysed" >> "$GITHUB_STEP_SUMMARY"
-              fi
-            done
-          else
-            echo "- CodeQL base: none for this event" >> "$GITHUB_STEP_SUMMARY"
-          fi
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
 
       # --- org-ci.yml's actionlint check, every workflow (generated) ---
