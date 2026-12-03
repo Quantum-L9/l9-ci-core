@@ -1,0 +1,9 @@
+{
+	"schema": "l9.pr-test-scope/v1",
+	"kill_switch": false,
+	"repositories": {
+		"Quantum-L9/Cursor-Governance": {
+			"mode": "shadow"
+		}
+	}
+}
