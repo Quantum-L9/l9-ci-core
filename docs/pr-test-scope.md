@@ -17,7 +17,8 @@ runs nightly (`nightly-full-suite.yml`, a separate change). Shipped in
 
 ## Why
 
-`Analyze (central Core)` runs the consumer's `make setup validate check
+The required check (`.l9/org-runtime-contract.yaml`
+`entrypoint.required_check.name`) runs the consumer's `make setup validate check
 test-fast` (make-v2) or `... test` (make-v1). pytest is nearly all of it:
 Cursor-Governance ran 7,282 tests with coverage in 6 m 03 s of a 6 m 16 s
 step, for every pull request, whatever it changed.
