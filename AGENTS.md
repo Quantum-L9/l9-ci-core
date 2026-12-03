@@ -2410,3 +2410,34 @@ should NOT be treated equal".
   The nightly sink runs CodeQL without the class gate.
 
 Tests: `tests/workflows/test_pr_class.py`.
+
+## 60. CodeQL on a change: head only, changed lines, touched languages (2026-12-03) — amends §59 and docs/codeql-check.md
+
+Operator direction (2026-12-03): "drop the base from PRs entirely … judge only
+the PR's own lines … scan only languages the PR touches". The base analysis
+was half of the CodeQL job's time (Cursor-Governance #1325: 211 s of 424 s),
+and base reuse rarely hit because consumers run no org-ci on default-branch
+push.
+
+- **Head only.** With a base (pull request, merge group, default-branch push)
+  the `codeql` job analyses the evaluated revision and nothing else.
+- **Changed lines.** `codeql_scope` records, per file, the line spans the
+  change adds or modifies (`git diff --unified=0 -M --diff-filter=AMR`).
+  `codeql_verdict` judges only results whose region overlaps one; at level
+  `error` or security severity 7.0 or above they fail the check. Results
+  elsewhere are counted in the summary and left to the nightly run. Unrecorded
+  lines with a base fail closed.
+- **Touched languages.** A language is analysed only when the change adds,
+  modifies or renames a file of it. A change touching none skips install and
+  analysis and passes. Without a base (dispatch, the canary, the nightly sink)
+  every tracked language is analysed, as before.
+- **Accepted gap.** A change in one file producing a result in another,
+  untouched file passes the pull request; the nightly full scan reports it.
+- **Permissions.** CODEQL-BASE-REUSE is retired: `tools/codeql_base_reuse.py`
+  and its fixture are deleted, the job and the default-branch push caller hold
+  `contents: read` only, and `JOB_READ_ONLY_PERMISSIONS` is empty.
+- **Renders.** `nightly-sink.yml` drops the CI-CLASS gate and keeps the
+  language condition; `promotion-canary.yml` is re-rendered.
+
+Tests: `tests/workflows/test_org_ci_codeql_job.py`,
+`tests/tools/test_nightly_sink.py`, `tests/governance/test_ci_runtime_invariants.py`.

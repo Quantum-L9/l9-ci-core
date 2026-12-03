@@ -1149,7 +1149,15 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(step=identifier):
                 [inlined] = [s for s in steps if s.get("id") == identifier]
                 self.assertEqual(original[identifier]["run"], inlined["run"])
-                self.assertEqual("${{ !cancelled() }}", inlined["if"])
+                # The class gate is dropped; a step that also needs a language
+                # in scope keeps that condition (AGENTS.md §60).
+                expected = "${{ !cancelled() }}"
+                if identifier != "codeql_scope":
+                    expected = (
+                        "${{ !cancelled() && "
+                        "steps.codeql_scope.outputs.languages != '' }}"
+                    )
+                self.assertEqual(expected, inlined["if"])
         [scope] = [s for s in steps if s.get("id") == "codeql_scope"]
         self.assertEqual("nightly", scope["env"]["EVENT_NAME"])
         for key in ("PR_BASE", "MERGE_GROUP_BASE", "PUSH_BEFORE"):
