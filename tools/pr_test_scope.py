@@ -97,6 +97,8 @@ ARGSFILE_NAME = "l9-pr-test-scope.args"
 
 #: The only revisions the tool accepts: a full SHA-1 or SHA-256 object id, or HEAD.
 REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}|HEAD")
+#: What ``git rev-parse`` prints for a commit.
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class ScopeError(RuntimeError):
@@ -122,12 +124,30 @@ def _git(workspace: Path, *args: str) -> str:
         raise ScopeError(f"git {args[0]} printed a non-UTF-8 path") from None
 
 
-def _is_commit(workspace: Path, revision: str) -> bool:
+def _resolve_commit(workspace: Path, revision: str) -> str:
+    """The commit SHA ``revision`` names, as git prints it.
+
+    The revision comes from the command line, so it is never handed on as it
+    is (the pattern of ``tools/promotion_canary.py`` ``resolve_base``): it must
+    be a full object id or ``HEAD``, it is resolved with ``rev-parse --verify``
+    after ``--end-of-options``, and only the SHA git prints is used afterwards.
+    """
+    if not REVISION.fullmatch(revision):
+        raise ScopeError(f"revision {revision[:12]!r} is not a full commit id or HEAD")
     try:
-        _git(workspace, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}")
+        printed = _git(
+            workspace,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            f"{revision}^{{commit}}",
+        ).strip()
     except ScopeError:
-        return False
-    return True
+        raise ScopeError(f"revision {revision[:12]} is not in this clone") from None
+    if not COMMIT.fullmatch(printed):
+        raise ScopeError(f"revision {revision[:12]} does not name a commit")
+    return printed
 
 
 def changed_paths(workspace: Path, base: str, head: str) -> list[str]:
@@ -140,21 +160,13 @@ def changed_paths(workspace: Path, base: str, head: str) -> list[str]:
 
     if not base or not head:
         raise ScopeError("the base or head revision is not known")
-    for revision in (base, head):
-        # Revisions reach git as arguments; only a full object id or the
-        # literal HEAD is accepted, so no value can be read as a git option.
-        if not REVISION.fullmatch(revision):
-            raise ScopeError(
-                f"revision {revision[:12]!r} is not a full commit id or HEAD"
-            )
-    for revision in (base, head):
-        if not _is_commit(workspace, revision):
-            raise ScopeError(f"revision {revision[:12]} is not in this clone")
+    base_sha = _resolve_commit(workspace, base)
+    head_sha = _resolve_commit(workspace, head)
     try:
-        _git(workspace, "merge-base", base, head)
-        spec = f"{base}...{head}"
+        _git(workspace, "merge-base", base_sha, head_sha)
+        spec = f"{base_sha}...{head_sha}"
     except ScopeError:
-        spec = f"{base}..{head}"
+        spec = f"{base_sha}..{head_sha}"
     listing = _git(workspace, "diff", "--name-only", "--no-renames", "-z", spec, "--")
     return sorted({item for item in listing.split("\0") if item})
 
