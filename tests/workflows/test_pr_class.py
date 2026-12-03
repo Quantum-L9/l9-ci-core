@@ -863,6 +863,9 @@ class WorkflowTests(unittest.TestCase):
                     )
                     continue
                 expected = SHORT if name == "codeql" else LEAN
+                if step.get("id") in ("codeql_install", "codeql_analyze"):
+                    # They also need a language the change touches (AGENTS.md §60).
+                    expected += " && steps.codeql_scope.outputs.languages != ''"
                 self.assertEqual(expected, condition, (name, step.get("id")))
                 found.add(step.get("id"))
             self.assertEqual(gated.get(name, set()), found, name)
