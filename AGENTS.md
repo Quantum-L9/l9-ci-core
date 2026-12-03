@@ -2441,3 +2441,32 @@ push.
 
 Tests: `tests/workflows/test_org_ci_codeql_job.py`,
 `tests/tools/test_nightly_sink.py`, `tests/governance/test_ci_runtime_invariants.py`.
+
+## 61. The §16 pin advance to 6209f25: PR test scope reaches the fleet, Cursor-Governance on (2026-12-03)
+
+Operator instruction, verbatim: "advance the Core action pin and turn off
+shadow mode". Every current Core composite-action pin at
+`cf7b7ebac07f9bc26e73123e27ddc8cebb898858` advances to
+`6209f251d49b607f11ed08983f1ea17503274772`, the merge commit of #424
+(PR-TEST-SCOPE, `docs/pr-test-scope.md`) on `main`, by the §57 procedure:
+
+- **Rewritten:** `org-ci.yml` and `central-semgrep.yml`, by
+  `python3 tools/advance_core_action_pins.py --workflow <file> 6209f25…`;
+  `--check` passes on both and on `nightly-sink.yml`. The one `cf7b7eb` pin in
+  `analyze-semgrep.yml` (`install-semgrep`); its older pins stay, as in §56.
+- **Re-rendered:** `nightly-sink.yml` (`tools/nightly_sink.py render`) and
+  `promotion-canary.yml` (`tools/promotion_canary.py render`); the canary's
+  base leg keeps `main`'s `cf7b7eb` by design. The SDK default is unchanged
+  (`7de738e9`), and `tools/render_sdk_pins.py --check` passes.
+- **Tests that pin the current revision:** `PIN` in
+  `tests/workflows/test_org_repository_verification.py` and
+  `LOCKED_SEMGREP_ACTION` in `tests/workflows/test_workflow_toolchain_pins.py`.
+- **Activated:** the scoped pull-request test phase in
+  `run-repository-verification`. `.l9/pr-test-scope.json` turns
+  `Quantum-L9/Cursor-Governance` from `shadow` to `on`; every other
+  repository stays `off`. `merge_group`, push and the nightly full suite are
+  never scoped, and an unmappable change, a missing base or a tool failure runs
+  the whole suite.
+- **Rollback:** the same procedure back to `cf7b7eb`, or set
+  `kill_switch: true` (or the repository to `shadow`) in
+  `.l9/pr-test-scope.json` without moving a pin.

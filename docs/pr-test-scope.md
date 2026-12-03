@@ -119,3 +119,14 @@ should run.
   nightly full suite and the unscoped `merge_group` run catch it before and
   after merge.
 - Core's own `make test` is unittest, not pytest, and Core is not listed.
+
+## Amendment 2026-12-03: Cursor-Governance on, pins advanced
+
+Operator instruction, verbatim: "advance the Core action pin and turn off
+shadow mode". `.l9/pr-test-scope.json` sets `Quantum-L9/Cursor-Governance` to
+`on`, and the Core action pins in `org-ci.yml` (with the rendered copies in
+`nightly-sink.yml` and `promotion-canary.yml`) advance to `6209f25`, the merge
+of #424, so the scoped test phase reaches the fleet. Every other repository
+stays `off`. The fallbacks above are unchanged: an unmappable change, a missing
+base or a tool failure runs the whole suite, and `merge_group` and the nightly
+full suite always run it whole.
