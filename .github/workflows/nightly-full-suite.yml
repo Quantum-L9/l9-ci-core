@@ -38,7 +38,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
+      matrix: ${{ steps.scope.outputs.matrix }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
@@ -52,10 +52,27 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I tools/nightly_sink.py plan
+      # Core is make-v1, whose `test` is its frozen pull-request subset; its
+      # whole catalog (`test-deep`) already runs nightly in nightly-deep.yml.
+      - id: scope
+        name: Leave Core to nightly-deep.yml
+        env:
+          MATRIX: ${{ steps.plan.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          python3 -I -c '
+          import json, os
+          matrix = json.loads(os.environ["MATRIX"])
+          keep = [leg for leg in matrix["include"] if leg["repository"].lower() != "quantum-l9/l9-ci-core"]
+          print("legs:", [leg["repository"] for leg in keep])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("matrix=" + (json.dumps({"include": keep}) if keep else "") + "\n")
+          '
 
   suite:
     name: Full suite ${{ matrix.repository }}
     needs: plan
+    if: needs.plan.outputs.matrix != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -99,6 +116,8 @@ jobs:
           external-read-token: ${{ secrets.L9_EXTERNAL_READ_TOKEN }}
           event-name: schedule
           event-ref: refs/heads/${{ matrix.branch }}
+          # Verified under its own identity, not this Core run's.
+          repository: ${{ matrix.repository }}
 
       - name: Enforce the full suite
         if: always()

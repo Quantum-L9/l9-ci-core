@@ -76,6 +76,66 @@ class WiringTests(unittest.TestCase):
                 self.assertIs(False, step["with"]["persist-credentials"])
 
 
+class ScopeAndIdentityTests(unittest.TestCase):
+    def scope(self, include: list[dict[str, str]]) -> str:
+        [step] = [
+            s for s in workflow()["jobs"]["plan"]["steps"] if s.get("id") == "scope"
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp, "output")
+            output.touch()
+            completed = subprocess.run(
+                ["bash", "-c", step["run"]],
+                env={
+                    "PATH": os.environ["PATH"],
+                    "GITHUB_OUTPUT": str(output),
+                    "MATRIX": json.dumps({"include": include}),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            [line] = output.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(line.startswith("matrix="))
+        return line.removeprefix("matrix=")
+
+    def test_core_is_left_to_nightly_deep(self) -> None:
+        legs = [
+            {"repository": "Quantum-L9/Cursor-Governance"},
+            {"repository": "Quantum-L9/l9-ci-core"},
+        ]
+        self.assertEqual(
+            {"include": [{"repository": "Quantum-L9/Cursor-Governance"}]},
+            json.loads(self.scope(legs)),
+        )
+
+    def test_core_alone_plans_no_suite_job(self) -> None:
+        self.assertEqual("", self.scope([{"repository": "Quantum-L9/l9-ci-core"}]))
+        self.assertEqual(
+            "needs.plan.outputs.matrix != ''", workflow()["jobs"]["suite"]["if"]
+        )
+
+    def test_each_leg_is_verified_under_its_own_identity(self) -> None:
+        verify = suite_step("Run the whole suite (repository verification, schedule)")
+        self.assertEqual("${{ matrix.repository }}", verify["with"]["repository"])
+        action = yaml.safe_load(
+            (
+                ROOT
+                / ".github"
+                / "actions"
+                / "run-repository-verification"
+                / "action.yml"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertEqual("", action["inputs"]["repository"]["default"])
+        [step] = [s for s in action["runs"]["steps"] if s.get("id") == "verify"]
+        self.assertEqual(
+            "${{ inputs.repository || github.repository }}",
+            step["env"]["L9_REPOSITORY_IDENTITY"],
+        )
+
+
 class EnforceTests(unittest.TestCase):
     def enforce(
         self, status: str, *, sidecar: dict[str, Any] | None = None, tail: str = ""
