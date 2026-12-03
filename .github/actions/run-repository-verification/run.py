@@ -156,6 +156,7 @@ _YAML_SCALAR = re.compile(r"^(\s*)(- )?([A-Za-z_][A-Za-z0-9_]*):(?:\s+(.*?))?\s*
 # here, in the process that starts the consumer's commands, before any of them.
 EVENT_NAME_ENV = "L9_VERIFICATION_EVENT"
 EVENT_REF_ENV = "L9_VERIFICATION_REF"
+EVENT_REPOSITORY_ENV = "L9_VERIFICATION_REPOSITORY"
 EVENT_PUSH = "push"
 # ``schedule``: the nightly full suite (docs/nightly-full-suite.md). The same checked-out
 # commit and branch as ``push``, but not a judged event, so a make-v2 consumer
@@ -561,9 +562,14 @@ def apply_event_context(
     event = environ.get(EVENT_NAME_ENV, "").strip()
     environ.pop(EVENT_NAME_ENV, None)
     ref = environ.pop(EVENT_REF_ENV, "").strip()
+    # The repository the consumer's commands are told they run in. It never
+    # reaches enforcement, which callers resolve from the runner's repository.
+    stated = environ.pop(EVENT_REPOSITORY_ENV, "").strip()
     if not event:
-        if ref:
-            raise EventContextError(f"{EVENT_REF_ENV} is set without an event")
+        if ref or stated:
+            raise EventContextError(
+                f"{EVENT_REF_ENV} or {EVENT_REPOSITORY_ENV} is set without an event"
+            )
         return ""
     if event not in VERIFICATION_EVENTS:
         raise EventContextError(
@@ -572,6 +578,7 @@ def apply_event_context(
         )
     if not _BRANCH_REF.match(ref) or ".." in ref:
         raise EventContextError(f"{EVENT_REF_ENV} must be refs/heads/<branch>: {ref!r}")
+    repository = stated or repository
     if not _REPOSITORY_NAME.match(repository):
         raise EventContextError(
             f"repository identity is not owner/name: {repository!r}"

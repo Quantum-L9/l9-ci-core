@@ -116,9 +116,12 @@ class ScopeAndIdentityTests(unittest.TestCase):
             "needs.plan.outputs.matrix != ''", workflow()["jobs"]["suite"]["if"]
         )
 
-    def test_each_leg_is_verified_under_its_own_identity(self) -> None:
+    def test_each_leg_states_its_own_repository_without_selecting_enforcement(
+        self,
+    ) -> None:
         verify = suite_step("Run the whole suite (repository verification, schedule)")
-        self.assertEqual("${{ matrix.repository }}", verify["with"]["repository"])
+        self.assertEqual("${{ matrix.repository }}", verify["with"]["event-repository"])
+        self.assertNotIn("repository", verify["with"])
         action = yaml.safe_load(
             (
                 ROOT
@@ -128,10 +131,14 @@ class ScopeAndIdentityTests(unittest.TestCase):
                 / "action.yml"
             ).read_text(encoding="utf-8")
         )
-        self.assertEqual("", action["inputs"]["repository"]["default"])
+        self.assertEqual("", action["inputs"]["event-repository"]["default"])
         [step] = [s for s in action["runs"]["steps"] if s.get("id") == "verify"]
+        # Enforcement stays the runner's repository: no input selects it.
         self.assertEqual(
-            "${{ inputs.repository || github.repository }}",
+            "${{ inputs.event-repository }}", step["env"]["L9_VERIFICATION_REPOSITORY"]
+        )
+        self.assertEqual(
+            "${{ github.repository }}",
             step["env"]["L9_REPOSITORY_IDENTITY"],
         )
 

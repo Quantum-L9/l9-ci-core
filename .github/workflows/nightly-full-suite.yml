@@ -116,8 +116,9 @@ jobs:
           external-read-token: ${{ secrets.L9_EXTERNAL_READ_TOKEN }}
           event-name: schedule
           event-ref: refs/heads/${{ matrix.branch }}
-          # Verified under its own identity, not this Core run's.
-          repository: ${{ matrix.repository }}
+          # The consumer's commands see its own GITHUB_REPOSITORY, not this
+          # Core run's. Enforcement is never selected by an input.
+          event-repository: ${{ matrix.repository }}
 
       - name: Enforce the full suite
         if: always()

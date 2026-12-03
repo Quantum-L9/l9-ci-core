@@ -151,6 +151,38 @@ class ApplyEventContextTests(unittest.TestCase):
             json.loads(Path(environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8")),
         )
 
+    def test_a_stated_repository_names_the_checked_out_one(self) -> None:
+        repository(self.root)
+        environ = self.environ(
+            L9_VERIFICATION_EVENT="schedule",
+            L9_VERIFICATION_REF="refs/heads/main",
+            L9_VERIFICATION_REPOSITORY="Quantum-L9/Cursor-Governance",
+        )
+        runner.apply_event_context(self.root, "Quantum-L9/l9-ci-core", environ)
+        self.assertEqual("Quantum-L9/Cursor-Governance", environ["GITHUB_REPOSITORY"])
+        payload = json.loads(Path(environ["GITHUB_EVENT_PATH"]).read_text())
+        self.assertEqual(
+            {"full_name": "Quantum-L9/Cursor-Governance"}, payload["repository"]
+        )
+        self.assertNotIn("L9_VERIFICATION_REPOSITORY", environ)
+
+    def test_a_stated_repository_without_an_event_or_malformed_is_refused(self) -> None:
+        repository(self.root)
+        cases = {
+            "no event": {"L9_VERIFICATION_REPOSITORY": "Quantum-L9/x"},
+            "not owner/name": {
+                "L9_VERIFICATION_EVENT": "schedule",
+                "L9_VERIFICATION_REF": "refs/heads/main",
+                "L9_VERIFICATION_REPOSITORY": "x",
+            },
+        }
+        for name, extra in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(runner.EventContextError):
+                    runner.apply_event_context(
+                        self.root, "Quantum-L9/l9-ci-core", self.environ(**extra)
+                    )
+
     def test_schedule_runs_the_whole_test_phase_never_test_fast(self) -> None:
         self.assertEqual(
             ("setup", "validate", "check", "test"),
