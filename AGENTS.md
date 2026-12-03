@@ -2441,4 +2441,3 @@ push.
 
 Tests: `tests/workflows/test_org_ci_codeql_job.py`,
 `tests/tools/test_nightly_sink.py`, `tests/governance/test_ci_runtime_invariants.py`.
-
