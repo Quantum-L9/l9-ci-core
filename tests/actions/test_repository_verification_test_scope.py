@@ -300,15 +300,16 @@ class ScopeNotAppliedTests(ScopeWiringCase):
 
 
 class ShippedPolicyTests(unittest.TestCase):
-    def test_shipped_policy_is_valid_and_only_shadows_cursor_governance(self) -> None:
+    def test_shipped_policy_is_valid_and_scopes_only_cursor_governance(self) -> None:
+        # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertFalse(data["kill_switch"])
         self.assertEqual(
-            {"Quantum-L9/Cursor-Governance": {"mode": "shadow"}},
+            {"Quantum-L9/Cursor-Governance": {"mode": "on"}},
             data["repositories"],
         )
         self.assertEqual(
-            "shadow",
+            "on",
             runner.test_scope_mode("quantum-l9/cursor-governance", POLICY),
         )
         self.assertEqual("off", runner.test_scope_mode("Quantum-L9/Other", POLICY))

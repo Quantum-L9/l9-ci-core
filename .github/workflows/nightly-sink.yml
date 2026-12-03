@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 1787e1f095d50e71bd268a2cb8879b3ada09caca58785c4c3e33fc7116345e90
+# and issues: write. Analyze steps digest: 6bee5da5fd0e9066b6029504a0d5437ef6873b3768e9f592b9d6862b0df152fb
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -850,7 +850,7 @@ jobs:
           steps.biome_scope.outputs.applies == 'true'
           && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@6209f251d49b607f11ed08983f1ea17503274772
 
       - name: Run Biome check (advisory in the nightly sink)
         id: biome_check

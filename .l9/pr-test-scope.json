@@ -3,7 +3,7 @@
 	"kill_switch": false,
 	"repositories": {
 		"Quantum-L9/Cursor-Governance": {
-			"mode": "shadow"
+			"mode": "on"
 		}
 	}
 }

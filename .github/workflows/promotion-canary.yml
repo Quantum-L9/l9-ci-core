@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
+# worse. Head steps digest: fe39017680ee273d1995beea592665f7207422e9555464c745eb4afc2f74504a
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2521,7 +2521,7 @@ jobs:
           steps.biome__biome_scope.outputs.applies == 'true'
           && (steps.biome__biome_scope.outputs.scope == 'full' || steps.biome__biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@6209f251d49b607f11ed08983f1ea17503274772
 
       - name: Run Biome check (blocking)
         id: biome__biome_check
@@ -3003,7 +3003,7 @@ jobs:
       - id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@6209f251d49b607f11ed08983f1ea17503274772
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -3165,12 +3165,12 @@ jobs:
       - id: consumer
         name: Resolve optional consumer metadata
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@6209f251d49b607f11ed08983f1ea17503274772
 
       - id: gov
         name: Resolve central governance
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@6209f251d49b607f11ed08983f1ea17503274772
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -3248,7 +3248,7 @@ jobs:
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
         if: steps.pr_class.outputs.lean != 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@cf7b7ebac07f9bc26e73123e27ddc8cebb898858
+        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@6209f251d49b607f11ed08983f1ea17503274772
         with:
           workspace: .
           # AGENTS.md §27: held only by the registry snapshot and the composer
@@ -3446,7 +3446,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
+          DIGEST: fe39017680ee273d1995beea592665f7207422e9555464c745eb4afc2f74504a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4257,7 +4257,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
+          DIGEST: fe39017680ee273d1995beea592665f7207422e9555464c745eb4afc2f74504a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5078,7 +5078,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
+          DIGEST: fe39017680ee273d1995beea592665f7207422e9555464c745eb4afc2f74504a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
