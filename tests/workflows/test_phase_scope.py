@@ -95,6 +95,9 @@ EXPECTED_WORKFLOWS = {
     # by tools/nightly_sink.py; scans each declared repository's main as a
     # nightly event and publishes to its code scanning and one rolling issue.
     "nightly-sink.yml",
+    # The nightly full suite (docs/nightly-full-suite.md): each declared repository's main
+    # head verified as a `schedule` event, so its whole `test` phase runs.
+    "nightly-full-suite.yml",
     # Read-only attestation of the live GitHub control plane against
     # .l9/release-plane.yaml (organization required-workflow binding,
     # Core main protection, immutable releases). Core-only governance

@@ -156,7 +156,13 @@ _YAML_SCALAR = re.compile(r"^(\s*)(- )?([A-Za-z_][A-Za-z0-9_]*):(?:\s+(.*?))?\s*
 # here, in the process that starts the consumer's commands, before any of them.
 EVENT_NAME_ENV = "L9_VERIFICATION_EVENT"
 EVENT_REF_ENV = "L9_VERIFICATION_REF"
+EVENT_REPOSITORY_ENV = "L9_VERIFICATION_REPOSITORY"
 EVENT_PUSH = "push"
+# ``schedule``: the nightly full suite (docs/nightly-full-suite.md). The same checked-out
+# commit and branch as ``push``, but not a judged event, so a make-v2 consumer
+# runs its whole ``test`` phase, never ``test-fast``.
+EVENT_SCHEDULE = "schedule"
+VERIFICATION_EVENTS = (EVENT_PUSH, EVENT_SCHEDULE)
 _BRANCH_REF = re.compile(r"^refs/heads/[A-Za-z0-9._/-]+$")
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 ZERO_SHA = "0" * 40
@@ -543,26 +549,36 @@ def apply_event_context(
 ) -> str:
     """Set the GitHub context the consumer's commands inherit; return the event.
 
-    Nothing changes when EVENT_NAME_ENV is empty. ``push`` is the only event
-    that can be stated honestly for a checked-out commit: GITHUB_SHA is the
-    workspace HEAD, GITHUB_REF the declared branch, the pull_request-only
-    GITHUB_BASE_REF / GITHUB_HEAD_REF are cleared, and GITHUB_EVENT_PATH names
-    a push payload written for that commit, not the caller's event file.
+    Nothing changes when EVENT_NAME_ENV is empty. ``push`` and ``schedule``
+    are the events that can be stated honestly for a checked-out commit:
+    GITHUB_SHA is the workspace HEAD, GITHUB_REF the declared branch, the
+    pull_request-only GITHUB_BASE_REF / GITHUB_HEAD_REF are cleared, and
+    GITHUB_EVENT_PATH names a payload written for that commit, not the
+    caller's event file. ``schedule`` is the nightly full suite: the payload
+    also carries ``"schedule": "nightly"``, and the event is not judged, so a
+    make-v2 consumer runs its whole ``test`` phase.
     """
 
     event = environ.get(EVENT_NAME_ENV, "").strip()
     environ.pop(EVENT_NAME_ENV, None)
     ref = environ.pop(EVENT_REF_ENV, "").strip()
+    # The repository the consumer's commands are told they run in. It never
+    # reaches enforcement, which callers resolve from the runner's repository.
+    stated = environ.pop(EVENT_REPOSITORY_ENV, "").strip()
     if not event:
-        if ref:
-            raise EventContextError(f"{EVENT_REF_ENV} is set without an event")
+        if ref or stated:
+            raise EventContextError(
+                f"{EVENT_REF_ENV} or {EVENT_REPOSITORY_ENV} is set without an event"
+            )
         return ""
-    if event != EVENT_PUSH:
+    if event not in VERIFICATION_EVENTS:
         raise EventContextError(
-            f"unsupported verification event {event!r}; only {EVENT_PUSH!r}"
+            f"unsupported verification event {event!r}; only "
+            + " or ".join(repr(name) for name in VERIFICATION_EVENTS)
         )
     if not _BRANCH_REF.match(ref) or ".." in ref:
         raise EventContextError(f"{EVENT_REF_ENV} must be refs/heads/<branch>: {ref!r}")
+    repository = stated or repository
     if not _REPOSITORY_NAME.match(repository):
         raise EventContextError(
             f"repository identity is not owner/name: {repository!r}"
@@ -577,15 +593,19 @@ def apply_event_context(
         "after": head,
         "repository": {"full_name": repository},
     }
+    if event == EVENT_SCHEDULE:
+        payload["schedule"] = "nightly"
     handle, path = tempfile.mkstemp(
-        prefix="l9-push-event-", suffix=".json", dir=environ.get("RUNNER_TEMP") or None
+        prefix=f"l9-{event}-event-",
+        suffix=".json",
+        dir=environ.get("RUNNER_TEMP") or None,
     )
     with os.fdopen(handle, "w", encoding="utf-8") as stream:
         json.dump(payload, stream, sort_keys=True)
     branch = ref.removeprefix("refs/heads/")
     environ.update(
         {
-            "GITHUB_EVENT_NAME": EVENT_PUSH,
+            "GITHUB_EVENT_NAME": event,
             "GITHUB_EVENT_PATH": path,
             "GITHUB_SHA": head,
             "GITHUB_REF": ref,
@@ -596,8 +616,8 @@ def apply_event_context(
             "GITHUB_REPOSITORY": repository,
         }
     )
-    print(f"repository verification: event context push {branch}@{head[:12]}")
-    return EVENT_PUSH
+    print(f"repository verification: event context {event} {branch}@{head[:12]}")
+    return event
 
 
 def run_v1(workspace: Path) -> None:
