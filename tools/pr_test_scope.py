@@ -47,6 +47,7 @@ import ast
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -94,6 +95,9 @@ COVERAGE_FLAG = "--cov"
 
 ARGSFILE_NAME = "l9-pr-test-scope.args"
 
+#: The only revisions the tool accepts: a full SHA-1 or SHA-256 object id, or HEAD.
+REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}|HEAD")
+
 
 class ScopeError(RuntimeError):
     """The scope cannot be established; the caller runs the whole suite."""
@@ -136,6 +140,13 @@ def changed_paths(workspace: Path, base: str, head: str) -> list[str]:
 
     if not base or not head:
         raise ScopeError("the base or head revision is not known")
+    for revision in (base, head):
+        # Revisions reach git as arguments; only a full object id or the
+        # literal HEAD is accepted, so no value can be read as a git option.
+        if not REVISION.fullmatch(revision):
+            raise ScopeError(
+                f"revision {revision[:12]!r} is not a full commit id or HEAD"
+            )
     for revision in (base, head):
         if not _is_commit(workspace, revision):
             raise ScopeError(f"revision {revision[:12]} is not in this clone")

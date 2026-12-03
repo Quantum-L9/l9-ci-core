@@ -191,6 +191,18 @@ class ScopeDecisionTests(unittest.TestCase):
         self.assertEqual("full", decision["mode"])
         self.assertIn("not in this clone", decision["reason"])
 
+    def test_an_option_shaped_revision_is_refused_before_git_sees_it(self) -> None:
+        head = git(self.root, "rev-parse", "HEAD")
+        for revision in ("--output=/tmp/x", "-c", "main", head[:12]):
+            decision = scope.run(self.root, revision, head, self.root.parent / "out")
+            self.assertEqual("full", decision["mode"], revision)
+            self.assertIn("not a full commit id or HEAD", decision["reason"])
+        decision = scope.run(
+            self.root, head, "--upload-pack=x", self.root.parent / "out"
+        )
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("not a full commit id or HEAD", decision["reason"])
+
     def test_too_many_changed_paths_run_the_full_suite(self) -> None:
         files = {f"data/item_{n}.txt": "x\n" for n in range(scope.MAX_CHANGED + 1)}
         decision = self.repo.change(files)
