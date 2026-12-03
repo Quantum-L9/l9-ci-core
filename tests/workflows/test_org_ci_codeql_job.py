@@ -287,6 +287,15 @@ class ScopeTests(unittest.TestCase):
         )
         self.assertEqual({"app/x.py": [[2, 2], [5, 6]]}, values["changed"])
 
+    def test_an_added_line_starting_plus_plus_is_not_a_file_header(self) -> None:
+        # Git renders the added line "++ value" as "+++ value" inside a hunk.
+        values = self.scope(
+            {"app/x.py": "a\n++ value\nc\nd\nE\n"},
+            {},
+            before={"app/x.py": "a\nb\nc\nd\ne\n"},
+        )
+        self.assertEqual({"app/x.py": [[2, 2], [5, 5]]}, values["changed"])
+
     def test_a_deletion_records_no_line(self) -> None:
         values = self.scope(
             {"app/x.py": "a\nc\n"}, {}, before={"app/x.py": "a\nb\nc\n"}

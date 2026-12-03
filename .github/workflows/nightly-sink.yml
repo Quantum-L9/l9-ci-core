@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 40a317ea801c4463af74899299f8c10623d499601a0815be5c185de0b8ead9e9
+# and issues: write. Analyze steps digest: 1787e1f095d50e71bd268a2cb8879b3ada09caca58785c4c3e33fc7116345e90
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1651,15 +1651,22 @@ jobs:
               | python3 -I -c '
           import json, re, sys
           hunk = re.compile(r"^@{2} -\S+ \+(\d+)(?:,(\d+))? @{2}")
-          changed, path = {}, None
+          # A "+++ " line is the file header only between "diff --git" and the
+          # first hunk; inside a hunk it is an added line that starts "++ ".
+          changed, path, header = {}, None, False
           for line in sys.stdin:
-              if line.startswith("+++ "):
+              if line.startswith("diff --git "):
+                  path, header = None, True
+                  continue
+              if header and line.startswith("+++ "):
                   name = line[4:].rstrip("\n")
                   if name.startswith("\"") and name.endswith("\""):
                       name = name[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
                   path = name[2:] if name.startswith("b/") else None
                   continue
               match = hunk.match(line)
+              if match:
+                  header = False
               if match and path is not None:
                   start, count = int(match.group(1)), int(match.group(2) or 1)
                   if count:

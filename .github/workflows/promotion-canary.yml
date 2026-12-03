@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: afab63ea2db9f13f00cee0f369f2c0fd7dcca0aa31ddda30174418e8fad42cc9
+# worse. Head steps digest: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -1800,15 +1800,22 @@ jobs:
               | python3 -I -c '
           import json, re, sys
           hunk = re.compile(r"^@{2} -\S+ \+(\d+)(?:,(\d+))? @{2}")
-          changed, path = {}, None
+          # A "+++ " line is the file header only between "diff --git" and the
+          # first hunk; inside a hunk it is an added line that starts "++ ".
+          changed, path, header = {}, None, False
           for line in sys.stdin:
-              if line.startswith("+++ "):
+              if line.startswith("diff --git "):
+                  path, header = None, True
+                  continue
+              if header and line.startswith("+++ "):
                   name = line[4:].rstrip("\n")
                   if name.startswith("\"") and name.endswith("\""):
                       name = name[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
                   path = name[2:] if name.startswith("b/") else None
                   continue
               match = hunk.match(line)
+              if match:
+                  header = False
               if match and path is not None:
                   start, count = int(match.group(1)), int(match.group(2) or 1)
                   if count:
@@ -3439,7 +3446,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: afab63ea2db9f13f00cee0f369f2c0fd7dcca0aa31ddda30174418e8fad42cc9
+          DIGEST: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4250,7 +4257,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: afab63ea2db9f13f00cee0f369f2c0fd7dcca0aa31ddda30174418e8fad42cc9
+          DIGEST: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5071,7 +5078,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: afab63ea2db9f13f00cee0f369f2c0fd7dcca0aa31ddda30174418e8fad42cc9
+          DIGEST: b516ea96258a7fafb2ded54d19ab68022cb42c2d3187502288c563ad5e30543e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
