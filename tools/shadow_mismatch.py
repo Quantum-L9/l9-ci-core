@@ -109,6 +109,15 @@ OVERLAP = timedelta(days=1)
 #: ``OVERLAP`` plus the schedule's 6 h interval, so a run the next scan lists
 #: again is still in the window, never already folded.
 RETAIN_DAYS = 3
+#: The UTC timestamp form GitHub returns and this tool writes.
+UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _utc(stamp: str) -> datetime:
+    """A ``...Z`` timestamp as an aware datetime."""
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
 COUNTED = ("clean", "mismatch", "unknown")
 EXIT_DOCS = 10
 #: The back-read start: before Shadow opt-in 1 (#412), so every shadow run is
@@ -653,7 +662,7 @@ def _valid_aggregate(aggregate: object) -> bool:
 
 def _entry() -> dict[str, Any]:
     """An empty tally entry for one repository."""
-    return {verdict: 0 for verdict in VERDICTS} | {
+    return dict.fromkeys(VERDICTS, 0) | {
         "first": "",
         "last": "",
         "fallback_by_reason": {},
@@ -724,8 +733,7 @@ def fold(
     counted again.
     """
 
-    scan = datetime.fromisoformat(now.replace("Z", "+00:00"))
-    cutoff = (scan - timedelta(days=RETAIN_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff = (_utc(now) - timedelta(days=RETAIN_DAYS)).strftime(UTC_FORMAT)
     entries = {repo: _thaw(a) for repo, a in folded.items()}
     through = {repo: int(a["through"]) for repo, a in folded.items()}
     window: list[dict[str, Any]] = []
@@ -773,13 +781,44 @@ def tally(
 def _hours(first: str, last: str) -> float:
     if not first or not last:
         return 0.0
-    start = datetime.fromisoformat(first.replace("Z", "+00:00"))
-    end = datetime.fromisoformat(last.replace("Z", "+00:00"))
+    start = _utc(first)
+    end = _utc(last)
     return round((end - start).total_seconds() / 3600, 1)
 
 
 def _by_reason(by_reason: Mapping[str, int]) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(by_reason.items())) or "0"
+
+
+#: The tally row of a repository with no recorded run.
+EMPTY_COUNTS: Mapping[str, Any] = {
+    "docs": 0,
+    "docs_prs": 0,
+    "clean": 0,
+    "mismatch": 0,
+    "unknown": 0,
+    "hours": 0.0,
+    "not_docs": 0,
+    "superseded": 0,
+    "fallback": 0,
+    "fallback_by_reason": {},
+    "exit_met": False,
+    "first": "",
+    "last": "",
+}
+
+
+def _repository_row(repository: str, counts: Mapping[str, Any] | None) -> str:
+    """One repository's row of the summary table."""
+    c = counts or EMPTY_COUNTS
+    window = f"{c['hours']} ({c['first'] or '-'} → {c['last'] or '-'})"
+    return (
+        f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
+        f"**{c['mismatch']}** | "
+        f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
+        f"{_by_reason(c['fallback_by_reason'])} | "
+        f"{'met' if c['exit_met'] else 'not met'} |"
+    )
 
 
 def render(
@@ -808,30 +847,10 @@ def render(
         "| Exit criterion |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for repository in sorted(set(repositories) | set(counts)):
-        c = counts.get(repository) or {
-            "docs": 0,
-            "docs_prs": 0,
-            "clean": 0,
-            "mismatch": 0,
-            "unknown": 0,
-            "hours": 0.0,
-            "not_docs": 0,
-            "superseded": 0,
-            "fallback": 0,
-            "fallback_by_reason": {},
-            "exit_met": False,
-            "first": "",
-            "last": "",
-        }
-        window = f"{c['hours']} ({c['first'] or '-'} → {c['last'] or '-'})"
-        lines.append(
-            f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
-            f"**{c['mismatch']}** | "
-            f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
-            f"{_by_reason(c['fallback_by_reason'])} | "
-            f"{'met' if c['exit_met'] else 'not met'} |"
-        )
+    lines += [
+        _repository_row(repository, counts.get(repository))
+        for repository in sorted(set(repositories) | set(counts))
+    ]
     if folded_runs:
         lines += [
             "",
@@ -941,8 +960,8 @@ def run(
     folded = dict((previous or {}).get("folded") or {})
     start = since
     if previous and previous.get("scanned"):
-        rescan = datetime.fromisoformat(str(previous["scanned"]).replace("Z", "+00:00"))
-        start = max(since, (rescan - OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        rescan = _utc(str(previous["scanned"]))
+        start = max(since, (rescan - OVERLAP).strftime(UTC_FORMAT))
     known = {int(r["run"]) for r in kept}
     for repository in repositories:
         through = int((folded.get(repository) or {}).get("through", 0))
@@ -998,7 +1017,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             retrying(nightly_apply.http_transport(read_token, READ_PREFIX))
         )
         write = retrying(nightly_apply.http_transport(write_token, ISSUES_PREFIX))
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = datetime.now(timezone.utc).strftime(UTC_FORMAT)
         result = run(
             read,
             http_log_reader(read_token),

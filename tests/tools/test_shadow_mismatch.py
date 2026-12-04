@@ -1384,10 +1384,9 @@ class RetentionFoldTests(unittest.TestCase):
     def test_a_malformed_aggregate_fails_closed(self) -> None:
         for folded in ({REPO: {"counts": {"clean": -1}}}, [], {REPO: None}):
             snapshot = {"schema": counter.SNAPSHOT_SCHEMA, "runs": [], "folded": folded}
+            body = f"<!-- l9-shadow-snapshot {json.dumps(snapshot)} -->"
             with self.subTest(folded=folded), self.assertRaises(counter.CounterError):
-                counter.snapshot_of(
-                    f"<!-- l9-shadow-snapshot {json.dumps(snapshot)} -->"
-                )
+                counter.snapshot_of(body)
 
 
 if __name__ == "__main__":
