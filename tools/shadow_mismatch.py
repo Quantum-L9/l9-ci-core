@@ -29,8 +29,11 @@ and their logs, and records one verdict:
 * ``not_shadow``: a run whose class lines say ``off`` or ``on``; not listed.
 
 Records are kept in the rolling issue's snapshot, keyed by run id, so a run
-once read is never re-read and survives log retention. The tool changes no
-class and no mode: it only reads and reports.
+once read is never re-read and survives log retention. Records older than
+``RETAIN_DAYS`` are folded into a per-repository aggregate (snapshot v3) that
+keeps everything ``tally`` needs, so the snapshot stays inside one issue body
+and no count is lost. The tool changes no class and no mode: it only reads and
+reports.
 
     L9_SHADOW_READ_TOKEN=<actions: read, shadow repositories> \\
     L9_SHADOW_WRITE_TOKEN=<issues: write, l9-ci-core only> \\
@@ -88,7 +91,10 @@ EVENTS = ("pull_request", "merge_group")
 ISSUE_TITLE = "CI-CLASS shadow mismatch count"
 ISSUE_MARKER = "<!-- l9-shadow-mismatch -->"
 SNAPSHOT = re.compile(r"<!-- l9-shadow-snapshot (\{[^\n]*?\}) -->")
-SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v2"
+SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v3"
+#: A v2 snapshot holds every run and no aggregate: it is read as a v3 with
+#: nothing folded, so it converts losslessly on the first write.
+LEGACY_SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v2"
 #: A v1 snapshot predates class reasons and the ``fallback`` verdict
 #: (CI-CLASS-BASE-FETCH): its runs are read again from their logs, so a run a
 #: base fallback polluted is told apart from a true mismatch.
@@ -96,6 +102,13 @@ OLD_SNAPSHOT_SCHEMAS = frozenset({"l9.shadow-mismatch-snapshot/v1"})
 ISSUE_BODY_LIMIT = 65_536
 #: Runs still in progress at a scan, or created just before it, are read again.
 OVERLAP = timedelta(days=1)
+#: Per-run records are kept for runs created within this many days of the scan;
+#: older ones are folded into the snapshot's aggregate (``fold``). It bounds the
+#: snapshot, not the evidence: the exit criterion's window (``EXIT_HOURS``) is
+#: read from the aggregate's first/last, never cut to this. It must exceed
+#: ``OVERLAP`` plus the schedule's 6 h interval, so a run the next scan lists
+#: again is still in the window, never already folded.
+RETAIN_DAYS = 3
 COUNTED = ("clean", "mismatch", "unknown")
 EXIT_DOCS = 10
 #: The back-read start: before Shadow opt-in 1 (#412), so every shadow run is
@@ -563,13 +576,19 @@ def collect(
     repository: str,
     since: str,
     known: Iterable[int] = (),
+    folded_through: int = 0,
 ) -> list[dict[str, Any]]:
-    """A record for every run not already recorded."""
+    """A record for every run not already recorded.
+
+    ``folded_through`` is the repository aggregate's watermark: the largest
+    folded run id. A run id at or below it (any attempt of it) was recorded and
+    folded, or was never a shadow run, so it is not read again.
+    """
 
     seen = set(known)
     records = []
     for run in org_ci_runs(transport, repository, since):
-        if int(run["id"]) in seen:
+        if int(run["id"]) in seen or int(run["id"]) <= folded_through:
             continue
         jobs = run_jobs(transport, repository, int(run["id"]))
         logs = {int(job["id"]): read_log(repository, int(job["id"])) for job in jobs}
@@ -593,44 +612,154 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
         raise CounterError("the issue's snapshot is not valid JSON") from None
     if isinstance(data, dict) and data.get("schema") in OLD_SNAPSHOT_SCHEMAS:
         return None  # read every run again, from its log
-    if not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA:
+    if not isinstance(data, dict) or data.get("schema") not in (
+        SNAPSHOT_SCHEMA,
+        LEGACY_SNAPSHOT_SCHEMA,
+    ):
         raise CounterError("the issue's snapshot has an unknown schema")
     if not isinstance(data.get("runs"), list):
         raise CounterError("the issue's snapshot has no runs list")
+    if data["schema"] == LEGACY_SNAPSHOT_SCHEMA:
+        data = {**data, "schema": SNAPSHOT_SCHEMA, "folded": {}}
+    folded = data.get("folded")
+    if not isinstance(folded, dict) or not all(
+        _valid_aggregate(a) for a in folded.values()
+    ):
+        raise CounterError("the issue's snapshot has a malformed aggregate")
     return data
 
 
-def tally(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Per repository: counts per verdict and the docs window."""
+#: Every verdict a record can carry: each has a count in the tally.
+VERDICTS = (*COUNTED, "not_docs", "superseded", "fallback")
 
-    out: dict[str, dict[str, Any]] = {}
-    for record in records:
-        entry = out.setdefault(
-            str(record["repository"]),
-            {verdict: 0 for verdict in (*COUNTED, "not_docs", "superseded", "fallback")}
-            | {"first": "", "last": "", "fallback_by_reason": {}},
+
+def _valid_aggregate(aggregate: object) -> bool:
+    if not isinstance(aggregate, dict):
+        return False
+    counts = aggregate.get("counts")
+    by_reason = aggregate.get("fallback_by_reason")
+    return (
+        isinstance(counts, dict)
+        and all(isinstance(v, int) and v >= 0 for v in counts.values())
+        and isinstance(by_reason, dict)
+        and all(isinstance(v, int) and v >= 0 for v in by_reason.values())
+        and isinstance(aggregate.get("first"), str)
+        and isinstance(aggregate.get("last"), str)
+        and isinstance(aggregate.get("prs"), list)
+        and all(isinstance(k, list) for k in aggregate["prs"])
+        and isinstance(aggregate.get("through"), int)
+    )
+
+
+def _entry() -> dict[str, Any]:
+    """An empty tally entry for one repository."""
+    return {verdict: 0 for verdict in VERDICTS} | {
+        "first": "",
+        "last": "",
+        "fallback_by_reason": {},
+        "prs": set(),
+    }
+
+
+def _add(entry: dict[str, Any], record: Mapping[str, Any]) -> None:
+    """Count one record into a repository's tally entry."""
+    entry[record["verdict"]] = entry.get(record["verdict"], 0) + 1
+    if record["verdict"] == "fallback":
+        by_reason = entry["fallback_by_reason"]
+        for category in record.get("fallback") or ["unclassified"]:
+            by_reason[category] = by_reason.get(category, 0) + 1
+    if record["verdict"] == "clean" and record.get("event") == "pull_request":
+        # The exit criterion counts pull requests, not runs: a PR's re-runs
+        # and its merge-group run count once. A merge-group mismatch or
+        # unknown still counts against the criterion.
+        entry["prs"].add(
+            tuple(record.get("pr") or []) or ("head", str(record.get("head")))
         )
-        entry[record["verdict"]] = entry.get(record["verdict"], 0) + 1
-        if record["verdict"] == "fallback":
-            by_reason = entry["fallback_by_reason"]
-            for category in record.get("fallback") or ["unclassified"]:
-                by_reason[category] = by_reason.get(category, 0) + 1
-        if record["verdict"] == "clean" and record.get("event") == "pull_request":
-            # The exit criterion counts pull requests, not runs: a PR's re-runs
-            # and its merge-group run count once. A merge-group mismatch or
-            # unknown still counts against the criterion.
-            entry.setdefault("prs", set()).add(
-                tuple(record.get("pr") or []) or ("head", str(record.get("head")))
-            )
-        if record["verdict"] in COUNTED:
-            created = str(record["created"])
-            entry["first"] = min(
-                filter(None, (entry["first"], created)), default=created
-            )
-            entry["last"] = max(entry["last"], created)
+    if record["verdict"] in COUNTED:
+        created = str(record["created"])
+        entry["first"] = min(filter(None, (entry["first"], created)), default=created)
+        entry["last"] = max(entry["last"], created)
+
+
+def _thaw(aggregate: Mapping[str, Any]) -> dict[str, Any]:
+    """A snapshot aggregate as a tally entry (``through`` stays outside)."""
+    entry = _entry()
+    for verdict, count in aggregate["counts"].items():
+        entry[verdict] = count
+    entry["fallback_by_reason"] = dict(aggregate["fallback_by_reason"])
+    entry["first"] = aggregate["first"]
+    entry["last"] = aggregate["last"]
+    entry["prs"] = {tuple(key) for key in aggregate["prs"]}
+    return entry
+
+
+def _freeze(entry: Mapping[str, Any], through: int) -> dict[str, Any]:
+    """A tally entry as a snapshot aggregate: JSON, sorted, deterministic."""
+    counts = {
+        verdict: count
+        for verdict, count in entry.items()
+        if verdict not in ("first", "last", "fallback_by_reason", "prs")
+    }
+    return {
+        "counts": dict(sorted(counts.items())),
+        "fallback_by_reason": dict(sorted(entry["fallback_by_reason"].items())),
+        "first": entry["first"],
+        "last": entry["last"],
+        "prs": sorted((list(key) for key in entry["prs"]), key=json.dumps),
+        "through": through,
+    }
+
+
+def fold(
+    folded: Mapping[str, Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+    now: str,
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """(aggregate, window): records created before ``now - RETAIN_DAYS`` folded.
+
+    The aggregate keeps per-verdict counts, fallback reasons, the counted
+    first/last timestamps, every clean pull request's key and the largest folded
+    run id (``through``), so ``tally(window, aggregate)`` equals ``tally`` over
+    the full history and a folded run, or a re-run attempt of it, is never
+    counted again.
+    """
+
+    scan = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    cutoff = (scan - timedelta(days=RETAIN_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    entries = {repo: _thaw(a) for repo, a in folded.items()}
+    through = {repo: int(a["through"]) for repo, a in folded.items()}
+    window: list[dict[str, Any]] = []
+    for record in records:
+        if str(record["created"]) >= cutoff:
+            window.append(dict(record))
+            continue
+        repository = str(record["repository"])
+        _add(entries.setdefault(repository, _entry()), record)
+        through[repository] = max(through.get(repository, 0), int(record["run"]))
+    aggregate = {
+        repo: _freeze(entries[repo], through[repo]) for repo in sorted(entries)
+    }
+    return aggregate, window
+
+
+def tally(
+    records: Sequence[Mapping[str, Any]],
+    folded: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Per repository: counts per verdict and the docs window.
+
+    ``folded`` is the snapshot's aggregate of older runs (``fold``); the tally
+    over it and ``records`` equals the tally over every run either holds.
+    """
+
+    out: dict[str, dict[str, Any]] = {
+        repository: _thaw(aggregate) for repository, aggregate in (folded or {}).items()
+    }
+    for record in records:
+        _add(out.setdefault(str(record["repository"]), _entry()), record)
     for entry in out.values():
         entry["docs"] = sum(entry[v] for v in COUNTED)
-        entry["docs_prs"] = len(entry.pop("prs", set()))
+        entry["docs_prs"] = len(entry.pop("prs"))
         entry["hours"] = _hours(entry["first"], entry["last"])
         entry["exit_met"] = (
             entry["docs_prs"] >= EXIT_DOCS
@@ -658,8 +787,11 @@ def render(
     scanned: str,
     run_url: str,
     repositories: Sequence[str],
+    folded: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> str:
-    counts = tally(records)
+    folded = dict(folded or {})
+    counts = tally(records, folded)
+    folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     lines = [
         ISSUE_MARKER,
         "CI-CLASS shadow evidence (spec section 8.2), read back from Core's org-ci "
@@ -676,6 +808,13 @@ def render(
         "| Exit criterion |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
+    if folded_runs:
+        lines += [
+            "",
+            f"_{folded_runs} run(s) older than {RETAIN_DAYS} days are folded into "
+            "the snapshot's per-repository aggregate: counted above, not listed "
+            "below._",
+        ]
     for repository in sorted(set(repositories) | set(counts)):
         c = counts.get(repository) or {
             "docs": 0,
@@ -721,6 +860,7 @@ def render(
         "schema": SNAPSHOT_SCHEMA,
         "scanned": scanned,
         "runs": [dict(r) for r in sorted(records, key=lambda r: int(r["run"]))],
+        "folded": folded,
     }
     tail = f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
     body = "\n".join([*lines, "", tail]) + "\n"
@@ -798,16 +938,24 @@ def run(
     issue = find_issue(write, creator)
     previous = snapshot_of(str(issue.get("body") or "")) if issue else None
     kept = [dict(r) for r in (previous or {}).get("runs", [])]
+    folded = dict((previous or {}).get("folded") or {})
     start = since
     if previous and previous.get("scanned"):
         rescan = datetime.fromisoformat(str(previous["scanned"]).replace("Z", "+00:00"))
         start = max(since, (rescan - OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ"))
     known = {int(r["run"]) for r in kept}
     for repository in repositories:
-        kept += collect(read, read_log, repository, start, known)
-    body = render(kept, now, run_url, repositories)
+        through = int((folded.get(repository) or {}).get("through", 0))
+        kept += collect(read, read_log, repository, start, known, through)
+    folded, kept = fold(folded, kept, now)
+    body = render(kept, now, run_url, repositories, folded)
     number = publish(write, issue, body)
-    return {"issue": number, "counts": tally(kept), "runs": len(kept)}
+    folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
+    return {
+        "issue": number,
+        "counts": tally(kept, folded),
+        "runs": len(kept) + folded_runs,
+    }
 
 
 def summary(result: Mapping[str, Any]) -> list[str]:

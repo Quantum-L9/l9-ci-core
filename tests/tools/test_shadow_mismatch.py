@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1197,6 +1198,186 @@ class RenderBoundTests(unittest.TestCase):
         self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
         self.assertIn("Run list truncated", body)
         self.assertEqual(170, len(counter.snapshot_of(body)["runs"]))
+
+
+def retained_record(
+    run: int,
+    created: str,
+    verdict: str = "clean",
+    pr: list[int] | None = None,
+    event: str = "pull_request",
+    repository: str = REPO,
+) -> dict[str, Any]:
+    return {
+        "run": run,
+        "url": f"https://github.com/{repository}/actions/runs/{run}",
+        "event": event,
+        "head": f"{run:040x}",
+        "pr": [run] if pr is None else pr,
+        "created": created,
+        "class": "docs" if verdict in ("clean", "mismatch", "unknown") else "code",
+        "mode": "shadow",
+        "verdict": verdict,
+        "reasons": [] if verdict == "clean" else [f"{verdict}: fixture"],
+        "repository": repository,
+    } | ({"fallback": ["base-unavailable"]} if verdict == "fallback" else {})
+
+
+def thousand_records() -> list[dict[str, Any]]:
+    """1,000 runs over 100 days, every verdict, PRs re-run and straddling days."""
+    verdicts = ("clean", "clean", "not_docs", "superseded", "fallback", "clean")
+    start = datetime(2026, 8, 26, tzinfo=timezone.utc)
+    return [
+        retained_record(
+            46_000_000_000 + n,
+            (start + timedelta(hours=2.4 * n)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            verdicts[n % len(verdicts)],
+            pr=[n // 3],
+            event="merge_group" if n % 7 == 0 else "pull_request",
+            repository=REPO if n % 2 else "Quantum-L9/l9-ci-core",
+        )
+        for n in range(1000)
+    ]
+
+
+def snapshot_issue(snapshot: dict[str, Any]) -> dict[str, Any]:
+    tail = f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
+    return {"number": 5, "body": counter.ISSUE_MARKER + "\n" + tail}
+
+
+class RetentionFoldTests(unittest.TestCase):
+    """CORE-SHADOW: snapshot v3 folds old runs and keeps every count."""
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def test_retention_is_its_own_constant_and_outlasts_a_rescan(self) -> None:
+        self.assertEqual("l9.shadow-mismatch-snapshot/v3", counter.SNAPSHOT_SCHEMA)
+        self.assertNotEqual(counter.EXIT_HOURS, counter.RETAIN_DAYS * 24)
+        self.assertGreater(
+            timedelta(days=counter.RETAIN_DAYS), counter.OVERLAP + timedelta(hours=6)
+        )
+
+    def test_a_thousand_records_fit_and_tally_as_the_full_history(self) -> None:
+        records = thousand_records()
+        with self.assertRaises(counter.CounterError):
+            counter.render(records, self.NOW, "U", [REPO])  # unbounded: too big
+        github = FakeGitHub([], [])
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "scanned": self.NOW,
+                    "runs": records,
+                }
+            )
+        ]
+        result = counter.run(
+            github,
+            lambda r, j: None,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        body = github.issues[0]["body"]
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        snapshot = counter.snapshot_of(body)
+        self.assertEqual(counter.SNAPSHOT_SCHEMA, snapshot["schema"])
+        self.assertLess(len(snapshot["runs"]), 100)
+        self.assertEqual(counter.tally(records), result["counts"])
+        self.assertEqual(
+            counter.tally(records),
+            counter.tally(snapshot["runs"], snapshot["folded"]),
+        )
+        self.assertEqual(1000, result["runs"])
+        self.assertIn("folded into the snapshot", body)
+
+    def test_a_pr_straddling_the_fold_counts_once(self) -> None:
+        old, new = "2026-11-20T10:00:00Z", "2026-12-04T10:00:00Z"
+        records = [
+            retained_record(1, old, pr=[7]),
+            retained_record(2, new, pr=[7]),  # PR 7 straddles the fold
+            retained_record(3, old, pr=[8]),  # PR 8 is folded only
+            retained_record(4, old, pr=[8]),  # a re-run of PR 8
+            retained_record(5, old, "mismatch", pr=[9]),
+            retained_record(6, new, "fallback", pr=[9]),
+            retained_record(7, old, "clean", pr=[10], event="merge_group"),
+        ]
+        folded, window = counter.fold({}, records, self.NOW)
+        self.assertEqual([2, 6], [r["run"] for r in window])
+        full = counter.tally(records)
+        self.assertEqual(full, counter.tally(window, folded))
+        self.assertEqual(2, full[REPO]["docs_prs"])
+        self.assertEqual("2026-11-20T10:00:00Z", full[REPO]["first"])
+        # Folding again, from a folded state, changes nothing either.
+        again, rest = counter.fold(
+            json.loads(json.dumps(folded)), window, "2026-12-09T12:00:00Z"
+        )
+        self.assertEqual([], rest)
+        self.assertEqual(full, counter.tally(rest, again))
+
+    def test_a_re_run_attempt_of_a_folded_run_is_not_counted_again(self) -> None:
+        run_id = 46858121611
+        old = retained_record(run_id, "2026-11-20T10:00:00Z")
+        folded, window = counter.fold({}, [old], self.NOW)
+        self.assertEqual(([], run_id), (window, folded[REPO]["through"]))
+        rerun = recorded_run(
+            id=run_id, run_attempt=2, created_at="2026-11-20T10:00:00Z"
+        )
+        github = FakeGitHub([rerun], recorded_jobs())
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": counter.SNAPSHOT_SCHEMA,
+                    "scanned": "2026-12-04T06:00:00Z",
+                    "runs": window,
+                    "folded": folded,
+                }
+            )
+        ]
+        reads: list[int] = []
+
+        def read_log(repository: str, job: int) -> str | None:
+            reads.append(job)
+            return shadow_logs()[job]
+
+        result = counter.run(
+            github,
+            read_log,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        self.assertEqual([], reads, "a folded run id is never read again")
+        self.assertEqual(counter.tally([old]), result["counts"])
+        self.assertEqual(1, result["runs"])
+
+    def test_a_v2_snapshot_converts_losslessly(self) -> None:
+        records = [retained_record(1, "2026-12-04T10:00:00Z")]
+        v2 = {
+            "schema": "l9.shadow-mismatch-snapshot/v2",
+            "scanned": "s",
+            "runs": records,
+        }
+        tail = f"<!-- l9-shadow-snapshot {json.dumps(v2)} -->"
+        data = counter.snapshot_of(tail)
+        self.assertEqual(
+            (counter.SNAPSHOT_SCHEMA, {}, records),
+            (data["schema"], data["folded"], data["runs"]),
+        )
+
+    def test_a_malformed_aggregate_fails_closed(self) -> None:
+        for folded in ({REPO: {"counts": {"clean": -1}}}, [], {REPO: None}):
+            snapshot = {"schema": counter.SNAPSHOT_SCHEMA, "runs": [], "folded": folded}
+            with self.subTest(folded=folded), self.assertRaises(counter.CounterError):
+                counter.snapshot_of(
+                    f"<!-- l9-shadow-snapshot {json.dumps(snapshot)} -->"
+                )
 
 
 if __name__ == "__main__":
