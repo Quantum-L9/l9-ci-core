@@ -346,6 +346,20 @@ def _step_declaration(
     return [replace(bounded[0], declared=declared)]
 
 
+def _shown(path: str) -> str:
+    """``path`` for a summary line: verbatim, or ``repr`` if it cannot be one line.
+
+    The changed paths are verbatim (``git diff -z``), so one may hold a newline,
+    a carriage return or another control character. Interpolated as is, it would
+    add lines of its own to the job summary and the log. Such a path renders as
+    its Python ``repr`` (quoted, every control character and backslash escaped),
+    which is one line and never mistaken for a verbatim path; every other path
+    renders byte-identically. Presentation only: selection never sees this.
+    """
+
+    return path if path.isprintable() else repr(path)
+
+
 def changed_selection(
     root: Path,
     directory: str,
@@ -371,10 +385,10 @@ def changed_selection(
 
     for path in changed:
         if any(_glob_match(path, glob) for glob in full_on):
-            reason = f"{path} matches {SELECTION_FULL_ON_ENV}"
+            reason = f"{_shown(path)} matches {SELECTION_FULL_ON_ENV}"
             break
         if path.startswith(prefix) and not is_test(path) and not excluded(path):
-            reason = f"{path} is not a test file under {directory}"
+            reason = f"{_shown(path)} is not a test file under {_shown(directory)}"
             break
     else:
         reason = ""
@@ -410,15 +424,17 @@ def declare_selection(
     mode, selected, deleted, reason = changed_selection(
         root, directory, exclude, full_on, changed
     )
-    files = ", ".join(f"`{path}`" for path in selected) or "none"
+    files = ", ".join(f"`{_shown(path)}`" for path in selected) or "none"
     line = (
-        f"- Pull-request test selection (declared, `{where}`): "
-        f"{mode} under `{directory}`: {len(selected)} file(s): {files}"
+        f"- Pull-request test selection (declared, `{_shown(where)}`): "
+        f"{mode} under `{_shown(directory)}`: {len(selected)} file(s): {files}"
     )
     if reason:
         line += f"; full set because {reason}"
     if deleted:
-        line += "; deleted, not run: " + ", ".join(f"`{path}`" for path in deleted)
+        line += "; deleted, not run: " + ", ".join(
+            f"`{_shown(path)}`" for path in deleted
+        )
     return line + f"; {DEEP_NOT_RUN}"
 
 
