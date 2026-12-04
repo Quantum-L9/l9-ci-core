@@ -134,6 +134,46 @@ every repository. Fixing it would make the sink upload empty analyses that
 close alerts, which is a behaviour change outside this lane. It is raised to the
 CTO.
 
+## NIGHTLY-RETIRE-FIX (2026-12-02): the finding above, fixed
+
+The CTO took the finding above as lane NIGHTLY-RETIRE-FIX.
+
+- **The fix.** `retired()` now builds its set of gone categories from
+  `category_name(alert["category"])`, for `l9-central/` categories only. Both
+  spellings name one instance: the live `l9-central/<name>` and the upload
+  form `l9-central/<name>/`. `files`, tonight's published instances, is
+  subtracted as before. No other function changes.
+- **The retired run's tool (Codex on #418).** Code scanning closes alerts
+  only for the same tool and category. Before this lane, the empty run always
+  took the driver of tonight's first non-CodeQL file, so a dropped `biome` or
+  `gitleaks` category would have got an `actionlint` run and stayed open. Each
+  alert record now keeps its own `tool` name. A retired category's empty run
+  is named for that tool, with `informationUri` and `version` taken from
+  tonight's file by the same tool when one ran; otherwise the run carries the
+  name alone. A category whose tool cannot be told (no name, or two names) is
+  left as it is, so its alerts stay open rather than being closed under the
+  wrong tool.
+- **What the first nightly after merge closes.** For each repository, every
+  open alert in an `l9-central/<name>` category for which no SARIF is
+  published that night gets an empty analysis under that night's tool driver.
+  Code scanning then closes those alerts, and the sink issue reports them as
+  Fixed. These are instances a repository has dropped (a secondary language or
+  a consumer rulepack) whose alerts have stayed open since the old filter
+  stopped matching. Run 46845785547 printed `retired: []` for every
+  repository.
+- **Which categories that is, per repository: UNKNOWN from the building
+  session.** Code scanning alerts and analyses answer HTTP 403 there, and the
+  sink issues list alerts without their categories. The first nightly's log
+  prints the `retired:` list, and its issue lists the closed alerts.
+- **Nothing open on a live instance is closed.** A category whose instance
+  publishes SARIF that night is in `files` and is subtracted, so it gets no
+  empty analysis. Its alerts stay exactly as the night's real analysis leaves
+  them. Categories outside `l9-central/` (CodeQL default setup, `codeql-*`)
+  are never retired. Neither are the sink's own `l9-central/codeql-*`
+  categories (audit of #418). Their upload is skipped while CodeQL default
+  setup is enabled, so a missing file tonight does not mean the instance is
+  gone. `test_the_sinks_own_codeql_category_is_never_retired` pins this.
+
 ## Tests
 
 The tests are in `tests/tools/test_nightly_sink.py`, class
@@ -172,6 +212,23 @@ pin changed on purpose:
   advisory count, and `categories` in the snapshot.
 - `test_a3_large_render_is_bounded_and_keeps_the_full_snapshot`: `categories`
   in the snapshot.
+
+NIGHTLY-RETIRE-FIX tests (`RetireTests`). All three fail on the pre-fix code
+and pass on the fix:
+- `test_a_live_category_without_the_trailing_slash_is_retired`: a live-shaped
+  `l9-central/typescript` category with no file tonight is retired, and the
+  published `l9-central/python` is not.
+- `test_the_old_filter_would_have_retired_nothing_on_live_data`: the pre-fix
+  expression yields nothing on that category; `retired()` now yields it.
+- `test_only_l9_central_categories_are_ever_retired`: `/language:python` and
+  `codeql-python` are never retired.
+- `test_a_retired_category_keeps_the_tool_that_raised_its_alerts`: `biome`,
+  `typescript` and `gitleaks` are retired under Biome, Semgrep and gitleaks,
+  never under tonight's first file (`actionlint`).
+- `test_a_category_whose_tool_cannot_be_told_is_left_open`: no empty run is
+  made for a category with two tools, or with none.
+- `test_the_alert_record_keeps_its_tool`: the record reads `tool.name` from
+  the alert.
 
 ## Blast radius and rollback
 

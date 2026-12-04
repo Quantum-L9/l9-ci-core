@@ -43,11 +43,15 @@ def sarif(*rules: str) -> dict[str, Any]:
 
 
 def alert(
-    number: int, category: str = "l9-central/python/", rule: str = "r"
+    number: int,
+    category: str = "l9-central/python/",
+    rule: str = "r",
+    tool: str = "Semgrep",
 ) -> dict[str, Any]:
     return {
         "number": number,
         "html_url": f"https://github.com/{REPO}/security/code-scanning/{number}",
+        "tool": {"name": tool},
         "rule": {"id": rule, "security_severity_level": "high"},
         "most_recent_instance": {
             "category": category,
@@ -290,6 +294,95 @@ class RetireTests(unittest.TestCase):
             run["tool"]["driver"],
             "the same tool as tonight's analyses, so the category's alerts close",
         )
+
+    def test_a_live_category_without_the_trailing_slash_is_retired(self) -> None:
+        """NIGHTLY-RETIRE-FIX: code scanning reads a category back as
+        `l9-central/<name>` (no trailing slash). The old filter wanted the
+        slash, so on live data it retired nothing."""
+        github = FakeGitHub()
+        github.alerts = [
+            alert(1, "l9-central/python"),  # live shape, published tonight
+            alert(2, "l9-central/typescript"),  # live shape, no file tonight
+            alert(3, "l9-central/consumer-x/"),  # upload spelling, no file
+        ]
+        retire = sink.retired(sink.open_alerts(github, REPO), self.tonight())
+        self.assertEqual(["consumer-x", "typescript"], sorted(retire))
+        self.assertNotIn("python", retire, "a live instance is never retired")
+
+    def test_the_old_filter_would_have_retired_nothing_on_live_data(self) -> None:
+        live = {2: {"category": "l9-central/typescript", "tool": "Semgrep"}}
+        self.assertEqual(
+            set(),
+            {
+                a["category"][len(sink.CATEGORY_PREFIX) : -1]
+                for a in live.values()
+                if a["category"].endswith("/")
+            },
+            "the pre-fix expression",
+        )
+        self.assertEqual(["typescript"], sorted(sink.retired(live, self.tonight())))
+
+    def test_only_l9_central_categories_are_ever_retired(self) -> None:
+        alerts = {
+            1: {"category": "/language:python", "tool": "CodeQL"},
+            2: {"category": "codeql-python", "tool": "CodeQL"},
+            3: {"category": "l9-central/rust", "tool": "Semgrep"},
+        }
+        self.assertEqual(["rust"], sorted(sink.retired(alerts, self.tonight())))
+
+    def test_a_retired_category_keeps_the_tool_that_raised_its_alerts(self) -> None:
+        """Codex on #418: code scanning closes alerts only for the same tool and
+        category, so a dropped `biome` category must be retired under Biome,
+        never under the first file tonight (`actionlint`)."""
+        tonight = self.tonight()
+        actionlint = sarif()
+        actionlint["runs"][0]["tool"]["driver"]["name"] = "actionlint"
+        biome = sarif()
+        biome["runs"][0]["tool"]["driver"].update({"name": "Biome", "version": "2.0"})
+        tonight |= {"actionlint": actionlint}
+        github = FakeGitHub()
+        github.alerts = [
+            alert(1, "l9-central/biome", tool="Biome"),
+            alert(2, "l9-central/typescript", tool="Semgrep"),
+            alert(3, "l9-central/gitleaks", tool="gitleaks"),
+        ]
+        retire = sink.retired(sink.open_alerts(github, REPO), tonight)
+        names = {
+            name: document["runs"][0]["tool"]["driver"]["name"]
+            for name, document in retire.items()
+        }
+        self.assertEqual(
+            {"biome": "Biome", "typescript": "Semgrep", "gitleaks": "gitleaks"}, names
+        )
+        self.assertEqual(
+            {
+                "name": "Semgrep",
+                "informationUri": "https://example.test",
+                "version": "1.2.3",
+                "rules": [],
+            },
+            retire["typescript"]["runs"][0]["tool"]["driver"],
+            "a tool that ran tonight lends its driver details",
+        )
+        self.assertEqual(
+            {"name": "Biome", "rules": []},
+            retire["biome"]["runs"][0]["tool"]["driver"],
+            "a tool that did not run tonight is named, never borrowed",
+        )
+
+    def test_a_category_whose_tool_cannot_be_told_is_left_open(self) -> None:
+        alerts = {
+            1: {"category": "l9-central/mixed", "tool": "Semgrep"},
+            2: {"category": "l9-central/mixed", "tool": "Biome"},
+            3: {"category": "l9-central/nameless", "tool": ""},
+            4: {"category": "l9-central/rust", "tool": "Semgrep"},
+        }
+        self.assertEqual(["rust"], sorted(sink.retired(alerts, self.tonight())))
+
+    def test_the_alert_record_keeps_its_tool(self) -> None:
+        github = FakeGitHub()
+        github.alerts = [alert(1, "l9-central/biome", tool="Biome")]
+        self.assertEqual("Biome", sink.open_alerts(github, REPO)[1]["tool"])
 
     def test_nothing_to_retire_when_every_category_is_published(self) -> None:
         github = FakeGitHub()
@@ -2491,6 +2584,30 @@ class SinkRatchetToolClassTests(unittest.TestCase):
             f"- NOT_RUN codeql-upload {REPO}: CodeQL default setup is enabled",
             github.issues[0]["body"],
         )
+
+
+# --- Audit of PR #418 (NIGHTLY-RETIRE-FIX): the sink's own CodeQL categories.
+# The nightly CodeQL check uploads as `l9-central/codeql-<language>/`
+# (publish -> categorised(sarif, name)), so its alerts read back as
+# `l9-central/codeql-<language>`. On a night CodeQL's analysis fails, the
+# projection step is skipped and no codeql-*.sarif is published, while the
+# repository's default setup is not "configured" (so not_run is empty). The
+# spec says codeql-* categories are never retired: an empty CodeQL analysis
+# would close every open CodeQL alert and report it Fixed. Auditor-authored.
+class AuditCodeqlCategoriesAreNeverRetiredTests(unittest.TestCase):
+    def tonight_without_codeql(self) -> dict[str, Any]:
+        return RetireTests().tonight()
+
+    def test_the_sinks_own_codeql_category_is_never_retired(self) -> None:
+        for category in ("l9-central/codeql-python", "l9-central/codeql-python/"):
+            with self.subTest(category=category):
+                alerts = {
+                    1: {"category": category, "tool": "CodeQL"},
+                    2: {"category": "l9-central/rust", "tool": "Semgrep"},
+                }
+                retire = sink.retired(alerts, self.tonight_without_codeql())
+                self.assertNotIn("codeql-python", retire)
+                self.assertIn("rust", retire)  # the fix itself still works
 
 
 if __name__ == "__main__":
