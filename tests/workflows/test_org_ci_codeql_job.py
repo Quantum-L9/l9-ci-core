@@ -192,6 +192,35 @@ class WiringTests(unittest.TestCase):
         self.assertIn("--build-mode=none", script)
         self.assertIn("codeql-suites/${language}-security-extended.qls", script)
 
+    def test_memory_is_sized_to_the_runner_for_create_and_analyze(self) -> None:
+        """Without --ram the raw CLI ran a ~1.1 GB heap on an 8 GB runner and
+        ran out of heap on a consumer's JavaScript (CORE-CODEQL-OOM)."""
+        script = step("codeql_analyze")["run"]
+        create = script[script.index("database create") :]
+        create = create[: create.index("|| status=$?")]
+        analyze = script[script.index("database analyze") :]
+        analyze = analyze[: analyze.index("> /dev/null")]
+        self.assertIn('--ram="${ram}"', create)
+        self.assertIn('--ram="${ram}"', analyze)
+        # Every suite and the blocking verdict are unchanged by the memory fix.
+        self.assertIn("security-extended.qls", analyze)
+        sizing = script[script.index("total_mb=") : script.index("# The evaluated")]
+        result = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", sizing + '\necho "${ram}"'],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        ram = int(result.stdout.strip().splitlines()[-1])
+        self.assertGreaterEqual(ram, 2048)
+        with open("/proc/meminfo", encoding="utf-8") as stream:
+            total = next(
+                int(line.split()[1]) // 1024
+                for line in stream
+                if line.startswith("MemTotal:")
+            )
+        self.assertEqual(ram, max(total - 1536, 2048))
+
     def test_only_the_head_is_analysed(self) -> None:
         script = step("codeql_analyze")["run"]
         self.assertNotIn("worktree", script)

@@ -1830,12 +1830,22 @@ jobs:
           set -euo pipefail
           out="${RUNNER_TEMP}/codeql-results"
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
+          # Memory sized to the runner. Without --ram the raw CLI evaluated with
+          # a ~1.1 GB heap on an 8 GB runner and ran out of heap on a consumer's
+          # JavaScript (l9-meta-injector, run 47399178536). Give CodeQL the
+          # runner's memory less a reserve for the OS and the runner itself, as
+          # the CodeQL Action does; never below CodeQL's 2048 MB minimum.
+          total_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)"
+          ram=$(( ${total_mb:-0} - 1536 ))
+          if [ "${ram}" -lt 2048 ]; then ram=2048; fi
+          echo "CodeQL memory: --ram=${ram} MB of ${total_mb:-unknown} MB"
           # The evaluated revision only: no base is analysed (AGENTS.md §60).
           for language in ${LANGUAGES}; do
             db="${RUNNER_TEMP}/codeql-db/head-${language}"
             status=0
             "${CODEQL}" database create "${db}" --language="${language}" \
-              --build-mode=none --source-root="${PWD}" --threads=0 --overwrite > /dev/null || status=$?
+              --build-mode=none --source-root="${PWD}" --threads=0 --ram="${ram}" \
+              --overwrite > /dev/null || status=$?
             if [ "${status}" -eq 32 ]; then
               # CodeQL's "no source code seen" exit: nothing to analyse.
               echo "CodeQL head ${language}: no source; no results"
@@ -1849,7 +1859,7 @@ jobs:
             "${CODEQL}" database analyze "${db}" \
               "codeql/${language}-queries:codeql-suites/${language}-security-extended.qls" \
               --format=sarif-latest --sarif-category="/language:${language}" \
-              --output="${out}/head-${language}.sarif" --threads=0 > /dev/null
+              --output="${out}/head-${language}.sarif" --threads=0 --ram="${ram}" > /dev/null
             echo "CodeQL head ${language}: analyzed"
           done
           echo "directory=${out}" >> "$GITHUB_OUTPUT"
