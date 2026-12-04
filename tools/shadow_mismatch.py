@@ -107,7 +107,11 @@ OVERLAP = timedelta(days=1)
 #: snapshot, not the evidence: the exit criterion's window (``EXIT_HOURS``) is
 #: read from the aggregate's first/last, never cut to this. It must exceed
 #: ``OVERLAP`` plus the schedule's 6 h interval, so a run the next scan lists
-#: again is still in the window, never already folded.
+#: again is still in the window, never already folded. When the window alone
+#: outgrows one issue body (the live rate is ~143 runs a day), ``run`` folds its
+#: oldest runs too, but never one created within ``OVERLAP`` of the scan: the
+#: next scan lists only runs created after ``scanned - OVERLAP``, so the folded
+#: run-id watermark cannot hide a run that scan has still to read.
 RETAIN_DAYS = 3
 #: The UTC timestamp form GitHub returns and this tool writes.
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -157,6 +161,10 @@ TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z ")
 
 class CounterError(Exception):
     """A step that cannot conclude: the run fails rather than report a guess."""
+
+
+class SnapshotOverflow(CounterError):
+    """The report does not fit one issue body; ``run`` folds more before failing."""
 
 
 def _actions_path(path: str) -> bool:
@@ -734,11 +742,21 @@ def fold(
     """
 
     cutoff = (_utc(now) - timedelta(days=RETAIN_DAYS)).strftime(UTC_FORMAT)
+    return _fold(folded, records, lambda record: str(record["created"]) < cutoff)
+
+
+def _fold(
+    folded: Mapping[str, Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+    older: Callable[[Mapping[str, Any]], bool],
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """(aggregate, window): every record ``older`` selects folded, the rest kept."""
+
     entries = {repo: _thaw(a) for repo, a in folded.items()}
     through = {repo: int(a["through"]) for repo, a in folded.items()}
     window: list[dict[str, Any]] = []
     for record in records:
-        if str(record["created"]) >= cutoff:
+        if not older(record):
             window.append(dict(record))
             continue
         repository = str(record["repository"])
@@ -854,9 +872,8 @@ def render(
     if folded_runs:
         lines += [
             "",
-            f"_{folded_runs} run(s) older than {RETAIN_DAYS} days are folded into "
-            "the snapshot's per-repository aggregate: counted above, not listed "
-            "below._",
+            f"_{folded_runs} older run(s) are folded into the snapshot's "
+            "per-repository aggregate: counted above, not listed below._",
         ]
     lines += [
         "",
@@ -898,10 +915,46 @@ def render(
             + "\n"
         )
         if len(body) > ISSUE_BODY_LIMIT:
-            raise CounterError(
+            raise SnapshotOverflow(
                 "the snapshot no longer fits an issue body; nothing posted"
             )
     return body
+
+
+def bounded(
+    folded: Mapping[str, Mapping[str, Any]],
+    window: Sequence[Mapping[str, Any]],
+    now: str,
+    run_url: str,
+    repositories: Sequence[str],
+) -> tuple[str, dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """(body, aggregate, window): the report, folding older runs until it fits.
+
+    Each step folds the older half of the window's runs created before
+    ``now - OVERLAP`` (oldest first). Folding is exact, so the tally never
+    changes; when nothing older than ``OVERLAP`` is left and the body still
+    does not fit, the counter fails rather than drop a run.
+    """
+
+    floor = (_utc(now) - OVERLAP).strftime(UTC_FORMAT)
+    aggregate, kept = dict(folded), list(window)
+    while True:
+        try:
+            body = render(kept, now, run_url, repositories, aggregate)
+        except SnapshotOverflow:
+            older = sorted(
+                (r for r in kept if str(r["created"]) < floor),
+                key=lambda r: (str(r["created"]), int(r["run"])),
+            )
+            if not older:
+                raise SnapshotOverflow(
+                    "the snapshot no longer fits an issue body even with every "
+                    f"run older than {OVERLAP} folded; nothing posted"
+                ) from None
+            batch = {id(r) for r in older[: max(1, len(older) // 2)]}
+            aggregate, kept = _fold(aggregate, kept, lambda r: id(r) in batch)
+            continue
+        return body, aggregate, kept
 
 
 def find_issue(transport: Transport, creator: str) -> dict[str, Any] | None:
@@ -967,7 +1020,7 @@ def run(
         through = int((folded.get(repository) or {}).get("through", 0))
         kept += collect(read, read_log, repository, start, known, through)
     folded, kept = fold(folded, kept, now)
-    body = render(kept, now, run_url, repositories, folded)
+    body, folded, kept = bounded(folded, kept, now, run_url, repositories)
     number = publish(write, issue, body)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     return {

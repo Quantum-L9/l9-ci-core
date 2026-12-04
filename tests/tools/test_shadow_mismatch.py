@@ -1389,6 +1389,49 @@ class RetentionFoldTests(unittest.TestCase):
                 counter.snapshot_of(body)
 
 
+class FitFoldTests(unittest.TestCase):
+    """CORE-SHADOW: past RETAIN_DAYS, the window is cut to fit, never inside OVERLAP."""
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def records(self, count: int, minutes: int) -> list[dict[str, Any]]:
+        end = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        return [
+            retained_record(
+                48_000_000_000 + n,
+                (end - timedelta(minutes=minutes * (count - n))).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                ("clean", "not_docs", "unknown")[n % 3],
+                pr=[n // 2],
+            )
+            for n in range(count)
+        ]
+
+    def test_a_run_inside_the_overlap_is_never_folded(self) -> None:
+        records = self.records(430, 10)  # three days at the live rate
+        folded, window = counter.fold({}, records, self.NOW)
+        body, folded, window = counter.bounded(folded, window, self.NOW, "U", [REPO])
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        floor = (
+            datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc) - counter.OVERLAP
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent = {r["run"] for r in records if r["created"] >= floor}
+        self.assertLessEqual(recent, {r["run"] for r in window})
+        self.assertLess(len(window), len(records))
+        self.assertEqual(counter.tally(records), counter.tally(window, folded))
+        newest_folded = max(
+            r["run"] for r in records if r["run"] not in {w["run"] for w in window}
+        )
+        self.assertEqual(newest_folded, folded[REPO]["through"])
+
+    def test_a_window_that_cannot_fit_inside_the_overlap_fails_closed(self) -> None:
+        records = self.records(400, 2)  # 400 runs in the last 13.3 hours
+        with self.assertRaises(counter.CounterError) as caught:
+            counter.bounded({}, records, self.NOW, "U", [REPO])
+        self.assertIn("nothing posted", str(caught.exception))
+
+
 def live_rate_records(days: int = 7) -> list[dict[str, Any]]:
     """Runs at the live rate: issue #421's v1 snapshot (scanned 2026-12-03T12:55:54Z)
     holds 155 runs created 2026-12-02T03:55:59Z..2026-12-03T05:55:16Z, one run
