@@ -1293,6 +1293,16 @@ class RetentionFoldTests(unittest.TestCase):
         )
         self.assertEqual(1000, result["runs"])
         self.assertIn("folded into the snapshot", body)
+        lines = body.splitlines()
+        separator = next(i for i, line in enumerate(lines) if line.startswith("|---|"))
+        self.assertTrue(
+            lines[separator + 1].startswith("| `Quantum-L9/"),
+            "the folding notice must not split the repository table",
+        )
+        self.assertLess(
+            separator,
+            lines.index(next(line for line in lines if "folded into" in line)),
+        )
 
     def test_a_pr_straddling_the_fold_counts_once(self) -> None:
         old, new = "2026-11-20T10:00:00Z", "2026-12-04T10:00:00Z"

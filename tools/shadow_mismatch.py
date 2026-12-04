@@ -808,13 +808,6 @@ def render(
         "| Exit criterion |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    if folded_runs:
-        lines += [
-            "",
-            f"_{folded_runs} run(s) older than {RETAIN_DAYS} days are folded into "
-            "the snapshot's per-repository aggregate: counted above, not listed "
-            "below._",
-        ]
     for repository in sorted(set(repositories) | set(counts)):
         c = counts.get(repository) or {
             "docs": 0,
@@ -839,6 +832,13 @@ def render(
             f"{_by_reason(c['fallback_by_reason'])} | "
             f"{'met' if c['exit_met'] else 'not met'} |"
         )
+    if folded_runs:
+        lines += [
+            "",
+            f"_{folded_runs} run(s) older than {RETAIN_DAYS} days are folded into "
+            "the snapshot's per-repository aggregate: counted above, not listed "
+            "below._",
+        ]
     lines += [
         "",
         "### Runs",
