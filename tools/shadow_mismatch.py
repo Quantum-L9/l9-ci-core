@@ -937,7 +937,8 @@ def bounded(
     """
 
     floor = (_utc(now) - OVERLAP).strftime(UTC_FORMAT)
-    aggregate, kept = dict(folded), list(window)
+    aggregate: dict[str, dict[str, Any]] = {r: dict(a) for r, a in folded.items()}
+    kept: list[dict[str, Any]] = [dict(r) for r in window]
     while True:
         try:
             body = render(kept, now, run_url, repositories, aggregate)
