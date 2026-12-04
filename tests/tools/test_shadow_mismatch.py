@@ -1389,5 +1389,72 @@ class RetentionFoldTests(unittest.TestCase):
                 counter.snapshot_of(body)
 
 
+def live_rate_records(days: int = 7) -> list[dict[str, Any]]:
+    """Runs at the live rate: issue #421's v1 snapshot (scanned 2026-12-03T12:55:54Z)
+    holds 155 runs created 2026-12-02T03:55:59Z..2026-12-03T05:55:16Z, one run
+    about every 10 minutes across Cursor-Governance and l9-ci-core."""
+    verdicts = ("not_docs", "not_docs", "superseded", "unknown", "clean", "not_docs")
+    end = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    count = days * 24 * 6
+    return [
+        retained_record(
+            47_000_000_000 + n,
+            (end - timedelta(minutes=10 * (count - n))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            verdicts[n % len(verdicts)],
+            pr=[1400 + n // 4],
+            repository=REPO if n % 3 else "Quantum-L9/l9-ci-core",
+        )
+        for n in range(count)
+    ]
+
+
+class AuditLiveRateFitsTests(unittest.TestCase):
+    """Audit #428 (CORE-SHADOW, auditor-2): the bound must hold at the live rate.
+
+    The lane's known-good is that the snapshot renders under ISSUE_BODY_LIMIT and
+    S09 is the counter running on schedule. RETAIN_DAYS bounds the window by age
+    only, so at the observed ~143 runs/day the retained window alone outgrows
+    one issue body and run() raises CounterError, as at #420's head.
+    """
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def test_a_week_at_the_live_rate_fits_and_tallies_as_the_full_history(
+        self,
+    ) -> None:
+        records = live_rate_records()
+        github = FakeGitHub([], [])
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "scanned": self.NOW,
+                    "runs": records,
+                }
+            )
+        ]
+        try:
+            result = counter.run(
+                github,
+                lambda r, j: None,
+                [REPO, "Quantum-L9/l9-ci-core"],
+                "2026-08-01T00:00:00Z",
+                "bot",
+                self.NOW,
+                "U",
+                write=github,
+            )
+        except counter.CounterError as error:
+            self.fail(f"the live rate overflows the snapshot: {error}")
+        body = github.issues[0]["body"]
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        snapshot = counter.snapshot_of(body)
+        self.assertEqual(
+            counter.tally(records),
+            counter.tally(snapshot["runs"], snapshot["folded"]),
+        )
+        self.assertEqual(len(records), result["runs"])
+
+
 if __name__ == "__main__":
     unittest.main()
