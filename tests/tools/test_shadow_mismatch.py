@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1197,6 +1198,305 @@ class RenderBoundTests(unittest.TestCase):
         self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
         self.assertIn("Run list truncated", body)
         self.assertEqual(170, len(counter.snapshot_of(body)["runs"]))
+
+
+def retained_record(
+    run: int,
+    created: str,
+    verdict: str = "clean",
+    pr: list[int] | None = None,
+    event: str = "pull_request",
+    repository: str = REPO,
+) -> dict[str, Any]:
+    return {
+        "run": run,
+        "url": f"https://github.com/{repository}/actions/runs/{run}",
+        "event": event,
+        "head": f"{run:040x}",
+        "pr": [run] if pr is None else pr,
+        "created": created,
+        "class": "docs" if verdict in ("clean", "mismatch", "unknown") else "code",
+        "mode": "shadow",
+        "verdict": verdict,
+        "reasons": [] if verdict == "clean" else [f"{verdict}: fixture"],
+        "repository": repository,
+    } | ({"fallback": ["base-unavailable"]} if verdict == "fallback" else {})
+
+
+def thousand_records() -> list[dict[str, Any]]:
+    """1,000 runs over 100 days, every verdict, PRs re-run and straddling days."""
+    verdicts = ("clean", "clean", "not_docs", "superseded", "fallback", "clean")
+    start = datetime(2026, 8, 26, tzinfo=timezone.utc)
+    return [
+        retained_record(
+            46_000_000_000 + n,
+            (start + timedelta(hours=2.4 * n)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            verdicts[n % len(verdicts)],
+            pr=[n // 3],
+            event="merge_group" if n % 7 == 0 else "pull_request",
+            repository=REPO if n % 2 else "Quantum-L9/l9-ci-core",
+        )
+        for n in range(1000)
+    ]
+
+
+def snapshot_issue(snapshot: dict[str, Any]) -> dict[str, Any]:
+    tail = f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
+    return {"number": 5, "body": counter.ISSUE_MARKER + "\n" + tail}
+
+
+class RetentionFoldTests(unittest.TestCase):
+    """CORE-SHADOW: snapshot v3 folds old runs and keeps every count."""
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def test_retention_is_its_own_constant_and_outlasts_a_rescan(self) -> None:
+        self.assertEqual("l9.shadow-mismatch-snapshot/v3", counter.SNAPSHOT_SCHEMA)
+        self.assertNotEqual(counter.EXIT_HOURS, counter.RETAIN_DAYS * 24)
+        self.assertGreater(
+            timedelta(days=counter.RETAIN_DAYS), counter.OVERLAP + timedelta(hours=6)
+        )
+
+    def test_a_thousand_records_fit_and_tally_as_the_full_history(self) -> None:
+        records = thousand_records()
+        with self.assertRaises(counter.CounterError):
+            counter.render(records, self.NOW, "U", [REPO])  # unbounded: too big
+        github = FakeGitHub([], [])
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "scanned": self.NOW,
+                    "runs": records,
+                }
+            )
+        ]
+        result = counter.run(
+            github,
+            lambda r, j: None,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        body = github.issues[0]["body"]
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        snapshot = counter.snapshot_of(body)
+        self.assertEqual(counter.SNAPSHOT_SCHEMA, snapshot["schema"])
+        self.assertLess(len(snapshot["runs"]), 100)
+        self.assertEqual(counter.tally(records), result["counts"])
+        self.assertEqual(
+            counter.tally(records),
+            counter.tally(snapshot["runs"], snapshot["folded"]),
+        )
+        self.assertEqual(1000, result["runs"])
+        self.assertIn("folded into the snapshot", body)
+        lines = body.splitlines()
+        separator = next(i for i, line in enumerate(lines) if line.startswith("|---|"))
+        self.assertTrue(
+            lines[separator + 1].startswith("| `Quantum-L9/"),
+            "the folding notice must not split the repository table",
+        )
+        self.assertLess(
+            separator,
+            lines.index(next(line for line in lines if "folded into" in line)),
+        )
+
+    def test_a_pr_straddling_the_fold_counts_once(self) -> None:
+        old, new = "2026-11-20T10:00:00Z", "2026-12-04T10:00:00Z"
+        records = [
+            retained_record(1, old, pr=[7]),
+            retained_record(2, new, pr=[7]),  # PR 7 straddles the fold
+            retained_record(3, old, pr=[8]),  # PR 8 is folded only
+            retained_record(4, old, pr=[8]),  # a re-run of PR 8
+            retained_record(5, old, "mismatch", pr=[9]),
+            retained_record(6, new, "fallback", pr=[9]),
+            retained_record(7, old, "clean", pr=[10], event="merge_group"),
+        ]
+        folded, window = counter.fold({}, records, self.NOW)
+        self.assertEqual([2, 6], [r["run"] for r in window])
+        full = counter.tally(records)
+        self.assertEqual(full, counter.tally(window, folded))
+        self.assertEqual(2, full[REPO]["docs_prs"])
+        self.assertEqual("2026-11-20T10:00:00Z", full[REPO]["first"])
+        # Folding again, from a folded state, changes nothing either.
+        again, rest = counter.fold(
+            json.loads(json.dumps(folded)), window, "2026-12-09T12:00:00Z"
+        )
+        self.assertEqual([], rest)
+        self.assertEqual(full, counter.tally(rest, again))
+
+    def test_a_re_run_attempt_of_a_folded_run_is_not_counted_again(self) -> None:
+        run_id = 46858121611
+        old = retained_record(run_id, "2026-11-20T10:00:00Z")
+        folded, window = counter.fold({}, [old], self.NOW)
+        self.assertEqual(([], run_id), (window, folded[REPO]["through"]))
+        rerun = recorded_run(
+            id=run_id, run_attempt=2, created_at="2026-11-20T10:00:00Z"
+        )
+        github = FakeGitHub([rerun], recorded_jobs())
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": counter.SNAPSHOT_SCHEMA,
+                    "scanned": "2026-12-04T06:00:00Z",
+                    "runs": window,
+                    "folded": folded,
+                }
+            )
+        ]
+        reads: list[int] = []
+
+        def read_log(repository: str, job: int) -> str | None:
+            reads.append(job)
+            return shadow_logs()[job]
+
+        result = counter.run(
+            github,
+            read_log,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        self.assertEqual([], reads, "a folded run id is never read again")
+        self.assertEqual(counter.tally([old]), result["counts"])
+        self.assertEqual(1, result["runs"])
+
+    def test_a_v2_snapshot_converts_losslessly(self) -> None:
+        records = [retained_record(1, "2026-12-04T10:00:00Z")]
+        v2 = {
+            "schema": "l9.shadow-mismatch-snapshot/v2",
+            "scanned": "s",
+            "runs": records,
+        }
+        tail = f"<!-- l9-shadow-snapshot {json.dumps(v2)} -->"
+        data = counter.snapshot_of(tail)
+        self.assertEqual(
+            (counter.SNAPSHOT_SCHEMA, {}, records),
+            (data["schema"], data["folded"], data["runs"]),
+        )
+
+    def test_a_malformed_aggregate_fails_closed(self) -> None:
+        for folded in ({REPO: {"counts": {"clean": -1}}}, [], {REPO: None}):
+            snapshot = {"schema": counter.SNAPSHOT_SCHEMA, "runs": [], "folded": folded}
+            body = f"<!-- l9-shadow-snapshot {json.dumps(snapshot)} -->"
+            with self.subTest(folded=folded), self.assertRaises(counter.CounterError):
+                counter.snapshot_of(body)
+
+
+class FitFoldTests(unittest.TestCase):
+    """CORE-SHADOW: past RETAIN_DAYS, the window is cut to fit, never inside OVERLAP."""
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def records(self, count: int, minutes: int) -> list[dict[str, Any]]:
+        end = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        return [
+            retained_record(
+                48_000_000_000 + n,
+                (end - timedelta(minutes=minutes * (count - n))).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                ("clean", "not_docs", "unknown")[n % 3],
+                pr=[n // 2],
+            )
+            for n in range(count)
+        ]
+
+    def test_a_run_inside_the_overlap_is_never_folded(self) -> None:
+        records = self.records(430, 10)  # three days at the live rate
+        folded, window = counter.fold({}, records, self.NOW)
+        body, folded, window = counter.bounded(folded, window, self.NOW, "U", [REPO])
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        floor = (
+            datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc) - counter.OVERLAP
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent = {r["run"] for r in records if r["created"] >= floor}
+        self.assertLessEqual(recent, {r["run"] for r in window})
+        self.assertLess(len(window), len(records))
+        self.assertEqual(counter.tally(records), counter.tally(window, folded))
+        newest_folded = max(
+            r["run"] for r in records if r["run"] not in {w["run"] for w in window}
+        )
+        self.assertEqual(newest_folded, folded[REPO]["through"])
+
+    def test_a_window_that_cannot_fit_inside_the_overlap_fails_closed(self) -> None:
+        records = self.records(400, 2)  # 400 runs in the last 13.3 hours
+        with self.assertRaises(counter.CounterError) as caught:
+            counter.bounded({}, records, self.NOW, "U", [REPO])
+        self.assertIn("nothing posted", str(caught.exception))
+
+
+def live_rate_records(days: int = 7) -> list[dict[str, Any]]:
+    """Runs at the live rate: issue #421's v1 snapshot (scanned 2026-12-03T12:55:54Z)
+    holds 155 runs created 2026-12-02T03:55:59Z..2026-12-03T05:55:16Z, one run
+    about every 10 minutes across Cursor-Governance and l9-ci-core."""
+    verdicts = ("not_docs", "not_docs", "superseded", "unknown", "clean", "not_docs")
+    end = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    count = days * 24 * 6
+    return [
+        retained_record(
+            47_000_000_000 + n,
+            (end - timedelta(minutes=10 * (count - n))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            verdicts[n % len(verdicts)],
+            pr=[1400 + n // 4],
+            repository=REPO if n % 3 else "Quantum-L9/l9-ci-core",
+        )
+        for n in range(count)
+    ]
+
+
+class AuditLiveRateFitsTests(unittest.TestCase):
+    """Audit #428 (CORE-SHADOW, auditor-2): the bound must hold at the live rate.
+
+    The lane's known-good is that the snapshot renders under ISSUE_BODY_LIMIT and
+    S09 is the counter running on schedule. RETAIN_DAYS bounds the window by age
+    only, so at the observed ~143 runs/day the retained window alone outgrows
+    one issue body and run() raises CounterError, as at #420's head.
+    """
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def test_a_week_at_the_live_rate_fits_and_tallies_as_the_full_history(
+        self,
+    ) -> None:
+        records = live_rate_records()
+        github = FakeGitHub([], [])
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "scanned": self.NOW,
+                    "runs": records,
+                }
+            )
+        ]
+        try:
+            result = counter.run(
+                github,
+                lambda r, j: None,
+                [REPO, "Quantum-L9/l9-ci-core"],
+                "2026-08-01T00:00:00Z",
+                "bot",
+                self.NOW,
+                "U",
+                write=github,
+            )
+        except counter.CounterError as error:
+            self.fail(f"the live rate overflows the snapshot: {error}")
+        body = github.issues[0]["body"]
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        snapshot = counter.snapshot_of(body)
+        self.assertEqual(
+            counter.tally(records),
+            counter.tally(snapshot["runs"], snapshot["folded"]),
+        )
+        self.assertEqual(len(records), result["runs"])
 
 
 if __name__ == "__main__":
