@@ -40,7 +40,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 JUDGED_EVENTS = frozenset(
@@ -148,6 +148,9 @@ class GuardDecision:
     receipt: str
     findings: tuple[str, ...]
     changed_files: tuple[str, ...]
+    # DEEP-GUARD: each declared changed-file selection, as the line the job
+    # summary prints. Empty unless a workflow step declares one.
+    declarations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,9 @@ class _Hit:
     detail: str
     # The protocol's selected_suite for a passing hit (BUDGETED_FULL).
     selection: str = ""
+    # DEEP-GUARD: a declared changed-file selection,
+    # (where, directory, exclude globs, full-on globs).
+    declared: tuple[str, str, tuple[str, ...], tuple[str, ...]] | None = None
 
 
 @dataclass
@@ -228,7 +234,208 @@ def judge(
             (_Hit("UNKNOWN_SCRIPT", str(error)),),
             changed=changed,
         )
-    return _verdict(hits, changed)
+    decision = _verdict(hits, changed)
+    declarations = tuple(
+        declare_selection(root, hit.declared, changed)
+        for hit in hits
+        if hit.declared is not None
+    )
+    if declarations:
+        decision = replace(decision, declarations=declarations)
+    return decision
+
+
+# --- DEEP-GUARD: a declared changed-file selection ---------------------------
+#
+# A pull-request workflow step may run the test files a change touches rather
+# than a fixed list. It declares that in its own env, and the judge then says so
+# in the job summary instead of reading the literal directory as full coverage:
+#
+#   L9_PR_SELECTION: changed-files              (the only accepted value)
+#   L9_PR_SELECTION_EXCLUDE: "<glob> ..."        (optional: never selected)
+#   L9_PR_SELECTION_FULL_ON: "<glob> ..."        (optional: these select all)
+#
+# The step must run pytest on exactly one literal directory below the full
+# roots; anything else is UNKNOWN_SCRIPT. The verdict stays BOUNDED, as for any
+# literal directory: the declaration narrows what is claimed, never widens it.
+# The consumer computes the same selection from the same three values.
+SELECTION_ENV = "L9_PR_SELECTION"
+SELECTION_EXCLUDE_ENV = "L9_PR_SELECTION_EXCLUDE"
+SELECTION_FULL_ON_ENV = "L9_PR_SELECTION_FULL_ON"
+SELECTION_VALUE = "changed-files"
+DEEP_NOT_RUN = "deep suite not run: this is a changed-file selection, not full coverage"
+
+
+def _glob_match(path: str, pattern: str) -> bool:
+    """``*`` within a segment, ``**`` across segments, ``?`` one character."""
+
+    regex = ""
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            regex += "(?:.*/)?"
+            index += 3
+        elif pattern.startswith("**", index):
+            regex += ".*"
+            index += 2
+        elif pattern[index] == "*":
+            regex += "[^/]*"
+            index += 1
+        elif pattern[index] == "?":
+            regex += "[^/]"
+            index += 1
+        else:
+            regex += re.escape(pattern[index])
+            index += 1
+    return re.fullmatch(regex, path) is not None
+
+
+def _declared_globs(value: object, name: str) -> tuple[str, ...]:
+    globs = tuple(str(value or "").split())
+    for glob in globs:
+        if glob.startswith("/") or ".." in glob.split("/") or "$" in glob:
+            raise GuardParseError(
+                f"{name} glob {glob!r} is not a literal relative glob"
+            )
+    return globs
+
+
+def _step_declaration(
+    step: Mapping[str, object], step_hits: Sequence[_Hit], where: str
+) -> list[_Hit]:
+    """The step's hits, with a declared selection attached or refused."""
+
+    env = step.get("env")
+    if not isinstance(env, Mapping) or SELECTION_ENV not in env:
+        for name in (SELECTION_EXCLUDE_ENV, SELECTION_FULL_ON_ENV):
+            if isinstance(env, Mapping) and name in env:
+                return [
+                    _Hit("UNKNOWN_SCRIPT", f"{where}: {name} without {SELECTION_ENV}")
+                ]
+        return list(step_hits)
+    if str(env.get(SELECTION_ENV, "")).strip() != SELECTION_VALUE:
+        return [
+            _Hit(
+                "UNKNOWN_SCRIPT",
+                f"{where}: {SELECTION_ENV} must be {SELECTION_VALUE!r}",
+            )
+        ]
+    bounded = [hit for hit in step_hits if hit.code == "BOUNDED"]
+    directory = bounded[0].detail.strip().rstrip("/") if len(bounded) == 1 else ""
+    if (
+        len(step_hits) != 1
+        or len(bounded) != 1
+        or not directory
+        or " " in directory
+        or directory.endswith(".py")
+    ):
+        return [
+            _Hit(
+                "UNKNOWN_SCRIPT",
+                f"{where}: a {SELECTION_VALUE} selection runs pytest on one literal directory",
+            )
+        ]
+    if directory.startswith("./"):
+        directory = directory[2:]
+    declared = (
+        where,
+        directory,
+        _declared_globs(env.get(SELECTION_EXCLUDE_ENV), SELECTION_EXCLUDE_ENV),
+        _declared_globs(env.get(SELECTION_FULL_ON_ENV), SELECTION_FULL_ON_ENV),
+    )
+    return [replace(bounded[0], declared=declared)]
+
+
+def _shown(path: str) -> str:
+    """``path`` for a summary line: verbatim, or ``repr`` if it cannot be one line.
+
+    The changed paths are verbatim (``git diff -z``), so one may hold a newline,
+    a carriage return or another control character. Interpolated as is, it would
+    add lines of its own to the job summary and the log. Such a path renders as
+    its Python ``repr`` (quoted, every control character and backslash escaped),
+    which is one line and never mistaken for a verbatim path; every other path
+    renders byte-identically. Presentation only: selection never sees this.
+    """
+
+    return path if path.isprintable() else repr(path)
+
+
+def changed_selection(
+    root: Path,
+    directory: str,
+    exclude: Sequence[str],
+    full_on: Sequence[str],
+    changed: Sequence[str],
+) -> tuple[str, tuple[str, ...], tuple[str, ...], str]:
+    """(mode, selected, deleted, reason) for one declared selection.
+
+    ``mode`` is ``changed`` or ``full``. A changed non-test file under the
+    directory (a conftest, a helper) or a path matching ``full_on`` selects every
+    test file under it, so a shared fixture never runs with nothing.
+    """
+
+    prefix = directory.rstrip("/") + "/"
+
+    def is_test(path: str) -> bool:
+        name = path.rsplit("/", 1)[-1]
+        return name.startswith("test_") and name.endswith(".py")
+
+    def excluded(path: str) -> bool:
+        return any(_glob_match(path, glob) for glob in exclude)
+
+    for path in changed:
+        if any(_glob_match(path, glob) for glob in full_on):
+            reason = f"{_shown(path)} matches {SELECTION_FULL_ON_ENV}"
+            break
+        if path.startswith(prefix) and not is_test(path) and not excluded(path):
+            reason = f"{_shown(path)} is not a test file under {_shown(directory)}"
+            break
+    else:
+        reason = ""
+    if reason:
+        base = root / directory
+        everything = (
+            sorted(
+                path.relative_to(root).as_posix()
+                for path in base.rglob("test_*.py")
+                if path.is_file()
+            )
+            if base.is_dir()
+            else []
+        )
+        return "full", tuple(p for p in everything if not excluded(p)), (), reason
+    selected: list[str] = []
+    deleted: list[str] = []
+    for path in sorted(set(changed)):
+        if not path.startswith(prefix) or not is_test(path) or excluded(path):
+            continue
+        (selected if (root / path).is_file() else deleted).append(path)
+    return "changed", tuple(selected), tuple(deleted), ""
+
+
+def declare_selection(
+    root: Path,
+    declared: tuple[str, str, tuple[str, ...], tuple[str, ...]],
+    changed: Sequence[str],
+) -> str:
+    """The job-summary line for one declared selection: exact, never full coverage."""
+
+    where, directory, exclude, full_on = declared
+    mode, selected, deleted, reason = changed_selection(
+        root, directory, exclude, full_on, changed
+    )
+    files = ", ".join(f"`{_shown(path)}`" for path in selected) or "none"
+    line = (
+        f"- Pull-request test selection (declared, `{_shown(where)}`): "
+        f"{mode} under `{_shown(directory)}`: {len(selected)} file(s): {files}"
+    )
+    if reason:
+        line += f"; full set because {reason}"
+    if deleted:
+        line += "; deleted, not run: " + ", ".join(
+            f"`{_shown(path)}`" for path in deleted
+        )
+    return line + f"; {DEEP_NOT_RUN}"
 
 
 def _verdict(hits: Sequence[_Hit], changed: Sequence[str]) -> GuardDecision:
@@ -441,14 +648,20 @@ def _walk_job(
         run = step.get("run")
         if isinstance(run, str):
             directory = _under_checkout(_workdir(step, job), checkout_paths)
+            step_hits: list[_Hit] = []
             _scan_shell(
                 root,
                 run,
-                hits,
+                step_hits,
                 via="sonar" if step_sonar else "workflow",
                 directory=directory,
                 depth=0,
                 seen=set(),
+            )
+            hits.extend(
+                _step_declaration(
+                    step, step_hits, f"{workflow.name}:{job_id}:{step_name or 'step'}"
+                )
             )
     if skipped_test and not any(hit.code == "BOUNDED" for hit in hits):
         reachable_bad = any(hit.code in _STATUS_ORDER[:5] for hit in hits)
@@ -3817,6 +4030,17 @@ def _git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _nul_paths(output: str) -> tuple[str, ...]:
+    """Paths from ``git diff --name-only -z``: verbatim, never C-quoted.
+
+    Without ``-z`` git quotes a path holding a non-ASCII byte
+    (``"tests/integration/test_caf\\303\\251.py"``), so a declared selection
+    would miss the file the pull request changed. Callers pass
+    ``--no-renames``, so a move names both its old and its new path.
+    """
+    return tuple(path for path in output.split("\0") if path)
+
+
 def resolve_scope(root: Path, event: str, before: str) -> tuple[bool, tuple[str, ...]]:
     """Changed paths for one event, or unresolved.
 
@@ -3829,19 +4053,21 @@ def resolve_scope(root: Path, event: str, before: str) -> tuple[bool, tuple[str,
             return False, ()
         if _git(root, ["rev-parse", "--verify", "--quiet", "HEAD^2"]).returncode != 0:
             return False, ()
-        diff = _git(root, ["diff", "--name-only", "HEAD^1", "HEAD^2"])
+        diff = _git(
+            root, ["diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD^2"]
+        )
         if diff.returncode != 0:
             return False, ()
-        return True, tuple(line for line in diff.stdout.splitlines() if line)
+        return True, _nul_paths(diff.stdout)
     if event == "push":
         if not re.fullmatch(r"[0-9a-f]{40}", before) or before == "0" * 40:
             return False, ()
         if _git(root, ["cat-file", "-e", f"{before}^{{commit}}"]).returncode != 0:
             return False, ()
-        diff = _git(root, ["diff", "--name-only", before, "HEAD"])
+        diff = _git(root, ["diff", "--no-renames", "--name-only", "-z", before, "HEAD"])
         if diff.returncode != 0:
             return False, ()
-        return True, tuple(line for line in diff.stdout.splitlines() if line)
+        return True, _nul_paths(diff.stdout)
     return False, ()
 
 
@@ -3867,6 +4093,13 @@ def main() -> int:
     print("static judge is not a hosted test receipt", file=sys.stderr)
     for line in decision.findings[:20]:
         print(line, file=sys.stderr)
+    if decision.declarations:
+        for line in decision.declarations:
+            print(line, file=sys.stderr)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as stream:
+                stream.write("\n".join(decision.declarations) + "\n")
     return decision.exit_code
 
 
