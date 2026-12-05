@@ -70,8 +70,16 @@ FAKE_L9_CI = """\
 #!/usr/bin/env python3
 import json, os, pathlib, sys
 args = sys.argv[1:]
+record = {"args": args}
+if "--repository-root" in args:
+    import subprocess
+    root = args[args.index("--repository-root") + 1]
+    def git(*a):
+        return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True).stdout.strip()
+    record["root_head"] = git("rev-parse", "HEAD")
+    record["root_dirty"] = git("status", "--porcelain")
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as handle:
-    handle.write(json.dumps(args) + "\\n")
+    handle.write(json.dumps(record) + "\\n")
 code = int(os.environ.get("FAKE_EXIT", "0"))
 if code == 0:
     out = pathlib.Path(args[args.index("--output") + 1])
@@ -106,6 +114,7 @@ class Harness(unittest.TestCase):
         self.bundle = self.tmp / "finding-bundle.json"
         self.bundle.write_text("{}", encoding="utf-8")
         self.out = self.tmp / "observations"
+        self.revision = self.commit_fixture_repository()
         self.steps = projector_steps(job_steps(SCAN))
 
     def run_step(
@@ -122,7 +131,8 @@ class Harness(unittest.TestCase):
             "BUNDLE": str(self.bundle),
             "OBS_DIR": str(self.out),
             "OBS_REPOSITORY": "Quantum-L9/example",
-            "OBS_REVISION": "a" * 40,
+            "OBS_REVISION": self.revision,
+            "RUNNER_TEMP": str(self.runner_temp),
             "OBS_RUN_ID": "4242",
             "OBS_ATTEMPT": "2",
             "OBS_DIGEST": DIGEST,
@@ -147,13 +157,54 @@ class Harness(unittest.TestCase):
             check=False,
         )
 
-    def calls(self) -> list[list[str]]:
+    def commit_fixture_repository(self) -> str:
+        """The step's working directory is a checkout at OBS_REVISION."""
+        self.runner_temp = self.tmp / "runner-temp"
+        self.runner_temp.mkdir()
+
+        # Fixed dates: the commit (so OBS_REVISION) is identical in every
+        # setUp, whatever second the test runs in.
+        fixed = "2026-12-05T00:00:00+00:00"
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_DATE": fixed,
+            "GIT_COMMITTER_DATE": fixed,
+        }
+
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", "-C", str(self.tmp), *args],
+                capture_output=True,
+                text=True,
+                check=True,
+                env=env,
+            ).stdout.strip()
+
+        git("init", "--quiet")
+        (self.tmp / "app.py").write_text("print('ok')\n", encoding="utf-8")
+        git("add", "--", "app.py")
+        git(
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        )
+        return git("rev-parse", "HEAD")
+
+    def records(self) -> list[dict[str, Any]]:
         if not self.log.exists():
             return []
         return [
             json.loads(line)
             for line in self.log.read_text(encoding="utf-8").splitlines()
         ]
+
+    def calls(self) -> list[list[str]]:
+        return [record["args"] for record in self.records()]
 
 
 class ProjectorStepsTests(unittest.TestCase):
@@ -315,8 +366,27 @@ class PresentEvidenceTests(Harness):
                 bindings.append(tuple(call[call.index(flag) + 1] for flag in BINDING))
         self.assertEqual(1, len(set(bindings)), bindings)
         self.assertEqual(
-            ("Quantum-L9/example", "a" * 40, DIGEST, "4242", "2"), bindings[0]
+            ("Quantum-L9/example", self.revision, DIGEST, "4242", "2"), bindings[0]
         )
+
+    def test_metadata_measures_a_clean_checkout_of_the_revision(self) -> None:
+        """#434 canary run 47471030477: the scan has already written the SDK
+        and its runtime files into the checkout, and the SDK projector refuses
+        a dirty tree. The step hands it a clean checkout of exactly
+        OBS_REVISION and removes it afterwards."""
+        runtime = self.tmp / ".l9" / "runtime"
+        runtime.mkdir(parents=True)
+        (runtime / "sdk-files").write_text("x", encoding="utf-8")
+        (self.tmp / "app.py").write_text("print('changed')\n", encoding="utf-8")
+        result = self.run_step("obs_metadata")
+        self.assertEqual(0, result.returncode, result.stderr)
+        [record] = self.records()
+        root = record["args"][record["args"].index("--repository-root") + 1]
+        self.assertNotEqual(".", root)
+        self.assertTrue(root.startswith(str(self.runner_temp)), root)
+        self.assertEqual(self.revision, record["root_head"])
+        self.assertEqual("", record["root_dirty"], "handed a dirty tree")
+        self.assertEqual([], list(self.runner_temp.iterdir()), "checkout left behind")
 
     def test_a_failing_projector_fails_its_step(self) -> None:
         """Fail-closed: Core forbids continue-on-error (check_workflow_integrity)."""

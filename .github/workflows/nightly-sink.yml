@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 2c6abfddf342dab552e9a622ad6a27473926d167ad289d3f55743cfa9278b48a
+# and issues: write. Analyze steps digest: 8937d9688aec31cd597847f7cb1aeb7acc5c71277bcac435eabd208b20000cc9
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -731,8 +731,16 @@ jobs:
           [ "${SDK_OUTCOME}" = success ] && [ -n "${L9_CI}" ] || absent "SDK not provisioned"
           [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
           mkdir -p "${OBS_DIR}"
+          # The projector refuses a dirty tree, and this job has already written
+          # the SDK and its runtime files into the checkout. Measure the committed
+          # revision itself: a local clone detached at OBS_REVISION, outside the
+          # workspace, removed on exit. The SDK still checks HEAD == --revision.
+          clean="$(mktemp -d "${RUNNER_TEMP:-/tmp}/l9-assurance-clean.XXXXXX")"
+          trap 'rm -rf -- "${clean}"' EXIT
+          git clone --quiet --no-checkout --no-hardlinks . "${clean}/repo"
+          git -C "${clean}/repo" -c advice.detachedHead=false checkout --quiet --detach "${OBS_REVISION}"
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          "${L9_CI}" observation project-repository-metadata --repository-root . --tracked-only \
+          "${L9_CI}" observation project-repository-metadata --repository-root "${clean}/repo" --tracked-only \
             --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
             --configuration-digest "${OBS_DIGEST}" \
             --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
