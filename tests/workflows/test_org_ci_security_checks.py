@@ -574,5 +574,64 @@ class NpmAuditTests(unittest.TestCase):
         self.assertIn("::error file=package.json,title=npm-audit::", completed.stdout)
 
 
+# --- Auditor findings (CI-CONSTELLATION v4, lane CORE-432, PR #433) ----------
+# Added by the independent auditor. The builder must not edit, move or delete
+# the class below; fix the pip-audit step instead.
+
+
+class AuditorEvidenceRootEventTests(unittest.TestCase):
+    """Every non-pull-request event still audits a specimen-only change.
+
+    The evidence-root exemption is for pull requests. A push or a merge group
+    in the declared repository that changes only a specimen manifest audited
+    before CORE-432 and must still audit: the PR states that every non-PR
+    path is unchanged.
+    """
+
+    def audit_event(self, event: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head = repository(
+                root,
+                {"pyproject.toml": "[project]\nname='x'\n"},
+                {SPECIMEN: "[project]\nname='l9-state'\n"},
+            )
+            bin_dir = root / ".bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "python"
+            fake.write_text(
+                "#!/bin/sh\necho reached-install\nexit 9\n", encoding="utf-8"
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            pip_audit = step("pip-audit", "pip_audit")
+            completed, output, _ = run(
+                pip_audit["run"],
+                root,
+                {
+                    "EVENT_NAME": event,
+                    "PUSH_BEFORE": base,
+                    "EVENT_SHA": head,
+                    "MERGE_GROUP_BASE": base,
+                    "MERGE_GROUP_HEAD": head,
+                    "REPOSITORY": DECLARED,
+                    "PIP_AUDIT_EVIDENCE_ROOTS": pip_audit["env"][
+                        "PIP_AUDIT_EVIDENCE_ROOTS"
+                    ],
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                },
+            )
+        return completed, output
+
+    def test_a_push_with_a_specimen_only_change_is_audited(self) -> None:
+        completed, output = self.audit_event("push")
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
+
+    def test_a_merge_group_with_a_specimen_only_change_is_audited(self) -> None:
+        completed, output = self.audit_event("merge_group")
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
+
+
 if __name__ == "__main__":
     unittest.main()
