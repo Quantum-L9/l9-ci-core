@@ -512,5 +512,25 @@ class AuditorShadowNeverGatesTests(Harness):
                     )
 
 
+class AuditorProjectorErrorIsDeclaredAbsenceTests(Harness):
+    """CTO ruling (#434): continue-on-error is dropped; each projector step
+    exits 0 itself on a projector error, with an "evidence absent" log line."""
+
+    def test_a_projector_error_exits_zero_with_evidence_absent(self) -> None:
+        for step_id in PROJECTORS:
+            with self.subTest(step=step_id):
+                self.setUp()
+                result = self.run_step(step_id, FAKE_EXIT="5")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("evidence absent", result.stdout)
+                self.assertNotIn(
+                    "observation emitted",
+                    self.summary.read_text(encoding="utf-8")
+                    if self.summary.exists()
+                    else "",
+                )
+                self.assertEqual(1, len(self.calls()), "the projector ran once")
+
+
 if __name__ == "__main__":
     unittest.main()
