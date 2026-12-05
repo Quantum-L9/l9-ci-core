@@ -31,7 +31,10 @@ dev-dependencies, ``requires-python``), ``uv.lock``, requirement and
 ``.python-version``, and the repository's own workflows (``setup-python``
 ``python-version`` and ``PYTHON_VERSION`` literals, ``pip install
 tool==version``, ``setup-uv`` ``version``, ``UV_VERSION`` and
-``GITLEAKS_VERSION`` literals, gitleaks release download URLs).
+``GITLEAKS_VERSION`` literals, gitleaks release download URLs), and the root
+``Makefile`` and ``Repo.mk`` recipes (``pip install tool==version``, ``uv pip
+install``, ``uv tool install|run`` and ``uvx`` with ``tool==version`` or
+``tool@version``).
 
 Exit codes: ``0`` report written, ``3`` Core lock or tool list unreadable.
 """
@@ -745,6 +748,54 @@ def _scan_workflow_text(
             yield _exact_workflow_finding("gitleaks", relative, number, gitleaks, lock)
 
 
+MAKE_FILES = ("Makefile", "Repo.mk")
+# An install command in a recipe: `pip install`, `pip3 install`, a quoted or
+# path-qualified pip (`"$(BIN)/pip" install`), `uv pip install`,
+# `uv tool install|run` and `uvx`. Linear patterns only (Sonar S8786).
+MAKE_INSTALL = re.compile(
+    r"\bpip3?\b[\"']?\s+install\b|\buv\s+tool\s+(?:install|run)\b|\buvx\b"
+)
+# `uv tool install name@version` / `uvx name@version` (uv's exact-version form).
+AT_PIN = re.compile(r"(?<![\w.@/-])([A-Za-z0-9][A-Za-z0-9._-]*)@(v?\d+(?:\.\d+)*)\b")
+
+
+def scan_makefiles(
+    root: pathlib.Path, lock: dict[str, str], pip: dict[str, str]
+) -> Iterator[Finding]:
+    """Tool installs pinned in the root ``Makefile`` and ``Repo.mk`` recipes.
+
+    A ``#`` starts a make comment, and in a recipe the shell treats a word that
+    starts with ``#`` as a comment, so text from ``#`` (at line start or after a
+    space) on is not read. Only lines that run an install are read, so an
+    ``echo ruff==x`` is not a declaration.
+    """
+    for relative in MAKE_FILES:
+        path = _safe_file(root, relative)
+        if path is None:
+            continue
+        text = _read_text(path)
+        if text is None:
+            yield _finding("*", relative, 1, "makefile", "", "", "unparseable")
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            code = line.split(" #", 1)[0].split("\t#", 1)[0]
+            if code.lstrip().startswith("#") or not MAKE_INSTALL.search(code):
+                continue
+            pins = [*PIP_PIN.findall(code), *AT_PIN.findall(code)]
+            for name, version in pins:
+                tool = pip.get(_normalise(name, "pip"))
+                if tool is not None:
+                    yield _finding(
+                        tool,
+                        relative,
+                        number,
+                        "makefile",
+                        version,
+                        lock[tool],
+                        classify_exact(version, lock[tool]),
+                    )
+
+
 def scan(
     root: pathlib.Path, lock: dict[str, str], tools: dict[str, Any]
 ) -> list[Finding]:
@@ -759,6 +810,7 @@ def scan(
         *scan_biome(root, lock, npm),
         *scan_python(root, lock),
         *scan_workflows(root, lock, pip),
+        *scan_makefiles(root, lock, pip),
     ]
     return sorted(findings, key=lambda item: (item["path"], item["line"], item["tool"]))
 
