@@ -104,6 +104,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_security_consumer_scope.py \
 	tests/workflows/test_gitleaks_core_rules.py \
 	tests/workflows/test_security_pip_audit_lockset.py \
+	tests/workflows/test_assurance_shadow_observations.py \
 	tests/workflows/test_blocking_check_classification.py \
 	tests/workflows/test_security_scan_outcomes.py \
 	tests/actions/test_resolve_service_tier.py \
