@@ -404,6 +404,102 @@ class ScopeTests(unittest.TestCase):
                 )
                 self.assertEqual(1, len(_audits(calls)))
 
+    # CORE-432 (Core #432): mirrors org-ci.yml's EvidenceRootTests.
+    DECLARED = "Quantum-L9/l9-semantic-compiler-engine"
+    SPECIMEN = "tests/specimens/l9-state-354a177/pyproject.toml"
+
+    def roots(self) -> str:
+        document = yaml.safe_load(SECURITY.read_text(encoding="utf-8"))
+        [found] = [
+            s for s in document["jobs"]["security"]["steps"] if s.get("name") == STEP
+        ]
+        return str(found["env"]["PIP_AUDIT_EVIDENCE_ROOTS"])
+
+    def change(self, *names: str) -> str:
+        for name in names:
+            (self.project.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.project.root / name).write_text(f"{name} changed\n", encoding="utf-8")
+        _git(self.project.root, "add", "-A")
+        _git(self.project.root, "commit", "-qm", "change")
+        return _git(self.project.root, "rev-parse", "HEAD")
+
+    def evidence_run(
+        self, head: str, repository: str, roots: str | None = None
+    ) -> dict[str, tuple[int, str, list[str]]]:
+        declared = self.roots() if roots is None else roots
+        return {
+            event: self.project.run(
+                {
+                    "EVENT_NAME": event,
+                    "REPOSITORY": repository,
+                    "PIP_AUDIT_EVIDENCE_ROOTS": declared,
+                    **env,
+                }
+            )
+            for event, env in self.events(self.project.base, head).items()
+        }
+
+    def test_the_step_declares_the_compilers_specimens(self) -> None:
+        self.assertEqual(f"{self.DECLARED}=tests/specimens", self.roots())
+
+    def test_a_specimen_only_change_in_the_declared_repository_is_not_audited(
+        self,
+    ) -> None:
+        """Pull requests only; a push or a merge group audits exactly as before."""
+        head = self.change(self.SPECIMEN)
+        runs = self.evidence_run(head, self.DECLARED)
+        code, text, calls = runs["pull_request"]
+        self.assertEqual(0, code)
+        self.assertEqual([], calls, "nothing installed or audited")
+        self.assertIn("outcome=not_applicable", text)
+        self.assertIn("evidence manifest, not a dependency", text)
+        for event in ("merge_group", "push"):
+            with self.subTest(event=event):
+                _, text, calls = runs[event]
+                self.assertEqual(1, len(_audits(calls)))
+                self.assertNotIn("evidence manifest", text)
+
+    def test_an_undeclared_repository_and_a_root_change_are_audited(self) -> None:
+        cases = {
+            "undeclared repository": (("Quantum-L9/l9-ci-sdk",), (self.SPECIMEN,)),
+            "specimen and root": ((self.DECLARED,), (self.SPECIMEN, "pyproject.toml")),
+            "prefix sibling": (
+                (self.DECLARED,),
+                ("tests/specimens-real/pyproject.toml",),
+            ),
+        }
+        for label, ((repository,), names) in cases.items():
+            with self.subTest(case=label):
+                head = self.change(*names)
+                for event, (_, _, calls) in self.evidence_run(head, repository).items():
+                    self.assertEqual(1, len(_audits(calls)), f"{label}: {event}")
+
+    def test_a_dispatch_audits_regardless(self) -> None:
+        self.change(self.SPECIMEN)
+        _, _, calls = self.project.run(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "REPOSITORY": self.DECLARED,
+                "PIP_AUDIT_EVIDENCE_ROOTS": self.roots(),
+            }
+        )
+        self.assertEqual(1, len(_audits(calls)))
+
+    def test_each_malformed_root_is_a_hard_error(self) -> None:
+        """On a pull request; other events never read the roots."""
+        head = self.change("README.md")
+        for root in ("", ".", "/abs", "a/../b", "tests/specimens/"):
+            with self.subTest(root=root):
+                runs = self.evidence_run(head, self.DECLARED, f"{self.DECLARED}={root}")
+                code, text, calls = runs["pull_request"]
+                self.assertEqual(1, code)
+                self.assertIn("outcome=not_executed (malformed evidence root)", text)
+                self.assertEqual([], calls)
+                for event in ("merge_group", "push"):
+                    code, text, _ = runs[event]
+                    self.assertEqual(0, code, event)
+                    self.assertNotIn("malformed evidence root", text, event)
+
 
 class PinTests(unittest.TestCase):
     def test_the_audit_tools_are_cores_locked_versions(self) -> None:

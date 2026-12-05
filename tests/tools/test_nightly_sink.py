@@ -883,6 +883,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual("", env["L9_CI_INSTALL_COMMAND"])
         self.assertEqual("${{ matrix.revision }}", env["EVENT_SHA"])
         self.assertNotIn("continue-on-error", audit, "fail-closed: never fail-open")
+        # CORE-432: the evidence roots key on the audited (matrix) repository.
+        self.assertEqual("${{ matrix.repository }}", env["REPOSITORY"])
+        self.assertEqual(
+            "Quantum-L9/l9-semantic-compiler-engine=tests/specimens",
+            env["PIP_AUDIT_EVIDENCE_ROOTS"],
+        )
         steps = self.sink_job_steps()
         names = [s.get("name") or s.get("id") for s in steps]
         self.assertLess(

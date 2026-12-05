@@ -371,6 +371,136 @@ class PipAuditTests(unittest.TestCase):
         self.assertIn("report is unreadable", completed.stderr)
 
 
+DECLARED = "Quantum-L9/l9-semantic-compiler-engine"
+SPECIMEN = "tests/specimens/l9-state-354a177/pyproject.toml"
+
+
+class EvidenceRootTests(unittest.TestCase):
+    """CORE-432 (Core #432): Core-declared evidence roots leave the manifest trigger.
+
+    A repository's immutable specimen manifests (copied evidence, not its
+    dependencies) no longer start pip-audit on the repository root. The list
+    is Core's own (`PIP_AUDIT_EVIDENCE_ROOTS` on the step, read at the
+    workflow's revision), never consumer metadata. Any other manifest change,
+    and every event without a readable range, still audits the root.
+    """
+
+    def env(self) -> dict[str, str]:
+        return dict(step("pip-audit", "pip_audit")["env"])
+
+    def audit(
+        self,
+        change: dict[str, str],
+        *,
+        repository_name: str = DECLARED,
+        event: str = "pull_request",
+        roots: str | None = None,
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head = repository(
+                root, {"pyproject.toml": "[project]\nname='x'\n"}, change
+            )
+            bin_dir = root / ".bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "python"
+            fake.write_text(
+                "#!/bin/sh\necho reached-install\nexit 9\n", encoding="utf-8"
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            declared = (
+                self.env()["PIP_AUDIT_EVIDENCE_ROOTS"] if roots is None else roots
+            )
+            completed, output, _ = run(
+                step("pip-audit", "pip_audit")["run"],
+                root,
+                {
+                    "EVENT_NAME": event,
+                    "PR_BASE": base,
+                    "PR_HEAD": head,
+                    "REPOSITORY": repository_name,
+                    "PIP_AUDIT_EVIDENCE_ROOTS": declared,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                },
+            )
+        return completed, output
+
+    def test_the_step_declares_the_compilers_specimens_at_its_own_revision(
+        self,
+    ) -> None:
+        env = self.env()
+        self.assertEqual(
+            "Quantum-L9/l9-semantic-compiler-engine=tests/specimens",
+            env["PIP_AUDIT_EVIDENCE_ROOTS"],
+        )
+        self.assertEqual("${{ github.repository }}", env["REPOSITORY"])
+
+    def test_a_specimen_only_change_in_the_declared_repository_is_not_audited(
+        self,
+    ) -> None:
+        completed, output = self.audit({SPECIMEN: "[project]\nname='l9-state'\n"})
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertIn("outcome=not_applicable", output)
+        self.assertNotIn("reached-install", completed.stdout, "nothing installed")
+        self.assertIn(
+            f"pip-audit: {SPECIMEN}: evidence manifest, not a dependency",
+            completed.stdout,
+        )
+
+    def test_the_repository_match_ignores_case(self) -> None:
+        completed, output = self.audit(
+            {SPECIMEN: "x\n"}, repository_name=DECLARED.upper()
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertIn("outcome=not_applicable", output)
+
+    def test_the_same_change_in_an_undeclared_repository_is_audited(self) -> None:
+        completed, output = self.audit(
+            {SPECIMEN: "x\n"}, repository_name="Quantum-L9/l9-ci-sdk"
+        )
+        self.assertEqual(9, completed.returncode)
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
+        self.assertNotIn("evidence manifest", completed.stdout)
+
+    def test_a_specimen_and_a_root_manifest_change_are_audited(self) -> None:
+        completed, output = self.audit(
+            {SPECIMEN: "x\n", "pyproject.toml": "[project]\nname='y'\n"}
+        )
+        self.assertEqual(9, completed.returncode)
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
+
+    def test_a_sibling_that_only_shares_the_prefix_is_not_exempt(self) -> None:
+        completed, output = self.audit({"tests/specimens-real/pyproject.toml": "x\n"})
+        self.assertEqual(9, completed.returncode)
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
+
+    def test_a_dispatch_audits_regardless(self) -> None:
+        completed, output = self.audit({SPECIMEN: "x\n"}, event="workflow_dispatch")
+        self.assertEqual(9, completed.returncode)
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
+
+    def test_each_malformed_root_is_a_hard_error(self) -> None:
+        for roots in (
+            f"{DECLARED}=",
+            f"{DECLARED}=.",
+            f"{DECLARED}=/tests/specimens",
+            f"{DECLARED}=tests/../specimens",
+            f"{DECLARED}=..",
+            f"{DECLARED}=tests/specimens/",
+            f"{DECLARED}",
+            "=tests/specimens",
+        ):
+            with self.subTest(roots=roots):
+                completed, output = self.audit({"src/app.py": "x\n"}, roots=roots)
+                self.assertEqual(1, completed.returncode)
+                self.assertIn("outcome=not_executed (malformed evidence root)", output)
+                self.assertNotIn("reached-install", completed.stdout)
+
+
 class NpmAuditTests(unittest.TestCase):
     def audit(
         self,
@@ -442,6 +572,65 @@ class NpmAuditTests(unittest.TestCase):
         )
         self.assertEqual(1, completed.returncode)
         self.assertIn("::error file=package.json,title=npm-audit::", completed.stdout)
+
+
+# --- Auditor findings (CI-CONSTELLATION v4, lane CORE-432, PR #433) ----------
+# Added by the independent auditor. The builder must not edit, move or delete
+# the class below; fix the pip-audit step instead.
+
+
+class AuditorEvidenceRootEventTests(unittest.TestCase):
+    """Every non-pull-request event still audits a specimen-only change.
+
+    The evidence-root exemption is for pull requests. A push or a merge group
+    in the declared repository that changes only a specimen manifest audited
+    before CORE-432 and must still audit: the PR states that every non-PR
+    path is unchanged.
+    """
+
+    def audit_event(self, event: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head = repository(
+                root,
+                {"pyproject.toml": "[project]\nname='x'\n"},
+                {SPECIMEN: "[project]\nname='l9-state'\n"},
+            )
+            bin_dir = root / ".bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "python"
+            fake.write_text(
+                "#!/bin/sh\necho reached-install\nexit 9\n", encoding="utf-8"
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            pip_audit = step("pip-audit", "pip_audit")
+            completed, output, _ = run(
+                pip_audit["run"],
+                root,
+                {
+                    "EVENT_NAME": event,
+                    "PUSH_BEFORE": base,
+                    "EVENT_SHA": head,
+                    "MERGE_GROUP_BASE": base,
+                    "MERGE_GROUP_HEAD": head,
+                    "REPOSITORY": DECLARED,
+                    "PIP_AUDIT_EVIDENCE_ROOTS": pip_audit["env"][
+                        "PIP_AUDIT_EVIDENCE_ROOTS"
+                    ],
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                },
+            )
+        return completed, output
+
+    def test_a_push_with_a_specimen_only_change_is_audited(self) -> None:
+        completed, output = self.audit_event("push")
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
+
+    def test_a_merge_group_with_a_specimen_only_change_is_audited(self) -> None:
+        completed, output = self.audit_event("merge_group")
+        self.assertIn("reached-install", completed.stdout)
+        self.assertNotIn("not_applicable", output)
 
 
 if __name__ == "__main__":
