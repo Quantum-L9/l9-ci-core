@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 8937d9688aec31cd597847f7cb1aeb7acc5c71277bcac435eabd208b20000cc9
+# and issues: write. Analyze steps digest: 5c1e60e1d0d380d28aa8b3ad9914c9985ca53c042ae2768451c1a5723e93a255
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -624,12 +624,16 @@ jobs:
       # l9.assurance observations. Shadow means it is never a gate: no step
       # reads their outcome, the observations leave the job only as an artifact,
       # and this workflow (with its renders) never runs on a consumer pull
-      # request. Core forbids fail-open constructs (tools/check_workflow_integrity.py),
-      # so these steps are fail-closed: missing evidence is a declared absence,
-      # never a pass -- a missing bundle, or a bundle or validate step that did
-      # not succeed, emits no observation for that check and logs "evidence
-      # absent" -- while a projector that fails on present, validated evidence
-      # fails its step. Nothing here asserts a status (no `observation build`).
+      # request. Each step therefore exits 0 whatever happens, without any
+      # fail-open construct (Core forbids them: tools/check_workflow_integrity.py):
+      # a step that cannot produce its observation
+      # -- a missing bundle, a bundle or validate step that did not succeed, no
+      # SDK, no digest, or the projector itself failing -- emits no observation
+      # and logs "evidence absent: <check> (<reason>)". Missing evidence is never
+      # a pass: nothing here asserts a status (no `observation build`), and a
+      # later step's implicit success() is never decided by a projector
+      # (CTO ruling on #434). Repository metadata comes from the tree, not the
+      # bundle, so only the two bundle observations wait on the bundle steps.
       # All three bind the same revision, run id, attempt and configuration
       # digest. No Assurance profile change (D28), no consumer-forcing change (D19).
       - id: obs_findings
@@ -660,15 +664,20 @@ jobs:
           [ "${BUNDLE_VALIDATE}" = success ] || absent "validate step ${BUNDLE_VALIDATE:-not run}"
           [ -s "${BUNDLE}" ] || absent "no finding bundle"
           [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
-          mkdir -p "${OBS_DIR}"
+          mkdir -p "${OBS_DIR}" || absent "cannot create the observation directory"
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          "${L9_CI}" observation project-mandatory-findings --input "${BUNDLE}" \
+          if "${L9_CI}" observation project-mandatory-findings --input "${BUNDLE}" \
             --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
             --configuration-digest "${OBS_DIGEST}" \
             --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
             --started-at "${now}" --completed-at "${now}" --mode shadow \
-            --output "${OBS_DIR}/mandatory-findings.json" --format json
-          echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            --output "${OBS_DIR}/mandatory-findings.json" --format json; then
+            echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            status=$?
+            rm -f -- "${OBS_DIR}/mandatory-findings.json"
+            absent "projector failed (exit ${status})"
+          fi
 
       - id: obs_validation
         name: Project SDK-validation observation (shadow)
@@ -698,15 +707,20 @@ jobs:
           [ "${BUNDLE_VALIDATE}" = success ] || absent "validate step ${BUNDLE_VALIDATE:-not run}"
           [ -s "${BUNDLE}" ] || absent "no finding bundle"
           [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
-          mkdir -p "${OBS_DIR}"
+          mkdir -p "${OBS_DIR}" || absent "cannot create the observation directory"
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          "${L9_CI}" observation project-sdk-validation --input "${BUNDLE}" \
+          if "${L9_CI}" observation project-sdk-validation --input "${BUNDLE}" \
             --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
             --configuration-digest "${OBS_DIGEST}" \
             --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
             --started-at "${now}" --completed-at "${now}" --mode shadow \
-            --output "${OBS_DIR}/sdk-validation.json" --format json
-          echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            --output "${OBS_DIR}/sdk-validation.json" --format json; then
+            echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            status=$?
+            rm -f -- "${OBS_DIR}/sdk-validation.json"
+            absent "projector failed (exit ${status})"
+          fi
 
       - id: obs_metadata
         name: Project repository-metadata observation (shadow)
@@ -730,23 +744,28 @@ jobs:
           }
           [ "${SDK_OUTCOME}" = success ] && [ -n "${L9_CI}" ] || absent "SDK not provisioned"
           [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
-          mkdir -p "${OBS_DIR}"
+          mkdir -p "${OBS_DIR}" || absent "cannot create the observation directory"
           # The projector refuses a dirty tree, and this job has already written
           # the SDK and its runtime files into the checkout. Measure the committed
           # revision itself: a local clone detached at OBS_REVISION, outside the
           # workspace, removed on exit. The SDK still checks HEAD == --revision.
-          clean="$(mktemp -d "${RUNNER_TEMP:-/tmp}/l9-assurance-clean.XXXXXX")"
+          clean="$(mktemp -d "${RUNNER_TEMP:-/tmp}/l9-assurance-clean.XXXXXX")" || absent "no temporary directory"
           trap 'rm -rf -- "${clean}"' EXIT
-          git clone --quiet --no-checkout --no-hardlinks . "${clean}/repo"
-          git -C "${clean}/repo" -c advice.detachedHead=false checkout --quiet --detach "${OBS_REVISION}"
+          git clone --quiet --no-checkout --no-hardlinks . "${clean}/repo" || absent "no clean checkout of the revision"
+          git -C "${clean}/repo" -c advice.detachedHead=false checkout --quiet --detach "${OBS_REVISION}" || absent "revision not in the checkout"
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          "${L9_CI}" observation project-repository-metadata --repository-root "${clean}/repo" --tracked-only \
+          if "${L9_CI}" observation project-repository-metadata --repository-root "${clean}/repo" --tracked-only \
             --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
             --configuration-digest "${OBS_DIGEST}" \
             --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
             --started-at "${now}" --completed-at "${now}" --mode shadow \
-            --output "${OBS_DIR}/repository-metadata.json" --format json
-          echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            --output "${OBS_DIR}/repository-metadata.json" --format json; then
+            echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            status=$?
+            rm -f -- "${OBS_DIR}/repository-metadata.json"
+            absent "projector failed (exit ${status})"
+          fi
 
       - name: Upload assurance observations (shadow)
         if: always() && steps.gov.outputs.enabled == 'true'

@@ -283,7 +283,7 @@ class ProjectorStepsTests(unittest.TestCase):
     def test_the_bundle_projectors_wait_on_the_bundle_and_validate_steps(self) -> None:
         steps = job_steps(SCAN)
         ids = {s.get("id") for s in steps}
-        self.assertTrue({"bundle_run", "bundle_validate"} <= ids)
+        self.assertLessEqual({"bundle_run", "bundle_validate"}, ids)
         for step_id in BUNDLE_PROJECTORS:
             env = projector_steps(steps)[step_id]["env"]
             self.assertEqual("${{ steps.bundle_run.outcome }}", env["BUNDLE_RUN"])
@@ -388,19 +388,50 @@ class PresentEvidenceTests(Harness):
         self.assertEqual("", record["root_dirty"], "handed a dirty tree")
         self.assertEqual([], list(self.runner_temp.iterdir()), "checkout left behind")
 
-    def test_a_failing_projector_fails_its_step(self) -> None:
-        """Fail-closed: Core forbids continue-on-error (check_workflow_integrity)."""
-        for step_id in PROJECTORS:
+    def test_a_projector_error_is_a_declared_absence(self) -> None:
+        """CTO ruling (#434): a projector error never fails the step (later
+        steps' implicit success() must not depend on a shadow observation),
+        yet it is never a pass: no observation, and the reason is logged."""
+        for step_id, (check, _, file_name) in PROJECTORS.items():
             with self.subTest(step=step_id):
                 self.setUp()
+                self.out.mkdir(parents=True)
+                (self.out / file_name).write_text("partial", encoding="utf-8")
                 result = self.run_step(step_id, FAKE_EXIT="5")
-                self.assertEqual(5, result.returncode)
-                self.assertNotIn(
-                    "observation emitted",
-                    self.summary.read_text(encoding="utf-8")
-                    if self.summary.exists()
-                    else "",
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(
+                    f"evidence absent: {check} (projector failed (exit 5))",
+                    result.stdout,
                 )
+                self.assertFalse((self.out / file_name).exists(), "partial output")
+                self.assertNotIn("observation emitted", self.summary_text())
+
+    def test_metadata_without_a_clean_checkout_is_a_declared_absence(self) -> None:
+        result = self.run_step("obs_metadata", OBS_REVISION="b" * 40)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(
+            "evidence absent: l9.repository-metadata (revision not in the checkout)",
+            result.stdout,
+        )
+        self.assertEqual([], self.calls(), "no projector may run")
+        self.assertEqual([], list(self.runner_temp.iterdir()), "checkout left behind")
+
+    def test_metadata_does_not_wait_on_the_bundle(self) -> None:
+        """Ruling (2): repository metadata is projected from the tree."""
+        result = self.run_step(
+            "obs_metadata", BUNDLE_RUN="failure", BUNDLE_VALIDATE="skipped"
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        [call] = self.calls()
+        self.assertEqual(["observation", "project-repository-metadata"], call[:2])
+        env = projector_steps(job_steps(SCAN))["obs_metadata"]["env"]
+        self.assertNotIn("BUNDLE_RUN", env)
+        self.assertNotIn("BUNDLE_VALIDATE", env)
+
+    def summary_text(self) -> str:
+        if not self.summary.exists():
+            return ""
+        return self.summary.read_text(encoding="utf-8")
 
 
 class RealBundleFixtureTests(unittest.TestCase):
