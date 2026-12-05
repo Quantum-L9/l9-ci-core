@@ -591,6 +591,118 @@ class SurfaceTests(WorkspaceCase):
         )
 
 
+class MakefileSurfaceTests(SurfaceTests):
+    """Tool installs pinned in ``Makefile`` / ``Repo.mk`` recipes (housekeeping H3).
+
+    The two witnesses are the real recipe lines the report missed:
+    l9-conformance ``Repo.mk:9`` at ``42dcd69a`` and l9-assurance ``Repo.mk:30``
+    at ``42fd8d57``.
+    """
+
+    CONFORMANCE = (
+        "\t@command -v uv >/dev/null 2>&1 || "
+        "python3 -m pip install --only-binary=:all: uv==0.12.1\n"
+    )
+    ASSURANCE = '\t@"$(BIN)/pip" install --quiet "ruff==0.15.5"\n'
+
+    def test_conformance_uv_pin_in_repo_mk_is_drift(self) -> None:
+        self.put("Repo.mk", "repo-setup:\n" + self.CONFORMANCE)
+        self.assertEqual({("Repo.mk", 2, "uv", "exact_drift")}, self.classes())
+        self.assertEqual("drift", self.report()["status"])
+
+    def test_assurance_ruff_pin_in_repo_mk_turns_aligned_into_drift(self) -> None:
+        self.put(
+            "pyproject.toml",
+            '[project]\nname = "x"\n\n[dependency-groups]\n'
+            f'dev = ["ruff=={LOCK["ruff"]}"]\n',
+        )
+        self.assertEqual({("pyproject.toml", 5, "ruff", "exact_match")}, self.classes())
+        self.assertEqual("aligned", self.report()["status"])
+        self.put("Repo.mk", "venv:\n" + self.ASSURANCE)
+        self.assertEqual(
+            {
+                ("pyproject.toml", 5, "ruff", "exact_match"),
+                ("Repo.mk", 2, "ruff", "exact_drift"),
+            },
+            self.classes(),
+        )
+        self.assertEqual("drift", self.report()["status"])
+
+    def test_locked_install_pins_stay_aligned(self) -> None:
+        self.put(
+            "Makefile",
+            "\n".join(
+                [
+                    "setup:",  # 1
+                    f"\tpython3 -m pip install uv=={LOCK['uv']}",  # 2
+                    f"\tuv pip install 'ruff=={LOCK['ruff']}' requests==2.0",  # 3
+                    f"\tuv tool install pre-commit=={LOCK['pre-commit']}",  # 4
+                    f"\tuv tool install mypy@{LOCK['mypy']}",  # 5
+                    "\techo ruff==0.0.1",  # 6 not an install
+                    "# pip install mypy==0.0.1",  # 7 make comment
+                    "\tpip install x  # ruff==0.0.1",  # 8 shell comment
+                ]
+            )
+            + "\n",
+        )
+        self.assertEqual(
+            {
+                ("Makefile", 2, "uv", "exact_match"),
+                ("Makefile", 3, "ruff", "exact_match"),
+                ("Makefile", 4, "pre-commit", "exact_match"),
+                ("Makefile", 5, "mypy", "exact_match"),
+            },
+            self.classes(),
+        )
+        self.assertEqual("aligned", self.report()["status"])
+
+    def test_uvx_version_pin_is_checked(self) -> None:
+        self.put("Makefile", "lint:\n\tuvx ruff@0.0.1 check .\n")
+        self.assertEqual({("Makefile", 2, "ruff", "exact_drift")}, self.classes())
+
+    def test_continued_recipe_lines_keep_the_pin_line(self) -> None:
+        self.put(
+            "Makefile",
+            "\n".join(
+                [
+                    "setup:",  # 1
+                    "\tpython3 -m pip install --quiet \\",  # 2
+                    "\t\truff==0.0.1 \\",  # 3
+                    f"\t\tuv=={LOCK['uv']}",  # 4
+                    "\techo done",  # 5
+                ]
+            )
+            + "\n",
+        )
+        self.assertEqual(
+            {
+                ("Makefile", 3, "ruff", "exact_drift"),
+                ("Makefile", 4, "uv", "exact_match"),
+            },
+            self.classes(),
+        )
+
+    def test_printed_install_examples_are_not_declarations(self) -> None:
+        self.put(
+            "Makefile",
+            "\n".join(
+                [
+                    "help:",  # 1
+                    '\t@echo "pip install ruff==0.0.1"',  # 2
+                    "\tprintf 'uvx ruff@0.0.1\\n'",  # 3
+                    "\t@echo run: && pip install mypy==0.0.1",  # 4 the install runs
+                ]
+            )
+            + "\n",
+        )
+        self.assertEqual({("Makefile", 4, "mypy", "exact_drift")}, self.classes())
+
+    def test_only_root_makefile_and_repo_mk_are_read(self) -> None:
+        self.put("tools/Makefile", "x:\n\tpip install ruff==0.0.1\n")
+        self.put("GNUmakefile", "x:\n\tpip install ruff==0.0.1\n")
+        self.assertEqual(set(), self.classes())
+
+
 class ActionContractTests(unittest.TestCase):
     def test_action_is_a_local_stdlib_leaf(self) -> None:
         action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))

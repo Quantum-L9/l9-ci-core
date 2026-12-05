@@ -1,7 +1,8 @@
 name: Check toolchain alignment (Core, advisory)
 description: >
   Report consumer tool-version declarations (pyproject.toml, uv.lock,
-  requirements*.txt, .pre-commit-config.yaml, biome.json, package.json) that
+  requirements*.txt, .pre-commit-config.yaml, biome.json, package.json,
+  workflows, and Makefile / Repo.mk install recipes) that
   drift from Core's toolchain lock, with file:line annotations, a step summary,
   and `l9.toolchain-alignment/v1` JSON. Core data ships with this pinned
   action; the consumer checkout is only read. Consumer findings never fail the
