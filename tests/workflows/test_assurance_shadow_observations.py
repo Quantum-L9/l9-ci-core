@@ -468,5 +468,49 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertIn(path, entries[revision]["required_cli_paths"])
 
 
+# --- Auditor findings (CORE-OBS-SHADOW, independent auditor; builder must not edit) ---
+SHADOW_STEP_NAMES = ("Upload assurance observations (shadow)",)
+
+
+class AuditorShadowNeverGatesTests(Harness):
+    """A shadow projector's outcome must not decide whether a gate step runs.
+
+    Contract: "no gate reads their result". A step with no explicit status
+    function in its ``if`` carries an implicit ``success()``, which is false
+    once any earlier step failed. Placed after the projectors, such a step is
+    skipped whenever a projector fails, so a shadow observation decides whether
+    "Enforce central mode on SDK technical gate" runs at all.
+    """
+
+    def test_no_gate_step_after_a_projector_reads_its_outcome_implicitly(self) -> None:
+        failing = []
+        for step_id in PROJECTORS:
+            self.setUp()
+            if self.run_step(step_id, FAKE_EXIT="5").returncode != 0:
+                failing.append(step_id)
+        if not failing:
+            return  # a projector error never fails its step: nothing downstream can read it
+        for path, job in ((SCAN, None), *RENDERS.items()):
+            steps = job_steps(path, job)
+            first = min(i for i, s in enumerate(steps) if s.get("id") in PROJECTORS)
+            for step in steps[first:]:
+                if (
+                    step.get("id") in PROJECTORS
+                    or step.get("name") in SHADOW_STEP_NAMES
+                ):
+                    continue
+                condition = str(step.get("if", ""))
+                with self.subTest(
+                    workflow=path.name, step=step.get("name") or step.get("id")
+                ):
+                    self.assertRegex(
+                        condition,
+                        r"\b(always|cancelled|failure)\(\)",
+                        "this step runs after the shadow projectors under an implicit "
+                        "success(), so a failing projector skips it: the shadow "
+                        "observation gates it",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
