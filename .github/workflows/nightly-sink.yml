@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 2745aa8664cf44c2dca80b3afd305e5ea03316ab83875391991e51f0731539c4
+# and issues: write. Analyze steps digest: 82ad5e8c13af5fc475e22df12d5ed1ab360651a3628c3336f6d42539e8e9f07d
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -2014,6 +2014,9 @@ jobs:
                   evidence_roots+=("${entry_root}")
                 fi
               done
+              ;;
+            *)
+              # Every other event audits exactly as before; it never reads the roots.
               ;;
           esac
           is_sha() {

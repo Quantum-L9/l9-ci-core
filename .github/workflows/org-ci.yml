@@ -792,6 +792,9 @@ jobs:
                 fi
               done
               ;;
+            *)
+              # Every other event audits exactly as before; it never reads the roots.
+              ;;
           esac
           is_sha() {
             local candidate="$1"
