@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 15b1a35e1a71530f17fea52087932b53d91ec186ca8e1f1ee9ad3dcd3df07c77
+# and issues: write. Analyze steps digest: 2745aa8664cf44c2dca80b3afd305e5ea03316ab83875391991e51f0731539c4
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1991,26 +1991,31 @@ jobs:
           # immutable evidence in, such as a copied manifest that is not one of its
           # dependencies. The list is Core's own, read at this workflow's revision,
           # never consumer metadata (which cannot weaken policy). A manifest under a
-          # root declared for the running repository does not trigger the audit; any
-          # other manifest still does, the audit target stays the root, and every
-          # event without a readable range still audits.
+          # root declared for the running repository does not trigger the audit on
+          # a pull request; any other manifest still does, the audit target stays
+          # the root, and every other event (push, merge group, dispatch, nightly)
+          # audits exactly as before.
           evidence_roots=()
-          read -r -a evidence_entries <<< "${PIP_AUDIT_EVIDENCE_ROOTS:-}"
-          running_repository="${REPOSITORY:-}"
-          for entry in "${evidence_entries[@]}"; do
-            entry_repository="${entry%%=*}"
-            entry_root="${entry#*=}"
-            if [[ "${entry}" != *=* ]] || [ -z "${entry_repository}" ] || [ -z "${entry_root}" ] \
-              || [[ "${entry_root}" == /* ]] || [[ "${entry_root}" == */ ]] \
-              || [[ "/${entry_root}/" == */./* ]] || [[ "/${entry_root}/" == */../* ]]; then
-              echo "::error::pip-audit: PIP_AUDIT_EVIDENCE_ROOTS entry '${entry}' is not <owner>/<repository>=<relative directory>; the audit cannot be scoped"
-              echo "outcome=not_executed (malformed evidence root)" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            if [ "${entry_repository,,}" = "${running_repository,,}" ]; then
-              evidence_roots+=("${entry_root}")
-            fi
-          done
+          case "${EVENT_NAME:-}" in
+            pull_request|pull_request_target)
+              read -r -a evidence_entries <<< "${PIP_AUDIT_EVIDENCE_ROOTS:-}"
+              running_repository="${REPOSITORY:-}"
+              for entry in "${evidence_entries[@]}"; do
+                entry_repository="${entry%%=*}"
+                entry_root="${entry#*=}"
+                if [[ "${entry}" != *=* ]] || [ -z "${entry_repository}" ] || [ -z "${entry_root}" ] \
+                  || [[ "${entry_root}" == /* ]] || [[ "${entry_root}" == */ ]] \
+                  || [[ "/${entry_root}/" == */./* ]] || [[ "/${entry_root}/" == */../* ]]; then
+                  echo "::error::pip-audit: PIP_AUDIT_EVIDENCE_ROOTS entry '${entry}' is not <owner>/<repository>=<relative directory>; the audit cannot be scoped"
+                  echo "outcome=not_executed (malformed evidence root)" >> "$GITHUB_OUTPUT"
+                  exit 1
+                fi
+                if [ "${entry_repository,,}" = "${running_repository,,}" ]; then
+                  evidence_roots+=("${entry_root}")
+                fi
+              done
+              ;;
+          esac
           is_sha() {
             local candidate="$1"
             [[ "${candidate}" =~ ^[0-9a-f]{40}$ ]]

@@ -445,15 +445,19 @@ class ScopeTests(unittest.TestCase):
     def test_a_specimen_only_change_in_the_declared_repository_is_not_audited(
         self,
     ) -> None:
+        """Pull requests only; a push or a merge group audits exactly as before."""
         head = self.change(self.SPECIMEN)
-        for event, (code, text, calls) in self.evidence_run(
-            head, self.DECLARED
-        ).items():
+        runs = self.evidence_run(head, self.DECLARED)
+        code, text, calls = runs["pull_request"]
+        self.assertEqual(0, code)
+        self.assertEqual([], calls, "nothing installed or audited")
+        self.assertIn("outcome=not_applicable", text)
+        self.assertIn("evidence manifest, not a dependency", text)
+        for event in ("merge_group", "push"):
             with self.subTest(event=event):
-                self.assertEqual(0, code)
-                self.assertEqual([], calls, "nothing installed or audited")
-                self.assertIn("outcome=not_applicable", text)
-                self.assertIn("evidence manifest, not a dependency", text)
+                _, text, calls = runs[event]
+                self.assertEqual(1, len(_audits(calls)))
+                self.assertNotIn("evidence manifest", text)
 
     def test_an_undeclared_repository_and_a_root_change_are_audited(self) -> None:
         cases = {
@@ -482,17 +486,19 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(1, len(_audits(calls)))
 
     def test_each_malformed_root_is_a_hard_error(self) -> None:
+        """On a pull request; other events never read the roots."""
         head = self.change("README.md")
         for root in ("", ".", "/abs", "a/../b", "tests/specimens/"):
             with self.subTest(root=root):
-                for event, (code, text, calls) in self.evidence_run(
-                    head, self.DECLARED, f"{self.DECLARED}={root}"
-                ).items():
-                    self.assertEqual(1, code, event)
-                    self.assertIn(
-                        "outcome=not_executed (malformed evidence root)", text
-                    )
-                    self.assertEqual([], calls)
+                runs = self.evidence_run(head, self.DECLARED, f"{self.DECLARED}={root}")
+                code, text, calls = runs["pull_request"]
+                self.assertEqual(1, code)
+                self.assertIn("outcome=not_executed (malformed evidence root)", text)
+                self.assertEqual([], calls)
+                for event in ("merge_group", "push"):
+                    code, text, _ = runs[event]
+                    self.assertEqual(0, code, event)
+                    self.assertNotIn("malformed evidence root", text, event)
 
 
 class PinTests(unittest.TestCase):
