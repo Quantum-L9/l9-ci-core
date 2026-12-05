@@ -323,6 +323,61 @@ def _commit(root: Path, sha: str, name: str) -> str:
     return sha
 
 
+#: Seconds for the base fetch (CI-CLASS-BASE-FETCH); the class step bounds the
+#: whole classifier as well.
+BASE_FETCH_TIMEOUT = 45
+
+
+def _fetch_base(root: Path, sha: str) -> None:
+    """Fetch the event's base commit into the clone, or refuse with the exit code.
+
+    The analyze job checks out the merge revision at depth 2, so it holds the
+    merge commit's first parent: the base tip when GitHub built the merge ref.
+    When the base branch moved between the event and that build, the event's
+    base sha is another commit and is not in the clone (CG #1372 bc65e94b).
+    """
+    # A fixed git argv, never a shell; ``sha`` is a checked full commit id.
+    try:
+        completed = subprocess.run(  # noqa: S603
+            [
+                "git",
+                "-C",
+                str(root),
+                "-c",
+                "protocol.version=2",
+                "-c",
+                "http.lowSpeedLimit=1000",
+                "-c",
+                "http.lowSpeedTime=20",
+                "fetch",
+                "--no-tags",
+                "--depth=1",
+                "origin",
+                sha,
+            ],
+            check=False,
+            capture_output=True,
+            timeout=BASE_FETCH_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise ClassError("base fetch failed: timed out") from None
+    except OSError as error:
+        raise ClassError(f"base fetch failed: {error.__class__.__name__}") from None
+    if completed.returncode != 0:
+        raise ClassError(f"base fetch failed: {completed.returncode}")
+
+
+def _base_commit(root: Path, sha: str) -> str:
+    """The base commit, fetched first when the clone does not hold it."""
+    try:
+        return _commit(root, sha, "base")
+    except ClassError as error:
+        if not str(error).endswith("is not in this clone"):
+            raise
+    _fetch_base(root, sha)
+    return _commit(root, sha, "base")
+
+
 def diff_entries(root: Path, base: str, head: str) -> list[Entry]:
     raw = _git(
         root, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head, "--"
@@ -453,7 +508,7 @@ def _class_of_diff(
     """Fill the class, reason and path evidence; return the diff's entries."""
 
     head = _commit(root, head, "head")
-    base = _commit(root, base, "base")
+    base = _base_commit(root, base)
     entries = diff_entries(root, base, head)
     if not entries:
         raise ClassError("empty diff")

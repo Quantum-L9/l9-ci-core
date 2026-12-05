@@ -212,7 +212,7 @@ measures it.
    - The class is computed once per run over the whole base..head diff. It is never cached and never incremental.
    - Each job then recomputes the class from the same base and revision, because jobs have no `needs:`. A shared tool, `tools/pr_class.py`, guarantees they agree. No job reads another job's output.
 2. **Fail closed.**
-   - Unreadable base, unknown event, or empty diff: `code`.
+   - A base the clone does not hold is fetched first (`git fetch --no-tags --depth=1 origin <base>`, CI-CLASS-BASE-FETCH below). Base fetch failed, unreadable base, unknown event, or empty diff: `code`.
    - A mixed diff takes the strictest class it touches. The order is code > ci > pin > tests > docs.
 3. **Allowlist, never an extension.** A path is docs only if it matches the consumer's docs allowlist (section 8) and the Core deny list does not match it. `*.md` alone means nothing.
 4. **The Core deny list always wins.** A matching path forces at least `ci`, and otherwise `code`:
@@ -468,7 +468,7 @@ first by an auditor, as in L8 and L11.
 | A class that changes between commits. | The class is recomputed on every run over the full base..head diff, never from the last commit or a cache. A later push that adds code reclassifies the run. | `test_class_is_recomputed_over_full_range` |
 | A merge_group that mixes classes. | The class over `merge_group.base_sha..head_sha` is the strictest touched, so `code`. | `test_mixed_merge_group_is_code` |
 | A label claiming `docs`. | Ignored. Labels can only raise the class. | `test_label_cannot_lower_class` |
-| An unreadable base, or a shallow history without the base. | `code` (fail closed). | `test_unreadable_base_is_code` |
+| An unreadable base, or a shallow history without the base. | The base is fetched; `code` only when that fetch fails, with reason `base fetch failed: <exit>` (fail closed). | `test_unreadable_base_is_code`, `BaseFetchTests` |
 | A change to the classifier's own allowlist or code-docs config in the same PR. | `.l9/**` and the classifier sources are on the deny list, so `ci`/`code`. | `test_classifier_config_change_is_not_docs` |
 | A submodule pointer. | Mode `160000`, so `code`. | `test_submodule_is_code` |
 
@@ -838,3 +838,49 @@ either:
   Cursor-Governance and l9-ci-core is classed with the new lists. It still runs
   in shadow, so nothing is skipped.
 - **Rollback.** Either set `"kill_switch": true`, or revert this PR.
+
+## CI-CLASS-BASE-FETCH (2026-12-02)
+
+### Evidence
+
+On 2026-12-02, Cursor-Governance org-ci classed `code` for an environment
+reason, not its diff: run 46905272656 (#1372 at `bc65e94b`), job `analyze`,
+`reason=base 3b01d0c91a93661ea2d2787750bb833b28cf34cb is not in this clone`.
+The campaign brief also cites #1373 at `d1c434a4` for the same base; this lane's
+log search over that head's org-ci runs did not find the line, so only #1372 is
+cited as read. The `analyze` checkout fetches the
+merge revision at depth 2, so it holds the merge commit's first parent: the base
+tip when GitHub built the merge ref. When the base branch moved between the
+event and that build, the payload's `pull_request.base.sha` is another commit,
+absent from the clone. The other jobs (CodeQL checks out `fetch-depth: 0`) were
+unaffected, so the jobs disagreed on the class.
+
+### Change
+
+- `tools/pr_class.py`: before classifying, a base the clone does not hold is
+  fetched: `git fetch --no-tags --depth=1 origin <base>` (a fixed argv, the base
+  a checked full commit id, 45 s and stall-bounded inside the class step's own
+  timeout). Only a failed fetch falls closed to `code`, with reason
+  `base fetch failed: <exit>` (or `timed out`). A base already present makes no
+  fetch. The fetch is anonymous: the analyze checkout resets `origin` to the
+  public URL, so on a private consumer it fails and the run is `code` with that
+  reason, as before but now named.
+- `tools/shadow_mismatch.py`: a run where any job's class reason is an
+  environment fallback (`base-unavailable`, `base-fetch-failed`,
+  `head-unavailable`) gets verdict `fallback`, tallied by reason in its own
+  column and never counted as clean, mismatch or unknown; true mismatches
+  exclude them. The snapshot schema moves to v2; a v1 snapshot is read again
+  from the run logs, so runs the base fallback polluted are told apart.
+
+### Expected effect, live on merge, rollback
+
+- **Expected effect.** A pull request whose base moved after its event is
+  classed by its diff instead of `code`; in shadow nothing is skipped either
+  way, so no check changes outcome. The shadow count stops reporting those runs
+  as `unknown` ("jobs disagree on the class"), and lists them as fallbacks only
+  when the fetch itself fails.
+- **Live on merge.** Every class step runs `tools/pr_class.py` at
+  `github.workflow_sha` (Core `main`); the counter runs from Core `main`.
+- **Shadow clock.** The shadow exit clock restarts at this merge.
+- **Rollback.** Revert this PR, or set `"kill_switch": true` in
+  `.l9/pr-classes.json` (every repository then classes `off`, full body).
