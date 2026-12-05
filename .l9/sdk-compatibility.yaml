@@ -47,6 +47,11 @@ supported:
       - baseline scan-packet-envelope
       - baseline compare-scan
       - baseline validate-ledger
+      # CORE-OBS-SHADOW: the shadow Assurance producers in central-semgrep.yml
+      # (and its rendered copies) call these; all three exist at 7de738e9.
+      - observation project-mandatory-findings
+      - observation project-sdk-validation
+      - observation project-repository-metadata
   # e9407b71 (l9-ci-sdk#150, #152, #153 on 7de738e9, SDK main), admitted
   # 2026-12-02 by ci-core-analyze-01 SDK-ADMIT: listed, not the default. #153
   # (SDK ROUTING-2) exempts a provable TestClient/ASGI receiver from
@@ -85,6 +90,9 @@ supported:
       - baseline scan-packet-envelope
       - baseline compare-scan
       - baseline validate-ledger
+      - observation project-mandatory-findings
+      - observation project-sdk-validation
+      - observation project-repository-metadata
   # e460ae52 (l9-ci-sdk#150, #152 on 7de738e9, SDK main), admitted
   # 2026-12-01 by SDK-ADVANCE-1 step one: listed, not the default. #152 stops
   # hardcoded-credential reporting GitHub Actions secret and variable
