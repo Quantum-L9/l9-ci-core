@@ -198,6 +198,26 @@ retired before CURSOR_CANARY_PASS.**
 - Proof stays NOT_RUN until observed: a scheduled apply that lists Gate as
   DISPATCHED, followed by a Gate `deep apply` run concluding `success`.
 
+### Quantum-L9/l9-pr-repair (admitted 2026-12-05, `dispatch`, `pr-repair-deep/v1`)
+
+- Entry point `.github/workflows/deep-plan.yml`, shipped by l9-pr-repair #104
+  (merged, head `58e7563`): dispatch only, the five string inputs in contract
+  order, the contract `run-name`, SHA and key admission before any heavy step,
+  `mode=plan` running nothing, `mode=apply` running the suite once.
+  Concurrency is one group per slot and contract with
+  `cancel-in-progress: false`; permissions are `contents: read` only.
+- Contract: `pr-repair-deep/v1`.
+- Suite: `uv sync --locked --no-build` then `make test`, the repository's
+  make-v2 facade whole-suite phase.
+- Replaces `.github/workflows/l9-nightly.yml`, the call to the dead
+  `nightly.yml@0d3d8d3` pin, which the same l9-pr-repair pull request deleted.
+- Merge order: l9-pr-repair #104 first (merged), then this admission, so
+  `_read_permission` never sees a missing entry point.
+- Projected: l9-pr-repair is a member of Core's registry projection.
+- Proof stays NOT_RUN until observed: a scheduled apply or dispatch that lists
+  l9-pr-repair as DISPATCHED, followed by an l9-pr-repair `deep apply` run
+  concluding `success`.
+
 ### Quantum-L9/.github (no entry point, none needed)
 
 Every schedule is an organization-wide, time-based governance check. None

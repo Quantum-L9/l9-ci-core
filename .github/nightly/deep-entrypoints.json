@@ -67,6 +67,12 @@
       "workflow": ".github/workflows/deep-plan.yml",
       "contract": "gate-deep/v1",
       "scheduling": "dispatch"
+    },
+    {
+      "repository": "Quantum-L9/l9-pr-repair",
+      "workflow": ".github/workflows/deep-plan.yml",
+      "contract": "pr-repair-deep/v1",
+      "scheduling": "dispatch"
     }
   ]
 }
