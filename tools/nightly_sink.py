@@ -1949,6 +1949,9 @@ def audit_steps(security: str) -> str:
     text = text.replace("${{ github.event_name }}", "nightly")
     text = re.sub(r"\$\{\{\s*github\.event\.[a-z_.]+\s*\}\}", '""', text)
     text = text.replace("${{ github.sha }}", "${{ matrix.revision }}")
+    # The audited repository is the matrix one (CORE-432's evidence roots key
+    # on it); a nightly has no range, so it audits whatever the roots say.
+    text = text.replace("${{ github.repository }}", "${{ matrix.repository }}")
     if text.count(AUDIT_ID) != 1:
         raise SinkError("the pip-audit check's audit step no longer has id pip_audit")
     left = [

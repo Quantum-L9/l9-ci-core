@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 965ef3f913d98343b451252e46216768bbc2e3fbe59832be1e9a1b05348fd084
+# worse. Head steps digest: 2556882fe3ec4fc315b762419df407e2878b238d16bca3e6d5fbdfa246139287
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -688,12 +688,46 @@ jobs:
           PUSH_BEFORE: ''
           EVENT_SHA: ${{ matrix.revision }}
           PIP_AUDIT_REPORT: ${{ runner.temp }}/pip-audit.json
+          REPOSITORY: ${{ matrix.repository }}
+          PIP_AUDIT_EVIDENCE_ROOTS: "Quantum-L9/l9-semantic-compiler-engine=tests/specimens"
         run: |
           set -euo pipefail
           # Scope (operator decision 2026-11-21, row 23): a pull request,
           # merge group or push audits only when it changes a dependency
           # manifest or lock. Every other event audits. A range that cannot be
           # read audits too: not running needs a positive proof.
+          # Evidence roots (CORE-432, Core #432): directories a repository keeps
+          # immutable evidence in, such as a copied manifest that is not one of its
+          # dependencies. The list is Core's own, read at this workflow's revision,
+          # never consumer metadata (which cannot weaken policy). A manifest under a
+          # root declared for the running repository does not trigger the audit on
+          # a pull request; any other manifest still does, the audit target stays
+          # the root, and every other event (push, merge group, dispatch, nightly)
+          # audits exactly as before.
+          evidence_roots=()
+          case "${EVENT_NAME:-}" in
+            pull_request|pull_request_target)
+              read -r -a evidence_entries <<< "${PIP_AUDIT_EVIDENCE_ROOTS:-}"
+              running_repository="${REPOSITORY:-}"
+              for entry in "${evidence_entries[@]}"; do
+                entry_repository="${entry%%=*}"
+                entry_root="${entry#*=}"
+                if [[ "${entry}" != *=* ]] || [ -z "${entry_repository}" ] || [ -z "${entry_root}" ] \
+                  || [[ "${entry_root}" == /* ]] || [[ "${entry_root}" == */ ]] \
+                  || [[ "/${entry_root}/" == */./* ]] || [[ "/${entry_root}/" == */../* ]]; then
+                  echo "::error::pip-audit: PIP_AUDIT_EVIDENCE_ROOTS entry '${entry}' is not <owner>/<repository>=<relative directory>; the audit cannot be scoped"
+                  echo "outcome=not_executed (malformed evidence root)" >> "$GITHUB_OUTPUT"
+                  exit 1
+                fi
+                if [ "${entry_repository,,}" = "${running_repository,,}" ]; then
+                  evidence_roots+=("${entry_root}")
+                fi
+              done
+              ;;
+            *)
+              # Every other event audits exactly as before; it never reads the roots.
+              ;;
+          esac
           is_sha() {
             local candidate="$1"
             [[ "${candidate}" =~ ^[0-9a-f]{40}$ ]]
@@ -711,7 +745,28 @@ jobs:
             # --no-renames: a renamed or deleted lock shows its old path too.
             if changed="$(git diff --no-renames --name-only "${base}" "${head}" --)"; then
               manifests='(^|/)(pyproject\.toml|uv\.lock|setup\.py|setup\.cfg|requirements[^/]*\.txt|constraints[^/]*\.txt|Pipfile(\.lock)?|poetry\.lock|pdm\.lock)$'
-              if ! grep -Eq "${manifests}" <<< "${changed}"; then
+              relevant="${changed}"
+              if [ "${#evidence_roots[@]}" -gt 0 ]; then
+                relevant=""
+                while IFS= read -r path; do
+                  [ -n "${path}" ] || continue
+                  exempt=""
+                  for evidence_root in "${evidence_roots[@]}"; do
+                    if [[ "${path}" == "${evidence_root}/"* ]]; then
+                      exempt="${evidence_root}"
+                      break
+                    fi
+                  done
+                  if [ -n "${exempt}" ]; then
+                    if grep -Eq "${manifests}" <<< "${path}"; then
+                      echo "pip-audit: ${path}: evidence manifest, not a dependency (declared evidence root ${exempt}/)"
+                    fi
+                    continue
+                  fi
+                  relevant+="${path}"$'\n'
+                done <<< "${changed}"
+              fi
+              if ! grep -Eq "${manifests}" <<< "${relevant}"; then
                 echo "pip-audit: no dependency manifest or lock changed in ${base}..${head}; nothing new to audit"
                 echo "outcome=not_applicable (no dependency manifest or lock changed)" >> "$GITHUB_OUTPUT"
                 exit 0
@@ -3456,7 +3511,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 965ef3f913d98343b451252e46216768bbc2e3fbe59832be1e9a1b05348fd084
+          DIGEST: 2556882fe3ec4fc315b762419df407e2878b238d16bca3e6d5fbdfa246139287
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4403,7 +4458,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 965ef3f913d98343b451252e46216768bbc2e3fbe59832be1e9a1b05348fd084
+          DIGEST: 2556882fe3ec4fc315b762419df407e2878b238d16bca3e6d5fbdfa246139287
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5360,7 +5415,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 965ef3f913d98343b451252e46216768bbc2e3fbe59832be1e9a1b05348fd084
+          DIGEST: 2556882fe3ec4fc315b762419df407e2878b238d16bca3e6d5fbdfa246139287
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -6060,12 +6115,46 @@ jobs:
           PUSH_BEFORE: ''
           EVENT_SHA: ${{ matrix.revision }}
           PIP_AUDIT_REPORT: ${{ runner.temp }}/pip-audit.json
+          REPOSITORY: ${{ matrix.repository }}
+          PIP_AUDIT_EVIDENCE_ROOTS: "Quantum-L9/l9-semantic-compiler-engine=tests/specimens"
         run: |
           set -euo pipefail
           # Scope (operator decision 2026-11-21, row 23): a pull request,
           # merge group or push audits only when it changes a dependency
           # manifest or lock. Every other event audits. A range that cannot be
           # read audits too: not running needs a positive proof.
+          # Evidence roots (CORE-432, Core #432): directories a repository keeps
+          # immutable evidence in, such as a copied manifest that is not one of its
+          # dependencies. The list is Core's own, read at this workflow's revision,
+          # never consumer metadata (which cannot weaken policy). A manifest under a
+          # root declared for the running repository does not trigger the audit on
+          # a pull request; any other manifest still does, the audit target stays
+          # the root, and every other event (push, merge group, dispatch, nightly)
+          # audits exactly as before.
+          evidence_roots=()
+          case "${EVENT_NAME:-}" in
+            pull_request|pull_request_target)
+              read -r -a evidence_entries <<< "${PIP_AUDIT_EVIDENCE_ROOTS:-}"
+              running_repository="${REPOSITORY:-}"
+              for entry in "${evidence_entries[@]}"; do
+                entry_repository="${entry%%=*}"
+                entry_root="${entry#*=}"
+                if [[ "${entry}" != *=* ]] || [ -z "${entry_repository}" ] || [ -z "${entry_root}" ] \
+                  || [[ "${entry_root}" == /* ]] || [[ "${entry_root}" == */ ]] \
+                  || [[ "/${entry_root}/" == */./* ]] || [[ "/${entry_root}/" == */../* ]]; then
+                  echo "::error::pip-audit: PIP_AUDIT_EVIDENCE_ROOTS entry '${entry}' is not <owner>/<repository>=<relative directory>; the audit cannot be scoped"
+                  echo "outcome=not_executed (malformed evidence root)" >> "$GITHUB_OUTPUT"
+                  exit 1
+                fi
+                if [ "${entry_repository,,}" = "${running_repository,,}" ]; then
+                  evidence_roots+=("${entry_root}")
+                fi
+              done
+              ;;
+            *)
+              # Every other event audits exactly as before; it never reads the roots.
+              ;;
+          esac
           is_sha() {
             local candidate="$1"
             [[ "${candidate}" =~ ^[0-9a-f]{40}$ ]]
@@ -6083,7 +6172,28 @@ jobs:
             # --no-renames: a renamed or deleted lock shows its old path too.
             if changed="$(git diff --no-renames --name-only "${base}" "${head}" --)"; then
               manifests='(^|/)(pyproject\.toml|uv\.lock|setup\.py|setup\.cfg|requirements[^/]*\.txt|constraints[^/]*\.txt|Pipfile(\.lock)?|poetry\.lock|pdm\.lock)$'
-              if ! grep -Eq "${manifests}" <<< "${changed}"; then
+              relevant="${changed}"
+              if [ "${#evidence_roots[@]}" -gt 0 ]; then
+                relevant=""
+                while IFS= read -r path; do
+                  [ -n "${path}" ] || continue
+                  exempt=""
+                  for evidence_root in "${evidence_roots[@]}"; do
+                    if [[ "${path}" == "${evidence_root}/"* ]]; then
+                      exempt="${evidence_root}"
+                      break
+                    fi
+                  done
+                  if [ -n "${exempt}" ]; then
+                    if grep -Eq "${manifests}" <<< "${path}"; then
+                      echo "pip-audit: ${path}: evidence manifest, not a dependency (declared evidence root ${exempt}/)"
+                    fi
+                    continue
+                  fi
+                  relevant+="${path}"$'\n'
+                done <<< "${changed}"
+              fi
+              if ! grep -Eq "${manifests}" <<< "${relevant}"; then
                 echo "pip-audit: no dependency manifest or lock changed in ${base}..${head}; nothing new to audit"
                 echo "outcome=not_applicable (no dependency manifest or lock changed)" >> "$GITHUB_OUTPUT"
                 exit 0
@@ -8828,7 +8938,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 7f11d16cbf48203fa78e1f3b325a681fe4f4b9daa641794abb5c1d62d280b00e
+          DIGEST: 5164f4742ad5e991c627833445986e36ccaec5415b6cd21f27d42ad0d87dbef6
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -9639,7 +9749,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 7f11d16cbf48203fa78e1f3b325a681fe4f4b9daa641794abb5c1d62d280b00e
+          DIGEST: 5164f4742ad5e991c627833445986e36ccaec5415b6cd21f27d42ad0d87dbef6
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
