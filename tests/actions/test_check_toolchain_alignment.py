@@ -660,6 +660,43 @@ class MakefileSurfaceTests(SurfaceTests):
         self.put("Makefile", "lint:\n\tuvx ruff@0.0.1 check .\n")
         self.assertEqual({("Makefile", 2, "ruff", "exact_drift")}, self.classes())
 
+    def test_continued_recipe_lines_keep_the_pin_line(self) -> None:
+        self.put(
+            "Makefile",
+            "\n".join(
+                [
+                    "setup:",  # 1
+                    "\tpython3 -m pip install --quiet \\",  # 2
+                    "\t\truff==0.0.1 \\",  # 3
+                    f"\t\tuv=={LOCK['uv']}",  # 4
+                    "\techo done",  # 5
+                ]
+            )
+            + "\n",
+        )
+        self.assertEqual(
+            {
+                ("Makefile", 3, "ruff", "exact_drift"),
+                ("Makefile", 4, "uv", "exact_match"),
+            },
+            self.classes(),
+        )
+
+    def test_printed_install_examples_are_not_declarations(self) -> None:
+        self.put(
+            "Makefile",
+            "\n".join(
+                [
+                    "help:",  # 1
+                    '\t@echo "pip install ruff==0.0.1"',  # 2
+                    "\tprintf 'uvx ruff@0.0.1\\n'",  # 3
+                    "\t@echo run: && pip install mypy==0.0.1",  # 4 the install runs
+                ]
+            )
+            + "\n",
+        )
+        self.assertEqual({("Makefile", 4, "mypy", "exact_drift")}, self.classes())
+
     def test_only_root_makefile_and_repo_mk_are_read(self) -> None:
         self.put("tools/Makefile", "x:\n\tpip install ruff==0.0.1\n")
         self.put("GNUmakefile", "x:\n\tpip install ruff==0.0.1\n")

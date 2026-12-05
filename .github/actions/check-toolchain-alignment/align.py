@@ -766,8 +766,9 @@ def scan_makefiles(
 
     A ``#`` starts a make comment, and in a recipe the shell treats a word that
     starts with ``#`` as a comment, so text from ``#`` (at line start or after a
-    space) on is not read. Only lines that run an install are read, so an
-    ``echo ruff==x`` is not a declaration.
+    space) on is not read. Backslash continuations are joined into one command
+    line, and only shell commands that run an install are read, so an
+    ``echo ruff==x`` or ``@echo "pip install ruff==x"`` is not a declaration.
     """
     for relative in MAKE_FILES:
         path = _safe_file(root, relative)
@@ -777,12 +778,8 @@ def scan_makefiles(
         if text is None:
             yield _finding("*", relative, 1, "makefile", "", "", "unparseable")
             continue
-        for number, line in enumerate(text.splitlines(), 1):
-            code = line.split(" #", 1)[0].split("\t#", 1)[0]
-            if code.lstrip().startswith("#") or not MAKE_INSTALL.search(code):
-                continue
-            pins = [*PIP_PIN.findall(code), *AT_PIN.findall(code)]
-            for name, version in pins:
+        for segments in _logical_lines(text):
+            for number, name, version in _recipe_pins(segments):
                 tool = pip.get(_normalise(name, "pip"))
                 if tool is not None:
                     yield _finding(
@@ -794,6 +791,58 @@ def scan_makefiles(
                         lock[tool],
                         classify_exact(version, lock[tool]),
                     )
+
+
+# Shell command separators inside one recipe line. A lone `&` (as in `2>&1`)
+# is a redirection, not a separator.
+SHELL_SEPARATOR = re.compile(r"&&|\|\||;|\|")
+PRINTERS = frozenset({"echo", "printf"})
+
+
+def _logical_lines(text: str) -> Iterator[list[tuple[int, str]]]:
+    """Physical lines joined across backslash continuations, each kept with its
+    own line number so a pin on a continuation line is reported where it is."""
+    segments: list[tuple[int, str]] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        code = line.split(" #", 1)[0].split("\t#", 1)[0].rstrip()
+        if not segments and code.lstrip().startswith("#"):
+            continue  # a make comment line
+        continued = code.endswith("\\")
+        segments.append((number, code[:-1] if continued else code))
+        if not continued:
+            yield segments
+            segments = []
+    if segments:
+        yield segments
+
+
+def _recipe_pins(segments: list[tuple[int, str]]) -> Iterator[tuple[int, str, str]]:
+    """``(line, name, version)`` for each pin in a command that runs an install.
+
+    A command printed by ``echo``/``printf`` (a help text, an example) does not
+    run, so its pins are not declarations.
+    """
+    joined = ""
+    starts: list[tuple[int, int]] = []
+    for number, code in segments:
+        starts.append((len(joined), number))
+        joined += code + " "
+    bounds = [0]
+    for separator in SHELL_SEPARATOR.finditer(joined):
+        bounds += [separator.start(), separator.end()]
+    bounds.append(len(joined))
+    for begin, end in zip(bounds[::2], bounds[1::2], strict=True):
+        command = joined[begin:end]
+        words = command.strip().lstrip("@-+").split()
+        if not words or words[0].strip("\"'").rsplit("/", 1)[-1] in PRINTERS:
+            continue
+        if not MAKE_INSTALL.search(command):
+            continue
+        for pattern in (PIP_PIN, AT_PIN):
+            for pin in pattern.finditer(command):
+                offset = begin + pin.start()
+                line = max(n for start, n in starts if start <= offset)
+                yield line, pin.group(1), pin.group(2)
 
 
 def scan(
