@@ -584,3 +584,96 @@ class RealMergeGroupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- AUDITOR SECTION (lane CI-LAT-2; by the campaign auditor) -----------------
+# Builders never edit, move or delete anything from this marker to the end of
+# the file.
+#
+# Finding F1 (audited head 5d2b79d32e87b176688fe8466407052d29d756d8): the judge
+# reads Core's scope policy at ``workflow_sha`` and run.py reads it at the
+# pinned action, and the lane spec (CI-LAT-2 §3) claims that when the two
+# disagree "the result stays strict on both sides: no combination lets an
+# unbudgeted full run pass on a waiver". It does not hold. When the judge's
+# policy says ``off``, ``shadow``, unlisted or kill switch (for instance an
+# emergency rollback on Core main) while the pinned policy still says ``on``,
+# the judge waives the phase as BUDGETED_FULL and run.py runs the full
+# fallback with no budget: an unbounded, unjudged full selection passes.
+
+
+def _audit_load_guard():
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "l9_audit_pr_expense_guard", ROOT / "tools" / "pr_expense_guard.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_audit_guard = _audit_load_guard()
+
+
+def _audit_policy(path: Path, mode: str | None, *, kill: bool = False) -> None:
+    if mode == "unreadable":
+        path.write_text("{not json", encoding="utf-8")
+        return
+    repositories = {} if mode is None else {REPOSITORY: {"mode": mode}}
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "l9.pr-test-scope/v1",
+                "kill_switch": kill,
+                "repositories": repositories,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+class AuditPolicyDisagreementTests(ScopeWiringCase):
+    """F1: a waiver in the judge implies a budgeted full run in run.py."""
+
+    SIDES = (
+        ("off", False),
+        ("shadow", False),
+        (None, False),
+        ("on", True),
+        ("unreadable", False),
+        ("on", False),
+    )
+
+    def test_audit_f1_no_policy_pair_waives_an_unbudgeted_full_fallback(self) -> None:
+        judge_policy = self.temp / "judge-pr-test-scope.json"
+        for judge_mode, judge_kill in self.SIDES:
+            _audit_policy(judge_policy, judge_mode, kill=judge_kill)
+            with (
+                unittest.mock.patch.object(_audit_guard, "SCOPE_POLICY", judge_policy),
+                unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": REPOSITORY}),
+            ):
+                waives = _audit_guard.budget_waives(REPOSITORY)
+            if not waives:
+                continue
+            for action_mode, action_kill in self.SIDES:
+                with self.subTest(
+                    judge=(judge_mode, judge_kill), action=(action_mode, action_kill)
+                ):
+                    _audit_policy(self.policy, action_mode, kill=action_kill)
+                    self.budgets.clear()
+                    self.decision = dict(
+                        self.scoped(),
+                        mode="full",
+                        argsfile="",
+                        reason="Makefile changed",
+                    )
+                    self.run_v2(budget=60)
+                    self.assertNotIn(
+                        None,
+                        self._final_budgets(),
+                        "the judge waived the phase as BUDGETED_FULL while run.py "
+                        "ran the full selection without the budget",
+                    )
