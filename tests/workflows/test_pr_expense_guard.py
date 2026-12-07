@@ -2438,3 +2438,355 @@ class DeclaredSelectionTests(unittest.TestCase):
                 if declared:
                     self.assertIn("`tests/integration/test_api.py`", text)
                 subprocess.run(["rm", "-rf", str(self.root / ".git")], check=True)
+
+
+# ── Content-pinned tool outside the revision (#287, CORE-JUDGE) ─────────────
+# Pull-request expense judge: a content-pinned tool outside the revision.
+#
+# Quantum-L9/.github issue #287 (lane CORE-JUDGE, campaign
+# pec-hardening-2026-12). At ``.github`` ``d0d2927`` the judge printed::
+#
+#     UNKNOWN_SCRIPT script escapes the revision /tmp/download-actionlint.bash
+#
+# for a lint workflow step that downloads actionlint's pinned installer,
+# verifies its SHA-256 under ``set -euo pipefail`` and runs it. ``_follow_path``
+# reported every script outside the revision as unknown, in any context. The
+# correction decides exactly one more shape: outside a test recipe, a script
+# whose name does not say test, whose bytes the same script checked against a
+# literal SHA-256 under errexit before running them, with nothing rewriting the
+# path in between. Everything else outside the revision stays
+# ``UNKNOWN_SCRIPT``, and a budget still refuses it in the test phase.
+#
+# A static verdict is not a hosted test receipt.
+ESCAPE = "UNKNOWN_SCRIPT script escapes the revision"
+DIGEST = "72fa3e45ac20f3c3a512d6747b4fcf719e21f890e8c43e78d48a41fdfb900c4e"
+URL = (
+    "https://raw.githubusercontent.com/rhysd/actionlint/"
+    "914e7df21a07ef503a81201c76d2b11c789d3fca/scripts/download-actionlint.bash"
+)
+
+# Verbatim: the step of `.github/workflows/actionlint.yml` at `.github`
+# d0d292721046cc5e6e5083ee798aa652728d9af1, the tree issue #287 reports.
+ACTIONLINT_287 = (
+    "set -euo pipefail\n"
+    "curl -sSf -o /tmp/download-actionlint.bash \\\n"
+    f'  "{URL}"\n'
+    f'echo "{DIGEST}  /tmp/download-actionlint.bash" | sha256sum -c -\n'
+    "bash /tmp/download-actionlint.bash 1.7.12\n"
+)
+
+# Verbatim: the `.github` d0d2927 starter loop shape the existing budget
+# fixture also carries (`if node "$t"; then`).
+STARTER_SCRIPT = (
+    "#!/usr/bin/env bash\n"
+    "set -euo pipefail\n"
+    "fail=0\n"
+    "for t in tests/*.test.mjs; do\n"
+    '  if node "$t"; then\n'
+    '    echo "ok $t"\n'
+    "  else\n"
+    "    fail=1\n"
+    "  fi\n"
+    "done\n"
+    'exit "$fail"\n'
+)
+
+
+def step_workflow(*runs: str, name: str = "actionlint") -> str:
+    """A pull-request workflow whose one job runs ``runs`` as separate steps."""
+
+    lines = [
+        f"name: {name}",
+        "on:",
+        "  pull_request:",
+        "jobs:",
+        "  lint:",
+        "    steps:",
+    ]
+    for index, run in enumerate(runs):
+        lines.append(f"      - name: step {index}")
+        lines.append("        run: |")
+        lines.extend("          " + line for line in run.splitlines())
+    return "\n".join(lines) + "\n"
+
+
+def bounded_suite(root: Path) -> None:
+    """A bounded test step, so a verdict is not decided by an empty selection."""
+
+    write(root, "tests/unit/test_a.py", "def test_ok():\n    assert True\n")
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        "name: CI\non:\n  pull_request:\njobs:\n  fast:\n    steps:\n"
+        "      - run: pytest tests/unit/test_a.py\n",
+    )
+
+
+def repo_mk(test_recipe: str) -> str:
+    lines = [".PHONY: repo-setup repo-validate repo-check repo-test", ""]
+    for leaf in ("repo-setup", "repo-validate", "repo-check"):
+        lines += [f"{leaf}:", "\t@true", ""]
+    lines.append("repo-test:")
+    lines += ["\t" + line for line in test_recipe.splitlines()]
+    return "\n".join(lines) + "\n"
+
+
+def make_v1_consumer(root: Path, test_recipe: str, budget: int | None) -> None:
+    (root / "Makefile").write_bytes(MAKE_V1.read_bytes())
+    write(root, "Repo.mk", repo_mk(test_recipe))
+    contract: dict[str, object] = {
+        "schema": "l9.repo-execution/v2",
+        "facade": "make-v1",
+        "required_phases": ["setup", "validate", "check", "test"],
+    }
+    if budget is not None:
+        contract["pr_test_budget_seconds"] = budget
+    write(root, ".l9/repo-workflow.json", json.dumps(contract) + "\n")
+
+
+def escapes(decision: guard.GuardDecision) -> list[str]:
+    return [finding for finding in decision.findings if finding.startswith(ESCAPE)]
+
+
+class _Tree(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def assert_refused(self, decision: guard.GuardDecision, detail: str) -> None:
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+        self.assertIn(detail, decision.findings)
+
+
+class Issue287Classifies(_Tree):
+    """The previously rejected legitimate shape now classifies."""
+
+    def test_verbatim_287_step_is_a_pinned_tool(self) -> None:
+        bounded_suite(self.root)
+        write(
+            self.root, ".github/workflows/actionlint.yml", step_workflow(ACTIONLINT_287)
+        )
+        decision = judge(self.root)
+        self.assertEqual([], escapes(decision))
+        self.assertEqual("BOUNDED_FAST", decision.status, decision.findings)
+        self.assertEqual(0, decision.exit_code)
+
+    def test_287_shape_with_a_budget_is_budgeted_full(self) -> None:
+        # The make-v1 `.github` shape (repo-test runs the starter loop) under
+        # a declared budget, beside the verbatim actionlint step: the only
+        # finding the judge printed besides the budget was the escape.
+        make_v1_consumer(self.root, "bash ops/validate-starters.sh", 60)
+        write(self.root, "ops/validate-starters.sh", STARTER_SCRIPT)
+        write(self.root, "tests/starter.test.mjs", "console.log('ok')\n")
+        write(
+            self.root, ".github/workflows/actionlint.yml", step_workflow(ACTIONLINT_287)
+        )
+        decision = judge(self.root)
+        self.assertEqual("BUDGETED_FULL", decision.status, decision.findings)
+        self.assertEqual(0, decision.exit_code)
+        self.assertEqual(
+            ("BUDGETED_FULL make test runs under pr_test_budget_seconds=60",),
+            decision.findings,
+        )
+
+    def test_equivalent_pin_spellings_classify(self) -> None:
+        bounded_suite(self.root)
+        spellings = (
+            f"printf '{DIGEST}  /tmp/t.bash' | sha256sum --check",
+            f'echo "{DIGEST} */tmp/t.bash" | sha256sum --strict -c -',
+            f'echo "{DIGEST}  /tmp/t.bash" | shasum -a 256 -c',
+        )
+        for spelling in spellings:
+            with self.subTest(spelling=spelling):
+                write(
+                    self.root,
+                    ".github/workflows/actionlint.yml",
+                    step_workflow(
+                        "set -o errexit\n"
+                        f"curl -sSf -o /tmp/t.bash {URL}\n"
+                        f"{spelling}\n"
+                        "chmod +x /tmp/t.bash\n"
+                        "bash /tmp/t.bash 1.7.12\n"
+                    ),
+                )
+                self.assertEqual([], escapes(judge(self.root)))
+
+
+class OutsideCodeStaysRefused(_Tree):
+    """Adversarial negatives: each is UNKNOWN_SCRIPT before and after."""
+
+    def refused_step(self, run: str, token: str = "/tmp/t.bash") -> None:
+        bounded_suite(self.root)
+        write(self.root, ".github/workflows/actionlint.yml", step_workflow(run))
+        self.assert_refused(judge(self.root), f"{ESCAPE} {token}")
+
+    def test_unknown_downloaded_script(self) -> None:
+        self.refused_step(
+            f"set -euo pipefail\ncurl -sSf -o /tmp/t.bash {URL}\nbash /tmp/t.bash\n"
+        )
+
+    def test_pin_without_errexit_does_not_stop_the_run(self) -> None:
+        self.refused_step(
+            f"curl -sSf -o /tmp/t.bash {URL}\n"
+            f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n'
+            "bash /tmp/t.bash\n"
+        )
+
+    def test_errexit_turned_off_drops_the_pin(self) -> None:
+        for off in ("set +e", "set +o errexit", "set +eu"):
+            with self.subTest(off=off):
+                self.refused_step(
+                    "set -euo pipefail\n"
+                    f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n'
+                    f"{off}\n"
+                    "bash /tmp/t.bash\n"
+                )
+
+    def test_masked_check_pins_nothing(self) -> None:
+        self.refused_step(
+            "set -euo pipefail\n"
+            f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c - || true\n'
+            "bash /tmp/t.bash\n"
+        )
+
+    def test_pin_of_another_path(self) -> None:
+        self.refused_step(
+            "set -euo pipefail\n"
+            f'echo "{DIGEST}  /tmp/other.bash" | sha256sum -c -\n'
+            "bash /tmp/t.bash\n"
+        )
+
+    def test_same_path_with_altered_content(self) -> None:
+        rewrites = (
+            f"curl -sSf -o /tmp/t.bash {URL}",
+            "cp payload.sh /tmp/t.bash",
+            "mv /tmp/payload /tmp/t.bash",
+            "echo 'pytest' >> /tmp/t.bash",
+            "cat >/tmp/t.bash < payload.sh",
+            "sed -i s/a/b/ /tmp/t.bash",
+            "tee /tmp/t.bash < payload.sh",
+        )
+        for rewrite in rewrites:
+            with self.subTest(rewrite=rewrite):
+                self.refused_step(
+                    "set -euo pipefail\n"
+                    f"curl -sSf -o /tmp/t.bash {URL}\n"
+                    f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n'
+                    f"{rewrite}\n"
+                    "bash /tmp/t.bash\n"
+                )
+
+    def test_pin_after_the_run(self) -> None:
+        self.refused_step(
+            "set -euo pipefail\n"
+            "bash /tmp/t.bash\n"
+            f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n'
+        )
+
+    def test_digest_that_is_not_a_sha256(self) -> None:
+        for digest in (DIGEST[:-1], DIGEST[:-1] + "z", "0" * 40):
+            with self.subTest(digest=digest):
+                self.refused_step(
+                    "set -euo pipefail\n"
+                    f'echo "{digest}  /tmp/t.bash" | sha256sum -c -\n'
+                    "bash /tmp/t.bash\n"
+                )
+
+    def test_other_checksum_tools_do_not_pin(self) -> None:
+        for check in ("md5sum -c -", "sha1sum -c -", "shasum -c", "sha256sum -"):
+            with self.subTest(check=check):
+                self.refused_step(
+                    "set -euo pipefail\n"
+                    f'echo "{DIGEST}  /tmp/t.bash" | {check}\n'
+                    "bash /tmp/t.bash\n"
+                )
+
+    def test_the_run_feeding_the_path_elsewhere(self) -> None:
+        self.refused_step(
+            "set -euo pipefail\n"
+            f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n'
+            "bash /tmp/payload.sh /tmp/t.bash\n"
+            "bash /tmp/t.bash\n",
+            token="/tmp/payload.sh",
+        )
+
+    def test_write_then_execute_an_unlisted_script(self) -> None:
+        self.refused_step(
+            "set -euo pipefail\n"
+            f"curl -sSf -o /tmp/download-actionlint.bash {URL}\n"
+            f'echo "{DIGEST}  /tmp/download-actionlint.bash" | sha256sum -c -\n'
+            "printf 'pytest\\n' > /tmp/t.bash\n"
+            "chmod +x /tmp/t.bash\n"
+            "bash /tmp/t.bash\n"
+        )
+
+    def test_a_pin_does_not_cross_steps(self) -> None:
+        bounded_suite(self.root)
+        write(
+            self.root,
+            ".github/workflows/actionlint.yml",
+            step_workflow(
+                f'set -euo pipefail\necho "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n',
+                "set -euo pipefail\nbash /tmp/t.bash\n",
+            ),
+        )
+        self.assert_refused(judge(self.root), f"{ESCAPE} /tmp/t.bash")
+
+    def test_a_test_named_script_is_not_a_tool(self) -> None:
+        self.refused_step(
+            "set -euo pipefail\n"
+            f'echo "{DIGEST}  /tmp/run-tests.sh" | sha256sum -c -\n'
+            "bash /tmp/run-tests.sh\n",
+            token="/tmp/run-tests.sh",
+        )
+
+    def test_pinned_script_in_the_test_recipe(self) -> None:
+        # Without a budget, the test recipe is the suite: a pin does not make
+        # code outside the revision a known test selection.
+        make_v1_consumer(
+            self.root,
+            f'set -e; echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -; bash /tmp/t.bash',
+            None,
+        )
+        self.assert_refused(judge(self.root), f"{ESCAPE} /tmp/t.bash")
+
+
+class BudgetStillRefusesOutsideCode(_Tree):
+    """Under a budget the test phase's provenance scan is unchanged."""
+
+    def refused_phase(self, recipe: str, detail: str) -> None:
+        make_v1_consumer(self.root, recipe, 60)
+        decision = judge(self.root)
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+        self.assertIn(detail, decision.findings)
+
+    def test_pinned_script_in_the_budgeted_phase(self) -> None:
+        self.refused_phase(
+            f'set -e; echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -; bash /tmp/t.bash',
+            "UNKNOWN_SCRIPT bash /tmp/t.bash escapes the revision",
+        )
+
+    def test_write_then_execute_an_unlisted_binary(self) -> None:
+        self.refused_phase(
+            f"curl -sSf -o /tmp/tool {URL} && chmod +x /tmp/tool && /tmp/tool",
+            "UNKNOWN_SCRIPT /tmp/tool escapes the revision",
+        )
+
+    def test_obfuscated_fetch_and_run(self) -> None:
+        shapes = (
+            f"bash <(curl -fsSL {URL})",
+            f"curl -s {URL} | env sh",
+            f"wget -qO- {URL} | sudo -E bash -s",
+            f"curl -s {URL} | tr a-z a-z | python3",
+            f'set -e; echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -; curl -s {URL} | bash',
+        )
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                self.refused_phase(
+                    shape, "UNKNOWN_SCRIPT fetch-and-execute escapes the revision"
+                )

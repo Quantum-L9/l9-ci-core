@@ -927,11 +927,13 @@ def _scan_shell(
     stripped = _strip_arrays(stripped)
     arrays = {**_parse_literal_scalars(stripped), **arrays}
     logical = _join_continuations(stripped.splitlines())
+    pins = _ContentPins()
     for line in logical:
         for statement in _split_statements(line):
             argv = _strip_subshell(_expand_tokens(_tokenize(statement), arrays))
             if not argv:
                 continue
+            pins.observe(argv)
             _classify_argv(
                 root,
                 argv,
@@ -941,7 +943,99 @@ def _scan_shell(
                 depth=depth,
                 seen=seen,
                 test_recipe=test_recipe,
+                pinned=pins.current(),
             )
+        pins.pin_line(line)
+
+
+# ── Content-pinned scripts outside the revision ─────────────────────────────
+# A script outside the revision (an absolute, home-rooted or `..` path) is
+# code the judge cannot read, so it is UNKNOWN_SCRIPT. One shape is decidable
+# without reading it: the same script verified the exact bytes it is about to
+# run against a literal SHA-256, under errexit, and nothing rewrote the path
+# between the check and the run. Then the bytes are fixed by the revision (the
+# digest is in it), a different file stops the script before it runs, and a
+# script whose name does not say test, outside a test recipe, is a tool, not
+# this repository's suite: the same standing a runner-temp tool and a
+# variable-rooted setup script already have (#357). In a test recipe, or when
+# the name says test, the pin changes nothing.
+_SHA256_PIN = re.compile(
+    r"""^\s*(?:echo|printf)\s+(['"]?)([0-9a-fA-F]{64})\s+\*?([^\s'"|;&]+)\1\s*"""
+    r"""\|\s*(?:sha256sum|shasum\s+(?:-a|--algorithm)\s+256)\s+"""
+    r"""(?:--strict\s+)?(?:-c|--check)(?:\s+-)?\s*$"""
+)
+_PIN_SAFE_COMMANDS = frozenset({"chmod"})
+_PIN_RUNNERS = frozenset({"bash", "sh", "dash", "source", "."})
+
+
+def _escaping_word(word: str) -> str:
+    """``word`` without quotes and a leading redirection (``>/tmp/x``)."""
+
+    return re.sub(r"^\d*[<>]+&?", "", word.strip().strip("'\""))
+
+
+class _ContentPins:
+    """Paths a scanned script pinned to a SHA-256 before running them.
+
+    A pin counts only while errexit is on (``set -e``, ``set -o errexit``,
+    ``set -euo pipefail``): without it a failed check does not stop the run.
+    ``set +e`` drops every pin. A pin line that masks its own failure (``||``)
+    pins nothing. Any later statement that names a pinned path, other than
+    ``chmod`` or a shell running it as its script, drops that pin: the bytes
+    it would run are no longer the bytes that were checked.
+    """
+
+    def __init__(self) -> None:
+        self.errexit = False
+        self.pinned: set[str] = set()
+
+    def current(self) -> frozenset[str]:
+        return frozenset(self.pinned)
+
+    def observe(self, argv: Sequence[str]) -> None:
+        words = _strip_command_prefix(argv)
+        if not words:
+            return
+        command = words[0]
+        if command == "set":
+            self._set(words[1:])
+            return
+        if not self.pinned:
+            return
+        named = [_escaping_word(word) for word in words[1:]]
+        if command in _PIN_SAFE_COMMANDS:
+            return
+        if command in _PIN_RUNNERS:
+            operands = [word for word in named if not word.startswith("-")]
+            # The shell's own script operand is the run itself; the path in
+            # any other position (a redirection, a second operand) rewrites
+            # or feeds it.
+            named = operands[1:] if operands and operands[0] in self.pinned else named
+        self.pinned.difference_update(named)
+
+    def _set(self, args: Sequence[str]) -> None:
+        values = list(args)
+        for index, word in enumerate(values):
+            following = values[index + 1] if index + 1 < len(values) else ""
+            if word == "-o" and following == "errexit":
+                self.errexit = True
+            elif word == "+o" and following == "errexit":
+                self._errexit_off()
+            elif re.fullmatch(r"-[A-Za-z]*e[A-Za-z]*", word):
+                self.errexit = True
+            elif re.fullmatch(r"\+[A-Za-z]*e[A-Za-z]*", word):
+                self._errexit_off()
+
+    def _errexit_off(self) -> None:
+        self.errexit = False
+        self.pinned.clear()
+
+    def pin_line(self, line: str) -> None:
+        if not self.errexit or "||" in line:
+            return
+        match = _SHA256_PIN.match(line)
+        if match is not None:
+            self.pinned.add(match.group(3))
 
 
 # ── Node / TypeScript test commands ────────────────────────────────────────
@@ -1762,6 +1856,7 @@ def _classify_argv(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    pinned: frozenset[str] = frozenset(),
 ) -> None:
     argv = _strip_command_prefix(argv)
     if not argv:
@@ -1834,6 +1929,7 @@ def _classify_argv(
             depth=depth,
             seen=seen,
             test_recipe=test_recipe,
+            pinned=pinned,
         )
         return
     if command.startswith("./") or command.endswith((".sh", ".bash", ".py")):
@@ -1846,6 +1942,7 @@ def _classify_argv(
             depth=depth,
             seen=seen,
             test_recipe=test_recipe,
+            pinned=pinned,
         )
         return
     if "$" in command and (
@@ -2254,6 +2351,7 @@ def _follow_shell(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    pinned: frozenset[str] = frozenset(),
 ) -> None:
     command = argv[0]
     args = argv[1:]
@@ -2271,6 +2369,7 @@ def _follow_shell(
             depth=depth,
             seen=seen,
             test_recipe=test_recipe,
+            pinned=pinned,
         )
         return
     if len(args) < 1:
@@ -2285,6 +2384,7 @@ def _follow_shell(
         depth=depth,
         seen=seen,
         test_recipe=test_recipe,
+        pinned=pinned,
     )
 
 
@@ -2298,6 +2398,7 @@ def _follow_path(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    pinned: frozenset[str] = frozenset(),
 ) -> None:
     if "$" in token:
         # A script behind a variable (an external rail, a peer checkout) is
@@ -2309,6 +2410,11 @@ def _follow_path(
         return
     path = _safe_path(root, token, directory)
     if path is None:
+        # Outside the revision. Only a content-pinned tool outside a test
+        # recipe is decided (see _ContentPins); anything else is unknown code.
+        tool = not (test_recipe or _names_a_test(token))
+        if tool and _escaping_word(token) in pinned:
+            return
         hits.append(_Hit("UNKNOWN_SCRIPT", f"script {_ESCAPES} {token}"))
         return
     key = str(path)
