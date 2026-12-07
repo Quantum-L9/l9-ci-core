@@ -5,11 +5,11 @@
   "sources": [
     {
       "path": ".github/actions/install-consumer-ci/toolchain-lock.json",
-      "sha256": "sha256:ef38f6b4333b9e1428823fd066f533f8e9a3d474f743fb78bf4b1249dc63f181"
+      "sha256": "sha256:678bb7b651393bf0b552035916355ba630371dbfd789f2e3ac7879c2901627d6"
     },
     {
       "path": ".github/actions/install-consumer-ci/core-owned-tools.json",
-      "sha256": "sha256:475b4fab77c61619ae47c17a1f162aa26b4b76f0f36924fb3b46974101336387"
+      "sha256": "sha256:b4242a72f506b36296ba34a1a0e63c6beb3cf370381baaf3ccaad54811462a17"
     },
     {
       "path": "tools/l9_repo/stamp.py",
@@ -17,7 +17,7 @@
     },
     {
       "path": "tools/l9_repo/tool_ownership.py",
-      "sha256": "sha256:b487e450d3db1e6bb2c29bf2180eae0887009c89565ade41303fb7fab8bf5463"
+      "sha256": "sha256:050b1ad739d1247c39f3abbb812d8f3c281cb4cd3886a9e3904091f6a629b5f1"
     }
   ],
   "profiles": [
@@ -89,6 +89,14 @@
           "step": "Run Biome check (blocking)"
         }
       ]
+    },
+    {
+      "name": "gh",
+      "version": "2.106.1",
+      "configs": [],
+      "profiles": [],
+      "pre_commit_hook_profiles": [],
+      "runs": []
     },
     {
       "name": "gitleaks",
