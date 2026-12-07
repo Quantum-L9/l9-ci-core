@@ -61,7 +61,9 @@ an uncalled function, and errexit set in a subshell).
 
 1. **Straight-line script.** Pinning ends for the whole scanned script at the
    first line with a compound command, function, subshell, command
-   substitution, backquote or background `&` (`_is_straight_line`), at the
+   substitution, backquote, background `&`, unquoted glob (`* ? [ ]`), any
+   `$` (variable or substitution: every write target is literal), or an
+   `&&`/`||` chain (`_is_straight_line`), at the
    first statement with an assignment or `env` prefix, and at the first
    statement whose command is not `curl`, `wget`, `echo`, `printf`,
    `sha256sum`, `shasum`, `mkdir`, `chmod` or `set`.
@@ -104,6 +106,7 @@ Owning tests, `tests/workflows/test_pr_expense_guard.py`:
 | `Issue287Classifies` | verbatim #287 step; #287 make-v1 shape + budget → `BUDGETED_FULL`; three pin spellings | fail (5) | pass |
 | `OutsideCodeStaysRefused` | unknown downloaded script; no errexit; errexit off ×3; masked check; other path; same path with altered content ×7; pin after run; bad digest ×3; other checksum tools ×4; run feeding the path; write-then-execute an unlisted script; pin across steps; test-named script; pinned script in the test recipe | refused | refused |
 | `BudgetStillRefusesOutsideCode` | pinned script in the budgeted phase; write-then-execute an unlisted binary; obfuscated fetch-and-run ×5 | refused | refused |
+| `OnlyLiteralStraightLineShellPins` | glob ×2, variable, `&&`, `||` anywhere in the script | not refused | refused |
 | `AJobThatCanRewriteThePathPinsNothing` | background writer in an earlier step ×3; non-checkout action; container / service ×2 (and checkout still classifies) | not refused (6) | refused |
 | `test_pr_expense_guard_audit.py` (auditor, verbatim) | 13 rewrite / dead-check / subshell-errexit cases + 1 positive | not refused (13) at `b81206f` | refused; positive classifies |
 

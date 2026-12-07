@@ -1035,7 +1035,9 @@ _BACKGROUND_WORDS = frozenset(
     }
 )
 _PIN_TRUSTED_ACTIONS = ("actions/checkout@",)
-_STRAIGHT_LINE_FORBIDDEN = frozenset("(){}`")
+# Unquoted characters that make a line not straight-line, literal shell: a
+# group or subshell, a substitution, or a glob.
+_STRAIGHT_LINE_FORBIDDEN = frozenset("(){}`*?[]")
 
 
 def _escaping_word(word: str) -> str:
@@ -1076,10 +1078,13 @@ def _has_lone_ampersand(text: str) -> bool:
 
 
 def _is_straight_line(line: str) -> bool:
-    """No compound command, function, subshell, substitution or background job."""
+    """Literal, unconditional shell: no compound command, function, subshell,
+    substitution, glob, variable, ``&&``/``||`` chain or background job."""
 
     bare = _unquoted(line)
-    if _STRAIGHT_LINE_FORBIDDEN.intersection(bare) or "$(" in line:
+    if _STRAIGHT_LINE_FORBIDDEN.intersection(bare) or "$" in line:
+        return False
+    if "&&" in bare or "||" in bare:
         return False
     return not _has_lone_ampersand(bare)
 

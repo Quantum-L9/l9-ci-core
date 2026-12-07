@@ -2755,6 +2755,35 @@ class OutsideCodeStaysRefused(_Tree):
         self.assert_refused(judge(self.root), f"{ESCAPE} /tmp/t.bash")
 
 
+class OnlyLiteralStraightLineShellPins(_Tree):
+    """The grammar a pinning script must sit inside: literal, unconditional
+    commands. A glob, a variable or an ``&&``/``||`` chain anywhere in the
+    script leaves the outside path UNKNOWN_SCRIPT."""
+
+    def test_non_literal_or_conditional_lines(self) -> None:
+        for line in (
+            f"curl -sSf -o /tmp/t.ba? {URL}",
+            "mkdir -p /tmp/[a-z]",
+            'curl -sSf -o "$TOOL" ' + URL,
+            f"true && curl -sSf -o /tmp/t.bash {URL}",
+            "false || true",
+        ):
+            with self.subTest(line=line):
+                bounded_suite(self.root)
+                write(
+                    self.root,
+                    ".github/workflows/actionlint.yml",
+                    step_workflow(
+                        "set -euo pipefail\n"
+                        f"curl -sSf -o /tmp/t.bash {URL}\n"
+                        f"{line}\n"
+                        f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n'
+                        "bash /tmp/t.bash\n"
+                    ),
+                )
+                self.assert_refused(judge(self.root), f"{ESCAPE} /tmp/t.bash")
+
+
 class AJobThatCanRewriteThePathPinsNothing(_Tree):
     """A pin holds only in a job whose every step the judge reads.
 
