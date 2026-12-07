@@ -2755,6 +2755,63 @@ class OutsideCodeStaysRefused(_Tree):
         self.assert_refused(judge(self.root), f"{ESCAPE} /tmp/t.bash")
 
 
+class AJobThatCanRewriteThePathPinsNothing(_Tree):
+    """A pin holds only in a job whose every step the judge reads.
+
+    A background process another step left running, an action other than
+    checkout, or a container or service can rewrite the checked path between
+    the check and the run.
+    """
+
+    PINNED = (
+        "set -euo pipefail\n"
+        f"curl -sSf -o /tmp/t.bash {URL}\n"
+        f'echo "{DIGEST}  /tmp/t.bash" | sha256sum -c -\n'
+        "bash /tmp/t.bash\n"
+    )
+
+    def refused_job(self, workflow_text: str) -> None:
+        bounded_suite(self.root)
+        write(self.root, ".github/workflows/actionlint.yml", workflow_text)
+        self.assert_refused(judge(self.root), f"{ESCAPE} /tmp/t.bash")
+
+    def test_background_writer_in_an_earlier_step(self) -> None:
+        for starter in (
+            f"while true; do curl -sSf -o /tmp/t.bash {URL}; done &",
+            f"nohup curl -sSf -o /tmp/t.bash {URL}",
+            "docker run -d -v /tmp:/tmp writer",
+        ):
+            with self.subTest(starter=starter):
+                self.refused_job(step_workflow(starter, self.PINNED))
+
+    def test_action_other_than_checkout(self) -> None:
+        text = step_workflow(self.PINNED).replace(
+            "    steps:\n",
+            "    steps:\n      - uses: someone/writer@0123456789abcdef\n",
+        )
+        self.refused_job(text)
+
+    def test_container_or_service(self) -> None:
+        for key in (
+            "    container: ubuntu:24.04\n",
+            "    services:\n      w:\n        image: x\n",
+        ):
+            with self.subTest(key=key):
+                text = step_workflow(self.PINNED).replace(
+                    "    steps:\n", key + "    steps:\n"
+                )
+                self.refused_job(text)
+
+    def test_checkout_beside_the_pinned_step_still_classifies(self) -> None:
+        bounded_suite(self.root)
+        text = step_workflow(self.PINNED).replace(
+            "    steps:\n",
+            "    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+        )
+        write(self.root, ".github/workflows/actionlint.yml", text)
+        self.assertEqual([], escapes(judge(self.root)))
+
+
 class BudgetStillRefusesOutsideCode(_Tree):
     """Under a budget the test phase's provenance scan is unchanged."""
 

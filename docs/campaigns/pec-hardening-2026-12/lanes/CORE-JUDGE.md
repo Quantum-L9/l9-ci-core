@@ -53,28 +53,47 @@ freezes. It is held as a CTO question, not changed here.
 
 `_ContentPins` in `_scan_shell` decides one more shape. Outside a test recipe,
 a script outside the revision whose name does not say test is a tool, not the
-suite, when the same script, before running it:
+suite, when it is a **pinned tool**. The rule is an allowlist, not a list of
+ways to rewrite a path (audit, head `d96835a`: a denylist missed glued output
+options, `dd of=`, `&>`, copies and extractions into the directory, a write
+after `cd`, a glob, a background writer, a check inside an untaken branch or
+an uncalled function, and errexit set in a subshell).
 
-1. turned errexit on (`set -e`, `set -o errexit`, `set -euo pipefail`) and did
-   not turn it off (`set +e`, `set +o errexit` drops every pin);
-2. checked that exact path against a literal 64-hex SHA-256 in one statement:
-   `echo|printf '<sha256>  <path>' | sha256sum -c|--check` or
-   `shasum -a 256 -c`, with no `||` on that line;
-3. did not name the path again in between, other than `chmod` or the shell
-   running it as its script (a rewrite, copy, append, redirect or second
-   download drops the pin).
+1. **Straight-line script.** Pinning ends for the whole scanned script at the
+   first line with a compound command, function, subshell, command
+   substitution, backquote or background `&` (`_is_straight_line`), at the
+   first statement with an assignment or `env` prefix, and at the first
+   statement whose command is not `curl`, `wget`, `echo`, `printf`,
+   `sha256sum`, `shasum`, `mkdir`, `chmod` or `set`.
+2. **Errexit in this shell.** `set -e`, `set -o errexit` or a flag cluster
+   with `e`; `set +e` / `set +o errexit` drops every pin.
+3. **The check.** One statement
+   `echo|printf '<sha256>  <path>' | sha256sum -c|--check` (or
+   `shasum -a 256 -c`), literal 64-hex digest and literal path, no `||`
+   (`_sha256_pin`, read by words).
+4. **Nothing between the check and the run** except `chmod <mode> <pinned
+   path>` and a shell running a pinned path as its script with no other
+   pinned path among its words. Any other statement drops every pin.
+5. **A job the judge reads whole** (`_job_allows_pins`). No `container`, no
+   `services`, no action other than `actions/checkout`, and no run step that
+   can leave a process running (a lone `&`, `nohup`, `setsid`, `disown`,
+   `coproc`, `at`, `batch`, `screen`, `tmux`, `systemd-run`, `docker|podman
+   … -d`). Otherwise no step in that job pins anything.
 
-Then the bytes that can run are fixed by a digest in the revision, and a
-different file stops the step before it runs. `_follow_path` returns without a
-hit only for such a pinned tool; every other path outside the revision is
-`UNKNOWN_SCRIPT` exactly as before. A pin is local to one scanned script (one
-workflow step, one followed file); it does not cross steps.
+Then the bytes the run reads are the bytes the check read, the digest is in
+the revision, and a different file stops the step before it runs.
+`_follow_path` returns without a hit only for a pinned tool; every other path
+outside the revision is `UNKNOWN_SCRIPT` exactly as before. A pin is local to
+one scanned script and does not cross steps.
 
 Not changed: the test-recipe rule (a pinned script in `make test` is still
 `script escapes the revision`), the budgeted phase's provenance scan
-(`_ProvenanceScan`; a pinned outside script under a budget is still
-`bash /tmp/… escapes the revision`), the budget ceiling and its enforcement,
-and every verdict without a pin.
+(`_ProvenanceScan`), the budget ceiling and its enforcement, and every verdict
+without a pin.
+
+Residual, stated: a static judge cannot see a writer outside the job (a
+self-hosted runner that shares `/tmp` across concurrent jobs). Hosted runners
+give each job a fresh machine.
 
 ## 3. Proof
 
@@ -85,6 +104,8 @@ Owning tests, `tests/workflows/test_pr_expense_guard.py`:
 | `Issue287Classifies` | verbatim #287 step; #287 make-v1 shape + budget → `BUDGETED_FULL`; three pin spellings | fail (5) | pass |
 | `OutsideCodeStaysRefused` | unknown downloaded script; no errexit; errexit off ×3; masked check; other path; same path with altered content ×7; pin after run; bad digest ×3; other checksum tools ×4; run feeding the path; write-then-execute an unlisted script; pin across steps; test-named script; pinned script in the test recipe | refused | refused |
 | `BudgetStillRefusesOutsideCode` | pinned script in the budgeted phase; write-then-execute an unlisted binary; obfuscated fetch-and-run ×5 | refused | refused |
+| `AJobThatCanRewriteThePathPinsNothing` | background writer in an earlier step ×3; non-checkout action; container / service ×2 (and checkout still classifies) | not refused (6) | refused |
+| `test_pr_expense_guard_audit.py` (auditor, verbatim) | 13 rewrite / dead-check / subshell-errexit cases + 1 positive | not refused (13) at `b81206f` | refused; positive classifies |
 
 Existing judge tests are unchanged and pass (220 tests across
 `test_pr_expense_guard.py`, `test_pr_expense_guard_node.py`,
