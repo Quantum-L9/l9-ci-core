@@ -1012,6 +1012,21 @@ def _escaping_word(word: str) -> str:
     return re.sub(r"^\d*[<>]+&?", "", word.strip().strip("'\""))
 
 
+_ASCII_LETTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def _flag_cluster_sets_e(word: str, sign: str) -> bool:
+    """``set`` flags such as ``-euo`` / ``+e``: ``sign`` then letters, one ``e``."""
+
+    flags = word[1:]
+    return (
+        word[:1] == sign
+        and bool(flags)
+        and _ASCII_LETTERS.issuperset(flags)
+        and "e" in flags
+    )
+
+
 class _ContentPins:
     """Paths a scanned script pinned to a SHA-256 before running them.
 
@@ -1059,9 +1074,9 @@ class _ContentPins:
                 self.errexit = True
             elif word == "+o" and following == "errexit":
                 self._errexit_off()
-            elif re.fullmatch(r"-[A-Za-z]*e[A-Za-z]*", word):
+            elif _flag_cluster_sets_e(word, "-"):
                 self.errexit = True
-            elif re.fullmatch(r"\+[A-Za-z]*e[A-Za-z]*", word):
+            elif _flag_cluster_sets_e(word, "+"):
                 self._errexit_off()
 
     def _errexit_off(self) -> None:
