@@ -1,0 +1,15 @@
+{
+  "platforms": {
+    "linux-arm64": {
+      "asset": "gh_2.106.1_linux_arm64.tar.gz",
+      "sha256": "b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024"
+    },
+    "linux-x64": {
+      "asset": "gh_2.106.1_linux_amd64.tar.gz",
+      "sha256": "1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d"
+    }
+  },
+  "release": "https://github.com/cli/cli/releases/tag/v2.106.1",
+  "schema": "l9.binary-lock/v1",
+  "version": "2.106.1"
+}

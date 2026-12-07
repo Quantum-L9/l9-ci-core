@@ -1,0 +1,15 @@
+{
+  "platforms": {
+    "linux-arm64": {
+      "asset": "gitleaks_8.24.3_linux_arm64.tar.gz",
+      "sha256": "5f2edbe1f49f7b920f9e06e90759947d3c5dfc16f752fb93aaafc17e9d14cf07"
+    },
+    "linux-x64": {
+      "asset": "gitleaks_8.24.3_linux_x64.tar.gz",
+      "sha256": "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
+    }
+  },
+  "release": "https://github.com/gitleaks/gitleaks/releases/tag/v8.24.3",
+  "schema": "l9.binary-lock/v1",
+  "version": "8.24.3"
+}
