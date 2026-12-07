@@ -98,7 +98,7 @@ self-CI runs this revision.
   every optional anchor is present. The canary still empties it in every leg
   (`MERGE_GROUP_BASE: ''`), so a leg never fetches it.
 - `tests/tools/test_advance_core_action_pins.py`: the canary's SDK-revision
-  mirror moved from line 3761 to 3765, because of the added checkout lines.
+  mirror moved from line 3761 to 3766, because of the added checkout lines.
   #431 and #433 updated the same pinned line the same way.
 - **GitHub's 500 KB workflow-file limit.** Context7 checked
   `/websites/github_en_actions`: "A workflow file larger than 500 KB will not
@@ -108,7 +108,7 @@ self-CI runs this revision.
   - A fresh render of unchanged `main` is already 511,498 bytes, 502 under the
     limit, because the base leg now carries #434's assurance steps.
   - The fetch is therefore uncommented in `org-ci.yml`; its rationale lives
-    here. The canary is 511,698 bytes, 302 under the limit.
+    here. The canary is 511,770 bytes, 230 under the limit.
   - `test_the_committed_canary_fits_githubs_workflow_file_limit` now fails any
     render that crosses the limit. The hazard itself is pre-existing; see the
     finding below.
@@ -122,7 +122,8 @@ self-CI runs this revision.
 A merge group's `base_sha` is the target tip the group was built on. Once the
 queue holds more than one entry, it lies beyond the depth-2 checkout, because
 `HEAD^1` is the previous group commit. The scoped phase diffs `base..HEAD`. If
-the fetch fails (`|| true`), the base is not local, `pr_test_scope.py` reports
+the fetch fails, a notice is printed (no fail-open `|| true`: Core's
+workflow-integrity check forbids it), the base is not local, `pr_test_scope.py` reports
 `full`, and the whole phase runs.
 
 ### Finding (not fixed here: `tools/promotion_canary.py` is outside this lane)

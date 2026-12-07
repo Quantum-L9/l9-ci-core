@@ -2803,8 +2803,9 @@ jobs:
           if [[ "${BEFORE}" =~ ^[0-9a-f]{40}$ && "${BEFORE}" != 0000000000000000000000000000000000000000 ]]; then
             git -c protocol.version=2 fetch --depth=1 origin "${BEFORE}"
           fi
-          if [[ "${MERGE_GROUP_BASE}" =~ ^[0-9a-f]{40}$ ]]; then
-            git -c protocol.version=2 fetch --depth=1 origin "${MERGE_GROUP_BASE}" || true
+          if [[ "${MERGE_GROUP_BASE}" =~ ^[0-9a-f]{40}$ ]] &&
+            ! git -c protocol.version=2 fetch --depth=1 origin "${MERGE_GROUP_BASE}"; then
+            echo "::notice::merge group base not fetched: full test phase"
           fi
           git remote set-url origin "https://github.com/${REPOSITORY}.git"
 
