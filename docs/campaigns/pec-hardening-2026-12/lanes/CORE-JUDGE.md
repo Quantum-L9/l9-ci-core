@@ -47,7 +47,7 @@ The first line is a separate defect of the unbudgeted make-test walk (A1:
 no verdict (a self-running `node` script is undecidable without a budget, and
 `.github` now declares `pr_test_budget_seconds`), and fixing it changes the
 recorded no-field output that `test_no_field_output_is_byte_identical_to_core_main`
-freezes. It is held as a CTO question, not changed here.
+freezes. Out of this lane by CTO answer (2026-12-07); see §4 F-JUDGE-2.
 
 ## 2. Correction (general, not keyed to #287)
 
@@ -80,7 +80,9 @@ an uncalled function, and errexit set in a subshell).
    `services`, no action other than `actions/checkout`, and no run step that
    can leave a process running (a lone `&`, `nohup`, `setsid`, `disown`,
    `coproc`, `at`, `batch`, `screen`, `tmux`, `systemd-run`, `docker|podman
-   … -d`). Otherwise no step in that job pins anything.
+   … -d`). Otherwise no step in that job pins anything. This item is a
+   tightening beyond the audit, approved by the CTO (2026-12-07): it only
+   narrows what counts as known, and the #287 recipe still classifies.
 
 Then the bytes the run reads are the bytes the check read, the digest is in
 the revision, and a different file stops the step before it runs.
@@ -133,7 +135,20 @@ Real trees, push event, `GUARD_BEFORE=HEAD`, judge as `org-ci.yml` runs it:
   `BUDGETED_FULL` on `main` (the provenance scan never sees the fetch). Fix:
   on `$$` emit `$$` and advance two. It changes how other consumers' recipes
   tokenize, so it needs its own canary.
-- A1/A2 (§1): held for a CTO answer on the frozen no-field baselines.
+- **F-JUDGE-2 (A1/A2), open; not in this lane by CTO answer (2026-12-07).**
+  The unbudgeted make-test walk is blind to a followed script: A1,
+  `_follow_path` re-scans it without `test_recipe`; A2,
+  `_strip_command_prefix` takes `if`/`elif`/`then`/`while`/`until`/`!` as the
+  command word. Fixing it changes no verdict, but it changes the recorded
+  no-field output that `test_no_field_output_is_byte_identical_to_core_main`
+  and `test_github_shape_without_the_field_is_unchanged` freeze, in five
+  fixtures: `github_shape`, `v2_unclassified`, `pre_commit_full`,
+  `workflow_full`, `workflow_escape`. Each runs `ops/validate-starters.sh`
+  (`for t in …; do if node "$t"; then`), so the line
+  `make test runs no command the judge can classify: bash ops/validate-starters.sh`
+  (`make test-fast …` for `v2_unclassified`) becomes the truthful
+  `node script $t is not in the revision`. If it becomes necessary, it is its
+  own lane with the auditor.
 - An absolute binary run directly (`/tmp/tool`) in an unbudgeted test recipe
   is not classified (`_classify_argv` falls through); under a budget the
   provenance scan refuses it.
