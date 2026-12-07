@@ -629,9 +629,15 @@ def _walk_job(
         raise GuardParseError(f"{workflow} steps are not a list")
     skipped_test = False
     checkout_paths: set[str] = set()
+    pins_allowed = _job_allows_pins(job, steps)
+    earlier_inert = True
     for step in steps:
         if not isinstance(step, dict):
             raise GuardParseError(f"{workflow} has a step that is not a mapping")
+        # A step pins only when every earlier step (run or not) is checkout or
+        # an inert script: a script it runs could leave a writer behind.
+        step_pins = pins_allowed and earlier_inert
+        earlier_inert = earlier_inert and _step_is_inert(step)
         checkout_path = _own_checkout_path(step)
         if checkout_path:
             checkout_paths.add(checkout_path)
@@ -657,6 +663,7 @@ def _walk_job(
                 directory=directory,
                 depth=0,
                 seen=set(),
+                pins_allowed=step_pins,
             )
             hits.extend(
                 _step_declaration(
@@ -917,6 +924,7 @@ def _scan_shell(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    pins_allowed: bool = True,
 ) -> None:
     if depth > 8:
         hits.append(_Hit("UNKNOWN_SCRIPT", "nested script depth exceeded"))
@@ -927,11 +935,14 @@ def _scan_shell(
     stripped = _strip_arrays(stripped)
     arrays = {**_parse_literal_scalars(stripped), **arrays}
     logical = _join_continuations(stripped.splitlines())
+    pins = _ContentPins(allowed=pins_allowed)
     for line in logical:
+        pins.check_line(line)
         for statement in _split_statements(line):
             argv = _strip_subshell(_expand_tokens(_tokenize(statement), arrays))
             if not argv:
                 continue
+            pins.observe(argv)
             _classify_argv(
                 root,
                 argv,
@@ -941,7 +952,313 @@ def _scan_shell(
                 depth=depth,
                 seen=seen,
                 test_recipe=test_recipe,
+                pinned=pins.current(),
+                pins_allowed=pins.allowed,
             )
+        pins.pin_line(line)
+
+
+# ── Content-pinned scripts outside the revision ─────────────────────────────
+# A script outside the revision (an absolute, home-rooted or `..` path) is
+# code the judge cannot read, so it is UNKNOWN_SCRIPT. One shape is decidable
+# without reading it: the same script verified the exact bytes it is about to
+# run against a literal SHA-256, under errexit, and nothing rewrote the path
+# between the check and the run. Then the bytes are fixed by the revision (the
+# digest is in it), a different file stops the script before it runs, and a
+# script whose name does not say test, outside a test recipe, is a tool, not
+# this repository's suite: the same standing a runner-temp tool and a
+# variable-rooted setup script already have (#357). In a test recipe, or when
+# the name says test, the pin changes nothing.
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+# A pinned path is checked quoted and run unquoted; only characters the shell
+# leaves alone in both (no tilde, backslash, glob, quote or expansion) keep
+# them the same file.
+_PIN_PATH_CHARACTERS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/+-"
+)
+_SHA256_CHECK_OPTIONS = frozenset({"-c", "--check", "--strict", "-"})
+
+
+def _sha256_pin(line: str) -> str | None:
+    """The path ``echo|printf '<sha256>  <path>' | sha256sum -c`` checks.
+
+    One pipe, a literal 64-hex digest and one literal path on the left, and on
+    the right ``sha256sum`` or ``shasum -a 256`` with ``-c``/``--check`` and
+    nothing but ``--strict`` and ``-`` beside it. Read by words, not by one
+    backtracking pattern.
+    """
+
+    left, bar, right = line.partition("|")
+    if not bar or "|" in right:
+        return None
+    words = _tokenize(left)
+    if len(words) < 2 or words[0] not in {"echo", "printf"}:
+        return None
+    entry = " ".join(words[1:]).split()
+    if len(entry) != 2 or not _SHA256_HEX.fullmatch(entry[0]):
+        return None
+    path = entry[1].removeprefix("*")
+    if not path or not _PIN_PATH_CHARACTERS.issuperset(path):
+        return None
+    check = right.split()
+    if check[:1] == ["sha256sum"]:
+        options = check[1:]
+    elif check[:1] == ["shasum"] and check[1:3] in (
+        ["-a", "256"],
+        ["--algorithm", "256"],
+    ):
+        options = check[3:]
+    else:
+        return None
+    if not {"-c", "--check"}.intersection(options):
+        return None
+    if not _SHA256_CHECK_OPTIONS.issuperset(options):
+        return None
+    return path
+
+
+_PIN_RUNNERS = frozenset({"bash", "sh", "dash", "source", "."})
+# Before any pin, the only commands a pinning script may run: they fetch,
+# print, check, make a directory or set a mode, and none of them runs code the
+# judge cannot read or keeps running in the background. Anything else (a
+# shell, cd, cp, tar, dd, a function, an alias, an export) ends pinning for
+# the whole script, because what it changes cannot be bounded statically.
+_PIN_PREAMBLE_COMMANDS = frozenset(
+    {"curl", "wget", "echo", "printf", "sha256sum", "shasum", "mkdir", "chmod"}
+)
+# A job in which any step can leave a process running, or runs code the judge
+# cannot read, can rewrite a checked path between the check and the run.
+_BACKGROUND_WORDS = frozenset(
+    {
+        "nohup",
+        "setsid",
+        "disown",
+        "coproc",
+        "at",
+        "batch",
+        "daemon",
+        "daemonize",
+        "start-stop-daemon",
+        "screen",
+        "tmux",
+        "systemd-run",
+    }
+)
+_PIN_TRUSTED_ACTIONS = ("actions/checkout@",)
+# Unquoted characters that make a line not straight-line, literal shell: a
+# group or subshell, a substitution, or a glob.
+_STRAIGHT_LINE_FORBIDDEN = frozenset("(){}`*?[]")
+
+
+def _escaping_word(word: str) -> str:
+    """``word`` without quotes and a leading redirection (``>/tmp/x``)."""
+
+    return re.sub(r"^\d*[<>]+&?", "", word.strip().strip("'\""))
+
+
+def _unquoted(line: str) -> str:
+    """``line`` with every quoted span removed."""
+
+    kept: list[str] = []
+    quote = ""
+    for char in line:
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            continue
+        kept.append(char)
+    return "".join(kept)
+
+
+def _has_lone_ampersand(text: str) -> bool:
+    """A ``&`` that sends a command to the background (not ``&&``, ``&>``,
+    ``>&``, ``<&`` or ``|&``)."""
+
+    for index, char in enumerate(text):
+        if char != "&":
+            continue
+        before = text[index - 1] if index else ""
+        after = text[index + 1] if index + 1 < len(text) else ""
+        if before not in {"&", ">", "<", "|"} and after not in {"&", ">"}:
+            return True
+    return False
+
+
+def _is_straight_line(line: str) -> bool:
+    """Literal, unconditional shell: no compound command, function, subshell,
+    substitution, glob, variable, ``&&``/``||`` chain or background job."""
+
+    bare = _unquoted(line)
+    if _STRAIGHT_LINE_FORBIDDEN.intersection(bare) or "$" in line:
+        return False
+    if "&&" in bare or "||" in bare:
+        return False
+    return not _has_lone_ampersand(bare)
+
+
+def _starts_background(script: str) -> bool:
+    """Whether a run step can leave a process running after it returns."""
+
+    for line in _join_continuations(_strip_shell_comments(script).splitlines()):
+        bare = _unquoted(line)
+        if _has_lone_ampersand(bare):
+            return True
+        words = bare.split()
+        if _BACKGROUND_WORDS.intersection(words):
+            return True
+        if {"docker", "podman"}.intersection(words) and {"-d", "--detach"}.intersection(
+            words
+        ):
+            return True
+    return False
+
+
+def _job_allows_pins(job: Mapping[str, object], steps: Sequence[object]) -> bool:
+    """A content pin is decided only in a job whose every step the judge reads.
+
+    A container or service, an action other than checkout, or a run step that
+    can leave a process in the background may rewrite a checked path while a
+    later step runs it.
+    """
+
+    if job.get("container") or job.get("services"):
+        return False
+    for step in steps:
+        if not isinstance(step, dict):
+            return False
+        uses = step.get("uses")
+        if isinstance(uses, str) and not uses.strip().startswith(_PIN_TRUSTED_ACTIONS):
+            return False
+        run = step.get("run")
+        if isinstance(run, str) and _starts_background(run):
+            return False
+    return True
+
+
+def _step_is_inert(step: Mapping[str, object]) -> bool:
+    """Checkout, or a run step that runs nothing: straight-line lines whose
+    every statement is a preamble command or ``set``, with no prefix."""
+
+    uses = step.get("uses")
+    if isinstance(uses, str):
+        return uses.strip().startswith(_PIN_TRUSTED_ACTIONS)
+    run = step.get("run")
+    if not isinstance(run, str):
+        return False
+    text = _strip_shell_comments(_strip_heredocs(run))
+    for line in _join_continuations(text.splitlines()):
+        if not _is_straight_line(line):
+            return False
+        for statement in _split_statements(line):
+            words = _tokenize(statement)
+            if not words:
+                continue
+            if words[0] != "set" and words[0] not in _PIN_PREAMBLE_COMMANDS:
+                return False
+    return True
+
+
+_ASCII_LETTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def _flag_cluster_sets_e(word: str, sign: str) -> bool:
+    """``set`` flags such as ``-euo`` / ``+e``: ``sign`` then letters, one ``e``."""
+
+    flags = word[1:]
+    return (
+        word.startswith(sign)
+        and bool(flags)
+        and _ASCII_LETTERS.issuperset(flags)
+        and "e" in flags
+    )
+
+
+class _ContentPins:
+    """Paths a straight-line script pinned to a SHA-256 before running them.
+
+    An allowlist, not a list of ways to rewrite a path. Pinning ends for the
+    whole script at the first line that is not straight-line shell (a
+    compound command, a function, a subshell, a substitution, a background
+    job), at the first statement carrying an assignment or ``env`` prefix,
+    and at the first statement whose command is not in
+    ``_PIN_PREAMBLE_COMMANDS``. A pin counts only while errexit is on in this
+    shell (``set -e``, ``set -o errexit``, ``set -euo pipefail``); ``set +e``
+    drops every pin, and a pin line that masks its failure (``||``) pins
+    nothing. Between a pin and its run the only statements allowed are
+    ``chmod`` of pinned paths and a shell running a pinned path as its script
+    with no other pinned path among its words; any other statement drops every
+    pin. Then the bytes the run reads are the bytes the check read.
+    """
+
+    def __init__(self, *, allowed: bool = True) -> None:
+        self.allowed = allowed
+        self.errexit = False
+        self.pinned: set[str] = set()
+
+    def current(self) -> frozenset[str]:
+        return frozenset(self.pinned)
+
+    def disable(self) -> None:
+        self.allowed = False
+        self.pinned.clear()
+
+    def check_line(self, line: str) -> None:
+        if self.allowed and not _is_straight_line(line):
+            self.disable()
+
+    def observe(self, argv: Sequence[str]) -> None:
+        if not self.allowed or not argv:
+            return
+        words = [_escaping_word(word) for word in argv]
+        command = words[0]
+        if _ASSIGNMENT.match(command) or command == "env":
+            self.disable()
+            return
+        if command == "set":
+            self._set(words[1:])
+            return
+        if self.pinned and self._keeps_pins(command, words[1:]):
+            return
+        self.pinned.clear()
+        if command not in _PIN_PREAMBLE_COMMANDS:
+            self.disable()
+
+    def _keeps_pins(self, command: str, args: Sequence[str]) -> bool:
+        operands = [word for word in args if not word.startswith("-")]
+        if command == "chmod":
+            # The first operand is the mode (``+x``, ``755``); the rest are paths.
+            return len(operands) >= 2 and self.pinned.issuperset(operands[1:])
+        if command in _PIN_RUNNERS and operands and operands[0] in self.pinned:
+            rest = [word for word in args if word != operands[0]]
+            return not any(path in word for word in rest for path in self.pinned)
+        return False
+
+    def _set(self, args: Sequence[str]) -> None:
+        values = list(args)
+        for index, word in enumerate(values):
+            following = values[index + 1] if index + 1 < len(values) else ""
+            if word == "-o" and following == "errexit":
+                self.errexit = True
+            elif word == "+o" and following == "errexit":
+                self._errexit_off()
+            elif _flag_cluster_sets_e(word, "-"):
+                self.errexit = True
+            elif _flag_cluster_sets_e(word, "+"):
+                self._errexit_off()
+
+    def _errexit_off(self) -> None:
+        self.errexit = False
+        self.pinned.clear()
+
+    def pin_line(self, line: str) -> None:
+        if not self.allowed or not self.errexit or "||" in line:
+            return
+        path = _sha256_pin(line)
+        if path is not None:
+            self.pinned.add(path)
 
 
 # ── Node / TypeScript test commands ────────────────────────────────────────
@@ -1762,6 +2079,8 @@ def _classify_argv(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    pinned: frozenset[str] = frozenset(),
+    pins_allowed: bool = True,
 ) -> None:
     argv = _strip_command_prefix(argv)
     if not argv:
@@ -1834,6 +2153,8 @@ def _classify_argv(
             depth=depth,
             seen=seen,
             test_recipe=test_recipe,
+            pinned=pinned,
+            pins_allowed=pins_allowed,
         )
         return
     if command.startswith("./") or command.endswith((".sh", ".bash", ".py")):
@@ -1846,6 +2167,8 @@ def _classify_argv(
             depth=depth,
             seen=seen,
             test_recipe=test_recipe,
+            pinned=pinned,
+            pins_allowed=pins_allowed,
         )
         return
     if "$" in command and (
@@ -2254,6 +2577,8 @@ def _follow_shell(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    pinned: frozenset[str] = frozenset(),
+    pins_allowed: bool = True,
 ) -> None:
     command = argv[0]
     args = argv[1:]
@@ -2271,6 +2596,8 @@ def _follow_shell(
             depth=depth,
             seen=seen,
             test_recipe=test_recipe,
+            pinned=pinned,
+            pins_allowed=pins_allowed,
         )
         return
     if len(args) < 1:
@@ -2285,6 +2612,8 @@ def _follow_shell(
         depth=depth,
         seen=seen,
         test_recipe=test_recipe,
+        pinned=pinned,
+        pins_allowed=pins_allowed,
     )
 
 
@@ -2298,6 +2627,8 @@ def _follow_path(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    pinned: frozenset[str] = frozenset(),
+    pins_allowed: bool = True,
 ) -> None:
     if "$" in token:
         # A script behind a variable (an external rail, a peer checkout) is
@@ -2309,6 +2640,11 @@ def _follow_path(
         return
     path = _safe_path(root, token, directory)
     if path is None:
+        # Outside the revision. Only a content-pinned tool outside a test
+        # recipe is decided (see _ContentPins); anything else is unknown code.
+        tool = not (test_recipe or _names_a_test(token))
+        if tool and _escaping_word(token) in pinned:
+            return
         hits.append(_Hit("UNKNOWN_SCRIPT", f"script {_ESCAPES} {token}"))
         return
     key = str(path)
@@ -2331,6 +2667,7 @@ def _follow_path(
         directory=directory,
         depth=depth + 1,
         seen=seen,
+        pins_allowed=pins_allowed,
     )
 
 
