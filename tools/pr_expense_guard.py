@@ -959,11 +959,49 @@ def _scan_shell(
 # this repository's suite: the same standing a runner-temp tool and a
 # variable-rooted setup script already have (#357). In a test recipe, or when
 # the name says test, the pin changes nothing.
-_SHA256_PIN = re.compile(
-    r"""^\s*(?:echo|printf)\s+(['"]?)([0-9a-fA-F]{64})\s+\*?([^\s'"|;&]+)\1\s*"""
-    r"""\|\s*(?:sha256sum|shasum\s+(?:-a|--algorithm)\s+256)\s+"""
-    r"""(?:--strict\s+)?(?:-c|--check)(?:\s+-)?\s*$"""
-)
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+_PIN_PATH_FORBIDDEN = frozenset("'\"|;&$`")
+_SHA256_CHECK_OPTIONS = frozenset({"-c", "--check", "--strict", "-"})
+
+
+def _sha256_pin(line: str) -> str | None:
+    """The path ``echo|printf '<sha256>  <path>' | sha256sum -c`` checks.
+
+    One pipe, a literal 64-hex digest and one literal path on the left, and on
+    the right ``sha256sum`` or ``shasum -a 256`` with ``-c``/``--check`` and
+    nothing but ``--strict`` and ``-`` beside it. Read by words, not by one
+    backtracking pattern.
+    """
+
+    left, bar, right = line.partition("|")
+    if not bar or "|" in right:
+        return None
+    words = _tokenize(left)
+    if len(words) < 2 or words[0] not in {"echo", "printf"}:
+        return None
+    entry = " ".join(words[1:]).split()
+    if len(entry) != 2 or not _SHA256_HEX.fullmatch(entry[0]):
+        return None
+    path = entry[1].removeprefix("*")
+    if not path or _PIN_PATH_FORBIDDEN.intersection(path):
+        return None
+    check = right.split()
+    if check[:1] == ["sha256sum"]:
+        options = check[1:]
+    elif check[:1] == ["shasum"] and check[1:3] in (
+        ["-a", "256"],
+        ["--algorithm", "256"],
+    ):
+        options = check[3:]
+    else:
+        return None
+    if not {"-c", "--check"}.intersection(options):
+        return None
+    if not _SHA256_CHECK_OPTIONS.issuperset(options):
+        return None
+    return path
+
+
 _PIN_SAFE_COMMANDS = frozenset({"chmod"})
 _PIN_RUNNERS = frozenset({"bash", "sh", "dash", "source", "."})
 
@@ -1033,9 +1071,9 @@ class _ContentPins:
     def pin_line(self, line: str) -> None:
         if not self.errexit or "||" in line:
             return
-        match = _SHA256_PIN.match(line)
-        if match is not None:
-            self.pinned.add(match.group(3))
+        path = _sha256_pin(line)
+        if path is not None:
+            self.pinned.add(path)
 
 
 # ── Node / TypeScript test commands ────────────────────────────────────────
