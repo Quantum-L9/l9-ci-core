@@ -108,6 +108,14 @@ class RenderTests(unittest.TestCase):
         self.org_ci = (ROOT / pc.ORG_CI).read_text(encoding="utf-8")
         self.canary = (ROOT / pc.CANARY).read_text(encoding="utf-8")
 
+    def test_the_committed_canary_fits_githubs_workflow_file_limit(self) -> None:
+        # GitHub starts no run for a workflow file over 500 KB
+        # (docs.github.com/en/actions/reference/limits, "Workflow file size"):
+        # the push of a canary over it reports a failed run with no jobs, and
+        # the pull-request canary silently never runs (CI-LAT-2, l9-ci-core#439).
+        size = (ROOT / pc.CANARY).stat().st_size
+        self.assertLessEqual(size, 500 * 1024, f"{pc.CANARY} is {size} bytes")
+
     def test_the_committed_canary_is_the_render_of_org_ci(self) -> None:
         base = pc.embedded_base(self.canary)
         # The inlined security.yml is the one at org-ci.yml's pin, which the

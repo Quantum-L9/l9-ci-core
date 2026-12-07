@@ -2803,13 +2803,8 @@ jobs:
           if [[ "${BEFORE}" =~ ^[0-9a-f]{40}$ && "${BEFORE}" != 0000000000000000000000000000000000000000 ]]; then
             git -c protocol.version=2 fetch --depth=1 origin "${BEFORE}"
           fi
-          # CI-LAT-2: a merge group's own base (the target tip it was built on)
-          # is beyond depth 2 once the queue holds several entries. The scoped
-          # test phase diffs base..HEAD; a base that is not fetched leaves the
-          # scope unavailable and the full phase runs.
           if [[ "${MERGE_GROUP_BASE}" =~ ^[0-9a-f]{40}$ ]]; then
-            git -c protocol.version=2 fetch --depth=1 origin "${MERGE_GROUP_BASE}" \
-              || echo "::warning::merge group base not fetched; the full test phase runs"
+            git -c protocol.version=2 fetch --depth=1 origin "${MERGE_GROUP_BASE}" || true
           fi
           git remote set-url origin "https://github.com/${REPOSITORY}.git"
 

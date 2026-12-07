@@ -98,12 +98,40 @@ self-CI runs this revision.
   every optional anchor is present. The canary still empties it in every leg
   (`MERGE_GROUP_BASE: ''`), so a leg never fetches it.
 - `tests/tools/test_advance_core_action_pins.py`: the canary's SDK-revision
-  mirror moved from line 3761 to 3770, because of the added checkout lines.
+  mirror moved from line 3761 to 3765, because of the added checkout lines.
   #431 and #433 updated the same pinned line the same way.
+- **GitHub's 500 KB workflow-file limit.** Context7 checked
+  `/websites/github_en_actions`: "A workflow file larger than 500 KB will not
+  start runs."
+  - The first render, with a commented fetch block, was 512,075 bytes. Push run
+    47904158864 failed with no jobs, and the pull-request canary never started.
+  - A fresh render of unchanged `main` is already 511,498 bytes, 502 under the
+    limit, because the base leg now carries #434's assurance steps.
+  - The fetch is therefore uncommented in `org-ci.yml`; its rationale lives
+    here. The canary is 511,698 bytes, 302 under the limit.
+  - `test_the_committed_canary_fits_githubs_workflow_file_limit` now fails any
+    render that crosses the limit. The hazard itself is pre-existing; see the
+    finding below.
 - The canary render also refreshes its base leg from the current `origin/main`
   (the #434 assurance steps). That is what `render` always does.
 - `test_other_events_are_never_scoped` no longer lists `merge_group`
   (decision A-CL-002). `MergeGroupScopeTests` covers it positively.
+
+### Fetch rationale (kept out of the workflow for size)
+
+A merge group's `base_sha` is the target tip the group was built on. Once the
+queue holds more than one entry, it lies beyond the depth-2 checkout, because
+`HEAD^1` is the previous group commit. The scoped phase diffs `base..HEAD`. If
+the fetch fails (`|| true`), the base is not local, `pr_test_scope.py` reports
+`full`, and the whole phase runs.
+
+### Finding (not fixed here: `tools/promotion_canary.py` is outside this lane)
+
+The committed canary, and any fresh render of `main`, sit within about 0.1% of
+GitHub's workflow-file limit. The next `org-ci.yml` or `central-semgrep.yml`
+growth stops the promotion canary from running at all. Repair options (a Core
+lane): have `render` drop comment-only lines from the copied steps, or split
+the head and base legs into a reusable workflow.
 
 ## Acceptance (brief A-CL-002 SPEC)
 
