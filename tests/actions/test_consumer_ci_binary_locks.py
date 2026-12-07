@@ -4,8 +4,11 @@ Core is the canonical owner of the shared toolchain pins; a consumer (for
 example Cursor-Governance's container image) reads
 ``locks/<tool>-<version>.json`` beside actionlint's and installs the named
 release asset only if its SHA-256 equals the lock's. A consumer refuses an
-absent lock rather than defaulting, so every lock Core ships must be complete
-and must agree with ``toolchain-lock.json``.
+absent lock rather than defaulting, so every lock Core ships must be complete.
+A tool that has a ``toolchain-lock.json`` key is locked at exactly that
+version. gh has no key (AGENTS.md §26: Core locks only a tool it runs or
+stamps; an operator decision on gh is pending), so its single lock file is the
+version source: such a tool ships exactly one lock.
 
 The shape is ``l9.binary-lock/v1`` exactly as actionlint's lock carries it:
 ``schema``, ``version``, ``release`` (the upstream release tag page) and
@@ -111,6 +114,17 @@ def _load(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _lock_of(tool: str) -> Path:
+    """The single shipped lock for ``tool`` (exact file-name prefix match)."""
+
+    locks = [
+        p for p in LOCKS.glob(f"{tool}-*.json") if p.stem.rpartition("-")[0] == tool
+    ]
+    if len(locks) != 1:
+        raise AssertionError(f"expected one lock for {tool}, found {locks}")
+    return locks[0]
+
+
 class ShippedLockTests(unittest.TestCase):
     def test_every_shipped_lock_is_valid_and_names_its_file(self) -> None:
         locks = sorted(LOCKS.glob("*.json"))
@@ -123,19 +137,28 @@ class ShippedLockTests(unittest.TestCase):
 
     def test_every_shipped_lock_is_the_toolchain_lock_version(self) -> None:
         pins = _load(TOOLCHAIN_LOCK)
+        versions: dict[str, list[str]] = {}
         for lock in sorted(LOCKS.glob("*.json")):
-            with self.subTest(lock=lock.name):
-                tool, _, version = lock.stem.rpartition("-")
-                self.assertEqual(version, pins.get(tool))
+            tool, _, version = lock.stem.rpartition("-")
+            versions.setdefault(tool, []).append(version)
+        for tool, found in versions.items():
+            with self.subTest(tool=tool):
+                if tool in pins:
+                    self.assertIn(pins[tool], found)
+                else:
+                    # No lock key: the lock file is the only version source,
+                    # so it must be unambiguous.
+                    self.assertEqual(1, len(found), found)
 
     def test_gh_and_gitleaks_have_both_linux_platforms_locked(self) -> None:
-        pins = _load(TOOLCHAIN_LOCK)
         for tool in BOTH_PLATFORMS:
             with self.subTest(tool=tool):
-                lock = LOCKS / f"{tool}-{pins[tool]}.json"
-                self.assertTrue(lock.is_file(), f"missing {lock.relative_to(ROOT)}")
-                document = _load(lock)
-                self.assertEqual(KNOWN_PLATFORMS, set(document["platforms"]))
+                lock = _lock_of(tool)
+                self.assertEqual(KNOWN_PLATFORMS, set(_load(lock)["platforms"]))
+
+    def test_gitleaks_lock_is_the_toolchain_lock_version(self) -> None:
+        version = _load(TOOLCHAIN_LOCK)["gitleaks"]
+        self.assertEqual(LOCKS / f"gitleaks-{version}.json", _lock_of("gitleaks"))
 
     def test_shipped_locks_are_canonically_formatted(self) -> None:
         for lock in sorted(LOCKS.glob("*.json")):
@@ -145,7 +168,7 @@ class ShippedLockTests(unittest.TestCase):
                 self.assertEqual(canonical + "\n", text)
 
     def test_asset_urls_are_release_downloads(self) -> None:
-        document = _load(LOCKS / "gh-{}.json".format(_load(TOOLCHAIN_LOCK)["gh"]))
+        document = _load(_lock_of("gh"))
         version = document["version"]
         self.assertEqual(
             f"https://github.com/cli/cli/releases/download/v{version}/"

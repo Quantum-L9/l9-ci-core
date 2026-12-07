@@ -85,13 +85,6 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
         "formats": JS_TS_JSON,
         "lints": JS_TS_JSON,
     },
-    # gh is a shared toolchain pin (locks/gh-<version>.json, sha256 per
-    # platform) that consumers install; no Core workflow runs it and Core
-    # stamps no config for it (campaign pec-hardening-2026-12, lane CORE-PINS).
-    "gh": {
-        "configs": (),
-        "runs": (),
-    },
     "gitleaks": {
         "configs": (".gitleaks.toml",),
         "runs": (("security.yml", "security", "Secret scan (gitleaks)"),),

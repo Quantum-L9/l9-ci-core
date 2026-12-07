@@ -153,7 +153,7 @@ class InstallConsumerCiTests(unittest.TestCase):
             ".github/actions/install-consumer-ci/toolchain-lock.json", tools["lock"]
         )
         excluded = set(tools["non_dependency_lock_keys"])
-        self.assertEqual({"gh", "python"}, excluded)
+        self.assertEqual({"python"}, excluded)
         self.assertLessEqual(excluded, set(lock))
         names = [tool["name"] for tool in tools["tools"]]
         self.assertEqual(sorted(names), names, "keep tools sorted by name")

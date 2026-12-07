@@ -1,7 +1,6 @@
 {
   "lock": ".github/actions/install-consumer-ci/toolchain-lock.json",
   "non_dependency_lock_keys": {
-    "gh": "release binary installed from locks/gh-<version>.json by sha256; not a package-manager dependency",
     "python": "interpreter selected by setup-python; not a package-manager dependency"
   },
   "schema": "l9.core-owned-tools/v1",

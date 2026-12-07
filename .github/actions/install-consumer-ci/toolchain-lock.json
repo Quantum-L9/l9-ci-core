@@ -11,6 +11,5 @@
   "gitleaks": "8.24.3",
   "pip-audit": "2.9.0",
   "uv": "0.13.8",
-  "actionlint": "1.7.12",
-  "gh": "2.106.1"
+  "actionlint": "1.7.12"
 }

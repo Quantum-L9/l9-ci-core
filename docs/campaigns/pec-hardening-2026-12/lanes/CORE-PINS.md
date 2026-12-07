@@ -55,20 +55,17 @@ checked); integrity rests on the two independent observations above.
 
 ## Changes
 
-- `.github/actions/install-consumer-ci/locks/gh-2.106.1.json`, `locks/gitleaks-8.24.3.json` — the two locks.
-- `.github/actions/install-consumer-ci/toolchain-lock.json` — adds `"gh": "2.106.1"`.
-- Lock-key bookkeeping the existing validators require for a new key
-  (`tools/l9_repo/tool_ownership.py` `build_manifest`: one ownership entry per
-  lock key): `tool_ownership.py` `TOOLS["gh"]`, `core-owned-tools.json`
-  `non_dependency_lock_keys.gh` (gh is a release binary, not a
-  package-manager dependency), the regenerated `tool-ownership.json`, and the
-  exact-key assertions in `tests/actions/test_install_consumer_ci.py` and
-  `tests/workflows/test_workflow_toolchain_pins.py`.
+- `.github/actions/install-consumer-ci/locks/gh-2.106.1.json`,
+  `locks/gitleaks-8.24.3.json` — the two locks.
 - `tests/actions/test_consumer_ci_binary_locks.py` — validates every shipped
-  `l9.binary-lock/v1` lock (actionlint's included) against its file name and
-  `toolchain-lock.json`, requires both Linux platforms for gh and gitleaks, and
-  refuses missing fields, malformed or mismatched checksums, unknown fields and
-  platforms, and wrong schema, version or release.
+  `l9.binary-lock/v1` lock (actionlint's included) against its file name;
+  a tool with a `toolchain-lock.json` key is locked at exactly that version, a
+  tool without one (gh) ships exactly one lock; gh and gitleaks carry both
+  Linux platforms. It refuses missing fields, malformed or mismatched
+  checksums, unknown fields and platforms, and a wrong schema, version or
+  release.
+- `toolchain-lock.json` is **unchanged**: it gains no `gh` key (CTO ANSWER,
+  option C; see below). The gh version source is the lock file itself.
 
 ## Decisions (lane-local)
 
@@ -80,13 +77,20 @@ checked); integrity rests on the two independent observations above.
 - The lock validator lives in the test module: Core installs neither binary,
   so there is no installer to carry it, and the lane adds no production code.
 
-## Open: AGENTS.md §26 versus a gh lock key
+## §26 conflict and the pending operator decision
 
-AGENTS.md §26 (operator decision, 2026-11-14): "A tool is locked only when
-Core runs it in a workflow step or a stamped profile configures and runs it; a
-tool nothing runs is not added." `tests/tools/test_tool_ownership.py`
-`test_every_owned_tool_is_run_or_stamped` enforces it. No Core workflow runs
-gh and no profile stamps it, so the `gh` lock key fails that test. Resolving it
-needs a decision outside this lane's write paths (an amendment to §26, or a
-Core surface that runs gh); it is raised to the CTO and the test is not
-weakened.
+The brief asked for a `gh` key in `toolchain-lock.json`. AGENTS.md §26
+(operator decision, 2026-11-14) says: "A tool is locked only when Core runs it
+in a workflow step or a stamped profile configures and runs it; a tool nothing
+runs is not added." `tests/tools/test_tool_ownership.py`
+`test_every_owned_tool_is_run_or_stamped` enforces it, and no Core workflow or
+stamped profile runs gh, so a `gh` lock key fails that test.
+
+CTO ANSWER (2026-12-07): option C. The key and its ownership bookkeeping are
+not added; only the lock file ships. Amending §26 changes Core law beyond the
+2026-12-07 approval and has been sent to the operator as a decision (pending).
+If it is approved, a later change adds the `gh` key, a `tool_ownership.py`
+entry and the matching §26 amendment together. No existing validator refuses a
+lock file whose tool has no `toolchain-lock.json` key, so nothing was weakened.
+The consumer (Cursor-Governance D15-A) reads the gh version from
+`locks/gh-2.106.1.json`; that consumer change is D15-A's.

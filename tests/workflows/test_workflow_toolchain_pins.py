@@ -128,7 +128,6 @@ class LockBindingTests(unittest.TestCase):
         "actionlint",
         "bandit",
         "biome",
-        "gh",
         "gitleaks",
         "mypy",
         "pip",
