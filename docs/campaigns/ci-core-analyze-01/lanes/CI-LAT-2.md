@@ -81,9 +81,35 @@ The CTO approved this as recommended. Implementation and recorded decisions:
     run (L1).
   - An unlisted repository or an empty identity is `off` on both sides, as
     documented today.
-- The judge reads the policy at `workflow_sha`, but `run.py` reads it at the
-  pinned action. When they disagree, the result stays strict on both sides: no
-  combination lets an unbudgeted full run pass on a waiver.
+- **Corrected (auditor finding F1, CTO REMEDIATE R-CL-007).** The judge reads
+  the policy at `workflow_sha`, but `run.py` reads it at the pinned action. An
+  earlier version of this section said no disagreement could let an unbudgeted
+  full run pass. That was false. Suppose the judge's copy says `off`, `shadow`,
+  unlisted or kill switch (for example an emergency rollback on Core `main`)
+  while the pinned copy says `on`. The judge waived the phase as
+  `BUDGETED_FULL`, and `run.py` ran the full fallback without the budget.
+- **Rule now (CTO ruling: fail closed, smallest change, no judge-input change).**
+  A full run keeps the declared budget unless both of these hold:
+  - this action's pinned policy says `on` for `L9_REPOSITORY_IDENTITY`;
+  - it is positively established that the judge's own reading is also `on`
+    for this repository, with no kill switch.
+  A full run here is a fallback, `off`, `shadow`, `push`, `schedule`, or the
+  rerun after a misfire.
+  `run.py` establishes the judge's reading from the judge's real input: org-ci's
+  "Judge pull-request test expense" step, earlier in the same job, checks Core
+  out at `workflow_sha` into `$RUNNER_TEMP/l9-ci-core-expense-guard`. `run.py`
+  reads `.l9/pr-test-scope.json` there for `GITHUB_REPOSITORY`, the identity
+  the judge used. It does not use the consumer identity: in a canary leg the
+  judge judges Core itself. Each of these keeps the budget: no such checkout,
+  no `RUNNER_TEMP` or `GITHUB_REPOSITORY`, an unreadable policy, or a reading
+  other than `on`.
+- **Effect.** A disagreement can make a full fallback time out loudly; it can
+  never pass unbounded. A kill switch on `main` can only make runs stricter.
+  Scoped runs are unchanged. Proof: the auditor's
+  `AuditPolicyDisagreementTests` (every judge × action pair) and
+  `JudgeEvidenceBudgetTests`. The judge is unchanged, so the recorded
+  baselines in EVIDENCE.md E-CI-LAT-2 (15 of 15; `.github` budget 60, scope
+  off) are unchanged.
 
 ### 4. Inert until a pin advance
 

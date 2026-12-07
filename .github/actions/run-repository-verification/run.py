@@ -1036,6 +1036,12 @@ def scope_base(event: str, environ: MutableMapping[str, str]) -> str:
     return pull_request_base(environ)
 
 
+#: Where org-ci's "Judge pull-request test expense" step, earlier in the same
+#: job, checks Core out at ``workflow_sha``. The judge reads the scope policy
+#: from this checkout, not from this pinned action (CI-LAT-2, R-CL-007).
+JUDGE_CORE_DIRECTORY = "l9-ci-core-expense-guard"
+
+
 def budget_scope_mode(repository: str) -> str:
     """The scope mode a declared budget is keyed on (CI-LAT-2, A-CL-004).
 
@@ -1049,6 +1055,32 @@ def budget_scope_mode(repository: str) -> str:
         return test_scope_mode(repository)
     except ScopeUnavailable:
         return "off"
+
+
+def judge_scope_on(environ: MutableMapping[str, str]) -> bool:
+    """Whether the expense judge's own policy reading is positively ``on``.
+
+    The judge reads ``.l9/pr-test-scope.json`` from its Core checkout at
+    ``workflow_sha`` for ``GITHUB_REPOSITORY``; this action reads its pinned
+    copy, which can disagree. Only when the judge's file is present and says
+    ``on`` (with no kill switch) for the identity the judge used did the judge
+    grant no ``BUDGETED_FULL`` waiver, so only then may a full run drop the
+    budget. Anything that cannot be established keeps the budget: a
+    disagreement can time a full run out loudly, never pass it unbounded
+    (R-CL-007).
+    """
+
+    temp = environ.get("RUNNER_TEMP", "").strip()
+    identity = environ.get("GITHUB_REPOSITORY", "").strip()
+    if not temp or not identity:
+        return False
+    policy = Path(temp) / JUDGE_CORE_DIRECTORY / ".l9" / "pr-test-scope.json"
+    if not policy.is_file():
+        return False
+    try:
+        return test_scope_mode(identity, policy) == "on"
+    except ScopeUnavailable:
+        return False
 
 
 def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
@@ -1240,9 +1272,14 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name)
-    # CI-LAT-2 (A-CL-004): in a repository Core has `on`, a budget bounds only a
-    # scoped run; `off` and `shadow` keep L1's meaning unchanged.
-    scoped_only = budget is not None and budget_scope_mode(repository) == "on"
+    # CI-LAT-2 (A-CL-004, R-CL-007): a budget bounds only a scoped run when both
+    # this action's policy and the judge's own reading are `on`; otherwise every
+    # run keeps it (L1), so no judge waiver ever meets an unbudgeted full run.
+    scoped_only = (
+        budget is not None
+        and budget_scope_mode(repository) == "on"
+        and judge_scope_on(os.environ)
+    )
     phases = v2_run_phases(facade, event_name)
     for phase in phases:
         argv = ["make", phase]

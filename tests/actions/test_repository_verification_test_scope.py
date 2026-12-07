@@ -379,7 +379,34 @@ class MergeGroupScopeTests(ScopeWiringCase):
 
 
 class ScopedBudgetTests(ScopeWiringCase):
-    """CI-LAT-2 (A-CL-004): in an `on` repository the budget bounds only a scoped run."""
+    """CI-LAT-2 (A-CL-004): in an `on` repository the budget bounds only a scoped run.
+
+    Only when the expense judge's own policy reading (its Core checkout at
+    ``workflow_sha``, for ``GITHUB_REPOSITORY``) is also ``on`` (R-CL-007); the
+    cases without that evidence are in :class:`JudgeEvidenceBudgetTests`.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.judge_policy = (
+            self.temp / runner.JUDGE_CORE_DIRECTORY / ".l9" / "pr-test-scope.json"
+        )
+        self.judge_policy.parent.mkdir(parents=True)
+        self.set_judge_policy("on")
+        os.environ["GITHUB_REPOSITORY"] = REPOSITORY
+
+    def set_judge_policy(self, mode: str | None, *, kill: bool = False) -> None:
+        repositories = {} if mode is None else {REPOSITORY: {"mode": mode}}
+        self.judge_policy.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": kill,
+                    "repositories": repositories,
+                }
+            ),
+            encoding="utf-8",
+        )
 
     def test_on_a_scoped_pull_request_and_merge_group_run_under_the_budget(
         self,
@@ -484,6 +511,80 @@ class ScopedBudgetTests(ScopeWiringCase):
                     self.as_merge_group()
                 self.run_v2()
                 self.assertTrue(all(b is None for _, b in self.budgets))
+
+
+class JudgeEvidenceBudgetTests(ScopedBudgetTests):
+    """R-CL-007: a full run drops the budget only on positive evidence.
+
+    Without the judge's own ``on`` reading, a full run in an ``on`` repository
+    keeps the declared budget: a disagreement can time it out, never pass it
+    unbounded.
+    """
+
+    def full_fallback_budgets(self) -> list[int | None]:
+        self.budgets.clear()
+        self.decision = dict(self.scoped(), mode="full", argsfile="", reason="x")
+        self.run_v2(budget=60)
+        return self._final_budgets()
+
+    def test_the_evidenced_case_drops_the_budget_for_a_full_run(self) -> None:
+        self.assertEqual([None], self.full_fallback_budgets())
+
+    def test_no_judge_checkout_keeps_the_budget(self) -> None:
+        self.judge_policy.unlink()
+        self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_a_judge_reading_other_than_on_keeps_the_budget(self) -> None:
+        for mode, kill in (
+            ("off", False),
+            ("shadow", False),
+            (None, False),
+            ("on", True),
+        ):
+            with self.subTest(mode=mode, kill=kill):
+                self.set_judge_policy(mode, kill=kill)
+                self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_an_unreadable_judge_policy_keeps_the_budget(self) -> None:
+        for text in ("{", "[]", json.dumps({"schema": "x"})):
+            with self.subTest(text=text):
+                self.judge_policy.write_text(text, encoding="utf-8")
+                self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_the_judges_identity_not_the_consumers_decides(self) -> None:
+        # A canary leg: the judge judged Core itself while the action verifies
+        # the consumer, so the consumer's `on` entry is not the judge's reading.
+        for identity in ("Quantum-L9/l9-ci-core", ""):
+            with self.subTest(identity=identity):
+                os.environ["GITHUB_REPOSITORY"] = identity
+                self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_no_runner_temp_keeps_the_budget(self) -> None:
+        del os.environ["RUNNER_TEMP"]
+        self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_push_and_make_v1_schedule_keep_the_budget_without_evidence(self) -> None:
+        self.judge_policy.unlink()
+        for event, facade, expected in (
+            ("push", "make-v2", [60]),
+            ("push", "make-v1", [60]),
+            ("schedule", "make-v1", [60]),
+            ("schedule", "make-v2", [None]),
+        ):
+            with self.subTest(event=event, facade=facade):
+                self.budgets.clear()
+                os.environ["GITHUB_EVENT_NAME"] = event
+                self.run_v2(facade, budget=60)
+                self.assertEqual(expected, self._final_budgets())
+
+    def test_a_scoped_run_keeps_the_budget_either_way(self) -> None:
+        for present in (True, False):
+            with self.subTest(judge_checkout=present):
+                if not present:
+                    self.judge_policy.unlink()
+                self.budgets.clear()
+                self.run_v2(budget=60)
+                self.assertEqual([60], self._final_budgets())
 
 
 class ShippedPolicyTests(unittest.TestCase):
