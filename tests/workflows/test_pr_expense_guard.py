@@ -2831,6 +2831,20 @@ class AJobThatCanRewriteThePathPinsNothing(_Tree):
                 )
                 self.refused_job(text)
 
+    def test_an_earlier_step_that_runs_anything_ends_pinning(self) -> None:
+        # Even a script in the revision: what it starts the judge does not read.
+        write(self.root, "tools/setup.sh", "echo setup\n")
+        self.refused_job(step_workflow("bash tools/setup.sh", self.PINNED))
+
+    def test_an_inert_earlier_step_keeps_pinning(self) -> None:
+        bounded_suite(self.root)
+        write(
+            self.root,
+            ".github/workflows/actionlint.yml",
+            step_workflow("set -e\nmkdir -p /tmp/cache\necho ready", self.PINNED),
+        )
+        self.assertEqual([], escapes(judge(self.root)))
+
     def test_checkout_beside_the_pinned_step_still_classifies(self) -> None:
         bounded_suite(self.root)
         text = step_workflow(self.PINNED).replace(

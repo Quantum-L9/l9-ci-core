@@ -71,7 +71,9 @@ an uncalled function, and errexit set in a subshell).
    with `e`; `set +e` / `set +o errexit` drops every pin.
 3. **The check.** One statement
    `echo|printf '<sha256>  <path>' | sha256sum -c|--check` (or
-   `shasum -a 256 -c`), literal 64-hex digest and literal path, no `||`
+   `shasum -a 256 -c`), literal 64-hex digest and a path of plain literal
+   characters only (`A-Za-z0-9._/+-`: no `~`, backslash, glob or quote, so the
+   quoted check and the unquoted run name the same file), no `||`
    (`_sha256_pin`, read by words).
 4. **Nothing between the check and the run** except `chmod <mode> <pinned
    path>` and a shell running a pinned path as its script with no other
@@ -80,7 +82,10 @@ an uncalled function, and errexit set in a subshell).
    `services`, no action other than `actions/checkout`, and no run step that
    can leave a process running (a lone `&`, `nohup`, `setsid`, `disown`,
    `coproc`, `at`, `batch`, `screen`, `tmux`, `systemd-run`, `docker|podman
-   … -d`). Otherwise no step in that job pins anything. This item is a
+   … -d`). Otherwise no step in that job pins anything. And a step pins
+   only when every earlier step is checkout or inert (straight-line,
+   preamble commands and `set` only, running nothing): a script an earlier
+   step runs could leave a writer behind (`_step_is_inert`). This item is a
    tightening beyond the audit, approved by the CTO (2026-12-07): it only
    narrows what counts as known, and the #287 recipe still classifies.
 
@@ -110,6 +115,7 @@ Owning tests, `tests/workflows/test_pr_expense_guard.py`:
 | `BudgetStillRefusesOutsideCode` | pinned script in the budgeted phase; write-then-execute an unlisted binary; obfuscated fetch-and-run ×5 | refused | refused |
 | `OnlyLiteralStraightLineShellPins` | glob ×2, variable, `&&`, `||` anywhere in the script | not refused | refused |
 | `AJobThatCanRewriteThePathPinsNothing` | background writer in an earlier step ×3; non-checkout action; container / service ×2 (and checkout still classifies) | not refused (6) | refused |
+| `test_pr_expense_guard_audit.py` `TheCheckedFileIsTheRunFile` (auditor, `b3e36d2`) | `~` path, backslash path, earlier step running a backgrounding script | not refused (3) at `feb18a2` | refused |
 | `test_pr_expense_guard_audit.py` (auditor, verbatim) | 13 rewrite / dead-check / subshell-errexit cases + 1 positive | not refused (13) at `b81206f` | refused; positive classifies |
 
 Existing judge tests are unchanged and pass (220 tests across

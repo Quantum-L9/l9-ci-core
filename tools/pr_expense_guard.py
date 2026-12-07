@@ -630,9 +630,14 @@ def _walk_job(
     skipped_test = False
     checkout_paths: set[str] = set()
     pins_allowed = _job_allows_pins(job, steps)
+    earlier_inert = True
     for step in steps:
         if not isinstance(step, dict):
             raise GuardParseError(f"{workflow} has a step that is not a mapping")
+        # A step pins only when every earlier step (run or not) is checkout or
+        # an inert script: a script it runs could leave a writer behind.
+        step_pins = pins_allowed and earlier_inert
+        earlier_inert = earlier_inert and _step_is_inert(step)
         checkout_path = _own_checkout_path(step)
         if checkout_path:
             checkout_paths.add(checkout_path)
@@ -658,7 +663,7 @@ def _walk_job(
                 directory=directory,
                 depth=0,
                 seen=set(),
-                pins_allowed=pins_allowed,
+                pins_allowed=step_pins,
             )
             hits.extend(
                 _step_declaration(
@@ -965,7 +970,12 @@ def _scan_shell(
 # variable-rooted setup script already have (#357). In a test recipe, or when
 # the name says test, the pin changes nothing.
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
-_PIN_PATH_FORBIDDEN = frozenset("'\"|;&$`")
+# A pinned path is checked quoted and run unquoted; only characters the shell
+# leaves alone in both (no tilde, backslash, glob, quote or expansion) keep
+# them the same file.
+_PIN_PATH_CHARACTERS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/+-"
+)
 _SHA256_CHECK_OPTIONS = frozenset({"-c", "--check", "--strict", "-"})
 
 
@@ -988,7 +998,7 @@ def _sha256_pin(line: str) -> str | None:
     if len(entry) != 2 or not _SHA256_HEX.fullmatch(entry[0]):
         return None
     path = entry[1].removeprefix("*")
-    if not path or _PIN_PATH_FORBIDDEN.intersection(path):
+    if not path or not _PIN_PATH_CHARACTERS.issuperset(path):
         return None
     check = right.split()
     if check[:1] == ["sha256sum"]:
@@ -1125,6 +1135,29 @@ def _job_allows_pins(job: Mapping[str, object], steps: Sequence[object]) -> bool
         run = step.get("run")
         if isinstance(run, str) and _starts_background(run):
             return False
+    return True
+
+
+def _step_is_inert(step: Mapping[str, object]) -> bool:
+    """Checkout, or a run step that runs nothing: straight-line lines whose
+    every statement is a preamble command or ``set``, with no prefix."""
+
+    uses = step.get("uses")
+    if isinstance(uses, str):
+        return uses.strip().startswith(_PIN_TRUSTED_ACTIONS)
+    run = step.get("run")
+    if not isinstance(run, str):
+        return False
+    text = _strip_shell_comments(_strip_heredocs(run))
+    for line in _join_continuations(text.splitlines()):
+        if not _is_straight_line(line):
+            return False
+        for statement in _split_statements(line):
+            words = _tokenize(statement)
+            if not words:
+                continue
+            if words[0] != "set" and words[0] not in _PIN_PREAMBLE_COMMANDS:
+                return False
     return True
 
 
