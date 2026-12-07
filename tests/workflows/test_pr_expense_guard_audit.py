@@ -148,5 +148,94 @@ class ErrexitInAnotherShellIsNotErrexit(_Judge):
         self.assert_refused("( set -e )", FETCH, PIN, RUN)
 
 
+class TheCheckedFileIsTheRunFile(unittest.TestCase):
+    """Section 2: the bytes the run reads are the bytes the check read.
+
+    Each case below was run in bash: the check prints OK and the run executes the
+    other file.
+    """
+
+    def escapes(self, files: dict[str, str]) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree = {
+                "tests/unit/test_a.py": "def test_ok():\n    assert True\n",
+                ".github/workflows/ci.yml": (
+                    "name: CI\non:\n  pull_request:\njobs:\n  fast:\n    steps:\n"
+                    "      - run: pytest tests/unit/test_a.py\n"
+                ),
+                **files,
+            }
+            for relative, text in tree.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            decision = guard.judge(
+                root,
+                event="pull_request",
+                scope_resolved=True,
+                changed_files=("README.md",),
+            )
+            return [item for item in decision.findings if item.startswith(ESCAPE)]
+
+    @staticmethod
+    def steps(*runs: str) -> str:
+        lines = [
+            "name: lint",
+            "on:",
+            "  pull_request:",
+            "jobs:",
+            "  lint:",
+            "    steps:",
+        ]
+        for index, run in enumerate(runs):
+            lines += [f"      - name: step {index}", "        run: |"]
+            lines += ["          " + line for line in run.splitlines()]
+        return "\n".join(lines) + "\n"
+
+    def test_a_tilde_path_is_checked_literally_and_run_from_home(self) -> None:
+        # The quoted check reads ./~/t.bash; the unquoted run reads $HOME/t.bash.
+        run = "\n".join(
+            (
+                "set -e",
+                "mkdir -p '~'",
+                f"curl -sSf -o '~/t.bash' {SOURCE}",
+                f"curl -sSf -o ~/t.bash {OTHER}",
+                f"echo '{DIGEST}  ~/t.bash' | sha256sum -c",
+                "bash ~/t.bash",
+            )
+        )
+        lint = self.steps(run)
+        self.assertTrue(self.escapes({".github/workflows/lint.yml": lint}), run)
+
+    def test_a_backslash_path_is_checked_literally_and_run_unescaped(self) -> None:
+        # The quoted check reads /tmp/a\b; the unquoted run reads /tmp/ab.
+        run = "\n".join(
+            (
+                "set -e",
+                f"curl -sSf -o '/tmp/a\\b' {SOURCE}",
+                f"curl -sSf -o /tmp/ab {OTHER}",
+                f"echo '{DIGEST}  /tmp/a\\b' | sha256sum -c",
+                "bash /tmp/a\\b",
+            )
+        )
+        lint = self.steps(run)
+        self.assertTrue(self.escapes({".github/workflows/lint.yml": lint}), run)
+
+    def test_an_earlier_step_that_runs_a_backgrounding_script_ends_pinning(
+        self,
+    ) -> None:
+        # The CTO-approved job rule refuses background steps; a repository script
+        # run by an earlier step can start one just the same.
+        files = {
+            "tools/start.sh": f"(sleep 5; curl -sSf -o {TOOL} {OTHER}) &\n",
+            ".github/workflows/lint.yml": self.steps(
+                "bash tools/start.sh",
+                "\n".join(("set -e", FETCH, PIN, RUN)),
+            ),
+        }
+        self.assertTrue(self.escapes(files))
+
+
 if __name__ == "__main__":
     unittest.main()
