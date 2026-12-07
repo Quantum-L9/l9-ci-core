@@ -137,7 +137,7 @@ class ScopeWiringCase(unittest.TestCase):
         group = {} if base is None else {"base_sha": base, "head_sha": "d" * 40}
         self.event.write_text(json.dumps({"merge_group": group}), encoding="utf-8")
 
-    def final_budgets(self) -> list[int | None]:
+    def _final_budgets(self) -> list[int | None]:
         return [b for phase, b in self.budgets if phase.startswith("test")]
 
     def summary_text(self) -> str:
@@ -390,7 +390,7 @@ class ScopedBudgetTests(ScopeWiringCase):
                 if event == "merge_group":
                     self.as_merge_group()
                 self.run_v2(budget=60)
-                self.assertEqual([60], self.final_budgets())
+                self.assertEqual([60], self._final_budgets())
                 self.assertEqual([None, None, None], [b for _, b in self.budgets[:3]])
 
     def test_on_a_full_fallback_runs_without_the_budget(self) -> None:
@@ -403,12 +403,12 @@ class ScopedBudgetTests(ScopeWiringCase):
                 self.budgets.clear()
                 self.decision = decision  # type: ignore[assignment]
                 self.run_v2(budget=60)
-                self.assertEqual([None], self.final_budgets())
+                self.assertEqual([None], self._final_budgets())
 
     def test_on_a_merge_group_without_a_base_runs_without_the_budget(self) -> None:
         self.as_merge_group(None)
         self.run_v2(budget=60)
-        self.assertEqual([None], self.final_budgets())
+        self.assertEqual([None], self._final_budgets())
 
     def test_on_the_rerun_after_a_misfire_runs_without_the_budget(self) -> None:
         self.failures = [
@@ -417,7 +417,7 @@ class ScopedBudgetTests(ScopeWiringCase):
             )
         ]
         self.run_v2(budget=60)
-        self.assertEqual([60, None], self.final_budgets())
+        self.assertEqual([60, None], self._final_budgets())
 
     def test_on_a_scoped_overrun_fails_and_is_not_retried(self) -> None:
         self.failures = [
@@ -427,7 +427,7 @@ class ScopedBudgetTests(ScopeWiringCase):
         ]
         with self.assertRaises(runner.PhaseBudgetExceeded):
             self.run_v2(budget=60)
-        self.assertEqual([60], self.final_budgets())
+        self.assertEqual([60], self._final_budgets())
 
     def test_on_push_schedule_and_dispatch_never_get_the_budget(self) -> None:
         for event in ("push", "schedule", "workflow_dispatch"):
@@ -436,7 +436,7 @@ class ScopedBudgetTests(ScopeWiringCase):
                     self.budgets.clear()
                     os.environ["GITHUB_EVENT_NAME"] = event
                     self.run_v2(facade, budget=60)
-                    self.assertEqual([None], self.final_budgets())
+                    self.assertEqual([None], self._final_budgets())
                     self.assertEqual([], self.tool_calls)
 
     def test_off_and_shadow_keep_l1_on_every_judged_event(self) -> None:
@@ -449,7 +449,7 @@ class ScopedBudgetTests(ScopeWiringCase):
                     if event == "merge_group":
                         self.as_merge_group()
                     self.run_v2(budget=60)
-                    self.assertEqual([60], self.final_budgets())
+                    self.assertEqual([60], self._final_budgets())
 
     def test_off_and_shadow_keep_l1_off_the_judged_events(self) -> None:
         for mode in ("off", "shadow"):
@@ -458,22 +458,22 @@ class ScopedBudgetTests(ScopeWiringCase):
                 self.set_policy(mode)
                 os.environ["GITHUB_EVENT_NAME"] = "schedule"
                 self.run_v2(budget=60)
-                self.assertEqual([None], self.final_budgets())  # make-v2 test
+                self.assertEqual([None], self._final_budgets())  # make-v2 test
                 self.budgets.clear()
                 self.run_v2("make-v1", budget=60)
-                self.assertEqual([60], self.final_budgets())  # make-v1 test
+                self.assertEqual([60], self._final_budgets())  # make-v1 test
 
     def test_a_kill_switch_or_unreadable_policy_keeps_the_budget_everywhere(
         self,
     ) -> None:
         self.set_policy("on", kill=True)
         self.run_v2(budget=60)
-        self.assertEqual([60], self.final_budgets())
+        self.assertEqual([60], self._final_budgets())
         self.budgets.clear()
         self.policy.write_text("{", encoding="utf-8")
         os.environ["GITHUB_EVENT_NAME"] = "push"
         self.run_v2(budget=60)
-        self.assertEqual([60], self.final_budgets())
+        self.assertEqual([60], self._final_budgets())
 
     def test_no_budget_is_never_invented(self) -> None:
         for event in ("pull_request", "merge_group", "push"):
