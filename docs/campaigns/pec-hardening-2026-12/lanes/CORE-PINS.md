@@ -64,6 +64,9 @@ checked); integrity rests on the two independent observations above.
   Linux platforms. It refuses missing fields, malformed or mismatched
   checksums, unknown fields and platforms, and a wrong schema, version or
   release.
+- `.github/workflows/self-ci.yml` (Unit tests job) and the frozen census in
+  `tests/workflows/test_self_ci_gating.py` list the new test module, as every
+  `tests/**/test_*.py` must be classified once.
 - `toolchain-lock.json` is **unchanged**: it gains no `gh` key (CTO ANSWER,
   option C; see below). The gh version source is the lock file itself.
 
