@@ -16,8 +16,11 @@ action pin advance, which is operator-reserved (§16) and not part of this lane.
 | What the judge accepts under a budget | `tools/pr_expense_guard.py` `_walk_budgeted_phase` | one `BUDGETED_FULL` replaces the phase's own findings: "the required workflow bounds it by time, not by selection" |
 | Objects the Analyze job has locally | `org-ci.yml` "Checkout immutable event revision" | `fetch --depth=2` of `github.sha`, plus `github.event.before` on a push |
 
-`run.py` is not in this lane's assigned write paths, but both objectives are
-implemented there. That is CTO-QUESTION **Q5**.
+`run.py` was not in the assigned write paths, but both objectives live there.
+**Q5, answered A-CL-004:** add `run.py`; add one depth-1 fetch of
+`github.event.merge_group.base_sha` to the Analyze checkout, and nothing else in
+`org-ci.yml`; regenerate `promotion-canary.yml` only with
+`tools/promotion_canary.py render`.
 
 ## Design
 
@@ -49,7 +52,7 @@ implemented there. That is CTO-QUESTION **Q5**.
   retried, as today). It cannot silently grow, and a fallback can never time
   out a group.
 
-### 3. The judge under a budget (pending CTO-QUESTION **Q6**)
+### 3. The judge under a budget (**Q6**, answered A-CL-004: keyed on scope mode)
 
 L1 made a budget a waiver: under `pr_test_budget_seconds` the judge accepts any
 required phase as `BUDGETED_FULL`, because the workflow bounds it by time.
@@ -66,13 +69,41 @@ resolution, to be answered by the CTO:
   run, and it waives nothing in the judge. The literal phase must be
   `BOUNDED_FAST` on its own, because that is what a full fallback runs.
 
-Until Q6 is answered, item 3 is not implemented.
+The CTO approved this as recommended. Implementation and recorded decisions:
+
+- The judge reads Core's `.l9/pr-test-scope.json` beside itself, from the Core
+  checkout at `workflow_sha` that org-ci already makes. It takes the repository
+  from the runner's default `GITHUB_REPOSITORY`, so `org-ci.yml` gains no judge
+  input. Its shape check is as strict as `run.py`'s `test_scope_mode`.
+- Both sides fail strict, never lenient:
+  - An unreadable or malformed policy grants no waiver in the judge.
+  - `run.py` treats an unreadable policy as `off`, so the budget bounds every
+    run (L1).
+  - An unlisted repository or an empty identity is `off` on both sides, as
+    documented today.
+- The judge reads the policy at `workflow_sha`, but `run.py` reads it at the
+  pinned action. When they disagree, the result stays strict on both sides: no
+  combination lets an unbudgeted full run pass on a waiver.
 
 ### 4. Inert until a pin advance
 
 The consumer runs the pinned action (`6209f25`), so none of this reaches a
 consumer until the operator advances the pin (CI-LAT-1 Q1). Core's own
 self-CI runs this revision.
+
+### 5. Mechanical consequences (recorded)
+
+- `tests/workflows/test_promotion_canary.py`: the merge-group base anchor is
+  present in Analyze again. The test that asserted it was retired now asserts
+  every optional anchor is present. The canary still empties it in every leg
+  (`MERGE_GROUP_BASE: ''`), so a leg never fetches it.
+- `tests/tools/test_advance_core_action_pins.py`: the canary's SDK-revision
+  mirror moved from line 3761 to 3770, because of the added checkout lines.
+  #431 and #433 updated the same pinned line the same way.
+- The canary render also refreshes its base leg from the current `origin/main`
+  (the #434 assurance steps). That is what `render` always does.
+- `test_other_events_are_never_scoped` no longer lists `merge_group`
+  (decision A-CL-002). `MergeGroupScopeTests` covers it positively.
 
 ## Acceptance (brief A-CL-002 SPEC)
 
@@ -83,3 +114,10 @@ self-CI runs this revision.
 3. Every consumer's judge verdict and selection on `pull_request` is unchanged
    (fixture proof over the recorded baselines, in EVIDENCE.md).
 4. Core's self-CI is green; no test weakened, skipped or deleted.
+
+| # | Proof |
+|---|---|
+| 1 | `MergeGroupScopeTests` (readable range, missing or malformed base, unreadable payload, a payload carrying only a PR base, tool failure, shadow and off, PR base unchanged); `RealMergeGroupTests` (a depth-2 clone: base absent gives `full`; base fetched gives exactly the group's tests) |
+| 2 | `ScopedBudgetTests` (scoped PR and group under the budget; full fallback, missing base and misfire rerun without it; overrun not retried; push, schedule and dispatch never; off, shadow, unlisted, kill switch and unreadable policy keep L1); judge `ScopedRepositoryBudgetTests` |
+| 3 | EVIDENCE.md E-CI-LAT-2: 15 of 15 consumer verdicts equal |
+| 4 | Core PR subset (`REPO_TEST_MODULES`): 1175 tests OK locally; every module touching `run.py`, `org-ci.yml` or the judge: 1166 tests, OK after the line-pin update; CI on the PR |

@@ -311,3 +311,37 @@ findings went 0 → 0. Per-rule advisory counts are not in the canary leg record
 - **Merge queue:** none is live. The earlier "MERGE, ALLGREEN" reading came from disabled ruleset 19344980.
 - **Cursor-Governance fast lane at `51ac9cb2`:** 5696 tests in 216 s, judge verdict BOUNDED_FAST.
 - **Registry mirror:** the campaign ledger could not be mirrored. Registry comment 7298308795 belongs to cto_session `session_017xwbxvDwsnH14WuudDBcCy`. The local `.l9/cto-mode/decisions.json` is authoritative and is copied verbatim in the brief.
+
+## E-CI-LAT-2 Scoped merge groups and a scope-keyed budget (2026-12-07)
+
+CTO answers A-CL-002 (assignment) and A-CL-004 (Q5 write paths, Q6 budget
+keyed on scope mode). The judge at `origin/main` `4135df7` and the judge at
+the CI-LAT-2 head were each run in-process (`judge(root, event,
+scope_resolved=True, changed_files=("README.md",))`) on the consumers' current
+`main`, with `GITHUB_REPOSITORY` set to each consumer and Core's shipped
+`.l9/pr-test-scope.json`:
+
+| Consumer (`main`) | budget | scope mode | pull_request | merge | push | equal |
+|---|---|---|---|---|---|---|
+| Cursor-Governance `ea11dc9` | none | on | `BOUNDED_FAST` `bounded:6` | same | same | yes |
+| Cognitive.Engine.Graphs `d5493ec` | none | off | `BOUNDED_FAST` `bounded:1` | same | same | yes |
+| Enrichment.Inference.Engine `d7f7b81` | none | off | `BOUNDED_FAST` `bounded:5` | same | `bounded:4` | yes |
+| `.github` `aa10386` | 37 | off | `BUDGETED_FULL` `budgeted:test:37s` | same | same | yes |
+| l9-ci-core `4135df7` | none | off | `BOUNDED_FAST` `bounded:3` | same | same | yes |
+
+All 15 verdicts are byte-equal (status, exit code, selected suite).
+`Quantum-L9/l9-ci-sdk` is private and not attached to this session: NOT RUN. No
+consumer has both a budget and scope `on`, so the judge change cannot move a
+verdict until one does. `ScopedRepositoryBudgetTests` pins `.github`'s
+recorded shape (`bd4f713a`, budget 60, scope off) as `BUDGETED_FULL` under
+every non-`on` mode.
+
+Selection on `pull_request` is unchanged. `run.py` still reads
+`pull_request.base.sha` through the same function, and
+`MergeGroupScopeTests.test_pull_request_still_reads_only_its_own_base` and
+every pre-existing `ScopeAppliedTests` / `ScopeNotAppliedTests` case pass
+unmodified, except `test_other_events_are_never_scoped`, which loses
+`merge_group` by decision A-CL-002.
+
+The change is inert for consumers until the operator-reserved pin advance
+(CI-LAT-1 Q1): org-ci pins `run-repository-verification@6209f25`.

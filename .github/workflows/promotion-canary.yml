@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 7459dc14bbebd8e2431cd27873221a36e4a42fdd8d5620c61d9349c37f1a0c58
+# worse. Head steps digest: ac2b77d9cafebcf047545a6d09b0cf53d314ea954f6752cbd333b6d5b141033e
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -3042,6 +3042,7 @@ jobs:
           REVISION: ${{ matrix.revision }}
           TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}
           BEFORE: ''
+          MERGE_GROUP_BASE: ''
         run: |
           set -euo pipefail
           git init .
@@ -3057,6 +3058,14 @@ jobs:
           # the token. The expense judge only diffs objects already local.
           if [[ "${BEFORE}" =~ ^[0-9a-f]{40}$ && "${BEFORE}" != 0000000000000000000000000000000000000000 ]]; then
             git -c protocol.version=2 fetch --depth=1 origin "${BEFORE}"
+          fi
+          # CI-LAT-2: a merge group's own base (the target tip it was built on)
+          # is beyond depth 2 once the queue holds several entries. The scoped
+          # test phase diffs base..HEAD; a base that is not fetched leaves the
+          # scope unavailable and the full phase runs.
+          if [[ "${MERGE_GROUP_BASE}" =~ ^[0-9a-f]{40}$ ]]; then
+            git -c protocol.version=2 fetch --depth=1 origin "${MERGE_GROUP_BASE}" \
+              || echo "::warning::merge group base not fetched; the full test phase runs"
           fi
           git remote set-url origin "https://github.com/${REPOSITORY}.git"
 
@@ -3511,7 +3520,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 7459dc14bbebd8e2431cd27873221a36e4a42fdd8d5620c61d9349c37f1a0c58
+          DIGEST: ac2b77d9cafebcf047545a6d09b0cf53d314ea954f6752cbd333b6d5b141033e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4485,7 +4494,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 7459dc14bbebd8e2431cd27873221a36e4a42fdd8d5620c61d9349c37f1a0c58
+          DIGEST: ac2b77d9cafebcf047545a6d09b0cf53d314ea954f6752cbd333b6d5b141033e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5469,7 +5478,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 7459dc14bbebd8e2431cd27873221a36e4a42fdd8d5620c61d9349c37f1a0c58
+          DIGEST: ac2b77d9cafebcf047545a6d09b0cf53d314ea954f6752cbd333b6d5b141033e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -8992,7 +9001,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 5164f4742ad5e991c627833445986e36ccaec5415b6cd21f27d42ad0d87dbef6
+          DIGEST: 7459dc14bbebd8e2431cd27873221a36e4a42fdd8d5620c61d9349c37f1a0c58
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -9308,7 +9317,8 @@ jobs:
         with:
           semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
 
-      - name: Run + normalize Semgrep (SDK)
+      - id: bundle_run
+        name: Run + normalize Semgrep (SDK)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
         uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@6209f251d49b607f11ed08983f1ea17503274772
@@ -9333,7 +9343,8 @@ jobs:
           # identities and `semgrep run --strict` refuses the run outright.
           identity-map: ${{ steps.gov.outputs['identity-map-directory'] }}/${{ steps.language.outputs.language }}.yaml
 
-      - name: Validate canonical bundle
+      - id: bundle_validate
+        name: Validate canonical bundle
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
         uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@6209f251d49b607f11ed08983f1ea17503274772
@@ -9634,6 +9645,167 @@ jobs:
           sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
           output: .l9/runtime/handoffs/${{ steps.runtime.outputs['matrix-id'] }}.json
 
+      # Assurance evidence producers in SHADOW (CORE-OBS-SHADOW; operator
+      # decision D28:B; l9-ci-core#144 in part). The SDK's own projectors
+      # (`l9-ci observation project-*`, required_cli_paths in
+      # .l9/sdk-compatibility.yaml) turn this scan's real evidence into
+      # l9.assurance observations. Shadow means it is never a gate: no step
+      # reads their outcome, the observations leave the job only as an artifact,
+      # and this workflow (with its renders) never runs on a consumer pull
+      # request. Each step therefore exits 0 whatever happens, without any
+      # fail-open construct (Core forbids them: tools/check_workflow_integrity.py):
+      # a step that cannot produce its observation
+      # -- a missing bundle, a bundle or validate step that did not succeed, no
+      # SDK, no digest, or the projector itself failing -- emits no observation
+      # and logs "evidence absent: <check> (<reason>)". Missing evidence is never
+      # a pass: nothing here asserts a status (no `observation build`), and a
+      # later step's implicit success() is never decided by a projector
+      # (CTO ruling on #434). Repository metadata comes from the tree, not the
+      # bundle, so only the two bundle observations wait on the bundle steps.
+      # All three bind the same revision, run id, attempt and configuration
+      # digest. No Assurance profile change (D28), no consumer-forcing change (D19).
+      - id: obs_findings
+        name: Project mandatory-findings observation (shadow)
+        if: always() && steps.gov.outputs.enabled == 'true'
+        env:
+          L9_CI: ${{ steps.sdk.outputs.executable }}
+          SDK_OUTCOME: ${{ steps.sdk.outcome }}
+          BUNDLE_RUN: ${{ steps.bundle_run.outcome }}
+          BUNDLE_VALIDATE: ${{ steps.bundle_validate.outcome }}
+          BUNDLE: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
+          OBS_DIR: .l9/runtime/assurance-observations/${{ steps.runtime.outputs['matrix-id'] }}
+          OBS_REPOSITORY: ${{ matrix.repository }}
+          OBS_REVISION: ${{ matrix.revision }}
+          OBS_RUN_ID: ${{ github.run_id }}
+          OBS_ATTEMPT: ${{ github.run_attempt }}
+          OBS_DIGEST: ${{ steps.gov.outputs['governance-digest'] }}
+        run: |
+          set -euo pipefail
+          check=l9.mandatory-findings
+          absent() {
+            echo "evidence absent: ${check} ($1)"
+            echo "- Assurance (shadow) \`${check}\`: evidence absent ($1); no observation" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          }
+          [ "${SDK_OUTCOME}" = success ] && [ -n "${L9_CI}" ] || absent "SDK not provisioned"
+          [ "${BUNDLE_RUN}" = success ] || absent "bundle step ${BUNDLE_RUN:-not run}"
+          [ "${BUNDLE_VALIDATE}" = success ] || absent "validate step ${BUNDLE_VALIDATE:-not run}"
+          [ -s "${BUNDLE}" ] || absent "no finding bundle"
+          [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
+          mkdir -p "${OBS_DIR}" || absent "cannot create the observation directory"
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if "${L9_CI}" observation project-mandatory-findings --input "${BUNDLE}" \
+            --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
+            --configuration-digest "${OBS_DIGEST}" \
+            --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
+            --started-at "${now}" --completed-at "${now}" --mode shadow \
+            --output "${OBS_DIR}/mandatory-findings.json" --format json; then
+            echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            status=$?
+            rm -f -- "${OBS_DIR}/mandatory-findings.json"
+            absent "projector failed (exit ${status})"
+          fi
+
+      - id: obs_validation
+        name: Project SDK-validation observation (shadow)
+        if: always() && steps.gov.outputs.enabled == 'true'
+        env:
+          L9_CI: ${{ steps.sdk.outputs.executable }}
+          SDK_OUTCOME: ${{ steps.sdk.outcome }}
+          BUNDLE_RUN: ${{ steps.bundle_run.outcome }}
+          BUNDLE_VALIDATE: ${{ steps.bundle_validate.outcome }}
+          BUNDLE: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
+          OBS_DIR: .l9/runtime/assurance-observations/${{ steps.runtime.outputs['matrix-id'] }}
+          OBS_REPOSITORY: ${{ matrix.repository }}
+          OBS_REVISION: ${{ matrix.revision }}
+          OBS_RUN_ID: ${{ github.run_id }}
+          OBS_ATTEMPT: ${{ github.run_attempt }}
+          OBS_DIGEST: ${{ steps.gov.outputs['governance-digest'] }}
+        run: |
+          set -euo pipefail
+          check=l9.sdk-validation
+          absent() {
+            echo "evidence absent: ${check} ($1)"
+            echo "- Assurance (shadow) \`${check}\`: evidence absent ($1); no observation" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          }
+          [ "${SDK_OUTCOME}" = success ] && [ -n "${L9_CI}" ] || absent "SDK not provisioned"
+          [ "${BUNDLE_RUN}" = success ] || absent "bundle step ${BUNDLE_RUN:-not run}"
+          [ "${BUNDLE_VALIDATE}" = success ] || absent "validate step ${BUNDLE_VALIDATE:-not run}"
+          [ -s "${BUNDLE}" ] || absent "no finding bundle"
+          [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
+          mkdir -p "${OBS_DIR}" || absent "cannot create the observation directory"
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if "${L9_CI}" observation project-sdk-validation --input "${BUNDLE}" \
+            --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
+            --configuration-digest "${OBS_DIGEST}" \
+            --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
+            --started-at "${now}" --completed-at "${now}" --mode shadow \
+            --output "${OBS_DIR}/sdk-validation.json" --format json; then
+            echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            status=$?
+            rm -f -- "${OBS_DIR}/sdk-validation.json"
+            absent "projector failed (exit ${status})"
+          fi
+
+      - id: obs_metadata
+        name: Project repository-metadata observation (shadow)
+        if: always() && steps.gov.outputs.enabled == 'true'
+        env:
+          L9_CI: ${{ steps.sdk.outputs.executable }}
+          SDK_OUTCOME: ${{ steps.sdk.outcome }}
+          OBS_DIR: .l9/runtime/assurance-observations/${{ steps.runtime.outputs['matrix-id'] }}
+          OBS_REPOSITORY: ${{ matrix.repository }}
+          OBS_REVISION: ${{ matrix.revision }}
+          OBS_RUN_ID: ${{ github.run_id }}
+          OBS_ATTEMPT: ${{ github.run_attempt }}
+          OBS_DIGEST: ${{ steps.gov.outputs['governance-digest'] }}
+        run: |
+          set -euo pipefail
+          check=l9.repository-metadata
+          absent() {
+            echo "evidence absent: ${check} ($1)"
+            echo "- Assurance (shadow) \`${check}\`: evidence absent ($1); no observation" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          }
+          [ "${SDK_OUTCOME}" = success ] && [ -n "${L9_CI}" ] || absent "SDK not provisioned"
+          [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
+          mkdir -p "${OBS_DIR}" || absent "cannot create the observation directory"
+          # The projector refuses a dirty tree, and this job has already written
+          # the SDK and its runtime files into the checkout. Measure the committed
+          # revision itself: a local clone detached at OBS_REVISION, outside the
+          # workspace, removed on exit. The SDK still checks HEAD == --revision.
+          clean="$(mktemp -d "${RUNNER_TEMP:-/tmp}/l9-assurance-clean.XXXXXX")" || absent "no temporary directory"
+          trap 'rm -rf -- "${clean}"' EXIT
+          git clone --quiet --no-checkout --no-hardlinks . "${clean}/repo" || absent "no clean checkout of the revision"
+          git -C "${clean}/repo" -c advice.detachedHead=false checkout --quiet --detach "${OBS_REVISION}" || absent "revision not in the checkout"
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if "${L9_CI}" observation project-repository-metadata --repository-root "${clean}/repo" --tracked-only \
+            --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
+            --configuration-digest "${OBS_DIGEST}" \
+            --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
+            --started-at "${now}" --completed-at "${now}" --mode shadow \
+            --output "${OBS_DIR}/repository-metadata.json" --format json; then
+            echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          else
+            status=$?
+            rm -f -- "${OBS_DIR}/repository-metadata.json"
+            absent "projector failed (exit ${status})"
+          fi
+
+      - name: Upload assurance observations (shadow)
+        if: always() && steps.gov.outputs.enabled == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-assurance-observations-shadow-${{ steps.runtime.outputs['matrix-id'] }}-${{ github.run_attempt }}
+          path: |
+            .l9/runtime/assurance-observations/${{ steps.runtime.outputs['matrix-id'] }}/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: ${{ steps.runtime.outputs['artifact-retention-days'] }}
+
       - name: Write central Semgrep summary
         if: always()
         env:
@@ -9803,7 +9975,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 5164f4742ad5e991c627833445986e36ccaec5415b6cd21f27d42ad0d87dbef6
+          DIGEST: 7459dc14bbebd8e2431cd27873221a36e4a42fdd8d5620c61d9349c37f1a0c58
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
