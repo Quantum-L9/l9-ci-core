@@ -28,10 +28,16 @@ ROOT = Path(__file__).resolve().parents[2]
 POLICY = ROOT / ".github" / "actions" / "resolve-governance" / "semgrep-policy.yaml"
 RUNTIME_PREFIX = "l9.runtime.sdk.source."
 NORMALIZED_PREFIX = "l9_ci.rulesets.semgrep."
+# The exact ids both sides pin (SDK-156R pins the same normalized string).
+BROAD_EXCEPT_RUNTIME = "l9.runtime.sdk.source.l9_ci.rulesets.semgrep.python.l9.baseline.python.broad-except"
+BROAD_EXCEPT_NORMALIZED = (
+    "l9_ci.rulesets.semgrep.python.l9.baseline.python.broad-except"
+)
 
 
 def _normalized(runtime_key: str) -> str:
-    return runtime_key[len(RUNTIME_PREFIX) :]
+    """The suffix from the ruleset-root marker, as the SDK normalizes provider_rule_id."""
+    return runtime_key[runtime_key.index(NORMALIZED_PREFIX) :]
 
 
 def _classify(policy: dict, provider_rule_id: str) -> tuple[str | None, str]:
@@ -77,11 +83,8 @@ class SdkKeyMirrorTests(unittest.TestCase):
                 self.assertEqual(self.rules[key], self.rules[_normalized(key)])
 
     def test_the_broad_except_hygiene_rule_stays_advisory_in_both_forms(self) -> None:
-        runtime = (
-            RUNTIME_PREFIX
-            + "l9_ci.rulesets.semgrep.python.l9.baseline.python.broad-except"
-        )
-        for rule_id in (runtime, _normalized(runtime)):
+        self.assertEqual(_normalized(BROAD_EXCEPT_RUNTIME), BROAD_EXCEPT_NORMALIZED)
+        for rule_id in (BROAD_EXCEPT_RUNTIME, BROAD_EXCEPT_NORMALIZED):
             with self.subTest(rule=rule_id):
                 self.assertEqual(
                     _classify(self.policy, rule_id),
