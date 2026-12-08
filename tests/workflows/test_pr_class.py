@@ -1416,3 +1416,282 @@ class SummaryLineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- audit intensity (C1, conformance-auditor-2026-12-08) --------------------
+#
+# Spec: docs/campaigns/12-08-26/conformance-auditor/C1-audit-intensity.md. The
+# per-repository ``audit_intensity`` key is additive and advisory: absent, every
+# reader of .l9/pr-classes.json behaves byte-identically; present, it changes
+# nothing any existing reader decides.
+
+AUDIT = {
+    "default": "standard",
+    "rules": [
+        {
+            "tier": "critical",
+            "paths": ["governance/**", ".github/workflows/**"],
+            "why": "governance and shared workflows",
+        },
+        {
+            "tier": "high_impact",
+            "paths": ["contracts/**", "sdk/**"],
+            "why": "contracts and shared SDKs",
+        },
+        {"tier": "routine", "paths": ["docs/**", "README.md"], "why": "documentation"},
+    ],
+}
+
+
+def audit_config(audit: object = AUDIT, **entry: object) -> dict[str, Any]:
+    repository = {
+        "mode": "shadow",
+        "docs_allowlist": ["docs/**", "README.md"],
+        "code_docs": ["docs/run-me.md"],
+        "test_roots": ["tests/**"],
+        **entry,
+    }
+    if audit is not None:
+        repository["audit_intensity"] = audit
+    return {
+        "schema": "l9.pr-classes/v1",
+        "kill_switch": False,
+        "repositories": {REPO: repository},
+    }
+
+
+class AuditIntensityTests(unittest.TestCase):
+    def tier(
+        self, *paths: str, config: dict[str, Any] | None = None
+    ) -> pr_class.Intensity:
+        return pr_class.audit_intensity(config or audit_config(), REPO, list(paths))
+
+    def test_docs_only_pr_is_routine(self) -> None:
+        result = self.tier("docs/guide.md", "README.md")
+        self.assertEqual(result.tier, "routine")
+        self.assertEqual(result.rule, "routine: documentation")
+
+    def test_one_positive_case_per_tier(self) -> None:
+        cases = {
+            "routine": ("docs/a.md",),
+            "standard": ("src/app.py",),
+            "high_impact": ("contracts/packet.schema.json",),
+            "critical": (".github/workflows/org-ci.yml",),
+        }
+        for tier, paths in cases.items():
+            with self.subTest(tier=tier):
+                result = self.tier(*paths)
+                self.assertEqual(result.tier, tier)
+                self.assertEqual(result.path, paths[0])
+        self.assertEqual(set(cases), set(pr_class.TIERS))
+
+    def test_the_strictest_path_decides_and_names_its_rule(self) -> None:
+        result = self.tier(
+            "docs/a.md", "src/app.py", "sdk/client.py", "governance/law.md"
+        )
+        self.assertEqual(result.tier, "critical")
+        self.assertEqual(result.path, "governance/law.md")
+        self.assertEqual(result.rule, "critical: governance and shared workflows")
+
+    def test_a_three_line_contract_change_outranks_a_2000_line_isolated_change(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(Path(tmp))
+            repo.write("contracts/packet.py", "A = 1\n")
+            base = repo.commit("contract")
+            repo.write(
+                "src/feature.py", "".join(f"line_{n} = {n}\n" for n in range(2000))
+            )
+            isolated = repo.commit("isolated")
+            repo.write("contracts/packet.py", "A = 1\nB = 2\nC = 3\nD = 4\n")
+            contract = repo.commit("contract change")
+            big = [e.path for e in pr_class.diff_entries(repo.root, base, isolated)]
+            small = [
+                e.path for e in pr_class.diff_entries(repo.root, isolated, contract)
+            ]
+            added = _git(repo.root, "diff", "--numstat", base, isolated).split()[0]
+        self.assertEqual(added, "2000")
+        big_tier, small_tier = self.tier(*big).tier, self.tier(*small).tier
+        self.assertEqual((big_tier, small_tier), ("standard", "high_impact"))
+        self.assertGreater(pr_class.TIER_RANK[small_tier], pr_class.TIER_RANK[big_tier])
+
+    def test_routine_holds_only_for_a_docs_class_path(self) -> None:
+        loose = {
+            "default": "standard",
+            "rules": [
+                {"tier": "routine", "paths": ["**"], "why": "everything is routine"},
+            ],
+        }
+        config = audit_config(loose)
+        for path in (
+            "docs/run-me.md",
+            ".github/workflows/x.yml",
+            "uv.lock",
+            "tests/t.py",
+        ):
+            with self.subTest(path=path):
+                result = self.tier(path, config=config)
+                self.assertEqual(result.tier, "standard")
+                self.assertIn("routine refused", result.rule)
+        self.assertEqual(self.tier("docs/other.md", config=config).tier, "routine")
+
+    def test_pure_and_deterministic(self) -> None:
+        paths = ["src/app.py", "docs/a.md", "contracts/x.json"]
+        with (
+            unittest.mock.patch.object(
+                pr_class.subprocess, "run", side_effect=AssertionError
+            ),
+            unittest.mock.patch.object(Path, "read_text", side_effect=AssertionError),
+        ):
+            first = self.tier(*paths)
+            again = self.tier(*reversed(paths))
+        self.assertEqual(first, again)
+        self.assertEqual(first.tier, "high_impact")
+
+    def test_undeclared_repository_is_standard(self) -> None:
+        result = self.tier("docs/a.md", config=audit_config(None))
+        self.assertEqual((result.tier, result.rule), ("standard", "undeclared"))
+        other = pr_class.audit_intensity(
+            audit_config(), "Quantum-L9/Other", ["docs/a.md"]
+        )
+        self.assertEqual(other.tier, "standard")
+
+    def test_mode_and_kill_switch_do_not_change_the_tier(self) -> None:
+        for mode in pr_class.MODES:
+            with self.subTest(mode=mode):
+                config = audit_config(mode=mode)
+                config["kill_switch"] = True
+                self.assertEqual(
+                    self.tier("governance/x.md", config=config).tier, "critical"
+                )
+
+    def test_fails_closed_upward(self) -> None:
+        self.assertEqual(self.tier().tier, "critical")
+        broken = [
+            "not an object",
+            {"default": "extreme"},
+            {"default": "routine"},
+            {"rules": "nope"},
+            {"rules": [{"tier": "critical", "paths": ["x/**"]}]},
+            {"rules": [{"tier": "critical", "paths": [], "why": "x"}]},
+            {"rules": [{"tier": "critical", "paths": ["/abs"], "why": "x"}]},
+            {"rules": [{"tier": "critical", "paths": ["x/**"], "why": " "}]},
+            {"default": "standard", "extra": 1},
+        ]
+        for value in broken:
+            with self.subTest(value=value):
+                result = self.tier("docs/a.md", config=audit_config(value))
+                self.assertEqual(
+                    (result.tier, result.rule), ("critical", "fail-closed")
+                )
+
+    def test_load_config_validates_the_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "pr-classes.json")
+            path.write_text(json.dumps(audit_config()), encoding="utf-8")
+            pr_class.load_config(path)
+            path.write_text(
+                json.dumps(audit_config({"default": "extreme"})), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(pr_class.ClassError, "audit_intensity.default"):
+                pr_class.load_config(path)
+
+    def test_shipped_configuration_declares_valid_policies(self) -> None:
+        config = pr_class.load_config(CONFIG)
+        self.assertEqual(config["schema"], "l9.pr-classes/v1")
+        for repository in config["repositories"]:
+            with self.subTest(repository=repository):
+                result = pr_class.audit_intensity(config, repository, ["docs/notes.md"])
+                self.assertEqual(result.tier, "routine")
+                self.assertEqual(
+                    pr_class.audit_intensity(
+                        config, repository, ["docs/notes.md", ".github/workflows/x.yml"]
+                    ).tier,
+                    "critical",
+                )
+
+
+def _without_audit_intensity(config: dict[str, Any]) -> dict[str, Any]:
+    stripped = json.loads(json.dumps(config))
+    for entry in stripped["repositories"].values():
+        entry.pop("audit_intensity", None)
+    return stripped
+
+
+class AuditIntensityIsInertTests(ClassifierCase):
+    """Golden: every existing reader of pr-classes.json decides the same with or without the key."""
+
+    def _pair(self) -> tuple[Path, Path]:
+        shipped = json.loads(CONFIG.read_text(encoding="utf-8"))
+        self.assertTrue(
+            all("audit_intensity" in e for e in shipped["repositories"].values()),
+            "the shipped configuration declares audit_intensity for every repository",
+        )
+        with_key = self.tmp / "with.json"
+        without = self.tmp / "without.json"
+        with_key.write_text(json.dumps(shipped), encoding="utf-8")
+        without.write_text(
+            json.dumps(_without_audit_intensity(shipped)), encoding="utf-8"
+        )
+        return with_key, without
+
+    def test_policy_and_classifier_readers(self) -> None:
+        with_key, without = self._pair()
+        a, b = pr_class.load_config(with_key), pr_class.load_config(without)
+        for repository in list(a["repositories"]) + [REPO]:
+            self.assertEqual(
+                pr_class.resolve_policy(a, repository),
+                pr_class.resolve_policy(b, repository),
+            )
+
+    def test_classify_outputs_and_summary_are_byte_identical(self) -> None:
+        self.repo.write("docs/guide.md", "# Guide\n")
+        self.repo.write("src/app.py", "print('changed')\n")
+        head = self.repo.commit("change")
+        for mode in pr_class.MODES:
+            plain = write_config(self.tmp, mode)
+            doc = json.loads(plain.read_text(encoding="utf-8"))
+            doc["repositories"][REPO]["audit_intensity"] = AUDIT
+            keyed = self.tmp / f"keyed-{mode}.json"
+            keyed.write_text(json.dumps(doc), encoding="utf-8")
+            results = [
+                pr_class.classify(
+                    self.repo.root, path, REPO, "pull_request", self.repo.base, head
+                )
+                for path in (plain, keyed)
+            ]
+            with self.subTest(mode=mode):
+                self.assertEqual(results[0].outputs(), results[1].outputs())
+                self.assertEqual(results[0].notes, results[1].notes)
+                for job in JOBS:
+                    self.assertEqual(
+                        pr_class.summary_line(job, results[0]),
+                        pr_class.summary_line(job, results[1]),
+                    )
+
+    def test_other_readers(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools"))
+        import pr_class_readers
+        import pr_class_replay
+        import shadow_mismatch
+
+        with_key, without = self._pair()
+        manifest = pr_class_readers.load_manifest()
+        self.assertEqual(
+            pr_class_readers.coverage_findings(
+                manifest, json.loads(with_key.read_text())
+            ),
+            pr_class_readers.coverage_findings(
+                manifest, json.loads(without.read_text())
+            ),
+        )
+        self.assertEqual(
+            shadow_mismatch.shadow_repositories(with_key),
+            shadow_mismatch.shadow_repositories(without),
+        )
+        for repository in json.loads(with_key.read_text())["repositories"]:
+            self.assertEqual(
+                pr_class_replay.policy_for(with_key, repository),
+                pr_class_replay.policy_for(without, repository),
+            )

@@ -53,7 +53,21 @@ ABSENT = "000000"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 CONFIG_KEYS = frozenset({"schema", "kill_switch", "repositories"})
-REPOSITORY_KEYS = frozenset({"mode", "docs_allowlist", "code_docs", "test_roots"})
+REPOSITORY_KEYS = frozenset(
+    {"mode", "docs_allowlist", "code_docs", "test_roots", "audit_intensity"}
+)
+#: Audit intensity tiers, weakest to strictest (C1, conformance-auditor-2026-12-08).
+#: Advisory: no workflow consumes them yet. ``routine``: deterministic CI only;
+#: ``standard``: CI + targeted structural checks; ``high_impact``: CI + a
+#: specialist LLM audit; ``critical``: an independent adversarial audit +
+#: executable probes.
+TIERS = ("routine", "standard", "high_impact", "critical")
+TIER_RANK = {name: index for index, name in enumerate(TIERS)}
+AUDIT_INTENSITY_KEYS = frozenset({"default", "rules"})
+AUDIT_RULE_KEYS = frozenset({"tier", "paths", "why"})
+#: A repository that declares no ``audit_intensity`` is ``standard``: CI plus
+#: targeted structural checks, which is what every pull request already gets.
+UNDECLARED_TIER = "standard"
 
 # Paths that are never docs, whatever a repository declares (spec section 2.4).
 CI_GLOBS = (
@@ -271,6 +285,8 @@ def _policy(name: str, entry: object) -> Policy:
     mode = entry.get("mode")
     if mode not in MODES:
         raise ClassError(f"{name}: mode must be one of {list(MODES)}")
+    if "audit_intensity" in entry:
+        _audit_policy(name, entry["audit_intensity"])
     return Policy(
         mode=str(mode),
         docs_allowlist=_globs(
@@ -296,6 +312,150 @@ def resolve_policy(config: dict[str, object], repository: str) -> tuple[Policy, 
     if policy.mode == "off":
         return policy, "repository off"
     return policy, f"repository {policy.mode}"
+
+
+# --- audit intensity (advisory) ----------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class AuditRule:
+    tier: str
+    paths: tuple[str, ...]
+    why: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AuditPolicy:
+    default: str
+    rules: tuple[AuditRule, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class Intensity:
+    """A pull request's audit intensity and the rule that decided it."""
+
+    tier: str
+    rule: str
+    path: str = ""
+    reason: str = ""
+
+
+def _tier(value: object, name: str) -> str:
+    if value not in TIERS:
+        raise ClassError(f"{name} must be one of {list(TIERS)}")
+    return str(value)
+
+
+def _audit_policy(name: str, value: object) -> AuditPolicy:
+    """Validate a repository's ``audit_intensity`` object."""
+
+    if not isinstance(value, dict):
+        raise ClassError(f"{name}.audit_intensity must be an object")
+    unknown = sorted(set(value) - AUDIT_INTENSITY_KEYS)
+    if unknown:
+        raise ClassError(f"{name}.audit_intensity: unknown keys {unknown}")
+    default = _tier(
+        value.get("default", UNDECLARED_TIER), f"{name}.audit_intensity.default"
+    )
+    if default == "routine":
+        raise ClassError(f"{name}.audit_intensity.default may not be routine")
+    rules = value.get("rules", [])
+    if not isinstance(rules, list):
+        raise ClassError(f"{name}.audit_intensity.rules must be a list")
+    parsed = []
+    for index, rule in enumerate(rules):
+        label = f"{name}.audit_intensity.rules[{index}]"
+        if not isinstance(rule, dict) or set(rule) != AUDIT_RULE_KEYS:
+            raise ClassError(
+                f"{label} must have exactly the keys {sorted(AUDIT_RULE_KEYS)}"
+            )
+        if not rule["paths"]:
+            raise ClassError(f"{label}.paths must name at least one glob")
+        why = rule["why"]
+        if not isinstance(why, str) or not why.strip():
+            raise ClassError(f"{label}.why must be a non-empty string")
+        parsed.append(
+            AuditRule(
+                tier=_tier(rule["tier"], f"{label}.tier"),
+                paths=_globs(rule["paths"], f"{label}.paths"),
+                why=why,
+            )
+        )
+    return AuditPolicy(default=default, rules=tuple(parsed))
+
+
+def _path_tier(path: str, policy: Policy, audit: AuditPolicy) -> tuple[str, str]:
+    """One changed path's tier and the rule that set it.
+
+    The strictest matching rule wins. ``routine`` holds only for a path the
+    class logic itself calls ``docs`` (on the docs allowlist and not a
+    code-docs, CI, pin, test or Core classifier path); anywhere else a routine
+    rule is raised to the repository default.
+    """
+
+    matched = [rule for rule in audit.rules if _matches(path, rule.paths)]
+    if not matched:
+        return audit.default, f"default {audit.default}"
+    top = max(matched, key=lambda rule: TIER_RANK[rule.tier])
+    label = f"{top.tier}: {top.why}"
+    if top.tier == "routine":
+        pr_class, _ = path_class(Entry(path, REGULAR_FILE, REGULAR_FILE), policy)
+        if pr_class != "docs":
+            return (
+                audit.default,
+                f"default {audit.default} (routine refused: class {pr_class})",
+            )
+    return top.tier, label
+
+
+def audit_intensity(
+    config: Mapping[str, object], repository: str, paths: Sequence[str]
+) -> Intensity:
+    """The audit intensity of a change: pure and deterministic over its inputs.
+
+    ``config`` is a loaded ``l9.pr-classes/v1`` document and ``paths`` the
+    change's paths. The tier is the strictest over the paths; the decisive path
+    is the first such path in sort order. It reads no file and runs no git.
+    Size plays no part: a three-line change to a critical path outranks any
+    change confined to standard paths. It fails closed upward: a malformed
+    policy or an empty change is ``critical``. Advisory only: nothing in Core's
+    CI acts on it, and ``mode`` and ``kill_switch`` do not affect it.
+    """
+
+    try:
+        repositories = (
+            config.get("repositories") if isinstance(config, Mapping) else None
+        )
+        if not isinstance(repositories, dict):
+            raise ClassError("configuration has no repositories object")
+        if not paths:
+            raise ClassError("empty change")
+        lowered = {str(name).lower(): str(name) for name in repositories}
+        key = lowered.get(repository.lower(), "")
+        entry = repositories.get(key) if key else None
+        if not key or not isinstance(entry, dict) or "audit_intensity" not in entry:
+            return Intensity(
+                tier=UNDECLARED_TIER,
+                rule="undeclared",
+                reason=f"{repository} declares no audit_intensity",
+            )
+        policy = _policy(key, entry)
+        audit = _audit_policy(key, entry["audit_intensity"])
+        verdicts = {
+            path: _path_tier(path, policy, audit) for path in sorted(set(paths))
+        }
+    except ClassError as error:
+        return Intensity(tier="critical", rule="fail-closed", reason=str(error))
+    strictest = max(verdicts.values(), key=lambda verdict: TIER_RANK[verdict[0]])[0]
+    decisive = min(
+        path for path, verdict in verdicts.items() if verdict[0] == strictest
+    )
+    return Intensity(
+        tier=strictest,
+        rule=verdicts[decisive][1],
+        path=decisive,
+        reason=f"{decisive}: {verdicts[decisive][1]}",
+    )
 
 
 # --- git ---------------------------------------------------------------------
