@@ -3150,6 +3150,51 @@ def _make_shell_calls(text: str) -> list[str]:
     return calls
 
 
+def _backtick_substitutions(text: str) -> str:
+    """Backtick command substitutions written as ``$(...)``.
+
+    The provenance patterns read ``$(curl ...)`` / ``$(wget ...)``; a backtick
+    substitution runs the same code, so it is rewritten before those patterns
+    see it. A backtick has no nested form and closes at the next unescaped
+    backtick, so `` `wget -qO- URL` `` becomes `` $(wget -qO- URL) `` and is
+    judged exactly like the ``$(...)`` spelling. Backticks inside a
+    single-quoted span are literal and are left alone.
+    """
+
+    out: list[str] = []
+    single = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if single:
+            out.append(char)
+            if char == "'":
+                single = False
+            index += 1
+            continue
+        if char == "'":
+            single = True
+            out.append(char)
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(text):
+            out.append(text[index : index + 2])
+            index += 2
+            continue
+        if char == "`":
+            end = text.find("`", index + 1)
+            if end == -1:
+                out.append(char)
+                index += 1
+                continue
+            out.append("$(" + text[index + 1 : end] + ")")
+            index = end + 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 class _ProvenanceScan:
     """Read the budgeted phase for code run or loaded from outside the revision."""
 
@@ -3199,6 +3244,7 @@ class _ProvenanceScan:
         for line in _join_continuations(stripped.splitlines()):
             if make_recipe:
                 line = line.replace("$$", "$")
+            line = _backtick_substitutions(line)
             self.check_line(line, directory)
             for statement in _split_statements(line):
                 self.check(_tokenize(statement), directory, depth)
@@ -3742,7 +3788,7 @@ def _expand_make(value: str, variables: Mapping[str, str], depth: int = 0) -> st
         opener = value[index + 1]
         if opener == "$":
             output.append("$")
-            index += 1
+            index += 2
             continue
         if opener not in "({":
             output.append(value[index])
