@@ -3062,6 +3062,8 @@ _FETCH_EXECUTE = re.compile(
 )
 # A quoted literal inside interpreter code (`python3 -c "...'/abs/x.py'..."`).
 _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)\"""")
+# A download command word, for the backtick-substitution scan below.
+_BACKTICK_DOWNLOAD = re.compile(r"\b(?:curl|wget)\b")
 _MAKE_SHELL_CALL = "$(shell "
 _MAKE_VARIABLE_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"
@@ -3150,6 +3152,60 @@ def _make_shell_calls(text: str) -> list[str]:
     return calls
 
 
+def _backtick_substitutions(line: str) -> list[str]:
+    """The body of every backtick command substitution in ``line``.
+
+    A backtick inside single quotes is literal and is not a substitution. A
+    backtick inside double quotes is still a command substitution, and an
+    apostrophe inside double quotes is literal and must not start single-quote
+    mode.
+    """
+
+    bodies: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote:
+            if char == quote:
+                quote = ""
+            elif char == "`" and quote == '"':
+                end = line.find("`", index + 1)
+                if end == -1:
+                    break
+                bodies.append(line[index + 1 : end])
+                index = end + 1
+                continue
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+        elif char == "`":
+            end = line.find("`", index + 1)
+            if end == -1:
+                break
+            bodies.append(line[index + 1 : end])
+            index = end + 1
+            continue
+        index += 1
+    return bodies
+
+
+def _backtick_fetch_execute(line: str) -> bool:
+    """A backtick substitution that downloads code, run through ``eval``.
+
+    ``eval `wget -qO- URL``` and ``eval "`curl -s URL`"`` fetch code and run
+    it, exactly as ``eval $(wget ...)`` does; the ``$(...)`` form is matched
+    by ``_FETCH_EXECUTE`` and this covers the backtick form.
+    """
+
+    if re.search(r"\beval\b", line) is None:
+        return False
+    return any(
+        _BACKTICK_DOWNLOAD.search(body) for body in _backtick_substitutions(line)
+    )
+
+
 class _ProvenanceScan:
     """Read the budgeted phase for code run or loaded from outside the revision."""
 
@@ -3214,6 +3270,8 @@ class _ProvenanceScan:
             if "/" in word or word.startswith(("~", ".."))
         ):
             self.escape("code piped into a shell")
+        elif _backtick_fetch_execute(line):
+            self.escape("fetch-and-execute")
 
     def follow(self, path_word: str, directory: str, depth: int) -> None:
         """Read a script the phase runs, in its caller's working directory."""
@@ -3742,7 +3800,7 @@ def _expand_make(value: str, variables: Mapping[str, str], depth: int = 0) -> st
         opener = value[index + 1]
         if opener == "$":
             output.append("$")
-            index += 1
+            index += 2
             continue
         if opener not in "({":
             output.append(value[index])
