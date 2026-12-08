@@ -508,3 +508,58 @@ class RealPytestWitnessTests(CompletenessCase):
         )
         self.assertEqual(("incomplete", 8), (receipt["completeness"]["status"], receipt["completeness"]["missing"]))  # fmt: skip
         self.assertEqual("incomplete", receipt["verdict"]["result"])
+
+
+def declare_roots(core: Path, roots: dict[str, list[str]]) -> str:
+    """Core's .l9/pr-classes.json declaring ``test_roots``; the new Core sha."""
+    data = {"schema": "l9.pr-classes/v1", "kill_switch": False, "repositories": {
+        name: {"mode": "shadow", "docs_allowlist": [], "code_docs": [], "test_roots": globs}
+        for name, globs in roots.items()}}  # fmt: skip
+    (core / ".l9").mkdir(exist_ok=True)
+    (core / ".l9/pr-classes.json").write_text(json.dumps(data), encoding="utf-8")
+    return commit(core, {})
+
+
+class DeclaredRootsWitnessTests(CompletenessCase):
+    """PEC-CORE-5, failing first: a full command over a subset reads complete.
+
+    The run's own configuration cannot vouch for its own coverage; Core's
+    ``test_roots`` (.l9/pr-classes.json) are the independent declaration.
+    """
+
+    UNIT = {"tests/unit/test_a.py": "def test_a():\n    pass\n",
+            "tests/integration/test_b.py": "def test_b():\n    pass\n"}  # fmt: skip
+
+    def declared(self, roots: list[str]) -> dict[str, str]:
+        self.core_sha = declare_roots(self.core, {"Quantum-L9/Consumer": roots})
+        self.blob = git(
+            self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
+        )
+        return {"CORE_SHA": self.core_sha}
+
+    def test_narrowed_testpaths_never_read_complete(self) -> None:
+        env = self.declared(["tests/**"])
+        files = {**self.UNIT, "pytest.ini": "[pytest]\ntestpaths = tests/unit\n"}
+        receipt = self.run_with(files, ["tests/unit/test_a.py::test_a"], **env)
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+        self.assertIs(False, receipt["completeness"]["complete"])
+        self.assertEqual(
+            ["tests/integration/test_b.py::test_b"],
+            receipt["completeness"]["missing_sample"],
+        )
+
+    def test_a_subset_command_leaves_a_declared_root_uncovered(self) -> None:
+        env = self.declared(["tests/unit/**", "tests/integration/**", "**/conftest.py"])
+        receipt = self.run_with(self.UNIT, ["tests/unit/test_a.py::test_a"], **env)
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+        completeness = receipt["completeness"]
+        self.assertIs(False, completeness["complete"])
+        self.assertEqual(["tests/integration/**"], completeness["uncovered_roots"])
+
+    def test_without_declared_roots_complete_is_unknown_never_true(self) -> None:
+        env = self.declared([])
+        receipt = self.run_with(self.UNIT, ["tests/unit/test_a.py::test_a",
+                                            "tests/integration/test_b.py::test_b"], **env)  # fmt: skip
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+        self.assertEqual("unknown", receipt["completeness"]["complete"])
+        self.assertIn("declared test roots", receipt["completeness"]["reason"])
