@@ -33,7 +33,7 @@ LOCK = ROOT / ".github" / "actions" / "install-consumer-ci" / "toolchain-lock.js
 
 LOCKED_SEMGREP_ACTION = (
     "Quantum-L9/l9-ci-core/.github/actions/install-semgrep@"
-    "f750d4bbc740b88637035c01f395c58e9efd3ddd"
+    "2ec625781a3f652cca2770526b1c68a772b79d04"
 )
 
 

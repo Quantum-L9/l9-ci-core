@@ -2596,3 +2596,38 @@ Analyze receipt` and `Confirm the Analyze receipt artifact`. All three run with
   is pinned by `CORE_ACTIONS_PIN`. Until then the receipts list no phases and
   say why in `phases_reason`.
 - **Retention:** 90 days. Longer resolution for D7 is an operator item.
+
+## 65. The §16 pin advance to 2ec6257 (2026-12-08) — campaign ci-core-analyze-01 CORE-PIN-ADVANCE
+
+Every current Core composite-action pin at
+`f750d4bbc740b88637035c01f395c58e9efd3ddd` advances to
+`2ec625781a3f652cca2770526b1c68a772b79d04`, the merge commit of #449
+(CORE-RECEIPT) on `main`, by the §63 procedure. It activates §64's structured
+report, so an Analyze receipt carries its phase record and a `complete` value.
+
+- **Rewritten:**
+  - `org-ci.yml` (5 pins) and `central-semgrep.yml` (14 pins), by
+    `python3 tools/advance_core_action_pins.py --workflow <file> 2ec6257…`.
+    `--check` passes on both and on `nightly-sink.yml` (15).
+  - The one `f750d4b` pin in `analyze-semgrep.yml` (`install-semgrep`, line
+    295). Its older pins stay, as in §56.
+- **Re-rendered:** `nightly-sink.yml` (`tools/nightly_sink.py render`) and
+  `promotion-canary.yml` (`tools/promotion_canary.py render`). The canary's
+  base leg keeps `main`'s `f750d4b` by design; all 17 remaining `f750d4b` uses
+  are inside the base-leg markers.
+- **Tests that pin the current revision:** `PIN` in
+  `tests/workflows/test_org_repository_verification.py` and
+  `LOCKED_SEMGREP_ACTION` in `tests/workflows/test_workflow_toolchain_pins.py`.
+  The canary mirror line in `tests/tools/test_advance_core_action_pins.py` did
+  not move.
+- **Activated:** only `run-repository-verification` changed between the two
+  revisions (#449): every phase runs with the `l9_analyze_report` plugin, the
+  session lines carry `items` and `rootdir`, and the test scope records
+  `selected_paths`. The SDK default is unchanged (`7de738e9`), and
+  `tools/render_sdk_pins.py --check` passes.
+- **Effect on receipts:** a pytest consumer with declared `test_roots`
+  (Cursor-Governance, Core) gets `complete` true or false. Every other
+  consumer, and any test phase run by `unittest` (Core's own included), stays
+  `complete: "unknown"`, never `pass`.
+- **Rollback:** revert, or run the same procedure back to `f750d4b` and
+  re-render the canary.
