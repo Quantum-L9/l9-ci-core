@@ -2602,17 +2602,17 @@ Analyze receipt` and `Confirm the Analyze receipt artifact`. All three run with
   say why in `phases_reason`.
 - **Retention:** 90 days. Longer resolution for D7 is an operator item.
 
-## 65. The §16 pin advance to 2ec6257 (2026-12-08) — campaign ci-core-analyze-01 CORE-PIN-ADVANCE
+## 65. The §16 pin advance to 94f715e (2026-12-08) — campaign ci-core-analyze-01 CORE-PIN-ADVANCE
 
 Every current Core composite-action pin at
 `f750d4bbc740b88637035c01f395c58e9efd3ddd` advances to
-`2ec625781a3f652cca2770526b1c68a772b79d04`, the merge commit of #449
-(CORE-RECEIPT) on `main`, by the §63 procedure. It activates §64's structured
-report, so an Analyze receipt carries its phase record and a `complete` value.
+`94f715e3cc2e1860ca1a96b22f993b0c792a45c2`, the merge commit of #455 on
+`main`, by the §63 procedure. It activates §64's structured report, so an
+Analyze receipt carries its phase record and a `complete` value.
 
 - **Rewritten:**
   - `org-ci.yml` (5 pins) and `central-semgrep.yml` (14 pins), by
-    `python3 tools/advance_core_action_pins.py --workflow <file> 2ec6257…`.
+    `python3 tools/advance_core_action_pins.py --workflow <file> 94f715e…`.
     `--check` passes on both and on `nightly-sink.yml` (15).
   - The one `f750d4b` pin in `analyze-semgrep.yml` (`install-semgrep`, line
     295). Its older pins stay, as in §56.
@@ -2626,13 +2626,20 @@ report, so an Analyze receipt carries its phase record and a `complete` value.
   The canary mirror line in `tests/tools/test_advance_core_action_pins.py` did
   not move.
 - **Activated:** only `run-repository-verification` changed between the two
-  revisions (#449): every phase runs with the `l9_analyze_report` plugin, the
-  session lines carry `items` and `rootdir`, and the test scope records
-  `selected_paths`. The SDK default is unchanged (`7de738e9`), and
+  revisions:
+  - #449: every phase runs with the `l9_analyze_report` plugin; session lines
+    carry `items` and `rootdir`; the test scope records `selected_paths`;
+  - #456: the plugin drops itself from `PYTEST_PLUGINS` once loaded, so a test
+    that starts its own pytest with its own `PYTHONPATH` is unaffected. A first
+    advance to `2ec6257` (#449 alone) failed the EIE canary leg on exactly that
+    (run 48070868346, job 147495820541);
+  - #455: a `python -m unittest` test phase writes the same session line
+    (`pytest_report/sitecustomize.py`, `l9_analyze_unittest`).
+
+  The SDK default is unchanged (`7de738e9`), and
   `tools/render_sdk_pins.py --check` passes.
-- **Effect on receipts:** a pytest consumer with declared `test_roots`
-  (Cursor-Governance, Core) gets `complete` true or false. Every other
-  consumer, and any test phase run by `unittest` (Core's own included), stays
-  `complete: "unknown"`, never `pass`.
+- **Effect on receipts:** a pytest or unittest consumer with declared
+  `test_roots` (Cursor-Governance, Core) gets `complete` true or false. Every
+  other consumer stays `complete: "unknown"`, never `pass`.
 - **Rollback:** revert, or run the same procedure back to `f750d4b` and
   re-render the canary.
