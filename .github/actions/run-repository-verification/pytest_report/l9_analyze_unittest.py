@@ -1,0 +1,190 @@
+"""Structured unittest results for the Analyze receipt (CORE-UNITTEST-HOOK).
+
+``sitecustomize.py`` beside this file calls :func:`install` in every Python
+process of a reported phase (this directory is on ``PYTHONPATH`` there, as
+for the pytest plugin). It does nothing unless the process runs
+``python -m unittest`` (directly or under ``python -m coverage run -m
+unittest``) and ``L9_ANALYZE_REPORT`` names the phase's session file. Then it
+wraps ``unittest.TextTestRunner.run`` and appends one line per run, the same
+``l9.analyze-pytest-session/v2`` line the pytest plugin writes, so the
+receipt can prove a unittest test phase complete or incomplete exactly as it
+does a pytest one.
+
+The line's ``items`` are the tests the runner was given, as
+``path::Class::method`` relative to ``rootdir`` (the working directory),
+which is how pytest names the same unittest test. A module that failed to
+import (``unittest.loader._FailedTest``) is a collection error, not an item.
+A test the run never started (``-f`` stopped it, or its class setup failed)
+has no outcome, so the counts read partial. A subtest failure counts once,
+for its test.
+
+Nothing here changes a test's outcome or the exit status; every error writing
+the report is swallowed. A unittest run started from inside another reported
+process records nothing (``L9_ANALYZE_REPORT_OWNER``, shared with the pytest
+plugin).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from typing import Any
+
+SCHEMA = "l9.analyze-pytest-session/v2"
+REPORT_ENV = "L9_ANALYZE_REPORT"
+OWNER_ENV = "L9_ANALYZE_REPORT_OWNER"
+RANK = {"errored": 3, "failed": 2, "skipped": 1, "passed": 0}
+
+
+def runs_unittest(argv: list[str]) -> bool:
+    """Whether the interpreter's own command line runs ``-m unittest``."""
+
+    pairs = zip(argv, argv[1:])
+    return any(flag == "-m" and module == "unittest" for flag, module in pairs) or (
+        "-munittest" in argv
+    )
+
+
+def _cases(test: Any) -> list[Any]:
+    """Every test case in a suite, in order, without running anything."""
+
+    if hasattr(test, "_tests"):
+        return [case for child in test for case in _cases(child)]
+    return [test]
+
+
+def _parent(test: Any) -> Any:
+    """A subtest's own test case; any other test as it is."""
+
+    return getattr(test, "test_case", test)
+
+
+class Reporter:
+    """Names tests as pytest does and writes one session line per run."""
+
+    def __init__(self, path: str, rootdir: str) -> None:
+        self.path = path
+        self.rootdir = rootdir
+
+    def identity(self, test: Any) -> str | None:
+        method = getattr(test, "_testMethodName", None)
+        module = sys.modules.get(type(test).__module__)
+        filename = getattr(module, "__file__", None)
+        if not method or not filename or type(test).__module__ == "unittest.loader":
+            return None
+        relative = os.path.relpath(os.path.abspath(filename), self.rootdir)
+        name = type(test).__qualname__.replace(".", "::")
+        return f"{relative.replace(os.sep, '/')}::{name}::{method}"
+
+    def line(self, cases: list[Any], started: set[int], result: Any) -> dict[str, Any]:
+        items: dict[int, str] = {}
+        failed_imports = 0
+        for case in cases:
+            ident = self.identity(case)
+            if ident is not None:
+                items[id(case)] = ident
+            elif type(case).__module__ == "unittest.loader":
+                failed_imports += 1
+        states = {key: "passed" for key in items if key in started}
+        holders = 0
+
+        def mark(entries: list[Any], state: str) -> None:
+            nonlocal holders
+            for entry in entries:
+                test = _parent(entry[0] if isinstance(entry, tuple) else entry)
+                key = id(test)
+                if key in states:
+                    if RANK[state] > RANK[states[key]]:
+                        states[key] = state
+                elif key not in items and state == "errored":
+                    holders += 1  # a class or module setup error
+
+        mark(result.skipped, "skipped")
+        mark(result.failures, "failed")
+        mark(result.unexpectedSuccesses, "failed")
+        mark(result.errors, "errored")
+        counts = dict.fromkeys(RANK, 0)
+        for state in states.values():
+            counts[state] += 1
+        holders -= failed_imports  # an import failure is also in result.errors
+        run_any = bool(result.testsRun)
+        return {
+            "schema": SCHEMA,
+            "role": "session",
+            "runner": "unittest",
+            "pid": os.getpid(),
+            "testrunuid": None,
+            "xdist": False,
+            "selected": len(items),
+            "deselected": 0,
+            "passed": counts["passed"],
+            "failed": counts["failed"],
+            "errored": counts["errored"] + max(holders, 0),
+            "skipped": counts["skipped"],
+            "collection_errors": failed_imports,
+            "exitstatus": (0 if run_any else 5) if result.wasSuccessful() else 1,
+            "items": sorted(set(items.values())),
+            "rootdir": self.rootdir,
+        }
+
+    def write(self, record: dict[str, Any]) -> None:
+        try:
+            with open(self.path, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, sort_keys=True) + "\n")
+        except (OSError, TypeError, ValueError):
+            pass
+
+
+def _wrap(runner_class: Any, reporter: Reporter) -> None:
+    original = runner_class.run
+
+    def run(self: Any, test: Any) -> Any:
+        cases = _cases(test)
+        started: set[int] = set()
+        make_result = self._makeResult
+
+        def tracked() -> Any:
+            result = make_result()
+            start = result.startTest
+
+            def start_test(case: Any) -> None:
+                started.add(id(_parent(case)))
+                start(case)
+
+            result.startTest = start_test
+            return result
+
+        own = self.__dict__.get("_makeResult")
+        self._makeResult = tracked
+        try:
+            result = original(self, test)
+        finally:
+            if own is None:
+                del self._makeResult
+            else:
+                self._makeResult = own
+        try:
+            reporter.write(reporter.line(cases, started, result))
+        except Exception:  # noqa: BLE001 — the report never fails a run
+            pass
+        return result
+
+    runner_class.run = run
+
+
+def install(argv: list[str] | None = None) -> bool:
+    """Wrap unittest's runner when this process is a reported unittest run."""
+
+    path = os.environ.get(REPORT_ENV, "").strip()
+    command = list(getattr(sys, "orig_argv", []) if argv is None else argv)
+    if not path or not runs_unittest(command):
+        return False
+    owner = os.environ.get(OWNER_ENV, "").strip()
+    if owner and owner != str(os.getpid()):
+        return False  # a unittest run started by a test, not the phase's own
+    os.environ[OWNER_ENV] = str(os.getpid())
+    import unittest.runner
+
+    _wrap(unittest.runner.TextTestRunner, Reporter(path, os.getcwd()))
+    return True

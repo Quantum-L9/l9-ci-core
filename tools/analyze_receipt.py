@@ -470,9 +470,9 @@ def counts_for_phase(
         if action == "none":
             return summarise([], action)
         return _unknown(
-            "no structured report: the phase ran no pytest session the report "
-            "plugin saw (it ran no tests, or ran them with another runner, such as "
-            "unittest, node or a container)"
+            "no structured report: the phase ran no pytest or unittest session "
+            "the report saw (it ran no tests, or ran them with another runner, such "
+            "as node, a container or a custom unittest runner)"
         )
     try:
         lines = read_sessions(sessions_file)
