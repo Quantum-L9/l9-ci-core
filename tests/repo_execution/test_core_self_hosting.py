@@ -88,6 +88,7 @@ REPO_TEST_MODULES = (
     "tests/workflows/test_central_semgrep_required_instances.py",
     "tests/workflows/test_org_ci_biome_job.py",
     "tests/workflows/test_org_ci_codeql_job.py",
+    "tests/workflows/test_org_ci_codeql_dependabot.py",
     "tests/workflows/test_org_ci_actionlint_job.py",
     "tests/workflows/test_pr_class.py",
     "tests/workflows/test_pr_class_readers.py",
