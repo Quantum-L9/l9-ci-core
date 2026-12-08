@@ -469,3 +469,237 @@ class SchemaTests(WriterCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InProcessCommandLineTests(WriterCase):
+    """The command line in this process, so its paths are measured as well."""
+
+    def main(self, *argv: str, **env: str) -> tuple[int, str]:
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+
+        stdout = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, self.env(**env), clear=True),
+            contextlib.redirect_stdout(stdout),
+        ):
+            code = receipt_tool.main(list(argv))
+        return code, stdout.getvalue()
+
+    def receipt(self) -> dict[str, Any]:
+        return json.loads((self.out / receipt_tool.RECEIPT_FILE).read_text())
+
+    def test_write_a_known_receipt_and_its_summary(self) -> None:
+        self.write_report([session(selected=4, deselected=1, passed=4)])
+        summary = self.temp / "summary.md"
+        summary.write_text("")
+        code, out = self.main("write", "--out", str(self.out), "--core", str(self.core),
+                              GITHUB_STEP_SUMMARY=str(summary))  # fmt: skip
+        self.assertEqual(0, code)
+        self.assertIn("collected 5", out)
+        self.assertIn("partial", out)
+        self.assertIn("Analyze receipt:", summary.read_text())
+        jsonschema.validate(self.receipt(), SCHEMA)
+
+    def test_write_an_unknown_receipt_names_the_reason(self) -> None:
+        code, out = self.main("write", "--out", str(self.out))
+        self.assertEqual(0, code)
+        self.assertIn("counts unknown (no structured report", out)
+        receipt = self.receipt()
+        self.assertIsNone(receipt["workflow_blob"])  # no Core checkout given
+        self.assertTrue(any("no Core checkout" in error for error in receipt["errors"]))
+
+    def test_an_unbuildable_receipt_falls_back(self) -> None:
+        code, out = self.main(
+            "write",
+            "--out",
+            str(self.out),
+            GITHUB_RUN_ID="zero",
+            GITHUB_RUN_ATTEMPT="x",
+        )
+        self.assertEqual(0, code)
+        self.assertIn("::error title=Analyze receipt::", out)
+        receipt = self.receipt()
+        jsonschema.validate(receipt, SCHEMA)
+        self.assertEqual((1, 1), (receipt["run_id"], receipt["run_attempt"]))
+        self.assertIn("could not be built", receipt["counts"]["reason"])
+
+    def test_a_receipt_that_cannot_be_written_fails(self) -> None:
+        blocker = self.temp / "file"
+        blocker.write_text("")
+        code, out = self.main("write", "--out", str(blocker / "out"))
+        self.assertEqual(1, code)
+        self.assertIn("no receipt could be written", out)
+
+    def test_an_invalid_build_is_replaced_by_the_fallback(self) -> None:
+        from unittest import mock
+
+        self.write_report([session()])
+        with mock.patch.object(receipt_tool, "validate", side_effect=[["bad"], []]):
+            code, out = self.main("write", "--out", str(self.out))
+        self.assertEqual(0, code)
+        self.assertIn("::error title=Analyze receipt::bad", out)
+        self.assertEqual("unknown", self.receipt()["counts"]["status"])
+
+    def test_validate_in_process(self) -> None:
+        self.write_report([session()])
+        self.main("write", "--out", str(self.out), "--core", str(self.core))
+        path = self.out / receipt_tool.RECEIPT_FILE
+        self.assertEqual(0, self.main("validate", str(path))[0])
+        path.write_text(json.dumps([]))
+        code, out = self.main("validate", str(path))
+        self.assertEqual(1, code)
+        self.assertIn("a receipt is a JSON object", out)
+        self.assertEqual(2, self.main("validate", str(self.temp / "absent.json"))[0])
+
+
+class ContextEdgeTests(WriterCase):
+    def test_a_workspace_without_git_has_no_tested_revision(self) -> None:
+        bare = self.temp / "bare"
+        bare.mkdir()
+        receipt = self.build(RECEIPT_WORKSPACE=str(bare))
+        self.assertIsNone(receipt["tested_revision"])
+        self.assertEqual("tested revision unknown", receipt["base"]["reason"])
+        self.assertTrue(any("no readable HEAD" in error for error in receipt["errors"]))
+
+    def test_an_unreadable_or_odd_event_payload_has_no_base(self) -> None:
+        for content in (
+            "{",
+            "[]",
+            json.dumps({"pull_request": {"base": {"sha": "short"}}}),
+        ):
+            with self.subTest(content=content):
+                self.event.write_text(content)
+                base = self.build()["base"]
+                self.assertIsNone(base["sha"])
+        base = self.build(GITHUB_EVENT_PATH="")["base"]
+        self.assertIsNone(base["sha"])
+        base = self.build(GITHUB_EVENT_PATH=str(self.temp / "absent.json"))["base"]
+        self.assertIsNone(base["sha"])
+
+    def test_other_events_have_no_base(self) -> None:
+        base = self.build(GITHUB_EVENT_NAME="workflow_dispatch")["base"]
+        self.assertEqual((None, None), (base["sha"], base["source"]))
+        self.assertIn("workflow_dispatch", base["reason"])
+
+    def test_workflow_refs_that_name_no_core_file(self) -> None:
+        cases = {
+            "garbage": "workflow ref unreadable",
+            "Quantum-L9/l9-ci-core/.github/workflows/absent.yml@refs/heads/main": "is not in Core",
+        }
+        for ref, fragment in cases.items():
+            with self.subTest(ref=ref):
+                receipt = self.build(GITHUB_WORKFLOW_REF=ref)
+                self.assertIsNone(receipt["workflow_blob"])
+                self.assertTrue(
+                    any(fragment in error for error in receipt["errors"]),
+                    receipt["errors"],
+                )
+
+    def test_a_bad_core_sha_is_recorded_as_null(self) -> None:
+        receipt = self.build(CORE_SHA="not-a-sha")
+        self.assertIsNone(receipt["core_sha"])
+        self.assertIsNone(receipt["workflow_blob"])
+
+    def test_a_malformed_scope_record_is_an_error(self) -> None:
+        (self.report / receipt_tool.SCOPE_RECORD_FILE).write_text("{")
+        receipt = self.build()
+        self.assertTrue(
+            any("test-scope.json unreadable" in error for error in receipt["errors"])
+        )
+        self.assertEqual("unknown", receipt["selected_suite"]["action"])
+
+    def test_a_scope_record_with_odd_values_is_normalised(self) -> None:
+        self.write_scope({"action": "most", "phase": 3, "scope_mode": None, "reason": 1,
+                          "selected_files": -1, "total_files": "x", "report": "plugin"})  # fmt: skip
+        suite = self.build()["selected_suite"]
+        self.assertEqual(
+            {"action": "unknown", "phase": None, "scope_mode": None, "selected_files": None,
+             "total_files": None, "reason": None},
+            suite,
+        )  # fmt: skip
+
+    def test_a_session_missing_a_count_is_unknown(self) -> None:
+        line = session()
+        del line["passed"]
+        self.write_report([line])
+        counts = self.build()["counts"]
+        self.assertEqual("unknown", counts["status"])
+        self.assertIn("passed", counts["reason"])
+
+    def test_a_line_without_a_role_is_unknown(self) -> None:
+        self.write_report([{"schema": SESSION, "role": "other"}])
+        self.assertIn("no known role", self.build()["counts"]["reason"])
+
+    def test_blank_lines_are_ignored(self) -> None:
+        self.write_report([session()])
+        with (self.report / receipt_tool.PYTEST_REPORT_FILE).open("a") as stream:
+            stream.write("\n")
+        self.assertEqual("known", self.build()["counts"]["status"])
+
+
+class ValidatorBranchTests(WriterCase):
+    """Each rule of the validator rejects exactly what the schema rejects."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_report([session()])
+        self.good = self.build()
+
+    def assertRejected(self, mutate: Any, fragment: str) -> None:
+        receipt = copy.deepcopy(self.good)
+        mutate(receipt)
+        problems = receipt_tool.validate(receipt)
+        self.assertTrue(any(fragment in problem for problem in problems), problems)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(receipt, SCHEMA)
+
+    def test_each_rule(self) -> None:
+        unknown = {**dict.fromkeys((*receipt_tool.COUNT_FIELDS, "partial")), "status": "unknown", "reason": "r", "sessions": None}  # fmt: skip
+        cases = [
+            (lambda r: r.__setitem__("schema", "other"), "schema must be"),
+            (lambda r: r.__setitem__("repository", "x"), "owner/name"),
+            (lambda r: r.__setitem__("run_attempt", True), "run_attempt must be"),
+            (lambda r: r.__setitem__("job", 1), "job must be a string"),
+            (lambda r: r.__setitem__("workflow_path", 1), "workflow_path must be"),
+            (lambda r: r.__setitem__("base", {"sha": None}), "base must hold"),
+            (lambda r: r["base"].__setitem__("sha", "short"), "base.sha"),
+            (lambda r: r["base"].__setitem__("source", 1), "base.source"),
+            (lambda r: r.__setitem__("selected_suite", {}), "selected_suite must hold"),
+            (
+                lambda r: r["selected_suite"].__setitem__("phase", 1),
+                "selected_suite.phase",
+            ),
+            (
+                lambda r: r["selected_suite"].__setitem__("total_files", -1),
+                "selected_suite.total_files",
+            ),
+            (lambda r: r.__setitem__("counts", {}), "counts must hold"),
+            (lambda r: r["counts"].__setitem__("status", "maybe"), "counts.status"),
+            (lambda r: r["counts"].__setitem__("sessions", None), "counts.sessions"),
+            (lambda r: r["counts"].__setitem__("partial", None), "counts.partial"),
+            (lambda r: r["counts"].__setitem__("reason", 1), "counts.reason"),
+            (
+                lambda r: r.__setitem__("counts", {**unknown, "sessions": -1}),
+                "counts.sessions",
+            ),
+            (
+                lambda r: r.__setitem__("counts", {**unknown, "partial": True}),
+                "counts.partial",
+            ),
+            (lambda r: r.__setitem__("verdict", {}), "verdict must hold"),
+            (lambda r: r["verdict"].__setitem__("job_status", 1), "verdict.job_status"),
+            (lambda r: r.__setitem__("raw_report", {}), "raw_report must hold"),
+            (
+                lambda r: r["raw_report"].__setitem__(
+                    "pytest_sessions", {"file": "x", "sha256": "0", "bytes": 1}
+                ),
+                "raw_report.pytest_sessions",
+            ),  # fmt: skip
+            (lambda r: r.__setitem__("errors", [1]), "errors must be"),
+        ]
+        for mutate, fragment in cases:
+            with self.subTest(rule=fragment):
+                self.assertRejected(mutate, fragment)
