@@ -58,6 +58,13 @@ pull request rendered) fails the verdict with the instruction to re-render. A
 pull request that leaves the steps alone never runs the base leg, so a stale
 embedded base never blocks it.
 
+The committed file is compact (AGENTS.md §62). ``render`` builds the workflow
+in full, then writes every step that repeats an earlier step byte for byte as a
+YAML alias (``- *c<digest>``) of that first occurrence, which carries the
+anchor. A YAML alias is the same node, so GitHub and every YAML reader see
+exactly the expanded workflow; ``expand`` restores its text exactly, and the
+embedded base and inlined blocks are always read from the expanded text.
+
 Subcommands (stdlib only; run with ``python3 -I``):
 
 ``render [--check]``
@@ -555,6 +562,152 @@ class CanaryError(Exception):
     """Invalid input, declaration or org-ci.yml shape (exit 2)."""
 
 
+# --- compact form (AGENTS.md §62) -------------------------------------------
+# GitHub refuses a workflow file over 512,000 bytes. The legs repeat most of
+# their steps: each side's sibling jobs share the CI-CLASS step, and the head
+# and base sides share every step a pull request does not change. A repeated
+# step is written once with an anchor and aliased after that; the alias is the
+# same YAML node, so nothing a runner executes changes.
+STEPS_KEY = "    steps:\n"
+STEP_START = "      - "
+STEP_NAME = re.compile(r"c[0-9a-f]{12}")
+ANCHOR_LINE = re.compile(r"^ {6}- &(c[0-9a-f]{12})\n$")
+ALIAS_LINE = re.compile(r"^ {6}- \*(c[0-9a-f]{12})\n$")
+#: A shorter repeat is left as it is: its alias would save almost nothing.
+MIN_ALIASED_STEP = 64
+#: A step carrying the SDK revision fallback holds a mirror that
+#: tools/render_sdk_pins.py rewrites by line; it stays literal, so an advance
+#: never moves a mirror line or rewrites another leg's step through an anchor.
+LITERAL_STEP = "['sdk-revision'] || '"
+
+
+def _step_spans(lines: list[str]) -> list[tuple[int, int]]:
+    """``(first, end)`` line ranges of every step in a job's ``steps:`` list.
+
+    A step runs from its ``      - `` line to the last non-blank line before
+    the next line indented six spaces or less; blank lines and comments
+    between steps belong to no step."""
+    spans: list[tuple[int, int]] = []
+    index = 0
+    in_steps = False
+    while index < len(lines):
+        line = lines[index]
+        indent = len(line) - len(line.lstrip(" "))
+        if line == STEPS_KEY:
+            in_steps = True
+        elif line.strip() and indent <= 4:
+            in_steps = False
+        if not (in_steps and line.startswith(STEP_START)):
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines):
+            following = lines[end]
+            if following.strip() and len(following) - len(following.lstrip(" ")) <= 6:
+                break
+            end += 1
+        while end > index + 1 and not lines[end - 1].strip():
+            end -= 1
+        spans.append((index, end))
+        index = end
+    return spans
+
+
+def _step_digest(block: str) -> str:
+    return "c" + hashlib.sha256(block.encode("utf-8")).hexdigest()[:12]
+
+
+def compact(text: str) -> str:
+    """The committed form of an expanded workflow: every step that repeats an
+    earlier one byte for byte becomes an alias of it. ``expand`` inverts it."""
+    if ANCHOR_LINE.search(text) or "\n      - *" in text:
+        raise CanaryError("compact() takes an expanded workflow")
+    lines = text.splitlines(keepends=True)
+    spans = _step_spans(lines)
+    blocks = ["".join(lines[a:b]) for a, b in spans]
+    counts: dict[str, int] = {}
+    for block in blocks:
+        counts[block] = counts.get(block, 0) + 1
+    names: dict[str, str] = {}
+    for block in counts:
+        if counts[block] < 2 or len(block) < MIN_ALIASED_STEP or LITERAL_STEP in block:
+            continue
+        first = block.split("\n", 1)[0][len(STEP_START) :]
+        if not first or first.startswith(("#", "&", "*", "-")):
+            continue
+        name = _step_digest(block)
+        if name in names.values():
+            raise CanaryError(f"two different steps share the alias {name}")
+        names[block] = name
+    out: list[str] = []
+    seen: set[str] = set()
+    cursor = 0
+    for (a, b), block in zip(spans, blocks, strict=True):
+        out.extend(lines[cursor:a])
+        cursor = b
+        name = names.get(block)
+        if name is None:
+            out.extend(lines[a:b])
+        elif name in seen:
+            out.append(f"{STEP_START}*{name}\n")
+        else:
+            seen.add(name)
+            out.append(f"{STEP_START}&{name}\n")
+            out.append("        " + lines[a][len(STEP_START) :])
+            out.extend(lines[a + 1 : b])
+    out.extend(lines[cursor:])
+    result = "".join(out)
+    if expand(result) != text:
+        raise CanaryError("the compact canary does not expand to its render")
+    return result
+
+
+def expand(text: str) -> str:
+    """The expanded workflow a compact one stands for, byte for byte. An
+    expanded workflow is returned unchanged."""
+    lines = text.splitlines(keepends=True)
+    anchors: dict[str, str] = {}
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        anchor = ANCHOR_LINE.match(line)
+        alias = ALIAS_LINE.match(line)
+        if anchor:
+            name = anchor.group(1)
+            if name in anchors or index + 1 >= len(lines):
+                raise CanaryError(f"{CANARY}: anchor {name} is defined twice or empty")
+            first = lines[index + 1]
+            if not first.startswith("        ") or first[8:9] in ("", " ", "\n"):
+                raise CanaryError(f"{CANARY}: anchor {name} carries no step")
+            block_lines = [STEP_START + first[8:]]
+            end = index + 2
+            while end < len(lines):
+                following = lines[end]
+                if following.strip() and len(following) - len(following.lstrip(" ")) <= 6:
+                    break
+                end += 1
+            while end > index + 2 and not lines[end - 1].strip():
+                end -= 1
+            block_lines.extend(lines[index + 2 : end])
+            # A hand-edited anchor expands to what it now says; the re-render
+            # names it by its digest, so `render --check` reports the line.
+            block = "".join(block_lines)
+            anchors[name] = block
+            out.append(block)
+            index = end
+        elif alias:
+            name = alias.group(1)
+            if name not in anchors:
+                raise CanaryError(f"{CANARY}: alias {name} has no earlier anchor")
+            out.append(anchors[name])
+            index += 1
+        else:
+            out.append(line)
+            index += 1
+    return "".join(out)
+
+
 def _fill(template: str, **values: str) -> str:
     for key, value in values.items():
         template = template.replace(f"@@{key}@@", value)
@@ -891,6 +1044,7 @@ def git_provider(root: Path) -> Provider:
 
 def embedded_provider(workflow: str) -> Provider:
     """Inline a reusable job from the blocks a committed workflow carries."""
+    workflow = expand(workflow)
 
     def provide(name: str, path: str, sha: str, values: dict[str, str]) -> str:
         key = f"{name} {path}@{sha}"
@@ -1172,7 +1326,8 @@ def base_block(base_org_ci: str, provider: Provider, base_scan: str = "") -> str
 
 
 def embedded_base(workflow: str) -> str:
-    """The base leg block a committed workflow carries."""
+    """The base leg block a committed workflow carries, expanded."""
+    workflow = expand(workflow)
     start = workflow.find(BASE_BEGIN)
     end = workflow.find(BASE_END)
     if start < 0 or end < start:
@@ -1198,7 +1353,7 @@ def render(
         digest=digest,
         nightly=bool(scan),
     )
-    return (
+    return compact(
         _fill(
             HEADER,
             HEAD_DIGEST=digest,
@@ -1206,7 +1361,7 @@ def render(
             TEXT_EDIT=TEXT_EDIT,
         )
         + legs
-        + base
+        + expand(base)
         + "\n"
         + _fill(VERDICT, TEXT_EDIT=TEXT_EDIT)
     )

@@ -2470,3 +2470,41 @@ shadow mode". Every current Core composite-action pin at
 - **Rollback:** the same procedure back to `cf7b7eb`, or set
   `kill_switch: true` (or the repository to `shadow`) in
   `.l9/pr-test-scope.json` without moving a pin.
+
+## 62. The promotion canary is committed compact (2026-12-08) — amends §40 and §41 — campaign ci-core-analyze-01 CORE-CANARY
+
+GitHub starts no run for a workflow file over 512,000 bytes. After #439's
+272-byte `MERGE_GROUP_BASE` block, `tools/promotion_canary.py render` would
+have written 512,042 bytes, so the canary could not be re-rendered and
+`test_the_committed_canary_fits_githubs_workflow_file_limit` failed. Most of
+the file was repetition: each side's eight sibling jobs and three legs repeat
+steps (the CI-CLASS step alone was 18 copies, 61 KB), and the base side
+repeats every head step a pull request leaves unchanged.
+
+- **What is committed.** `render` still builds the full workflow, exactly as
+  §40/§41 describe. A final pass (`compact`) then writes every step that repeats
+  an earlier step byte for byte as `- *c<12 hex>`, an alias of that first
+  occurrence. The first occurrence carries the anchor `- &c<12 hex>` on its own
+  line. The name is the sha256 digest of the step's text. A YAML alias is the
+  same node, so GitHub, actionlint and every YAML reader see the expanded
+  workflow: no step, pin, condition or verdict changes. No merge key (`<<`) is
+  written, since GitHub does not support it, and every anchor is used.
+- **Everything compares expanded text.** `expand` restores the full text byte
+  for byte. `embedded_base` and `embedded_provider` read the expanded workflow.
+  `render --check`, the plan's `head-current` and `base-current` proofs and
+  `tools/render_sdk_pins.py` therefore keep §41's byte-identity semantics.
+  `compact` refuses a result that does not expand to its render.
+- **Mirror lines stay literal.** A step that carries the SDK revision fallback
+  (`['sdk-revision'] || '`) is never aliased. `render_sdk_pins` rewrites that
+  line in place, and an advance must not move it or change another leg through
+  an anchor.
+- **A hand edit is drift.** An edited anchor expands to what it now says. The
+  re-render names it by its new digest, and `render --check` reports the line.
+- **Size:** 512,042 bytes expanded, 295,727 compact. The limit is 512,000; the
+  test now also requires at most 460,800 (10% headroom).
+- **Rollback:** revert. The expanded render is over the limit, so rolling back
+  also needs a canary that fits by other means.
+
+Tests: `tests/workflows/test_promotion_canary.py` (`CompactFormTests`,
+`test_the_committed_canary_keeps_a_tenth_of_the_limit_free`),
+`tests/tools/test_advance_core_action_pins.py`, `tests/tools/test_render_sdk_pins.py`.

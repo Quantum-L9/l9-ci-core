@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -148,7 +149,8 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         (".l9/architecture.yaml", 45),
         (".github/workflows/central-semgrep.yml", 251),
         (".github/workflows/nightly-sink.yml", 223),
-        (PIN1_CANARY, 3766),
+        # The compact canary's line (AGENTS.md §62); 3766 in the expanded one.
+        (PIN1_CANARY, 3819),
     }
 )
 #: Test constants that held the default as a literal on main.
@@ -232,6 +234,13 @@ def _pin1_base_leg_lines(text: str) -> range:
     return range(begin, end + 1)
 
 
+def _pin1_expanded_base_leg(text: str) -> list[str]:
+    sys.path.insert(0, str(ROOT / "tools"))
+    import promotion_canary  # noqa: PLC0415
+
+    return promotion_canary.embedded_base(text).splitlines()
+
+
 def _pin1_occurrences(
     root: Path, files: list[str], revision: str
 ) -> set[tuple[str, int]]:
@@ -283,10 +292,11 @@ class Pin1SingleSourceSdkRevisionTests(unittest.TestCase):
                 text.replace(marker, marker.replace(old, PIN1_NEW_REVISION)),
                 encoding="utf-8",
             )
+            # The base leg as a runner reads it: in the compact canary (§62) a
+            # base step equal to a head step is an alias, so its raw lines
+            # follow the head; the steps it stands for must not move.
             canary = (root / PIN1_CANARY).read_text(encoding="utf-8")
-            base_before = [
-                canary.splitlines()[i - 1] for i in _pin1_base_leg_lines(canary)
-            ]
+            base_before = _pin1_expanded_base_leg(canary)
 
             rendered = _pin1_run(root)
             self.assertEqual(0, rendered.returncode, rendered.stdout + rendered.stderr)
@@ -299,9 +309,7 @@ class Pin1SingleSourceSdkRevisionTests(unittest.TestCase):
                     self.assertIn(PIN1_NEW_REVISION, lines[line - 1])
                     self.assertNotIn(old, lines[line - 1])
             canary = (root / PIN1_CANARY).read_text(encoding="utf-8")
-            base_after = [
-                canary.splitlines()[i - 1] for i in _pin1_base_leg_lines(canary)
-            ]
+            base_after = _pin1_expanded_base_leg(canary)
             self.assertEqual(
                 base_before, base_after, "the canary base leg is not a mirror"
             )
