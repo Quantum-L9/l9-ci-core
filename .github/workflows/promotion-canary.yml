@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+# worse. Head steps digest: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -333,6 +333,10 @@ jobs:
           regex = '''(?i)neo4j[_-]?password\s*[=:]\s*['"]?([a-zA-Z0-9!@#$%^&*()_+=-]{8,})['"]?'''
           secretGroup = 1
           keywords = ["neo4j_password", "neo4j-password", "neo4jpassword"]
+          [[rules.allowlists]]
+          description = "The L9 redaction marker (***REDACTED-BY-L9-<TAG>***) is not a password (l9-ci-core#441)"
+          regexTarget = "secret"
+          regexes = ['''^\*\*\*REDACTED-BY-L9-[A-Z0-9-]+\*\*\*$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys
@@ -3679,7 +3683,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4667,7 +4671,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4972,7 +4976,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

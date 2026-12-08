@@ -86,6 +86,12 @@ Each custom rule, against gitleaks 8.24.3's defaults:
 `l9-api-key-assignment` takes EIE's quoted form: CEG's unquoted form matches
 identifiers and environment lookups (`api_key = settings_value_from_env`).
 
+`l9-neo4j-password-assignment` carries the one rule-level allowlist: a secret
+that is exactly the L9 redaction marker, `***REDACTED-BY-L9-<TAG>***`, is not
+a password (l9-ci-core#441). Its value class accepts `*` and `-`, so redacted
+evidence files used to fail the scan. Any other value in that slot, a real
+password included, is still flagged.
+
 ### What the Core rules find today (current trees, with each repository's own allowlists)
 
 `Cognitive.Engine.Graphs` 3, `Cursor-Governance` 5, `Enrichment.Inference.Engine`
