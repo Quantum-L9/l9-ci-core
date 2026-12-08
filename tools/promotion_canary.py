@@ -645,14 +645,14 @@ def compact(text: str) -> str:
     for (a, b), block in zip(spans, blocks, strict=True):
         out.extend(lines[cursor:a])
         cursor = b
-        name = names.get(block)
-        if name is None:
+        alias = names.get(block)
+        if alias is None:
             out.extend(lines[a:b])
-        elif name in seen:
-            out.append(f"{STEP_START}*{name}\n")
+        elif alias in seen:
+            out.append(f"{STEP_START}*{alias}\n")
         else:
-            seen.add(name)
-            out.append(f"{STEP_START}&{name}\n")
+            seen.add(alias)
+            out.append(f"{STEP_START}&{alias}\n")
             out.append("        " + lines[a][len(STEP_START) :])
             out.extend(lines[a + 1 : b])
     out.extend(lines[cursor:])
