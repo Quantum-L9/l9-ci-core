@@ -74,7 +74,7 @@ A static PASS is not a hosted test receipt. Nothing in this report — the code
 reading, the old→new expansion table, or the canary's expected byte-identity —
 is evidence that the change ran in GitHub-hosted organization CI. Commit
 `4f96e38` is on `pec/w0/task-002` and is not merged to `main`, so no hosted run
-has exercised it. The `.github#287` `Analyze (central Core)` re-run is UNKNOWN
+has exercised it. The `.github#287` re-run of the required check named by `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name` is UNKNOWN
 until the merged sha is exercised: the fix reaches that check only after it is
 merged to `main` and the `.github` tree's next evaluation runs against the new
 Core revision.
