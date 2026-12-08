@@ -462,26 +462,37 @@ def read_phases(
     final = entries[-1]["phase"]
     action = str((scope or {}).get("action") or "full")
     files = session_files(report)
-    phases = []
-    for entry in entries:
-        name = entry["phase"]
-        sessions_file = files.get(name)
-        status = entry.get("phase_status")
-        report_state = entry.get("report")
-        phases.append(
-            {
-                "phase": name,
-                "status": status if status in PHASE_STATUSES else "unknown",
-                "report": report_state if isinstance(report_state, str) else None,
-                "counts": counts_for_phase(
-                    sessions_file, entry, action if name == final else "full", errors
-                ),
-                "raw_report": (
-                    None if sessions_file is None else _attach(sessions_file, out)
-                ),
-            }
+    phases = [
+        _phase_entry(
+            entry,
+            files.get(entry["phase"]),
+            action if entry["phase"] == final else "full",
+            out,
+            errors,
         )
+        for entry in entries
+    ]
     return phases, None
+
+
+def _phase_entry(
+    entry: dict[str, Any],
+    sessions_file: Path | None,
+    action: str,
+    out: Path,
+    errors: list[str],
+) -> dict[str, Any]:
+    """One phase of the receipt, from its record entry and its session file."""
+
+    status = entry.get("phase_status")
+    report_state = entry.get("report")
+    return {
+        "phase": entry["phase"],
+        "status": status if status in PHASE_STATUSES else "unknown",
+        "report": report_state if isinstance(report_state, str) else None,
+        "counts": counts_for_phase(sessions_file, entry, action, errors),
+        "raw_report": None if sessions_file is None else _attach(sessions_file, out),
+    }
 
 
 def verdict_for(env: Mapping[str, str]) -> dict[str, Any]:
