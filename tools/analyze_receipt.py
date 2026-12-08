@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Write and validate the Analyze receipt (CORE-RECEIPT, l9-ci-core#447).
 
-Every ``Analyze (central Core)`` job ends with this tool (``org-ci.yml``, step
+Every job of the required check (``.l9/org-runtime-contract.yaml``
+``entrypoint.required_check``, org-ci.yml's ``analyze``) ends with this tool (``org-ci.yml``, step
 ``Write the Analyze receipt``) and uploads its output directory as the artifact
 ``l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>``. The receipt
 (``l9.core-analyze-receipt/v1``, ``.l9/core-analyze-receipt.schema.json``) binds

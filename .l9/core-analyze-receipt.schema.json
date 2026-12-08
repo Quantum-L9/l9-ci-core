@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.quantum-l9.dev/core/analyze-receipt/v1",
   "title": "L9 Core Analyze receipt",
-  "description": "One per `Analyze (central Core)` job (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Counts come from the structured pytest report run-repository-verification writes, never from log text; without one they are unknown with a reason.",
+  "description": "One per job of the required check (.l9/org-runtime-contract.yaml entrypoint.required_check) (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Counts come from the structured pytest report run-repository-verification writes, never from log text; without one they are unknown with a reason.",
   "type": "object",
   "additionalProperties": false,
   "required": [

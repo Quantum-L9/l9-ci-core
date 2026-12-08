@@ -1,6 +1,7 @@
 # The Analyze receipt (CORE-RECEIPT, #447)
 
-Every `Analyze (central Core)` job uploads one machine-readable receipt. It
+Every job of the required check (`.l9/org-runtime-contract.yaml`
+`entrypoint.required_check`, org-ci.yml's `analyze` job) uploads one machine-readable receipt. It
 binds the run to the revision, suite and test counts it judged, so a consumer
 (Foundation's D7 admission closure, Quantum-L9/.github#333) does not have to
 read the job log. Logs expire, and they echo `REVISION` and `CORE_SHA` once per
