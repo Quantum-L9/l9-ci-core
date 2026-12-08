@@ -23,7 +23,11 @@ env block, so a log is not a single unambiguous record.
      and pytest's `rootdir`.
      - The plugin is loaded through `PYTEST_PLUGINS` and `PYTHONPATH`, never
        through `PYTEST_ADDOPTS`, which the test scope owns.
-     - A pytest a test starts records nothing.
+     - A pytest a test starts records nothing, and never sees the plugin:
+       once loaded, the plugin drops its name from `PYTEST_PLUGINS`, so a
+       test that starts pytest with its own `PYTHONPATH` is unaffected. Only
+       a controller distributing to pytest-xdist workers keeps it until
+       they start; each worker drops it in turn.
      - Under pytest-xdist each worker records its deselection.
      - A phase whose pytest cannot import the plugin runs again without it.
        That run decides the verdict, and that phase's counts are `unknown`.
