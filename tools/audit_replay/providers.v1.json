@@ -1,0 +1,22 @@
+{
+  "schema": "l9.audit-replay-providers.v1",
+  "note": "Non-secret provider configuration. Endpoints and request/response fields are from the providers' published API references, read 2026-12-08. Prices are list prices per million tokens and are an upper bound: DeepSeek publishes an off-peak price at half the peak price used here. The Mistral price is the Mistral Large example on mistral.ai/pricing (FAQ), and the model id is not verified; both must be re-checked before a live run.",
+  "providers": {
+    "deepseek": {
+      "endpoint": "https://api.deepseek.com/chat/completions",
+      "model": "deepseek-v4-pro",
+      "credential_env": "DEEPSEEK_API_KEY",
+      "usd_per_million_tokens": {"input": 1.32, "output": 3.96},
+      "price_source": "https://api-docs.deepseek.com/quick_start/pricing (peak, cache miss)",
+      "max_diff_chars": 200000
+    },
+    "mistral": {
+      "endpoint": "https://api.mistral.ai/v1/chat/completions",
+      "model": "mistral-large-latest",
+      "credential_env": "MISTRAL_API_KEY",
+      "usd_per_million_tokens": {"input": 0.5, "output": 1.5},
+      "price_source": "https://mistral.ai/pricing (FAQ example for Mistral Large; per-model table not verified)",
+      "max_diff_chars": 200000
+    }
+  }
+}

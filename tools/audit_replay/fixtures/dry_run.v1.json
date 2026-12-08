@@ -1,0 +1,42 @@
+{
+  "schema": "l9.audit-replay-fixtures.v1",
+  "note": "Synthetic responses for --dry-run and the golden test. They exercise matching, false positives, unique findings and cost arithmetic. They are not output from any provider and are not measurements.",
+  "responses": {
+    "deepseek": {
+      "cg-1612-a5": {
+        "findings": [
+          {"subject": "Repo.mk", "claim": "FIXTURE: the new test file is in no required check; add it to REPO_TEST_FAST_PATHS."}
+        ],
+        "prompt_tokens": 40000,
+        "completion_tokens": 800,
+        "latency_seconds": 30.0
+      },
+      "cg-1613-a2": {
+        "findings": [
+          {"subject": "CANONICAL_LAW.md", "claim": "FIXTURE: the heading names item 2 but the body also disapplies item 3."},
+          {"subject": "AGENTS.md", "claim": "FIXTURE: an unconfirmed style concern."}
+        ],
+        "prompt_tokens": 20000,
+        "completion_tokens": 600,
+        "latency_seconds": 20.0
+      }
+    },
+    "mistral": {
+      "cg-1612-a5": {
+        "findings": [],
+        "prompt_tokens": 38000,
+        "completion_tokens": 200,
+        "latency_seconds": 12.0
+      },
+      "cg-1613-a2": {
+        "findings": [
+          {"subject": "CANONICAL_LAW.md", "claim": "FIXTURE: the section is correct and complete."},
+          {"subject": "AGENTS.md", "claim": "FIXTURE: item 3 is mis-numbered."}
+        ],
+        "prompt_tokens": 19000,
+        "completion_tokens": 300,
+        "latency_seconds": 9.0
+      }
+    }
+  }
+}
