@@ -32,8 +32,6 @@ import json
 import os
 from typing import Any
 
-import pytest
-
 SCHEMA = "l9.analyze-pytest-session/v1"
 REPORT_ENV = "L9_ANALYZE_REPORT"
 OWNER_ENV = "L9_ANALYZE_REPORT_OWNER"
@@ -115,6 +113,9 @@ def pytest_configure(config: Any) -> None:
         return  # a pytest run by a test, not the phase's own session
     os.environ[OWNER_ENV] = str(os.getpid())
     _RECORDER = _Recorder(path, "session", None)
+    manager = config.pluginmanager
+    if manager.hasplugin("xdist") and not manager.hasplugin("l9_analyze_report_xdist"):
+        manager.register(_XdistHooks(), "l9_analyze_report_xdist")
 
 
 def pytest_deselected(items: Any) -> None:
@@ -142,14 +143,19 @@ def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
         _RECORDER.write(exitstatus)
 
 
-@pytest.hookimpl(optionalhook=True)
-def pytest_xdist_node_collection_finished(node: Any, ids: Any) -> None:
-    """pytest-xdist only (an optional hook): each worker's selected items."""
-    if _RECORDER is None or _RECORDER.role != "session":
-        return
-    _RECORDER.xdist = True
-    count = len(ids)
-    if _RECORDER.selected is None or count > _RECORDER.selected:
-        _RECORDER.selected = count
-    workerinput = getattr(node, "workerinput", {}) or {}
-    _RECORDER.testrunuid = str(workerinput.get("testrunuid") or "") or None
+class _XdistHooks:
+    """pytest-xdist's controller hook, registered only when xdist is loaded.
+
+    The hook exists only with xdist installed, so it cannot be a plain module
+    hook; registering it in ``pytest_configure`` needs no import of pytest.
+    """
+
+    def pytest_xdist_node_collection_finished(self, node: Any, ids: Any) -> None:
+        if _RECORDER is None or _RECORDER.role != "session":
+            return
+        _RECORDER.xdist = True
+        count = len(ids)
+        if _RECORDER.selected is None or count > _RECORDER.selected:
+            _RECORDER.selected = count
+        workerinput = getattr(node, "workerinput", {}) or {}
+        _RECORDER.testrunuid = str(workerinput.get("testrunuid") or "") or None
