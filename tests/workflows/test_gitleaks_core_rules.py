@@ -415,13 +415,19 @@ class RedactionMarkerTests(unittest.TestCase):
 
     def test_a_real_unredacted_password_is_still_flagged(self) -> None:
         self.assertFalse(self.allowlisted(UNREDACTED_SAMPLE))
-        self.assertFalse(self.allowlisted("NEO4J_PASSWORD = 'REDACTED-BY-L9-x9Zq8wPx2Lk9'"))
+        self.assertFalse(
+            self.allowlisted("NEO4J_PASSWORD = 'REDACTED-BY-L9-x9Zq8wPx2Lk9'")
+        )
 
     def test_only_the_neo4j_password_rule_carries_an_allowlist(self) -> None:
         rules = tomllib.loads(preset_core_rules())["rules"]
         self.assertEqual(
             ["l9-neo4j-password-assignment"],
-            [rule["id"] for rule in rules if rule.get("allowlists") or rule.get("allowlist")],
+            [
+                rule["id"]
+                for rule in rules
+                if rule.get("allowlists") or rule.get("allowlist")
+            ],
         )
 
     def test_gitleaks_skips_the_marker_and_flags_a_real_password(self) -> None:
@@ -432,17 +438,32 @@ class RedactionMarkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "src").mkdir()
-            (root / "src" / "redacted.yml").write_text(REDACTED_SAMPLE + "\n", encoding="utf-8")
-            (root / "src" / "settings.py").write_text(UNREDACTED_SAMPLE + "\n", encoding="utf-8")
+            (root / "src" / "redacted.yml").write_text(
+                REDACTED_SAMPLE + "\n", encoding="utf-8"
+            )
+            (root / "src" / "settings.py").write_text(
+                UNREDACTED_SAMPLE + "\n", encoding="utf-8"
+            )
             report = root / "report.json"
             subprocess.run(
                 [
-                    executable, "dir", "--config", str(PRESET), "--no-banner",
-                    "--report-format", "json", "--report-path", str(report), str(root / "src"),
+                    executable,
+                    "dir",
+                    "--config",
+                    str(PRESET),
+                    "--no-banner",
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    str(report),
+                    str(root / "src"),
                 ],
                 capture_output=True,
                 check=False,
                 env={**os.environ, "HOME": tmp},
             )
-            found = {(Path(f["File"]).name, f["RuleID"]) for f in json.loads(report.read_text())}
+            found = {
+                (Path(f["File"]).name, f["RuleID"])
+                for f in json.loads(report.read_text())
+            }
             self.assertEqual({("settings.py", "l9-neo4j-password-assignment")}, found)
