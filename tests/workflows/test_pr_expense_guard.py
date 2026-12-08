@@ -752,6 +752,99 @@ class KnownBadCases(unittest.TestCase):
         self.assert_static(decision, "FULL_PYTEST")
 
 
+class ReusableWorkflowReferenceTests(unittest.TestCase):
+    """A job ``uses:`` calls a reusable workflow (SHA-, branch- or tag-pinned).
+
+    A full 40-hex commit SHA pin resolves exactly like the equivalent
+    branch- or tag-pinned reference: the checkout's own workflow is walked.
+    A reference to another repository is never mapped onto a same-named local
+    file, and a reference that names no workflow path stays UNKNOWN_SCRIPT.
+    """
+
+    SHA = "a715fac67635bf194de9bc1840a633c5b54e07bc"
+    REPOSITORY = "Quantum-L9/l9-ci-core"
+    # workflow_call only: never walked directly by _collect, only through the
+    # job ``uses:`` reference the tests exercise.
+    HELPER = (
+        "name: Helper\n"
+        "on:\n"
+        "  workflow_call:\n"
+        "jobs:\n"
+        "  inner:\n"
+        "    steps:\n"
+        "      - run: pytest tests/\n"
+    )
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = unittest.mock.patch.dict(
+            os.environ, {"GITHUB_REPOSITORY": self.REPOSITORY}
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _helper(self) -> None:
+        write(self.root, ".github/workflows/helper.yml", self.HELPER)
+
+    def _references(self, repository: str) -> None:
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            workflow(
+                "  fast:\n"
+                f"    uses: {repository}/.github/workflows/helper.yml@{self.SHA}\n"
+            ),
+        )
+
+    def test_a_sha_pinned_self_reference_resolves(self) -> None:
+        self._helper()
+        self._references(self.REPOSITORY)
+        decision = judge(self.root)
+        self.assertEqual("FULL_PYTEST", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+
+    def test_the_equivalent_branch_and_tag_references_resolve(self) -> None:
+        for ref in ("main", "v1"):
+            with self.subTest(ref=ref):
+                self._helper()
+                write(
+                    self.root,
+                    ".github/workflows/ci.yml",
+                    workflow(
+                        "  fast:\n"
+                        "    uses: "
+                        f"{self.REPOSITORY}/.github/workflows/helper.yml@{ref}\n"
+                    ),
+                )
+                decision = judge(self.root)
+                self.assertEqual("FULL_PYTEST", decision.status, decision.findings)
+
+    def test_a_sha_pinned_other_repository_reference_is_not_this_trees_tests(
+        self,
+    ) -> None:
+        # A reference to another repository must not walk this checkout's
+        # same-named helper.yml: that file is not the referenced workflow.
+        self._helper()
+        self._references("Quantum-L9/l9-ci-sdk")
+        decision = judge(self.root)
+        self.assertEqual("ZERO_TESTS", decision.status, decision.findings)
+
+    def test_a_genuinely_unknown_script_still_yields_unknown(self) -> None:
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            workflow(
+                "  fast:\n"
+                f"    uses: {self.REPOSITORY}@{self.SHA}\n"
+            ),
+        )
+        decision = judge(self.root)
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+
+
 class ScopeResolutionTests(unittest.TestCase):
     def test_a_single_parent_commit_does_not_become_the_whole_tree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

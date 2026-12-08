@@ -697,19 +697,48 @@ def _walk_job_uses(
     hits: list[_Hit],
     seen: set[Path],
 ) -> None:
+    if _other_repository_workflow(uses):
+        return
     local = _local_workflow(uses)
     if local is None:
         hits.append(_Hit("UNKNOWN_SCRIPT", f"unreadable reusable workflow {uses}"))
         return
     path = root / local
     if not path.is_file():
-        # owner/repo/.github/workflows/name.yml@sha is another repository.
-        # When that file is not in this checkout it is not this tree's tests.
+        # A self-reference whose file is not in this checkout is not this
+        # tree's tests; a `./` reference whose file is missing is an error.
         if not uses.startswith("./"):
             return
         hits.append(_Hit("UNKNOWN_SCRIPT", f"missing reusable workflow {local}"))
         return
     _walk_workflow(root, path, event, hits, seen, inherited=True)
+
+
+def _current_repository() -> str:
+    """The repository the judge reads; empty when the runner does not say."""
+    return (os.environ.get("GITHUB_REPOSITORY") or "").strip()
+
+
+def _other_repository_workflow(uses: str) -> bool:
+    """True when ``uses`` names another repository's reusable workflow.
+
+    The judge reads this checkout, so ``owner/repo/.github/workflows/name``
+    names this tree's tests only when ``owner/repo`` is the repository being
+    judged (``GITHUB_REPOSITORY``). A reference to any other repository is that
+    tree's tests, never this one's: it is skipped, not mapped onto a
+    same-named file here, whatever its pin — a full 40-hex commit SHA resolves
+    exactly like a branch or tag.
+    """
+    path = uses.split("@", 1)[0]
+    if path.startswith("./"):
+        return False
+    marker = ".github/workflows/"
+    index = path.find(marker)
+    if index <= 0:
+        return False
+    owner_repo = path[:index].rstrip("/")
+    current = _current_repository()
+    return bool(current) and owner_repo.casefold() != current.casefold()
 
 
 def _local_workflow(uses: str) -> str | None:
