@@ -252,6 +252,7 @@ class PublishTests(unittest.TestCase):
         retire = sink.retired(
             sink.open_alerts(github, REPO),
             {"codeql-actions": codeql, "python": sarif()},
+            intended={"python"},
         )
         self.assertEqual(
             "Semgrep", retire["typescript"]["runs"][0]["tool"]["driver"]["name"]
@@ -279,7 +280,9 @@ class RetireTests(unittest.TestCase):
             alert(2, "l9-central/typescript/"),
             alert(3, "l9-central/consumer-x/"),
         ]
-        retire = sink.retired(sink.open_alerts(github, REPO), self.tonight())
+        retire = sink.retired(
+            sink.open_alerts(github, REPO), self.tonight(), intended=set(self.tonight())
+        )
         self.assertEqual(["consumer-x", "typescript"], sorted(retire))
         self.assertIsNot(retire["typescript"], retire["consumer-x"], "no shared state")
         run = retire["typescript"]["runs"][0]
@@ -305,7 +308,9 @@ class RetireTests(unittest.TestCase):
             alert(2, "l9-central/typescript"),  # live shape, no file tonight
             alert(3, "l9-central/consumer-x/"),  # upload spelling, no file
         ]
-        retire = sink.retired(sink.open_alerts(github, REPO), self.tonight())
+        retire = sink.retired(
+            sink.open_alerts(github, REPO), self.tonight(), intended=set(self.tonight())
+        )
         self.assertEqual(["consumer-x", "typescript"], sorted(retire))
         self.assertNotIn("python", retire, "a live instance is never retired")
 
@@ -320,7 +325,9 @@ class RetireTests(unittest.TestCase):
             },
             "the pre-fix expression",
         )
-        self.assertEqual(["typescript"], sorted(sink.retired(live, self.tonight())))
+        self.assertEqual(
+            ["typescript"], sorted(sink.retired(live, self.tonight(), intended={"python"}))
+        )
 
     def test_only_l9_central_categories_are_ever_retired(self) -> None:
         alerts = {
@@ -328,7 +335,9 @@ class RetireTests(unittest.TestCase):
             2: {"category": "codeql-python", "tool": "CodeQL"},
             3: {"category": "l9-central/rust", "tool": "Semgrep"},
         }
-        self.assertEqual(["rust"], sorted(sink.retired(alerts, self.tonight())))
+        self.assertEqual(
+            ["rust"], sorted(sink.retired(alerts, self.tonight(), intended={"python"}))
+        )
 
     def test_a_retired_category_keeps_the_tool_that_raised_its_alerts(self) -> None:
         """Codex on #418: code scanning closes alerts only for the same tool and
@@ -346,7 +355,9 @@ class RetireTests(unittest.TestCase):
             alert(2, "l9-central/typescript", tool="Semgrep"),
             alert(3, "l9-central/gitleaks", tool="gitleaks"),
         ]
-        retire = sink.retired(sink.open_alerts(github, REPO), tonight)
+        retire = sink.retired(
+            sink.open_alerts(github, REPO), tonight, intended=set(tonight)
+        )
         names = {
             name: document["runs"][0]["tool"]["driver"]["name"]
             for name, document in retire.items()
@@ -377,7 +388,9 @@ class RetireTests(unittest.TestCase):
             3: {"category": "l9-central/nameless", "tool": ""},
             4: {"category": "l9-central/rust", "tool": "Semgrep"},
         }
-        self.assertEqual(["rust"], sorted(sink.retired(alerts, self.tonight())))
+        self.assertEqual(
+            ["rust"], sorted(sink.retired(alerts, self.tonight(), intended={"python"}))
+        )
 
     def test_the_alert_record_keeps_its_tool(self) -> None:
         github = FakeGitHub()
@@ -388,8 +401,71 @@ class RetireTests(unittest.TestCase):
         github = FakeGitHub()
         github.alerts = [alert(1)]
         self.assertEqual(
-            {}, sink.retired(sink.open_alerts(github, REPO), self.tonight())
+            {},
+            sink.retired(
+                sink.open_alerts(github, REPO), self.tonight(), intended={"python"}
+            ),
         )
+
+    def test_an_empty_inventory_retires_nothing(self) -> None:
+        """An empty inventory names no removal, so it is unknown evidence and
+        must be handled exactly like `intended=None` (L9-UNKNOWN-001)."""
+        alerts = {
+            1: {"category": "l9-central/python", "tool": "Semgrep"},
+            2: {"category": "l9-central/bandit", "tool": "bandit"},
+            3: {"category": "l9-central/typescript", "tool": "Semgrep"},
+        }
+        for intended in (None, set()):
+            with self.subTest(intended=intended):
+                self.assertEqual(
+                    {}, sink.retired(alerts, self.tonight(), intended=intended)
+                )
+
+    def test_a_non_empty_inventory_retires_only_the_removed_instance(self) -> None:
+        """A non-empty inventory naming a removed instance retires only it; an
+        intended scanner that produced no SARIF tonight stays open."""
+        alerts = {
+            1: {"category": "l9-central/python", "tool": "Semgrep"},
+            2: {"category": "l9-central/typescript", "tool": "Semgrep"},
+            3: {"category": "l9-central/bandit", "tool": "bandit"},
+        }
+        retire = sink.retired(alerts, self.tonight(), intended={"python", "bandit"})
+        self.assertEqual(["typescript"], sorted(retire))
+        self.assertNotIn("bandit", retire, "intended but no SARIF tonight")
+
+    def test_an_intended_scanner_without_sarif_tonight_is_not_retired(self) -> None:
+        """Negative witnesses: semgrep, bandit, actionlint and biome. An open
+        alert in a category whose scanner produced no SARIF tonight is not
+        retired while the scanner is named as intended."""
+        cases = {
+            "semgrep": ("typescript", "Semgrep"),
+            "bandit": ("bandit", "bandit"),
+            "actionlint": ("actionlint", "actionlint"),
+            "biome": ("biome", "Biome"),
+        }
+        for scanner, (name, tool) in cases.items():
+            with self.subTest(scanner=scanner):
+                alerts = {1: {"category": f"l9-central/{name}", "tool": tool}}
+                self.assertEqual(
+                    {},
+                    sink.retired(alerts, self.tonight(), intended={name, "python"}),
+                    f"{scanner} must not be retired",
+                )
+
+    def test_a_failed_skipped_unavailable_or_unknown_run_preserves_findings(
+        self,
+    ) -> None:
+        """A run reported failed, skipped, unavailable or unknown produced no
+        SARIF tonight, but that is never removal evidence: an intended
+        scanner's alerts stay open."""
+        intended = {"python", "typescript", "bandit", "actionlint", "biome"}
+        alerts = {
+            1: {"category": "l9-central/typescript", "tool": "Semgrep"},
+            2: {"category": "l9-central/bandit", "tool": "bandit"},
+            3: {"category": "l9-central/actionlint", "tool": "actionlint"},
+            4: {"category": "l9-central/biome", "tool": "Biome"},
+        }
+        self.assertEqual({}, sink.retired(alerts, self.tonight(), intended=intended))
 
 
 class AlertTests(unittest.TestCase):
@@ -2114,6 +2190,53 @@ class L5aPublishCommandTests(unittest.TestCase):
             ]
             self.assertEqual([TRACKED], uris)
 
+    def test_publish_emits_not_retired_per_preserved_category(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            workspace = tmp / "consumer"
+            workspace.mkdir()
+            l5a_git_workspace(workspace)
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(TRACKED))
+            )
+            github = FakeGitHub()
+            github.processing = ["complete"]
+            github.alerts = [
+                alert(1, "l9-central/python"),
+                alert(2, "l9-central/bandit", tool="bandit"),
+                alert(3, "l9-central/typescript", tool="Semgrep"),
+            ]
+            out = io.StringIO()
+            args = [
+                "publish",
+                "--repository",
+                REPO,
+                "--commit",
+                SHA,
+                "--sarif-dir",
+                str(tmp / "sarif"),
+                "--workspace",
+                str(workspace),
+            ]
+            with (
+                mock.patch.dict("os.environ", {sink.TOKEN_ENV: "t"}),
+                mock.patch.object(
+                    sink.nightly_apply, "http_transport", return_value=github
+                ),
+                redirect_stdout(out),
+                redirect_stderr(io.StringIO()),
+            ):
+                code = sink.main(args)
+            self.assertEqual(0, code)
+            text = out.getvalue()
+            self.assertIn("NOT_RETIRED", text)
+            self.assertIn("`bandit`", text)
+            self.assertIn("`typescript`", text)
+            self.assertNotIn("`python`", text)
+            # Nothing was retired: only python (which had a file) was uploaded.
+            self.assertEqual(1, len(github.made("POST", "/code-scanning/sarifs")))
+
     def test_publish_requires_the_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
@@ -2611,7 +2734,9 @@ class AuditCodeqlCategoriesAreNeverRetiredTests(unittest.TestCase):
                     1: {"category": category, "tool": "CodeQL"},
                     2: {"category": "l9-central/rust", "tool": "Semgrep"},
                 }
-                retire = sink.retired(alerts, self.tonight_without_codeql())
+                retire = sink.retired(
+                    alerts, self.tonight_without_codeql(), intended={"python"}
+                )
                 self.assertNotIn("codeql-python", retire)
                 self.assertIn("rust", retire)  # the fix itself still works
 
