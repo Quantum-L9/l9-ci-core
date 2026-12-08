@@ -64,28 +64,31 @@ class UnittestPhaseCase(ReportedPhaseCase):
         )
         return record, error
 
-    def receipt(self) -> dict[str, Any]:
-        env = {
-            "RECEIPT_REPOSITORY": "Quantum-L9/Consumer",
-            "RECEIPT_REVISION": self.head,
-            "RECEIPT_WORKSPACE": str(self.workspace),
-            "RECEIPT_MATRIX_ID": "org-semgrep",
-            "RECEIPT_JOB_STATUS": "success",
-            "RECEIPT_VERIFY_OUTCOME": "success",
-            "CORE_SHA": self.core_sha,
-            "GITHUB_RUN_ID": "1",
-            "GITHUB_RUN_ATTEMPT": "1",
-            "GITHUB_JOB": "analyze",
-            "GITHUB_EVENT_NAME": "push",
-            "GITHUB_SHA": self.head,
-            "GITHUB_WORKFLOW_REF": "Quantum-L9/l9-ci-core/.github/workflows/org-ci.yml@refs/heads/main",
-            "RUNNER_TEMP": str(self.runner_temp),
-        }
-        receipt = writer.build(env, self.temp / "out", self.core)
-        problems = writer.validate(receipt)
-        if problems:
-            raise AssertionError(f"the receipt is invalid: {problems}")
-        return receipt
+
+def build_receipt(case: UnittestPhaseCase) -> dict[str, Any]:
+    """The receipt for the phase ``case`` ran, validated."""
+
+    env = {
+        "RECEIPT_REPOSITORY": "Quantum-L9/Consumer",
+        "RECEIPT_REVISION": case.head,
+        "RECEIPT_WORKSPACE": str(case.workspace),
+        "RECEIPT_MATRIX_ID": "org-semgrep",
+        "RECEIPT_JOB_STATUS": "success",
+        "RECEIPT_VERIFY_OUTCOME": "success",
+        "CORE_SHA": case.core_sha,
+        "GITHUB_RUN_ID": "1",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_JOB": "analyze",
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_SHA": case.head,
+        "GITHUB_WORKFLOW_REF": "Quantum-L9/l9-ci-core/.github/workflows/org-ci.yml@refs/heads/main",
+        "RUNNER_TEMP": str(case.runner_temp),
+    }
+    receipt = writer.build(env, case.temp / "out", case.core)
+    problems = writer.validate(receipt)
+    if problems:
+        raise AssertionError(f"the receipt is invalid: {problems}")
+    return receipt
 
 
 class UnittestWitnessTests(UnittestPhaseCase):
@@ -94,7 +97,7 @@ class UnittestWitnessTests(UnittestPhaseCase):
     def test_a_unittest_run_missing_a_module_is_incomplete_not_unknown(self) -> None:
         record, error = self.unittest_phase("tests.test_a")
         self.assertIsNone(error)
-        completeness = self.receipt()["completeness"]
+        completeness = build_receipt(self)["completeness"]
         self.assertIs(False, completeness["complete"], completeness)
         self.assertEqual(
             ["tests/test_b.py::BTests::test_three"], completeness["missing_sample"]
@@ -103,7 +106,7 @@ class UnittestWitnessTests(UnittestPhaseCase):
     def test_a_whole_unittest_run_is_complete(self) -> None:
         record, error = self.unittest_phase("tests.test_a", "tests.test_b")
         self.assertIsNone(error)
-        receipt = self.receipt()
+        receipt = build_receipt(self)
         self.assertIs(
             True, receipt["completeness"]["complete"], receipt["completeness"]
         )
@@ -191,7 +194,7 @@ class UnittestLineTests(UnittestPhaseCase):
             "def test_one(self):\n        self.fail('x')",
         )
         self.run_files({"tests/test_a.py": failing}, "-f", "tests.test_a")
-        receipt = self.receipt()
+        receipt = build_receipt(self)
         self.assertTrue(receipt["phases"][-1]["counts"]["partial"])
         self.assertIs(False, receipt["completeness"]["complete"])
 
