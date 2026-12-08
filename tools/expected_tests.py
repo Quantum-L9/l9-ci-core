@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import ast
 import configparser
-import dataclasses
 import importlib.util
 import fnmatch
 import re
@@ -76,8 +75,9 @@ DEFAULT_NORECURSE = (
     "venv",
     "{arch}",
 )
-CONFIG_FILES = ("pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
-INI_SECTIONS = {"pytest.ini": "pytest", "tox.ini": "pytest", "setup.cfg": "tool:pytest"}
+PYTEST_INI = "pytest.ini"
+CONFIG_FILES = (PYTEST_INI, "pyproject.toml", "tox.ini", "setup.cfg")
+INI_SECTIONS = {PYTEST_INI: "pytest", "tox.ini": "pytest", "setup.cfg": "tool:pytest"}
 GIT_TIMEOUT_SECONDS = 60
 PARAMETRIZED = re.compile(r"\[.*\]$", re.DOTALL)
 GLOB = re.compile(r"[*?\[]")
@@ -182,12 +182,13 @@ def _ini_options(tree: Tree, name: str) -> dict[str, object] | None:
         raise DerivationError(f"{name} is not readable: {error}") from error
     section = INI_SECTIONS[name]
     if not parser.has_section(section):
-        return {} if name == "pytest.ini" else None
+        return {} if name == PYTEST_INI else None
     return dict(parser.items(section))
 
 
-def read_rules(tree: Tree, root: str = "") -> Rules:
-    """The conventions in force at ``root``: the first config file pytest uses."""
+def read_rules(tree: Tree, root: str = "", roots: tuple[str, ...] = ()) -> Rules:
+    """The conventions in force at ``root`` (the first config file pytest
+    uses), bounded by the declared ``roots``."""
 
     present = set(tree.files)
     for name in CONFIG_FILES:
@@ -204,8 +205,9 @@ def read_rules(tree: Tree, root: str = "") -> Rules:
             python_functions=_widened(
                 DEFAULT_FUNCTIONS, options.get("python_functions")
             ),
+            roots=roots,
         )
-    return Rules()
+    return Rules(roots=roots)
 
 
 def _widened(defaults: tuple[str, ...], configured: object) -> tuple[str, ...]:
@@ -454,7 +456,7 @@ def derive(
     if not roots:
         raise DerivationError("no declared test roots")
     tree = Tree.at(workspace, revision)
-    rules = dataclasses.replace(read_rules(tree, root), roots=tuple(roots))
+    rules = read_rules(tree, root, tuple(roots))
     files = [
         path for path in discover_files(tree, rules, root) if only is None or only(path)
     ]

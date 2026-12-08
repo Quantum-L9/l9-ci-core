@@ -730,6 +730,22 @@ def _collected_for(given: CompletenessInput, phase: str) -> tuple[set[str], str]
     )
 
 
+def _why_unknown(given: CompletenessInput, counts: Mapping[str, Any]) -> str | None:
+    """Why completeness cannot be judged at all, or ``None`` when it can."""
+
+    if given.tested is None:
+        return "no tested revision"
+    if not given.phases:
+        return "no phase record"
+    if given.roots is None:
+        return given.roots_reason
+    if given.action not in ("full", "scoped", "none"):
+        return f"the test scope is {given.action}"
+    if counts.get("status") != "known":
+        return f"the test phase's counts are unknown: {counts.get('reason')}"
+    return None
+
+
 def completeness_for(
     given: CompletenessInput,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -748,17 +764,7 @@ def completeness_for(
     phases, action, roots = given.phases, given.action, given.roots
     phase = str(phases[-1]["phase"]) if phases else None
     counts = phases[-1]["counts"] if phases else {}
-    unknown = None
-    if given.tested is None:
-        unknown = "no tested revision"
-    elif not phases:
-        unknown = "no phase record"
-    elif roots is None:
-        unknown = given.roots_reason
-    elif action not in ("full", "scoped", "none"):
-        unknown = f"the test scope is {action}"
-    elif counts.get("status") != "known":
-        unknown = f"the test phase's counts are unknown: {counts.get('reason')}"
+    unknown = _why_unknown(given, counts)
     if unknown is not None:
         return _no_completeness(unknown, phase, action, roots), None
     assert roots is not None and given.tested is not None and phase is not None
