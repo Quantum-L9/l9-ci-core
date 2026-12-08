@@ -49,6 +49,7 @@ import importlib.util
 import json
 import pathlib
 import sys
+import sysconfig
 from typing import Any
 
 #: Canonical version owner. Core-owned, and already the hub every other pin
@@ -224,6 +225,38 @@ def check(root: pathlib.Path) -> tuple[list[str], list[dict[str, Any]]]:
     return violations, report
 
 
+def externally_managed(stdlib: pathlib.Path, *, in_venv: bool) -> bool:
+    """Whether pip refuses to install into this interpreter (PEP 668).
+
+    The marker is ``EXTERNALLY-MANAGED`` in the interpreter's stdlib
+    directory. A virtual environment built on that interpreter is never
+    managed: pip installs into the venv.
+    """
+
+    return not in_venv and (stdlib / "EXTERNALLY-MANAGED").is_file()
+
+
+def bootstrap_command(executable: str) -> str:
+    """The exact command that provisions the gate's toolchain (#440).
+
+    ``make setup`` and ``make check`` both run on the interpreter ``PYTHON``
+    names, so the command passes the same one to both. An externally managed
+    interpreter cannot be provisioned, so it is sent to a venv instead.
+    """
+
+    managed = externally_managed(
+        pathlib.Path(sysconfig.get_paths()["stdlib"]),
+        in_venv=sys.prefix != sys.base_prefix,
+    )
+    if managed:
+        venv = ".venv/bin/python"
+        return (
+            f"{executable} -m venv .venv && make setup PYTHON={venv}"
+            f" && make check PYTHON={venv}"
+        )
+    return f"make setup PYTHON={executable} && make check PYTHON={executable}"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Assert the running interpreter's toolchain matches the lock"
@@ -266,10 +299,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"check-toolchain-versions: {violation}", file=sys.stderr)
         print(
             "check-toolchain-versions: the gate would run a toolchain the "
-            "repository did not pin. Reprovision this interpreter from "
-            "requirements-repo-runtime.txt (`make setup`); note that a tool "
-            "earlier on PATH is no longer the cause, because the gate "
-            "resolves through the interpreter.",
+            "repository did not pin. A tool earlier on PATH is not the cause, "
+            "because the gate resolves through the interpreter. Provision it "
+            f"with: {bootstrap_command(sys.executable)}",
             file=sys.stderr,
         )
         return 2
