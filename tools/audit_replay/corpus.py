@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -206,9 +208,31 @@ def parse(document: object) -> Corpus:
     )
 
 
+CORE = Path(__file__).resolve().parents[2]
+
+
+def confined(path: Path) -> Path:
+    """``path`` resolved, refused unless it lies under an allowed directory.
+
+    As in ``tools/pr_class_replay.py``: a CLI path must resolve inside Core's
+    checkout, the working directory, the runner's temp directory or the system
+    temp directory. A path that escapes them is refused, never followed.
+    """
+    resolved = Path(os.path.realpath(path))
+    roots = [CORE, Path.cwd(), Path(tempfile.gettempdir())]
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if runner_temp:
+        roots.append(Path(runner_temp))
+    for root in roots:
+        base = Path(os.path.realpath(root))
+        if resolved == base or resolved.is_relative_to(base):
+            return resolved
+    raise CorpusError(f"{path} is outside Core, the working and temp directories")
+
+
 def load(path: Path) -> Corpus:
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(confined(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise CorpusError(f"{path}: {error}") from error
     return parse(document)

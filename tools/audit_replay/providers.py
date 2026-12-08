@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .corpus import confined
+
 PROVIDERS_SCHEMA = "l9.audit-replay-providers.v1"
 FIXTURES_SCHEMA = "l9.audit-replay-fixtures.v1"
 
@@ -90,7 +92,7 @@ class Provider(Protocol):
 
 
 def load_configs(path: Path) -> dict[str, ProviderConfig]:
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(confined(path).read_text(encoding="utf-8"))
     if not isinstance(document, dict) or document.get("schema") != PROVIDERS_SCHEMA:
         raise ProviderError(f"{path}: schema must be {PROVIDERS_SCHEMA}")
     configs = {}
@@ -147,7 +149,7 @@ class FixtureProvider:
 def load_fixtures(
     path: Path, configs: dict[str, ProviderConfig]
 ) -> dict[str, Provider]:
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(confined(path).read_text(encoding="utf-8"))
     if not isinstance(document, dict) or document.get("schema") != FIXTURES_SCHEMA:
         raise ProviderError(f"{path}: schema must be {FIXTURES_SCHEMA}")
     responses = document["responses"]

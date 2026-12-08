@@ -26,7 +26,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = "audit_replay"
 
-from .corpus import Case, Corpus, CorpusError, load  # noqa: E402
+from .corpus import FULL_SHA, Case, Corpus, CorpusError, confined, load  # noqa: E402
 from .providers import (  # noqa: E402
     LiveChatProvider,
     Provider,
@@ -104,8 +104,12 @@ def _diff(case: Case, checkouts: Mapping[str, Path]) -> str:
     root = checkouts.get(case.repository)
     if root is None:
         return ""
+    for sha in (case.base_sha, case.audited_head):
+        if not FULL_SHA.fullmatch(sha):
+            raise CorpusError(f"{case.id}: {sha!r} is not a full commit sha")
+    revision_range = f"{case.base_sha}...{case.audited_head}"
     return subprocess.run(
-        ["git", "-C", str(root), "diff", f"{case.base_sha}...{case.audited_head}"],
+        ["git", "-C", str(confined(root)), "diff", "--end-of-options", revision_range],
         check=True,
         capture_output=True,
         text=True,
@@ -205,7 +209,7 @@ def _checkouts(values: Sequence[str]) -> dict[str, Path]:
         repository, _, path = value.partition("=")
         if not path:
             raise ProviderError(f"--checkout {value!r} is not REPOSITORY=PATH")
-        result[repository] = Path(path)
+        result[repository] = confined(Path(path))
     return result
 
 
@@ -235,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             checkouts = {}
             providers = load_fixtures(args.fixtures, configs)
         rows = replay(corpus, providers, checkouts)
-    except (CorpusError, ProviderError, OSError, KeyError, ValueError) as error:
+    except (ProviderError, OSError, KeyError, ValueError) as error:
         print(f"audit-replay: {error}", file=sys.stderr)
         return 2
     mode_name = "live" if args.live else "dry-run"

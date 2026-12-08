@@ -168,6 +168,37 @@ class CorpusTests(unittest.TestCase):
         self._refused(lambda d: d["cases"].append(copy.deepcopy(d["cases"][0])))
 
 
+class ConfinementTests(unittest.TestCase):
+    def test_a_path_outside_the_allowed_roots_is_refused(self) -> None:
+        with self.assertRaises(corpus.CorpusError):
+            corpus.confined(Path("/etc/hostname"))
+        code, _, err = _run("--corpus", "/etc/hostname")
+        self.assertEqual(code, 2)
+        self.assertIn("outside Core", err)
+
+    def test_a_checkout_outside_the_allowed_roots_is_refused(self) -> None:
+        code, _, err = _run(
+            "--corpus", str(MANIFEST), "--live", "--checkout", "o/r=/etc"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("outside Core", err)
+
+    def test_diff_refuses_a_revision_that_is_not_a_full_sha(self) -> None:
+        case = corpus.load(MANIFEST).cases[0]
+        forged = corpus.Case(
+            id=case.id,
+            repository=case.repository,
+            pr=case.pr,
+            base_sha="--output=/tmp/x",
+            audited_head=case.audited_head,
+            verdict_url=case.verdict_url,
+            ci_wall_seconds=case.ci_wall_seconds,
+            findings=case.findings,
+        )
+        with self.assertRaises(corpus.CorpusError):
+            replay._diff(forged, {case.repository: ROOT})
+
+
 class LiveModeTests(unittest.TestCase):
     def test_live_without_a_credential_is_blocked(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}

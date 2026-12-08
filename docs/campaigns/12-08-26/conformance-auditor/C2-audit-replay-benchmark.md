@@ -89,7 +89,10 @@ rank providers.
 | Mistral | `api.mistral.ai` (`/v1/chat/completions`) | `MISTRAL_API_KEY` | `mistral-large-latest` (id not verified) | $0.5 / $1.5 (pricing-page FAQ example; not verified per model) |
 
 Also needed: a checkout of each case repository holding its base and head
-(`--checkout Quantum-L9/Cursor-Governance=<path>`). Budget: at the seeded size
+(`--checkout Quantum-L9/Cursor-Governance=<path>`). As in
+`tools/pr_class_replay.py`, every CLI path, the checkout included, must
+resolve under Core's checkout, the working directory or a temp directory, and
+the `git diff` call takes only full 40-hex revisions after `--end-of-options`. Budget: at the seeded size
 and the fixture token counts, under $0.10 per provider per run; a run is
 bounded by `max_diff_chars` per case. DeepSeek's Authorization header format
 is not stated on the page read; `Bearer` (OpenAI format, as Mistral documents)
