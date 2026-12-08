@@ -2552,3 +2552,32 @@ whose compact canary this render needs.
   Baseline Analyze times: 14m24s (CG#1600), 11m54s (#1555), 10m17s (#1557).
 - **Rollback:** revert. Alternatively, run the same procedure back to
   `6209f25` and re-render the canary.
+
+## 64. Every Analyze job uploads a receipt (2026-12-08) — campaign ci-core-analyze-01 CORE-RECEIPT, #447
+
+`Analyze (central Core)` ends with `Write the Analyze receipt` and `Upload the
+Analyze receipt`. Both run with `if: always()` and fail closed. They upload
+`l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>`, which holds
+`l9.core-analyze-receipt/v1` (`.l9/core-analyze-receipt.schema.json`,
+`tools/analyze_receipt.py`) and the raw report. Consumer: Quantum-L9/.github#333
+(D7). Details are in `docs/analyze-receipt.md`.
+
+- **Counts come only from structured runner output.**
+  `run-repository-verification` loads the `l9_analyze_report` pytest plugin
+  into the final test phase. It uses `PYTEST_PLUGINS`; the test scope keeps
+  `PYTEST_ADDOPTS`. The plugin writes one JSON line per pytest session, and
+  the phase's scope decision goes to `test-scope.json`. Without that report
+  the receipt's counts are `unknown` with the reason.
+- **Unchanged:**
+  - no option a phase runs with, and no verdict, budget or scope rule;
+  - the expense judge;
+  - the required check's name;
+  - which checks are required.
+
+  A consumer whose pytest cannot load the plugin runs the phase again without
+  it, and that run decides.
+- **Activation:** the receipt steps are live with this change. The structured
+  report needs the next §16 pin advance, because `run-repository-verification`
+  is pinned by `CORE_ACTIONS_PIN`. Until then the receipts say
+  `counts: unknown — no structured report`.
+- **Retention:** 90 days. Longer resolution for D7 is an operator item.

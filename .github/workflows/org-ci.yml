@@ -3261,3 +3261,68 @@ jobs:
                       stream.write(line + "\n")
               print(line)
           PY
+
+      # CORE-RECEIPT (l9-ci-core#447, docs/analyze-receipt.md): one immutable,
+      # machine-readable receipt per Analyze job, so a run is bound to the
+      # revision, suite and counts it tested without its log. It runs last and
+      # always, success or failure. Counts come only from the structured pytest
+      # report run-repository-verification writes in RUNNER_TEMP; without one
+      # they are `unknown` with the reason. The writer always writes a receipt
+      # and exits 0; the step fails (closed, with ::error) only when Core at
+      # the workflow's revision cannot be fetched, which the expense judge
+      # needs as well, and the upload fails the job only when GitHub refuses it.
+      - id: receipt
+        name: Write the Analyze receipt
+        if: always()
+        env:
+          CORE_SHA: ${{ github.workflow_sha }}
+          RECEIPT_REPOSITORY: ${{ github.repository }}
+          RECEIPT_REVISION: ${{ github.sha }}
+          RECEIPT_WORKSPACE: ${{ github.workspace }}
+          RECEIPT_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+          RECEIPT_CLASS: ${{ steps.pr_class.outputs.class }}
+          RECEIPT_CLASS_MODE: ${{ steps.pr_class.outputs.mode }}
+          RECEIPT_JOB_STATUS: ${{ job.status }}
+          RECEIPT_VERIFY_STATUS: ${{ steps.repository_verify.outputs.status }}
+          RECEIPT_VERIFY_OUTCOME: ${{ steps.repository_verify.outcome }}
+          RECEIPT_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
+          RECEIPT_VERIFY_FAILURE: ${{ steps.repository_verify.outputs.failure-kind }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/l9-analyze-receipt"
+          rm -rf "${out}"
+          case "${CORE_SHA}" in
+            *[!0-9a-f]* | "")
+              echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
+              exit 1
+              ;;
+          esac
+          if [ "${#CORE_SHA}" -ne 40 ]; then
+            echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
+            exit 1
+          fi
+          # The writer is Core's, at the revision of the workflow that ran, as
+          # the expense judge fetches its own module.
+          core="${RUNNER_TEMP}/l9-ci-core-receipt"
+          rm -rf "${core}"
+          git init -q "${core}"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          if ! git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}"; then
+            echo "::error title=Analyze receipt::Core ${CORE_SHA} could not be fetched; no receipt" >&2
+            exit 1
+          fi
+          git -C "${core}" checkout -q --detach FETCH_HEAD
+          python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
+
+      - name: Upload the Analyze receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # Deterministic, one per job and attempt: l9-core-analyze-receipt-
+          # <run_id>-<run_attempt>-<matrix_id>. The matrix id keeps the
+          # promotion canary's legs, which share one run, apart.
+          name: l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.runtime.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-analyze-receipt/
+          if-no-files-found: error
+          # The longest GitHub keeps an artifact (docs/analyze-receipt.md).
+          retention-days: 90

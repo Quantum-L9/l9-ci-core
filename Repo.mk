@@ -90,6 +90,9 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_nightly_apply.py \
 	tests/tools/test_pr_test_scope.py \
 	tests/actions/test_repository_verification_test_scope.py \
+	tests/actions/test_repository_verification_receipt_report.py \
+	tests/tools/test_analyze_receipt.py \
+	tests/workflows/test_analyze_receipt_workflow.py \
 	tests/workflows/test_nightly_full_suite.py \
 	tests/workflows/test_org_ci_toolchain_drift_report.py \
 	tests/workflows/test_signal_law_conformance.py \

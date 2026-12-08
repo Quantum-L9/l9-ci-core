@@ -54,6 +54,8 @@ Classes:
 | Save apt package archives | PLUMBING | |
 | Write central CI summary | PLUMBING | |
 | Report toolchain alignment drift (advisory) | HOUSEKEEPING | One `::warning` per drifting declaration and a summary line; runs with `always()` and has no failing exit (#302) |
+| Write the Analyze receipt | PLUMBING | Records the run (CORE-RECEIPT, #447, docs/analyze-receipt.md); runs with `always()`, writes a receipt in every case (counts `unknown` with a reason when there is no structured report) and fails only when Core at `github.workflow_sha` cannot be fetched, as the expense judge would |
+| Upload the Analyze receipt | PLUMBING | Uploads that receipt with `always()`; a receipt that cannot be uploaded fails the job (fail closed) |
 | Enforce repository verification | BLOCKING_CORRECTNESS | See the repository verification table |
 
 ## Repository verification (`run-repository-verification`)
