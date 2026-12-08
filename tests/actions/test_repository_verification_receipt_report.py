@@ -540,8 +540,14 @@ class RealPytestTests(ReportedPhaseCase):
         self.assertNotIn("test_suite.py::test_deselected", line["items"])
         self.assertEqual(len(line["items"]), line["selected"])
         self.assertEqual(self.workspace.resolve(), Path(line["rootdir"]).resolve())
+        # The nested pytest with its own PYTHONPATH passed: the plugin was gone
+        # from the environment it inherited, and the run stayed reported.
+        self.assertIn(
+            "test_suite.py::test_a_nested_pytest_with_its_own_pythonpath_runs",
+            line["items"],
+        )
         self.assertEqual(
-            (5, 1, 2, 1, 1, 1),
+            (6, 1, 3, 1, 1, 1),
             tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")),
         )  # fmt: skip
         self.assertEqual("plugin", record["report"])
