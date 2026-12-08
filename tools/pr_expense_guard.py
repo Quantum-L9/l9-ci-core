@@ -28,6 +28,15 @@ cannot read, and a ``test-fast`` phase make-v2 does not define keep their
 verdicts, and every failing status outranks ``BUDGETED_FULL``. An invalid
 budget is ``UNKNOWN_SCRIPT`` naming the value. With no field the judge's
 output is unchanged.
+
+Scoped repositories (CI-LAT-2, CTO answer A-CL-004). The budget's meaning is
+keyed on the repository's mode in Core's ``.l9/pr-test-scope.json`` (read
+beside this module; the repository is ``GITHUB_REPOSITORY``). ``off``,
+``shadow`` and an unlisted repository keep the meaning above. In a repository
+Core has ``on``, the required workflow bounds only a scoped run by the budget
+and runs every full selection without it, so the budget waives nothing: the
+phase is judged exactly as with no field. A policy the judge cannot read
+waives nothing either.
 """
 
 from __future__ import annotations
@@ -52,6 +61,11 @@ PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group", "me
 # the two values.
 PR_TEST_BUDGET_CEILING_SECONDS = 120
 _BUDGET_KEY = "pr_test_budget_seconds"
+# CI-LAT-2: Core's pull-request scope policy, beside this module in the Core
+# checkout the required workflow runs it from.
+SCOPE_POLICY = Path(__file__).resolve().parents[1] / ".l9" / "pr-test-scope.json"
+_SCOPE_SCHEMA = "l9.pr-test-scope/v1"
+_SCOPE_MODES = frozenset({"off", "shadow", "on"})
 _PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
 _PYTEST_COMMANDS = frozenset({"pytest", "py.test"})
 # How the judge words code that leaves the revision ("escapes", always kept
@@ -2826,12 +2840,58 @@ def required_test_budget(root: Path) -> tuple[int | None, _Hit | None]:
     )
 
 
+def scope_mode(repository: str, policy: Path | None = None) -> str | None:
+    """The repository's mode in Core's scope policy; ``None`` when unreadable.
+
+    The shape is checked as strictly as the required workflow checks it
+    (``run-repository-verification`` ``test_scope_mode``). An unlisted
+    repository, an empty identity and a set kill switch are ``off``.
+    """
+
+    path = SCOPE_POLICY if policy is None else policy
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"schema", "kill_switch", "repositories"}
+        or data["schema"] != _SCOPE_SCHEMA
+        or not isinstance(data["kill_switch"], bool)
+        or not isinstance(data["repositories"], dict)
+    ):
+        return None
+    mode = "off"
+    for name, entry in data["repositories"].items():
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"mode"}
+            or entry["mode"] not in _SCOPE_MODES
+        ):
+            return None
+        if repository and name.casefold() == repository.casefold():
+            mode = str(entry["mode"])
+    return "off" if data["kill_switch"] else mode
+
+
+def budget_waives(repository: str) -> bool:
+    """Whether a declared budget may replace the phase's findings (CI-LAT-2)."""
+
+    return scope_mode(repository) in {"off", "shadow"}
+
+
 def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
     makefile = root / "Makefile"
     if not makefile.is_file():
         return
     phase = required_test_phase(root)
     budget, invalid = required_test_budget(root)
+    if budget is not None and not budget_waives(
+        os.environ.get("GITHUB_REPOSITORY", "").strip()
+    ):
+        # CI-LAT-2: a scoped repository's budget bounds only a scoped run; a
+        # full selection runs unbudgeted, so it must be judged on its own.
+        budget = None
     if invalid is not None:
         hits.append(invalid)
     try:

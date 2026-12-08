@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import yaml
@@ -2890,3 +2891,163 @@ class BudgetStillRefusesOutsideCode(_Tree):
                 self.refused_phase(
                     shape, "UNKNOWN_SCRIPT fetch-and-execute escapes the revision"
                 )
+
+
+class ScopedRepositoryBudgetTests(unittest.TestCase):
+    """CI-LAT-2 (CTO answer A-CL-004): the budget waiver is keyed on scope mode.
+
+    ``off``, ``shadow`` and an unlisted repository keep L1's meaning: a budget
+    turns the required phase into one ``BUDGETED_FULL``. In a repository Core's
+    ``.l9/pr-test-scope.json`` has ``on``, the required workflow bounds only a
+    scoped run by the budget and runs every full selection without it, so the
+    budget waives nothing and the phase is judged as with no field. A policy
+    the judge cannot read waives nothing either.
+    """
+
+    REPOSITORY = "Quantum-L9/Consumer"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.temp = Path(tmp.name)
+        self.root = self.temp / "repo"
+        self.root.mkdir()
+        self.policy = self.temp / "pr-test-scope.json"
+        patcher = unittest.mock.patch.object(guard, "SCOPE_POLICY", self.policy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        env = unittest.mock.patch.dict(
+            os.environ, {"GITHUB_REPOSITORY": self.REPOSITORY}
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def set_policy(self, mode: str | None, *, kill: bool = False) -> None:
+        repositories = {} if mode is None else {self.REPOSITORY: {"mode": mode}}
+        self.policy.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": kill,
+                    "repositories": repositories,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_github_recorded_baseline_off_is_unchanged(self) -> None:
+        """`.github` at bd4f713a, budget 60, scope off: BUDGETED_FULL as before."""
+        for mode, kill in (
+            (None, False),
+            ("off", False),
+            ("shadow", False),
+            ("on", True),
+        ):
+            with self.subTest(mode=mode, kill=kill):
+                self.set_policy(mode, kill=kill)
+                root = self.temp / f"github-{mode}-{kill}"
+                root.mkdir()
+                _github_shape(root, 60)
+                decision = judge(root)
+                self.assertEqual("BUDGETED_FULL", decision.status, decision)
+                self.assertEqual("budgeted:test:60s", decision.selected_suite)
+                self.assertEqual(0, decision.exit_code)
+
+    def test_on_waives_nothing_the_phase_is_judged_as_without_a_budget(self) -> None:
+        self.set_policy("on")
+        for shape in (_github_shape, _v2_unclassified, _whole_pytest, _v2_bounded):
+            with self.subTest(shape=shape.__name__):
+                root = self.temp / f"on-{shape.__name__}"
+                root.mkdir()
+                shape(root, 60)
+                decision = judge(root)
+                other = self.temp / f"none-{shape.__name__}"
+                other.mkdir()
+                shape(other)
+                expected = judge(other)
+                self.assertNotEqual("BUDGETED_FULL", decision.status, decision)
+                self.assertEqual(expected.status, decision.status)
+                self.assertEqual(expected.exit_code, decision.exit_code)
+                self.assertEqual(expected.selected_suite, decision.selected_suite)
+
+    def test_on_with_a_literal_bounded_phase_stays_bounded_fast(self) -> None:
+        self.set_policy("on")
+        _v2_bounded(self.root, 60)
+        decision = judge(self.root)
+        self.assertEqual("BOUNDED_FAST", decision.status, decision)
+        self.assertEqual(0, decision.exit_code)
+
+    def test_on_with_an_unclassified_phase_blocks(self) -> None:
+        self.set_policy("on")
+        _v2_unclassified(self.root, 60)
+        decision = judge(self.root)
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision)
+        self.assertEqual(1, decision.exit_code)
+
+    def test_an_invalid_budget_is_still_named_in_on(self) -> None:
+        self.set_policy("on")
+        _github_shape(self.root, 121)
+        decision = judge(self.root)
+        self.assertEqual(1, decision.exit_code)
+        self.assertTrue(
+            any("must be an integer from 1 to" in line for line in decision.findings),
+            decision.findings,
+        )
+
+    def test_an_unreadable_or_malformed_policy_waives_nothing(self) -> None:
+        for text in ("{", json.dumps({"schema": "x"}), json.dumps([])):
+            with self.subTest(text=text):
+                self.policy.write_text(text, encoding="utf-8")
+                root = self.temp / f"bad-{abs(hash(text))}"
+                root.mkdir()
+                _github_shape(root, 60)
+                self.assertEqual("UNKNOWN_SCRIPT", judge(root).status)
+        self.policy.unlink()
+        _github_shape(self.root, 60)
+        self.assertEqual("UNKNOWN_SCRIPT", judge(self.root).status)
+
+    def test_an_unlisted_or_empty_repository_is_off(self) -> None:
+        self.set_policy("on")
+        for repository in ("Quantum-L9/Other", ""):
+            with self.subTest(repository=repository):
+                os.environ["GITHUB_REPOSITORY"] = repository
+                root = self.temp / f"unlisted-{repository.replace('/', '-')}"
+                root.mkdir()
+                _github_shape(root, 60)
+                self.assertEqual("BUDGETED_FULL", judge(root).status)
+
+    def test_repository_identity_matches_case_insensitively(self) -> None:
+        self.set_policy("on")
+        os.environ["GITHUB_REPOSITORY"] = self.REPOSITORY.upper()
+        _github_shape(self.root, 60)
+        self.assertNotEqual("BUDGETED_FULL", judge(self.root).status)
+
+    def test_every_judged_event_follows_the_mode(self) -> None:
+        for event in ("pull_request", "merge", "push"):
+            for mode, expected in (("off", "BUDGETED_FULL"), ("on", "UNKNOWN_SCRIPT")):
+                with self.subTest(event=event, mode=mode):
+                    self.set_policy(mode)
+                    root = self.temp / f"event-{event}-{mode}"
+                    root.mkdir()
+                    _github_shape(root, 60)
+                    self.assertEqual(expected, judge(root, event=event).status)
+
+    def test_shipped_policy_reads_and_core_itself_is_off(self) -> None:
+        shipped = ROOT / ".l9" / "pr-test-scope.json"
+        beside = (
+            Path(guard.__file__).resolve().parents[1] / ".l9" / "pr-test-scope.json"
+        )
+        self.assertEqual(shipped.resolve(), beside)
+        self.assertEqual("off", guard.scope_mode("Quantum-L9/l9-ci-core", shipped))
+        self.assertEqual("off", guard.scope_mode("Quantum-L9/.github", shipped))
+        self.assertIn(
+            guard.scope_mode("Quantum-L9/Cursor-Governance", shipped),
+            {"on", "shadow", "off"},
+        )
+
+    def test_standalone_judge_without_identity_keeps_l1(self) -> None:
+        """The module as org-ci runs it, shipped policy, no GITHUB_REPOSITORY."""
+        _github_shape(self.root, 60)
+        completed = _run_guard(self.root)
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertTrue(completed.stdout.startswith("BUDGETED_FULL\n"))

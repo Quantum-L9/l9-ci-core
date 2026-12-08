@@ -913,16 +913,17 @@ def budgeted_phase(facade: str, event_name: str) -> str | None:
     return phase
 
 
-# PR-TEST-SCOPE (docs/pr-test-scope.md): on a pull_request only, the final test
-# phase runs the consumer's pytest on the test files the change can affect,
-# without coverage, through PYTEST_ADDOPTS. Core decides per repository in
-# .l9/pr-test-scope.json (off | shadow | on; unlisted is off). Every error is
+# PR-TEST-SCOPE (docs/pr-test-scope.md): on a pull_request or merge_group, the
+# final test phase runs the consumer's pytest on the test files the change can
+# affect, without coverage, through PYTEST_ADDOPTS. A merge group's change is its
+# own range, merge_group.base_sha..HEAD (CI-LAT-2). Core decides per repository
+# in .l9/pr-test-scope.json (off | shadow | on; unlisted is off). Every error is
 # the whole phase, unchanged.
 TEST_SCOPE_POLICY = CORE_ROOT / ".l9" / "pr-test-scope.json"
 TEST_SCOPE_TOOL = CORE_TOOLS / "pr_test_scope.py"
 TEST_SCOPE_SCHEMA = "l9.pr-test-scope/v1"
 TEST_SCOPE_MODES = frozenset({"off", "shadow", "on"})
-TEST_SCOPE_EVENTS = frozenset({"pull_request"})
+TEST_SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
 TEST_SCOPE_TIMEOUT_SECONDS = 180
 TEST_SCOPE_ENV = "PYTEST_ADDOPTS"
 #: A scoped phase that failed with one of these in its tail failed because of
@@ -1007,12 +1008,90 @@ def pull_request_base(environ: MutableMapping[str, str]) -> str:
     return sha
 
 
+def merge_group_base(environ: MutableMapping[str, str]) -> str:
+    """The merge group's base revision from the runner's event payload.
+
+    ``merge_group.base_sha`` is the target branch tip the group was built on,
+    so ``base..HEAD`` is every queued pull request's change together.
+    """
+
+    try:
+        payload = json.loads(
+            Path(environ.get("GITHUB_EVENT_PATH", "")).read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ScopeUnavailable(f"the event payload is unreadable: {error}") from error
+    group = payload.get("merge_group") if isinstance(payload, dict) else None
+    sha = group.get("base_sha") if isinstance(group, dict) else None
+    if not isinstance(sha, str) or not _FULL_SHA.match(sha):
+        raise ScopeUnavailable("the event payload carries no merge group base")
+    return sha
+
+
+def scope_base(event: str, environ: MutableMapping[str, str]) -> str:
+    """The base revision the scope diffs against, for a scoped event."""
+
+    if event == "merge_group":
+        return merge_group_base(environ)
+    return pull_request_base(environ)
+
+
+#: Where org-ci's "Judge pull-request test expense" step, earlier in the same
+#: job, checks Core out at ``workflow_sha``. The judge reads the scope policy
+#: from this checkout, not from this pinned action (CI-LAT-2, R-CL-007).
+JUDGE_CORE_DIRECTORY = "l9-ci-core-expense-guard"
+
+
+def budget_scope_mode(repository: str) -> str:
+    """The scope mode a declared budget is keyed on (CI-LAT-2, A-CL-004).
+
+    ``on``: the budget bounds only a scoped run. Anything else, an unreadable
+    policy included, keeps L1's meaning: the budget bounds the required phase
+    on every judged event. An unreadable policy therefore keeps the time bound
+    rather than dropping it.
+    """
+
+    try:
+        return test_scope_mode(repository)
+    except ScopeUnavailable:
+        return "off"
+
+
+def judge_scope_on(environ: MutableMapping[str, str]) -> bool:
+    """Whether the expense judge's own policy reading is positively ``on``.
+
+    The judge reads ``.l9/pr-test-scope.json`` from its Core checkout at
+    ``workflow_sha`` for ``GITHUB_REPOSITORY``; this action reads its pinned
+    copy, which can disagree. Only when the judge's file is present and says
+    ``on`` (with no kill switch) for the identity the judge used did the judge
+    grant no ``BUDGETED_FULL`` waiver, so only then may a full run drop the
+    budget. Anything that cannot be established keeps the budget: a
+    disagreement can time a full run out loudly, never pass it unbounded
+    (R-CL-007).
+    """
+
+    temp = environ.get("RUNNER_TEMP", "").strip()
+    identity = environ.get("GITHUB_REPOSITORY", "").strip()
+    if not temp or not identity:
+        return False
+    policy = Path(temp) / JUDGE_CORE_DIRECTORY / ".l9" / "pr-test-scope.json"
+    if not policy.is_file():
+        return False
+    try:
+        return test_scope_mode(identity, policy) == "on"
+    except ScopeUnavailable:
+        return False
+
+
 def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
     """Run ``tools/pr_test_scope.py`` against the checked-out revision.
 
     The head is the workspace HEAD: on a pull request that is GitHub's merge
     commit, whose first parent is the base, so ``base...HEAD`` is exactly the
-    change even in the two-commit checkout org-ci makes.
+    change even in the two-commit checkout org-ci makes. On a merge group it is
+    the group's commit; org-ci fetches ``merge_group.base_sha`` beside it, and
+    the tool's tree diff ``base..HEAD`` is the group's whole change. A base
+    that is not local is the full phase.
     """
 
     try:
@@ -1068,8 +1147,8 @@ def plan_test_scope(
 
     ``action`` is ``full`` (run the phase as before), ``scoped`` (run it with
     ``addopts`` as PYTEST_ADDOPTS) or ``none`` (skip it: no affected test).
-    Only a ``pull_request`` in a repository Core has ``on`` can return
-    anything but ``full``; ``shadow`` reports what ``on`` would do.
+    Only a ``pull_request`` or ``merge_group`` in a repository Core has ``on``
+    can return anything but ``full``; ``shadow`` reports what ``on`` would do.
     """
 
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
@@ -1079,7 +1158,7 @@ def plan_test_scope(
         mode = test_scope_mode(repository)
         if mode == "off":
             return "full", ""
-        decision = compute_test_scope(workspace, pull_request_base(environ))
+        decision = compute_test_scope(workspace, scope_base(event, environ))
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
         return "full", ""
@@ -1140,6 +1219,8 @@ def run_test_phase(
     workspace: Path,
     budget: int | None,
     scope: tuple[str, str],
+    *,
+    budget_scoped_only: bool = False,
 ) -> None:
     """The final test phase, scoped when ``scope`` says so.
 
@@ -1147,14 +1228,19 @@ def run_test_phase(
     again unscoped, and that run's result is the phase's. Any other failure of
     the scoped run is the phase's failure: those tests are affected by the
     change and failed.
+
+    With ``budget_scoped_only`` (a repository Core has ``on``, CI-LAT-2) the
+    budget bounds the scoped run alone; a full phase, and the unscoped rerun
+    after a misfire, run without it, so a fallback never times out.
     """
 
+    full_budget = None if budget_scoped_only else budget
     action, addopts = scope
     if action == "none":
         print(f"phase {phase} skipped: scope: no affected tests", flush=True)
         return
     if action != "scoped":
-        run_phase(phase, argv, workspace, budget=budget)
+        run_phase(phase, argv, workspace, budget=full_budget)
         return
     try:
         with _phase_environment(TEST_SCOPE_ENV, addopts):
@@ -1166,7 +1252,7 @@ def run_test_phase(
             f"pr-test-scope: the scoped {phase} failed because of the scope; "
             "running the full test phase"
         )
-        run_phase(phase, argv, workspace, budget=budget)
+        run_phase(phase, argv, workspace, budget=full_budget)
 
 
 def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) -> None:
@@ -1184,19 +1270,31 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
 
     materialize_inherited(workspace)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name)
+    # CI-LAT-2 (A-CL-004, R-CL-007): a budget bounds only a scoped run when both
+    # this action's policy and the judge's own reading are `on`; otherwise every
+    # run keeps it (L1), so no judge waiver ever meets an unbudgeted full run.
+    scoped_only = (
+        budget is not None
+        and budget_scope_mode(repository) == "on"
+        and judge_scope_on(os.environ)
+    )
     phases = v2_run_phases(facade, event_name)
     for phase in phases:
         argv = ["make", phase]
         phase_budget = budget if phase == bounded else None
         if phase == phases[-1]:
-            scope = plan_test_scope(
-                workspace,
-                os.environ.get("L9_REPOSITORY_IDENTITY", "").strip(),
-                os.environ,
-            )
+            scope = plan_test_scope(workspace, repository, os.environ)
             print("+", " ".join(argv), flush=True)
-            run_test_phase(phase, argv, workspace, phase_budget, scope)
+            run_test_phase(
+                phase,
+                argv,
+                workspace,
+                phase_budget,
+                scope,
+                budget_scoped_only=scoped_only,
+            )
             continue
         print("+", " ".join(argv), flush=True)
         run_phase(phase, argv, workspace, budget=phase_budget)

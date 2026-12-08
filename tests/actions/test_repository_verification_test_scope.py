@@ -1,10 +1,14 @@
 """PR-TEST-SCOPE wiring in repository verification (``run.py``).
 
-On a ``pull_request`` only, for a repository Core's ``.l9/pr-test-scope.json``
-has ``on``, the final test phase runs with ``PYTEST_ADDOPTS`` naming the scope
-tool's argsfile, or is skipped when no test is affected. ``shadow`` reports
-and changes nothing; ``off``, an unlisted repository, every other event and
-every error run the phase exactly as before.
+On a ``pull_request`` or ``merge_group`` (CI-LAT-2), for a repository Core's
+``.l9/pr-test-scope.json`` has ``on``, the final test phase runs with
+``PYTEST_ADDOPTS`` naming the scope tool's argsfile, or is skipped when no test
+is affected. A merge group's base is ``merge_group.base_sha``. ``shadow``
+reports and changes nothing; ``off``, an unlisted repository, every other event
+and every error run the phase exactly as before.
+
+A declared budget (CI-LAT-2, CTO answer A-CL-004): in a repository Core has
+``on`` it bounds only a scoped run; ``off`` and ``shadow`` keep L1's meaning.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
 POLICY = ROOT / ".l9" / "pr-test-scope.json"
 REPOSITORY = "Quantum-L9/Consumer"
 BASE = "b" * 40
+GROUP_BASE = "c" * 40
 
 
 def _load_runner():
@@ -60,6 +65,7 @@ class ScopeWiringCase(unittest.TestCase):
         self.policy = self.temp / "pr-test-scope.json"
         self.set_policy("on")
         self.calls: list[tuple[str, str | None]] = []
+        self.budgets: list[tuple[str, int | None]] = []
         self.tool_calls: list[list[str]] = []
         self.decision: dict[str, object] = self.scoped()
         self.failures: list[Exception] = []
@@ -113,6 +119,7 @@ class ScopeWiringCase(unittest.TestCase):
 
     def fake_phase(self, phase, argv, workspace, budget=None) -> None:
         self.calls.append((phase, os.environ.get("PYTEST_ADDOPTS")))
+        self.budgets.append((phase, budget))
         if self.failures and phase == argv[-1] and phase.startswith("test"):
             raise self.failures.pop(0)
 
@@ -122,8 +129,16 @@ class ScopeWiringCase(unittest.TestCase):
             raise self.decision
         return subprocess.CompletedProcess(argv, 0, json.dumps(self.decision), "")
 
-    def run_v2(self, facade: str = "make-v2") -> None:
-        runner.run_v2(self.workspace, facade)
+    def run_v2(self, facade: str = "make-v2", budget: int | None = None) -> None:
+        runner.run_v2(self.workspace, facade, budget)
+
+    def as_merge_group(self, base: object = GROUP_BASE) -> None:
+        os.environ["GITHUB_EVENT_NAME"] = "merge_group"
+        group = {} if base is None else {"base_sha": base, "head_sha": "d" * 40}
+        self.event.write_text(json.dumps({"merge_group": group}), encoding="utf-8")
+
+    def _final_budgets(self) -> list[int | None]:
+        return [b for phase, b in self.budgets if phase.startswith("test")]
 
     def summary_text(self) -> str:
         return self.summary.read_text(encoding="utf-8")
@@ -239,7 +254,7 @@ class ScopeNotAppliedTests(ScopeWiringCase):
                 self.assertEqual("", self.summary_text())
 
     def test_other_events_are_never_scoped(self) -> None:
-        for event in ("merge_group", "push", "schedule", "workflow_dispatch"):
+        for event in ("push", "schedule", "workflow_dispatch"):
             with self.subTest(event=event):
                 self.calls.clear()
                 os.environ["GITHUB_EVENT_NAME"] = event
@@ -299,6 +314,279 @@ class ScopeNotAppliedTests(ScopeWiringCase):
         self.assert_unchanged()
 
 
+class MergeGroupScopeTests(ScopeWiringCase):
+    """CI-LAT-2: a merge group is scoped by its own range, base_sha..HEAD."""
+
+    def test_a_readable_range_scopes_by_the_group_base(self) -> None:
+        self.as_merge_group()
+        self.run_v2()
+        self.assertEqual(("test-fast", f"-x @{self.argsfile}"), self.calls[-1])
+        argv = self.tool_calls[0]
+        self.assertEqual(GROUP_BASE, argv[argv.index("--base") + 1])
+        self.assertEqual("HEAD", argv[argv.index("--head") + 1])
+        self.assertNotIn(BASE, argv)
+        self.assertIn("run 1 of 2 test file(s)", self.summary_text())
+
+    def test_no_affected_test_skips_the_group_phase(self) -> None:
+        self.as_merge_group()
+        self.decision = dict(self.scoped(), mode="none", selected=[], argsfile="")
+        self.run_v2()
+        self.assertEqual(["setup", "validate", "check"], [c[0] for c in self.calls])
+
+    def test_a_missing_or_malformed_base_is_the_full_phase(self) -> None:
+        for base in (None, "", "abc", "C" * 40, 7, "c" * 39):
+            with self.subTest(base=base):
+                self.calls.clear()
+                self.tool_calls.clear()
+                self.as_merge_group(base)
+                self.run_v2()
+                self.assertEqual(("test-fast", "-x"), self.calls[-1])
+                self.assertEqual([], self.tool_calls)
+        self.assertIn("no merge group base", self.summary_text())
+
+    def test_an_unreadable_payload_is_the_full_phase(self) -> None:
+        self.as_merge_group()
+        self.event.write_text("{", encoding="utf-8")
+        self.run_v2()
+        self.assertEqual(("test-fast", "-x"), self.calls[-1])
+        self.assertEqual([], self.tool_calls)
+
+    def test_a_pull_request_payload_is_not_a_merge_group_base(self) -> None:
+        os.environ["GITHUB_EVENT_NAME"] = "merge_group"
+        self.run_v2()  # the payload still carries only pull_request.base
+        self.assertEqual(("test-fast", "-x"), self.calls[-1])
+        self.assertEqual([], self.tool_calls)
+
+    def test_a_tool_failure_is_the_full_phase(self) -> None:
+        self.as_merge_group()
+        self.decision = OSError("no python")  # type: ignore[assignment]
+        self.run_v2()
+        self.assertEqual(("test-fast", "-x"), self.calls[-1])
+
+    def test_shadow_and_off_change_nothing_for_a_group(self) -> None:
+        for mode in ("shadow", "off"):
+            with self.subTest(mode=mode):
+                self.calls.clear()
+                self.set_policy(mode)
+                self.as_merge_group()
+                self.run_v2()
+                self.assertEqual(("test-fast", "-x"), self.calls[-1])
+
+    def test_pull_request_still_reads_only_its_own_base(self) -> None:
+        self.run_v2()
+        argv = self.tool_calls[0]
+        self.assertEqual(BASE, argv[argv.index("--base") + 1])
+
+
+class ScopedBudgetTests(ScopeWiringCase):
+    """CI-LAT-2 (A-CL-004): in an `on` repository the budget bounds only a scoped run.
+
+    Only when the expense judge's own policy reading (its Core checkout at
+    ``workflow_sha``, for ``GITHUB_REPOSITORY``) is also ``on`` (R-CL-007); the
+    cases without that evidence are in :class:`JudgeEvidenceBudgetTests`.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.judge_policy = (
+            self.temp / runner.JUDGE_CORE_DIRECTORY / ".l9" / "pr-test-scope.json"
+        )
+        self.judge_policy.parent.mkdir(parents=True)
+        self.set_judge_policy("on")
+        os.environ["GITHUB_REPOSITORY"] = REPOSITORY
+
+    def set_judge_policy(self, mode: str | None, *, kill: bool = False) -> None:
+        repositories = {} if mode is None else {REPOSITORY: {"mode": mode}}
+        self.judge_policy.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": kill,
+                    "repositories": repositories,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_on_a_scoped_pull_request_and_merge_group_run_under_the_budget(
+        self,
+    ) -> None:
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                self.budgets.clear()
+                if event == "merge_group":
+                    self.as_merge_group()
+                self.run_v2(budget=60)
+                self.assertEqual([60], self._final_budgets())
+                self.assertEqual([None, None, None], [b for _, b in self.budgets[:3]])
+
+    def test_on_a_full_fallback_runs_without_the_budget(self) -> None:
+        cases: list[object] = [
+            dict(self.scoped(), mode="full", argsfile="", reason="Makefile changed"),
+            OSError("no python"),
+        ]
+        for decision in cases:
+            with self.subTest(decision=repr(decision)[:30]):
+                self.budgets.clear()
+                self.decision = decision  # type: ignore[assignment]
+                self.run_v2(budget=60)
+                self.assertEqual([None], self._final_budgets())
+
+    def test_on_a_merge_group_without_a_base_runs_without_the_budget(self) -> None:
+        self.as_merge_group(None)
+        self.run_v2(budget=60)
+        self.assertEqual([None], self._final_budgets())
+
+    def test_on_the_rerun_after_a_misfire_runs_without_the_budget(self) -> None:
+        self.failures = [
+            runner.PhaseError(
+                "test-fast", ["make", "test-fast"], 5, ["no tests ran in 0.01s\n"]
+            )
+        ]
+        self.run_v2(budget=60)
+        self.assertEqual([60, None], self._final_budgets())
+
+    def test_on_a_scoped_overrun_fails_and_is_not_retried(self) -> None:
+        self.failures = [
+            runner.PhaseBudgetExceeded(
+                "test-fast", ["make", "test-fast"], 60, 61.0, ["no tests ran\n"]
+            )
+        ]
+        with self.assertRaises(runner.PhaseBudgetExceeded):
+            self.run_v2(budget=60)
+        self.assertEqual([60], self._final_budgets())
+
+    def test_on_push_schedule_and_dispatch_never_get_the_budget(self) -> None:
+        for event in ("push", "schedule", "workflow_dispatch"):
+            for facade in ("make-v2", "make-v1"):
+                with self.subTest(event=event, facade=facade):
+                    self.budgets.clear()
+                    os.environ["GITHUB_EVENT_NAME"] = event
+                    self.run_v2(facade, budget=60)
+                    self.assertEqual([None], self._final_budgets())
+                    self.assertEqual([], self.tool_calls)
+
+    def test_off_and_shadow_keep_l1_on_every_judged_event(self) -> None:
+        for mode in ("off", "shadow", None):
+            for event in ("pull_request", "merge_group", "push"):
+                with self.subTest(mode=mode, event=event):
+                    self.budgets.clear()
+                    self.set_policy(mode)
+                    os.environ["GITHUB_EVENT_NAME"] = event
+                    if event == "merge_group":
+                        self.as_merge_group()
+                    self.run_v2(budget=60)
+                    self.assertEqual([60], self._final_budgets())
+
+    def test_off_and_shadow_keep_l1_off_the_judged_events(self) -> None:
+        for mode in ("off", "shadow"):
+            with self.subTest(mode=mode):
+                self.budgets.clear()
+                self.set_policy(mode)
+                os.environ["GITHUB_EVENT_NAME"] = "schedule"
+                self.run_v2(budget=60)
+                self.assertEqual([None], self._final_budgets())  # make-v2 test
+                self.budgets.clear()
+                self.run_v2("make-v1", budget=60)
+                self.assertEqual([60], self._final_budgets())  # make-v1 test
+
+    def test_a_kill_switch_or_unreadable_policy_keeps_the_budget_everywhere(
+        self,
+    ) -> None:
+        self.set_policy("on", kill=True)
+        self.run_v2(budget=60)
+        self.assertEqual([60], self._final_budgets())
+        self.budgets.clear()
+        self.policy.write_text("{", encoding="utf-8")
+        os.environ["GITHUB_EVENT_NAME"] = "push"
+        self.run_v2(budget=60)
+        self.assertEqual([60], self._final_budgets())
+
+    def test_no_budget_is_never_invented(self) -> None:
+        for event in ("pull_request", "merge_group", "push"):
+            with self.subTest(event=event):
+                self.budgets.clear()
+                os.environ["GITHUB_EVENT_NAME"] = event
+                if event == "merge_group":
+                    self.as_merge_group()
+                self.run_v2()
+                self.assertTrue(all(b is None for _, b in self.budgets))
+
+
+class JudgeEvidenceBudgetTests(ScopedBudgetTests):
+    """R-CL-007: a full run drops the budget only on positive evidence.
+
+    Without the judge's own ``on`` reading, a full run in an ``on`` repository
+    keeps the declared budget: a disagreement can time it out, never pass it
+    unbounded.
+    """
+
+    def full_fallback_budgets(self) -> list[int | None]:
+        self.budgets.clear()
+        self.decision = dict(self.scoped(), mode="full", argsfile="", reason="x")
+        self.run_v2(budget=60)
+        return self._final_budgets()
+
+    def test_the_evidenced_case_drops_the_budget_for_a_full_run(self) -> None:
+        self.assertEqual([None], self.full_fallback_budgets())
+
+    def test_no_judge_checkout_keeps_the_budget(self) -> None:
+        self.judge_policy.unlink()
+        self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_a_judge_reading_other_than_on_keeps_the_budget(self) -> None:
+        for mode, kill in (
+            ("off", False),
+            ("shadow", False),
+            (None, False),
+            ("on", True),
+        ):
+            with self.subTest(mode=mode, kill=kill):
+                self.set_judge_policy(mode, kill=kill)
+                self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_an_unreadable_judge_policy_keeps_the_budget(self) -> None:
+        for text in ("{", "[]", json.dumps({"schema": "x"})):
+            with self.subTest(text=text):
+                self.judge_policy.write_text(text, encoding="utf-8")
+                self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_the_judges_identity_not_the_consumers_decides(self) -> None:
+        # A canary leg: the judge judged Core itself while the action verifies
+        # the consumer, so the consumer's `on` entry is not the judge's reading.
+        for identity in ("Quantum-L9/l9-ci-core", ""):
+            with self.subTest(identity=identity):
+                os.environ["GITHUB_REPOSITORY"] = identity
+                self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_no_runner_temp_keeps_the_budget(self) -> None:
+        del os.environ["RUNNER_TEMP"]
+        self.assertEqual([60], self.full_fallback_budgets())
+
+    def test_push_and_make_v1_schedule_keep_the_budget_without_evidence(self) -> None:
+        self.judge_policy.unlink()
+        for event, facade, expected in (
+            ("push", "make-v2", [60]),
+            ("push", "make-v1", [60]),
+            ("schedule", "make-v1", [60]),
+            ("schedule", "make-v2", [None]),
+        ):
+            with self.subTest(event=event, facade=facade):
+                self.budgets.clear()
+                os.environ["GITHUB_EVENT_NAME"] = event
+                self.run_v2(facade, budget=60)
+                self.assertEqual(expected, self._final_budgets())
+
+    def test_a_scoped_run_keeps_the_budget_either_way(self) -> None:
+        for present in (True, False):
+            with self.subTest(judge_checkout=present):
+                if not present:
+                    self.judge_policy.unlink()
+                self.budgets.clear()
+                self.run_v2(budget=60)
+                self.assertEqual([60], self._final_budgets())
+
+
 class ShippedPolicyTests(unittest.TestCase):
     def test_shipped_policy_is_valid_and_scopes_only_cursor_governance(self) -> None:
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
@@ -344,5 +632,149 @@ class RealToolTests(unittest.TestCase):
         self.assertTrue(str(decision["argsfile"]).startswith(tmp))
 
 
+class RealMergeGroupTests(unittest.TestCase):
+    """A shallow merge-group clone, as org-ci's Analyze checkout leaves it."""
+
+    def test_the_group_range_is_the_union_of_its_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = Path(tmp) / "origin"
+            (origin / "tests").mkdir(parents=True)
+            git(origin, "init", "-q", "-b", "main")
+            git(origin, "config", "user.email", "t@example.invalid")
+            git(origin, "config", "user.name", "t")
+            git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+            for name in ("a", "b", "c"):
+                (origin / f"{name}.py").write_text("X = 1\n", encoding="utf-8")
+                (origin / "tests" / f"test_{name}.py").write_text(
+                    f"import {name}\n\ndef test_x():\n    assert {name}.X\n",
+                    encoding="utf-8",
+                )
+            git(origin, "add", "-A")
+            git(origin, "commit", "-q", "-m", "base")
+            base = git(origin, "rev-parse", "HEAD")
+            # Two queued pull requests, then the group commit on top.
+            (origin / "a.py").write_text("X = 2\n", encoding="utf-8")
+            git(origin, "commit", "-q", "-am", "first entry")
+            (origin / "b.py").write_text("X = 3\n", encoding="utf-8")
+            git(origin, "commit", "-q", "-am", "second entry")
+            (origin / "docs").mkdir()
+            (origin / "docs" / "notes.md").write_text("group\n", encoding="utf-8")
+            git(origin, "add", "docs/notes.md")
+            git(origin, "commit", "-q", "-m", "group")
+            head = git(origin, "rev-parse", "HEAD")
+            clone = Path(tmp) / "consumer"
+            clone.mkdir()
+            git(clone, "init", "-q")
+            git(clone, "remote", "add", "origin", origin.as_uri())
+            git(clone, "fetch", "-q", "--depth=2", "origin", head)
+            git(clone, "checkout", "-q", "--detach", "FETCH_HEAD")
+            missing = subprocess.run(
+                ["git", "-C", str(clone), "cat-file", "-e", f"{base}^{{commit}}"],
+                check=False,
+            )
+            self.assertNotEqual(0, missing.returncode, "base is beyond depth 2")
+            with unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": tmp}):
+                unfetched = runner.compute_test_scope(clone, base)
+                git(clone, "fetch", "-q", "--depth=1", "origin", base)
+                decision = runner.compute_test_scope(clone, base)
+        # Without org-ci's base fetch the base is not local: the whole phase.
+        self.assertEqual("full", unfetched["mode"], unfetched["reason"])
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(["tests/test_a.py", "tests/test_b.py"], decision["selected"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- AUDITOR SECTION (lane CI-LAT-2; by the campaign auditor) -----------------
+# Builders never edit, move or delete anything from this marker to the end of
+# the file.
+#
+# Finding F1 (audited head 5d2b79d32e87b176688fe8466407052d29d756d8): the judge
+# reads Core's scope policy at ``workflow_sha`` and run.py reads it at the
+# pinned action, and the lane spec (CI-LAT-2 §3) claims that when the two
+# disagree "the result stays strict on both sides: no combination lets an
+# unbudgeted full run pass on a waiver". It does not hold. When the judge's
+# policy says ``off``, ``shadow``, unlisted or kill switch (for instance an
+# emergency rollback on Core main) while the pinned policy still says ``on``,
+# the judge waives the phase as BUDGETED_FULL and run.py runs the full
+# fallback with no budget: an unbounded, unjudged full selection passes.
+
+
+def _audit_load_guard():
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "l9_audit_pr_expense_guard", ROOT / "tools" / "pr_expense_guard.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_audit_guard = _audit_load_guard()
+
+
+def _audit_policy(path: Path, mode: str | None, *, kill: bool = False) -> None:
+    if mode == "unreadable":
+        path.write_text("{not json", encoding="utf-8")
+        return
+    repositories = {} if mode is None else {REPOSITORY: {"mode": mode}}
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "l9.pr-test-scope/v1",
+                "kill_switch": kill,
+                "repositories": repositories,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+class AuditPolicyDisagreementTests(ScopeWiringCase):
+    """F1: a waiver in the judge implies a budgeted full run in run.py."""
+
+    SIDES = (
+        ("off", False),
+        ("shadow", False),
+        (None, False),
+        ("on", True),
+        ("unreadable", False),
+        ("on", False),
+    )
+
+    def test_audit_f1_no_policy_pair_waives_an_unbudgeted_full_fallback(self) -> None:
+        judge_policy = self.temp / "judge-pr-test-scope.json"
+        for judge_mode, judge_kill in self.SIDES:
+            _audit_policy(judge_policy, judge_mode, kill=judge_kill)
+            with (
+                unittest.mock.patch.object(_audit_guard, "SCOPE_POLICY", judge_policy),
+                unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": REPOSITORY}),
+            ):
+                waives = _audit_guard.budget_waives(REPOSITORY)
+            if not waives:
+                continue
+            for action_mode, action_kill in self.SIDES:
+                with self.subTest(
+                    judge=(judge_mode, judge_kill), action=(action_mode, action_kill)
+                ):
+                    _audit_policy(self.policy, action_mode, kill=action_kill)
+                    self.budgets.clear()
+                    self.decision = dict(
+                        self.scoped(),
+                        mode="full",
+                        argsfile="",
+                        reason="Makefile changed",
+                    )
+                    self.run_v2(budget=60)
+                    self.assertNotIn(
+                        None,
+                        self._final_budgets(),
+                        "the judge waived the phase as BUDGETED_FULL while run.py "
+                        "ran the full selection without the budget",
+                    )

@@ -108,6 +108,14 @@ class RenderTests(unittest.TestCase):
         self.org_ci = (ROOT / pc.ORG_CI).read_text(encoding="utf-8")
         self.canary = (ROOT / pc.CANARY).read_text(encoding="utf-8")
 
+    def test_the_committed_canary_fits_githubs_workflow_file_limit(self) -> None:
+        # GitHub starts no run for a workflow file over 500 KB
+        # (docs.github.com/en/actions/reference/limits, "Workflow file size"):
+        # the push of a canary over it reports a failed run with no jobs, and
+        # the pull-request canary silently never runs (CI-LAT-2, l9-ci-core#439).
+        size = (ROOT / pc.CANARY).stat().st_size
+        self.assertLessEqual(size, 500 * 1024, f"{pc.CANARY} is {size} bytes")
+
     def test_the_committed_canary_is_the_render_of_org_ci(self) -> None:
         base = pc.embedded_base(self.canary)
         # The inlined security.yml is the one at org-ci.yml's pin, which the
@@ -372,19 +380,18 @@ class ConsumerEventTests(unittest.TestCase):
         )
 
     def test_org_ci_runs_its_own_event_and_carries_every_optional_anchor(self) -> None:
-        # The merge-group base belonged to the CENTRAL-DIFF baseline, which left
-        # with Semgrep (docs/semgrep-runs-nightly.md): only an older base leg carries it now.
+        # The merge-group base left analyze with the CENTRAL-DIFF baseline
+        # (docs/semgrep-runs-nightly.md) and came back with CI-LAT-2 (CTO answer
+        # A-CL-004): the Analyze checkout fetches it so a merge group's test
+        # phase is scoped by its own range. The canary empties it in every leg,
+        # so a leg never fetches it. Every optional anchor is present again.
         # The Biome job names its own merge-group base; it is inlined as a
         # sibling, whose event fields are emptied, so analyze's steps are what
         # the anchors are judged against.
-        retired = "${{ github.event.merge_group.base_sha }}"
         analyze = pc.analyze_steps(self.org_ci) + SCAN_TEXT
         for old, _ in pc.OPTIONAL_REPLACEMENTS:
             with self.subTest(anchor=old):
-                if old == retired:
-                    self.assertNotIn(old, analyze)
-                else:
-                    self.assertIn(old, analyze)
+                self.assertIn(old, analyze)
         data = yaml.safe_load(self.org_ci)
         step = next(
             s
