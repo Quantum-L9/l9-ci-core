@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.quantum-l9.dev/core/analyze-receipt/v1",
+  "title": "L9 Core Analyze receipt",
+  "description": "One per `Analyze (central Core)` job (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Counts come from the structured pytest report run-repository-verification writes, never from log text; without one they are unknown with a reason.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "repository",
+    "run_id",
+    "run_attempt",
+    "job",
+    "matrix_id",
+    "event",
+    "tested_revision",
+    "requested_revision",
+    "base",
+    "core_sha",
+    "workflow_path",
+    "workflow_blob",
+    "class",
+    "mode",
+    "selected_suite",
+    "counts",
+    "verdict",
+    "raw_report",
+    "errors"
+  ],
+  "properties": {
+    "schema": {"const": "l9.core-analyze-receipt/v1"},
+    "repository": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+    "run_id": {"type": "integer", "minimum": 1},
+    "run_attempt": {"type": "integer", "minimum": 1},
+    "job": {"type": "string"},
+    "matrix_id": {"type": "string"},
+    "event": {"type": "string"},
+    "tested_revision": {"$ref": "#/$defs/optionalSha"},
+    "requested_revision": {"$ref": "#/$defs/optionalSha"},
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha", "source", "reason"],
+      "properties": {
+        "sha": {"$ref": "#/$defs/optionalSha"},
+        "source": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]}
+      }
+    },
+    "core_sha": {"$ref": "#/$defs/optionalSha"},
+    "workflow_path": {"type": ["string", "null"]},
+    "workflow_blob": {"$ref": "#/$defs/optionalSha"},
+    "class": {"type": ["string", "null"]},
+    "mode": {"type": ["string", "null"]},
+    "selected_suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "phase", "scope_mode", "selected_files", "total_files", "reason"],
+      "properties": {
+        "action": {"enum": ["full", "scoped", "none", "not_run", "unknown"]},
+        "phase": {"type": ["string", "null"]},
+        "scope_mode": {"type": ["string", "null"]},
+        "selected_files": {"type": ["integer", "null"], "minimum": 0},
+        "total_files": {"type": ["integer", "null"], "minimum": 0},
+        "reason": {"type": ["string", "null"]}
+      }
+    },
+    "counts": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status", "reason", "sessions", "partial",
+            "collected", "executed", "passed", "failed", "errored", "skipped", "deselected"
+          ],
+          "properties": {
+            "status": {"const": "known"},
+            "reason": {"type": ["string", "null"]},
+            "sessions": {"type": "integer", "minimum": 0},
+            "partial": {"type": "boolean"},
+            "collected": {"$ref": "#/$defs/count"},
+            "executed": {"$ref": "#/$defs/count"},
+            "passed": {"$ref": "#/$defs/count"},
+            "failed": {"$ref": "#/$defs/count"},
+            "errored": {"$ref": "#/$defs/count"},
+            "skipped": {"$ref": "#/$defs/count"},
+            "deselected": {"$ref": "#/$defs/count"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status", "reason", "sessions", "partial",
+            "collected", "executed", "passed", "failed", "errored", "skipped", "deselected"
+          ],
+          "properties": {
+            "status": {"const": "unknown"},
+            "reason": {"type": "string", "minLength": 1},
+            "sessions": {"type": ["integer", "null"], "minimum": 0},
+            "partial": {"type": "null"},
+            "collected": {"type": "null"},
+            "executed": {"type": "null"},
+            "passed": {"type": "null"},
+            "failed": {"type": "null"},
+            "errored": {"type": "null"},
+            "skipped": {"type": "null"},
+            "deselected": {"type": "null"}
+          }
+        }
+      ]
+    },
+    "verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result", "job_status", "repository_verification", "verification_outcome",
+        "contract_mode", "failure_kind"
+      ],
+      "properties": {
+        "result": {"enum": ["pass", "fail", "cancelled", "unknown"]},
+        "job_status": {"type": ["string", "null"]},
+        "repository_verification": {"type": ["string", "null"]},
+        "verification_outcome": {"type": ["string", "null"]},
+        "contract_mode": {"type": ["string", "null"]},
+        "failure_kind": {"type": ["string", "null"]}
+      }
+    },
+    "raw_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pytest_sessions", "test_scope"],
+      "properties": {
+        "pytest_sessions": {"$ref": "#/$defs/attachment"},
+        "test_scope": {"$ref": "#/$defs/attachment"}
+      }
+    },
+    "errors": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "optionalSha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+    "count": {"type": "integer", "minimum": 0},
+    "attachment": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["file", "sha256", "bytes"],
+      "properties": {
+        "file": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

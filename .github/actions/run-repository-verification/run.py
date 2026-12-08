@@ -953,6 +953,150 @@ def _summary(line: str) -> None:
             stream.write(f"- {line}\n")
 
 
+# CORE-RECEIPT (l9-ci-core#447): the structured report the Analyze receipt
+# reads (tools/analyze_receipt.py). The final test phase runs with a pytest
+# plugin (PYTEST_PLUGINS) that appends one JSON line per pytest session to PYTEST_REPORT_FILE,
+# and the phase's scope decision is written to SCOPE_RECORD_FILE. Neither
+# changes what runs or how it is judged: a consumer whose pytest cannot load
+# the plugin runs the phase again without it, and that run decides.
+ANALYZE_REPORT_DIR = "l9-analyze-report"
+PYTEST_REPORT_FILE = "pytest-sessions.jsonl"
+SCOPE_RECORD_FILE = "test-scope.json"
+REPORT_PLUGIN = "l9_analyze_report"
+REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
+REPORT_ENV = "L9_ANALYZE_REPORT"
+PLUGINS_ENV = "PYTEST_PLUGINS"
+_REPORT_PLUGIN_UNLOADABLE = re.compile(
+    rf"Error importing plugin \"{REPORT_PLUGIN}\"|No module named '{REPORT_PLUGIN}'"
+)
+
+
+def analyze_report_dir() -> Path | None:
+    """The report directory in ``RUNNER_TEMP``, or ``None`` outside a runner."""
+
+    temp = os.environ.get("RUNNER_TEMP", "").strip()
+    return Path(temp, ANALYZE_REPORT_DIR) if temp else None
+
+
+def reset_analyze_report() -> None:
+    """Start each verification with an empty report directory."""
+
+    directory = analyze_report_dir()
+    if directory is None:
+        return
+    for name in (PYTEST_REPORT_FILE, SCOPE_RECORD_FILE):
+        (directory / name).unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        directory.mkdir(parents=True, exist_ok=True)
+
+
+def write_scope_record(record: dict[str, object]) -> None:
+    directory = analyze_report_dir()
+    if directory is None:
+        return
+    with contextlib.suppress(OSError):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / SCOPE_RECORD_FILE).write_text(
+            json.dumps(record, sort_keys=True) + "\n", encoding="utf-8"
+        )
+
+
+@contextlib.contextmanager
+def _report_environment() -> Iterator[bool]:
+    """The phase's environment with the report plugin, when a runner has one."""
+
+    directory = analyze_report_dir()
+    if directory is None or not (REPORT_PLUGIN_DIR / f"{REPORT_PLUGIN}.py").is_file():
+        yield False
+        return
+    pythonpath = os.environ.get("PYTHONPATH", "")
+    plugins = os.environ.get(PLUGINS_ENV, "").strip()
+    # PYTEST_PLUGINS, not PYTEST_ADDOPTS: the scope owns PYTEST_ADDOPTS, and
+    # the report must not change a single option the phase runs with.
+    with (
+        _phase_environment(REPORT_ENV, str(directory / PYTEST_REPORT_FILE)),
+        _phase_environment(
+            "PYTHONPATH",
+            os.pathsep.join(p for p in (str(REPORT_PLUGIN_DIR), pythonpath) if p),
+        ),
+        _phase_environment(
+            PLUGINS_ENV, ",".join(p for p in (plugins, REPORT_PLUGIN) if p)
+        ),
+    ):
+        yield True
+
+
+def report_plugin_unloadable(error: PhaseError) -> bool:
+    """True when the phase failed because its pytest could not load the plugin."""
+
+    if isinstance(error, PhaseBudgetExceeded):
+        return False
+    return bool(_REPORT_PLUGIN_UNLOADABLE.search("".join(error.tail)))
+
+
+def run_reported_test_phase(
+    phase: str,
+    argv: list[str],
+    workspace: Path,
+    budget: int | None,
+    scope: tuple[str, str],
+    record: dict[str, object],
+    *,
+    budget_scoped_only: bool = False,
+) -> None:
+    """:func:`run_test_phase` with the receipt's report, never changing it.
+
+    The phase runs with the report plugin. When the consumer's pytest cannot
+    import it (its environment drops ``PYTHONPATH``), the phase runs again
+    exactly as it would without this report, that run decides, and the record
+    says the report is unavailable.
+    """
+
+    record.update({"phase": phase, "report": "plugin"})
+    try:
+        with _report_environment() as enabled:
+            if not enabled:
+                record["report"] = "unavailable: no runner report directory"
+            run_test_phase(
+                phase,
+                argv,
+                workspace,
+                budget,
+                scope,
+                budget_scoped_only=budget_scoped_only,
+            )
+    except PhaseError as error:
+        if not report_plugin_unloadable(error):
+            record["phase_status"] = "fail"
+            write_scope_record(record)
+            raise
+        record["report"] = (
+            "unavailable: the phase's pytest could not load the report plugin"
+        )
+        directory = analyze_report_dir()
+        if directory is not None:
+            (directory / PYTEST_REPORT_FILE).unlink(missing_ok=True)
+        _summary(
+            f"analyze receipt: {phase} could not load the report plugin; "
+            "running it again without it (no counts are recorded)"
+        )
+        try:
+            run_test_phase(
+                phase,
+                argv,
+                workspace,
+                budget,
+                scope,
+                budget_scoped_only=budget_scoped_only,
+            )
+        except PhaseError:
+            record["phase_status"] = "fail"
+            write_scope_record(record)
+            raise
+    record["phase_status"] = "pass"
+    write_scope_record(record)
+
+
 def test_scope_mode(repository: str, path: Path | None = None) -> str:
     """``off``, ``shadow`` or ``on`` for ``repository`` from Core's policy.
 
@@ -1141,7 +1285,10 @@ def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
 
 
 def plan_test_scope(
-    workspace: Path, repository: str, environ: MutableMapping[str, str]
+    workspace: Path,
+    repository: str,
+    environ: MutableMapping[str, str],
+    record: dict[str, object] | None = None,
 ) -> tuple[str, str]:
     """``(action, addopts)`` for the final test phase.
 
@@ -1151,22 +1298,38 @@ def plan_test_scope(
     can return anything but ``full``; ``shadow`` reports what ``on`` would do.
     """
 
+    if record is None:
+        record = {}
+    record.update(
+        {
+            "scope_mode": "off",
+            "action": "full",
+            "reason": "",
+            "selected_files": None,
+            "total_files": None,
+        }
+    )
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
     if event not in TEST_SCOPE_EVENTS:
+        record["reason"] = f"event {event or 'unknown'} is never scoped"
         return "full", ""
     try:
         mode = test_scope_mode(repository)
+        record["scope_mode"] = mode
         if mode == "off":
+            record["reason"] = "scope off for this repository"
             return "full", ""
         decision = compute_test_scope(workspace, scope_base(event, environ))
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
+        record["reason"] = f"scope unavailable: {error}"
         return "full", ""
     action = str(decision["mode"])
     reason = str(decision.get("reason", ""))
     selected = decision.get("selected") or []
     total = decision.get("total") or 0
     count = len(selected) if isinstance(selected, list) else 0
+    record.update({"reason": reason, "selected_files": count, "total_files": total})
     if action == "scoped":
         argsfile = str(decision.get("argsfile") or "")
         if not argsfile or not Path(argsfile).is_file():
@@ -1180,8 +1343,10 @@ def plan_test_scope(
         effect = f"run the full test phase ({reason})"
     if mode == "shadow":
         _summary(f"pr-test-scope (shadow, nothing changed): would {effect}")
+        record["shadow_action"] = action
         return "full", ""
     _summary(f"pr-test-scope: {effect}")
+    record["action"] = action
     if action == "scoped":
         existing = environ.get(TEST_SCOPE_ENV, "").strip()
         option = f"@{decision['argsfile']}"
@@ -1285,14 +1450,16 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
         argv = ["make", phase]
         phase_budget = budget if phase == bounded else None
         if phase == phases[-1]:
-            scope = plan_test_scope(workspace, repository, os.environ)
+            record: dict[str, object] = {}
+            scope = plan_test_scope(workspace, repository, os.environ, record)
             print("+", " ".join(argv), flush=True)
-            run_test_phase(
+            run_reported_test_phase(
                 phase,
                 argv,
                 workspace,
                 phase_budget,
                 scope,
+                record,
                 budget_scoped_only=scoped_only,
             )
             continue
@@ -1550,6 +1717,7 @@ def main() -> int:
         workspace = Path(os.environ.get("L9_REPOSITORY_WORKSPACE", ".")).resolve()
         return prefetch_composer(workspace, Path(sys.argv[2]))
     os.environ.pop(READ_TOKEN_ENV, None)
+    reset_analyze_report()
     workspace = Path(os.environ.get("L9_REPOSITORY_WORKSPACE", ".")).resolve()
     contract = workspace / CONTRACT_PATH
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
