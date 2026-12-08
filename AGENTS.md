@@ -2602,17 +2602,17 @@ Analyze receipt` and `Confirm the Analyze receipt artifact`. All three run with
   say why in `phases_reason`.
 - **Retention:** 90 days. Longer resolution for D7 is an operator item.
 
-## 65. The §16 pin advance to bf2e85c (2026-12-08) — campaign ci-core-analyze-01 CORE-PIN-ADVANCE
+## 65. The §16 pin advance to 0e64377 (2026-12-08) — campaign ci-core-analyze-01 CORE-PIN-ADVANCE
 
 Every current Core composite-action pin at
 `f750d4bbc740b88637035c01f395c58e9efd3ddd` advances to
-`bf2e85c2f8a79bc72bfc5710704b198257ed911f`, the merge commit of #460 on
+`0e64377df3805ffe6cf8dffbe4937875fed59481`, the merge commit of #461 on
 `main`, by the §63 procedure. It activates §64's structured report, so an
 Analyze receipt carries its phase record and a `complete` value.
 
 - **Rewritten:**
   - `org-ci.yml` (5 pins) and `central-semgrep.yml` (14 pins), by
-    `python3 tools/advance_core_action_pins.py --workflow <file> bf2e85c…`.
+    `python3 tools/advance_core_action_pins.py --workflow <file> 0e64377…`.
     `--check` passes on both and on `nightly-sink.yml` (15).
   - The one `f750d4b` pin in `analyze-semgrep.yml` (`install-semgrep`, line
     295). Its older pins stay, as in §56.
@@ -2639,6 +2639,13 @@ Analyze receipt carries its phase record and a `complete` value.
     `PYTHONPATH`. An advance to `94f715e` (without it) failed Core's own canary
     leg: its tests run with the pinned copy and the repository's copy, which
     installed each other without end (run 48089649947, job 147563240699).
+
+  #461 changes tests only. An advance to `bf2e85c` (with #460, without #461)
+  failed Core's own canary leg again (run 48147026803, job 147767379584):
+  under the activated hook the hook's in-process tests inherited the
+  already-wrapped `TextTestRunner.run`, #460's once-only marker rightly
+  refused a second wrap, and their own reporters never wrote (1 failure,
+  5 errors). The tests now measure a pristine runner.
 
   The SDK default is unchanged (`7de738e9`), and
   `tools/render_sdk_pins.py --check` passes.
