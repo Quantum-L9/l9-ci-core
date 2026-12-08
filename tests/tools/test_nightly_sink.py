@@ -326,7 +326,8 @@ class RetireTests(unittest.TestCase):
             "the pre-fix expression",
         )
         self.assertEqual(
-            ["typescript"], sorted(sink.retired(live, self.tonight(), intended={"python"}))
+            ["typescript"],
+            sorted(sink.retired(live, self.tonight(), intended={"python"})),
         )
 
     def test_only_l9_central_categories_are_ever_retired(self) -> None:
