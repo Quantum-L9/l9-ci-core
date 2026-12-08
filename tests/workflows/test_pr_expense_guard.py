@@ -835,10 +835,7 @@ class ReusableWorkflowReferenceTests(unittest.TestCase):
         write(
             self.root,
             ".github/workflows/ci.yml",
-            workflow(
-                "  fast:\n"
-                f"    uses: {self.REPOSITORY}@{self.SHA}\n"
-            ),
+            workflow(f"  fast:\n    uses: {self.REPOSITORY}@{self.SHA}\n"),
         )
         decision = judge(self.root)
         self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
