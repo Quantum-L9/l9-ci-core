@@ -241,7 +241,7 @@ jobs:
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-          sdk-revision: ${{ inputs.sdk-revision || 'bc678190582694f6efee08b6b7ea39be7e09bd5c' }}
+          sdk-revision: ${{ inputs.sdk-revision || '7de738e9d33193f2ca72bbd6f8de4d1b92f5011c' }}
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
       - id: language
         name: Detect repository language (SDK)

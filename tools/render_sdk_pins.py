@@ -107,6 +107,18 @@ MIRRORS: tuple[Mirror, ...] = (
     ),
     Mirror(SCAN, FALLBACK),
     Mirror(
+        Path(".github/workflows/analyze-semgrep.yml"),
+        _line(r"          sdk-revision: \$\{\{ inputs\.sdk-revision \|\| '", r"' \}\}"),
+    ),
+    Mirror(
+        Path(".github/workflows/publish-analysis.yml"),
+        _line(r"        default: "),
+    ),
+    Mirror(
+        Path(".github/workflows/publish-sarif.yml"),
+        _line(r"        default: "),
+    ),
+    Mirror(
         Path("tests/provisioning/test_compatibility_manifest.py"),
         _line(r'EXPECTED_SHA = "', r'"'),
     ),

@@ -164,6 +164,29 @@ class RenderSdkPinsTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn(f"{pins.CANARY.as_posix()}:{line} ", out)
 
+    def test_check_names_each_new_sdk_default_when_it_drifts(self) -> None:
+        new_defaults = {
+            ".github/workflows/analyze-semgrep.yml",
+            ".github/workflows/publish-analysis.yml",
+            ".github/workflows/publish-sarif.yml",
+        }
+        located = [
+            (path, line)
+            for path, line in pins.rendered_locations(self.root)
+            if path in new_defaults
+        ]
+        self.assertEqual(3, len(located), located)
+        for path, line in located:
+            with self.subTest(path=path):
+                target = self.root / path
+                lines = target.read_text(encoding="utf-8").split("\n")
+                self.assertIn(self.default, lines[line - 1], f"{path}:{line}")
+                lines[line - 1] = lines[line - 1].replace(self.default, NEW)
+                target.write_text("\n".join(lines), encoding="utf-8")
+                code, out = self.main("--check")
+                self.assertEqual(1, code, out)
+                self.assertIn(f"{path}:{line} ", out)
+
     def test_drift_names_each_changed_line(self) -> None:
         self.assertEqual([], pins.drift("a\nb\nc", "a\nb\nc"))
         self.assertEqual([2], pins.drift("a\nx\nc", "a\nb\nc"))
