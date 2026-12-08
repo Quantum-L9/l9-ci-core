@@ -73,7 +73,7 @@ recomputed from the repository at the recorded commit. No l9-pr-audit
 
 | Case | PR | Audited head | Finding | Witness | CI at head |
 |---|---|---|---|---|---|
-| `cg-1612-a5` | Cursor-Governance #1612 | `207e442` | F1: new test file in no required check | two existing guards, sha256 pinned | detected (`Analyze (central Core)` failure, 819 s) |
+| `cg-1612-a5` | Cursor-Governance #1612 | `207e442` | F1: new test file in no required check | two existing guards, sha256 pinned | detected (required check failure, 819 s; name per `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`) |
 | `cg-1613-a2` | Cursor-Governance #1613 | `62d9709` | F1: §6.2.22 heading omits §6.2.10 item 3 | auditor test at `f737ebb`, sha256 `6d77be72…` | not detected (no check encodes it; run cancelled) |
 
 Further candidates exist (other AUDIT FAIL verdicts in the campaign

@@ -45,7 +45,7 @@
             ]
           },
           "ci_detected": true,
-          "ci_evidence": "required check 'Analyze (central Core)' (check run 147114465059) concluded failure at the audited head: make test-fast reported the two witness tests failing",
+          "ci_evidence": "the required check named by .l9/org-runtime-contract.yaml entrypoint.required_check.name (check run 147114465059) concluded failure at the audited head: make test-fast reported the two witness tests failing",
           "repair_commits": [
             "12eb838054b0676bff23be637f07646671caf625"
           ],
@@ -85,7 +85,7 @@
             ]
           },
           "ci_detected": false,
-          "ci_evidence": "no required check encodes the criterion; the witness file did not exist on the pull request at the audited head, and 'Analyze (central Core)' (check run 147113991448) was cancelled by a later push, so its wall time is unknown",
+          "ci_evidence": "no required check encodes the criterion; the witness file did not exist on the pull request at the audited head, and the required check named by .l9/org-runtime-contract.yaml entrypoint.required_check.name (check run 147113991448) was cancelled by a later push, so its wall time is unknown",
           "repair_commits": [
             "e9c356e2e1ac793b9677323cc8538950ea2852be"
           ],
