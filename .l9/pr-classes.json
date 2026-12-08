@@ -18,8 +18,46 @@
 				"docs/plans/built/**"
 			],
 			"test_roots": [
-				"tests/**"
-			]
+				"tests/**",
+				"**/tests/**",
+				"**/test_*.py",
+				"**/*_test.py",
+				"**/conftest.py"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							"CANONICAL_LAW.md",
+							"AGENTS.md",
+							"governance/**",
+							"generated/governance/**",
+							"ops/autonomy/**",
+							".github/workflows/**"
+						],
+						"why": "governance law, autonomy and merge gates, generated authority projections and CI workflows"
+					},
+					{
+						"tier": "high_impact",
+						"paths": [
+							"**/schemas/**",
+							"ops/config/**",
+							"ops/memory/**",
+							"tools/authority/**"
+						],
+						"why": "contracts and schemas, shared configuration, the memory boundary and authority tooling"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
 		},
 		"Quantum-L9/l9-ci-core": {
 			"mode": "shadow",
@@ -51,7 +89,39 @@
 			],
 			"test_roots": [
 				"tests/**"
-			]
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**",
+							".l9/**",
+							"tools/pr_class.py"
+						],
+						"why": "Core shared workflows and the CI policy every consumer inherits"
+					},
+					{
+						"tier": "high_impact",
+						"paths": [
+							"**/action.yml",
+							"**/action.yaml",
+							"presets/**",
+							"tools/**"
+						],
+						"why": "shared actions, presets and tooling consumer repositories run"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**",
+							"*.md"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
 		}
 	}
 }
