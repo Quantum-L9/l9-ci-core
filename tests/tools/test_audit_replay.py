@@ -19,9 +19,9 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
 
-from tools.audit_replay import corpus, providers, replay, scoring  # noqa: E402
+from audit_replay import corpus, providers, replay, scoring  # noqa: E402
 
 MANIFEST = (
     ROOT / "docs/campaigns/12-08-26/conformance-auditor/C2-corpus/manifest.v1.json"

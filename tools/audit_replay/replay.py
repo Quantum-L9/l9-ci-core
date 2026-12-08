@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Replay confirmed audit findings against CI alone, CI + DeepSeek, CI + Mistral.
 
-    python3 -m tools.audit_replay.replay --corpus <manifest.json> [--dry-run]
-    python3 -m tools.audit_replay.replay --corpus <manifest.json> --live \\
+    python3 tools/audit_replay/replay.py --corpus <manifest.json> [--dry-run]
+    python3 tools/audit_replay/replay.py --corpus <manifest.json> --live \\
         --checkout Quantum-L9/Cursor-Governance=<checkout>
 
 ``--dry-run`` (the default) answers every provider from recorded fixtures and
@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    __package__ = "tools.audit_replay"
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "audit_replay"
 
 from .corpus import Case, Corpus, CorpusError, load  # noqa: E402
 from .providers import (  # noqa: E402

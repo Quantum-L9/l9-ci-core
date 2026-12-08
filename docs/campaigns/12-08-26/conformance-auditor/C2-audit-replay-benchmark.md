@@ -26,7 +26,7 @@ no network by default, Markdown output).
 | `docs/.../C2-corpus/manifest.v1.json` | The seeded corpus. |
 | `tests/tools/test_audit_replay.py` | Golden, no-socket, scoring-negative, corpus-validation and live-gating tests. |
 
-Run: `python3 -m tools.audit_replay.replay --corpus docs/campaigns/12-08-26/conformance-auditor/C2-corpus/manifest.v1.json` (dry run is the default; `--format json` for machine output).
+Run: `python3 tools/audit_replay/replay.py --corpus docs/campaigns/12-08-26/conformance-auditor/C2-corpus/manifest.v1.json` (dry run is the default; `--format json` for machine output).
 
 ## Inference mechanism (searched first)
 
