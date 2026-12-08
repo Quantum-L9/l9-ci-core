@@ -60,6 +60,39 @@ def _parent(test: Any) -> Any:
     return getattr(test, "test_case", test)
 
 
+def _exitstatus(result: Any) -> int:
+    """unittest's own exit status: 1 on failure, 5 when nothing ran."""
+
+    if not result.wasSuccessful():
+        return 1
+    return 0 if result.testsRun else 5
+
+
+class _Outcomes:
+    """One outcome per started test, the worst it reported."""
+
+    def __init__(self, states: dict[int, str], items: dict[int, str]) -> None:
+        self.states = states
+        self.items = items
+        self.holders = 0  # errors of a class or module setup, not of a test
+
+    def mark(self, entries: list[Any], state: str) -> None:
+        for entry in entries:
+            key = id(_parent(entry[0] if isinstance(entry, tuple) else entry))
+            current = self.states.get(key)
+            if current is not None:
+                if RANK[state] > RANK[current]:
+                    self.states[key] = state
+            elif key not in self.items and state == "errored":
+                self.holders += 1
+
+    def counts(self) -> dict[str, int]:
+        counts = dict.fromkeys(RANK, 0)
+        for state in self.states.values():
+            counts[state] += 1
+        return counts
+
+
 class Reporter:
     """Names tests as pytest does and writes one session line per run."""
 
@@ -79,7 +112,9 @@ class Reporter:
         name = type(test).__qualname__.replace(".", "::")
         return f"{relative.replace(os.sep, '/')}::{name}::{method}"
 
-    def line(self, cases: list[Any], started: set[int], result: Any) -> dict[str, Any]:
+    def identities(self, cases: list[Any]) -> tuple[dict[int, str], int]:
+        """Each case's identity by object id, and the loader failures."""
+
         items: dict[int, str] = {}
         failed_imports = 0
         for case in cases:
@@ -88,29 +123,18 @@ class Reporter:
                 items[id(case)] = ident
             elif type(case).__module__ == "unittest.loader":
                 failed_imports += 1
-        states = {key: "passed" for key in items if key in started}
-        holders = 0
+        return items, failed_imports
 
-        def mark(entries: list[Any], state: str) -> None:
-            nonlocal holders
-            for entry in entries:
-                test = _parent(entry[0] if isinstance(entry, tuple) else entry)
-                key = id(test)
-                if key in states:
-                    if RANK[state] > RANK[states[key]]:
-                        states[key] = state
-                elif key not in items and state == "errored":
-                    holders += 1  # a class or module setup error
-
-        mark(result.skipped, "skipped")
-        mark(result.failures, "failed")
-        mark(result.unexpectedSuccesses, "failed")
-        mark(result.errors, "errored")
-        counts = dict.fromkeys(RANK, 0)
-        for state in states.values():
-            counts[state] += 1
-        holders -= failed_imports  # an import failure is also in result.errors
-        run_any = bool(result.testsRun)
+    def line(self, cases: list[Any], started: set[int], result: Any) -> dict[str, Any]:
+        items, failed_imports = self.identities(cases)
+        outcomes = _Outcomes({key: "passed" for key in items if key in started}, items)
+        outcomes.mark(result.skipped, "skipped")
+        outcomes.mark(result.failures, "failed")
+        outcomes.mark(result.unexpectedSuccesses, "failed")
+        outcomes.mark(result.errors, "errored")
+        counts = outcomes.counts()
+        # An import failure is in result.errors too; it counts as a collection error.
+        holders = max(outcomes.holders - failed_imports, 0)
         return {
             "schema": SCHEMA,
             "role": "session",
@@ -122,10 +146,10 @@ class Reporter:
             "deselected": 0,
             "passed": counts["passed"],
             "failed": counts["failed"],
-            "errored": counts["errored"] + max(holders, 0),
+            "errored": counts["errored"] + holders,
             "skipped": counts["skipped"],
             "collection_errors": failed_imports,
-            "exitstatus": (0 if run_any else 5) if result.wasSuccessful() else 1,
+            "exitstatus": _exitstatus(result),
             "items": sorted(set(items.values())),
             "rootdir": self.rootdir,
         }

@@ -82,7 +82,9 @@ class UnittestPhaseCase(ReportedPhaseCase):
             "RUNNER_TEMP": str(self.runner_temp),
         }
         receipt = writer.build(env, self.temp / "out", self.core)
-        self.assertEqual([], writer.validate(receipt), receipt)
+        problems = writer.validate(receipt)
+        if problems:
+            raise AssertionError(f"the receipt is invalid: {problems}")
         return receipt
 
 
@@ -266,7 +268,8 @@ def runner_hook() -> Any:
     spec = importlib.util.spec_from_file_location(
         "l9_analyze_unittest_under_test", HOOK_DIR / "l9_analyze_unittest.py"
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -421,7 +424,8 @@ class InProcessSiteCustomizeTests(unittest.TestCase):
                 spec = importlib.util.spec_from_file_location(
                     "l9_sitecustomize_under_test", HOOK_DIR / "sitecustomize.py"
                 )
-                assert spec is not None and spec.loader is not None
+                assert spec is not None
+                assert spec.loader is not None
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 self.assertEqual("ran", os.environ.get("CONSUMER_SITE_IN_PROCESS"))
@@ -430,7 +434,8 @@ class InProcessSiteCustomizeTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location(
             "l9_sitecustomize_broken", HOOK_DIR / "sitecustomize.py"
         )
-        assert spec is not None and spec.loader is not None
+        assert spec is not None
+        assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         with (
             unittest.mock.patch.dict(sys.modules, {"l9_analyze_unittest": None}),
