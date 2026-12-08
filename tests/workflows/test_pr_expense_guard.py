@@ -3147,5 +3147,7 @@ class DollarDollarExpansionCanaryTests(unittest.TestCase):
                     recorded[2],
                     f"suite_pass={'true' if decision.suite_pass else 'false'}",
                 )
-                self.assertEqual(recorded[3], f"selected_suite={decision.selected_suite}")
+                self.assertEqual(
+                    recorded[3], f"selected_suite={decision.selected_suite}"
+                )
                 self.assertEqual(recorded[4], f"receipt={decision.receipt}")
