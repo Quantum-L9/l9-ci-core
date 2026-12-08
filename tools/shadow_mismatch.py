@@ -949,6 +949,41 @@ def _run_table(records: Sequence[Mapping[str, Any]]) -> list[str]:
     return lines
 
 
+def snapshot_document(
+    scanned: str,
+    records: Sequence[Mapping[str, Any]],
+    folded: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """The snapshot the issue body carries: the durable scan point."""
+    return {
+        "schema": SNAPSHOT_SCHEMA,
+        "scanned": scanned,
+        "runs": [
+            _encode_run(dict(r)) for r in sorted(records, key=lambda r: int(r["run"]))
+        ],
+        "folded": folded,
+    }
+
+
+def snapshot_checkpoint(
+    scanned: str,
+    records: Sequence[Mapping[str, Any]],
+    folded: Mapping[str, Mapping[str, Any]],
+) -> str:
+    """The scan point alone: the marker plus the snapshot, no report tables.
+
+    ``run`` posts this before the full report, so a failed full-report post
+    still leaves the scan point on the issue and the next run does not re-read
+    the job logs of the runs this scan already read.
+    """
+    tail = (
+        "<!-- l9-shadow-snapshot "
+        f"{json.dumps(snapshot_document(scanned, records, folded), sort_keys=True)} "
+        "-->"
+    )
+    return ISSUE_MARKER + "\n" + tail + "\n"
+
+
 def render(
     records: Sequence[Mapping[str, Any]],
     scanned: str,
@@ -988,15 +1023,11 @@ def render(
             "per-repository aggregate: counted above, not listed below._",
         ]
     run_lines = _run_table(records)
-    snapshot = {
-        "schema": SNAPSHOT_SCHEMA,
-        "scanned": scanned,
-        "runs": [
-            _encode_run(dict(r)) for r in sorted(records, key=lambda r: int(r["run"]))
-        ],
-        "folded": folded,
-    }
-    tail = f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
+    tail = (
+        "<!-- l9-shadow-snapshot "
+        f"{json.dumps(snapshot_document(scanned, records, folded), sort_keys=True)} "
+        "-->"
+    )
     body = "\n".join([*lines, *run_lines, "", tail]) + "\n"
     if len(body) <= ISSUE_BODY_LIMIT:
         return body
@@ -1147,7 +1178,11 @@ def run(
         kept += collect(read, read_log, repository, start, known, through, recent)
     folded, kept = fold(folded, kept, now)
     body, detail, folded, kept = bounded(folded, kept, now, run_url, repositories)
-    number = publish(write, issue, body)
+    # Checkpoint the scan point before the full report: if the full-report post
+    # fails, the snapshot (and with it every run already read) is still durable,
+    # so the next run does not re-read those runs' job logs.
+    number = publish(write, issue, snapshot_checkpoint(now, kept, folded))
+    publish(write, {"number": number}, body)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     return {
         "issue": number,

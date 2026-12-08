@@ -1699,5 +1699,84 @@ class OverflowAndResumeTests(unittest.TestCase):
             self.assertIn(record["url"], detail)
 
 
+class FullReportFailWrite:
+    """Serves the rolling issue; one full-report post fails, the checkpoint holds."""
+
+    def __init__(self, issue: dict[str, Any] | None = None) -> None:
+        self.issues = [issue] if issue is not None else []
+        self.fail_full_report = True
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+        self.calls.append((method, path))
+        if method == "GET" and "/issues?" in path:
+            return 200, self.issues
+        if method == "POST" and path.endswith("/issues"):
+            issue = {"number": 5, "body": body["body"], "title": body["title"]}
+            self.issues.append(issue)
+            return 201, issue
+        if method == "PATCH" and "/issues/" in path:
+            if self.fail_full_report and "- Scanned: " in str(body["body"]):
+                self.fail_full_report = False
+                return 502, None
+            self.issues[0]["body"] = body["body"]
+            return 200, {}
+        return 404, None
+
+
+class CheckpointTests(unittest.TestCase):
+    """The scan point is checkpointed before the full report, so a failed
+    full-report post does not make the next run re-read the same job logs."""
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def test_a_failed_full_report_post_does_not_reread_the_runs(self) -> None:
+        run_id = 46_000_000_000
+        runs = [listed_run(recorded_run(), run_id, "2026-12-04T00:00:00Z")]
+        shadow = shadow_logs()
+        reads: list[int] = []
+
+        def read_log(repository: str, job: int) -> str | None:
+            reads.append(job)
+            return shadow[job]
+
+        initial = snapshot_issue(
+            {
+                "schema": counter.SNAPSHOT_SCHEMA,
+                "scanned": "2026-12-03T12:00:00Z",
+                "runs": [],
+                "folded": {},
+            }
+        )
+        write = FullReportFailWrite(initial)
+        with self.assertRaises(counter.CounterError):
+            counter.run(
+                counter.read_only(FakeGitHub(runs, recorded_jobs())),
+                read_log,
+                [REPO],
+                "2026-08-01T00:00:00Z",
+                "bot",
+                self.NOW,
+                "U",
+                write=write,
+            )
+        self.assertGreater(len(reads), 0, "the first run reads the run's logs")
+        # The full-report post failed, but the checkpoint is already durable.
+        snapshot = counter.snapshot_of(write.issues[0]["body"])
+        self.assertEqual([run_id], [r["run"] for r in snapshot["runs"]])
+        reads.clear()
+        counter.run(
+            counter.read_only(FakeGitHub(runs, recorded_jobs())),
+            read_log,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            "2026-12-04T13:00:00Z",
+            "U",
+            write=write,
+        )
+        self.assertEqual([], reads, "a run already read is never read again")
+
+
 if __name__ == "__main__":
     unittest.main()
