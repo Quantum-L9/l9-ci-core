@@ -122,6 +122,46 @@ def _utc(stamp: str) -> datetime:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
+#: The compact run encoding: one run record in the snapshot's ``runs`` list is
+#: the same fields under single-letter keys, so more runs fit one issue body.
+#: ``snapshot_of`` decodes both forms, so a snapshot written before this
+#: compaction still loads. The compact record keeps every field the tally and
+#: the re-read skip need, and every field the evidence needs: the run's url and
+#: its reasons (the only record of why a run is a mismatch, unknown or
+#: fallback) stay in the snapshot, under ``u`` and ``s``.
+_COMPACT_KEYS = {
+    "run": "r",
+    "url": "u",
+    "event": "e",
+    "head": "h",
+    "pr": "p",
+    "created": "c",
+    "class": "k",
+    "mode": "m",
+    "verdict": "v",
+    "reasons": "s",
+    "repository": "o",
+    "fallback": "f",
+}
+_COMPACT_BY_KEY = {short: long for long, short in _COMPACT_KEYS.items()}
+
+
+def _encode_run(record: Mapping[str, Any]) -> dict[str, Any]:
+    """One run record in the compact snapshot encoding."""
+    return {_COMPACT_KEYS.get(key, key): value for key, value in record.items()}
+
+
+def _decode_run(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A compact (or already full) run record back to its full fields."""
+    if "r" not in record and "run" not in record:
+        raise CounterError("a snapshot run has neither a run id nor a compact id")
+    if "run" in record:
+        return dict(record)
+    return {
+        _COMPACT_BY_KEY.get(key, key): value for key, value in record.items()
+    }
+
+
 COUNTED = ("clean", "mismatch", "unknown")
 EXIT_DOCS = 10
 #: The back-read start: before Shadow opt-in 1 (#412), so every shadow run is
@@ -594,18 +634,26 @@ def collect(
     since: str,
     known: Iterable[int] = (),
     folded_through: int = 0,
+    recent: Iterable[Sequence[Any]] = (),
 ) -> list[dict[str, Any]]:
     """A record for every run not already recorded.
 
     ``folded_through`` is the repository aggregate's watermark: the largest
     folded run id. A run id at or below it (any attempt of it) was recorded and
-    folded, or was never a shadow run, so it is not read again.
+    folded, or was never a shadow run, so it is not read again. ``recent`` names
+    the folded run ids still inside the next scan's listing window, which the
+    watermark does not cover.
     """
 
     seen = set(known)
+    recent_ids = {int(pair[0]) for pair in recent}
     records = []
     for run in org_ci_runs(transport, repository, since):
-        if int(run["id"]) in seen or int(run["id"]) <= folded_through:
+        if (
+            int(run["id"]) in seen
+            or int(run["id"]) <= folded_through
+            or int(run["id"]) in recent_ids
+        ):
             continue
         jobs = run_jobs(transport, repository, int(run["id"]))
         logs = {int(job["id"]): read_log(repository, int(job["id"])) for job in jobs}
@@ -643,6 +691,7 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
         _valid_aggregate(a) for a in folded.values()
     ):
         raise CounterError("the issue's snapshot has a malformed aggregate")
+    data["runs"] = [_decode_run(record) for record in data["runs"]]
     return data
 
 
@@ -655,6 +704,7 @@ def _valid_aggregate(aggregate: object) -> bool:
         return False
     counts = aggregate.get("counts")
     by_reason = aggregate.get("fallback_by_reason")
+    recent = aggregate.get("recent")
     return (
         isinstance(counts, dict)
         and all(isinstance(v, int) and v >= 0 for v in counts.values())
@@ -665,6 +715,19 @@ def _valid_aggregate(aggregate: object) -> bool:
         and isinstance(aggregate.get("prs"), list)
         and all(isinstance(k, list) for k in aggregate["prs"])
         and isinstance(aggregate.get("through"), int)
+        and (
+            recent is None
+            or (
+                isinstance(recent, list)
+                and all(
+                    isinstance(pair, list)
+                    and len(pair) == 2
+                    and isinstance(pair[0], int)
+                    and isinstance(pair[1], str)
+                    for pair in recent
+                )
+            )
+        )
     )
 
 
@@ -710,13 +773,20 @@ def _thaw(aggregate: Mapping[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def _freeze(entry: Mapping[str, Any], through: int) -> dict[str, Any]:
+def _freeze(
+    entry: Mapping[str, Any],
+    through: int,
+    recent: Sequence[Sequence[Any]] = (),
+) -> dict[str, Any]:
     """A tally entry as a snapshot aggregate: JSON, sorted, deterministic."""
     counts = {
         verdict: count
         for verdict, count in entry.items()
         if verdict not in ("first", "last", "fallback_by_reason", "prs")
     }
+    recent_pairs = sorted(
+        {tuple(pair) for pair in recent}, key=lambda pair: (pair[0], pair[1])
+    )
     return {
         "counts": dict(sorted(counts.items())),
         "fallback_by_reason": dict(sorted(entry["fallback_by_reason"].items())),
@@ -724,6 +794,7 @@ def _freeze(entry: Mapping[str, Any], through: int) -> dict[str, Any]:
         "last": entry["last"],
         "prs": sorted((list(key) for key in entry["prs"]), key=json.dumps),
         "through": through,
+        "recent": [list(pair) for pair in recent_pairs],
     }
 
 
@@ -738,22 +809,36 @@ def fold(
     first/last timestamps, every clean pull request's key and the largest folded
     run id (``through``), so ``tally(window, aggregate)`` equals ``tally`` over
     the full history and a folded run, or a re-run attempt of it, is never
-    counted again.
+    counted again. A run folded while still within ``OVERLAP`` of the scan is
+    recorded by exact id in ``recent`` instead of the ``through`` watermark, so
+    the watermark can never hide a run the next scan still has to read.
     """
 
     cutoff = (_utc(now) - timedelta(days=RETAIN_DAYS)).strftime(UTC_FORMAT)
-    return _fold(folded, records, lambda record: str(record["created"]) < cutoff)
+    floor = (_utc(now) - OVERLAP).strftime(UTC_FORMAT)
+    return _fold(
+        folded, records, lambda record: str(record["created"]) < cutoff, floor
+    )
 
 
 def _fold(
     folded: Mapping[str, Mapping[str, Any]],
     records: Sequence[Mapping[str, Any]],
     older: Callable[[Mapping[str, Any]], bool],
+    floor: str,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """(aggregate, window): every record ``older`` selects folded, the rest kept."""
+    """(aggregate, window): every record ``older`` selects folded, the rest kept.
+
+    A folded run created before ``floor`` advances the repository's ``through``
+    watermark (every run id at or below it is accounted for). A folded run
+    created at or after ``floor`` is still inside the next scan's listing
+    window, so it is recorded by exact id in ``recent``: the watermark alone
+    could otherwise skip a not-yet-recorded run with a lower id.
+    """
 
     entries = {repo: _thaw(a) for repo, a in folded.items()}
     through = {repo: int(a["through"]) for repo, a in folded.items()}
+    recent = {repo: [list(pair) for pair in a.get("recent", [])] for repo, a in folded.items()}
     window: list[dict[str, Any]] = []
     for record in records:
         if not older(record):
@@ -761,9 +846,16 @@ def _fold(
             continue
         repository = str(record["repository"])
         _add(entries.setdefault(repository, _entry()), record)
-        through[repository] = max(through.get(repository, 0), int(record["run"]))
+        run_id = int(record["run"])
+        if str(record["created"]) < floor:
+            through[repository] = max(through.get(repository, 0), run_id)
+        else:
+            recent.setdefault(repository, []).append(
+                [run_id, str(record["created"])]
+            )
     aggregate = {
-        repo: _freeze(entries[repo], through[repo]) for repo in sorted(entries)
+        repo: _freeze(entries[repo], through.get(repo, 0), recent.get(repo, []))
+        for repo in sorted(entries)
     }
     return aggregate, window
 
@@ -839,12 +931,36 @@ def _repository_row(repository: str, counts: Mapping[str, Any] | None) -> str:
     )
 
 
+def _run_table(records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The markdown run list: every run's url and reasons, the durable detail."""
+    lines = [
+        "",
+        "### Runs",
+        "",
+        "| Run | Repository | PR | Head | Class | Verdict | Reasons |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for record in sorted(
+        records, key=lambda r: (str(r["created"]), int(r["run"])), reverse=True
+    ):
+        pr = ", ".join(f"#{n}" for n in record["pr"]) or "-"
+        reasons = "; ".join(record["reasons"]) or "-"
+        lines.append(
+            f"| [{record['run']}]({record['url']}) | `{record['repository']}` | {pr} | "
+            f"`{str(record['head'])[:12]}` | {record['class'] or '-'} | "
+            f"**{record['verdict']}** | {reasons} |"
+        )
+    return lines
+
+
 def render(
     records: Sequence[Mapping[str, Any]],
     scanned: str,
     run_url: str,
     repositories: Sequence[str],
     folded: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    summary: bool = False,
 ) -> str:
     folded = dict(folded or {})
     counts = tally(records, folded)
@@ -872,52 +988,35 @@ def render(
     if folded_runs:
         lines += [
             "",
-            f"_{folded_runs} older run(s) are folded into the snapshot's "
+            f"_{folded_runs} run(s) are folded into the snapshot's "
             "per-repository aggregate: counted above, not listed below._",
         ]
-    lines += [
-        "",
-        "### Runs",
-        "",
-        "| Run | Repository | PR | Head | Class | Verdict | Reasons |",
-        "|---|---|---|---|---|---|---|",
-    ]
-    for record in sorted(
-        records, key=lambda r: (str(r["created"]), int(r["run"])), reverse=True
-    ):
-        pr = ", ".join(f"#{n}" for n in record["pr"]) or "-"
-        reasons = "; ".join(record["reasons"]) or "-"
-        lines.append(
-            f"| [{record['run']}]({record['url']}) | `{record['repository']}` | {pr} | "
-            f"`{str(record['head'])[:12]}` | {record['class'] or '-'} | "
-            f"**{record['verdict']}** | {reasons} |"
-        )
+    run_lines = _run_table(records)
     snapshot = {
         "schema": SNAPSHOT_SCHEMA,
         "scanned": scanned,
-        "runs": [dict(r) for r in sorted(records, key=lambda r: int(r["run"]))],
+        "runs": [
+            _encode_run(dict(r)) for r in sorted(records, key=lambda r: int(r["run"]))
+        ],
         "folded": folded,
     }
     tail = f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
-    body = "\n".join([*lines, "", tail]) + "\n"
+    body = "\n".join([*lines, *run_lines, "", tail]) + "\n"
+    if len(body) <= ISSUE_BODY_LIMIT:
+        return body
+    note = (
+        "Run list truncated to GitHub's issue-body limit; the job summary lists "
+        "every run this scan read with its url and reasons, and the snapshot "
+        "keeps every count."
+        if summary
+        else "Run list truncated to GitHub's issue-body limit; every run is in "
+        "the snapshot."
+    )
+    body = "\n".join([*lines, f"_{note}_", "", tail]) + "\n"
     if len(body) > ISSUE_BODY_LIMIT:
-        keep = lines[: lines.index("### Runs")]
-        body = (
-            "\n".join(
-                [
-                    *keep,
-                    "_Run list truncated to GitHub's issue-body limit; every run "
-                    "is in the snapshot and the job summary._",
-                    "",
-                    tail,
-                ]
-            )
-            + "\n"
+        raise SnapshotOverflow(
+            "the snapshot no longer fits an issue body; nothing posted"
         )
-        if len(body) > ISSUE_BODY_LIMIT:
-            raise SnapshotOverflow(
-                "the snapshot no longer fits an issue body; nothing posted"
-            )
     return body
 
 
@@ -927,35 +1026,41 @@ def bounded(
     now: str,
     run_url: str,
     repositories: Sequence[str],
-) -> tuple[str, dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """(body, aggregate, window): the report, folding older runs until it fits.
+) -> tuple[str, str, dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """(body, detail, aggregate, window): the report, folding runs until it fits.
 
-    Each step folds the older half of the window's runs created before
-    ``now - OVERLAP`` (oldest first). Folding is exact, so the tally never
-    changes; when nothing older than ``OVERLAP`` is left and the body still
-    does not fit, the counter fails rather than drop a run.
+    Each step folds the older half of the window (oldest first). Folding is
+    exact, so the tally never changes, and no run's evidence is dropped: the
+    returned ``detail`` is the full run table (every run's url and reasons) for
+    the caller to write to the job summary, the durable named place the body
+    names. When no run is left and the body still does not fit, the counter
+    fails rather than drop a run.
     """
 
     floor = (_utc(now) - OVERLAP).strftime(UTC_FORMAT)
+    detail = "\n".join(_run_table(window))
     aggregate: dict[str, dict[str, Any]] = {r: dict(a) for r, a in folded.items()}
     kept: list[dict[str, Any]] = [dict(r) for r in window]
     while True:
         try:
-            body = render(kept, now, run_url, repositories, aggregate)
+            body = render(
+                kept, now, run_url, repositories, aggregate, summary=True
+            )
         except SnapshotOverflow:
             older = sorted(
-                (r for r in kept if str(r["created"]) < floor),
-                key=lambda r: (str(r["created"]), int(r["run"])),
+                kept, key=lambda r: (str(r["created"]), int(r["run"]))
             )
             if not older:
                 raise SnapshotOverflow(
                     "the snapshot no longer fits an issue body even with every "
-                    f"run older than {OVERLAP} folded; nothing posted"
+                    "run folded; nothing posted"
                 ) from None
             batch = {id(r) for r in older[: max(1, len(older) // 2)]}
-            aggregate, kept = _fold(aggregate, kept, lambda r: id(r) in batch)
+            aggregate, kept = _fold(
+                aggregate, kept, lambda r: id(r) in batch, floor
+            )
             continue
-        return body, aggregate, kept
+        return body, detail, aggregate, kept
 
 
 def find_issue(transport: Transport, creator: str) -> dict[str, Any] | None:
@@ -996,6 +1101,33 @@ def publish(transport: Transport, issue: Mapping[str, Any] | None, body: str) ->
     return number
 
 
+def _graduate(
+    folded: Mapping[str, Mapping[str, Any]], start: str
+) -> dict[str, dict[str, Any]]:
+    """Fold ``recent`` ids older than the listing floor into ``through``.
+
+    A recent id was folded while still inside a previous scan's OVERLAP window,
+    so it had to be named exactly. Once the listing floor moves past the run's
+    creation time the run is never listed again, so its id can collapse into
+    the repository's ``through`` watermark and ``recent`` stays bounded.
+    """
+
+    out: dict[str, dict[str, Any]] = {}
+    for repository, aggregate in folded.items():
+        aggregate = dict(aggregate)
+        keep: list[list[Any]] = []
+        through = int(aggregate.get("through", 0))
+        for pair in aggregate.get("recent", []):
+            if str(pair[1]) < start:
+                through = max(through, int(pair[0]))
+            else:
+                keep.append(list(pair))
+        aggregate["through"] = through
+        aggregate["recent"] = keep
+        out[repository] = aggregate
+    return out
+
+
 def run(
     read: Transport,
     read_log: ReadLog,
@@ -1016,18 +1148,22 @@ def run(
     if previous and previous.get("scanned"):
         rescan = _utc(str(previous["scanned"]))
         start = max(since, (rescan - OVERLAP).strftime(UTC_FORMAT))
+        folded = _graduate(folded, start)
     known = {int(r["run"]) for r in kept}
     for repository in repositories:
-        through = int((folded.get(repository) or {}).get("through", 0))
-        kept += collect(read, read_log, repository, start, known, through)
+        aggregate = folded.get(repository) or {}
+        through = int(aggregate.get("through", 0))
+        recent = aggregate.get("recent", [])
+        kept += collect(read, read_log, repository, start, known, through, recent)
     folded, kept = fold(folded, kept, now)
-    body, folded, kept = bounded(folded, kept, now, run_url, repositories)
+    body, detail, folded, kept = bounded(folded, kept, now, run_url, repositories)
     number = publish(write, issue, body)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     return {
         "issue": number,
         "counts": tally(kept, folded),
         "runs": len(kept) + folded_runs,
+        "detail": detail,
     }
 
 
@@ -1092,6 +1228,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if target:
         with open(target, "a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
+            if result.get("detail"):
+                handle.write(result["detail"] + "\n")
     return 0
 
 

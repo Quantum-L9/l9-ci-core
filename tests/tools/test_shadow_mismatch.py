@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -409,8 +410,13 @@ class FakeGitHub:
     def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
         self.calls.append((method, path))
         if method == "GET" and "/actions/runs?" in path:
-            event = "merge_group" if "event=merge_group" in path else "pull_request"
-            return 200, {"workflow_runs": [r for r in self.runs if r["event"] == event]}
+            query = urllib.parse.parse_qs(path.split("?", 1)[1])
+            event = "merge_group" if query.get("event") == ["merge_group"] else "pull_request"
+            page = int(query.get("page", ["1"])[0])
+            per_page = int(query.get("per_page", ["100"])[0])
+            batch = [r for r in self.runs if r["event"] == event]
+            start = (page - 1) * per_page
+            return 200, {"workflow_runs": batch[start : start + per_page]}
         if method == "GET" and path.endswith("/jobs?per_page=100"):
             return 200, {"jobs": self.jobs}
         if method == "GET" and "/issues?" in path:
@@ -1408,28 +1414,60 @@ class FitFoldTests(unittest.TestCase):
             for n in range(count)
         ]
 
-    def test_a_run_inside_the_overlap_is_never_folded(self) -> None:
+    def test_a_run_inside_the_overlap_folds_by_exact_id_never_the_watermark(
+        self,
+    ) -> None:
         records = self.records(430, 10)  # three days at the live rate
         folded, window = counter.fold({}, records, self.NOW)
-        body, folded, window = counter.bounded(folded, window, self.NOW, "U", [REPO])
+        body, detail, folded, window = counter.bounded(
+            folded, window, self.NOW, "U", [REPO]
+        )
         self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
         floor = (
             datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc) - counter.OVERLAP
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
-        recent = {r["run"] for r in records if r["created"] >= floor}
-        self.assertLessEqual(recent, {r["run"] for r in window})
         self.assertLess(len(window), len(records))
         self.assertEqual(counter.tally(records), counter.tally(window, folded))
-        newest_folded = max(
-            r["run"] for r in records if r["run"] not in {w["run"] for w in window}
+        # Every run survives: in the window, folded by exact id inside the
+        # overlap, or under the contiguous ``through`` watermark.
+        recent = {pair[0] for pair in folded[REPO]["recent"]}
+        through = folded[REPO]["through"]
+        accounted = (
+            {r["run"] for r in window}
+            | recent
+            | {r["run"] for r in records if r["run"] <= through}
         )
-        self.assertEqual(newest_folded, folded[REPO]["through"])
+        self.assertEqual({r["run"] for r in records}, accounted)
+        # The watermark never reaches a run created inside the overlap; those
+        # fold by exact id, so the watermark cannot hide a run still to read.
+        self.assertTrue(
+            all(
+                r["run"] > through for r in records if r["created"] >= floor
+            ),
+            "the through watermark must stay below every in-overlap run",
+        )
+        self.assertFalse(recent & {r["run"] for r in records if r["run"] <= through})
 
-    def test_a_window_that_cannot_fit_inside_the_overlap_fails_closed(self) -> None:
+    def test_a_day_inside_the_overlap_folds_by_exact_id_and_never_drops(self) -> None:
         records = self.records(400, 2)  # 400 runs in the last 13.3 hours
-        with self.assertRaises(counter.CounterError) as caught:
-            counter.bounded({}, records, self.NOW, "U", [REPO])
-        self.assertIn("nothing posted", str(caught.exception))
+        body, detail, folded, window = counter.bounded(
+            {}, records, self.NOW, "U", [REPO]
+        )
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        self.assertLess(len(window), len(records))
+        # Every run survives, either in the window or named exactly in the
+        # aggregate (a run inside OVERLAP goes to ``recent``, never a watermark
+        # that could hide another run): the tally stays exact and nothing drops.
+        self.assertEqual(counter.tally(records), counter.tally(window, folded))
+        accounted = {r["run"] for r in window} | {
+            pair[0] for pair in folded[REPO]["recent"]
+        }
+        self.assertEqual({r["run"] for r in records}, accounted)
+        self.assertEqual(0, folded[REPO]["through"])
+        # The durable detail names every run's url and reasons, so nothing is
+        # dropped from the evidence even though the window was cut.
+        self.assertIn(records[0]["url"], detail)
+        self.assertIn("unknown: fixture", detail)
 
 
 def live_rate_records(days: int = 7) -> list[dict[str, Any]]:
@@ -1497,6 +1535,162 @@ class AuditLiveRateFitsTests(unittest.TestCase):
             counter.tally(snapshot["runs"], snapshot["folded"]),
         )
         self.assertEqual(len(records), result["runs"])
+
+
+def current_per_run_encoding_size() -> int:
+    """One run in the pre-compaction snapshot encoding: the overflow record
+    count is derived from this and ``ISSUE_BODY_LIMIT``."""
+    record = retained_record(46_000_000_000, "2026-12-04T00:00:00Z", "unknown")
+    return len(json.dumps(record, sort_keys=True))
+
+
+def one_day_records(count: int) -> list[dict[str, Any]]:
+    """``count`` runs spread over the day ending at the scan, every verdict."""
+    verdicts = ("clean", "unknown", "not_docs", "mismatch", "clean", "fallback")
+    end = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    step = max(1, 86400 // count)
+    return [
+        retained_record(
+            46_000_000_000 + n,
+            (end - timedelta(seconds=step * (count - n))).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+            verdicts[n % len(verdicts)],
+            pr=[n // 3],
+        )
+        for n in range(count)
+    ]
+
+
+def listed_run(base: dict[str, Any], run_id: int, created: str) -> dict[str, Any]:
+    run = dict(base)
+    run["id"] = run_id
+    run["head_sha"] = f"{run_id:040x}"
+    run["created_at"] = created
+    run["html_url"] = f"https://github.com/{REPO}/actions/runs/{run_id}"
+    return run
+
+
+class OverflowAndResumeTests(unittest.TestCase):
+    """The audit's overflow volume: nothing is dropped and the scan point moves."""
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def overflow_count(self) -> int:
+        return counter.ISSUE_BODY_LIMIT // current_per_run_encoding_size() + 1
+
+    def test_a_day_of_runs_at_three_times_the_overflow_count_posts_exactly(
+        self,
+    ) -> None:
+        records = one_day_records(3 * self.overflow_count())
+        github = FakeGitHub([], [])
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "scanned": self.NOW,
+                    "runs": records,
+                }
+            )
+        ]
+        result = counter.run(
+            github,
+            lambda repository, job: None,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        body = github.issues[0]["body"]
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        self.assertEqual(counter.tally(records), result["counts"])
+        self.assertEqual(len(records), result["runs"])
+        snapshot = counter.snapshot_of(body)
+        self.assertEqual(
+            counter.tally(records),
+            counter.tally(snapshot["runs"], snapshot["folded"]),
+        )
+
+    def test_a_run_at_overflow_volume_posts_and_the_next_run_does_not_reread(
+        self,
+    ) -> None:
+        count = 3 * self.overflow_count()
+        base = recorded_run()
+        runs = [
+            listed_run(base, 46_000_000_000 + n, "2026-12-04T00:00:00Z")
+            for n in range(count)
+        ]
+        github = FakeGitHub(runs, recorded_jobs())
+        shadow = shadow_logs()
+        reads: list[int] = []
+
+        def read_log(repository: str, job: int) -> str | None:
+            reads.append(job)
+            return shadow[job]
+
+        result = counter.run(
+            counter.read_only(github),
+            read_log,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        self.assertEqual(count, result["runs"])
+        self.assertGreater(len(reads), 0, "the first run reads every run once")
+        reads.clear()
+        again = FakeGitHub(runs, recorded_jobs())
+        again.issues = [github.issues[0]]
+        counter.run(
+            counter.read_only(again),
+            read_log,
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            "2026-12-04T13:00:00Z",
+            "U",
+            write=again,
+        )
+        self.assertEqual([], reads, "a posted window is never read again")
+
+    def test_a_v2_and_a_v3_snapshot_still_load(self) -> None:
+        records = [retained_record(1, "2026-12-04T10:00:00Z", "unknown")]
+        v2 = {"schema": "l9.shadow-mismatch-snapshot/v2", "scanned": "s", "runs": records}
+        data = counter.snapshot_of(f"<!-- l9-shadow-snapshot {json.dumps(v2)} -->")
+        self.assertEqual(records, data["runs"])
+        folded, window = counter.fold({}, records, self.NOW)
+        v3 = {
+            "schema": counter.SNAPSHOT_SCHEMA,
+            "scanned": "s",
+            "runs": window,
+            "folded": folded,
+        }
+        data = counter.snapshot_of(f"<!-- l9-shadow-snapshot {json.dumps(v3)} -->")
+        self.assertEqual(window, data["runs"])
+        self.assertEqual(folded, data["folded"])
+        # The compact encoding render writes round-trips through snapshot_of.
+        body = counter.render(records, "s", "U", [REPO])
+        self.assertEqual(records, counter.snapshot_of(body)["runs"])
+
+    def test_overflow_keeps_each_verdicts_reasons_in_the_named_durable_place(
+        self,
+    ) -> None:
+        records = one_day_records(3 * self.overflow_count())
+        self.assertGreater(len(records), 400)
+        body, detail, folded, window = counter.bounded(
+            {}, records, self.NOW, "U", [REPO]
+        )
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        self.assertIn("job summary", body, "the body names the durable place")
+        self.assertEqual(counter.tally(records), counter.tally(window, folded))
+        for verdict in ("mismatch", "unknown", "fallback"):
+            self.assertIn(f"{verdict}: fixture", detail, verdict)
+        for record in records:
+            self.assertIn(record["url"], detail)
 
 
 if __name__ == "__main__":
