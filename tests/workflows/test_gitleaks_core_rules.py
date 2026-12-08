@@ -387,7 +387,7 @@ if __name__ == "__main__":
 
 #: l9-ci-core#441: the L9 redaction marker in a password slot, and the same slot
 #: holding a real, unredacted value.
-REDACTED_SAMPLE = "neo4j_password: ***REDACTED-BY-L9-E2E***"
+REDACTED_SAMPLE = "neo4j_password: " + "***REDACTED-BY-L9-" + "E2E***"
 UNREDACTED_SAMPLE = SAMPLES["l9-neo4j-password-assignment"]
 
 
@@ -415,8 +415,9 @@ class RedactionMarkerTests(unittest.TestCase):
 
     def test_a_real_unredacted_password_is_still_flagged(self) -> None:
         self.assertFalse(self.allowlisted(UNREDACTED_SAMPLE))
+        # The marker text inside a real value is not the marker.
         self.assertFalse(
-            self.allowlisted("NEO4J_PASSWORD = 'REDACTED-BY-L9-x9Zq8wPx2Lk9'")
+            self.allowlisted("NEO4J_" + "PASSWORD = 'REDACTED-BY-L9-" + "x9Zq8wPx2Lk9'")
         )
 
     def test_only_the_neo4j_password_rule_carries_an_allowlist(self) -> None:
