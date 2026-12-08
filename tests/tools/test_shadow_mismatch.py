@@ -411,7 +411,11 @@ class FakeGitHub:
         self.calls.append((method, path))
         if method == "GET" and "/actions/runs?" in path:
             query = urllib.parse.parse_qs(path.split("?", 1)[1])
-            event = "merge_group" if query.get("event") == ["merge_group"] else "pull_request"
+            event = (
+                "merge_group"
+                if query.get("event") == ["merge_group"]
+                else "pull_request"
+            )
             page = int(query.get("page", ["1"])[0])
             per_page = int(query.get("per_page", ["100"])[0])
             batch = [r for r in self.runs if r["event"] == event]
@@ -1441,9 +1445,7 @@ class FitFoldTests(unittest.TestCase):
         # The watermark never reaches a run created inside the overlap; those
         # fold by exact id, so the watermark cannot hide a run still to read.
         self.assertTrue(
-            all(
-                r["run"] > through for r in records if r["created"] >= floor
-            ),
+            all(r["run"] > through for r in records if r["created"] >= floor),
             "the through watermark must stay below every in-overlap run",
         )
         self.assertFalse(recent & {r["run"] for r in records if r["run"] <= through})
@@ -1659,7 +1661,11 @@ class OverflowAndResumeTests(unittest.TestCase):
 
     def test_a_v2_and_a_v3_snapshot_still_load(self) -> None:
         records = [retained_record(1, "2026-12-04T10:00:00Z", "unknown")]
-        v2 = {"schema": "l9.shadow-mismatch-snapshot/v2", "scanned": "s", "runs": records}
+        v2 = {
+            "schema": "l9.shadow-mismatch-snapshot/v2",
+            "scanned": "s",
+            "runs": records,
+        }
         data = counter.snapshot_of(f"<!-- l9-shadow-snapshot {json.dumps(v2)} -->")
         self.assertEqual(records, data["runs"])
         folded, window = counter.fold({}, records, self.NOW)

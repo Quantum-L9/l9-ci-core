@@ -157,9 +157,7 @@ def _decode_run(record: Mapping[str, Any]) -> dict[str, Any]:
         raise CounterError("a snapshot run has neither a run id nor a compact id")
     if "run" in record:
         return dict(record)
-    return {
-        _COMPACT_BY_KEY.get(key, key): value for key, value in record.items()
-    }
+    return {_COMPACT_BY_KEY.get(key, key): value for key, value in record.items()}
 
 
 COUNTED = ("clean", "mismatch", "unknown")
@@ -816,9 +814,7 @@ def fold(
 
     cutoff = (_utc(now) - timedelta(days=RETAIN_DAYS)).strftime(UTC_FORMAT)
     floor = (_utc(now) - OVERLAP).strftime(UTC_FORMAT)
-    return _fold(
-        folded, records, lambda record: str(record["created"]) < cutoff, floor
-    )
+    return _fold(folded, records, lambda record: str(record["created"]) < cutoff, floor)
 
 
 def _fold(
@@ -838,7 +834,9 @@ def _fold(
 
     entries = {repo: _thaw(a) for repo, a in folded.items()}
     through = {repo: int(a["through"]) for repo, a in folded.items()}
-    recent = {repo: [list(pair) for pair in a.get("recent", [])] for repo, a in folded.items()}
+    recent = {
+        repo: [list(pair) for pair in a.get("recent", [])] for repo, a in folded.items()
+    }
     window: list[dict[str, Any]] = []
     for record in records:
         if not older(record):
@@ -850,9 +848,7 @@ def _fold(
         if str(record["created"]) < floor:
             through[repository] = max(through.get(repository, 0), run_id)
         else:
-            recent.setdefault(repository, []).append(
-                [run_id, str(record["created"])]
-            )
+            recent.setdefault(repository, []).append([run_id, str(record["created"])])
     aggregate = {
         repo: _freeze(entries[repo], through.get(repo, 0), recent.get(repo, []))
         for repo in sorted(entries)
@@ -1043,22 +1039,16 @@ def bounded(
     kept: list[dict[str, Any]] = [dict(r) for r in window]
     while True:
         try:
-            body = render(
-                kept, now, run_url, repositories, aggregate, summary=True
-            )
+            body = render(kept, now, run_url, repositories, aggregate, summary=True)
         except SnapshotOverflow:
-            older = sorted(
-                kept, key=lambda r: (str(r["created"]), int(r["run"]))
-            )
+            older = sorted(kept, key=lambda r: (str(r["created"]), int(r["run"])))
             if not older:
                 raise SnapshotOverflow(
                     "the snapshot no longer fits an issue body even with every "
                     "run folded; nothing posted"
                 ) from None
             batch = {id(r) for r in older[: max(1, len(older) // 2)]}
-            aggregate, kept = _fold(
-                aggregate, kept, lambda r: id(r) in batch, floor
-            )
+            aggregate, kept = _fold(aggregate, kept, lambda r: id(r) in batch, floor)
             continue
         return body, detail, aggregate, kept
 
