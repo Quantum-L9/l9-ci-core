@@ -70,7 +70,9 @@ def _nightly_step() -> dict:
 
 
 def _org_ci_step() -> dict:
-    steps = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["gitleaks"]["steps"]
+    steps = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["gitleaks"][
+        "steps"
+    ]
     [step] = [s for s in steps if s.get("id") == "gitleaks"]
     return step
 
@@ -111,14 +113,18 @@ class NightlyGitleaksScopeTests(unittest.TestCase):
             "-C /tmp gitleaks", f"-C {binary_dir} gitleaks"
         )
         binary_sha = re.search(r'GITLEAKS_SHA256="([0-9a-f]{64})"', script).group(1)
-        defaults_sha = re.search(r'GITLEAKS_DEFAULTS_SHA256="([0-9a-f]{64})"', script).group(1)
+        defaults_sha = re.search(
+            r'GITLEAKS_DEFAULTS_SHA256="([0-9a-f]{64})"', script
+        ).group(1)
 
         stage = self.tmp / "stage"
         stage.mkdir()
         (stage / "gitleaks").write_text(FAKE_GITLEAKS, encoding="utf-8")
         (stage / "gitleaks").chmod(0o755)
         tarball = self.tmp / "gitleaks.tar.gz"
-        subprocess.run(["tar", "-czf", str(tarball), "-C", str(stage), "gitleaks"], check=True)
+        subprocess.run(
+            ["tar", "-czf", str(tarball), "-C", str(stage), "gitleaks"], check=True
+        )
 
         tools = self.tmp / "tools"
         tools.mkdir()
@@ -174,14 +180,26 @@ class NightlyGitleaksScopeTests(unittest.TestCase):
             "SCAN_LOG": str(scan_log),
         }
         completed = subprocess.run(
-            ["bash", "-c", script], cwd=self.repo, env=env, capture_output=True, text=True
+            ["bash", "-c", script],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
         )
-        outputs = dict(
-            line.split("=", 1)
-            for line in output.read_text(encoding="utf-8").splitlines()
-            if "=" in line
-        ) if output.exists() else {}
-        scanned = json.loads(scan_log.read_text(encoding="utf-8")) if scan_log.exists() else []
+        outputs = (
+            dict(
+                line.split("=", 1)
+                for line in output.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+            if output.exists()
+            else {}
+        )
+        scanned = (
+            json.loads(scan_log.read_text(encoding="utf-8"))
+            if scan_log.exists()
+            else []
+        )
         return completed, {"outputs": outputs, "sarif": sarif}, scanned
 
     def test_a_secret_in_repository_content_is_still_reported(self) -> None:
@@ -189,10 +207,14 @@ class NightlyGitleaksScopeTests(unittest.TestCase):
         self.write(".l9/ci.json", f'{{"x": "{MARKER}"}}\n')
         completed, result, scanned = self.run_step()
         self.assertEqual(0, completed.returncode, completed.stderr)
-        self.assertEqual("executed_fail", result["outputs"].get("outcome"), completed.stdout)
+        self.assertEqual(
+            "executed_fail", result["outputs"].get("outcome"), completed.stdout
+        )
         uris = sorted(
             r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
-            for r in json.loads(result["sarif"].read_text(encoding="utf-8"))["runs"][0]["results"]
+            for r in json.loads(result["sarif"].read_text(encoding="utf-8"))["runs"][0][
+                "results"
+            ]
         )
         self.assertEqual([".l9/ci.json", "src/app.py"], uris, "repo-relative paths")
         self.assertIn("src/app.py", scanned)
@@ -202,7 +224,9 @@ class NightlyGitleaksScopeTests(unittest.TestCase):
         self.write(".l9/runtime/nightly/finding-bundle.json", f'"{MARKER}"\n')
         completed, result, scanned = self.run_step()
         self.assertEqual(0, completed.returncode, completed.stderr)
-        self.assertEqual("executed_pass", result["outputs"].get("outcome"), completed.stdout)
+        self.assertEqual(
+            "executed_pass", result["outputs"].get("outcome"), completed.stdout
+        )
         self.assertFalse(
             [path for path in scanned if path.startswith(".l9/runtime")], scanned
         )
