@@ -2578,8 +2578,13 @@ Analyze receipt` and `Confirm the Analyze receipt artifact`. All three run with
   `.l9/pr-classes.json`; the run's own configuration only widens it.
   `complete` is true only when nothing is missing, no declared root is
   uncovered (`uncovered_roots`), and the run was full and not partial. No
-  declared roots, a unittest test phase (Core's own included), or anything
-  else that cannot be derived gives `complete: "unknown"`. `verdict.result` is `pass` only when every obligation
+  declared roots, or anything else that cannot be derived, gives
+  `complete: "unknown"`.
+- **unittest test phases** (CORE-UNITTEST-HOOK): `pytest_report/sitecustomize.py`
+  loads `l9_analyze_unittest`, which writes the same session line for a
+  `python -m unittest` run (Core's own `REPO_TEST_RUNNER` included), so such a
+  phase is proven complete or incomplete too. It reaches the fleet with the
+  next §16 pin advance. `verdict.result` is `pass` only when every obligation
   (`revision_bound`, `scope_recorded`, `expected_derived`,
   `collection_complete`, `tests_passed`) is satisfied. The job fails when the
   upload names no receipt artifact.

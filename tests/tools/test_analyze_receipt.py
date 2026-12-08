@@ -343,7 +343,7 @@ class UnknownCountsTests(WriterCase):
                 "phase_status": "pass",
             }
         )
-        self.assertUnknown(self.build(), "no pytest session")
+        self.assertUnknown(self.build(), "ran no pytest or unittest session")
 
     def test_a_plugin_that_could_not_load_is_unknown(self) -> None:
         self.write_scope({"phase": "test", "action": "full", "phase_status": "pass",
