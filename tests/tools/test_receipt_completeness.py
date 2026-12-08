@@ -60,6 +60,13 @@ def passing_ids() -> list[str]:
 class WitnessTests(WriterCase):
     """Failing first: before the fix the receipt passed this run."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.core_sha = declare_roots(self.core, {"Quantum-L9/Consumer": ["tests/**"]})
+        self.blob = git(
+            self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
+        )
+
     def restricted_run(self) -> dict[str, Any]:
         self.head = commit(self.workspace, eight_modules())
         self.write_report(
@@ -94,7 +101,20 @@ class WitnessTests(WriterCase):
 
 
 class CompletenessCase(WriterCase):
-    """A committed tree and a test-phase report naming the collected ids."""
+    """A committed tree and a test-phase report naming the collected ids.
+
+    Core declares the whole consumer tree as its test root unless a test
+    declares otherwise.
+    """
+
+    ROOTS: tuple[str, ...] = ("**",)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.core_sha = declare_roots(self.core, {"Quantum-L9/Consumer": ["**"]})
+        self.blob = git(
+            self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
+        )
 
     def run_with(
         self,
@@ -122,7 +142,9 @@ class CompletenessCase(WriterCase):
 
     def expected(self, files: dict[str, str], root: str = "") -> set[str]:
         repository, head = self.fresh(files)
-        return set(expected_tests.derive(repository, head, root=root).tests)
+        return set(
+            expected_tests.derive(repository, head, roots=self.ROOTS, root=root).tests
+        )
 
 
 class CompleteRunTests(CompletenessCase):
@@ -205,13 +227,17 @@ class ScopeTests(CompletenessCase):
                 "selected_files": 1, "selected_paths": paths, "total_files": 8,
                 "report": "plugin", "phase_status": "pass"}  # fmt: skip
 
-    def test_a_scoped_run_is_held_to_its_selected_files_only(self) -> None:
+    def test_a_scoped_run_is_never_complete(self) -> None:
+        # Every selected test ran, but a scoped run is partial: the full-suite
+        # obligation is not met (PEC-CORE-5).
         both = ["tests/test_m0.py::test_pass", "tests/test_m0.py::test_fail"]
         receipt = self.run_with(
             eight_modules(), both, scope=self.scoped(["tests/test_m0.py"])
         )
-        self.assertEqual(("complete", 2), (receipt["completeness"]["status"], receipt["completeness"]["expected"]))  # fmt: skip
-        self.assertEqual("pass", receipt["verdict"]["result"])
+        completeness = receipt["completeness"]
+        self.assertEqual(("incomplete", False, 2, 0), (completeness["status"], completeness["complete"], completeness["expected"], completeness["missing"]))  # fmt: skip
+        self.assertIn("the run was scoped", completeness["reason"])
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
 
     def test_a_scoped_run_still_names_a_restricted_file(self) -> None:
         receipt = self.run_with(eight_modules(), ["tests/test_m0.py::test_pass"],
@@ -228,10 +254,12 @@ class ScopeTests(CompletenessCase):
         )
         self.assertEqual("incomplete", receipt["verdict"]["result"])
 
-    def test_a_scope_that_selects_nothing_is_vacuously_complete(self) -> None:
+    def test_a_scope_that_skips_the_test_phase_misses_everything(self) -> None:
         scope = {**self.scoped([]), "action": "none", "selected_files": 0}
         receipt = self.run_with(eight_modules(), [], scope=scope)
-        self.assertEqual(("complete", 0), (receipt["completeness"]["status"], receipt["completeness"]["expected"]))  # fmt: skip
+        completeness = receipt["completeness"]
+        self.assertEqual(("incomplete", 16, 16), (completeness["status"], completeness["expected"], completeness["missing"]))  # fmt: skip
+        self.assertIn("skipped the test phase", completeness["reason"])
 
 
 class UnknownCompletenessTests(CompletenessCase):
@@ -240,6 +268,30 @@ class UnknownCompletenessTests(CompletenessCase):
         self.assertIn(fragment, receipt["completeness"]["reason"])
         self.assertNotEqual("pass", receipt["verdict"]["result"])
         self.assertIsNone(receipt["raw_report"]["expected_tests"])
+
+    def test_a_report_without_identities_is_unknown(self) -> None:
+        self.head = commit(self.workspace, eight_modules())
+        self.write_report([session(selected=8, passed=8)])  # a v1 line: no items
+        self.assertUnknown(self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head),
+                           "no test identities")  # fmt: skip
+
+    def test_undeclared_or_unreadable_roots_are_unknown(self) -> None:
+        for roots, fragment in (
+            ({"Quantum-L9/Other": ["tests/**"]}, "no declared test roots for Quantum-L9/Consumer"),
+            ({"Quantum-L9/Consumer": ["tests/**", 3]}, "no declared test roots"),
+        ):  # fmt: skip
+            with self.subTest(fragment=fragment):
+                self.core_sha = declare_roots(self.core, roots)
+                receipt = self.run_with(eight_modules(), passing_ids())
+                self.assertUnknown(receipt, fragment)
+        (self.core / ".l9/pr-classes.json").write_text("{", encoding="utf-8")
+        self.core_sha = commit(self.core, {})
+        self.assertUnknown(self.run_with(eight_modules(), passing_ids()), "is not JSON")
+        receipt = receipt_tool.build(
+            self.env(RECEIPT_REVISION=self.head), self.out, None
+        )
+        self.assertEqual("unknown", receipt["completeness"]["complete"])
+        self.assertIn("no Core checkout", receipt["completeness"]["reason"])
 
     def test_a_rootdir_outside_the_workspace_is_unknown(self) -> None:
         receipt = self.run_with(eight_modules(), passing_ids(), rootdir=self.temp)
@@ -287,7 +339,7 @@ class UnknownCompletenessTests(CompletenessCase):
         )
         self.assertUnknown(
             self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head),
-            "no controlling session",
+            "no pytest session was recorded",
         )
 
 
@@ -357,13 +409,14 @@ class DerivationTests(CompletenessCase):
             {"a/test_one.py::test_x", "b/two_test.py::test_x"}, self.expected(files)
         )
 
-    def test_pyproject_options(self) -> None:
+    def test_configuration_only_widens_what_counts_as_a_test(self) -> None:
         body = "def check_x():\n    pass\n\ndef test_y():\n    pass\n"
         files = {
             "pyproject.toml": textwrap.dedent(
                 """
                 [tool.pytest.ini_options]
                 testpaths = ["suite"]
+                norecursedirs = ["other"]
                 python_files = ["check_*.py"]
                 python_functions = ["check_"]
                 """
@@ -372,34 +425,72 @@ class DerivationTests(CompletenessCase):
             "other/check_b.py": body,
             "suite/test_c.py": body,
         }
-        self.assertEqual({"suite/check_a.py::check_x"}, self.expected(files))
+        # testpaths and norecursedirs narrow a run, never the expected set;
+        # the added file and function patterns widen it beside pytest's own.
+        self.assertEqual(
+            {f"{path}::{name}" for path in ("suite/check_a.py", "other/check_b.py", "suite/test_c.py")
+             for name in ("check_x", "test_y")},
+            self.expected(files),
+        )  # fmt: skip
 
-    def test_pytest_ini_wins_and_globs_are_honoured(self) -> None:
-        body = "class CheckThing:\n    def test_a(self):\n        pass\n"
+    def test_pytest_ini_wins_and_class_globs_are_honoured(self) -> None:
+        body = "class CheckThing:\n    def test_a(self):\n        pass\n\n    def spec_b(self):\n        pass\n"
         files = {
-            "pytest.ini": "[pytest]\npython_classes = Check*\ntestpaths = pkg*/tests\n",
-            "pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['nowhere']\n",
+            "pytest.ini": "[pytest]\npython_classes = Check*\n",
+            "pyproject.toml": "[tool.pytest.ini_options]\npython_functions = ['spec_']\n",
             "pkg1/tests/test_a.py": body,
-            "other/tests/test_b.py": body,
         }
         self.assertEqual(
             {"pkg1/tests/test_a.py::CheckThing::test_a"}, self.expected(files)
         )
 
     def test_setup_cfg_and_tox_ini(self) -> None:
-        body = "def test_x():\n    pass\n"
-        files = {"setup.cfg": "[metadata]\nname = x\n", "tox.ini": "[pytest]\ntestpaths = t\n",
-                 "t/test_a.py": body, "u/test_b.py": body}  # fmt: skip
-        self.assertEqual({"t/test_a.py::test_x"}, self.expected(files))
-        files["setup.cfg"] = "[tool:pytest]\ntestpaths = u\n"
+        body = "def test_x():\n    pass\n\ndef spec_y():\n    pass\n"
+        files = {"setup.cfg": "[metadata]\nname = x\n", "tox.ini": "[pytest]\npython_functions = spec_\n",
+                 "t/test_a.py": body}  # fmt: skip
+        self.assertEqual(
+            {"t/test_a.py::test_x", "t/test_a.py::spec_y"}, self.expected(files)
+        )
+        files["setup.cfg"] = "[tool:pytest]\npython_files = *_spec.py\n"
+        files["t/b_spec.py"] = body
         del files["tox.ini"]
-        self.assertEqual({"u/test_b.py::test_x"}, self.expected(files))
+        self.assertEqual(
+            {"t/test_a.py::test_x", "t/b_spec.py::test_x"}, self.expected(files)
+        )
 
     def test_native_pytest_toml_table(self) -> None:
-        files = {"pyproject.toml": "[tool.pytest]\ntestpaths = ['t']\n",
-                 "t/test_a.py": "def test_x():\n    pass\n",
-                 "u/test_b.py": "def test_x():\n    pass\n"}  # fmt: skip
-        self.assertEqual({"t/test_a.py::test_x"}, self.expected(files))
+        files = {"pyproject.toml": "[tool.pytest]\npython_functions = ['spec_']\n",
+                 "t/test_a.py": "def spec_x():\n    pass\n"}  # fmt: skip
+        self.assertEqual({"t/test_a.py::spec_x"}, self.expected(files))
+
+    def test_declared_roots_bound_the_expected_files(self) -> None:
+        body = "def test_x():\n    pass\n"
+        files = {"tests/unit/test_a.py": body, "tests/integration/test_b.py": body,
+                 "scripts/test_c.py": body}  # fmt: skip
+        repository, head = self.fresh(files)
+        derived = expected_tests.derive(repository, head, roots=["tests/**"])
+        self.assertEqual({"tests/unit/test_a.py::test_x", "tests/integration/test_b.py::test_x"},
+                         set(derived.tests))  # fmt: skip
+        self.assertEqual(["tests/**"], derived.rules.as_dict()["declared_roots"])
+        with self.assertRaisesRegex(
+            expected_tests.DerivationError, "no declared test roots"
+        ):
+            expected_tests.derive(repository, head, roots=[])
+        for bad in ("/abs/**", "a\\b", ""):
+            with (
+                self.subTest(glob=bad),
+                self.assertRaises(expected_tests.DerivationError),
+            ):
+                expected_tests.derive(repository, head, roots=[bad])
+
+    def test_root_globs_read_as_pr_class_reads_them(self) -> None:
+        match = expected_tests.in_roots
+        self.assertTrue(match("tests/a/test_x.py", ["tests/**"]))
+        self.assertTrue(match("pkg/tests/test_x.py", ["**/tests/**"]))
+        self.assertTrue(match("test_x.py", ["**/test_*.py"]))
+        self.assertFalse(match("tests/a/test_x.py", ["tests/*"]))
+        self.assertTrue(match("tests/a/test_x.py", ["tests/?/test_x.py"]))
+        self.assertFalse(match("src/x.py", ["tests/**"]))
 
     def test_a_rootdir_below_the_workspace(self) -> None:
         files = {"svc/pytest.ini": "[pytest]\ntestpaths = tests\n",
@@ -415,7 +506,7 @@ class DerivationTests(CompletenessCase):
         head = commit(self.workspace, {"tests/test_a.py": "def test_x():\n    pass\n"})
         (self.workspace / "tests/test_b.py").write_text("def test_y():\n    pass\n")
         self.assertEqual({"tests/test_a.py::test_x"},
-                         set(expected_tests.derive(self.workspace, head).tests))  # fmt: skip
+                         set(expected_tests.derive(self.workspace, head, roots=self.ROOTS).tests))  # fmt: skip
 
     def test_unreadable_configuration_cannot_be_derived(self) -> None:
         for files, fragment in (
@@ -427,14 +518,14 @@ class DerivationTests(CompletenessCase):
             with self.subTest(fragment=fragment):
                 repository, head = self.fresh(files)
                 if fragment is None:
-                    expected_tests.derive(repository, head)
+                    expected_tests.derive(repository, head, roots=self.ROOTS)
                     continue
                 with self.assertRaisesRegex(expected_tests.DerivationError, fragment):
-                    expected_tests.derive(repository, head)
+                    expected_tests.derive(repository, head, roots=self.ROOTS)
 
     def test_an_unknown_revision_cannot_be_derived(self) -> None:
         with self.assertRaises(expected_tests.DerivationError):
-            expected_tests.derive(self.workspace, "f" * 40)
+            expected_tests.derive(self.workspace, "f" * 40, roots=self.ROOTS)
 
     def test_identity_drops_only_the_parametrization(self) -> None:
         self.assertEqual("a.py::T::t", expected_tests.identity("a.py::T::t[x-[y]]"))
@@ -458,6 +549,14 @@ class ValidatorTests(CompletenessCase):
             (lambda r: r["obligations"].pop(), "obligations must list"),
             (lambda r: r["obligations"][0].update(id="tests_passed"), "id must be revision_bound"),
             (lambda r: r["completeness"].update(missing_sample=[1]), "missing_sample"),
+            (lambda r: r["completeness"].update(partial=True), "exactly when"),
+            (lambda r: r["completeness"].update(scope="scoped"), "exactly when"),
+            (lambda r: r["completeness"].update(uncovered_roots=["tests/**"]), "exactly when"),
+            (lambda r: r["completeness"].update(complete="unknown"), "exactly when"),
+            (lambda r: r["completeness"].update(partial=None), "needs its counts and partial"),
+            (lambda r: r["completeness"].update(declared_roots=None), "declared roots"),
+            (lambda r: r["completeness"].update(status="unknown", expected=None, collected=None, missing=None), "complete is unknown"),
+            (lambda r: r["completeness"].update(empty_roots=[1]), "empty_roots"),
         ):  # fmt: skip
             with self.subTest(fragment=fragment):
                 broken = copy.deepcopy(receipt)
@@ -555,6 +654,9 @@ class DeclaredRootsWitnessTests(CompletenessCase):
         completeness = receipt["completeness"]
         self.assertIs(False, completeness["complete"])
         self.assertEqual(["tests/integration/**"], completeness["uncovered_roots"])
+        # A declared root with no test at the revision is reported, not uncovered.
+        self.assertEqual(["**/conftest.py"], completeness["empty_roots"])
+        self.assertIn("contributed no collected test", completeness["reason"])
 
     def test_without_declared_roots_complete_is_unknown_never_true(self) -> None:
         env = self.declared([])

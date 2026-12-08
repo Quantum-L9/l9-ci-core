@@ -77,7 +77,7 @@ cannot be written or uploaded, or that ends without its artifact, is red.
 | `selected_suite` | `test-scope.json`. The action is `not_run` when verification was skipped, and `unknown` without a record. |
 | `phases` | One entry per planned phase, in order: `phase`, `status`, `report`, `raw_report`, and `counts` summed over that phase's session lines (`collected`, `executed`, `passed`, `failed`, `errored` with collection errors included, `skipped`, `deselected`, `sessions`, `partial`) |
 | `phases_reason` | Why `phases` is empty (no phase record: an action pinned before v2, a V1 contract, or skipped verification); `null` otherwise |
-| `completeness` | `status` (`complete`, `incomplete`, `unknown`), `reason`, `phase`, `scope`, `expected`, `collected`, `missing` and `missing_sample` (at most 50 ids). See "Collection completeness". |
+| `completeness` | `status` (`complete`, `incomplete`, `unknown`), `complete` (`true`, `false`, `"unknown"`), `reason`, `phase`, `scope`, `partial`, `expected`, `collected`, `missing`, `missing_sample` (at most 50 ids), `declared_roots`, `uncovered_roots` and `empty_roots`. See "Collection completeness". |
 | `obligations` | In order: `revision_bound`, `scope_recorded`, `expected_derived`, `collection_complete`, `tests_passed`, each `satisfied`, `unsatisfied` or `unknown` with a detail |
 | `verdict` | `result` is `pass` only when every obligation is satisfied; `fail` when the job or its test phase failed; `cancelled`; `incomplete` for a green job whose receipt cannot prove the run whole; `unknown` otherwise. `job_status` is `${{ job.status }}` at the receipt step, with the verification step's typed outputs. |
 | `raw_report` | The attached report files and their sha256 |
@@ -102,35 +102,51 @@ unknown is never a pass.
 ## Collection completeness
 
 Clean counts do not prove a whole run: a run that collects only the passing
-tests reports every test it ran as passed, nothing deselected and exit 0. The
-receipt therefore compares what the test phase collected with a set the run
-cannot narrow.
+tests reports every test it ran as passed, nothing deselected and exit 0; a
+full command that names a subset (`pytest tests/unit`, a narrowed
+`testpaths`, a `collect_ignore`) does the same. The receipt therefore
+compares what the test phase collected with a set the run cannot narrow.
 
+- **Declared roots:** the repository's `test_roots` in Core's
+  `.l9/pr-classes.json`, read at `core_sha` (PEC-CORE-5). That is the
+  independent declaration of where tests must come from. A repository with no
+  declared roots gets `complete: "unknown"`, never `true`.
 - **Expected:** derived by `tools/expected_tests.py` from the source tree at
-  `tested_revision` (`git ls-tree`/`git cat-file`, never the working tree), by
-  pytest's conventions: `python_files`, `python_classes`, `python_functions`,
-  `testpaths` and `norecursedirs` from the first of `pytest.ini`,
-  `pyproject.toml`, `tox.ini` and `setup.cfg` that configures pytest at the
-  run's rootdir, with pytest's defaults otherwise. It counts module-level test
-  functions, methods of `Test*` classes without `__init__` (nested ones too),
-  and `test*` methods of `unittest.TestCase` subclasses. It skips fixtures and
-  anything `__test__ = False` turns off. `addopts` (`-k`, `-m`, `--ignore`,
-  `--deselect`) and `collect_ignore` narrow a run, never the expected set.
+  `tested_revision` (`git ls-tree`/`git cat-file`, never the working tree):
+  every test in a test file under a declared root, by pytest's conventions
+  (module-level test functions, methods of `Test*` classes without
+  `__init__`, nested ones too, and `test*` methods of `unittest.TestCase`
+  subclasses; never fixtures or anything `__test__ = False` turns off). The
+  run's configuration (`pytest.ini`, `pyproject.toml`, `tox.ini`,
+  `setup.cfg`, at its rootdir) can only widen what counts as a test
+  (`python_files`, `python_classes`, `python_functions` add to pytest's
+  defaults). Nothing narrows the set: not `testpaths`, `norecursedirs`,
+  `addopts` (`-k`, `-m`, `--ignore`, `--deselect`) nor `collect_ignore`.
 - **Scope:** a scoped run is held to the files the scope selected
-  (`selected_paths`); a full run to every test file; a scope that selects
-  nothing is complete with zero expected.
+  (`selected_paths`) for `missing`, but is never complete; a run the scope
+  skipped misses every expected test.
 - **Collected:** the test phase's `items`, with a parametrized item counted as
   its test.
-- **Result:** `missing = expected − collected`. Empty means `complete`;
-  otherwise `incomplete`, and the verdict is never `pass`.
+- **Fields:** `missing = expected − collected`; `uncovered_roots` are the
+  declared roots that hold expected tests but contributed no collected one;
+  `empty_roots` hold no test at the revision (for example `**/conftest.py`);
+  `partial` is the test phase's own.
+- **`complete`** is `true` only when nothing is missing, no declared root is
+  uncovered, `partial` is false and the run was full. Otherwise it is `false`
+  (`status: incomplete`, with the reasons), or `"unknown"`, and the verdict is
+  never `pass`.
 
-Completeness is `unknown`, and the verdict never `pass`, whenever it cannot be
-established: no tested revision, no phase or scope record, a scoped run
-without its file list, no report for the test phase, a session line without
-`items` (before v2), sessions with different rootdirs or a rootdir outside the
-workspace, an unreadable configuration or test file, or a revision that
-defines no test in the scope. A test phase run by anything but pytest is
-`unknown` for the same reason.
+Completeness is `unknown` whenever it cannot be established: no tested
+revision, no phase or scope record, no declared roots, a scoped run without
+its file list, no report for the test phase or unknown counts, a session line
+without `items` (before v2), sessions with different rootdirs or a rootdir
+outside the workspace, an unreadable configuration or test file, or a
+revision that defines no test under the declared roots.
+
+**unittest consumers are never proven complete.** A test phase run by
+`python -m unittest`, including Core's own (Repo.mk `REPO_TEST_RUNNER`), has
+no pytest session, so its receipt always carries `complete: "unknown"` and
+is never `pass`. A unittest result hook is a separate follow-up lane.
 
 ## Activation
 

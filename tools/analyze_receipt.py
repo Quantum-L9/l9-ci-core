@@ -25,10 +25,14 @@ the run to what it tested, without the job log:
   report is never ``pass``. Without a phase record ``phases`` is empty and
   ``phases_reason`` says why.
 * ``completeness``: whether the test phase collected every test the tested
-  revision defines in the selected scope. The expected set is derived from the
-  git tree at ``tested_revision`` (``tools/expected_tests.py``), never from the
-  report; ``missing`` is expected minus collected. Whatever cannot be derived
-  or compared is ``unknown`` with the reason, never complete.
+  revision defines under the repository's declared ``test_roots`` (Core's
+  ``.l9/pr-classes.json`` at ``core_sha``). The expected set is derived from
+  the git tree at ``tested_revision`` (``tools/expected_tests.py``), never from
+  the report or the run's configuration; ``missing`` is expected minus
+  collected and ``uncovered_roots`` the declared roots no collected test came
+  from. ``complete`` is true only when neither has an entry and the run was
+  full and not partial. Whatever cannot be derived or compared is
+  ``unknown`` with the reason, never complete.
 * ``obligations``: ``revision_bound``, ``scope_recorded``, ``expected_derived``,
   ``collection_complete`` and ``tests_passed``, each satisfied, unsatisfied or
   unknown.
@@ -70,7 +74,8 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +83,7 @@ SCHEMA = "l9.core-analyze-receipt/v3"
 SESSION_SCHEMAS = ("l9.analyze-pytest-session/v1", "l9.analyze-pytest-session/v2")
 SESSION_SCHEMA = SESSION_SCHEMAS[-1]
 EXPECTED_FILE = "expected-tests.json"
+PR_CLASSES_FILE = ".l9/pr-classes.json"
 EXPECTED_SCHEMA = "l9.analyze-expected-tests/v1"
 COMPLETENESS = ("complete", "incomplete", "unknown")
 OBLIGATIONS = (
@@ -541,18 +547,58 @@ def _phase_entry(
 
 
 def _no_completeness(
-    reason: str, phase: str | None, action: str | None
+    reason: str,
+    phase: str | None,
+    action: str | None,
+    roots: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "status": "unknown",
+        "complete": "unknown",
         "reason": reason,
         "phase": phase,
         "scope": action,
+        "partial": None,
         "expected": None,
         "collected": None,
         "missing": None,
         "missing_sample": [],
+        "declared_roots": None if roots is None else list(roots),
+        "uncovered_roots": [],
+        "empty_roots": [],
     }
+
+
+def declared_roots(
+    core: Path | None, core_sha: str | None, repository: str
+) -> tuple[list[str] | None, str]:
+    """The repository's ``test_roots`` in Core's ``.l9/pr-classes.json`` at
+    ``core_sha``: the declaration the run itself cannot narrow (PEC-CORE-5)."""
+
+    if core is None or core_sha is None:
+        return (
+            None,
+            "no Core checkout at the workflow sha to read declared test roots from",
+        )
+    text = _git("show", f"{core_sha}:{PR_CLASSES_FILE}", cwd=core)
+    if text is None:
+        return None, f"Core's {PR_CLASSES_FILE} is unreadable at {core_sha}"
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        return None, f"Core's {PR_CLASSES_FILE} is not JSON: {error}"
+    entry = _get(data, "repositories", repository)
+    roots = entry.get("test_roots") if isinstance(entry, dict) else None
+    if (
+        not isinstance(roots, list)
+        or not roots
+        or not all(isinstance(root, str) and root for root in roots)
+    ):
+        return None, (
+            f"no declared test roots for {repository} in Core's {PR_CLASSES_FILE}, "
+            "so nothing independent says which tests must run"
+        )
+    return list(roots), ""
 
 
 def _collected_identities(
@@ -616,74 +662,163 @@ def _write_expected(out: Path, document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class CompletenessInput:
+    """What completeness is judged from; ``roots`` is ``None`` when no root is
+    declared, and ``roots_reason`` then says why."""
+
+    workspace: Path
+    tested: str | None
+    phases: Sequence[dict[str, Any]]
+    scope: dict[str, Any] | None
+    action: str
+    report: Path
+    out: Path
+    roots: Sequence[str] | None
+    roots_reason: str = ""
+
+
+def _repository_path(root: str, path: str) -> str:
+    return f"{root}/{path}" if root else path
+
+
+def _root_coverage(
+    roots: Sequence[str], root: str, expected: frozenset[str], collected: set[str]
+) -> tuple[list[str], list[str]]:
+    """The declared roots holding expected tests that no collected test came
+    from (uncovered), and those holding no expected test at all (empty)."""
+
+    def files(ids: Iterable[str]) -> set[str]:
+        return {_repository_path(root, ident.split("::", 1)[0]) for ident in ids}
+
+    expected_files, collected_files = files(expected), files(collected)
+    uncovered, empty = [], []
+    for declared in roots:
+        if not any(expected_tests.in_roots(f, [declared]) for f in expected_files):
+            empty.append(declared)
+        elif not any(expected_tests.in_roots(f, [declared]) for f in collected_files):
+            uncovered.append(declared)
+    return uncovered, empty
+
+
+def _incomplete_reasons(
+    action: str, partial: bool, missing: Sequence[str], uncovered: Sequence[str]
+) -> list[str]:
+    reasons = []
+    if missing:
+        reasons.append(f"{len(missing)} expected test(s) not collected")
+    if uncovered:
+        reasons.append(
+            f"declared root(s) {', '.join(uncovered)} contributed no collected test"
+        )
+    if action == "scoped":
+        reasons.append("the run was scoped")
+    elif action == "none":
+        reasons.append("the scope skipped the test phase")
+    elif partial:
+        reasons.append(
+            "the run was partial (tests deselected or the run stopped early)"
+        )
+    return reasons
+
+
+def _collected_for(given: CompletenessInput, phase: str) -> tuple[set[str], str]:
+    if given.action == "none":
+        return set(), ""
+    return _collected_identities(
+        session_files(given.report).get(phase), given.workspace
+    )
+
+
 def completeness_for(
-    workspace: Path,
-    tested: str | None,
-    phases: Sequence[dict[str, Any]],
-    scope: dict[str, Any] | None,
-    action: str,
-    report: Path,
-    out: Path,
+    given: CompletenessInput,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Whether the test phase collected every test the tested revision defines
-    in the selected scope, and the attached expected set.
+    under the repository's declared test roots, and the attached expected set.
 
     The expected set comes from the source tree at ``tested``
-    (``tools/expected_tests.py``), never from the report. Whatever cannot be
-    derived or compared is ``unknown`` with the reason, never complete.
+    (``tools/expected_tests.py``), bounded by the declared roots, never from
+    the report or the run's own configuration. ``complete`` is ``True`` only
+    when nothing expected is missing, every declared root that holds tests
+    contributed a collected test, and the run was full and not partial.
+    Whatever cannot be established is ``unknown`` with the reason, never
+    complete.
     """
 
-    phase = phases[-1]["phase"] if phases else None
-    if tested is None:
-        return _no_completeness("no tested revision", phase, action), None
-    if not phases:
-        return _no_completeness("no phase record", phase, action), None
-    if action == "none":
-        done = _no_completeness("", phase, action)
-        done.update(status="complete", reason="the selected scope names no test file",
-                    expected=0, collected=0, missing=0)  # fmt: skip
-        return done, None
-    if action not in ("full", "scoped"):
-        return _no_completeness(f"the test scope is {action}", phase, action), None
+    phases, action, roots = given.phases, given.action, given.roots
+    phase = str(phases[-1]["phase"]) if phases else None
+    counts = phases[-1]["counts"] if phases else {}
+    unknown = None
+    if given.tested is None:
+        unknown = "no tested revision"
+    elif not phases:
+        unknown = "no phase record"
+    elif roots is None:
+        unknown = given.roots_reason
+    elif action not in ("full", "scoped", "none"):
+        unknown = f"the test scope is {action}"
+    elif counts.get("status") != "known":
+        unknown = f"the test phase's counts are unknown: {counts.get('reason')}"
+    if unknown is not None:
+        return _no_completeness(unknown, phase, action, roots), None
+    assert roots is not None and given.tested is not None and phase is not None
     try:
-        collected, root = _collected_identities(
-            session_files(report).get(str(phase)), workspace
-        )
+        collected, root = _collected_for(given, phase)
         derived = expected_tests.derive(
-            workspace, tested, root=root, only=_scope_filter(action, scope, root)
+            given.workspace,
+            given.tested,
+            roots=roots,
+            root=root,
+            only=None if action == "none" else _scope_filter(action, given.scope, root),
         )
     except (OSError, UnicodeDecodeError, ReceiptError) as error:
-        return _no_completeness(str(error), phase, action), None
+        return _no_completeness(str(error), phase, action, roots), None
     except expected_tests.DerivationError as error:
         return _no_completeness(
-            f"expected tests not derivable: {error}", phase, action
+            f"expected tests not derivable: {error}", phase, action, roots
         ), None
     if not derived.tests:
-        reason = f"the revision defines no test in the selected scope ({len(collected)} collected)"
-        return _no_completeness(reason, phase, action), None
+        reason = (
+            "the revision defines no test under the declared roots in the selected "
+            f"scope ({len(collected)} collected)"
+        )
+        return _no_completeness(reason, phase, action, roots), None
     missing = sorted(derived.tests - collected)
+    uncovered, empty = _root_coverage(roots, root, derived.tests, collected)
+    partial = bool(counts["partial"])
+    reasons = _incomplete_reasons(action, partial, missing, uncovered)
     attachment = _write_expected(
-        out,
+        given.out,
         {
             "schema": EXPECTED_SCHEMA,
-            "revision": tested,
+            "revision": given.tested,
             "root": root,
-            "scope": {"action": action, "paths": (scope or {}).get("selected_paths")},
+            "scope": {
+                "action": action,
+                "paths": (given.scope or {}).get("selected_paths"),
+            },
             "rules": derived.rules.as_dict(),
             "files": list(derived.files),
             "tests": sorted(derived.tests),
             "missing": missing,
+            "uncovered_roots": uncovered,
+            "empty_roots": empty,
         },
     )
     return {
-        "status": "incomplete" if missing else "complete",
-        "reason": f"{len(missing)} expected test(s) not collected" if missing else None,
+        "status": "incomplete" if reasons else "complete",
+        "complete": not reasons,
+        "reason": "; ".join(reasons) or None,
         "phase": phase,
         "scope": action,
+        "partial": partial,
         "expected": len(derived.tests),
         "collected": len(derived.tests) - len(missing),
         "missing": len(missing),
         "missing_sample": missing[:MISSING_SAMPLE],
+        "declared_roots": list(roots),
+        "uncovered_roots": uncovered,
+        "empty_roots": empty,
     }, attachment
 
 
@@ -807,9 +942,13 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
     phases, phases_reason = read_phases(report, scope, out, errors)
     if not phases and verify_outcome in ("skipped", "cancelled"):
         phases_reason = f"repository verification {verify_outcome}"
+    roots, roots_reason = declared_roots(core, core_sha, repository)
     completeness, expected_attachment = completeness_for(
-        workspace, tested, phases, scope, suite["action"], report, out
-    )
+        CompletenessInput(
+            workspace, tested, phases, scope, suite["action"], report, out,
+            roots, roots_reason,
+        )
+    )  # fmt: skip
     verdict = verdict_for(env)
     obligations = obligations_for(
         tested, suite, completeness, verdict["job_status"], phases
@@ -986,8 +1125,29 @@ RAW_RULES: dict[str, Rule] = {
     "test_scope": (_attachment, ATTACHMENT),
     "expected_tests": (_attachment, ATTACHMENT),
 }
+
+
+def _string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+STRING_LIST: Rule = (_string_list, "a list of strings")
 COMPLETENESS_RULES: dict[str, Rule] = {
     "status": (lambda value: value in COMPLETENESS, f"one of {list(COMPLETENESS)}"),
+    "complete": (
+        lambda value: value in (True, False, "unknown"),
+        "true, false or unknown",
+    ),
+    "partial": (
+        lambda value: value is None or isinstance(value, bool),
+        "true, false or null",
+    ),
+    "declared_roots": (
+        lambda value: value is None or _string_list(value),
+        "null or a list of globs",
+    ),
+    "uncovered_roots": STRING_LIST,
+    "empty_roots": STRING_LIST,
     "reason": OPTIONAL_STRING,
     "phase": OPTIONAL_STRING,
     "scope": (
@@ -1110,12 +1270,29 @@ def _check_completeness(value: Any, problems: list[str]) -> None:
     if value["status"] == "unknown":
         if not value["reason"] or any(number is not None for number in numbers):
             problems.append("completeness unknown needs a reason and null counts")
-    elif any(number is None for number in numbers):
-        problems.append("completeness known needs its counts")
-    elif value["expected"] != value["collected"] + value["missing"]:
+        if value["complete"] != "unknown":
+            problems.append("completeness.complete is unknown when the status is")
+        return
+    if any(number is None for number in numbers) or value["partial"] is None:
+        problems.append("completeness known needs its counts and partial")
+        return
+    if value["declared_roots"] is None:
+        problems.append("completeness known needs the declared roots")
+    if value["expected"] != value["collected"] + value["missing"]:
         problems.append("completeness.expected must be collected + missing")
-    elif (value["status"] == "complete") != (value["missing"] == 0):
-        problems.append("completeness is complete exactly when nothing is missing")
+    whole = (
+        value["missing"] == 0
+        and not value["uncovered_roots"]
+        and value["partial"] is False
+        and value["scope"] == "full"
+    )
+    if value["complete"] is not (value["status"] == "complete") or (
+        value["complete"] is True and not whole
+    ):
+        problems.append(
+            "completeness is complete exactly when nothing is missing, no declared "
+            "root is uncovered, and the run was full and not partial"
+        )
 
 
 def _check_obligations(value: Any, problems: list[str]) -> None:

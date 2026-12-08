@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.quantum-l9.dev/core/analyze-receipt/v3",
   "title": "L9 Core Analyze receipt",
-  "description": "One per job of the required check (.l9/org-runtime-contract.yaml entrypoint.required_check) (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Each phase that runs is listed with its own counts, from the pytest sessions run-repository-verification recorded for it, never from log text; a phase without them is listed with counts unknown and the reason, never left out. v3: completeness compares the test identities the test phase collected with the set derived from the source tree at tested_revision (tools/expected_tests.py), restricted to the selected scope; obligations lists what a passing receipt holds, and verdict.result is pass only when every obligation is satisfied. Anything that cannot be derived is unknown, never pass.",
+  "description": "One per job of the required check (.l9/org-runtime-contract.yaml entrypoint.required_check) (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Each phase that runs is listed with its own counts, from the pytest sessions run-repository-verification recorded for it, never from log text; a phase without them is listed with counts unknown and the reason, never left out. v3: completeness compares the test identities the test phase collected with the set derived from the source tree at tested_revision (tools/expected_tests.py), restricted to the selected scope; obligations lists what a passing receipt holds, and verdict.result is pass only when every obligation is satisfied. Anything that cannot be derived is unknown, never pass. Completeness is bounded by the repository's declared test_roots in Core's .l9/pr-classes.json at core_sha (PEC-CORE-5): complete is true only when nothing expected is missing, every declared root holding tests contributed a collected test (uncovered_roots empty), and the run was full and not partial; with no declared roots it is unknown.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -538,7 +538,12 @@
         "expected",
         "collected",
         "missing",
-        "missing_sample"
+        "missing_sample",
+        "complete",
+        "partial",
+        "declared_roots",
+        "uncovered_roots",
+        "empty_roots"
       ],
       "properties": {
         "status": {
@@ -597,6 +602,40 @@
           "items": {
             "type": "string"
           }
+        },
+        "complete": {
+          "enum": [
+            true,
+            false,
+            "unknown"
+          ]
+        },
+        "partial": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "declared_roots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "uncovered_roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "empty_roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "allOf": [
@@ -610,6 +649,9 @@
           },
           "then": {
             "properties": {
+              "complete": {
+                "const": "unknown"
+              },
               "reason": {
                 "type": "string",
                 "minLength": 1
@@ -635,6 +677,12 @@
               },
               "missing": {
                 "type": "integer"
+              },
+              "partial": {
+                "type": "boolean"
+              },
+              "declared_roots": {
+                "type": "array"
               }
             }
           }
@@ -649,8 +697,20 @@
           },
           "then": {
             "properties": {
+              "complete": {
+                "const": true
+              },
               "missing": {
                 "const": 0
+              },
+              "partial": {
+                "const": false
+              },
+              "scope": {
+                "const": "full"
+              },
+              "uncovered_roots": {
+                "maxItems": 0
               }
             }
           }
@@ -665,9 +725,8 @@
           },
           "then": {
             "properties": {
-              "missing": {
-                "type": "integer",
-                "minimum": 1
+              "complete": {
+                "const": false
               }
             }
           }

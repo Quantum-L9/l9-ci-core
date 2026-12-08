@@ -201,11 +201,12 @@ class CountsTests(WriterCase):
             {name: counts[name] for name in receipt_tool.COUNT_FIELDS},
         )  # fmt: skip
         self.assertFalse(counts["partial"])
-        # Clean counts are not completeness: this report names no test
-        # identities, so the receipt cannot prove the collection was whole.
+        # Clean counts are not completeness: nothing independent declares which
+        # tests must run (no test roots in Core's pr-classes), so the receipt
+        # cannot prove the collection was whole.
         self.assertEqual("incomplete", receipt["verdict"]["result"])
-        self.assertEqual("unknown", receipt["completeness"]["status"])
-        self.assertIn("no test identities", receipt["completeness"]["reason"])
+        self.assertEqual("unknown", receipt["completeness"]["complete"])
+        self.assertIn(".l9/pr-classes.json", receipt["completeness"]["reason"])
         self.assertEqual("full", receipt["selected_suite"]["action"])
         self.assertEqual(self.head, receipt["tested_revision"])
         self.assertEqual("b" * 40, receipt["base"]["sha"])
@@ -540,7 +541,7 @@ class InProcessCommandLineTests(WriterCase):
         self.assertEqual(0, code)
         self.assertIn("collected 5", out)
         self.assertIn("partial", out)
-        self.assertIn("completeness unknown: the report names no test identities", out)
+        self.assertIn("completeness unknown: Core's .l9/pr-classes.json", out)
         self.assertIn("Analyze receipt:", summary.read_text())
         jsonschema.validate(self.receipt(), SCHEMA)
 

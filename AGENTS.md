@@ -2571,11 +2571,15 @@ Analyze receipt` and `Confirm the Analyze receipt artifact`. All three run with
   phase's scope decision goes to `test-scope.json`. A phase without a
   structured report, for example a `unittest` run, is listed with counts
   `unknown` and the reason, never left out.
-- **Collection completeness** (CTO REMEDIATE 449): the receipt compares the
-  test ids the test phase collected with the set `tools/expected_tests.py`
-  derives from the git tree at the tested revision, restricted to the selected
-  scope. Missing tests make it `incomplete`; whatever cannot be derived is
-  `unknown`. `verdict.result` is `pass` only when every obligation
+- **Collection completeness** (CTO REMEDIATE 449, PEC-CORE-5): the receipt
+  compares the test ids the test phase collected with the set
+  `tools/expected_tests.py` derives from the git tree at the tested revision,
+  bounded by the repository's declared `test_roots` in Core's
+  `.l9/pr-classes.json`; the run's own configuration only widens it.
+  `complete` is true only when nothing is missing, no declared root is
+  uncovered (`uncovered_roots`), and the run was full and not partial. No
+  declared roots, a unittest test phase (Core's own included), or anything
+  else that cannot be derived gives `complete: "unknown"`. `verdict.result` is `pass` only when every obligation
   (`revision_bound`, `scope_recorded`, `expected_derived`,
   `collection_complete`, `tests_passed`) is satisfied. The job fails when the
   upload names no receipt artifact.

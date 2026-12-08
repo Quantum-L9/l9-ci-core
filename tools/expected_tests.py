@@ -6,25 +6,33 @@ collects only some tests can make every count it reports look clean, so the
 set of tests that should exist has to come from somewhere the run cannot
 narrow. This module reads it from the source tree at the tested revision
 (``git ls-tree`` / ``git cat-file`` on that commit, never the working tree), by
-pytest's own collection conventions:
+pytest's own collection conventions, bounded by the repository's declared
+test roots:
 
-* test files: ``python_files`` (default ``test_*.py`` and ``*_test.py``) under
-  ``testpaths`` when configured, else the whole tree, outside
-  ``norecursedirs`` (pytest's default list when unset);
-* tests: module-level functions matching ``python_functions`` (default prefix
-  ``test``); in classes matching ``python_classes`` (default prefix ``Test``)
-  that define no ``__init__``, their matching methods and nested matching
-  classes; in ``unittest.TestCase`` subclasses, whatever their name, the
-  methods whose name starts with ``test``;
+* where: the files under the repository's ``test_roots`` (Core's
+  ``.l9/pr-classes.json``, PEC-CORE-5): an independent declaration the run's
+  own configuration cannot narrow. ``testpaths`` and ``norecursedirs`` are
+  therefore not honoured; pytest's default ``norecursedirs`` (``.*``,
+  ``venv``, ``build`` ...) still is;
+* test files: ``python_files`` (pytest's ``test_*.py`` and ``*_test.py``, and
+  any patterns the configuration adds);
+* tests: module-level functions matching ``python_functions`` (prefix
+  ``test`` and any the configuration adds); in classes matching
+  ``python_classes`` (prefix ``Test`` and any added) that define no
+  ``__init__``, their matching methods and nested matching classes; in
+  ``unittest.TestCase`` subclasses, whatever their name, the methods whose
+  name starts with ``test``;
 * never: a fixture (a function decorated ``fixture``/``pytest.fixture``), or
   anything ``__test__ = False`` turns off (a module, a class or a function).
 
-The configuration is read from the same tree: ``pytest.ini``, then
-``pyproject.toml`` ``[tool.pytest.ini_options]``, ``tox.ini`` ``[pytest]`` and
-``setup.cfg`` ``[tool:pytest]``, the first that exists in pytest's order. Only
-the options above are honoured. ``addopts`` (``-k``, ``-m``, ``--ignore``,
-``--deselect``) and ``conftest.py`` ``collect_ignore`` narrow a run; they never
-narrow what is expected, so a test they exclude shows up as missing.
+The configuration is read from the same tree at the run's rootdir:
+``pytest.ini``, then ``pyproject.toml`` (``[tool.pytest.ini_options]`` or
+``[tool.pytest]``), ``tox.ini`` ``[pytest]`` and ``setup.cfg``
+``[tool:pytest]``, the first that configures pytest. It can only widen what
+counts as a test. Nothing a run is given narrows the expected set either:
+``addopts`` (``-k``, ``-m``, ``--ignore``, ``--deselect``), ``testpaths``,
+``norecursedirs`` and ``conftest.py`` ``collect_ignore`` all leave the tests
+they exclude to show up as missing.
 
 Identities are ``path::Class::name`` with the path relative to the tree root;
 a parametrized item ``name[id]`` is the test ``name``. Anything this module
@@ -38,6 +46,7 @@ from __future__ import annotations
 
 import ast
 import configparser
+import dataclasses
 import fnmatch
 import re
 import subprocess
@@ -83,8 +92,7 @@ class Rules:
     python_files: tuple[str, ...] = DEFAULT_FILES
     python_classes: tuple[str, ...] = DEFAULT_CLASSES
     python_functions: tuple[str, ...] = DEFAULT_FUNCTIONS
-    testpaths: tuple[str, ...] = ()
-    norecursedirs: tuple[str, ...] = DEFAULT_NORECURSE
+    roots: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -92,8 +100,8 @@ class Rules:
             "python_files": list(self.python_files),
             "python_classes": list(self.python_classes),
             "python_functions": list(self.python_functions),
-            "testpaths": list(self.testpaths),
-            "norecursedirs": list(self.norecursedirs),
+            "norecursedirs": list(DEFAULT_NORECURSE),
+            "declared_roots": list(self.roots),
         }
 
 
@@ -188,15 +196,20 @@ def read_rules(tree: Tree, root: str = "") -> Rules:
             continue
         return Rules(
             config=path,
-            python_files=_words(options.get("python_files", list(DEFAULT_FILES))),
-            python_classes=_words(options.get("python_classes", list(DEFAULT_CLASSES))),
-            python_functions=_words(
-                options.get("python_functions", list(DEFAULT_FUNCTIONS))
+            python_files=_widened(DEFAULT_FILES, options.get("python_files")),
+            python_classes=_widened(DEFAULT_CLASSES, options.get("python_classes")),
+            python_functions=_widened(
+                DEFAULT_FUNCTIONS, options.get("python_functions")
             ),
-            testpaths=_words(options.get("testpaths", [])),
-            norecursedirs=_words(options.get("norecursedirs", list(DEFAULT_NORECURSE))),
         )
     return Rules()
+
+
+def _widened(defaults: tuple[str, ...], configured: object) -> tuple[str, ...]:
+    """pytest's defaults plus whatever the configuration adds: never fewer."""
+
+    added = () if configured is None else _words(configured)
+    return tuple(dict.fromkeys((*defaults, *added)))
 
 
 class _Rooted(Tree):
@@ -224,23 +237,41 @@ def _matches(name: str, patterns: Iterable[str]) -> bool:
     )
 
 
-def _under(path: str, anchors: Sequence[str]) -> bool:
-    for anchor in anchors:
-        clean = anchor.strip("/")
-        if clean in ("", "."):
-            return True
-        if GLOB.search(clean):
-            parts = PurePosixPath(path).parts
-            for size in range(1, len(parts) + 1):
-                if fnmatch.fnmatchcase("/".join(parts[:size]), clean):
-                    return True
-        elif path == clean or path.startswith(clean + "/"):
-            return True
-    return False
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """A repository glob, as ``tools/pr_class.py`` reads ``test_roots``:
+    ``**`` spans directories, ``*`` and ``?`` do not."""
+
+    if not pattern or pattern.startswith("/") or "\\" in pattern:
+        raise DerivationError(f"glob {pattern!r} is not a relative repository glob")
+    out = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            out.append("(?:.*/)?")
+            index += 3
+        elif pattern.startswith("**", index):
+            out.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            out.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            out.append("[^/]")
+            index += 1
+        else:
+            out.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def in_roots(path: str, roots: Iterable[str]) -> bool:
+    """Whether the repository path ``path`` is under a declared root."""
+
+    return any(glob_regex(root).match(path) for root in roots)
 
 
 def discover_files(tree: Tree, rules: Rules, root: str = "") -> list[str]:
-    """The tree's test files under ``rules``, as paths relative to ``root``."""
+    """The tree's test files under the declared roots, relative to ``root``."""
 
     found = []
     prefix = f"{root.strip('/')}/" if root.strip("/") else ""
@@ -251,12 +282,12 @@ def discover_files(tree: Tree, rules: Rules, root: str = "") -> list[str]:
         pure = PurePosixPath(path)
         if not any(fnmatch.fnmatchcase(pure.name, glob) for glob in rules.python_files):
             continue
-        if rules.testpaths and not _under(path, rules.testpaths):
+        if not in_roots(name, rules.roots):
             continue
         if any(
             fnmatch.fnmatchcase(part, pattern)
             for part in pure.parent.parts
-            for pattern in rules.norecursedirs
+            for pattern in DEFAULT_NORECURSE
         ):
             continue
         found.append(path)
@@ -406,16 +437,21 @@ def derive(
     workspace: Path,
     revision: str,
     *,
+    roots: Sequence[str],
     root: str = "",
     only: Callable[[str], bool] | None = None,
 ) -> Expected:
     """The expected test identities at ``revision``, relative to ``root``.
 
-    ``only`` keeps the files the selected scope names; it never adds one.
+    ``roots`` are the repository's declared test roots (repository globs);
+    without them nothing can be expected. ``only`` keeps the files the
+    selected scope names; it never adds one.
     """
 
+    if not roots:
+        raise DerivationError("no declared test roots")
     tree = Tree.at(workspace, revision)
-    rules = read_rules(tree, root)
+    rules = dataclasses.replace(read_rules(tree, root), roots=tuple(roots))
     files = [
         path for path in discover_files(tree, rules, root) if only is None or only(path)
     ]
