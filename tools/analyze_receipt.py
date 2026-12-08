@@ -371,14 +371,40 @@ def selected_suite(scope: dict[str, Any] | None, verify_outcome: str) -> dict[st
     }
 
 
+PHASE_NAME = re.compile(r"[a-z][a-z0-9-]*")
+SESSION_FILE = re.compile(r"pytest-sessions-([a-z][a-z0-9-]*)\.jsonl")
+
+
 def phase_report_file(phase: str) -> str:
     """The session file run-repository-verification writes for one phase."""
 
+    if PHASE_NAME.fullmatch(phase) is None:
+        raise ValueError(f"not a phase name: {phase!r}")
     return f"pytest-sessions-{phase}.jsonl"
 
 
+def session_files(report: Path) -> dict[str, Path]:
+    """The per-phase session files in ``report``, keyed by phase.
+
+    Paths come from the directory listing, never from the phase record's
+    content, so a phase name can only select a file that is already there.
+    """
+
+    if not report.is_dir():
+        return {}
+    found: dict[str, Path] = {}
+    for path in report.iterdir():
+        match = SESSION_FILE.fullmatch(path.name)
+        if match is not None and path.is_file():
+            found[match.group(1)] = path
+    return found
+
+
 def counts_for_phase(
-    report: Path, entry: dict[str, Any], action: str, errors: list[str]
+    sessions_file: Path | None,
+    entry: dict[str, Any],
+    action: str,
+    errors: list[str],
 ) -> dict[str, Any]:
     """One phase's counts, from its own session file and nothing else."""
 
@@ -392,8 +418,7 @@ def counts_for_phase(
     recorded = entry.get("report")
     if isinstance(recorded, str) and recorded.startswith("unavailable"):
         return _unknown(f"no structured report: {recorded}")
-    sessions_file = report / phase_report_file(str(entry["phase"]))
-    if not sessions_file.is_file():
+    if sessions_file is None:
         if action == "none":
             return summarise([], action)
         return _unknown(
@@ -430,15 +455,17 @@ def read_phases(
         for entry in (loaded if isinstance(loaded, list) else [])
         if isinstance(entry, dict)
         and isinstance(entry.get("phase"), str)
-        and re.fullmatch(r"[a-z][a-z0-9-]*", entry["phase"])
+        and PHASE_NAME.fullmatch(entry["phase"])
     ]
     if not entries:
         return [], "the phase record names no phase"
     final = entries[-1]["phase"]
     action = str((scope or {}).get("action") or "full")
+    files = session_files(report)
     phases = []
     for entry in entries:
         name = entry["phase"]
+        sessions_file = files.get(name)
         status = entry.get("phase_status")
         report_state = entry.get("report")
         phases.append(
@@ -447,9 +474,11 @@ def read_phases(
                 "status": status if status in PHASE_STATUSES else "unknown",
                 "report": report_state if isinstance(report_state, str) else None,
                 "counts": counts_for_phase(
-                    report, entry, action if name == final else "full", errors
+                    sessions_file, entry, action if name == final else "full", errors
                 ),
-                "raw_report": _attach(report / phase_report_file(name), out),
+                "raw_report": (
+                    None if sessions_file is None else _attach(sessions_file, out)
+                ),
             }
         )
     return phases, None
@@ -670,21 +699,21 @@ VERDICT_RULES: dict[str, Rule] = {
     "contract_mode": OPTIONAL_STRING,
     "failure_kind": OPTIONAL_STRING,
 }
+ATTACHMENT = "null or {file, sha256, bytes}"
 RAW_RULES: dict[str, Rule] = {
-    "phases": (_attachment, "null or {file, sha256, bytes}"),
-    "test_scope": (_attachment, "null or {file, sha256, bytes}"),
+    "phases": (_attachment, ATTACHMENT),
+    "test_scope": (_attachment, ATTACHMENT),
 }
 PHASE_RULES: dict[str, Rule] = {
     "phase": (
         lambda value: (
-            isinstance(value, str)
-            and re.fullmatch(r"[a-z][a-z0-9-]*", value) is not None
+            isinstance(value, str) and PHASE_NAME.fullmatch(value) is not None
         ),
         "a make target name",
     ),
     "status": (lambda value: value in PHASE_STATUSES, f"one of {list(PHASE_STATUSES)}"),
     "report": OPTIONAL_STRING,
-    "raw_report": (_attachment, "null or {file, sha256, bytes}"),
+    "raw_report": (_attachment, ATTACHMENT),
 }
 KNOWN_COUNT_RULES: dict[str, Rule] = {
     **{name: (_count, "a non-negative integer when known") for name in COUNT_FIELDS},
@@ -731,6 +760,20 @@ def _check_counts(counts: Any, label: str, problems: list[str]) -> None:
             problems.append(f"{label}.{name} must be {description}")
 
 
+def _check_phase(entry: Any, label: str, problems: list[str]) -> bool:
+    """Check one phase entry; True when it has the right shape."""
+
+    keys = {*PHASE_RULES, "counts"}
+    if not isinstance(entry, dict) or set(entry) != keys:
+        problems.append(f"{label} must hold exactly {sorted(keys)}")
+        return False
+    for name, (valid, description) in PHASE_RULES.items():
+        if not valid(entry[name]):
+            problems.append(f"{label}.{name} must be {description}")
+    _check_counts(entry["counts"], f"{label}.counts", problems)
+    return True
+
+
 def _check_phases(phases: Any, reason: Any, problems: list[str]) -> None:
     if not isinstance(phases, list):
         problems.append("phases must be a list")
@@ -739,19 +782,11 @@ def _check_phases(phases: Any, reason: Any, problems: list[str]) -> None:
         problems.append("phases_reason must say why no phase is recorded")
     if phases and reason is not None:
         problems.append("phases_reason must be null when phases are recorded")
-    names = []
-    for index, entry in enumerate(phases):
-        label = f"phases[{index}]"
-        if not isinstance(entry, dict) or set(entry) != {*PHASE_RULES, "counts"}:
-            problems.append(
-                f"{label} must hold exactly {sorted({*PHASE_RULES, 'counts'})}"
-            )
-            continue
-        names.append(entry["phase"])
-        for name, (valid, description) in PHASE_RULES.items():
-            if not valid(entry[name]):
-                problems.append(f"{label}.{name} must be {description}")
-        _check_counts(entry["counts"], f"{label}.counts", problems)
+    names = [
+        entry["phase"]
+        for index, entry in enumerate(phases)
+        if _check_phase(entry, f"phases[{index}]", problems)
+    ]
     if len(names) != len(set(names)):
         problems.append("phases must name each phase once")
 

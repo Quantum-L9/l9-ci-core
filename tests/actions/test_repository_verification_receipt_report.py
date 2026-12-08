@@ -525,12 +525,12 @@ class EveryPhaseTests(ReportedPhaseCase):
 
         with (
             unittest.mock.patch.object(
-                runner, "materialize_inherited", lambda _w: None
+                runner, "materialize_inherited", return_value=None
             ),
             unittest.mock.patch.object(
                 runner,
                 "v2_run_phases",
-                lambda *_a: ("setup", "validate", "check", "test"),
+                return_value=("setup", "validate", "check", "test"),
             ),
             unittest.mock.patch.object(runner, "run_phase", run_phase),
             self.assertRaises(runner.PhaseError),

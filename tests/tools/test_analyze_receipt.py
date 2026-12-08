@@ -785,6 +785,20 @@ class ValidatorBranchTests(WriterCase):
 class PhaseTests(WriterCase):
     """v2 (CTO answer (a)): every phase that ran is listed with its own counts."""
 
+    def test_a_phase_name_is_never_a_path(self) -> None:
+        for name in ("../test", "test/x", "Test", ""):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                receipt_tool.phase_report_file(name)
+
+    def test_only_listed_session_files_are_read(self) -> None:
+        self.write_report([session(selected=2, passed=2)])
+        (self.report / "pytest-sessions-Bad.jsonl").write_text("x\n")
+        (self.report / "pytest-sessions-dir.jsonl").mkdir()
+        (self.report / "notes.txt").write_text("x\n")
+        files = receipt_tool.session_files(self.report)
+        self.assertEqual({"test"}, set(files))
+        self.assertEqual({}, receipt_tool.session_files(self.report / "absent"))
+
     def test_each_phase_has_its_own_counts(self) -> None:
         self.write_sessions("validate", [session(selected=3, passed=3)])
         self.write_report([session(selected=7, passed=6, failed=1, exitstatus=1)])
