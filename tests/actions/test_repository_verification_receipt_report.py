@@ -285,9 +285,6 @@ class ReportedPhaseCase(unittest.TestCase):
             error = exc
         return record, error
 
-    def sessions(self) -> list[dict[str, object]]:
-        return recorded_sessions(self.report)
-
 
 class ReportedPhaseTests(ReportedPhaseCase):
     def test_the_phase_records_its_sessions_and_scope(self) -> None:
@@ -295,7 +292,7 @@ class ReportedPhaseTests(ReportedPhaseCase):
         self.assertIsInstance(
             error, runner.PhaseError
         )  # a test failed, as the driver says
-        [line] = self.sessions()
+        [line] = recorded_sessions(self.report)
         self.assertEqual((5, 2, 1, 1, 2, 1), tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")))  # fmt: skip
         self.assertEqual("fail", record["phase_status"])
         self.assertEqual("plugin", record["report"])
@@ -306,7 +303,7 @@ class ReportedPhaseTests(ReportedPhaseCase):
         record, error = self.run_phase(self.driver_argv([["t::a", "call", "passed"]]))
         self.assertIsNone(error)
         self.assertEqual("pass", record["phase_status"])
-        self.assertEqual(1, self.sessions()[0]["passed"])
+        self.assertEqual(1, recorded_sessions(self.report)[0]["passed"])
         # The report rides on PYTEST_PLUGINS; the phase's own options and the
         # job's environment are exactly as they were.
         self.assertEqual("-p no:cacheprovider", os.environ["PYTEST_ADDOPTS"])
@@ -346,7 +343,7 @@ class ReportedPhaseTests(ReportedPhaseCase):
         self.assertIsNone(error)
         self.assertEqual("pass", record["phase_status"])
         self.assertIn("could not load the report plugin", str(record["report"]))
-        self.assertEqual([], self.sessions())
+        self.assertEqual([], recorded_sessions(self.report))
 
     def test_the_rerun_without_the_plugin_decides_a_failure_too(self) -> None:
         argv = self.driver_argv(
@@ -469,7 +466,7 @@ class RealPytestTests(ReportedPhaseCase):
         argv = [sys.executable, "-m", "pytest", "-q", "-k", "not test_deselected"]
         record, error = self.run_phase(argv)
         self.assertIsInstance(error, runner.PhaseError)
-        [line] = self.sessions()  # the nested pytest added no line
+        [line] = recorded_sessions(self.report)  # the nested pytest added no line
         self.assertEqual(
             (5, 1, 2, 1, 1, 1),
             tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")),
