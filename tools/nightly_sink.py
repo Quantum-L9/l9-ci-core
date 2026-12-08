@@ -387,26 +387,34 @@ def _summarise(lines: Sequence[str]) -> None:
 def retired(
     alerts: Mapping[int, Mapping[str, str]],
     files: Mapping[str, Mapping[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    """An empty analysis for every category with open alerts and no file tonight.
+    intended: Set[str] | None = None,
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """(Retirement, preserved categories). Retirement needs positive evidence.
 
-    A repository that drops a secondary language, its consumer rulepack or a
-    tool's configuration publishes no SARIF for that instance any more, and
-    code scanning closes an alert only when a new analysis of the same tool and
-    category omits it. Each such category gets an empty run whose driver is
-    the tool that raised its alerts, so they close and the issue reports them
-    fixed. A category whose tool cannot be told (no tool name, or two) is left
-    as it is: its alerts stay open rather than being closed under the wrong
-    tool.
+    A category with open alerts and no SARIF file tonight is not, by itself,
+    evidence that its scanner instance was removed: a missing file is equally
+    what a failed, skipped or unavailable step leaves behind, and retiring it
+    would upload an empty analysis that closes alerts the scanner never
+    re-scanned. A category is therefore retired only when ``intended`` — an
+    authoritative intended-scanner inventory that positively names the
+    scanners still publishing for this repository — is given, and only for a
+    gone category that inventory does not name.
+
+    No such inventory exists for every category the sink publishes: the
+    required-instances plan names Semgrep instances only, and the plan matrix,
+    the ``.l9`` contracts and the rendered workflow inputs name none. Callers
+    therefore pass no ``intended`` and nothing is retired; each gone category
+    is returned as preserved, one per ``NOT_RETIRED`` line.
     """
     # GitHub stores a category without its trailing slash, so a live alert
     # reads `l9-central/<name>`; category_name accepts both spellings. Only
-    # l9-central categories are this sink's to retire (NIGHTLY-RETIRE-FIX).
+    # l9-central categories are this sink's to consider.
     tools: dict[str, set[str]] = {}
     for alert in alerts.values():
-        if not alert["category"].startswith(CATEGORY_PREFIX):
+        category = str(alert.get("category") or "")
+        if not category.startswith(CATEGORY_PREFIX):
             continue
-        name = category_name(alert["category"])
+        name = category_name(category)
         # The sink's own codeql-<language> categories are never retired: their
         # upload is skipped while CodeQL default setup is enabled (an owner
         # setting), so "no file tonight" does not mean the instance is gone,
@@ -415,18 +423,28 @@ def retired(
             continue
         tools.setdefault(name, set()).add(str(alert.get("tool") or ""))
     gone = sorted(set(tools) - set(files))
-    if not gone:
-        return {}
+    if intended is None:
+        return {}, gone
     drivers = _tonight_drivers(files)
     version = next(
         (str(f.get("version")) for f in files.values() if f.get("version")), "2.1.0"
     )
     out: dict[str, dict[str, Any]] = {}
+    preserved: list[str] = []
     for name in gone:
+        if name in intended:
+            preserved.append(name)
+            continue
+        # The single-driver rule: an empty run must be that same tool, or code
+        # scanning does not close its alerts. A category whose tool cannot be
+        # told (no tool name, or two) is left open rather than closed under
+        # the wrong tool.
         (tool,) = tools[name] if len(tools[name]) == 1 else ("",)
         if tool:
             out[name] = _empty_analysis(version, drivers.get(tool, {"name": tool}))
-    return out
+        else:
+            preserved.append(name)
+    return out, preserved
 
 
 def _tonight_drivers(
@@ -2373,10 +2391,17 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     transport = _transport(args.repository)
     files, not_run = skip_default_setup_codeql(transport, args.repository, files)
     _summarise(not_run)
-    retire = retired(open_alerts(transport, args.repository), files)
+    retire, preserved = retired(open_alerts(transport, args.repository), files)
     if not_run:
         # A skipped CodeQL category is not gone: its alerts stay as they are.
         retire = {k: v for k, v in retire.items() if not k.startswith(CODEQL_PREFIX)}
+    _summarise(
+        [
+            f"NOT_RETIRED {name}: no authoritative lifecycle evidence the "
+            "scanner instance was removed (no SARIF tonight)"
+            for name in preserved
+        ]
+    )
     results = publish(
         transport,
         args.repository,
