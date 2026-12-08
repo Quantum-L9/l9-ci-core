@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -243,6 +244,53 @@ class InstallTests(unittest.TestCase):
 
     def test_a_write_error_never_fails_the_run(self) -> None:
         self.hook.Reporter("/nowhere/at/all.jsonl", "/").write({"x": 1})  # no exception
+
+
+class TwoHookCopiesTests(unittest.TestCase):
+    """Core's own test phase runs with the pinned action's hook on PYTHONPATH,
+    and its tests start unittest with the repository's copy in front: two
+    copies of the hook in one process must still write one line per run
+    (#454 canary, run 48089649947, job 147563240699)."""
+
+    def test_two_copies_on_the_path_write_one_line(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            copies = []
+            for name in ("repository", "pinned"):
+                copy = root / name
+                shutil.copytree(HOOK_DIR, copy)
+                copies.append(str(copy))
+            suite = root / "suite"
+            (suite / "tests").mkdir(parents=True)
+            (suite / "tests" / "__init__.py").write_text("", encoding="utf-8")
+            (suite / "tests" / "test_one.py").write_text(CASE_B, encoding="utf-8")
+            report = root / "sessions.jsonl"
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(copies),
+                   runner.REPORT_ENV: str(report)}  # fmt: skip
+            env.pop(runner_hook().OWNER_ENV, None)
+            subprocess.run(
+                [sys.executable, "-m", "unittest", "tests.test_one"],
+                cwd=suite, env=env, capture_output=True, text=True, check=True,
+            )  # fmt: skip
+            lines = report.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(1, len(lines), lines)
+            self.assertEqual(
+                ["tests/test_one.py::BTests::test_three"], json.loads(lines[0])["items"]
+            )
+
+    def test_a_second_copy_does_not_wrap_again(self) -> None:
+        first, second = runner_hook(), runner_hook()
+        self.assertIsNot(first, second)
+
+        class Runner(unittest.TextTestRunner):
+            pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sessions.jsonl"
+            first._wrap(Runner, first.Reporter(str(path), str(ROOT)))
+            second._wrap(Runner, second.Reporter(str(path), str(ROOT)))
+            Runner(stream=io.StringIO()).run(unittest.TestSuite())
+            self.assertEqual(1, len(path.read_text(encoding="utf-8").splitlines()))
 
 
 class SiteCustomizeTests(unittest.TestCase):
