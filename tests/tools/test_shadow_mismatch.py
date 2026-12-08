@@ -1527,7 +1527,14 @@ class CompactSnapshotTests(unittest.TestCase):
 
     def day_records(self, count: int) -> list[dict[str, Any]]:
         """``count`` runs spread over one day (never foldable), mixed verdicts."""
-        verdicts = ("not_docs", "not_docs", "superseded", "unknown", "clean", "not_docs")
+        verdicts = (
+            "not_docs",
+            "not_docs",
+            "superseded",
+            "unknown",
+            "clean",
+            "not_docs",
+        )
         end = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
         return [
             retained_record(

@@ -720,9 +720,7 @@ def _snapshot_tail(snapshot: Mapping[str, Any]) -> str:
     return f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
 
 
-def _decode_runs(
-    runs: Sequence[Any], repositories: Any
-) -> list[dict[str, Any]]:
+def _decode_runs(runs: Sequence[Any], repositories: Any) -> list[dict[str, Any]]:
     """Snapshot runs as full records: compact form decoded, legacy kept."""
     decoded: list[dict[str, Any]] = []
     for encoded in runs:
@@ -1160,7 +1158,9 @@ def run(
         kept += collect(read, read_log, repository, start, known, through)
     folded, kept = fold(folded, kept, now)
     body, folded, kept = bounded(folded, kept, now, run_url, repositories)
-    checkpoint = ISSUE_MARKER + "\n" + _snapshot_tail(_snapshot(kept, now, folded)) + "\n"
+    checkpoint = (
+        ISSUE_MARKER + "\n" + _snapshot_tail(_snapshot(kept, now, folded)) + "\n"
+    )
     number = publish(write, issue, body, checkpoint=checkpoint)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     return {
