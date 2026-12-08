@@ -70,12 +70,9 @@ def session(**fields: Any) -> dict[str, Any]:
     return line
 
 
-def test_counts(receipt: dict[str, Any]) -> dict[str, Any]:
+def last_phase_counts(receipt: dict[str, Any]) -> dict[str, Any]:
     """The counts of the receipt's last phase (the test phase)."""
     return receipt["phases"][-1]["counts"]
-
-
-test_counts.__test__ = False  # type: ignore[attr-defined]  # a helper, not a test
 
 
 class WriterCase(unittest.TestCase):
@@ -196,7 +193,7 @@ class CountsTests(WriterCase):
     def test_a_full_run(self) -> None:
         self.write_report([session()])
         receipt = self.build()
-        counts = test_counts(receipt)
+        counts = last_phase_counts(receipt)
         self.assertEqual("known", counts["status"])
         self.assertEqual(
             {"collected": 10, "executed": 10, "passed": 10, "failed": 0, "errored": 0,
@@ -221,7 +218,7 @@ class CountsTests(WriterCase):
 
     def test_a_partial_run_by_deselection(self) -> None:
         self.write_report([session(selected=7, deselected=3, passed=7)])
-        counts = test_counts(self.build())
+        counts = last_phase_counts(self.build())
         self.assertEqual(
             (10, 7, 3), (counts["collected"], counts["executed"], counts["deselected"])
         )
@@ -230,7 +227,7 @@ class CountsTests(WriterCase):
     def test_a_partial_run_that_stopped_early(self) -> None:
         # -x: ten selected, three ran.
         self.write_report([session(passed=2, failed=1, exitstatus=1)])
-        counts = test_counts(
+        counts = last_phase_counts(
             self.build(RECEIPT_JOB_STATUS="failure", RECEIPT_VERIFY_STATUS="fail")
         )
         self.assertEqual(3, counts["executed"])
@@ -243,7 +240,7 @@ class CountsTests(WriterCase):
              "selected_files": 2, "total_files": 40, "report": "plugin", "phase_status": "pass"},
         )  # fmt: skip
         receipt = self.build()
-        self.assertTrue(test_counts(receipt)["partial"])
+        self.assertTrue(last_phase_counts(receipt)["partial"])
         self.assertEqual(
             ("scoped", 2, 40, "test-fast"),
             tuple(receipt["selected_suite"][k] for k in ("action", "selected_files", "total_files", "phase")),
@@ -258,7 +255,7 @@ class CountsTests(WriterCase):
             RECEIPT_VERIFY_STATUS="fail",
             RECEIPT_VERIFY_FAILURE="command",
         )
-        counts = test_counts(receipt)
+        counts = last_phase_counts(receipt)
         self.assertEqual(
             (9, 6, 2, 1, 1),
             tuple(
@@ -274,14 +271,14 @@ class CountsTests(WriterCase):
         self.write_report(
             [session(selected=8, passed=8, collection_errors=2, exitstatus=2)]
         )
-        counts = test_counts(self.build(RECEIPT_JOB_STATUS="failure"))
+        counts = last_phase_counts(self.build(RECEIPT_JOB_STATUS="failure"))
         self.assertEqual((2, 10), (counts["errored"], counts["executed"]))
 
     def test_several_sessions_add_up(self) -> None:
         self.write_report(
             [session(), session(selected=5, deselected=1, passed=4, skipped=1)]
         )
-        counts = test_counts(self.build())
+        counts = last_phase_counts(self.build())
         self.assertEqual((2, 16, 14, 1), (counts["sessions"], counts["collected"], counts["executed"], counts["deselected"]))  # fmt: skip
 
     def test_xdist_deselection_comes_from_its_workers(self) -> None:
@@ -291,14 +288,14 @@ class CountsTests(WriterCase):
             {"schema": SESSION, "role": "worker", "testrunuid": uid, "selected": 4, "deselected": 2},
             session(xdist=True, testrunuid=uid, selected=4, deselected=None, passed=4),
         ])  # fmt: skip
-        counts = test_counts(self.build())
+        counts = last_phase_counts(self.build())
         self.assertEqual(
             (6, 2, 4), (counts["collected"], counts["deselected"], counts["executed"])
         )
 
     def test_xdist_without_its_workers_is_unknown(self) -> None:
         self.write_report([session(xdist=True, testrunuid="x", deselected=None)])
-        counts = test_counts(self.build())
+        counts = last_phase_counts(self.build())
         self.assertEqual("unknown", counts["status"])
         self.assertIn("deselected", counts["reason"])
 
@@ -306,7 +303,7 @@ class CountsTests(WriterCase):
         self.write_scope({"phase": "test-fast", "action": "none", "scope_mode": "on",
                           "reason": "no affected tests", "selected_files": 0, "total_files": 9,
                           "report": "plugin", "phase_status": "pass"})  # fmt: skip
-        counts = test_counts(self.build())
+        counts = last_phase_counts(self.build())
         self.assertEqual(
             ("known", 0, True),
             (counts["status"], counts["collected"], counts["partial"]),
@@ -315,7 +312,7 @@ class CountsTests(WriterCase):
 
 class UnknownCountsTests(WriterCase):
     def assertUnknown(self, receipt: dict[str, Any], fragment: str) -> None:
-        counts = test_counts(receipt)
+        counts = last_phase_counts(receipt)
         self.assertEqual("unknown", counts["status"])
         self.assertIn(fragment, counts["reason"])
         for name in (*receipt_tool.COUNT_FIELDS, "partial"):
@@ -671,19 +668,19 @@ class ContextEdgeTests(WriterCase):
         line = session()
         del line["passed"]
         self.write_report([line])
-        counts = test_counts(self.build())
+        counts = last_phase_counts(self.build())
         self.assertEqual("unknown", counts["status"])
         self.assertIn("passed", counts["reason"])
 
     def test_a_line_without_a_role_is_unknown(self) -> None:
         self.write_report([{"schema": SESSION, "role": "other"}])
-        self.assertIn("no known role", test_counts(self.build())["reason"])
+        self.assertIn("no known role", last_phase_counts(self.build())["reason"])
 
     def test_blank_lines_are_ignored(self) -> None:
         self.write_report([session()])
         with (self.report / receipt_tool.phase_report_file("test")).open("a") as stream:
             stream.write("\n")
-        self.assertEqual("known", test_counts(self.build())["status"])
+        self.assertEqual("known", last_phase_counts(self.build())["status"])
 
 
 class ValidatorBranchTests(WriterCase):
@@ -814,7 +811,7 @@ class PhaseTests(WriterCase):
         self.assertIn("no structured report", validate["counts"]["reason"])
         self.assertIn("unittest", validate["counts"]["reason"])
         self.assertIsNone(validate["raw_report"])
-        self.assertEqual("known", test_counts(receipt)["status"])
+        self.assertEqual("known", last_phase_counts(receipt)["status"])
 
     def test_phases_after_a_failure_are_not_run(self) -> None:
         self.write_phases([
