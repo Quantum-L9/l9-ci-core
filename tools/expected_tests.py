@@ -47,12 +47,15 @@ from __future__ import annotations
 import ast
 import configparser
 import dataclasses
+import importlib.util
 import fnmatch
 import re
 import subprocess
+import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 try:
     import tomllib
@@ -237,31 +240,31 @@ def _matches(name: str, patterns: Iterable[str]) -> bool:
     )
 
 
-def glob_regex(pattern: str) -> re.Pattern[str]:
-    """A repository glob, as ``tools/pr_class.py`` reads ``test_roots``:
-    ``**`` spans directories, ``*`` and ``?`` do not."""
+def _load_pr_class() -> Any:
+    """``tools/pr_class.py`` beside this file, which owns how ``test_roots``
+    globs read (loaded by path: ``python3 -I`` keeps this directory off
+    ``sys.path``)."""
 
-    if not pattern or pattern.startswith("/") or "\\" in pattern:
-        raise DerivationError(f"glob {pattern!r} is not a relative repository glob")
-    out = []
-    index = 0
-    while index < len(pattern):
-        if pattern.startswith("**/", index):
-            out.append("(?:.*/)?")
-            index += 3
-        elif pattern.startswith("**", index):
-            out.append(".*")
-            index += 2
-        elif pattern[index] == "*":
-            out.append("[^/]*")
-            index += 1
-        elif pattern[index] == "?":
-            out.append("[^/]")
-            index += 1
-        else:
-            out.append(re.escape(pattern[index]))
-            index += 1
-    return re.compile("^" + "".join(out) + "$")
+    path = Path(__file__).resolve().with_name("pr_class.py")
+    spec = importlib.util.spec_from_file_location("l9_pr_class", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - a broken checkout
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_PR_CLASS = _load_pr_class()
+
+
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """A ``test_roots`` glob, read exactly as ``tools/pr_class.py`` reads it."""
+
+    try:
+        return _PR_CLASS.glob_regex(pattern)
+    except _PR_CLASS.ClassError as error:
+        raise DerivationError(str(error)) from error
 
 
 def in_roots(path: str, roots: Iterable[str]) -> bool:
