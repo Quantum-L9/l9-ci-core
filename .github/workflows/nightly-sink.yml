@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 47c4d48a696a466878a91cbb2cacd80d0fdd3f5beef3a54092d65a4f8d570d0d
+# and issues: write. Analyze steps digest: e6f74e6915830c696a3efdb0a916233f515053791ceb739ceb614883e79264b7
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1348,9 +1348,21 @@ jobs:
           )
           PY
           config_args=(--config "${config}")
+          scan_root="."
           case "${GITLEAKS_TARGET}" in
             git) ;;
-            dir) GITLEAKS_LOG_OPTS="" ;;
+            dir)
+              GITLEAKS_LOG_OPTS=""
+              # The tree minus .l9/runtime: the job's own untracked state (the
+              # SDK it provisions at .l9/runtime/sdk, its finding bundles), not
+              # this repository's content (l9-ci-core#427). `gitleaks dir` has
+              # no exclude flag, so the tree is staged without that one
+              # directory and scanned from inside, keeping paths repo-relative.
+              scan_root="${RUNNER_TEMP:-/tmp}/l9-gitleaks-tree"
+              rm -rf "${scan_root}"
+              mkdir -p "${scan_root}"
+              tar --exclude=./.l9/runtime -cf - . | tar -xf - -C "${scan_root}"
+              ;;
             *)
               echo "::error::GITLEAKS_TARGET must be git or dir (got '${GITLEAKS_TARGET}')"
               exit 2
@@ -1390,9 +1402,12 @@ jobs:
           # scanner itself runs and its exit code is the outcome.
           status=0
           report="${RUNNER_TEMP:-/tmp}/gitleaks-report.json"
+          workspace="$(pwd)"
+          cd "${scan_root}"
           /tmp/gitleaks "${GITLEAKS_TARGET}" "${config_args[@]}" "${range_args[@]}" \
             --no-banner --redact --exit-code 1 \
             --report-format json --report-path "${report}" . || status=$?
+          cd "${workspace}"
           case "${status}" in
             0) echo "outcome=executed_pass" >> "$GITHUB_OUTPUT" ;;
             1) echo "outcome=executed_fail" >> "$GITHUB_OUTPUT" ;;
