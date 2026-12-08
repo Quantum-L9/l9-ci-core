@@ -113,25 +113,17 @@ retired before CURSOR_CANARY_PASS.**
     GPL/AGPL scan. `dependency-review` stays on pull requests.
 - Projected, as CEG.
 
-### Quantum-L9/Cursor-Governance (admitted 2026-11-20, `cursor-governance-deep/v1`)
+### Quantum-L9/Cursor-Governance (admitted 2026-11-20, retired 2026-12-08)
 
-- Entry point `.github/workflows/sonarcloud.yml`: dispatch-only, the five
-  string inputs, the SHA and key admission before pytest, and a refusal of a
-  repeated dispatch key.
-- It does not conform yet on one row: its `run-name` is
-  `SonarCloud <mode> <dispatch_key> <expected_sha>`, not
-  `deep <mode> <utc_slot> <deep_contract> <dispatch_key>`. Core skips a title
-  it cannot parse, so it sees no Cursor-Governance history: every night reads
-  as changed and is dispatched, and Core cannot deduplicate a key (the
-  repository's own guard refuses the repeat). Setting the contract
-  `run-name` restores change gating; that is a Cursor-Governance change.
-- Would replace, once apply has run it:
-  - `codeql-nightly.yml`, daily 03:24, CodeQL security-extended;
-  - `supply-chain.yml` schedule, weekly Mon 03:00, licences and SBOM.
-- Not replaced (housekeeping, not a change-gated suite):
-  - `branch-hygiene.yml`, weekly Mon 13:00;
-  - `l9-canonical-identity-projection.yml`, every 6 h. It is a projection
-    refresh against `.github`.
+- Its entry point was `.github/workflows/sonarcloud.yml`
+  (`cursor-governance-deep/v1`). Cursor-Governance retires SonarCloud
+  (CG#1655, CL4=A), so Core no longer dispatches it: the entry is gone from
+  `deep-entrypoints.json`, and
+  `tests/workflows/test_org_nightly_dispatch.py::SonarDispatchRetiredTests`
+  fails if any admitted entry point is a Sonar workflow again.
+- Cursor-Governance has no admitted deep entry point now. Re-admitting it
+  means a `deep-plan.yml` that meets this contract, as for the other
+  repositories.
 
 ### Quantum-L9/l9-ci-debt-intelligence, l9-ci-debt-lsp, l9-ci-debt-resolver (admitted 2026-11-24, `dispatch`)
 

@@ -21,12 +21,6 @@
       "scheduling": "dispatch"
     },
     {
-      "repository": "Quantum-L9/Cursor-Governance",
-      "workflow": ".github/workflows/sonarcloud.yml",
-      "contract": "cursor-governance-deep/v1",
-      "scheduling": "dispatch"
-    },
-    {
       "repository": "Quantum-L9/l9-ci-debt-intelligence",
       "workflow": ".github/workflows/deep-plan.yml",
       "contract": "intelligence-deep/v1",
