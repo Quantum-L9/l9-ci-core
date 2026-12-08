@@ -2558,16 +2558,18 @@ whose compact canary this render needs.
 `Analyze (central Core)` ends with `Write the Analyze receipt` and `Upload the
 Analyze receipt`. Both run with `if: always()` and fail closed. They upload
 `l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>`, which holds
-`l9.core-analyze-receipt/v1` (`.l9/core-analyze-receipt.schema.json`,
+`l9.core-analyze-receipt/v2` (`.l9/core-analyze-receipt.schema.json`,
 `tools/analyze_receipt.py`) and the raw report. Consumer: Quantum-L9/.github#333
 (D7). Details are in `docs/analyze-receipt.md`.
 
-- **Counts come only from structured runner output.**
-  `run-repository-verification` loads the `l9_analyze_report` pytest plugin
-  into the final test phase. It uses `PYTEST_PLUGINS`; the test scope keeps
-  `PYTEST_ADDOPTS`. The plugin writes one JSON line per pytest session, and
-  the phase's scope decision goes to `test-scope.json`. Without that report
-  the receipt's counts are `unknown` with the reason.
+- **Counts come only from structured runner output, per phase**
+  (`l9.core-analyze-receipt/v2`, CTO answer (a)). `run-repository-verification`
+  runs every phase with the `l9_analyze_report` pytest plugin. It uses
+  `PYTEST_PLUGINS`; the test scope keeps `PYTEST_ADDOPTS`. Each phase writes
+  its own session file, `phases.json` lists every planned phase, and the test
+  phase's scope decision goes to `test-scope.json`. A phase without a
+  structured report, for example a `unittest` run, is listed with counts
+  `unknown` and the reason, never left out.
 - **Unchanged:**
   - no option a phase runs with, and no verdict, budget or scope rule;
   - the expense judge;
@@ -2578,6 +2580,6 @@ Analyze receipt`. Both run with `if: always()` and fail closed. They upload
   it, and that run decides.
 - **Activation:** the receipt steps are live with this change. The structured
   report needs the next §16 pin advance, because `run-repository-verification`
-  is pinned by `CORE_ACTIONS_PIN`. Until then the receipts say
-  `counts: unknown — no structured report`.
+  is pinned by `CORE_ACTIONS_PIN`. Until then the receipts list no phases and
+  say why in `phases_reason`.
 - **Retention:** 90 days. Longer resolution for D7 is an operator item.

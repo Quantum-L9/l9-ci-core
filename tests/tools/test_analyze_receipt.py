@@ -1,7 +1,8 @@
 """CORE-RECEIPT (l9-ci-core#447): the Analyze receipt writer and its schema.
 
 ``tools/analyze_receipt.py`` reads only the structured report repository
-verification wrote (``pytest-sessions.jsonl``, ``test-scope.json``) and the
+verification wrote (``phases.json``, ``pytest-sessions-<phase>.jsonl``,
+``test-scope.json``) and the
 job's own context. A run is full, partial or failed as pytest recorded it; a
 missing or unreadable report is ``counts: unknown`` with a reason and never a
 pass. Every receipt the writer builds is valid against
@@ -67,6 +68,14 @@ def session(**fields: Any) -> dict[str, Any]:
     }
     line.update(fields)
     return line
+
+
+def test_counts(receipt: dict[str, Any]) -> dict[str, Any]:
+    """The counts of the receipt's last phase (the test phase)."""
+    return receipt["phases"][-1]["counts"]
+
+
+test_counts.__test__ = False  # type: ignore[attr-defined]  # a helper, not a test
 
 
 class WriterCase(unittest.TestCase):
@@ -140,20 +149,40 @@ class WriterCase(unittest.TestCase):
         env.update(overrides)
         return env
 
+    def write_sessions(self, phase: str, lines: list[dict[str, Any]]) -> Path:
+        path = self.report / receipt_tool.phase_report_file(phase)
+        path.write_text(
+            "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+        )
+        return path
+
     def write_report(
         self, lines: list[dict[str, Any]], scope: dict[str, Any] | None = None
     ) -> None:
-        (self.report / receipt_tool.PYTEST_REPORT_FILE).write_text(
-            "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
-        )
-        self.write_scope(scope or {"phase": "test", "action": "full", "scope_mode": "off",
-                                    "reason": "scope off", "selected_files": None,
-                                    "total_files": None, "report": "plugin",
-                                    "phase_status": "pass"})  # fmt: skip
+        scope = scope or {"phase": "test", "action": "full", "scope_mode": "off",
+                          "reason": "scope off", "selected_files": None,
+                          "total_files": None, "report": "plugin",
+                          "phase_status": "pass"}  # fmt: skip
+        self.write_sessions(str(scope.get("phase") or "test"), lines)
+        self.write_scope(scope)
 
     def write_scope(self, scope: dict[str, Any]) -> None:
+        """The scope record, and the phase record run.py writes beside it: the
+        earlier phases passed with the plugin, the test phase's entry is the
+        scope record itself."""
         (self.report / receipt_tool.SCOPE_RECORD_FILE).write_text(
             json.dumps(scope), encoding="utf-8"
+        )
+        earlier = [
+            {"phase": name, "phase_status": "pass", "report": "plugin"}
+            for name in ("setup", "validate", "check")
+        ]
+        final = {"phase": "test", **scope}
+        self.write_phases([*earlier, final])
+
+    def write_phases(self, records: list[dict[str, Any]]) -> None:
+        (self.report / receipt_tool.PHASES_RECORD_FILE).write_text(
+            json.dumps(records), encoding="utf-8"
         )
 
     def build(self, **overrides: str) -> dict[str, Any]:
@@ -167,7 +196,7 @@ class CountsTests(WriterCase):
     def test_a_full_run(self) -> None:
         self.write_report([session()])
         receipt = self.build()
-        counts = receipt["counts"]
+        counts = test_counts(receipt)
         self.assertEqual("known", counts["status"])
         self.assertEqual(
             {"collected": 10, "executed": 10, "passed": 10, "failed": 0, "errored": 0,
@@ -184,14 +213,15 @@ class CountsTests(WriterCase):
         self.assertEqual(self.blob, receipt["workflow_blob"])
         self.assertEqual(".github/workflows/org-ci.yml", receipt["workflow_path"])
         self.assertEqual((47960870613, 2), (receipt["run_id"], receipt["run_attempt"]))
-        attached = receipt["raw_report"]["pytest_sessions"]
-        self.assertEqual("pytest-sessions.jsonl", attached["file"])
-        self.assertTrue((self.out / "pytest-sessions.jsonl").is_file())
+        attached = receipt["phases"][-1]["raw_report"]
+        self.assertEqual("pytest-sessions-test.jsonl", attached["file"])
+        self.assertTrue((self.out / "pytest-sessions-test.jsonl").is_file())
+        self.assertEqual("phases.json", receipt["raw_report"]["phases"]["file"])
         self.assertEqual([], receipt["errors"])
 
     def test_a_partial_run_by_deselection(self) -> None:
         self.write_report([session(selected=7, deselected=3, passed=7)])
-        counts = self.build()["counts"]
+        counts = test_counts(self.build())
         self.assertEqual(
             (10, 7, 3), (counts["collected"], counts["executed"], counts["deselected"])
         )
@@ -200,9 +230,9 @@ class CountsTests(WriterCase):
     def test_a_partial_run_that_stopped_early(self) -> None:
         # -x: ten selected, three ran.
         self.write_report([session(passed=2, failed=1, exitstatus=1)])
-        counts = self.build(RECEIPT_JOB_STATUS="failure", RECEIPT_VERIFY_STATUS="fail")[
-            "counts"
-        ]
+        counts = test_counts(
+            self.build(RECEIPT_JOB_STATUS="failure", RECEIPT_VERIFY_STATUS="fail")
+        )
         self.assertEqual(3, counts["executed"])
         self.assertTrue(counts["partial"])
 
@@ -213,7 +243,7 @@ class CountsTests(WriterCase):
              "selected_files": 2, "total_files": 40, "report": "plugin", "phase_status": "pass"},
         )  # fmt: skip
         receipt = self.build()
-        self.assertTrue(receipt["counts"]["partial"])
+        self.assertTrue(test_counts(receipt)["partial"])
         self.assertEqual(
             ("scoped", 2, 40, "test-fast"),
             tuple(receipt["selected_suite"][k] for k in ("action", "selected_files", "total_files", "phase")),
@@ -228,7 +258,7 @@ class CountsTests(WriterCase):
             RECEIPT_VERIFY_STATUS="fail",
             RECEIPT_VERIFY_FAILURE="command",
         )
-        counts = receipt["counts"]
+        counts = test_counts(receipt)
         self.assertEqual(
             (9, 6, 2, 1, 1),
             tuple(
@@ -244,14 +274,14 @@ class CountsTests(WriterCase):
         self.write_report(
             [session(selected=8, passed=8, collection_errors=2, exitstatus=2)]
         )
-        counts = self.build(RECEIPT_JOB_STATUS="failure")["counts"]
+        counts = test_counts(self.build(RECEIPT_JOB_STATUS="failure"))
         self.assertEqual((2, 10), (counts["errored"], counts["executed"]))
 
     def test_several_sessions_add_up(self) -> None:
         self.write_report(
             [session(), session(selected=5, deselected=1, passed=4, skipped=1)]
         )
-        counts = self.build()["counts"]
+        counts = test_counts(self.build())
         self.assertEqual((2, 16, 14, 1), (counts["sessions"], counts["collected"], counts["executed"], counts["deselected"]))  # fmt: skip
 
     def test_xdist_deselection_comes_from_its_workers(self) -> None:
@@ -261,14 +291,14 @@ class CountsTests(WriterCase):
             {"schema": SESSION, "role": "worker", "testrunuid": uid, "selected": 4, "deselected": 2},
             session(xdist=True, testrunuid=uid, selected=4, deselected=None, passed=4),
         ])  # fmt: skip
-        counts = self.build()["counts"]
+        counts = test_counts(self.build())
         self.assertEqual(
             (6, 2, 4), (counts["collected"], counts["deselected"], counts["executed"])
         )
 
     def test_xdist_without_its_workers_is_unknown(self) -> None:
         self.write_report([session(xdist=True, testrunuid="x", deselected=None)])
-        counts = self.build()["counts"]
+        counts = test_counts(self.build())
         self.assertEqual("unknown", counts["status"])
         self.assertIn("deselected", counts["reason"])
 
@@ -276,7 +306,7 @@ class CountsTests(WriterCase):
         self.write_scope({"phase": "test-fast", "action": "none", "scope_mode": "on",
                           "reason": "no affected tests", "selected_files": 0, "total_files": 9,
                           "report": "plugin", "phase_status": "pass"})  # fmt: skip
-        counts = self.build()["counts"]
+        counts = test_counts(self.build())
         self.assertEqual(
             ("known", 0, True),
             (counts["status"], counts["collected"], counts["partial"]),
@@ -285,7 +315,7 @@ class CountsTests(WriterCase):
 
 class UnknownCountsTests(WriterCase):
     def assertUnknown(self, receipt: dict[str, Any], fragment: str) -> None:
-        counts = receipt["counts"]
+        counts = test_counts(receipt)
         self.assertEqual("unknown", counts["status"])
         self.assertIn(fragment, counts["reason"])
         for name in (*receipt_tool.COUNT_FIELDS, "partial"):
@@ -295,10 +325,11 @@ class UnknownCountsTests(WriterCase):
         # A green job with no structured report: the verdict is the job's, the
         # counts are not invented from it.
         receipt = self.build()
-        self.assertUnknown(receipt, "no structured report")
+        self.assertEqual([], receipt["phases"])
+        self.assertIn("no phase record", receipt["phases_reason"])
         self.assertEqual("unknown", receipt["selected_suite"]["action"])
         self.assertEqual("pass", receipt["verdict"]["result"])
-        self.assertIsNone(receipt["raw_report"]["pytest_sessions"])
+        self.assertIsNone(receipt["raw_report"]["phases"])
 
     def test_a_phase_that_ran_no_pytest_is_unknown(self) -> None:
         self.write_scope(
@@ -318,7 +349,7 @@ class UnknownCountsTests(WriterCase):
 
     def test_an_unreadable_report_is_unknown_and_named(self) -> None:
         self.write_report([session()])
-        with (self.report / receipt_tool.PYTEST_REPORT_FILE).open("a") as stream:
+        with (self.report / receipt_tool.phase_report_file("test")).open("a") as stream:
             stream.write("{not json\n")
         receipt = self.build()
         self.assertUnknown(receipt, "line 2")
@@ -331,7 +362,8 @@ class UnknownCountsTests(WriterCase):
     def test_skipped_verification_is_not_run(self) -> None:
         receipt = self.build(RECEIPT_VERIFY_OUTCOME="skipped", RECEIPT_VERIFY_STATUS="")
         self.assertEqual("not_run", receipt["selected_suite"]["action"])
-        self.assertUnknown(receipt, "no test phase ran")
+        self.assertEqual([], receipt["phases"])
+        self.assertEqual("repository verification skipped", receipt["phases_reason"])
 
 
 class ContextTests(WriterCase):
@@ -401,7 +433,8 @@ class CommandLineTests(WriterCase):
         self.assertIn("::error title=Analyze receipt::", written.stdout)
         receipt = json.loads((self.out / receipt_tool.RECEIPT_FILE).read_text())
         jsonschema.validate(receipt, SCHEMA)
-        self.assertEqual("unknown", receipt["counts"]["status"])
+        self.assertEqual([], receipt["phases"])
+        self.assertIn("could not be built", receipt["phases_reason"])
         self.assertTrue(receipt["errors"])
 
     def test_validate_reports_an_invalid_receipt(self) -> None:
@@ -433,13 +466,15 @@ class SchemaTests(WriterCase):
     def test_the_validator_and_the_schema_reject_the_same_receipts(self) -> None:
         good = self.valid()
         mutations = {
-            "known counts with a null": lambda r: r["counts"].__setitem__(
+            "known counts with a null": lambda r: r["phases"][-1]["counts"].__setitem__(
                 "passed", None
             ),
-            "unknown counts with a number": lambda r: r["counts"].update(
+            "unknown counts with a number": lambda r: r["phases"][-1]["counts"].update(
                 status="unknown", reason="x"
             ),
-            "unknown counts without a reason": lambda r: r["counts"].update(
+            "unknown counts without a reason": lambda r: r["phases"][-1][
+                "counts"
+            ].update(
                 {
                     **dict.fromkeys((*receipt_tool.COUNT_FIELDS, "partial")),
                     "status": "unknown",
@@ -454,7 +489,9 @@ class SchemaTests(WriterCase):
             "an unknown result": lambda r: r["verdict"].__setitem__("result", "green"),
             "an extra field": lambda r: r.__setitem__("note", "x"),
             "a missing field": lambda r: r.pop("verdict"),
-            "a negative count": lambda r: r["counts"].__setitem__("skipped", -1),
+            "a negative count": lambda r: r["phases"][-1]["counts"].__setitem__(
+                "skipped", -1
+            ),
             "a bad attachment": lambda r: r["raw_report"].__setitem__(
                 "test_scope", {"file": "x"}
             ),
@@ -507,7 +544,14 @@ class InProcessCommandLineTests(WriterCase):
     def test_write_an_unknown_receipt_names_the_reason(self) -> None:
         code, out = self.main("write", "--out", str(self.out))
         self.assertEqual(0, code)
-        self.assertIn("counts unknown (no structured report", out)
+        self.assertIn("no phases (no phase record", out)
+        self.write_phases(
+            [{"phase": "validate", "phase_status": "pass", "report": "plugin"}]
+        )
+        code, out = self.main("write", "--out", str(self.out))
+        self.assertIn(
+            "phase validate (pass): counts unknown (no structured report", out
+        )
         receipt = self.receipt()
         self.assertIsNone(receipt["workflow_blob"])  # no Core checkout given
         self.assertTrue(any("no Core checkout" in error for error in receipt["errors"]))
@@ -525,7 +569,8 @@ class InProcessCommandLineTests(WriterCase):
         receipt = self.receipt()
         jsonschema.validate(receipt, SCHEMA)
         self.assertEqual((1, 1), (receipt["run_id"], receipt["run_attempt"]))
-        self.assertIn("could not be built", receipt["counts"]["reason"])
+        self.assertEqual([], receipt["phases"])
+        self.assertIn("could not be built", receipt["phases_reason"])
 
     def test_a_receipt_that_cannot_be_written_fails(self) -> None:
         blocker = self.temp / "file"
@@ -542,7 +587,7 @@ class InProcessCommandLineTests(WriterCase):
             code, out = self.main("write", "--out", str(self.out))
         self.assertEqual(0, code)
         self.assertIn("::error title=Analyze receipt::bad", out)
-        self.assertEqual("unknown", self.receipt()["counts"]["status"])
+        self.assertEqual([], self.receipt()["phases"])
 
     def test_validate_in_process(self) -> None:
         self.write_report([session()])
@@ -626,19 +671,19 @@ class ContextEdgeTests(WriterCase):
         line = session()
         del line["passed"]
         self.write_report([line])
-        counts = self.build()["counts"]
+        counts = test_counts(self.build())
         self.assertEqual("unknown", counts["status"])
         self.assertIn("passed", counts["reason"])
 
     def test_a_line_without_a_role_is_unknown(self) -> None:
         self.write_report([{"schema": SESSION, "role": "other"}])
-        self.assertIn("no known role", self.build()["counts"]["reason"])
+        self.assertIn("no known role", test_counts(self.build())["reason"])
 
     def test_blank_lines_are_ignored(self) -> None:
         self.write_report([session()])
-        with (self.report / receipt_tool.PYTEST_REPORT_FILE).open("a") as stream:
+        with (self.report / receipt_tool.phase_report_file("test")).open("a") as stream:
             stream.write("\n")
-        self.assertEqual("known", self.build()["counts"]["status"])
+        self.assertEqual("known", test_counts(self.build())["status"])
 
 
 class ValidatorBranchTests(WriterCase):
@@ -677,30 +722,130 @@ class ValidatorBranchTests(WriterCase):
                 lambda r: r["selected_suite"].__setitem__("total_files", -1),
                 "selected_suite.total_files",
             ),
-            (lambda r: r.__setitem__("counts", {}), "counts must hold"),
-            (lambda r: r["counts"].__setitem__("status", "maybe"), "counts.status"),
-            (lambda r: r["counts"].__setitem__("sessions", None), "counts.sessions"),
-            (lambda r: r["counts"].__setitem__("partial", None), "counts.partial"),
-            (lambda r: r["counts"].__setitem__("reason", 1), "counts.reason"),
             (
-                lambda r: r.__setitem__("counts", {**unknown, "sessions": -1}),
-                "counts.sessions",
+                lambda r: r["phases"][-1].__setitem__("counts", {}),
+                "phases[3].counts must hold",
+            ),
+            (lambda r: r.__setitem__("phases", {}), "phases must be a list"),
+            (
+                lambda r: r["phases"][0].__setitem__("status", "green"),
+                "phases[0].status",
+            ),
+            (lambda r: r["phases"][0].__setitem__("phase", "Setup"), "phases[0].phase"),
+            (lambda r: r["phases"][0].pop("report"), "phases[0] must hold"),
+            (
+                lambda r: r.__setitem__("phases_reason", "x"),
+                "phases_reason must be null",
             ),
             (
-                lambda r: r.__setitem__("counts", {**unknown, "partial": True}),
-                "counts.partial",
+                lambda r: r.update(phases=[], phases_reason=None),
+                "phases_reason must say why",
+            ),
+            (
+                lambda r: r["phases"][-1]["counts"].__setitem__("status", "maybe"),
+                "phases[3].counts.status",
+            ),
+            (
+                lambda r: r["phases"][-1]["counts"].__setitem__("sessions", None),
+                "phases[3].counts.sessions",
+            ),
+            (
+                lambda r: r["phases"][-1]["counts"].__setitem__("partial", None),
+                "phases[3].counts.partial",
+            ),
+            (
+                lambda r: r["phases"][-1]["counts"].__setitem__("reason", 1),
+                "phases[3].counts.reason",
+            ),
+            (
+                lambda r: r["phases"][0].__setitem__(
+                    "counts", {**unknown, "sessions": -1}
+                ),
+                "phases[0].counts.sessions",
+            ),
+            (
+                lambda r: r["phases"][0].__setitem__(
+                    "counts", {**unknown, "partial": True}
+                ),
+                "phases[0].counts.partial",
             ),
             (lambda r: r.__setitem__("verdict", {}), "verdict must hold"),
             (lambda r: r["verdict"].__setitem__("job_status", 1), "verdict.job_status"),
             (lambda r: r.__setitem__("raw_report", {}), "raw_report must hold"),
             (
                 lambda r: r["raw_report"].__setitem__(
-                    "pytest_sessions", {"file": "x", "sha256": "0", "bytes": 1}
+                    "phases", {"file": "x", "sha256": "0", "bytes": 1}
                 ),
-                "raw_report.pytest_sessions",
+                "raw_report.phases",
             ),  # fmt: skip
             (lambda r: r.__setitem__("errors", [1]), "errors must be"),
         ]
         for mutate, fragment in cases:
             with self.subTest(rule=fragment):
                 self.assertRejected(mutate, fragment)
+
+
+class PhaseTests(WriterCase):
+    """v2 (CTO answer (a)): every phase that ran is listed with its own counts."""
+
+    def test_each_phase_has_its_own_counts(self) -> None:
+        self.write_sessions("validate", [session(selected=3, passed=3)])
+        self.write_report([session(selected=7, passed=6, failed=1, exitstatus=1)])
+        receipt = self.build(RECEIPT_JOB_STATUS="failure")
+        by_phase = {entry["phase"]: entry for entry in receipt["phases"]}
+        self.assertEqual(["setup", "validate", "check", "test"], list(by_phase))
+        self.assertEqual(3, by_phase["validate"]["counts"]["executed"])
+        self.assertEqual((7, 1), (by_phase["test"]["counts"]["executed"], by_phase["test"]["counts"]["failed"]))  # fmt: skip
+        self.assertEqual(
+            "pytest-sessions-validate.jsonl", by_phase["validate"]["raw_report"]["file"]
+        )
+
+    def test_a_phase_with_no_structured_report_is_listed_unknown_never_omitted(
+        self,
+    ) -> None:
+        # .github's repo-validate runs `python3 -m unittest`: no pytest session.
+        self.write_report([session()])
+        receipt = self.build()
+        validate = next(
+            entry for entry in receipt["phases"] if entry["phase"] == "validate"
+        )
+        self.assertEqual("pass", validate["status"])
+        self.assertEqual("unknown", validate["counts"]["status"])
+        self.assertIn("no structured report", validate["counts"]["reason"])
+        self.assertIn("unittest", validate["counts"]["reason"])
+        self.assertIsNone(validate["raw_report"])
+        self.assertEqual("known", test_counts(receipt)["status"])
+
+    def test_phases_after_a_failure_are_not_run(self) -> None:
+        self.write_phases([
+            {"phase": "setup", "phase_status": "pass", "report": "plugin"},
+            {"phase": "validate", "phase_status": "fail", "report": "plugin"},
+            {"phase": "check", "phase_status": "not_run", "report": None},
+            {"phase": "test", "phase_status": "not_run", "report": None},
+        ])  # fmt: skip
+        receipt = self.build(RECEIPT_JOB_STATUS="failure")
+        statuses = [
+            (e["phase"], e["status"], e["counts"]["status"]) for e in receipt["phases"]
+        ]
+        self.assertEqual(
+            [("setup", "pass", "unknown"), ("validate", "fail", "unknown"),
+             ("check", "not_run", "unknown"), ("test", "not_run", "unknown")],
+            statuses,
+        )  # fmt: skip
+        self.assertIn("did not run", receipt["phases"][2]["counts"]["reason"])
+
+    def test_an_unfinished_phase_is_unknown(self) -> None:
+        self.write_phases(
+            [{"phase": "test", "phase_status": "running", "report": "plugin"}]
+        )
+        entry = self.build()["phases"][0]
+        self.assertEqual("unknown", entry["status"])
+        self.assertIn("did not finish", entry["counts"]["reason"])
+
+    def test_a_malformed_phase_record_is_reported(self) -> None:
+        (self.report / receipt_tool.PHASES_RECORD_FILE).write_text("{")
+        receipt = self.build()
+        self.assertEqual([], receipt["phases"])
+        self.assertIn("unreadable", receipt["phases_reason"])
+        self.write_phases([{"phase": "Not A Phase"}, "x"])
+        self.assertIn("names no phase", self.build()["phases_reason"])

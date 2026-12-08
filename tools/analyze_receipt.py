@@ -5,7 +5,7 @@ Every job of the required check (``.l9/org-runtime-contract.yaml``
 ``entrypoint.required_check``, org-ci.yml's ``analyze``) ends with this tool (``org-ci.yml``, step
 ``Write the Analyze receipt``) and uploads its output directory as the artifact
 ``l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>``. The receipt
-(``l9.core-analyze-receipt/v1``, ``.l9/core-analyze-receipt.schema.json``) binds
+(``l9.core-analyze-receipt/v2``, ``.l9/core-analyze-receipt.schema.json``) binds
 the run to what it tested, without the job log:
 
 * ``tested_revision``: the commit the workspace has checked out (``git
@@ -17,10 +17,13 @@ the run to what it tested, without the job log:
   workflow file that ran, read from Core's tree at ``core_sha``.
 * ``class``/``mode``: the CI-CLASS step's own outputs. ``selected_suite``: the
   test-scope decision ``run-repository-verification`` recorded.
-* ``counts``: summed from the pytest session lines the repository-verification
-  step wrote (``pytest-sessions.jsonl``), never from log text. Without them the
-  counts are ``unknown`` with the reason; they are never guessed, and a missing
-  report is never ``pass``.
+* ``phases``: every phase the repository-verification step planned
+  (``phases.json``), each with its status and its own ``counts``, summed from
+  that phase's pytest session lines (``pytest-sessions-<phase>.jsonl``), never
+  from log text. A phase without them is listed with counts ``unknown`` and the
+  reason; counts are never guessed, a phase is never omitted, and a missing
+  report is never ``pass``. Without a phase record ``phases`` is empty and
+  ``phases_reason`` says why.
 * ``verdict``: the job's own status when the step ran, with the verification
   step's typed outputs.
 * ``raw_report``: the structured report files, copied beside the receipt with
@@ -32,10 +35,10 @@ Subcommands (stdlib only; run with ``python3 -I``):
     Read the job's context from the environment (below) and write
     ``DIR/l9-core-analyze-receipt.json`` with the report files beside it. It
     always writes a receipt: an unexpected error is recorded in ``errors`` and
-    the counts become unknown. It exits 1 (with ``::error``) only when nothing
+    the phases' counts become unknown. It exits 1 (with ``::error``) only when nothing
     could be written.
 ``validate FILE``
-    Check a receipt against ``l9.core-analyze-receipt/v1``: exit 0 valid, 1
+    Check a receipt against ``l9.core-analyze-receipt/v2``: exit 0 valid, 1
     invalid (each problem printed), 2 unreadable.
 
 Environment for ``write`` (set by the org-ci step): ``RECEIPT_REPOSITORY``,
@@ -61,13 +64,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "l9.core-analyze-receipt/v1"
+SCHEMA = "l9.core-analyze-receipt/v2"
 SESSION_SCHEMA = "l9.analyze-pytest-session/v1"
 RECEIPT_FILE = "l9-core-analyze-receipt.json"
 #: Written by .github/actions/run-repository-verification/run.py.
 REPORT_DIR = "l9-analyze-report"
-PYTEST_REPORT_FILE = "pytest-sessions.jsonl"
+PHASES_RECORD_FILE = "phases.json"
 SCOPE_RECORD_FILE = "test-scope.json"
+PHASE_STATUSES = ("pass", "fail", "not_run", "unknown")
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -367,25 +371,88 @@ def selected_suite(scope: dict[str, Any] | None, verify_outcome: str) -> dict[st
     }
 
 
-def counts_for(
-    report: Path, scope: dict[str, Any] | None, suite: dict[str, Any], errors: list[str]
+def phase_report_file(phase: str) -> str:
+    """The session file run-repository-verification writes for one phase."""
+
+    return f"pytest-sessions-{phase}.jsonl"
+
+
+def counts_for_phase(
+    report: Path, entry: dict[str, Any], action: str, errors: list[str]
 ) -> dict[str, Any]:
-    if suite["action"] == "not_run":
-        return _unknown(f"no test phase ran ({suite['reason']})")
-    if scope is None:
-        return _unknown(f"no structured report: {suite['reason']}")
-    status = scope.get("report")
-    if isinstance(status, str) and status.startswith("unavailable"):
-        return _unknown(f"no structured report: {status}")
-    sessions_file = report / PYTEST_REPORT_FILE
+    """One phase's counts, from its own session file and nothing else."""
+
+    status = entry.get("phase_status")
+    if status == "not_run":
+        return _unknown(
+            "the phase did not run (an earlier phase failed or the job stopped)"
+        )
+    if status not in ("pass", "fail"):
+        return _unknown("the phase did not finish")
+    recorded = entry.get("report")
+    if isinstance(recorded, str) and recorded.startswith("unavailable"):
+        return _unknown(f"no structured report: {recorded}")
+    sessions_file = report / phase_report_file(str(entry["phase"]))
     if not sessions_file.is_file():
-        return summarise([], suite["action"])
+        if action == "none":
+            return summarise([], action)
+        return _unknown(
+            "no structured report: the phase ran no pytest session the report "
+            "plugin saw (it ran no tests, or ran them with another runner, such as "
+            "unittest, node or a container)"
+        )
     try:
         lines = read_sessions(sessions_file)
     except (OSError, UnicodeDecodeError, ReceiptError) as error:
         errors.append(str(error))
         return _unknown(f"the structured report is unreadable: {error}")
-    return summarise(lines, suite["action"])
+    return summarise(lines, action)
+
+
+def read_phases(
+    report: Path, scope: dict[str, Any] | None, out: Path, errors: list[str]
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Every planned phase with its counts, or none and the reason."""
+
+    record_file = report / PHASES_RECORD_FILE
+    if not record_file.is_file():
+        return [], (
+            "no phase record (the verification action at this pin writes none, the "
+            "contract is not V2, or verification stopped before its phases)"
+        )
+    try:
+        loaded = json.loads(record_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        errors.append(f"{PHASES_RECORD_FILE} unreadable: {error}")
+        return [], f"the phase record is unreadable: {error}"
+    entries = [
+        entry
+        for entry in (loaded if isinstance(loaded, list) else [])
+        if isinstance(entry, dict)
+        and isinstance(entry.get("phase"), str)
+        and re.fullmatch(r"[a-z][a-z0-9-]*", entry["phase"])
+    ]
+    if not entries:
+        return [], "the phase record names no phase"
+    final = entries[-1]["phase"]
+    action = str((scope or {}).get("action") or "full")
+    phases = []
+    for entry in entries:
+        name = entry["phase"]
+        status = entry.get("phase_status")
+        report_state = entry.get("report")
+        phases.append(
+            {
+                "phase": name,
+                "status": status if status in PHASE_STATUSES else "unknown",
+                "report": report_state if isinstance(report_state, str) else None,
+                "counts": counts_for_phase(
+                    report, entry, action if name == final else "full", errors
+                ),
+                "raw_report": _attach(report / phase_report_file(name), out),
+            }
+        )
+    return phases, None
 
 
 def verdict_for(env: Mapping[str, str]) -> dict[str, Any]:
@@ -444,8 +511,10 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
             errors.append(f"{SCOPE_RECORD_FILE} unreadable: {error}")
     verify_outcome = env.get("RECEIPT_VERIFY_OUTCOME", "").strip()
     suite = selected_suite(scope, verify_outcome)
-    counts = counts_for(report, scope, suite, errors)
     out.mkdir(parents=True, exist_ok=True)
+    phases, phases_reason = read_phases(report, scope, out, errors)
+    if not phases and verify_outcome in ("skipped", "cancelled"):
+        phases_reason = f"repository verification {verify_outcome}"
     return {
         "schema": SCHEMA,
         "repository": repository,
@@ -463,10 +532,11 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
         "class": env.get("RECEIPT_CLASS", "").strip() or None,
         "mode": env.get("RECEIPT_CLASS_MODE", "").strip() or None,
         "selected_suite": suite,
-        "counts": counts,
+        "phases": phases,
+        "phases_reason": phases_reason,
         "verdict": verdict_for(env),
         "raw_report": {
-            "pytest_sessions": _attach(report / PYTEST_REPORT_FILE, out),
+            "phases": _attach(report / PHASES_RECORD_FILE, out),
             "test_scope": _attach(scope_file, out),
         },
         "errors": errors,
@@ -500,9 +570,10 @@ def fallback(env: Mapping[str, str], error: BaseException) -> dict[str, Any]:
         "class": env.get("RECEIPT_CLASS", "").strip() or None,
         "mode": env.get("RECEIPT_CLASS_MODE", "").strip() or None,
         "selected_suite": selected_suite(None, ""),
-        "counts": _unknown(f"the receipt could not be built: {error}"),
+        "phases": [],
+        "phases_reason": f"the receipt could not be built: {error}",
         "verdict": verdict_for(env),
-        "raw_report": {"pytest_sessions": None, "test_scope": None},
+        "raw_report": {"phases": None, "test_scope": None},
         "errors": [f"{type(error).__name__}: {error}"],
     }
 
@@ -600,8 +671,20 @@ VERDICT_RULES: dict[str, Rule] = {
     "failure_kind": OPTIONAL_STRING,
 }
 RAW_RULES: dict[str, Rule] = {
-    "pytest_sessions": (_attachment, "null or {file, sha256, bytes}"),
+    "phases": (_attachment, "null or {file, sha256, bytes}"),
     "test_scope": (_attachment, "null or {file, sha256, bytes}"),
+}
+PHASE_RULES: dict[str, Rule] = {
+    "phase": (
+        lambda value: (
+            isinstance(value, str)
+            and re.fullmatch(r"[a-z][a-z0-9-]*", value) is not None
+        ),
+        "a make target name",
+    ),
+    "status": (lambda value: value in PHASE_STATUSES, f"one of {list(PHASE_STATUSES)}"),
+    "report": OPTIONAL_STRING,
+    "raw_report": (_attachment, "null or {file, sha256, bytes}"),
 }
 KNOWN_COUNT_RULES: dict[str, Rule] = {
     **{name: (_count, "a non-negative integer when known") for name in COUNT_FIELDS},
@@ -634,26 +717,58 @@ def _check(value: Any, rules: dict[str, Rule], label: str, problems: list[str]) 
             problems.append(f"{label}.{name} must be {description}")
 
 
-def _check_counts(counts: Any, problems: list[str]) -> None:
+def _check_counts(counts: Any, label: str, problems: list[str]) -> None:
     keys = {"status", *KNOWN_COUNT_RULES}
     if not isinstance(counts, dict) or set(counts) != keys:
-        problems.append(f"counts must hold exactly {sorted(keys)}")
+        problems.append(f"{label} must hold exactly {sorted(keys)}")
         return
     if counts["status"] not in ("known", "unknown"):
-        problems.append("counts.status must be known or unknown")
+        problems.append(f"{label}.status must be known or unknown")
         return
     rules = KNOWN_COUNT_RULES if counts["status"] == "known" else UNKNOWN_COUNT_RULES
     for name, (valid, description) in rules.items():
         if not valid(counts[name]):
-            problems.append(f"counts.{name} must be {description}")
+            problems.append(f"{label}.{name} must be {description}")
+
+
+def _check_phases(phases: Any, reason: Any, problems: list[str]) -> None:
+    if not isinstance(phases, list):
+        problems.append("phases must be a list")
+        return
+    if not phases and not (isinstance(reason, str) and reason):
+        problems.append("phases_reason must say why no phase is recorded")
+    if phases and reason is not None:
+        problems.append("phases_reason must be null when phases are recorded")
+    names = []
+    for index, entry in enumerate(phases):
+        label = f"phases[{index}]"
+        if not isinstance(entry, dict) or set(entry) != {*PHASE_RULES, "counts"}:
+            problems.append(
+                f"{label} must hold exactly {sorted({*PHASE_RULES, 'counts'})}"
+            )
+            continue
+        names.append(entry["phase"])
+        for name, (valid, description) in PHASE_RULES.items():
+            if not valid(entry[name]):
+                problems.append(f"{label}.{name} must be {description}")
+        _check_counts(entry["counts"], f"{label}.counts", problems)
+    if len(names) != len(set(names)):
+        problems.append("phases must name each phase once")
 
 
 def validate(receipt: Any) -> list[str]:
-    """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v1``."""
+    """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v2``."""
 
     if not isinstance(receipt, dict):
         return ["a receipt is a JSON object"]
-    nested = {"base", "selected_suite", "counts", "verdict", "raw_report"}
+    nested = {
+        "base",
+        "selected_suite",
+        "phases",
+        "phases_reason",
+        "verdict",
+        "raw_report",
+    }
     required = set(RECEIPT_RULES) | nested
     if set(receipt) != required:
         missing = sorted(required - set(receipt))
@@ -665,7 +780,7 @@ def validate(receipt: Any) -> list[str]:
             problems.append(f"{name} must be {description}")
     _check(receipt["base"], BASE_RULES, "base", problems)
     _check(receipt["selected_suite"], SUITE_RULES, "selected_suite", problems)
-    _check_counts(receipt["counts"], problems)
+    _check_phases(receipt["phases"], receipt["phases_reason"], problems)
     _check(receipt["verdict"], VERDICT_RULES, "verdict", problems)
     _check(receipt["raw_report"], RAW_RULES, "raw_report", problems)
     return problems
@@ -694,27 +809,32 @@ def _write(args: argparse.Namespace) -> int:
     except OSError as error:
         print(f"::error title=Analyze receipt::no receipt could be written: {error}")
         return 1
-    counts = receipt["counts"]
-    summary = (
+    lines = [
         f"Analyze receipt: {receipt['repository']} run {receipt['run_id']} attempt "
         f"{receipt['run_attempt']}, tested {receipt['tested_revision'] or 'unknown'}, "
-        f"verdict {receipt['verdict']['result']}, counts {counts['status']}"
-    )
-    if counts["status"] == "known":
-        summary += (
-            f" (collected {counts['collected']}, executed {counts['executed']}, "
-            f"passed {counts['passed']}, failed {counts['failed']}, errored "
-            f"{counts['errored']}, skipped {counts['skipped']}, deselected "
-            f"{counts['deselected']}{', partial' if counts['partial'] else ''})"
-        )
-    else:
-        summary += f" ({counts['reason']})"
-    print(summary)
+        f"verdict {receipt['verdict']['result']}"
+        + ("" if receipt["phases"] else f", no phases ({receipt['phases_reason']})")
+    ]
+    lines += [_phase_summary(entry) for entry in receipt["phases"]]
+    print("\n".join(lines))
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as stream:
-            stream.write(f"- {summary}\n")
+            stream.write("".join(f"- {line}\n" for line in lines))
     return 0
+
+
+def _phase_summary(entry: dict[str, Any]) -> str:
+    counts = entry["counts"]
+    head = f"  phase {entry['phase']} ({entry['status']}): counts {counts['status']}"
+    if counts["status"] != "known":
+        return f"{head} ({counts['reason']})"
+    return (
+        f"{head} (collected {counts['collected']}, executed {counts['executed']}, "
+        f"passed {counts['passed']}, failed {counts['failed']}, errored "
+        f"{counts['errored']}, skipped {counts['skipped']}, deselected "
+        f"{counts['deselected']}{', partial' if counts['partial'] else ''})"
+    )
 
 
 def _validate(args: argparse.Namespace) -> int:

@@ -237,8 +237,8 @@ class PluginHookTests(unittest.TestCase):
         plugin.pytest_sessionfinish(exitstatus=0)  # no exception
 
 
-def recorded_sessions(report: Path) -> list[dict[str, object]]:
-    path = report / runner.PYTEST_REPORT_FILE
+def recorded_sessions(report: Path, phase: str = "test") -> list[dict[str, object]]:
+    path = report / runner.phase_report_file(phase)
     return writer.read_sessions(path) if path.is_file() else []
 
 
@@ -375,9 +375,12 @@ class ReportedPhaseTests(ReportedPhaseCase):
 
     def test_each_verification_starts_without_a_previous_report(self) -> None:
         self.run_phase(self.driver_argv([["t::a", "call", "passed"]]))
-        self.assertTrue((self.report / runner.PYTEST_REPORT_FILE).is_file())
+        self.assertTrue((self.report / runner.phase_report_file("test")).is_file())
+        runner.PhaseLedger(["test"])
+        self.assertTrue((self.report / runner.PHASES_RECORD_FILE).is_file())
         runner.reset_analyze_report()
-        self.assertFalse((self.report / runner.PYTEST_REPORT_FILE).exists())
+        self.assertFalse((self.report / runner.phase_report_file("test")).exists())
+        self.assertFalse((self.report / runner.PHASES_RECORD_FILE).exists())
         self.assertFalse((self.report / runner.SCOPE_RECORD_FILE).exists())
 
     def test_without_a_runner_directory_the_phase_runs_unreported(self) -> None:
@@ -476,3 +479,74 @@ class RealPytestTests(ReportedPhaseCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EveryPhaseTests(ReportedPhaseCase):
+    """CTO answer (a): every phase is reported, and every planned phase listed."""
+
+    def phases(self) -> list[dict[str, object]]:
+        return json.loads((self.report / runner.PHASES_RECORD_FILE).read_text())
+
+    def test_a_non_test_phase_records_its_own_sessions(self) -> None:
+        record: dict[str, object] = {}
+        argv = self.driver_argv([["t::v", "call", "passed"]])
+        runner.run_reported_phase(
+            "validate",
+            lambda: runner.run_phase("validate", argv, self.workspace),
+            record,
+        )
+        self.assertEqual(("pass", "plugin"), (record["phase_status"], record["report"]))
+        [line] = recorded_sessions(self.report, "validate")
+        self.assertEqual(1, line["passed"])
+        self.assertEqual([], recorded_sessions(self.report, "test"))
+
+    def test_a_non_test_phase_that_cannot_load_the_plugin_runs_again(self) -> None:
+        record: dict[str, object] = {}
+        argv = self.driver_argv(
+            [["t::v", "call", "passed"]], 0, "env", "-u", "PYTHONPATH"
+        )
+        runner.run_reported_phase(
+            "check", lambda: runner.run_phase("check", argv, self.workspace), record
+        )
+        self.assertEqual("pass", record["phase_status"])
+        self.assertIn("could not load", str(record["report"]))
+
+    def test_run_v2_lists_every_planned_phase_and_stops_at_the_first_failure(
+        self,
+    ) -> None:
+        ran: list[str] = []
+
+        def run_phase(phase, argv, workspace, budget=None):
+            ran.append(phase)
+            if phase == "validate":
+                raise runner.PhaseError(
+                    phase, argv, 2, ["make: *** [validate] Error 2\n"]
+                )
+
+        with (
+            unittest.mock.patch.object(
+                runner, "materialize_inherited", lambda _w: None
+            ),
+            unittest.mock.patch.object(
+                runner,
+                "v2_run_phases",
+                lambda *_a: ("setup", "validate", "check", "test"),
+            ),
+            unittest.mock.patch.object(runner, "run_phase", run_phase),
+            self.assertRaises(runner.PhaseError),
+        ):
+            runner.run_v2(self.workspace)
+        self.assertEqual(["setup", "validate"], ran)
+        self.assertEqual(
+            [
+                ("setup", "pass"),
+                ("validate", "fail"),
+                ("check", "not_run"),
+                ("test", "not_run"),
+            ],
+            [(r["phase"], r["phase_status"]) for r in self.phases()],
+        )
+
+    def test_a_phase_name_is_never_a_path(self) -> None:
+        with self.assertRaises(ValueError):
+            runner.phase_report_file("../escape")

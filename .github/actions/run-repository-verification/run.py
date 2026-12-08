@@ -75,6 +75,7 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import functools
 import json
 import os
 import re
@@ -84,7 +85,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from pathlib import Path
 
 CORE_ROOT = Path(__file__).resolve().parents[3]
@@ -954,13 +955,16 @@ def _summary(line: str) -> None:
 
 
 # CORE-RECEIPT (l9-ci-core#447): the structured report the Analyze receipt
-# reads (tools/analyze_receipt.py). The final test phase runs with a pytest
-# plugin (PYTEST_PLUGINS) that appends one JSON line per pytest session to PYTEST_REPORT_FILE,
-# and the phase's scope decision is written to SCOPE_RECORD_FILE. Neither
-# changes what runs or how it is judged: a consumer whose pytest cannot load
-# the plugin runs the phase again without it, and that run decides.
+# reads (tools/analyze_receipt.py). Every phase of a V2 contract runs with a
+# pytest plugin (PYTEST_PLUGINS) that appends one JSON line per pytest session
+# to that phase's own file (phase_report_file); PHASES_RECORD_FILE lists every
+# planned phase with its status, so a phase that ran no pytest, or never ran,
+# is recorded rather than left out; and the final test phase's scope decision
+# is written to SCOPE_RECORD_FILE. None of it changes what runs or how it is
+# judged: a phase whose pytest cannot load the plugin runs again without it,
+# and that run decides.
 ANALYZE_REPORT_DIR = "l9-analyze-report"
-PYTEST_REPORT_FILE = "pytest-sessions.jsonl"
+PHASES_RECORD_FILE = "phases.json"
 SCOPE_RECORD_FILE = "test-scope.json"
 REPORT_PLUGIN = "l9_analyze_report"
 REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
@@ -969,6 +973,15 @@ PLUGINS_ENV = "PYTEST_PLUGINS"
 _REPORT_PLUGIN_UNLOADABLE = re.compile(
     rf"Error importing plugin \"{REPORT_PLUGIN}\"|No module named '{REPORT_PLUGIN}'"
 )
+_PHASE_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
+def phase_report_file(phase: str) -> str:
+    """The session file of one phase (a make target name)."""
+
+    if not _PHASE_NAME.match(phase):
+        raise ValueError(f"not a phase name: {phase!r}")
+    return f"pytest-sessions-{phase}.jsonl"
 
 
 def analyze_report_dir() -> Path | None:
@@ -984,25 +997,53 @@ def reset_analyze_report() -> None:
     directory = analyze_report_dir()
     if directory is None:
         return
-    for name in (PYTEST_REPORT_FILE, SCOPE_RECORD_FILE):
-        (directory / name).unlink(missing_ok=True)
     with contextlib.suppress(OSError):
         directory.mkdir(parents=True, exist_ok=True)
+        for entry in directory.iterdir():
+            if entry.is_file() and (
+                entry.name in (PHASES_RECORD_FILE, SCOPE_RECORD_FILE)
+                or (
+                    entry.name.startswith("pytest-sessions-")
+                    and entry.name.endswith(".jsonl")
+                )
+            ):
+                entry.unlink()
 
 
-def write_scope_record(record: dict[str, object]) -> None:
+def _write_record(name: str, data: object) -> None:
     directory = analyze_report_dir()
     if directory is None:
         return
     with contextlib.suppress(OSError):
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / SCOPE_RECORD_FILE).write_text(
-            json.dumps(record, sort_keys=True) + "\n", encoding="utf-8"
+        (directory / name).write_text(
+            json.dumps(data, sort_keys=True) + "\n", encoding="utf-8"
         )
 
 
+def write_scope_record(record: dict[str, object]) -> None:
+    _write_record(SCOPE_RECORD_FILE, record)
+
+
+class PhaseLedger:
+    """Every planned phase and what became of it, kept in PHASES_RECORD_FILE."""
+
+    def __init__(self, phases: Sequence[str]) -> None:
+        self.records: list[dict[str, object]] = [
+            {"phase": phase, "phase_status": "not_run", "report": None}
+            for phase in phases
+        ]
+        self.write()
+
+    def record(self, phase: str) -> dict[str, object]:
+        return next(r for r in self.records if r["phase"] == phase)
+
+    def write(self) -> None:
+        _write_record(PHASES_RECORD_FILE, self.records)
+
+
 @contextlib.contextmanager
-def _report_environment() -> Iterator[bool]:
+def _report_environment(phase: str) -> Iterator[bool]:
     """The phase's environment with the report plugin, when a runner has one."""
 
     directory = analyze_report_dir()
@@ -1014,7 +1055,7 @@ def _report_environment() -> Iterator[bool]:
     # PYTEST_PLUGINS, not PYTEST_ADDOPTS: the scope owns PYTEST_ADDOPTS, and
     # the report must not change a single option the phase runs with.
     with (
-        _phase_environment(REPORT_ENV, str(directory / PYTEST_REPORT_FILE)),
+        _phase_environment(REPORT_ENV, str(directory / phase_report_file(phase))),
         _phase_environment(
             "PYTHONPATH",
             os.pathsep.join(p for p in (str(REPORT_PLUGIN_DIR), pythonpath) if p),
@@ -1034,6 +1075,45 @@ def report_plugin_unloadable(error: PhaseError) -> bool:
     return bool(_REPORT_PLUGIN_UNLOADABLE.search("".join(error.tail)))
 
 
+def run_reported_phase(
+    phase: str, run: Callable[[], None], record: dict[str, object]
+) -> None:
+    """Run one phase (``run``) with the receipt's report, never changing it.
+
+    The phase runs with the report plugin. When the consumer's pytest cannot
+    import it (its environment drops ``PYTHONPATH``), the phase runs again
+    exactly as it would without this report, that run decides, and the record
+    says the report is unavailable.
+    """
+
+    record.update({"phase": phase, "report": "plugin", "phase_status": "running"})
+    try:
+        with _report_environment(phase) as enabled:
+            if not enabled:
+                record["report"] = "unavailable: no runner report directory"
+            run()
+    except PhaseError as error:
+        if not report_plugin_unloadable(error):
+            record["phase_status"] = "fail"
+            raise
+        record["report"] = (
+            "unavailable: the phase's pytest could not load the report plugin"
+        )
+        directory = analyze_report_dir()
+        if directory is not None:
+            (directory / phase_report_file(phase)).unlink(missing_ok=True)
+        _summary(
+            f"analyze receipt: {phase} could not load the report plugin; "
+            "running it again without it (no counts are recorded)"
+        )
+        try:
+            run()
+        except PhaseError:
+            record["phase_status"] = "fail"
+            raise
+    record["phase_status"] = "pass"
+
+
 def run_reported_test_phase(
     phase: str,
     argv: list[str],
@@ -1044,57 +1124,18 @@ def run_reported_test_phase(
     *,
     budget_scoped_only: bool = False,
 ) -> None:
-    """:func:`run_test_phase` with the receipt's report, never changing it.
+    """:func:`run_test_phase` under :func:`run_reported_phase`; ``record`` (the
+    scope decision and the phase's outcome) is written as the scope record."""
 
-    The phase runs with the report plugin. When the consumer's pytest cannot
-    import it (its environment drops ``PYTHONPATH``), the phase runs again
-    exactly as it would without this report, that run decides, and the record
-    says the report is unavailable.
-    """
+    def run() -> None:
+        run_test_phase(
+            phase, argv, workspace, budget, scope, budget_scoped_only=budget_scoped_only
+        )
 
-    record.update({"phase": phase, "report": "plugin"})
     try:
-        with _report_environment() as enabled:
-            if not enabled:
-                record["report"] = "unavailable: no runner report directory"
-            run_test_phase(
-                phase,
-                argv,
-                workspace,
-                budget,
-                scope,
-                budget_scoped_only=budget_scoped_only,
-            )
-    except PhaseError as error:
-        if not report_plugin_unloadable(error):
-            record["phase_status"] = "fail"
-            write_scope_record(record)
-            raise
-        record["report"] = (
-            "unavailable: the phase's pytest could not load the report plugin"
-        )
-        directory = analyze_report_dir()
-        if directory is not None:
-            (directory / PYTEST_REPORT_FILE).unlink(missing_ok=True)
-        _summary(
-            f"analyze receipt: {phase} could not load the report plugin; "
-            "running it again without it (no counts are recorded)"
-        )
-        try:
-            run_test_phase(
-                phase,
-                argv,
-                workspace,
-                budget,
-                scope,
-                budget_scoped_only=budget_scoped_only,
-            )
-        except PhaseError:
-            record["phase_status"] = "fail"
-            write_scope_record(record)
-            raise
-    record["phase_status"] = "pass"
-    write_scope_record(record)
+        run_reported_phase(phase, run, record)
+    finally:
+        write_scope_record(record)
 
 
 def test_scope_mode(repository: str, path: Path | None = None) -> str:
@@ -1446,25 +1487,36 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
         and judge_scope_on(os.environ)
     )
     phases = v2_run_phases(facade, event_name)
-    for phase in phases:
-        argv = ["make", phase]
-        phase_budget = budget if phase == bounded else None
-        if phase == phases[-1]:
-            record: dict[str, object] = {}
-            scope = plan_test_scope(workspace, repository, os.environ, record)
+    ledger = PhaseLedger(phases)
+    try:
+        for phase in phases:
+            argv = ["make", phase]
+            phase_budget = budget if phase == bounded else None
+            record = ledger.record(phase)
+            if phase == phases[-1]:
+                scope = plan_test_scope(workspace, repository, os.environ, record)
+                print("+", " ".join(argv), flush=True)
+                run_reported_test_phase(
+                    phase,
+                    argv,
+                    workspace,
+                    phase_budget,
+                    scope,
+                    record,
+                    budget_scoped_only=scoped_only,
+                )
+                continue
             print("+", " ".join(argv), flush=True)
-            run_reported_test_phase(
+            run_reported_phase(
                 phase,
-                argv,
-                workspace,
-                phase_budget,
-                scope,
+                functools.partial(
+                    run_phase, phase, argv, workspace, budget=phase_budget
+                ),
                 record,
-                budget_scoped_only=scoped_only,
             )
-            continue
-        print("+", " ".join(argv), flush=True)
-        run_phase(phase, argv, workspace, budget=phase_budget)
+            ledger.write()
+    finally:
+        ledger.write()
 
 
 COMPOSER_WORKFLOW = Path(".github/workflows/governance-pr.yml")
