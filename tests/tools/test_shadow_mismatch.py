@@ -1192,12 +1192,12 @@ class RenderBoundTests(unittest.TestCase):
                 "reasons": [],
                 "repository": REPO,
             }
-            for n in range(170)
+            for n in range(400)
         ]
         body = counter.render(records, "now", "U", [REPO])
         self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
         self.assertIn("Run list truncated", body)
-        self.assertEqual(170, len(counter.snapshot_of(body)["runs"]))
+        self.assertEqual(400, len(counter.snapshot_of(body)["runs"]))
 
 
 def retained_record(
@@ -1409,7 +1409,7 @@ class FitFoldTests(unittest.TestCase):
         ]
 
     def test_a_run_inside_the_overlap_is_never_folded(self) -> None:
-        records = self.records(430, 10)  # three days at the live rate
+        records = self.records(1200, 3)  # 2.5 days: the window alone overflows
         folded, window = counter.fold({}, records, self.NOW)
         body, folded, window = counter.bounded(folded, window, self.NOW, "U", [REPO])
         self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
@@ -1426,7 +1426,7 @@ class FitFoldTests(unittest.TestCase):
         self.assertEqual(newest_folded, folded[REPO]["through"])
 
     def test_a_window_that_cannot_fit_inside_the_overlap_fails_closed(self) -> None:
-        records = self.records(400, 2)  # 400 runs in the last 13.3 hours
+        records = self.records(800, 1)  # 800 runs in the last 13.3 hours
         with self.assertRaises(counter.CounterError) as caught:
             counter.bounded({}, records, self.NOW, "U", [REPO])
         self.assertIn("nothing posted", str(caught.exception))
@@ -1497,6 +1497,168 @@ class AuditLiveRateFitsTests(unittest.TestCase):
             counter.tally(snapshot["runs"], snapshot["folded"]),
         )
         self.assertEqual(len(records), result["runs"])
+
+
+class CompactSnapshotTests(unittest.TestCase):
+    """SHADOW-SNAPSHOT-FIT: compact per-run encoding and the durable scan point."""
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def old_record(self) -> dict[str, Any]:
+        """The pre-compaction per-run encoding this counter wrote to the snapshot."""
+        return {
+            "run": 47_000_000_000,
+            "url": "https://github.com/Quantum-L9/Cursor-Governance/actions/runs/47000000000",
+            "event": "pull_request",
+            "head": "a" * 40,
+            "pr": [1412],
+            "created": "2026-12-02T12:00:00Z",
+            "class": "docs",
+            "mode": "shadow",
+            "verdict": "clean",
+            "reasons": [],
+            "repository": "Quantum-L9/Cursor-Governance",
+        }
+
+    def overflow_count(self) -> int:
+        """The record count whose old encoding alone would overrun the body."""
+        per_run = len(json.dumps(self.old_record(), sort_keys=True))
+        return counter.ISSUE_BODY_LIMIT // per_run
+
+    def day_records(self, count: int) -> list[dict[str, Any]]:
+        """``count`` runs spread over one day (never foldable), mixed verdicts."""
+        verdicts = ("not_docs", "not_docs", "superseded", "unknown", "clean", "not_docs")
+        end = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        return [
+            retained_record(
+                47_000_000_000 + n,
+                (end - timedelta(seconds=23 * 3600 * (count - n) // count)).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                verdicts[n % len(verdicts)],
+                pr=[1400 + n // 4],
+                repository=REPO if n % 3 else "Quantum-L9/l9-ci-core",
+            )
+            for n in range(count)
+        ]
+
+    def test_a_day_at_three_times_the_overflow_count_posts_with_exact_tallies(
+        self,
+    ) -> None:
+        records = self.day_records(3 * self.overflow_count() + 1)
+        github = FakeGitHub([], [])
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "scanned": self.NOW,
+                    "runs": records,
+                }
+            )
+        ]
+        result = counter.run(
+            github,
+            lambda r, j: None,
+            [REPO, "Quantum-L9/l9-ci-core"],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        body = github.issues[0]["body"]
+        self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+        snapshot = counter.snapshot_of(body)
+        self.assertEqual(
+            counter.tally(records),
+            counter.tally(snapshot["runs"], snapshot["folded"]),
+        )
+        self.assertEqual(counter.tally(records), result["counts"])
+        self.assertEqual(len(records), result["runs"])
+
+    def test_a_failed_post_does_not_make_the_next_run_reread_the_window(
+        self,
+    ) -> None:
+        run_id = 46858121611
+        github = FakeGitHub([recorded_run(id=run_id)], recorded_jobs())
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": counter.SNAPSHOT_SCHEMA,
+                    "scanned": "2026-12-02T06:00:00Z",
+                    "runs": [],
+                    "folded": {},
+                }
+            )
+        ]
+        reads: list[int] = []
+
+        def read_log(repository: str, job: int) -> str | None:
+            reads.append(job)
+            return shadow_logs()[job]
+
+        class FailingFullPost:
+            """The checkpoint PATCH succeeds; the full-body PATCH fails."""
+
+            def __init__(self, inner: Any) -> None:
+                self.inner = inner
+                self.patches = 0
+
+            def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+                if method == "PATCH" and "/issues/" in path:
+                    self.patches += 1
+                    if self.patches == 2:
+                        return 502, None
+                return self.inner(method, path, body)
+
+        flaky = FailingFullPost(github)
+        with self.assertRaises(counter.CounterError):
+            counter.run(
+                flaky,
+                read_log,
+                [REPO],
+                "2026-12-02T00:00:00Z",
+                "bot",
+                "2026-12-02T13:00:00Z",
+                "RUN",
+                write=flaky,
+            )
+        snapshot = counter.snapshot_of(github.issues[0]["body"])
+        self.assertEqual([run_id], [r["run"] for r in snapshot["runs"]])
+        before = len(reads)
+        counter.run(
+            github,
+            read_log,
+            [REPO],
+            "2026-12-02T00:00:00Z",
+            "bot",
+            "2026-12-02T14:00:00Z",
+            "RUN",
+            write=github,
+        )
+        self.assertEqual(0, len(reads) - before, "the earlier window was read again")
+
+    def test_a_v2_and_a_v3_snapshot_still_load(self) -> None:
+        records = [retained_record(1, "2026-12-04T10:00:00Z")]
+        v2 = {
+            "schema": "l9.shadow-mismatch-snapshot/v2",
+            "scanned": "s",
+            "runs": records,
+        }
+        data = counter.snapshot_of(f"<!-- l9-shadow-snapshot {json.dumps(v2)} -->")
+        self.assertEqual(
+            (counter.SNAPSHOT_SCHEMA, {}, records),
+            (data["schema"], data["folded"], data["runs"]),
+        )
+        v3 = {
+            "schema": counter.SNAPSHOT_SCHEMA,
+            "scanned": "s",
+            "runs": records,
+            "folded": {},
+        }
+        data = counter.snapshot_of(f"<!-- l9-shadow-snapshot {json.dumps(v3)} -->")
+        self.assertEqual(counter.SNAPSHOT_SCHEMA, data["schema"])
+        self.assertEqual(records, data["runs"])
 
 
 if __name__ == "__main__":

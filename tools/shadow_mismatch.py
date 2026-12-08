@@ -31,9 +31,10 @@ and their logs, and records one verdict:
 Records are kept in the rolling issue's snapshot, keyed by run id, so a run
 once read is never re-read and survives log retention. Records older than
 ``RETAIN_DAYS`` are folded into a per-repository aggregate (snapshot v3) that
-keeps everything ``tally`` needs, so the snapshot stays inside one issue body
-and no count is lost. The tool changes no class and no mode: it only reads and
-reports.
+keeps everything ``tally`` needs; per-run records are serialized compactly so
+a day's window fits one issue body, and the snapshot is checkpointed to the
+issue before the full body, so a failed post does not make the next run re-read
+the window. The tool changes no class and no mode: it only reads and reports.
 
     L9_SHADOW_READ_TOKEN=<actions: read, shadow repositories> \\
     L9_SHADOW_WRITE_TOKEN=<issues: write, l9-ci-core only> \\
@@ -619,6 +620,127 @@ def collect(
 # --- the report --------------------------------------------------------------------
 
 
+#: The snapshot's per-run record is serialized compactly. The in-memory record
+#: stays a full dict, but the issue body stores single-letter keys, drops the
+#: derivable ``url`` and every field equal to its default, and names each
+#: repository once in ``repositories`` (a run stores its index). The head of a
+#: run whose pull request already names it is not stored either: the tally keys
+#: a clean pull request by its number, and the head is only the fallback key
+#: for a run with no listed pull request. The explanatory ``reasons`` are
+#: display detail the tally never reads (the verdict and the fallback
+#: categories already carry the outcome), so they are not stored; a run read
+#: back from the snapshot lists its verdict with no reasons. Decoding restores
+#: a full record with those fields defaulted.
+_RUN_DEFAULTS = {
+    "class": "docs",
+    "event": "pull_request",
+    "head": "",
+    "pr": [],
+    "mode": "shadow",
+}
+
+
+def _encode_run(record: Mapping[str, Any], repository: int) -> dict[str, Any]:
+    """One in-memory record as its compact snapshot form."""
+    encoded: dict[str, Any] = {
+        "r": int(record["run"]),
+        "s": repository,
+        "v": str(record["verdict"]),
+        "t": str(record.get("created") or ""),
+    }
+    for field, key, default in (
+        ("class", "c", "docs"),
+        ("event", "e", "pull_request"),
+        ("head", "h", ""),
+        ("pr", "p", []),
+        ("mode", "m", "shadow"),
+    ):
+        value = record.get(field, default)
+        if value == default:
+            continue
+        if field == "head" and record.get("pr"):
+            # The pull request's number is the tally key; the head is only the
+            # fallback key for a run with no listed pull request.
+            continue
+        encoded[key] = value
+    fallback = record.get("fallback")
+    if fallback:
+        encoded["f"] = list(fallback)
+    return encoded
+
+
+def _decode_run(
+    encoded: Mapping[str, Any], repositories: Sequence[str]
+) -> dict[str, Any]:
+    """A compact snapshot run as a full in-memory record."""
+    try:
+        run = int(encoded["r"])
+        repository = repositories[int(encoded["s"])]
+    except (KeyError, TypeError, ValueError, IndexError):
+        raise CounterError("the issue's snapshot has a malformed run") from None
+    record: dict[str, Any] = {
+        "run": run,
+        "repository": str(repository),
+        "verdict": str(encoded["v"]),
+        "class": str(encoded.get("c", "docs")),
+        "created": str(encoded.get("t", "")),
+        "event": str(encoded.get("e", "pull_request")),
+        "head": str(encoded.get("h", "")),
+        "pr": list(encoded.get("p", [])),
+        "reasons": [],
+        "mode": str(encoded.get("m", "shadow")),
+        "url": f"https://github.com/{repository}/actions/runs/{run}",
+    }
+    fallback = encoded.get("f")
+    if fallback:
+        record["fallback"] = list(fallback)
+    return record
+
+
+def _snapshot(
+    records: Sequence[Mapping[str, Any]],
+    scanned: str,
+    folded: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The v3 snapshot: compact runs, the repository list, the aggregate."""
+    folded = dict(folded or {})
+    ordered = sorted(records, key=lambda r: int(r["run"]))
+    repositories = sorted({str(r["repository"]) for r in ordered})
+    index = {name: i for i, name in enumerate(repositories)}
+    return {
+        "schema": SNAPSHOT_SCHEMA,
+        "scanned": scanned,
+        "repositories": repositories,
+        "runs": [_encode_run(r, index[str(r["repository"])]) for r in ordered],
+        "folded": folded,
+    }
+
+
+def _snapshot_tail(snapshot: Mapping[str, Any]) -> str:
+    return f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
+
+
+def _decode_runs(
+    runs: Sequence[Any], repositories: Any
+) -> list[dict[str, Any]]:
+    """Snapshot runs as full records: compact form decoded, legacy kept."""
+    decoded: list[dict[str, Any]] = []
+    for encoded in runs:
+        if not isinstance(encoded, dict):
+            raise CounterError("the issue's snapshot has a malformed run")
+        if "r" in encoded:
+            if not isinstance(repositories, list) or not all(
+                isinstance(name, str) and name for name in repositories
+            ):
+                raise CounterError(
+                    "the issue's snapshot has a malformed repository list"
+                )
+            decoded.append(_decode_run(encoded, repositories))
+        else:
+            decoded.append(dict(encoded))
+    return decoded
+
+
 def snapshot_of(body: str) -> dict[str, Any] | None:
     match = SNAPSHOT.search(body or "")
     if not match:
@@ -643,6 +765,7 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
         _valid_aggregate(a) for a in folded.values()
     ):
         raise CounterError("the issue's snapshot has a malformed aggregate")
+    data["runs"] = _decode_runs(data["runs"], data.get("repositories"))
     return data
 
 
@@ -892,13 +1015,8 @@ def render(
             f"`{str(record['head'])[:12]}` | {record['class'] or '-'} | "
             f"**{record['verdict']}** | {reasons} |"
         )
-    snapshot = {
-        "schema": SNAPSHOT_SCHEMA,
-        "scanned": scanned,
-        "runs": [dict(r) for r in sorted(records, key=lambda r: int(r["run"]))],
-        "folded": folded,
-    }
-    tail = f"<!-- l9-shadow-snapshot {json.dumps(snapshot, sort_keys=True)} -->"
+    snapshot = _snapshot(records, scanned, folded)
+    tail = _snapshot_tail(snapshot)
     body = "\n".join([*lines, "", tail]) + "\n"
     if len(body) > ISSUE_BODY_LIMIT:
         keep = lines[: lines.index("### Runs")]
@@ -981,7 +1099,21 @@ def find_issue(transport: Transport, creator: str) -> dict[str, Any] | None:
         page += 1
 
 
-def publish(transport: Transport, issue: Mapping[str, Any] | None, body: str) -> int:
+def publish(
+    transport: Transport,
+    issue: Mapping[str, Any] | None,
+    body: str,
+    *,
+    checkpoint: str | None = None,
+) -> int:
+    """Open or update the count issue with ``body``.
+
+    ``checkpoint`` is a minimal body holding only the machine snapshot. When
+    the issue already exists it is written first, so a failure of the full-body
+    write that follows still leaves the snapshot durably posted and the next
+    run resumes from it instead of re-reading the window. A new issue has no
+    earlier snapshot to lose, so the checkpoint is not needed there.
+    """
     if issue is None:
         status, response = transport(
             "POST", f"/repos/{CORE}/issues", {"title": ISSUE_TITLE, "body": body}
@@ -990,6 +1122,12 @@ def publish(transport: Transport, issue: Mapping[str, Any] | None, body: str) ->
             raise CounterError(f"cannot open the count issue (HTTP {status})")
         return int(response["number"])
     number = int(issue["number"])
+    if checkpoint is not None:
+        status, _ = transport(
+            "PATCH", f"/repos/{CORE}/issues/{number}", {"body": checkpoint}
+        )
+        if status != 200:
+            raise CounterError(f"cannot checkpoint issue #{number} (HTTP {status})")
     status, _ = transport("PATCH", f"/repos/{CORE}/issues/{number}", {"body": body})
     if status != 200:
         raise CounterError(f"cannot update issue #{number} (HTTP {status})")
@@ -1022,7 +1160,8 @@ def run(
         kept += collect(read, read_log, repository, start, known, through)
     folded, kept = fold(folded, kept, now)
     body, folded, kept = bounded(folded, kept, now, run_url, repositories)
-    number = publish(write, issue, body)
+    checkpoint = ISSUE_MARKER + "\n" + _snapshot_tail(_snapshot(kept, now, folded)) + "\n"
+    number = publish(write, issue, body, checkpoint=checkpoint)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     return {
         "issue": number,
