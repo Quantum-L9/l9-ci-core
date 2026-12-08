@@ -58,6 +58,13 @@ pull request rendered) fails the verdict with the instruction to re-render. A
 pull request that leaves the steps alone never runs the base leg, so a stale
 embedded base never blocks it.
 
+The committed file is compact (AGENTS.md §62). ``render`` builds the workflow
+in full, then writes every step that repeats an earlier step byte for byte as a
+YAML alias (``- *c<digest>``) of that first occurrence, which carries the
+anchor. A YAML alias is the same node, so GitHub and every YAML reader see
+exactly the expanded workflow; ``expand`` restores its text exactly, and the
+embedded base and inlined blocks are always read from the expanded text.
+
 Subcommands (stdlib only; run with ``python3 -I``):
 
 ``render [--check]``
@@ -555,6 +562,169 @@ class CanaryError(Exception):
     """Invalid input, declaration or org-ci.yml shape (exit 2)."""
 
 
+# --- compact form (AGENTS.md §62) -------------------------------------------
+# GitHub refuses a workflow file over 512,000 bytes. The legs repeat most of
+# their steps: each side's sibling jobs share the CI-CLASS step, and the head
+# and base sides share every step a pull request does not change. A repeated
+# step is written once with an anchor and aliased after that; the alias is the
+# same YAML node, so nothing a runner executes changes.
+STEPS_KEY = "    steps:\n"
+STEP_START = "      - "
+STEP_NAME = re.compile(r"c[0-9a-f]{12}")
+ANCHOR_LINE = re.compile(r"^ {6}- &(c[0-9a-f]{12})\n$")
+ALIAS_LINE = re.compile(r"^ {6}- \*(c[0-9a-f]{12})\n$")
+#: A shorter repeat is left as it is: its alias would save almost nothing.
+MIN_ALIASED_STEP = 64
+#: A step carrying the SDK revision fallback holds a mirror that
+#: tools/render_sdk_pins.py rewrites by line; it stays literal, so an advance
+#: never moves a mirror line or rewrites another leg's step through an anchor.
+LITERAL_STEP = "['sdk-revision'] || '"
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _step_end(lines: list[str], body: int) -> int:
+    """The end of a step whose continuation starts at ``body``: before the next
+    line indented six spaces or less, trailing blank lines left out."""
+    end = body
+    while end < len(lines) and not (lines[end].strip() and _indent(lines[end]) <= 6):
+        end += 1
+    while end > body and not lines[end - 1].strip():
+        end -= 1
+    return end
+
+
+def _step_spans(lines: list[str]) -> list[tuple[int, int]]:
+    """``(first, end)`` line ranges of every step in a job's ``steps:`` list.
+
+    A step runs from its ``      - `` line to the last non-blank line before
+    the next line indented six spaces or less; blank lines and comments
+    between steps belong to no step."""
+    spans: list[tuple[int, int]] = []
+    index = 0
+    in_steps = False
+    while index < len(lines):
+        line = lines[index]
+        if line == STEPS_KEY:
+            in_steps = True
+        elif line.strip() and _indent(line) <= 4:
+            in_steps = False
+        if in_steps and line.startswith(STEP_START):
+            end = _step_end(lines, index + 1)
+            spans.append((index, end))
+            index = end
+        else:
+            index += 1
+    return spans
+
+
+def _step_digest(block: str) -> str:
+    return "c" + hashlib.sha256(block.encode("utf-8")).hexdigest()[:12]
+
+
+def _aliasable(block: str, count: int) -> bool:
+    first = block.split("\n", 1)[0][len(STEP_START) :]
+    return (
+        count > 1
+        and len(block) >= MIN_ALIASED_STEP
+        and LITERAL_STEP not in block
+        and bool(first)
+        and not first.startswith(("#", "&", "*", "-"))
+    )
+
+
+def _alias_names(blocks: list[str]) -> dict[str, str]:
+    """Each repeated step's alias, named by its digest."""
+    counts: dict[str, int] = {}
+    for block in blocks:
+        counts[block] = counts.get(block, 0) + 1
+    names: dict[str, str] = {}
+    for block, count in counts.items():
+        if not _aliasable(block, count):
+            continue
+        name = _step_digest(block)
+        if name in names.values():
+            raise CanaryError(f"two different steps share the alias {name}")
+        names[block] = name
+    return names
+
+
+def _write_step(block: str, alias: str | None, seen: set[str]) -> str:
+    if alias is None:
+        return block
+    if alias in seen:
+        return f"{STEP_START}*{alias}\n"
+    seen.add(alias)
+    return f"{STEP_START}&{alias}\n        " + block[len(STEP_START) :]
+
+
+def compact(text: str) -> str:
+    """The committed form of an expanded workflow: every step that repeats an
+    earlier one byte for byte becomes an alias of it. ``expand`` inverts it."""
+    if ANCHOR_LINE.search(text) or "\n      - *" in text:
+        raise CanaryError("compact() takes an expanded workflow")
+    lines = text.splitlines(keepends=True)
+    spans = _step_spans(lines)
+    blocks = ["".join(lines[a:b]) for a, b in spans]
+    names = _alias_names(blocks)
+    out: list[str] = []
+    seen: set[str] = set()
+    cursor = 0
+    for (a, b), block in zip(spans, blocks, strict=True):
+        out.extend(lines[cursor:a])
+        out.append(_write_step(block, names.get(block), seen))
+        cursor = b
+    out.extend(lines[cursor:])
+    result = "".join(out)
+    if expand(result) != text:
+        raise CanaryError("the compact canary does not expand to its render")
+    return result
+
+
+def _anchored_step(lines: list[str], index: int, name: str) -> tuple[str, int]:
+    """The step an anchor line at ``index`` carries, and the line after it."""
+    if index + 1 >= len(lines):
+        raise CanaryError(f"{CANARY}: anchor {name} carries no step")
+    first = lines[index + 1]
+    if not first.startswith("        ") or first[8:9] in ("", " ", "\n"):
+        raise CanaryError(f"{CANARY}: anchor {name} carries no step")
+    end = _step_end(lines, index + 2)
+    # A hand-edited anchor expands to what it now says; the re-render names it
+    # by its digest, so `render --check` reports the line.
+    return STEP_START + first[8:] + "".join(lines[index + 2 : end]), end
+
+
+def expand(text: str) -> str:
+    """The expanded workflow a compact one stands for, byte for byte. An
+    expanded workflow is returned unchanged."""
+    lines = text.splitlines(keepends=True)
+    anchors: dict[str, str] = {}
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        anchor = ANCHOR_LINE.match(lines[index])
+        alias = ALIAS_LINE.match(lines[index])
+        if anchor:
+            name = anchor.group(1)
+            if name in anchors:
+                raise CanaryError(f"{CANARY}: anchor {name} is defined twice")
+            anchors[name], index = _anchored_step(lines, index, name)
+            out.append(anchors[name])
+        elif alias:
+            if alias.group(1) not in anchors:
+                raise CanaryError(
+                    f"{CANARY}: alias {alias.group(1)} has no earlier anchor"
+                )
+            out.append(anchors[alias.group(1)])
+            index += 1
+        else:
+            out.append(lines[index])
+            index += 1
+    return "".join(out)
+
+
 def _fill(template: str, **values: str) -> str:
     for key, value in values.items():
         template = template.replace(f"@@{key}@@", value)
@@ -574,7 +744,7 @@ def analyze_steps(text: str) -> str:
     except ValueError as error:
         raise CanaryError("org-ci.yml has no top-level `analyze` job") from error
     try:
-        steps = next(i for i in range(start, len(lines)) if lines[i] == "    steps:\n")
+        steps = next(i for i in range(start, len(lines)) if lines[i] == STEPS_KEY)
     except StopIteration as error:
         raise CanaryError("the analyze job has no `steps:` block") from error
     end = next(
@@ -727,7 +897,7 @@ def _single_job(workflow: str, what: str) -> tuple[str, str, int]:
             raise CanaryError(f"{what}: job-level {key[:-1]} is not supported")
     lines = body.splitlines(keepends=True)
     try:
-        steps = lines.index("    steps:\n")
+        steps = lines.index(STEPS_KEY)
     except ValueError as error:
         raise CanaryError(f"{what}: the job has no steps") from error
     directory = re.search(r"(?m)^ {8}working-directory: (.+)$", "".join(lines[:steps]))
@@ -891,6 +1061,7 @@ def git_provider(root: Path) -> Provider:
 
 def embedded_provider(workflow: str) -> Provider:
     """Inline a reusable job from the blocks a committed workflow carries."""
+    workflow = expand(workflow)
 
     def provide(name: str, path: str, sha: str, values: dict[str, str]) -> str:
         key = f"{name} {path}@{sha}"
@@ -1172,7 +1343,8 @@ def base_block(base_org_ci: str, provider: Provider, base_scan: str = "") -> str
 
 
 def embedded_base(workflow: str) -> str:
-    """The base leg block a committed workflow carries."""
+    """The base leg block a committed workflow carries, expanded."""
+    workflow = expand(workflow)
     start = workflow.find(BASE_BEGIN)
     end = workflow.find(BASE_END)
     if start < 0 or end < start:
@@ -1198,7 +1370,7 @@ def render(
         digest=digest,
         nightly=bool(scan),
     )
-    return (
+    return compact(
         _fill(
             HEADER,
             HEAD_DIGEST=digest,
@@ -1206,7 +1378,7 @@ def render(
             TEXT_EDIT=TEXT_EDIT,
         )
         + legs
-        + base
+        + expand(base)
         + "\n"
         + _fill(VERDICT, TEXT_EDIT=TEXT_EDIT)
     )

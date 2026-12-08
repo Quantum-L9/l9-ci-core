@@ -116,6 +116,13 @@ class RenderTests(unittest.TestCase):
         size = (ROOT / pc.CANARY).stat().st_size
         self.assertLessEqual(size, 500 * 1024, f"{pc.CANARY} is {size} bytes")
 
+    def test_the_committed_canary_keeps_a_tenth_of_the_limit_free(self) -> None:
+        # Main's expanded render reached 512,042 bytes once #439 added 272
+        # (AGENTS.md §62). The compact form must keep real headroom, so the
+        # next org-ci.yml change does not silently stop the canary again.
+        size = (ROOT / pc.CANARY).stat().st_size
+        self.assertLessEqual(size, 460_800, f"{pc.CANARY} is {size} bytes")
+
     def test_the_committed_canary_is_the_render_of_org_ci(self) -> None:
         base = pc.embedded_base(self.canary)
         # The inlined security.yml is the one at org-ci.yml's pin, which the
@@ -147,7 +154,9 @@ class RenderTests(unittest.TestCase):
         # The canary declares no inputs: each `inputs.X || default` is written
         # as its default, so the rendered workflow reads no undefined input.
         steps = pc.undeclared_defaults(steps)
-        self.assertIn(steps, self.canary)
+        # Verbatim in the workflow a runner reads: the committed file is
+        # compact (§62) and its repeated steps are aliases of the first.
+        self.assertIn(steps, pc.expand(self.canary))
         org = yaml.safe_load(self.org_ci)["jobs"]["analyze"]["steps"]
         head = leg_steps(self.canary, "head")
         # Inlined sibling jobs' results come first; analyze's own steps follow.
@@ -220,7 +229,11 @@ class RenderTests(unittest.TestCase):
             (root / pc.CANARY).write_text(self.canary + "# drift\n", encoding="utf-8")
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(1, pc.main(["--root", tmp, "render", "--check"]))
-            without_base = self.canary.replace(pc.embedded_base(self.canary), "")
+            # The committed canary is compact (§62): cut its base span by the
+            # markers, not by the expanded text embedded_base returns.
+            begin = self.canary.index(pc.BASE_BEGIN)
+            end = self.canary.index(pc.BASE_END) + len(pc.BASE_END)
+            without_base = self.canary[:begin] + self.canary[end:]
             (root / pc.CANARY).write_text(without_base, encoding="utf-8")
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(2, pc.main(["--root", tmp, "render", "--check"]))
@@ -1659,6 +1672,82 @@ class AdmittedVerdictTests(VerdictTests):
         self.both("pass", "pass")
         self.admit("pass")
         self.assertFalse(pc.judge(self.env(L9_CANARY_ADMITTED="main"))[0])
+
+
+class CompactFormTests(unittest.TestCase):
+    """AGENTS.md §62: the committed canary aliases each repeated step to its
+    first occurrence, and is the same workflow as its expansion."""
+
+    def setUp(self) -> None:
+        self.canary = (ROOT / pc.CANARY).read_text(encoding="utf-8")
+        self.expanded = pc.expand(self.canary)
+
+    def test_the_compact_canary_is_the_same_workflow_as_its_expansion(self) -> None:
+        self.assertNotEqual(self.canary, self.expanded)
+        self.assertNotRegex(self.expanded, r"(?m)^ {6}- [&*]c[0-9a-f]{12}$")
+        self.assertEqual(yaml.safe_load(self.expanded), yaml.safe_load(self.canary))
+
+    def test_compact_and_expand_invert_each_other_exactly(self) -> None:
+        self.assertEqual(self.canary, pc.compact(self.expanded))
+        self.assertEqual(self.expanded, pc.expand(self.expanded))
+        with self.assertRaises(pc.CanaryError):
+            pc.compact(self.canary)
+
+    def test_every_anchor_is_used_after_it_and_no_merge_key_is_written(self) -> None:
+        # actionlint reports an unused or undefined anchor, and GitHub does
+        # not support the `<<` merge key.
+        anchors = re.findall(r"(?m)^ {6}- &(c[0-9a-f]{12})$", self.canary)
+        aliases = re.findall(r"(?m)^ {6}- \*(c[0-9a-f]{12})$", self.canary)
+        self.assertTrue(anchors)
+        self.assertEqual(len(anchors), len(set(anchors)))
+        self.assertEqual(set(anchors), set(aliases))
+        for name in anchors:
+            self.assertLess(
+                self.canary.index(f"- &{name}\n"), self.canary.index(f"- *{name}\n")
+            )
+        self.assertNotRegex(self.canary, r"(?m)^\s*<<\s*:")
+
+    def test_each_anchor_names_its_steps_digest(self) -> None:
+        lines = self.expanded.splitlines(keepends=True)
+        digests = {
+            pc._step_digest("".join(lines[first:end]))
+            for first, end in pc._step_spans(lines)
+        }
+        anchors = set(re.findall(r"(?m)^ {6}- &(c[0-9a-f]{12})$", self.canary))
+        self.assertLessEqual(anchors, digests)
+
+    def test_a_step_carrying_the_sdk_fallback_is_never_aliased(self) -> None:
+        # render_sdk_pins rewrites that line in place (AGENTS.md §62).
+        for line in self.canary.splitlines():
+            if pc.LITERAL_STEP in line:
+                self.assertNotRegex(line, r"^ {6}- [&*]")
+        lines = self.canary.splitlines(keepends=True)
+        for first, end in pc._step_spans(lines):
+            block = "".join(lines[first:end])
+            if pc.LITERAL_STEP in block:
+                self.assertFalse(block.startswith("      - &"), block[:80])
+
+    def test_a_repeated_step_is_written_once(self) -> None:
+        text = (
+            "jobs:\n  a:\n    steps:\n"
+            "      - name: one\n        run: |\n          echo one two three four five\n\n"
+            "          echo six\n"
+            "      # a comment between steps\n"
+            "      - run: x\n"
+            "  b:\n    steps:\n"
+            "      - name: one\n        run: |\n          echo one two three four five\n\n"
+            "          echo six\n"
+            "      - run: x\n"
+        )
+        compact = pc.compact(text)
+        self.assertEqual(1, compact.count("echo six"))
+        self.assertEqual(2, compact.count("- run: x"))  # too short to alias
+        self.assertEqual(text, pc.expand(compact))
+        self.assertEqual(yaml.safe_load(text), yaml.safe_load(compact))
+
+    def test_an_alias_without_an_earlier_anchor_is_refused(self) -> None:
+        with self.assertRaises(pc.CanaryError):
+            pc.expand("jobs:\n  a:\n    steps:\n      - *c0123456789ab\n")
 
 
 if __name__ == "__main__":
