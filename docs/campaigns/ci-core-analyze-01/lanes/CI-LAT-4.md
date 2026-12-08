@@ -44,7 +44,9 @@ SHADOW-MISMATCH-COUNTER.md. Build on the merged Core #420/#428 and CG #1600.
 The thresholds and the counting are the counter's own (`EXIT_DOCS`,
 `EXIT_HOURS`, `tally`, `fold`), imported, so the checker and the counter
 cannot drift. Missing, malformed, superseded (`snapshot/v1`) or stale evidence
-holds.
+holds. Evidence is read only through `shadow_mismatch.snapshot_of()`, never by
+parsing the issue body (PEC CTO condition: CI-LAT-6-SHADOW may change how the
+evidence is stored and posted; the verdict rules and counts stay the same).
 
 ## The gate
 
@@ -66,7 +68,7 @@ runs the gate over the shipped configuration on every Core pull request.
 
 The count issue (l9-ci-core#421) still carries a `l9.shadow-mismatch-snapshot/v1`
 snapshot, scanned 2026-12-03T12:55:54Z. Both shadow repositories evaluate to
-**HOLD** (`evidence_present`: superseded snapshot schema). The `mode` values
+**HOLD** (`evidence_present`: no current snapshot; the v1 schema is superseded). The `mode` values
 are unchanged: Cursor-Governance `shadow`, l9-ci-core `shadow`.
 
 ## Tests
@@ -88,3 +90,16 @@ are unchanged: Cursor-Governance `shadow`, l9-ci-core `shadow`.
   `tools/shadow_mismatch.py` and `.l9/pr-classes.json` are untouched.
 - The gate adds one refusal: a future `mode: on` needs a receipt.
 - Rollback: revert this PR.
+
+## Path clearance (2026-12-08)
+
+The PEC CTO cleared every Core path, with these conditions:
+
+- the test module is registered in Repo.mk `REPO_TEST_MODULES` (no
+  `self-ci.yml` change);
+- the CG entry's `test_roots` key in `.l9/pr-classes.json` mirrors
+  Cursor-Governance's `ops/config/pr-class-test-roots.json` (CG #1631);
+  `mode` stays `shadow` and `audit_intensity` is untouched;
+- evidence is read only through `shadow_mismatch.snapshot_of()`;
+- `tools/nightly_sink.py`, `tools/pr_expense_guard.py`,
+  `tools/shadow_mismatch.py` and their tests are not touched.

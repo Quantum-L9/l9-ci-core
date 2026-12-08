@@ -226,10 +226,19 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(promotion.read_evidence(body), snap)
         self.assertEqual(promotion.read_evidence(json.dumps(snap)), snap)
 
-    def test_a_superseded_snapshot_schema_is_refused(self) -> None:
+    def test_a_superseded_snapshot_schema_is_no_evidence(self) -> None:
         old = {"schema": "l9.shadow-mismatch-snapshot/v1", "runs": [], "scanned": NOW}
-        with self.assertRaisesRegex(promotion.PromotionError, "superseded"):
-            promotion.read_evidence(json.dumps(old))
+        self.assertIsNone(promotion.read_evidence(json.dumps(old)))
+        self.assertEqual(judge(snap=None).verdict, promotion.HOLD)
+
+    def test_evidence_is_read_only_through_the_counter(self) -> None:
+        """CI-LAT-6-SHADOW may change how evidence is stored; only the counter parses it."""
+        snap = snapshot()
+        with unittest.mock.patch.object(
+            counter, "snapshot_of", return_value=snap
+        ) as reader:
+            self.assertIs(promotion.read_evidence("any body"), snap)
+        reader.assert_called_once()
 
     def test_a_malformed_snapshot_is_refused(self) -> None:
         with self.assertRaises(promotion.PromotionError):

@@ -18,7 +18,11 @@
 				"docs/plans/built/**"
 			],
 			"test_roots": [
-				"tests/**"
+				"tests/**",
+				"**/tests/**",
+				"**/test_*.py",
+				"**/*_test.py",
+				"**/conftest.py"
 			],
 			"audit_intensity": {
 				"default": "standard",

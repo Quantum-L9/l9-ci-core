@@ -150,8 +150,9 @@ def _utc(stamp: str) -> datetime:
 def read_evidence(text: str | None) -> dict[str, Any] | None:
     """The snapshot in ``text``: an issue body, or the snapshot JSON itself.
 
-    ``None`` when there is no text or no snapshot in it. A snapshot that is
-    there but malformed raises ``PromotionError``.
+    Read only through ``shadow_mismatch.snapshot_of``. ``None`` when there is
+    no text, no snapshot, or one in a superseded schema (no current evidence).
+    A snapshot that is there but malformed raises ``PromotionError``.
     """
 
     if not text or not text.strip():
@@ -163,17 +164,12 @@ def read_evidence(text: str | None) -> dict[str, Any] | None:
     if isinstance(data, dict) and "schema" in data:
         text = f"<!-- l9-shadow-snapshot {json.dumps(data)} -->"
     try:
-        snapshot = shadow_mismatch.snapshot_of(text)
+        # Only the counter reads its snapshot: its storage may change
+        # (CI-LAT-6-SHADOW); its verdict rules and counts do not. A superseded
+        # schema reads as None, i.e. no current evidence.
+        return shadow_mismatch.snapshot_of(text)
     except shadow_mismatch.CounterError as error:
         raise PromotionError(f"shadow-mismatch evidence: {error}") from None
-    if snapshot is None and shadow_mismatch.SNAPSHOT.search(text):
-        # The counter reads a superseded schema as "re-read every run"; as
-        # evidence it says nothing current.
-        raise PromotionError(
-            "shadow-mismatch evidence uses a superseded snapshot schema; "
-            "the counter has not republished it"
-        )
-    return snapshot
 
 
 def _entry(config: Mapping[str, Any], repository: str) -> tuple[str, Any] | None:
@@ -497,7 +493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1 if refusals else 0
         now = args.now or datetime.now(timezone.utc).strftime(UTC_FORMAT)
         text = args.evidence.read_text(encoding="utf-8") if args.evidence else None
-        note = "no shadow-mismatch snapshot given"
+        note = "no current shadow-mismatch snapshot (absent or superseded schema)"
         try:
             snapshot = read_evidence(text)
         except PromotionError as error:
