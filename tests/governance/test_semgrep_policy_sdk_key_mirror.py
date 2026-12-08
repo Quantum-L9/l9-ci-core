@@ -119,8 +119,8 @@ class SdkKeyMirrorTests(unittest.TestCase):
                 ]
             ),
         )
-        self.assertEqual("blocking", self.policy["defaults"]["mode"])
-        self.assertEqual("4", self.policy["metadata"]["version"])
+        self.assertEqual(self.policy["defaults"]["mode"], "blocking")
+        self.assertEqual(self.policy["metadata"]["version"], "4")
 
 
 if __name__ == "__main__":
