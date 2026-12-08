@@ -93,7 +93,7 @@ A static PASS is not a hosted test receipt. The judge's static output carries
 `ExpandMakeCanaryTests` included — is a static analysis receipt: it proves
 what the code classifies, not that GitHub Actions ran the merged revision.
 
-The `.github` #287 `Analyze (central Core)` re-run is UNKNOWN until the
+The `.github` #287 re-run of the required check (`.l9/org-runtime-contract.yaml entrypoint.required_check.name`) is UNKNOWN until the
 merged sha is exercised. This change is commit `a920ef2`, not on `main`, so no
 hosted run of it exists and none can exist until it is merged and the
 organization workflow pins advance to the merge. No PASS for that hosted check
