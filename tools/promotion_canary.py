@@ -581,6 +581,21 @@ MIN_ALIASED_STEP = 64
 LITERAL_STEP = "['sdk-revision'] || '"
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _step_end(lines: list[str], body: int) -> int:
+    """The end of a step whose continuation starts at ``body``: before the next
+    line indented six spaces or less, trailing blank lines left out."""
+    end = body
+    while end < len(lines) and not (lines[end].strip() and _indent(lines[end]) <= 6):
+        end += 1
+    while end > body and not lines[end - 1].strip():
+        end -= 1
+    return end
+
+
 def _step_spans(lines: list[str]) -> list[tuple[int, int]]:
     """``(first, end)`` line ranges of every step in a job's ``steps:`` list.
 
@@ -592,29 +607,57 @@ def _step_spans(lines: list[str]) -> list[tuple[int, int]]:
     in_steps = False
     while index < len(lines):
         line = lines[index]
-        indent = len(line) - len(line.lstrip(" "))
         if line == STEPS_KEY:
             in_steps = True
-        elif line.strip() and indent <= 4:
+        elif line.strip() and _indent(line) <= 4:
             in_steps = False
-        if not (in_steps and line.startswith(STEP_START)):
+        if in_steps and line.startswith(STEP_START):
+            end = _step_end(lines, index + 1)
+            spans.append((index, end))
+            index = end
+        else:
             index += 1
-            continue
-        end = index + 1
-        while end < len(lines):
-            following = lines[end]
-            if following.strip() and len(following) - len(following.lstrip(" ")) <= 6:
-                break
-            end += 1
-        while end > index + 1 and not lines[end - 1].strip():
-            end -= 1
-        spans.append((index, end))
-        index = end
     return spans
 
 
 def _step_digest(block: str) -> str:
     return "c" + hashlib.sha256(block.encode("utf-8")).hexdigest()[:12]
+
+
+def _aliasable(block: str, count: int) -> bool:
+    first = block.split("\n", 1)[0][len(STEP_START) :]
+    return (
+        count > 1
+        and len(block) >= MIN_ALIASED_STEP
+        and LITERAL_STEP not in block
+        and bool(first)
+        and not first.startswith(("#", "&", "*", "-"))
+    )
+
+
+def _alias_names(blocks: list[str]) -> dict[str, str]:
+    """Each repeated step's alias, named by its digest."""
+    counts: dict[str, int] = {}
+    for block in blocks:
+        counts[block] = counts.get(block, 0) + 1
+    names: dict[str, str] = {}
+    for block, count in counts.items():
+        if not _aliasable(block, count):
+            continue
+        name = _step_digest(block)
+        if name in names.values():
+            raise CanaryError(f"two different steps share the alias {name}")
+        names[block] = name
+    return names
+
+
+def _write_step(block: str, alias: str | None, seen: set[str]) -> str:
+    if alias is None:
+        return block
+    if alias in seen:
+        return f"{STEP_START}*{alias}\n"
+    seen.add(alias)
+    return f"{STEP_START}&{alias}\n        " + block[len(STEP_START) :]
 
 
 def compact(text: str) -> str:
@@ -625,41 +668,32 @@ def compact(text: str) -> str:
     lines = text.splitlines(keepends=True)
     spans = _step_spans(lines)
     blocks = ["".join(lines[a:b]) for a, b in spans]
-    counts: dict[str, int] = {}
-    for block in blocks:
-        counts[block] = counts.get(block, 0) + 1
-    names: dict[str, str] = {}
-    for block in counts:
-        if counts[block] < 2 or len(block) < MIN_ALIASED_STEP or LITERAL_STEP in block:
-            continue
-        first = block.split("\n", 1)[0][len(STEP_START) :]
-        if not first or first.startswith(("#", "&", "*", "-")):
-            continue
-        name = _step_digest(block)
-        if name in names.values():
-            raise CanaryError(f"two different steps share the alias {name}")
-        names[block] = name
+    names = _alias_names(blocks)
     out: list[str] = []
     seen: set[str] = set()
     cursor = 0
     for (a, b), block in zip(spans, blocks, strict=True):
         out.extend(lines[cursor:a])
+        out.append(_write_step(block, names.get(block), seen))
         cursor = b
-        alias = names.get(block)
-        if alias is None:
-            out.extend(lines[a:b])
-        elif alias in seen:
-            out.append(f"{STEP_START}*{alias}\n")
-        else:
-            seen.add(alias)
-            out.append(f"{STEP_START}&{alias}\n")
-            out.append("        " + lines[a][len(STEP_START) :])
-            out.extend(lines[a + 1 : b])
     out.extend(lines[cursor:])
     result = "".join(out)
     if expand(result) != text:
         raise CanaryError("the compact canary does not expand to its render")
     return result
+
+
+def _anchored_step(lines: list[str], index: int, name: str) -> tuple[str, int]:
+    """The step an anchor line at ``index`` carries, and the line after it."""
+    if index + 1 >= len(lines):
+        raise CanaryError(f"{CANARY}: anchor {name} carries no step")
+    first = lines[index + 1]
+    if not first.startswith("        ") or first[8:9] in ("", " ", "\n"):
+        raise CanaryError(f"{CANARY}: anchor {name} carries no step")
+    end = _step_end(lines, index + 2)
+    # A hand-edited anchor expands to what it now says; the re-render names it
+    # by its digest, so `render --check` reports the line.
+    return STEP_START + first[8:] + "".join(lines[index + 2 : end]), end
 
 
 def expand(text: str) -> str:
@@ -670,43 +704,23 @@ def expand(text: str) -> str:
     out: list[str] = []
     index = 0
     while index < len(lines):
-        line = lines[index]
-        anchor = ANCHOR_LINE.match(line)
-        alias = ALIAS_LINE.match(line)
+        anchor = ANCHOR_LINE.match(lines[index])
+        alias = ALIAS_LINE.match(lines[index])
         if anchor:
             name = anchor.group(1)
-            if name in anchors or index + 1 >= len(lines):
-                raise CanaryError(f"{CANARY}: anchor {name} is defined twice or empty")
-            first = lines[index + 1]
-            if not first.startswith("        ") or first[8:9] in ("", " ", "\n"):
-                raise CanaryError(f"{CANARY}: anchor {name} carries no step")
-            block_lines = [STEP_START + first[8:]]
-            end = index + 2
-            while end < len(lines):
-                following = lines[end]
-                if (
-                    following.strip()
-                    and len(following) - len(following.lstrip(" ")) <= 6
-                ):
-                    break
-                end += 1
-            while end > index + 2 and not lines[end - 1].strip():
-                end -= 1
-            block_lines.extend(lines[index + 2 : end])
-            # A hand-edited anchor expands to what it now says; the re-render
-            # names it by its digest, so `render --check` reports the line.
-            block = "".join(block_lines)
-            anchors[name] = block
-            out.append(block)
-            index = end
-        elif alias:
-            name = alias.group(1)
-            if name not in anchors:
-                raise CanaryError(f"{CANARY}: alias {name} has no earlier anchor")
+            if name in anchors:
+                raise CanaryError(f"{CANARY}: anchor {name} is defined twice")
+            anchors[name], index = _anchored_step(lines, index, name)
             out.append(anchors[name])
+        elif alias:
+            if alias.group(1) not in anchors:
+                raise CanaryError(
+                    f"{CANARY}: alias {alias.group(1)} has no earlier anchor"
+                )
+            out.append(anchors[alias.group(1)])
             index += 1
         else:
-            out.append(line)
+            out.append(lines[index])
             index += 1
     return "".join(out)
 
@@ -730,7 +744,7 @@ def analyze_steps(text: str) -> str:
     except ValueError as error:
         raise CanaryError("org-ci.yml has no top-level `analyze` job") from error
     try:
-        steps = next(i for i in range(start, len(lines)) if lines[i] == "    steps:\n")
+        steps = next(i for i in range(start, len(lines)) if lines[i] == STEPS_KEY)
     except StopIteration as error:
         raise CanaryError("the analyze job has no `steps:` block") from error
     end = next(
@@ -883,7 +897,7 @@ def _single_job(workflow: str, what: str) -> tuple[str, str, int]:
             raise CanaryError(f"{what}: job-level {key[:-1]} is not supported")
     lines = body.splitlines(keepends=True)
     try:
-        steps = lines.index("    steps:\n")
+        steps = lines.index(STEPS_KEY)
     except ValueError as error:
         raise CanaryError(f"{what}: the job has no steps") from error
     directory = re.search(r"(?m)^ {8}working-directory: (.+)$", "".join(lines[:steps]))
