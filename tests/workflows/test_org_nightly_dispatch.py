@@ -1019,5 +1019,34 @@ class L7GateAdmissionTests(unittest.TestCase):
         self.assertEqual(1, apply.apply_exit_code(result))
 
 
+CURSOR_GOVERNANCE = "Quantum-L9/Cursor-Governance"
+
+
+class SonarDispatchRetiredTests(unittest.TestCase):
+    """CORE-SONAR-DISPATCH: Core's nightly dispatches no SonarCloud workflow.
+
+    Cursor-Governance retires SonarCloud (CG#1655, CL4=A), so its admitted
+    `cursor-governance-deep/v1` entry, whose workflow was `sonarcloud.yml`,
+    is retired; a dispatch to it would go red once that file is gone.
+    """
+
+    def test_no_admitted_entrypoint_dispatches_cursor_governance_sonar(self) -> None:
+        entries = nightly.load_entrypoints()  # validates l9.nightly-deep-entrypoints/v1
+        self.assertTrue(entries)
+        cursor_governance = [e for e in entries if e.repository == CURSOR_GOVERNANCE]
+        self.assertEqual(
+            [], [e.workflow for e in cursor_governance if "sonar" in e.workflow.lower()]
+        )
+        self.assertNotIn("cursor-governance-deep/v1", [e.contract for e in entries])
+
+    def test_no_admitted_entrypoint_is_a_sonar_workflow(self) -> None:
+        sonar = [
+            (entry.get("repository"), entry.get("workflow"))
+            for entry in committed_raw_entries()
+            if "sonar" in str(entry.get("workflow", "")).lower()
+        ]
+        self.assertEqual([], sonar)
+
+
 if __name__ == "__main__":
     unittest.main()
