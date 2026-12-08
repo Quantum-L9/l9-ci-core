@@ -62,6 +62,7 @@ import argparse
 import copy
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -81,6 +82,7 @@ CONFIG = ROOT / ".l9" / "pr-classes.json"
 RECEIPTS = ROOT / ".l9" / "pr-class-promotions"
 SPEC = ROOT / "docs" / "campaigns" / "ci-core-analyze-01" / "lanes" / "CI-CLASS-spec.md"
 RECEIPT_SCHEMA = "l9.pr-class-promotion/v1"
+REPOSITORY_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 PROMOTE = "PROMOTE"
 HOLD = "HOLD"
 #: The counter scans every 6 hours; a snapshot older than this is stale.
@@ -118,7 +120,7 @@ class Criterion:
 
 
 @dataclass
-class Verdict:
+class Readiness:
     repository: str
     evaluated_at: str
     criteria: list[Criterion] = field(default_factory=list)
@@ -248,6 +250,80 @@ def _fail_closed(config: Mapping[str, Any], repository: str) -> Criterion:
     )
 
 
+EVIDENCE_COUNTS = (
+    "shadow_window",
+    "clean_docs_prs",
+    "zero_mismatches",
+    "zero_unknowns",
+)
+
+
+def _freshness(snapshot: Mapping[str, Any], now: str) -> Criterion:
+    scanned = str(snapshot.get("scanned") or "")
+    try:
+        age = (_utc(now) - _utc(scanned)).total_seconds() / 3600
+    except ValueError:
+        return Criterion(
+            "evidence_fresh", False, f"scanned {scanned!r} is not a UTC time"
+        )
+    return Criterion(
+        "evidence_fresh",
+        0 <= age <= FRESH_HOURS,
+        f"scanned {scanned}, {age:.1f} h before evaluation (limit {FRESH_HOURS} h)",
+    )
+
+
+def _count_criteria(counts: Mapping[str, Any]) -> list[Criterion]:
+    hours = float(counts["hours"])
+    prs = int(counts["docs_prs"])
+    return [
+        Criterion(
+            "shadow_window",
+            hours >= shadow_mismatch.EXIT_HOURS,
+            f"{hours} h from {counts['first'] or '-'} to {counts['last'] or '-'} "
+            f"(need {shadow_mismatch.EXIT_HOURS} h)",
+        ),
+        Criterion(
+            "clean_docs_prs",
+            prs >= shadow_mismatch.EXIT_DOCS,
+            f"{prs} distinct clean docs PRs (need {shadow_mismatch.EXIT_DOCS})",
+        ),
+        Criterion(
+            "zero_mismatches",
+            counts["mismatch"] == 0,
+            f"{counts['mismatch']} mismatches",
+        ),
+        Criterion(
+            "zero_unknowns", counts["unknown"] == 0, f"{counts['unknown']} unknowns"
+        ),
+    ]
+
+
+def _evidence_criteria(
+    snapshot: Mapping[str, Any] | None, repository: str, now: str, note: str
+) -> list[Criterion]:
+    """The six criteria judged from the shadow-mismatch snapshot."""
+
+    if snapshot is None:
+        return [Criterion("evidence_present", False, note)] + [
+            Criterion(name, False, "evidence missing")
+            for name in ("evidence_fresh", *EVIDENCE_COUNTS)
+        ]
+    found = [
+        Criterion("evidence_present", True, f"snapshot {snapshot.get('schema')}"),
+        _freshness(snapshot, now),
+    ]
+    counts = shadow_mismatch.tally(
+        snapshot.get("runs") or [], snapshot.get("folded") or {}
+    ).get(_entry_key(snapshot, repository))
+    if counts is None:
+        return found + [
+            Criterion(name, False, "no recorded run for this repository")
+            for name in EVIDENCE_COUNTS
+        ]
+    return found + _count_criteria(counts)
+
+
 def evaluate(
     repository: str,
     config: Mapping[str, Any],
@@ -255,89 +331,19 @@ def evaluate(
     now: str,
     spec_text: str | None,
     evidence_note: str = "no shadow-mismatch snapshot given",
-) -> Verdict:
+) -> Readiness:
     """Judge every criterion; the verdict is PROMOTE only when all hold."""
 
-    verdict = Verdict(repository=repository, evaluated_at=now)
+    verdict = Readiness(repository=repository, evaluated_at=now)
     add = verdict.criteria.append
 
     found = _entry(config, repository)
     mode = found[1].get("mode") if found and isinstance(found[1], dict) else None
     add(Criterion("shadow_mode", mode == "shadow", f"mode={mode or 'not listed'}"))
 
-    if snapshot is None:
-        add(Criterion("evidence_present", False, evidence_note))
-        for name in (
-            "evidence_fresh",
-            "shadow_window",
-            "clean_docs_prs",
-            "zero_mismatches",
-            "zero_unknowns",
-        ):
-            add(Criterion(name, False, "evidence missing"))
-    else:
-        add(Criterion("evidence_present", True, f"snapshot {snapshot.get('schema')}"))
-        scanned = str(snapshot.get("scanned") or "")
-        try:
-            age = (_utc(now) - _utc(scanned)).total_seconds() / 3600
-        except ValueError:
-            add(
-                Criterion(
-                    "evidence_fresh", False, f"scanned {scanned!r} is not a UTC time"
-                )
-            )
-        else:
-            fresh = 0 <= age <= FRESH_HOURS
-            add(
-                Criterion(
-                    "evidence_fresh",
-                    fresh,
-                    f"scanned {scanned}, {age:.1f} h before evaluation (limit {FRESH_HOURS} h)",
-                )
-            )
-        counts = shadow_mismatch.tally(
-            snapshot.get("runs") or [], snapshot.get("folded") or {}
-        ).get(_entry_key(snapshot, repository))
-        if counts is None:
-            for name in (
-                "shadow_window",
-                "clean_docs_prs",
-                "zero_mismatches",
-                "zero_unknowns",
-            ):
-                add(Criterion(name, False, "no recorded run for this repository"))
-        else:
-            hours = float(counts["hours"])
-            add(
-                Criterion(
-                    "shadow_window",
-                    hours >= shadow_mismatch.EXIT_HOURS,
-                    f"{hours} h from {counts['first'] or '-'} to {counts['last'] or '-'} "
-                    f"(need {shadow_mismatch.EXIT_HOURS} h)",
-                )
-            )
-            prs = int(counts["docs_prs"])
-            add(
-                Criterion(
-                    "clean_docs_prs",
-                    prs >= shadow_mismatch.EXIT_DOCS,
-                    f"{prs} distinct clean docs PRs (need {shadow_mismatch.EXIT_DOCS})",
-                )
-            )
-            add(
-                Criterion(
-                    "zero_mismatches",
-                    counts["mismatch"] == 0,
-                    f"{counts['mismatch']} mismatches",
-                )
-            )
-            add(
-                Criterion(
-                    "zero_unknowns",
-                    counts["unknown"] == 0,
-                    f"{counts['unknown']} unknowns",
-                )
-            )
+    verdict.criteria.extend(
+        _evidence_criteria(snapshot, repository, now, evidence_note)
+    )
 
     add(_kill_switch(config, repository))
     add(_rollback(spec_text))
@@ -362,7 +368,7 @@ def _digest(value: Any) -> str:
 
 
 def receipt(
-    verdict: Verdict, config: Mapping[str, Any], snapshot: Mapping[str, Any]
+    verdict: Readiness, config: Mapping[str, Any], snapshot: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The record a mode flip is committed with."""
 
@@ -382,7 +388,9 @@ def receipt(
 
 
 def receipt_path(repository: str, receipts: Path = RECEIPTS) -> Path:
-    owner, name = repository.split("/", 1)
+    owner, name = _repository(repository).split("/", 1)
+    if ".." in (owner, name) or owner.startswith(".") or name.startswith("."):
+        raise PromotionError(f"repository {repository!r} is not owner/name")
     return receipts / owner / f"{name}.json"
 
 
@@ -453,9 +461,31 @@ def _refusal(
     return None
 
 
+#: Where a CLI path may point: this repository, or the system temp directory
+#: (scratch evidence and test fixtures). Anything else is refused.
+def _allowed_roots() -> tuple[Path, ...]:
+    return (ROOT.resolve(), Path(tempfile.gettempdir()).resolve())
+
+
+def confined(path: Path) -> Path:
+    """``path`` resolved, refused unless it is inside an allowed root."""
+
+    resolved = Path(path).resolve()
+    for root in _allowed_roots():
+        if resolved.is_relative_to(root):
+            return resolved
+    raise PromotionError(f"{path} is outside this repository and the temp directory")
+
+
+def _repository(name: str) -> str:
+    if not REPOSITORY_NAME.fullmatch(name):
+        raise PromotionError(f"repository {name!r} is not owner/name")
+    return name
+
+
 def _load_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(confined(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise PromotionError(
             f"{path} unreadable ({error.__class__.__name__})"
@@ -483,30 +513,45 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        config = _load_json(args.config)
         if args.command == "check":
-            refusals = check_promotions(config, args.receipts)
-            for line in refusals:
-                print(f"REFUSED: {line}")
-            if not refusals:
-                print("OK: every mode-on repository is backed by a PROMOTE receipt")
-            return 1 if refusals else 0
-        now = args.now or datetime.now(timezone.utc).strftime(UTC_FORMAT)
-        text = args.evidence.read_text(encoding="utf-8") if args.evidence else None
-        note = "no current shadow-mismatch snapshot (absent or superseded schema)"
-        try:
-            snapshot = read_evidence(text)
-        except PromotionError as error:
-            note, snapshot = str(error), None
-        spec_text = SPEC.read_text(encoding="utf-8") if SPEC.is_file() else None
-        verdict = evaluate(args.repository, config, snapshot, now, spec_text, note)
+            return _check(args)
+        return _evaluate(args)
     except PromotionError as error:
         print(f"HOLD: {error}")
         return 1
+
+
+def _check(args: argparse.Namespace) -> int:
+    refusals = check_promotions(_load_json(args.config), confined(args.receipts))
+    for line in refusals:
+        print(f"REFUSED: {line}")
+    if not refusals:
+        print("OK: every mode-on repository is backed by a PROMOTE receipt")
+    return 1 if refusals else 0
+
+
+def _read_snapshot(evidence: Path | None) -> tuple[dict[str, Any] | None, str]:
+    note = "no current shadow-mismatch snapshot (absent or superseded schema)"
+    if evidence is None:
+        return None, note
+    text = confined(evidence).read_text(encoding="utf-8")
+    try:
+        return read_evidence(text), note
+    except PromotionError as error:
+        return None, str(error)
+
+
+def _evaluate(args: argparse.Namespace) -> int:
+    repository = _repository(args.repository)
+    config = _load_json(args.config)
+    now = args.now or datetime.now(timezone.utc).strftime(UTC_FORMAT)
+    snapshot, note = _read_snapshot(args.evidence)
+    spec_text = SPEC.read_text(encoding="utf-8") if SPEC.is_file() else None
+    verdict = evaluate(repository, config, snapshot, now, spec_text, note)
     for line in verdict.lines():
         print(line)
     if args.record and verdict.verdict == PROMOTE and snapshot is not None:
-        path = receipt_path(args.repository, args.receipts)
+        path = receipt_path(repository, confined(args.receipts))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(receipt(verdict, config, snapshot), indent=1, sort_keys=True)

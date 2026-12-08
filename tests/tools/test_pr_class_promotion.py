@@ -99,13 +99,13 @@ def judge(
     cfg: dict | None = None,
     snap: dict | None | str = "default",
     spec_text: str | None = SPEC_TEXT,
-) -> promotion.Verdict:
+) -> promotion.Readiness:
     evidence = snapshot() if snap == "default" else snap
     return promotion.evaluate(REPO, cfg or config(), evidence, NOW, spec_text)
 
 
 class ReadinessTests(unittest.TestCase):
-    def assertHoldOn(self, verdict: promotion.Verdict, criterion: str) -> None:
+    def assertHoldOn(self, verdict: promotion.Readiness, criterion: str) -> None:
         self.assertEqual(verdict.verdict, promotion.HOLD, verdict.lines())
         self.assertEqual(verdict.failed(), [criterion], verdict.lines())
 
@@ -288,6 +288,32 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("VERDICT: HOLD", out)
             self.assertFalse(receipts.exists())
+
+
+class CliInputTests(unittest.TestCase):
+    """CLI paths stay inside the repository or the temp directory (Sonar S8707)."""
+
+    def test_a_path_outside_the_allowed_roots_is_refused(self) -> None:
+        with self.assertRaisesRegex(promotion.PromotionError, "outside"):
+            promotion.confined(Path("/etc/passwd"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = promotion.main(["check", "--config", "/etc/hostname"])
+        self.assertEqual(code, 1)
+        self.assertIn("HOLD: /etc/hostname is outside", out.getvalue())
+
+    def test_paths_in_the_repository_and_temp_are_allowed(self) -> None:
+        self.assertEqual(
+            promotion.confined(promotion.CONFIG), promotion.CONFIG.resolve()
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            inside = Path(scratch) / "x.json"
+            self.assertEqual(promotion.confined(inside), inside.resolve())
+
+    def test_a_repository_name_cannot_escape_the_receipts(self) -> None:
+        for name in ("../x", "a/../b", "a/b/c", "a", "./b", "a/.."):
+            with self.subTest(name=name), self.assertRaises(promotion.PromotionError):
+                promotion.receipt_path(name, Path("receipts"))
 
 
 class ModeFlipGateTests(unittest.TestCase):
