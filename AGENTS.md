@@ -2508,3 +2508,47 @@ repeats every head step a pull request leaves unchanged.
 Tests: `tests/workflows/test_promotion_canary.py` (`CompactFormTests`,
 `test_the_committed_canary_keeps_a_tenth_of_the_limit_free`),
 `tests/tools/test_advance_core_action_pins.py`, `tests/tools/test_render_sdk_pins.py`.
+
+## 63. The §16 pin advance to f750d4b (2026-12-08) — campaign ci-core-analyze-01 CORE-CANARY, decision CL2=A
+
+Every current Core composite-action pin at
+`6209f251d49b607f11ed08983f1ea17503274772` advances to
+`f750d4bbc740b88637035c01f395c58e9efd3ddd`, the merge commit of #439 (CI-LAT-2)
+on `main`. It follows §57 and §61, and lands in the same pull request as §62,
+whose compact canary this render needs.
+
+- **Rewritten:**
+  - `org-ci.yml` (5 pins) and `central-semgrep.yml` (14 pins), by
+    `python3 tools/advance_core_action_pins.py --workflow <file> f750d4b…`.
+    `--check` passes on both and on `nightly-sink.yml` (15).
+  - The one `6209f25` pin in `analyze-semgrep.yml` (`install-semgrep`, line
+    295). Its older pins stay, as in §56.
+- **Re-rendered:** `nightly-sink.yml` (`tools/nightly_sink.py render`) and
+  `promotion-canary.yml` (`tools/promotion_canary.py render`).
+  - The canary is 306,305 bytes compact while head and base differ.
+  - Its base leg keeps `main`'s `6209f25` by design. All 17 remaining
+    `6209f25` uses are inside the base-leg markers.
+  - The SDK default is unchanged (`7de738e9`), and
+    `tools/render_sdk_pins.py --check` passes.
+- **Tests that pin the current revision:** `PIN` in
+  `tests/workflows/test_org_repository_verification.py`,
+  `LOCKED_SEMGREP_ACTION` in `tests/workflows/test_workflow_toolchain_pins.py`,
+  and the canary mirror line in `tests/tools/test_advance_core_action_pins.py`.
+- **Activated** (code under the pinned actions that changed since `6209f25`):
+  - #439 (CI-LAT-2), `run-repository-verification`: a merge group is scoped by
+    its own range. Only a scoped run is budgeted, and only in scope-on
+    repositories. `.l9/pr-test-scope.json` is read at the running workflow's
+    revision, so Cursor-Governance's `on` (#425) is already live.
+  - #436 (H3), `check-toolchain-alignment`: reports tool pins in Makefile and
+    Repo.mk recipes. Advisory.
+  - #434 (CORE-OBS-SHADOW), `provision-sdk`'s manifest: SDK `7de738e9` admits
+    the `observation project-*` subcommands that the shadow Assurance
+    producers call.
+- **Not activated:** #438's `install-consumer-ci` binary locks
+  (`install-consumer-ci` is not pinned by these workflows). #437 and #419
+  (`pr_expense_guard.py`) and #420 (`pr_class.py`) are fetched at
+  `github.workflow_sha`, not at a pin. #418 and #435 are nightly.
+- **Canary plan:** Cursor-Governance, then Semantic Compiler, then Website-Bot.
+  Baseline Analyze times: 14m24s (CG#1600), 11m54s (#1555), 10m17s (#1557).
+- **Rollback:** revert. Alternatively, run the same procedure back to
+  `6209f25` and re-render the canary.
