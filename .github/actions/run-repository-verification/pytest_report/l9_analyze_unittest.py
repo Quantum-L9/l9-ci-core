@@ -71,7 +71,9 @@ class Reporter:
         method = getattr(test, "_testMethodName", None)
         module = sys.modules.get(type(test).__module__)
         filename = getattr(module, "__file__", None)
-        if not method or not filename or type(test).__module__ == "unittest.loader":
+        # A test class from unittest itself (a loader failure, a
+        # FunctionTestCase) names no file of the repository.
+        if not method or not filename or type(test).__module__.startswith("unittest."):
             return None
         relative = os.path.relpath(os.path.abspath(filename), self.rootdir)
         name = type(test).__qualname__.replace(".", "::")

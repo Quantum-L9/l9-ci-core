@@ -13,6 +13,7 @@ The witness: a unittest run that leaves a declared test module out must read
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -29,7 +30,7 @@ from tests.actions.test_repository_verification_receipt_report import (
     writer,
 )
 from tests.tools.test_receipt_completeness import commit, declare_roots
-from tests.tools.test_analyze_receipt import git
+from tests.tools.test_analyze_receipt import ROOT, git
 
 CASE_A = (
     "import unittest\n\n\nclass ATests(unittest.TestCase):\n"
@@ -270,6 +271,172 @@ def runner_hook() -> Any:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def shapes_case() -> type[unittest.TestCase]:
+    """In-process cases for the reporter, built on demand so that unittest's
+    own loader never collects them from this module."""
+
+    class Shapes(unittest.TestCase):
+        def test_pass(self) -> None:
+            pass
+
+        def test_fail(self) -> None:
+            self.fail("x")
+
+        def test_error(self) -> None:
+            raise RuntimeError("x")
+
+        @unittest.skip("x")
+        def test_skip(self) -> None:
+            pass
+
+        @unittest.expectedFailure
+        def test_expected(self) -> None:
+            self.fail("x")
+
+        @unittest.expectedFailure
+        def test_unexpected(self) -> None:
+            pass
+
+        def test_subtests(self) -> None:
+            for value in (1, 2):
+                with self.subTest(value=value):
+                    self.fail("x")
+
+    return Shapes
+
+
+class InProcessReporterTests(unittest.TestCase):
+    """The reporter in this process, so its lines are measured."""
+
+    def setUp(self) -> None:
+        self.hook = runner_hook()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "sessions.jsonl"
+
+    def run_suite(self, suite: unittest.TestSuite, **options: Any) -> dict[str, Any]:
+        class Runner(unittest.TextTestRunner):
+            pass
+
+        reporter = self.hook.Reporter(str(self.path), str(ROOT))
+        self.hook._wrap(Runner, reporter)
+        Runner(stream=io.StringIO(), **options).run(suite)
+        [line] = [json.loads(text) for text in self.path.read_text().splitlines()]
+        return line
+
+    def test_outcomes_fold_to_one_per_test(self) -> None:
+        loader = unittest.TestLoader()
+        suite = unittest.TestSuite([loader.loadTestsFromTestCase(shapes_case())])
+        line = self.run_suite(suite)
+        self.assertEqual(
+            {"selected": 7, "passed": 2, "failed": 3, "errored": 1, "skipped": 1,
+             "collection_errors": 0, "exitstatus": 1, "runner": "unittest"},
+            {k: line[k] for k in ("selected", "passed", "failed", "errored", "skipped",
+                                  "collection_errors", "exitstatus", "runner")},
+        )  # fmt: skip
+        prefix = "tests/actions/test_repository_verification_unittest_report.py::"
+        self.assertTrue(
+            any(
+                item.startswith(prefix) and item.endswith("::test_pass")
+                for item in line["items"]
+            ),
+            line["items"],
+        )
+
+    def test_an_import_failure_is_a_collection_error(self) -> None:
+        suite = unittest.TestLoader().loadTestsFromName("nowhere_at_all_l9")
+        line = self.run_suite(suite)
+        self.assertEqual((0, 1, [], 0), (line["selected"], line["collection_errors"], line["items"], line["errored"]))  # fmt: skip
+
+    def test_an_unstarted_test_has_no_outcome(self) -> None:
+        suite = unittest.TestLoader().loadTestsFromTestCase(shapes_case())
+        line = self.run_suite(suite, failfast=True)
+        counted = sum(line[k] for k in ("passed", "failed", "errored", "skipped"))
+        self.assertLess(counted, line["selected"])
+
+    def test_an_empty_run_exits_five(self) -> None:
+        line = self.run_suite(unittest.TestSuite())
+        self.assertEqual((0, 5), (line["selected"], line["exitstatus"]))
+
+    def test_a_runner_with_its_own_make_result_keeps_it(self) -> None:
+        class Runner(unittest.TextTestRunner):
+            pass
+
+        self.hook._wrap(Runner, self.hook.Reporter(str(self.path), str(ROOT)))
+        runner_instance = Runner(stream=io.StringIO())
+        own = runner_instance._makeResult
+        runner_instance._makeResult = own  # an instance attribute, as some runners set
+        runner_instance.run(unittest.TestSuite())
+        self.assertIs(own, runner_instance.__dict__["_makeResult"])
+
+    def test_a_reporter_failure_never_fails_the_run(self) -> None:
+        class Runner(unittest.TextTestRunner):
+            pass
+
+        reporter = self.hook.Reporter(str(self.path), str(ROOT))
+        reporter.line = None  # type: ignore[method-assign]  # calling it raises
+        self.hook._wrap(Runner, reporter)
+        result = Runner(stream=io.StringIO()).run(unittest.TestSuite())
+        self.assertTrue(result.wasSuccessful())
+        self.assertFalse(self.path.exists())
+
+    def test_a_case_without_a_file_has_no_identity(self) -> None:
+        reporter = self.hook.Reporter(str(self.path), str(ROOT))
+        self.assertIsNone(reporter.identity(unittest.FunctionTestCase(lambda: None)))
+
+    def test_install_wraps_the_real_runner_for_a_unittest_process(self) -> None:
+        env = {self.hook.REPORT_ENV: str(self.path)}
+        with (
+            unittest.mock.patch.dict(os.environ, env, clear=True),
+            unittest.mock.patch.object(unittest.runner.TextTestRunner, "run",
+                                       unittest.runner.TextTestRunner.run),
+        ):  # fmt: skip
+            self.assertTrue(self.hook.install(["python", "-m", "unittest"]))
+            self.assertEqual(str(os.getpid()), os.environ[self.hook.OWNER_ENV])
+            unittest.runner.TextTestRunner(stream=io.StringIO()).run(
+                unittest.TestSuite()
+            )
+        self.assertTrue(self.path.exists())
+
+
+class InProcessSiteCustomizeTests(unittest.TestCase):
+    def test_it_installs_and_chains_the_shadowed_sitecustomize(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            consumer = Path(directory)
+            (consumer / "sitecustomize.py").write_text(
+                "import os\nos.environ['CONSUMER_SITE_IN_PROCESS'] = 'ran'\n",
+                encoding="utf-8",
+            )
+            saved = sys.modules.get("sitecustomize")
+            self.addCleanup(lambda: sys.modules.__setitem__("sitecustomize", saved) if saved else sys.modules.pop("sitecustomize", None))  # fmt: skip
+            with (
+                unittest.mock.patch.object(
+                    sys, "path", [str(HOOK_DIR), str(consumer), *sys.path]
+                ),
+                unittest.mock.patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop(runner.REPORT_ENV, None)
+                spec = importlib.util.spec_from_file_location(
+                    "l9_sitecustomize_under_test", HOOK_DIR / "sitecustomize.py"
+                )
+                assert spec is not None and spec.loader is not None
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                self.assertEqual("ran", os.environ.get("CONSUMER_SITE_IN_PROCESS"))
+
+    def test_a_broken_hook_never_fails_start_up(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "l9_sitecustomize_broken", HOOK_DIR / "sitecustomize.py"
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        with (
+            unittest.mock.patch.dict(sys.modules, {"l9_analyze_unittest": None}),
+            unittest.mock.patch.object(sys, "path", [str(HOOK_DIR)]),
+        ):
+            spec.loader.exec_module(module)  # the import fails inside; nothing raises
 
 
 if __name__ == "__main__":
