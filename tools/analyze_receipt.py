@@ -57,7 +57,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -186,10 +186,12 @@ def resolve_workflow(
     """``(path, blob, reason)`` of the workflow file that ran."""
 
     ref = env.get("GITHUB_WORKFLOW_REF", "").strip()
-    match = re.match(r"^([^/]+/[^/]+)/(.+)@.+$", ref)
-    if not match:
+    location, _at, version = ref.rpartition("@")
+    owner, _slash, rest = location.partition("/")
+    name, _slash, path = rest.partition("/")
+    if not (owner and name and path and version):
         return None, None, f"workflow ref unreadable: {ref!r}"
-    repository, path = match.groups()
+    repository = f"{owner}/{name}"
     if repository.lower() != CORE_REPOSITORY.lower():
         return path, None, f"the workflow is {repository}'s, not Core's"
     if core is None or core_sha is None:
@@ -243,6 +245,39 @@ def _unknown(reason: str, sessions: int | None = None) -> dict[str, Any]:
     }
 
 
+def _session_counts(
+    session: dict[str, Any], workers: dict[str, list[dict[str, Any]]]
+) -> dict[str, int] | list[str]:
+    """One session's counts, or the fields it did not record."""
+
+    values: dict[str, int | None] = {
+        name: _int(session.get(name))
+        for name in ("selected", "deselected", "collection_errors", *OUTCOMES)
+    }
+    if session.get("xdist") is True:
+        uid = str(session.get("testrunuid") or "")
+        found = [_int(worker.get("deselected")) for worker in workers.get(uid, [])]
+        known = [value for value in found if value is not None]
+        # Every worker collects and deselects the same items.
+        values["deselected"] = (
+            max(known) if known and len(known) == len(found) else None
+        )
+    missing = [name for name, value in values.items() if value is None]
+    if missing:
+        return missing
+    counts = {name: int(value or 0) for name, value in values.items()}
+    errored = counts["errored"] + counts["collection_errors"]
+    return {
+        "collected": counts["selected"] + counts["deselected"],
+        "deselected": counts["deselected"],
+        "passed": counts["passed"],
+        "failed": counts["failed"],
+        "errored": errored,
+        "skipped": counts["skipped"],
+        "executed": counts["passed"] + counts["failed"] + errored,
+    }
+
+
 def summarise(lines: Sequence[dict[str, Any]], action: str) -> dict[str, Any]:
     """Counts over every recorded pytest session of the test phase."""
 
@@ -251,15 +286,15 @@ def summarise(lines: Sequence[dict[str, Any]], action: str) -> dict[str, Any]:
     for line in lines:
         if line["role"] == "worker":
             workers.setdefault(str(line.get("testrunuid") or ""), []).append(line)
+    if not sessions and action == "none":
+        return {
+            "status": "known",
+            "reason": "the test phase was skipped (scope: no affected tests)",
+            "sessions": 0,
+            "partial": True,
+            **dict.fromkeys(COUNT_FIELDS, 0),
+        }
     if not sessions:
-        if action == "none":
-            return {
-                "status": "known",
-                "reason": "the test phase was skipped (scope: no affected tests)",
-                "sessions": 0,
-                "partial": True,
-                **dict.fromkeys(COUNT_FIELDS, 0),
-            }
         return _unknown(
             "no pytest session was recorded (the test phase ran no pytest, "
             "or ran it where the report plugin was not loaded)",
@@ -267,47 +302,14 @@ def summarise(lines: Sequence[dict[str, Any]], action: str) -> dict[str, Any]:
         )
     totals = dict.fromkeys(COUNT_FIELDS, 0)
     for index, session in enumerate(sessions, 1):
-        selected = _int(session.get("selected"))
-        deselected = _int(session.get("deselected"))
-        if session.get("xdist") is True:
-            uid = str(session.get("testrunuid") or "")
-            values = [_int(worker.get("deselected")) for worker in workers.get(uid, [])]
-            known = [value for value in values if value is not None]
-            # Every worker collects and deselects the same items.
-            deselected = max(known) if known and len(known) == len(values) else None
-        outcomes = {name: _int(session.get(name)) for name in OUTCOMES}
-        collection_errors = _int(session.get("collection_errors"))
-        missing = [
-            name
-            for name, value in (
-                ("selected", selected),
-                ("deselected", deselected),
-                ("collection_errors", collection_errors),
-                *outcomes.items(),
-            )
-            if value is None
-        ]
-        if missing:
+        counts = _session_counts(session, workers)
+        if isinstance(counts, list):
             return _unknown(
-                f"pytest session {index} of {len(sessions)} recorded no {', '.join(missing)}",
+                f"pytest session {index} of {len(sessions)} recorded no {', '.join(counts)}",
                 len(sessions),
             )
-        assert (
-            selected is not None
-            and deselected is not None
-            and collection_errors is not None
-        )
-        passed, failed, errored, skipped = (
-            int(outcomes[name] or 0) for name in OUTCOMES
-        )
-        errored += collection_errors
-        totals["collected"] += selected + deselected
-        totals["deselected"] += deselected
-        totals["passed"] += passed
-        totals["failed"] += failed
-        totals["errored"] += errored
-        totals["skipped"] += skipped
-        totals["executed"] += passed + failed + errored
+        for name in COUNT_FIELDS:
+            totals[name] += counts[name]
     partial = (
         action in ("scoped", "none")
         or totals["deselected"] > 0
@@ -508,151 +510,164 @@ def fallback(env: Mapping[str, str], error: BaseException) -> dict[str, Any]:
 # --- validation ----------------------------------------------------------------
 
 
+Rule = tuple[Callable[[Any], bool], str]
+
+
 def _nullable(value: Any, kind: type) -> bool:
     return value is None or (isinstance(value, kind) and not isinstance(value, bool))
 
 
+def _optional_string(value: Any) -> bool:
+    return _nullable(value, str)
+
+
+def _optional_sha(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and bool(SHA.match(value)))
+
+
+def _positive_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _count(value: Any) -> bool:
+    return _int(value) is not None
+
+
+def _optional_count(value: Any) -> bool:
+    return value is None or _count(value)
+
+
+def _attachment(value: Any) -> bool:
+    return value is None or (
+        isinstance(value, dict)
+        and set(value) == {"file", "sha256", "bytes"}
+        and isinstance(value["file"], str)
+        and isinstance(value["sha256"], str)
+        and re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) is not None
+        and _count(value["bytes"])
+    )
+
+
+STRING: Rule = (lambda value: isinstance(value, str), "a string")
+OPTIONAL_STRING: Rule = (_optional_string, "a string or null")
+OPTIONAL_SHA: Rule = (_optional_sha, "a full lowercase sha or null")
+POSITIVE: Rule = (_positive_integer, "a positive integer")
+OPTIONAL_COUNT: Rule = (_optional_count, "a non-negative integer or null")
+RECEIPT_RULES: dict[str, Rule] = {
+    "schema": (lambda value: value == SCHEMA, SCHEMA),
+    "repository": (
+        lambda value: isinstance(value, str) and bool(REPOSITORY.match(value)),
+        "owner/name",
+    ),
+    "run_id": POSITIVE,
+    "run_attempt": POSITIVE,
+    "job": STRING,
+    "matrix_id": STRING,
+    "event": STRING,
+    "tested_revision": OPTIONAL_SHA,
+    "requested_revision": OPTIONAL_SHA,
+    "core_sha": OPTIONAL_SHA,
+    "workflow_path": OPTIONAL_STRING,
+    "workflow_blob": OPTIONAL_SHA,
+    "class": OPTIONAL_STRING,
+    "mode": OPTIONAL_STRING,
+    "errors": (
+        lambda value: (
+            isinstance(value, list) and all(isinstance(i, str) for i in value)
+        ),
+        "a list of strings",
+    ),
+}
+BASE_RULES: dict[str, Rule] = {
+    "sha": OPTIONAL_SHA,
+    "source": OPTIONAL_STRING,
+    "reason": OPTIONAL_STRING,
+}
+SUITE_RULES: dict[str, Rule] = {
+    "action": (lambda value: value in ACTIONS, f"one of {list(ACTIONS)}"),
+    "phase": OPTIONAL_STRING,
+    "scope_mode": OPTIONAL_STRING,
+    "selected_files": OPTIONAL_COUNT,
+    "total_files": OPTIONAL_COUNT,
+    "reason": OPTIONAL_STRING,
+}
+VERDICT_RULES: dict[str, Rule] = {
+    "result": (lambda value: value in RESULTS, f"one of {list(RESULTS)}"),
+    "job_status": OPTIONAL_STRING,
+    "repository_verification": OPTIONAL_STRING,
+    "verification_outcome": OPTIONAL_STRING,
+    "contract_mode": OPTIONAL_STRING,
+    "failure_kind": OPTIONAL_STRING,
+}
+RAW_RULES: dict[str, Rule] = {
+    "pytest_sessions": (_attachment, "null or {file, sha256, bytes}"),
+    "test_scope": (_attachment, "null or {file, sha256, bytes}"),
+}
+KNOWN_COUNT_RULES: dict[str, Rule] = {
+    **{name: (_count, "a non-negative integer when known") for name in COUNT_FIELDS},
+    "sessions": (_count, "a non-negative integer when known"),
+    "partial": (lambda value: isinstance(value, bool), "true or false when known"),
+    "reason": OPTIONAL_STRING,
+}
+UNKNOWN_COUNT_RULES: dict[str, Rule] = {
+    **{
+        name: (lambda value: value is None, "null when unknown")
+        for name in COUNT_FIELDS
+    },
+    "partial": (lambda value: value is None, "null when unknown"),
+    "sessions": OPTIONAL_COUNT,
+    "reason": (
+        lambda value: isinstance(value, str) and bool(value),
+        "a reason when unknown",
+    ),
+}
+
+
+def _check(value: Any, rules: dict[str, Rule], label: str, problems: list[str]) -> None:
+    """``value`` must be an object with exactly the rules' keys, each valid."""
+
+    if not isinstance(value, dict) or set(value) != set(rules):
+        problems.append(f"{label} must hold exactly {sorted(rules)}")
+        return
+    for name, (valid, description) in rules.items():
+        if not valid(value[name]):
+            problems.append(f"{label}.{name} must be {description}")
+
+
 def _check_counts(counts: Any, problems: list[str]) -> None:
-    keys = {"status", "reason", "sessions", "partial", *COUNT_FIELDS}
+    keys = {"status", *KNOWN_COUNT_RULES}
     if not isinstance(counts, dict) or set(counts) != keys:
         problems.append(f"counts must hold exactly {sorted(keys)}")
         return
-    if counts["status"] == "known":
-        for name in COUNT_FIELDS:
-            if _int(counts[name]) is None:
-                problems.append(
-                    f"counts.{name} must be a non-negative integer when known"
-                )
-        if _int(counts["sessions"]) is None:
-            problems.append("counts.sessions must be a non-negative integer when known")
-        if not isinstance(counts["partial"], bool):
-            problems.append("counts.partial must be true or false when known")
-        if not _nullable(counts["reason"], str):
-            problems.append("counts.reason must be a string or null")
-    elif counts["status"] == "unknown":
-        if not isinstance(counts["reason"], str) or not counts["reason"]:
-            problems.append("unknown counts must carry a reason")
-        for name in (*COUNT_FIELDS, "partial"):
-            if counts[name] is not None:
-                problems.append(f"counts.{name} must be null when unknown")
-        if counts["sessions"] is not None and _int(counts["sessions"]) is None:
-            problems.append("counts.sessions must be a non-negative integer or null")
-    else:
+    if counts["status"] not in ("known", "unknown"):
         problems.append("counts.status must be known or unknown")
-
-
-def _check_attachment(value: Any, name: str, problems: list[str]) -> None:
-    if value is None:
         return
-    if (
-        not isinstance(value, dict)
-        or set(value) != {"file", "sha256", "bytes"}
-        or not isinstance(value["file"], str)
-        or not (
-            isinstance(value["sha256"], str)
-            and re.fullmatch(r"[0-9a-f]{64}", value["sha256"])
-        )
-        or _int(value["bytes"]) is None
-    ):
-        problems.append(f"raw_report.{name} must be null or {{file, sha256, bytes}}")
+    rules = KNOWN_COUNT_RULES if counts["status"] == "known" else UNKNOWN_COUNT_RULES
+    for name, (valid, description) in rules.items():
+        if not valid(counts[name]):
+            problems.append(f"counts.{name} must be {description}")
 
 
 def validate(receipt: Any) -> list[str]:
     """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v1``."""
 
-    problems: list[str] = []
-    required = {
-        "schema", "repository", "run_id", "run_attempt", "job", "matrix_id", "event",
-        "tested_revision", "requested_revision", "base", "core_sha", "workflow_path",
-        "workflow_blob", "class", "mode", "selected_suite", "counts", "verdict",
-        "raw_report", "errors",
-    }  # fmt: skip
     if not isinstance(receipt, dict):
         return ["a receipt is a JSON object"]
+    nested = {"base", "selected_suite", "counts", "verdict", "raw_report"}
+    required = set(RECEIPT_RULES) | nested
     if set(receipt) != required:
         missing = sorted(required - set(receipt))
         extra = sorted(set(receipt) - required)
-        problems.append(f"keys differ (missing {missing}, unexpected {extra})")
-        return problems
-    if receipt["schema"] != SCHEMA:
-        problems.append(f"schema must be {SCHEMA}")
-    if not (
-        isinstance(receipt["repository"], str)
-        and REPOSITORY.match(receipt["repository"])
-    ):
-        problems.append("repository must be owner/name")
-    for name in ("run_id", "run_attempt"):
-        value = receipt[name]
-        if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
-            problems.append(f"{name} must be a positive integer")
-    for name in ("job", "matrix_id", "event"):
-        if not isinstance(receipt[name], str):
-            problems.append(f"{name} must be a string")
-    for name in ("tested_revision", "requested_revision", "core_sha", "workflow_blob"):
-        value = receipt[name]
-        if value is not None and not (isinstance(value, str) and SHA.match(value)):
-            problems.append(f"{name} must be a full lowercase sha or null")
-    for name in ("workflow_path", "class", "mode"):
-        if not _nullable(receipt[name], str):
-            problems.append(f"{name} must be a string or null")
-    base = receipt["base"]
-    if not isinstance(base, dict) or set(base) != {"sha", "source", "reason"}:
-        problems.append("base must hold exactly sha, source, reason")
-    else:
-        if base["sha"] is not None and not (
-            isinstance(base["sha"], str) and SHA.match(base["sha"])
-        ):
-            problems.append("base.sha must be a full lowercase sha or null")
-        for name in ("source", "reason"):
-            if not _nullable(base[name], str):
-                problems.append(f"base.{name} must be a string or null")
-    suite = receipt["selected_suite"]
-    suite_keys = {
-        "action",
-        "phase",
-        "scope_mode",
-        "selected_files",
-        "total_files",
-        "reason",
-    }
-    if not isinstance(suite, dict) or set(suite) != suite_keys:
-        problems.append(f"selected_suite must hold exactly {sorted(suite_keys)}")
-    else:
-        if suite["action"] not in ACTIONS:
-            problems.append(f"selected_suite.action must be one of {list(ACTIONS)}")
-        for name in ("phase", "scope_mode", "reason"):
-            if not _nullable(suite[name], str):
-                problems.append(f"selected_suite.{name} must be a string or null")
-        for name in ("selected_files", "total_files"):
-            if suite[name] is not None and _int(suite[name]) is None:
-                problems.append(
-                    f"selected_suite.{name} must be a non-negative integer or null"
-                )
+        return [f"keys differ (missing {missing}, unexpected {extra})"]
+    problems: list[str] = []
+    for name, (valid, description) in RECEIPT_RULES.items():
+        if not valid(receipt[name]):
+            problems.append(f"{name} must be {description}")
+    _check(receipt["base"], BASE_RULES, "base", problems)
+    _check(receipt["selected_suite"], SUITE_RULES, "selected_suite", problems)
     _check_counts(receipt["counts"], problems)
-    verdict = receipt["verdict"]
-    verdict_keys = {
-        "result", "job_status", "repository_verification", "verification_outcome",
-        "contract_mode", "failure_kind",
-    }  # fmt: skip
-    if not isinstance(verdict, dict) or set(verdict) != verdict_keys:
-        problems.append(f"verdict must hold exactly {sorted(verdict_keys)}")
-    else:
-        if verdict["result"] not in RESULTS:
-            problems.append(f"verdict.result must be one of {list(RESULTS)}")
-        for name in verdict_keys - {"result"}:
-            if not _nullable(verdict[name], str):
-                problems.append(f"verdict.{name} must be a string or null")
-    raw = receipt["raw_report"]
-    if not isinstance(raw, dict) or set(raw) != {"pytest_sessions", "test_scope"}:
-        problems.append("raw_report must hold exactly pytest_sessions, test_scope")
-    else:
-        for name in ("pytest_sessions", "test_scope"):
-            _check_attachment(raw[name], name, problems)
-    errors = receipt["errors"]
-    if not isinstance(errors, list) or not all(
-        isinstance(item, str) for item in errors
-    ):
-        problems.append("errors must be a list of strings")
+    _check(receipt["verdict"], VERDICT_RULES, "verdict", problems)
+    _check(receipt["raw_report"], RAW_RULES, "raw_report", problems)
     return problems
 
 

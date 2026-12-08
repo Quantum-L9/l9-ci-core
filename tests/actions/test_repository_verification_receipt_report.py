@@ -41,7 +41,8 @@ WRITER = ROOT / "tools" / "analyze_receipt.py"
 
 def _load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -104,7 +105,7 @@ DRIVER = textwrap.dedent(
             skipped=outcome == "skipped", passed=outcome == "passed",
         )
         call("pytest_runtest_logreport", report=report)
-    call("pytest_sessionfinish", session=None, exitstatus=1 if failed else 0)
+    call("pytest_sessionfinish", exitstatus=1 if failed else 0)
     sys.exit(1 if failed else 0)
     """
 )
@@ -176,7 +177,7 @@ class PluginHookTests(unittest.TestCase):
         plugin.pytest_collectreport(report=report("t", "collect", "failed"))
         for nodeid, when, outcome in REPORTS:
             plugin.pytest_runtest_logreport(report=report(nodeid, when, outcome))
-        plugin.pytest_sessionfinish(session=None, exitstatus=1)
+        plugin.pytest_sessionfinish(exitstatus=1)
         [line] = self.lines()
         self.assertEqual(
             {"role": "session", "selected": 5, "deselected": 2, "passed": 1, "failed": 1,
@@ -194,7 +195,7 @@ class PluginHookTests(unittest.TestCase):
         self.configure()
         self.assertIsNone(plugin._RECORDER)
         plugin.pytest_deselected(items=[1])
-        plugin.pytest_sessionfinish(session=None, exitstatus=0)
+        plugin.pytest_sessionfinish(exitstatus=0)
         self.assertEqual([], self.lines())
 
     def test_a_pytest_run_by_a_test_records_nothing(self) -> None:
@@ -211,7 +212,7 @@ class PluginHookTests(unittest.TestCase):
         plugin.pytest_deselected(items=[1, 2, 3])
         plugin.pytest_collection_finish(session=types.SimpleNamespace(items=[1]))
         plugin.pytest_runtest_logreport(report=report("t::a", "call", "passed"))
-        plugin.pytest_sessionfinish(session=None, exitstatus=0)
+        plugin.pytest_sessionfinish(exitstatus=0)
         [line] = self.lines()
         self.assertEqual(("worker", "u1", 1, 3), (line["role"], line["testrunuid"], line["selected"], line["deselected"]))  # fmt: skip
         self.assertNotIn("passed", line)
@@ -226,14 +227,19 @@ class PluginHookTests(unittest.TestCase):
         node = types.SimpleNamespace(workerinput={"testrunuid": "u2"})
         hooks.pytest_xdist_node_collection_finished(node=node, ids=["a", "b"])
         hooks.pytest_xdist_node_collection_finished(node=node, ids=["a"])
-        plugin.pytest_sessionfinish(session=None, exitstatus=0)
+        plugin.pytest_sessionfinish(exitstatus=0)
         [line] = self.lines()
         self.assertEqual((True, 2, "u2", None), (line["xdist"], line["selected"], line["testrunuid"], line["deselected"]))  # fmt: skip
 
     def test_a_write_error_never_fails_the_session(self) -> None:
         os.environ[plugin.REPORT_ENV] = str(self.path.parent / "missing" / "x.jsonl")
         self.configure()
-        plugin.pytest_sessionfinish(session=None, exitstatus=0)  # no exception
+        plugin.pytest_sessionfinish(exitstatus=0)  # no exception
+
+
+def recorded_sessions(report: Path) -> list[dict[str, object]]:
+    path = report / runner.PYTEST_REPORT_FILE
+    return writer.read_sessions(path) if path.is_file() else []
 
 
 class ReportedPhaseCase(unittest.TestCase):
@@ -280,8 +286,7 @@ class ReportedPhaseCase(unittest.TestCase):
         return record, error
 
     def sessions(self) -> list[dict[str, object]]:
-        path = self.report / runner.PYTEST_REPORT_FILE
-        return writer.read_sessions(path) if path.is_file() else []
+        return recorded_sessions(self.report)
 
 
 class ReportedPhaseTests(ReportedPhaseCase):

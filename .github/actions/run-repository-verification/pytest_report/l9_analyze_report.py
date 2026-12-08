@@ -138,7 +138,8 @@ def pytest_runtest_logreport(report: Any) -> None:
         _RECORDER.outcome(report)
 
 
-def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
+def pytest_sessionfinish(exitstatus: Any) -> None:
+    # pluggy passes a hook only the arguments it names.
     if _RECORDER is not None:
         _RECORDER.write(exitstatus)
 

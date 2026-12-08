@@ -3296,6 +3296,7 @@ jobs:
               echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
               exit 1
               ;;
+            *) ;;
           esac
           if [ "${#CORE_SHA}" -ne 40 ]; then
             echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2

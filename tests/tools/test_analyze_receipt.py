@@ -30,7 +30,8 @@ SCHEMA_PATH = ROOT / ".l9" / "core-analyze-receipt.schema.json"
 
 def _load():
     spec = importlib.util.spec_from_file_location("l9_analyze_receipt", TOOL)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["l9_analyze_receipt"] = module
     spec.loader.exec_module(module)

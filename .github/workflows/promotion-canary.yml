@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: f198855add1f3bb90583479183fc02ef580669356a8a9295942c7be48457946d
+# worse. Head steps digest: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -3609,6 +3609,7 @@ jobs:
               echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
               exit 1
               ;;
+            *) ;;
           esac
           if [ "${#CORE_SHA}" -ne 40 ]; then
             echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
@@ -3644,7 +3645,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: f198855add1f3bb90583479183fc02ef580669356a8a9295942c7be48457946d
+          DIGEST: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4632,7 +4633,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: f198855add1f3bb90583479183fc02ef580669356a8a9295942c7be48457946d
+          DIGEST: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4937,7 +4938,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: f198855add1f3bb90583479183fc02ef580669356a8a9295942c7be48457946d
+          DIGEST: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
