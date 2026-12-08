@@ -77,6 +77,7 @@ REPO_TEST_MODULES = (
     "tests/tools/test_pr_test_scope.py",
     "tests/actions/test_repository_verification_test_scope.py",
     "tests/actions/test_repository_verification_receipt_report.py",
+    "tests/actions/test_repository_verification_unittest_report.py",
     "tests/tools/test_analyze_receipt.py",
     "tests/tools/test_receipt_completeness.py",
     "tests/workflows/test_analyze_receipt_workflow.py",

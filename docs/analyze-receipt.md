@@ -23,7 +23,11 @@ env block, so a log is not a single unambiguous record.
      and pytest's `rootdir`.
      - The plugin is loaded through `PYTEST_PLUGINS` and `PYTHONPATH`, never
        through `PYTEST_ADDOPTS`, which the test scope owns.
-     - A pytest a test starts records nothing.
+     - A pytest a test starts records nothing, and never sees the plugin:
+       once loaded, the plugin drops its name from `PYTEST_PLUGINS`, so a
+       test that starts pytest with its own `PYTHONPATH` is unaffected. Only
+       a controller distributing to pytest-xdist workers keeps it until
+       they start; each worker drops it in turn.
      - Under pytest-xdist each worker records its deselection.
      - A phase whose pytest cannot import the plugin runs again without it.
        That run decides the verdict, and that phase's counts are `unknown`.
@@ -83,8 +87,9 @@ cannot be written or uploaded, or that ends without its artifact, is red.
 | `raw_report` | The attached report files and their sha256 |
 | `errors` | Anything the writer could not resolve |
 
-A phase is never left out. A phase that ran no pytest the plugin saw (it ran
-no tests, or ran them with unittest, node or a container) is listed with
+A phase is never left out. A phase that ran no pytest or unittest session the
+report saw (it ran no tests, or ran them with node, a container or a custom
+unittest runner) is listed with
 `counts.status: unknown` and that reason; so is a phase that did not run.
 There is no total across phases: one phase's counts never stand for another's.
 
@@ -143,10 +148,19 @@ without `items` (before v2), sessions with different rootdirs or a rootdir
 outside the workspace, an unreadable configuration or test file, or a
 revision that defines no test under the declared roots.
 
-**unittest consumers are never proven complete.** A test phase run by
-`python -m unittest`, including Core's own (Repo.mk `REPO_TEST_RUNNER`), has
-no pytest session, so its receipt always carries `complete: "unknown"` and
-is never `pass`. A unittest result hook is a separate follow-up lane.
+**unittest test phases** (CORE-UNITTEST-HOOK). A phase that runs
+`python -m unittest`, directly or under `python -m coverage run -m unittest`
+(Core's own `REPO_TEST_RUNNER`), writes the same session line as pytest: a
+`sitecustomize.py` in the report directory, on `PYTHONPATH` only during a
+reported phase, loads `l9_analyze_unittest`, which wraps
+`unittest.TextTestRunner.run`. It names each test `path::Class::method`, as
+pytest does, counts a module that fails to import as a collection error,
+counts a subtest failure once for its test, and leaves a test the run never
+started without an outcome (the counts read partial). It does nothing in any
+other process, records nothing for a unittest run started inside another
+reported process, and runs the consumer's own `sitecustomize` after its own.
+A unittest runner other than `TextTestRunner`, or an interpreter started with
+`-I`/`-S`, writes no line, and its phase stays `complete: "unknown"`.
 
 ## Activation
 

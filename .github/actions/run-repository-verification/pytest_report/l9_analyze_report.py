@@ -38,6 +38,34 @@ from typing import Any
 SCHEMA = "l9.analyze-pytest-session/v2"
 REPORT_ENV = "L9_ANALYZE_REPORT"
 OWNER_ENV = "L9_ANALYZE_REPORT_OWNER"
+PLUGINS_ENV = "PYTEST_PLUGINS"
+PLUGIN_NAME = "l9_analyze_report"
+
+
+def _forget_plugin(config: Any) -> None:
+    """Drop this plugin from ``PYTEST_PLUGINS`` once it is loaded.
+
+    Every process a test starts inherits the environment, and a test that
+    starts its own pytest with its own ``PYTHONPATH`` cannot import this
+    module: it would fail on ``Error importing plugin``. The one process that
+    still needs the name is a controller distributing to pytest-xdist workers,
+    which it starts later; each worker drops it in turn.
+    """
+
+    if getattr(config, "workerinput", None) is None:
+        option = getattr(config, "option", None)
+        distributing = getattr(option, "dist", "no") not in (None, "no")
+        if config.pluginmanager.hasplugin("xdist") and distributing:
+            return
+    names = [
+        name.strip()
+        for name in os.environ.get(PLUGINS_ENV, "").split(",")
+        if name.strip() and name.strip() != PLUGIN_NAME
+    ]
+    if names:
+        os.environ[PLUGINS_ENV] = ",".join(names)
+    else:
+        os.environ.pop(PLUGINS_ENV, None)
 
 
 class _Recorder:
@@ -108,6 +136,7 @@ _RECORDER: _Recorder | None = None
 
 def pytest_configure(config: Any) -> None:
     global _RECORDER
+    _forget_plugin(config)
     path = os.environ.get(REPORT_ENV, "").strip()
     if not path:
         return

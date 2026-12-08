@@ -165,14 +165,38 @@ class PluginHookTests(unittest.TestCase):
         return writer.read_sessions(self.path) if self.path.exists() else []
 
     def configure(
-        self, *present: str, workerinput: dict[str, Any] | None = None
+        self,
+        *present: str,
+        workerinput: dict[str, Any] | None = None,
+        dist: str | None = None,
     ) -> _Manager:
         manager = _Manager(*present)
         config = types.SimpleNamespace(pluginmanager=manager)
+        if dist is not None:
+            config.option = types.SimpleNamespace(dist=dist)
         if workerinput is not None:
             config.workerinput = workerinput
         plugin.pytest_configure(config)
         return manager
+
+    def test_the_plugin_leaves_no_trace_for_processes_the_tests_start(self) -> None:
+        # A test that starts its own pytest with its own PYTHONPATH inherits
+        # PYTEST_PLUGINS; it must not name a plugin that process cannot import.
+        for present, workerinput, kept in (
+            ((), None, False),
+            (("xdist",), None, True),  # the controller's workers still need it
+            (("xdist",), {"testrunuid": "u"}, False),
+        ):
+            with self.subTest(present=present, worker=workerinput is not None):
+                os.environ["PYTEST_PLUGINS"] = "other,l9_analyze_report"
+                os.environ.pop(plugin.OWNER_ENV, None)
+                self.configure(*present, workerinput=workerinput, dist="load")
+                expected = "other,l9_analyze_report" if kept else "other"
+                self.assertEqual(expected, os.environ["PYTEST_PLUGINS"])
+        os.environ["PYTEST_PLUGINS"] = "l9_analyze_report"
+        os.environ.pop(plugin.OWNER_ENV, None)
+        self.configure("xdist", dist="no")  # xdist installed, not distributing
+        self.assertIsNone(os.environ.get("PYTEST_PLUGINS"))
 
     def test_a_session_counts_each_test_once_by_its_worst_report(self) -> None:
         self.configure()
@@ -454,6 +478,7 @@ class ScopeRecordTests(unittest.TestCase):
 class RealPytestTests(ReportedPhaseCase):
     SUITE = textwrap.dedent(
         """
+        import os
         import subprocess
         import sys
 
@@ -466,6 +491,15 @@ class RealPytestTests(ReportedPhaseCase):
 
         def test_fails():
             assert False
+
+
+        def test_a_nested_pytest_with_its_own_pythonpath_runs(tmp_path):
+            (tmp_path / "test_inner.py").write_text("def test_inner():\\n    pass\\n")
+            env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+            subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)],
+                check=True, env=env,
+            )
 
 
         @pytest.mark.skip(reason="skipped")
@@ -506,8 +540,14 @@ class RealPytestTests(ReportedPhaseCase):
         self.assertNotIn("test_suite.py::test_deselected", line["items"])
         self.assertEqual(len(line["items"]), line["selected"])
         self.assertEqual(self.workspace.resolve(), Path(line["rootdir"]).resolve())
+        # The nested pytest with its own PYTHONPATH passed: the plugin was gone
+        # from the environment it inherited, and the run stayed reported.
+        self.assertIn(
+            "test_suite.py::test_a_nested_pytest_with_its_own_pythonpath_runs",
+            line["items"],
+        )
         self.assertEqual(
-            (5, 1, 2, 1, 1, 1),
+            (6, 1, 3, 1, 1, 1),
             tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")),
         )  # fmt: skip
         self.assertEqual("plugin", record["report"])
