@@ -1,0 +1,588 @@
+"""CORE-RECEIPT (l9-ci-core#447): the structured report repository verification
+writes for the Analyze receipt.
+
+The final test phase runs with the ``l9_analyze_report`` pytest plugin
+(``PYTEST_PLUGINS``, never ``PYTEST_ADDOPTS``, which the test scope owns) and
+records its scope decision. A consumer whose pytest cannot import the plugin is
+run again without it, so the report never changes what a phase runs or how it
+is judged.
+
+Core's own CI interpreter has no pytest (its suite is unittest), so the
+contract is tested without it:
+
+* ``PluginHookTests`` call the plugin's hooks in-process with stand-ins for
+  pytest's config, items and reports (the plugin imports nothing from pytest).
+* ``ReportedPhaseTests`` run the phase with ``DRIVER``, a stand-in for pytest
+  that loads ``PYTEST_PLUGINS`` the way pytest does (the same ``ImportError``
+  message when a plugin cannot be imported) and calls the hooks.
+* ``RealPytestTests`` run real pytest where it is installed.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import textwrap
+import types
+import unittest
+import unittest.mock
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+ACTION = ROOT / ".github" / "actions" / "run-repository-verification"
+RUNNER = ACTION / "run.py"
+PLUGIN = ACTION / "pytest_report" / "l9_analyze_report.py"
+WRITER = ROOT / "tools" / "analyze_receipt.py"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+runner = _load("l9_verify_receipt_report", RUNNER)
+writer = _load("l9_analyze_receipt_for_report", WRITER)
+plugin = _load("l9_analyze_report_under_test", PLUGIN)
+
+HAS_PYTEST = importlib.util.find_spec("pytest") is not None
+
+# A stand-in for pytest's plugin loading and hook calls. It imports each module
+# PYTEST_PLUGINS names exactly as pytest does (an unimportable one is the same
+# `Error importing plugin` failure) and drives the hooks for the outcomes in its
+# first argument: a JSON list of [nodeid, when, outcome] reports, plus a
+# deselected count. It exits 1 when a report failed, as pytest does.
+DRIVER = textwrap.dedent(
+    """
+    import importlib
+    import json
+    import os
+    import sys
+    import types
+
+    spec = json.loads(sys.argv[1])
+    plugins = []
+    for name in filter(None, os.environ.get("PYTEST_PLUGINS", "").split(",")):
+        try:
+            plugins.append(importlib.import_module(name))
+        except ImportError as error:
+            print(f'ImportError: Error importing plugin "{name}": {error}')
+            sys.exit(4)
+    print("addopts=" + os.environ.get("PYTEST_ADDOPTS", ""))
+
+    class Manager:
+        def hasplugin(self, name):
+            return False
+
+        def register(self, plugin, name):
+            pass
+
+    config = types.SimpleNamespace(pluginmanager=Manager())
+
+    def call(hook, **kwargs):
+        for module in plugins:
+            function = getattr(module, hook, None)
+            if function is not None:
+                function(**kwargs)
+
+    call("pytest_configure", config=config)
+    call("pytest_deselected", items=[object()] * spec["deselected"])
+    nodeids = sorted({nodeid for nodeid, _when, _outcome in spec["reports"]})
+    call("pytest_collection_finish", session=types.SimpleNamespace(
+        items=[types.SimpleNamespace(nodeid=nodeid) for nodeid in nodeids]))
+    failed = False
+    for nodeid, when, outcome in spec["reports"]:
+        failed = failed or outcome == "failed"
+        report = types.SimpleNamespace(
+            nodeid=nodeid, when=when, failed=outcome == "failed",
+            skipped=outcome == "skipped", passed=outcome == "passed",
+        )
+        call("pytest_runtest_logreport", report=report)
+    call("pytest_sessionfinish", exitstatus=1 if failed else 0)
+    sys.exit(1 if failed else 0)
+    """
+)
+REPORTS = [
+    ["t::a", "call", "passed"],
+    ["t::b", "call", "failed"],
+    ["t::c", "setup", "skipped"],
+    ["t::d", "setup", "failed"],
+    ["t::e", "call", "passed"],
+    ["t::e", "teardown", "failed"],
+]
+
+
+def item(nodeid: str) -> Any:
+    """A collected pytest item: the plugin reads only its node id."""
+    return types.SimpleNamespace(nodeid=nodeid)
+
+
+def report(nodeid: str, when: str, outcome: str) -> Any:
+    return types.SimpleNamespace(
+        nodeid=nodeid,
+        when=when,
+        failed=outcome == "failed",
+        skipped=outcome == "skipped",
+        passed=outcome == "passed",
+    )
+
+
+class _Manager:
+    def __init__(self, *present: str) -> None:
+        self.present = set(present)
+        self.registered: list[tuple[Any, str]] = []
+
+    def hasplugin(self, name: str) -> bool:
+        return name in self.present or any(n == name for _p, n in self.registered)
+
+    def register(self, plugin_object: Any, name: str) -> None:
+        self.registered.append((plugin_object, name))
+
+
+class PluginHookTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "sessions.jsonl"
+        patcher = unittest.mock.patch.dict(
+            os.environ, {plugin.REPORT_ENV: str(self.path)}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop(plugin.OWNER_ENV, None)
+        self.addCleanup(setattr, plugin, "_RECORDER", None)
+        plugin._RECORDER = None
+
+    def lines(self) -> list[dict[str, Any]]:
+        return writer.read_sessions(self.path) if self.path.exists() else []
+
+    def configure(
+        self, *present: str, workerinput: dict[str, Any] | None = None
+    ) -> _Manager:
+        manager = _Manager(*present)
+        config = types.SimpleNamespace(pluginmanager=manager)
+        if workerinput is not None:
+            config.workerinput = workerinput
+        plugin.pytest_configure(config)
+        return manager
+
+    def test_a_session_counts_each_test_once_by_its_worst_report(self) -> None:
+        self.configure()
+        plugin.pytest_deselected(items=[1, 2])
+        plugin.pytest_collection_finish(
+            session=types.SimpleNamespace(items=[item(name) for name in "abcde"])
+        )
+        plugin.pytest_collectreport(report=report("t", "collect", "failed"))
+        for nodeid, when, outcome in REPORTS:
+            plugin.pytest_runtest_logreport(report=report(nodeid, when, outcome))
+        plugin.pytest_sessionfinish(exitstatus=1)
+        [line] = self.lines()
+        self.assertEqual(
+            {"role": "session", "selected": 5, "deselected": 2, "passed": 1, "failed": 1,
+             "errored": 2, "skipped": 1, "collection_errors": 1, "exitstatus": 1, "xdist": False},
+            {k: line[k] for k in ("role", "selected", "deselected", "passed", "failed",
+                                  "errored", "skipped", "collection_errors", "exitstatus", "xdist")},
+        )  # fmt: skip
+        self.assertEqual(list("abcde"), line["items"])
+        self.assertEqual("l9.analyze-pytest-session/v2", line["schema"])
+        counts = writer.summarise(self.lines(), "full")
+        self.assertEqual(
+            (7, 5, 3), (counts["collected"], counts["executed"], counts["errored"])
+        )
+
+    def test_without_a_report_path_nothing_is_recorded(self) -> None:
+        del os.environ[plugin.REPORT_ENV]
+        self.configure()
+        self.assertIsNone(plugin._RECORDER)
+        plugin.pytest_deselected(items=[1])
+        plugin.pytest_sessionfinish(exitstatus=0)
+        self.assertEqual([], self.lines())
+
+    def test_a_pytest_run_by_a_test_records_nothing(self) -> None:
+        os.environ[plugin.OWNER_ENV] = str(os.getpid() + 1)
+        self.configure()
+        self.assertIsNone(plugin._RECORDER)
+
+    def test_the_session_marks_itself_the_owner(self) -> None:
+        self.configure()
+        self.assertEqual(str(os.getpid()), os.environ[plugin.OWNER_ENV])
+
+    def test_an_xdist_worker_records_its_selection_only(self) -> None:
+        self.configure(workerinput={"testrunuid": "u1"})
+        plugin.pytest_deselected(items=[1, 2, 3])
+        plugin.pytest_collection_finish(
+            session=types.SimpleNamespace(items=[item("a")])
+        )
+        plugin.pytest_runtest_logreport(report=report("t::a", "call", "passed"))
+        plugin.pytest_sessionfinish(exitstatus=0)
+        [line] = self.lines()
+        self.assertEqual(("worker", "u1", 1, 3), (line["role"], line["testrunuid"], line["selected"], line["deselected"]))  # fmt: skip
+        self.assertNotIn("passed", line)
+
+    def test_the_xdist_controller_hook_is_registered_only_with_xdist(self) -> None:
+        self.assertEqual([], self.configure().registered)
+        plugin._RECORDER = None
+        os.environ.pop(plugin.OWNER_ENV, None)
+        manager = self.configure("xdist")
+        [(hooks, name)] = manager.registered
+        self.assertEqual("l9_analyze_report_xdist", name)
+        node = types.SimpleNamespace(workerinput={"testrunuid": "u2"})
+        hooks.pytest_xdist_node_collection_finished(node=node, ids=["a", "b"])
+        hooks.pytest_xdist_node_collection_finished(node=node, ids=["a"])
+        plugin.pytest_sessionfinish(exitstatus=0)
+        [line] = self.lines()
+        self.assertEqual((True, 2, "u2", None), (line["xdist"], line["selected"], line["testrunuid"], line["deselected"]))  # fmt: skip
+        # The controller collects nothing itself: the identities are the workers'.
+        self.assertEqual(["a", "b"], line["items"])
+
+    def test_a_write_error_never_fails_the_session(self) -> None:
+        os.environ[plugin.REPORT_ENV] = str(self.path.parent / "missing" / "x.jsonl")
+        self.configure()
+        plugin.pytest_sessionfinish(exitstatus=0)  # no exception
+
+
+def recorded_sessions(report: Path, phase: str = "test") -> list[dict[str, object]]:
+    path = report / runner.phase_report_file(phase)
+    return writer.read_sessions(path) if path.is_file() else []
+
+
+class ReportedPhaseCase(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.temp = Path(directory.name)
+        self.workspace = self.temp / "consumer"
+        self.workspace.mkdir()
+        self.driver = self.temp / "driver.py"
+        self.driver.write_text(DRIVER, encoding="utf-8")
+        self.runner_temp = self.temp / "runner"
+        self.runner_temp.mkdir()
+        environ = {
+            "RUNNER_TEMP": str(self.runner_temp),
+            "GITHUB_STEP_SUMMARY": str(self.temp / "summary.md"),
+            "PYTEST_ADDOPTS": "-p no:cacheprovider",
+        }
+        patcher = unittest.mock.patch.dict(os.environ, environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in (runner.REPORT_ENV, plugin.OWNER_ENV, "PYTEST_PLUGINS"):
+            os.environ.pop(name, None)
+        runner.reset_analyze_report()
+        self.report = self.runner_temp / runner.ANALYZE_REPORT_DIR
+
+    def driver_argv(
+        self, reports: list[list[str]], deselected: int = 0, *prefix: str
+    ) -> list[str]:
+        spec = json.dumps({"reports": reports, "deselected": deselected})
+        return [*prefix, sys.executable, str(self.driver), spec]
+
+    def run_phase(
+        self, argv: list[str]
+    ) -> tuple[dict[str, object], BaseException | None]:
+        record: dict[str, object] = {"action": "full", "scope_mode": "off"}
+        error: BaseException | None = None
+        try:
+            runner.run_reported_test_phase(
+                "test", argv, self.workspace, None, ("full", ""), record
+            )
+        except runner.PhaseError as exc:
+            error = exc
+        return record, error
+
+
+class ReportedPhaseTests(ReportedPhaseCase):
+    def test_the_phase_records_its_sessions_and_scope(self) -> None:
+        record, error = self.run_phase(self.driver_argv(REPORTS, deselected=2))
+        self.assertIsInstance(
+            error, runner.PhaseError
+        )  # a test failed, as the driver says
+        [line] = recorded_sessions(self.report)
+        self.assertEqual((5, 2, 1, 1, 2, 1), tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")))  # fmt: skip
+        self.assertEqual("fail", record["phase_status"])
+        self.assertEqual("plugin", record["report"])
+        scope = json.loads((self.report / runner.SCOPE_RECORD_FILE).read_text())
+        self.assertEqual(("test", "fail"), (scope["phase"], scope["phase_status"]))
+
+    def test_the_phase_options_are_untouched(self) -> None:
+        record, error = self.run_phase(self.driver_argv([["t::a", "call", "passed"]]))
+        self.assertIsNone(error)
+        self.assertEqual("pass", record["phase_status"])
+        self.assertEqual(1, recorded_sessions(self.report)[0]["passed"])
+        # The report rides on PYTEST_PLUGINS; the phase's own options and the
+        # job's environment are exactly as they were.
+        self.assertEqual("-p no:cacheprovider", os.environ["PYTEST_ADDOPTS"])
+        for name in ("PYTEST_PLUGINS", runner.REPORT_ENV):
+            self.assertNotIn(name, os.environ)
+
+    def test_a_scoped_phase_keeps_its_argsfile_options(self) -> None:
+        seen: list[str] = []
+        real = runner.run_phase
+
+        def run(phase, argv, workspace, budget=None):
+            seen.append(os.environ.get("PYTEST_ADDOPTS", ""))
+            seen.append(os.environ.get("PYTEST_PLUGINS", ""))
+            return real(phase, [sys.executable, "-c", "pass"], workspace, budget=budget)
+
+        record: dict[str, object] = {}
+        with unittest.mock.patch.object(runner, "run_phase", run):
+            runner.run_reported_test_phase(
+                "test",
+                ["make", "test"],
+                self.workspace,
+                None,
+                ("scoped", "-x @/scope.args"),
+                record,
+            )
+        self.assertEqual(["-x @/scope.args", "l9_analyze_report"], seen)
+
+    def test_a_pytest_that_cannot_load_the_plugin_runs_again_without_it(self) -> None:
+        # `env -u PYTHONPATH` is a consumer whose environment drops PYTHONPATH:
+        # PYTEST_PLUGINS names a module its pytest cannot import. The rerun is
+        # still `env -u PYTHONPATH`, without PYTEST_PLUGINS, and its verdict
+        # is the phase's.
+        argv = self.driver_argv(
+            [["t::a", "call", "passed"]], 0, "env", "-u", "PYTHONPATH"
+        )
+        record, error = self.run_phase(argv)
+        self.assertIsNone(error)
+        self.assertEqual("pass", record["phase_status"])
+        self.assertIn("could not load the report plugin", str(record["report"]))
+        self.assertEqual([], recorded_sessions(self.report))
+
+    def test_the_rerun_without_the_plugin_decides_a_failure_too(self) -> None:
+        argv = self.driver_argv(
+            [["t::a", "call", "failed"]], 0, "env", "-u", "PYTHONPATH"
+        )
+        record, error = self.run_phase(argv)
+        self.assertIsInstance(error, runner.PhaseError)
+        self.assertFalse(runner.report_plugin_unloadable(error))
+        self.assertEqual("fail", record["phase_status"])
+        self.assertIn("could not load", str(record["report"]))
+
+    def test_a_failure_that_is_not_the_plugin_is_never_rerun(self) -> None:
+        calls: list[str] = []
+
+        def run(phase, argv, workspace, budget, scope, *, budget_scoped_only=False):
+            calls.append(phase)
+            raise runner.PhaseError(phase, argv, 1, ["1 failed\n"])
+
+        with unittest.mock.patch.object(runner, "run_test_phase", run):
+            record, error = self.run_phase(["make", "test"])
+        self.assertIsInstance(error, runner.PhaseError)
+        self.assertEqual(["test"], calls)
+        self.assertEqual("fail", record["phase_status"])
+
+    def test_a_budget_overrun_is_never_mistaken_for_the_plugin(self) -> None:
+        error = runner.PhaseBudgetExceeded("test", ["make", "test"], 5, 6.0, [])
+        error.tail = ['Error importing plugin "l9_analyze_report"\n']
+        self.assertFalse(runner.report_plugin_unloadable(error))
+
+    def test_each_verification_starts_without_a_previous_report(self) -> None:
+        self.run_phase(self.driver_argv([["t::a", "call", "passed"]]))
+        self.assertTrue((self.report / runner.phase_report_file("test")).is_file())
+        runner.PhaseLedger(["test"])
+        self.assertTrue((self.report / runner.PHASES_RECORD_FILE).is_file())
+        runner.reset_analyze_report()
+        self.assertFalse((self.report / runner.phase_report_file("test")).exists())
+        self.assertFalse((self.report / runner.PHASES_RECORD_FILE).exists())
+        self.assertFalse((self.report / runner.SCOPE_RECORD_FILE).exists())
+
+    def test_without_a_runner_directory_the_phase_runs_unreported(self) -> None:
+        del os.environ["RUNNER_TEMP"]
+        record, error = self.run_phase([sys.executable, "-c", "pass"])
+        self.assertIsNone(error)
+        self.assertTrue(str(record["report"]).startswith("unavailable"))
+        self.assertNotIn("PYTEST_PLUGINS", os.environ)
+        runner.reset_analyze_report()  # no runner directory: nothing to clear
+        runner.write_scope_record({"x": 1})  # and nowhere to write
+
+
+class ScopeRecordTests(unittest.TestCase):
+    def test_plan_records_an_unscoped_event(self) -> None:
+        record: dict[str, object] = {}
+        scope = runner.plan_test_scope(
+            Path("."), "Quantum-L9/Consumer", {"GITHUB_EVENT_NAME": "push"}, record
+        )
+        self.assertEqual(("full", ""), scope)
+        self.assertEqual("full", record["action"])
+        self.assertEqual("off", record["scope_mode"])
+        self.assertIn("push", str(record["reason"]))
+
+    def test_plan_records_the_scoped_files(self) -> None:
+        # The receipt holds a scoped run to exactly the files the scope chose.
+        record: dict[str, object] = {}
+        decision = {"mode": "scoped", "reason": "r", "selected": ["tests/test_b.py",
+                    "tests/test_a.py"], "total": 9, "argsfile": ""}  # fmt: skip
+        with (
+            unittest.mock.patch.object(runner, "test_scope_mode", return_value="on"),
+            unittest.mock.patch.object(
+                runner, "compute_test_scope", return_value=decision
+            ),
+            unittest.mock.patch.object(runner, "scope_base", return_value="b" * 40),
+        ):
+            runner.plan_test_scope(Path("."), "Quantum-L9/Consumer",
+                                   {"GITHUB_EVENT_NAME": "pull_request"}, record)  # fmt: skip
+        self.assertEqual(
+            ["tests/test_a.py", "tests/test_b.py"], record["selected_paths"]
+        )
+        self.assertEqual((2, 9), (record["selected_files"], record["total_files"]))
+
+    def test_plan_without_a_record_behaves_as_before(self) -> None:
+        self.assertEqual(
+            ("full", ""),
+            runner.plan_test_scope(
+                Path("."), "Quantum-L9/Consumer", {"GITHUB_EVENT_NAME": "push"}
+            ),
+        )
+
+
+# Exception (tests/…/95-test-fix-policy): skipped only where pytest is not
+# installed. Condition: Core's CI interpreter has no pytest (requirements-ci.txt,
+# requirements-repo-runtime.txt), and adding a test-only dependency is outside
+# this lane. The same contract runs there through DRIVER and PluginHookTests
+# above; this class proves it against real pytest wherever pytest exists (a
+# developer checkout, a consumer). Removal trigger: pytest in Core's CI lock.
+@unittest.skipUnless(HAS_PYTEST, "pytest is not installed in this interpreter")
+class RealPytestTests(ReportedPhaseCase):
+    SUITE = textwrap.dedent(
+        """
+        import subprocess
+        import sys
+
+        import pytest
+
+
+        def test_passes():
+            pass
+
+
+        def test_fails():
+            assert False
+
+
+        @pytest.mark.skip(reason="skipped")
+        def test_skipped():
+            pass
+
+
+        @pytest.fixture
+        def broken():
+            raise RuntimeError("setup")
+
+
+        def test_errors(broken):
+            pass
+
+
+        def test_deselected():
+            pass
+
+
+        def test_nested_pytest_is_not_counted(tmp_path):
+            (tmp_path / "test_inner.py").write_text("def test_inner():\\n    pass\\n")
+            subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)],
+                check=True,
+            )
+        """
+    )
+
+    def test_real_pytest_counts_match_its_own_summary(self) -> None:
+        (self.workspace / "test_suite.py").write_text(self.SUITE, encoding="utf-8")
+        argv = [sys.executable, "-m", "pytest", "-q", "-k", "not test_deselected"]
+        record, error = self.run_phase(argv)
+        self.assertIsInstance(error, runner.PhaseError)
+        [line] = recorded_sessions(self.report)  # the nested pytest added no line
+        # The identities of the selected items, relative to pytest's rootdir.
+        self.assertIn("test_suite.py::test_passes", line["items"])
+        self.assertNotIn("test_suite.py::test_deselected", line["items"])
+        self.assertEqual(len(line["items"]), line["selected"])
+        self.assertEqual(self.workspace.resolve(), Path(line["rootdir"]).resolve())
+        self.assertEqual(
+            (5, 1, 2, 1, 1, 1),
+            tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")),
+        )  # fmt: skip
+        self.assertEqual("plugin", record["report"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class EveryPhaseTests(ReportedPhaseCase):
+    """CTO answer (a): every phase is reported, and every planned phase listed."""
+
+    def phases(self) -> list[dict[str, object]]:
+        return json.loads((self.report / runner.PHASES_RECORD_FILE).read_text())
+
+    def test_a_non_test_phase_records_its_own_sessions(self) -> None:
+        record: dict[str, object] = {}
+        argv = self.driver_argv([["t::v", "call", "passed"]])
+        runner.run_reported_phase(
+            "validate",
+            lambda: runner.run_phase("validate", argv, self.workspace),
+            record,
+        )
+        self.assertEqual(("pass", "plugin"), (record["phase_status"], record["report"]))
+        [line] = recorded_sessions(self.report, "validate")
+        self.assertEqual(1, line["passed"])
+        self.assertEqual([], recorded_sessions(self.report, "test"))
+
+    def test_a_non_test_phase_that_cannot_load_the_plugin_runs_again(self) -> None:
+        record: dict[str, object] = {}
+        argv = self.driver_argv(
+            [["t::v", "call", "passed"]], 0, "env", "-u", "PYTHONPATH"
+        )
+        runner.run_reported_phase(
+            "check", lambda: runner.run_phase("check", argv, self.workspace), record
+        )
+        self.assertEqual("pass", record["phase_status"])
+        self.assertIn("could not load", str(record["report"]))
+
+    def test_run_v2_lists_every_planned_phase_and_stops_at_the_first_failure(
+        self,
+    ) -> None:
+        ran: list[str] = []
+
+        def run_phase(phase, argv, workspace, budget=None):
+            ran.append(phase)
+            if phase == "validate":
+                raise runner.PhaseError(
+                    phase, argv, 2, ["make: *** [validate] Error 2\n"]
+                )
+
+        with (
+            unittest.mock.patch.object(
+                runner, "materialize_inherited", return_value=None
+            ),
+            unittest.mock.patch.object(
+                runner,
+                "v2_run_phases",
+                return_value=("setup", "validate", "check", "test"),
+            ),
+            unittest.mock.patch.object(runner, "run_phase", run_phase),
+            self.assertRaises(runner.PhaseError),
+        ):
+            runner.run_v2(self.workspace)
+        self.assertEqual(["setup", "validate"], ran)
+        self.assertEqual(
+            [
+                ("setup", "pass"),
+                ("validate", "fail"),
+                ("check", "not_run"),
+                ("test", "not_run"),
+            ],
+            [(r["phase"], r["phase_status"]) for r in self.phases()],
+        )
+
+    def test_a_phase_name_is_never_a_path(self) -> None:
+        with self.assertRaises(ValueError):
+            runner.phase_report_file("../escape")

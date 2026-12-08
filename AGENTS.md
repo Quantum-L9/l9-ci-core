@@ -2552,3 +2552,47 @@ whose compact canary this render needs.
   Baseline Analyze times: 14m24s (CG#1600), 11m54s (#1555), 10m17s (#1557).
 - **Rollback:** revert. Alternatively, run the same procedure back to
   `6209f25` and re-render the canary.
+
+## 64. Every Analyze job uploads a receipt (2026-12-08) — campaign ci-core-analyze-01 CORE-RECEIPT, #447
+
+`Analyze (central Core)` ends with `Write the Analyze receipt`, `Upload the
+Analyze receipt` and `Confirm the Analyze receipt artifact`. All three run with
+`if: always()` and fail closed. They upload
+`l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>`, which holds
+`l9.core-analyze-receipt/v3` (`.l9/core-analyze-receipt.schema.json`,
+`tools/analyze_receipt.py`) and the raw report. Consumer: Quantum-L9/.github#333
+(D7). Details are in `docs/analyze-receipt.md`.
+
+- **Counts come only from structured runner output, per phase**
+  (`l9.core-analyze-receipt/v2`, CTO answer (a)). `run-repository-verification`
+  runs every phase with the `l9_analyze_report` pytest plugin. It uses
+  `PYTEST_PLUGINS`; the test scope keeps `PYTEST_ADDOPTS`. Each phase writes
+  its own session file, `phases.json` lists every planned phase, and the test
+  phase's scope decision goes to `test-scope.json`. A phase without a
+  structured report, for example a `unittest` run, is listed with counts
+  `unknown` and the reason, never left out.
+- **Collection completeness** (CTO REMEDIATE 449, PEC-CORE-5): the receipt
+  compares the test ids the test phase collected with the set
+  `tools/expected_tests.py` derives from the git tree at the tested revision,
+  bounded by the repository's declared `test_roots` in Core's
+  `.l9/pr-classes.json`; the run's own configuration only widens it.
+  `complete` is true only when nothing is missing, no declared root is
+  uncovered (`uncovered_roots`), and the run was full and not partial. No
+  declared roots, a unittest test phase (Core's own included), or anything
+  else that cannot be derived gives `complete: "unknown"`. `verdict.result` is `pass` only when every obligation
+  (`revision_bound`, `scope_recorded`, `expected_derived`,
+  `collection_complete`, `tests_passed`) is satisfied. The job fails when the
+  upload names no receipt artifact.
+- **Unchanged:**
+  - no option a phase runs with, and no budget or scope rule;
+  - the expense judge;
+  - the required check's name;
+  - which checks are required.
+
+  A consumer whose pytest cannot load the plugin runs the phase again without
+  it, and that run decides.
+- **Activation:** the receipt steps are live with this change. The structured
+  report needs the next §16 pin advance, because `run-repository-verification`
+  is pinned by `CORE_ACTIONS_PIN`. Until then the receipts list no phases and
+  say why in `phases_reason`.
+- **Retention:** 90 days. Longer resolution for D7 is an operator item.

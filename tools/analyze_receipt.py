@@ -1,0 +1,1460 @@
+#!/usr/bin/env python3
+"""Write and validate the Analyze receipt (CORE-RECEIPT, l9-ci-core#447).
+
+Every job of the required check (``.l9/org-runtime-contract.yaml``
+``entrypoint.required_check``, org-ci.yml's ``analyze``) ends with this tool (``org-ci.yml``, step
+``Write the Analyze receipt``) and uploads its output directory as the artifact
+``l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>``. The receipt
+(``l9.core-analyze-receipt/v3``, ``.l9/core-analyze-receipt.schema.json``) binds
+the run to what it tested, without the job log:
+
+* ``tested_revision``: the commit the workspace has checked out (``git
+  rev-parse HEAD``). ``requested_revision`` is the revision the job asked for.
+* ``base``: from the event payload, and only when the event describes the
+  checked-out revision (``GITHUB_SHA`` is ``HEAD``); a canary leg tests a
+  consumer's head inside a Core run, so its base is ``null`` with a reason.
+* ``core_sha`` (``github.workflow_sha``) and ``workflow_blob``, the blob of the
+  workflow file that ran, read from Core's tree at ``core_sha``.
+* ``class``/``mode``: the CI-CLASS step's own outputs. ``selected_suite``: the
+  test-scope decision ``run-repository-verification`` recorded.
+* ``phases``: every phase the repository-verification step planned
+  (``phases.json``), each with its status and its own ``counts``, summed from
+  that phase's pytest session lines (``pytest-sessions-<phase>.jsonl``), never
+  from log text. A phase without them is listed with counts ``unknown`` and the
+  reason; counts are never guessed, a phase is never omitted, and a missing
+  report is never ``pass``. Without a phase record ``phases`` is empty and
+  ``phases_reason`` says why.
+* ``completeness``: whether the test phase collected every test the tested
+  revision defines under the repository's declared ``test_roots`` (Core's
+  ``.l9/pr-classes.json`` at ``core_sha``). The expected set is derived from
+  the git tree at ``tested_revision`` (``tools/expected_tests.py``), never from
+  the report or the run's configuration; ``missing`` is expected minus
+  collected and ``uncovered_roots`` the declared roots no collected test came
+  from. ``complete`` is true only when neither has an entry and the run was
+  full and not partial. Whatever cannot be derived or compared is
+  ``unknown`` with the reason, never complete.
+* ``obligations``: ``revision_bound``, ``scope_recorded``, ``expected_derived``,
+  ``collection_complete`` and ``tests_passed``, each satisfied, unsatisfied or
+  unknown.
+* ``verdict``: ``result`` is ``pass`` only when every obligation is satisfied
+  (``incomplete`` for a green job whose receipt cannot prove the run whole),
+  with the job's own status and the verification step's typed outputs.
+* ``raw_report``: the structured report files, copied beside the receipt with
+  their sha256.
+
+Subcommands (stdlib only; run with ``python3 -I``):
+
+``write --out DIR [--core DIR]``
+    Read the job's context from the environment (below) and write
+    ``DIR/l9-core-analyze-receipt.json`` with the report files beside it. It
+    always writes a receipt: an unexpected error is recorded in ``errors`` and
+    the phases' counts become unknown. It exits 1 (with ``::error``) only when nothing
+    could be written.
+``validate FILE``
+    Check a receipt against ``l9.core-analyze-receipt/v3``: exit 0 valid, 1
+    invalid (each problem printed), 2 unreadable.
+
+Environment for ``write`` (set by the org-ci step): ``RECEIPT_REPOSITORY``,
+``RECEIPT_REVISION``, ``RECEIPT_MATRIX_ID``, ``RECEIPT_WORKSPACE``,
+``RECEIPT_CLASS``, ``RECEIPT_CLASS_MODE``, ``RECEIPT_JOB_STATUS``,
+``RECEIPT_VERIFY_STATUS``, ``RECEIPT_VERIFY_OUTCOME``, ``RECEIPT_VERIFY_MODE``,
+``RECEIPT_VERIFY_FAILURE``, ``CORE_SHA``; and the runner's own
+``GITHUB_RUN_ID``, ``GITHUB_RUN_ATTEMPT``, ``GITHUB_JOB``, ``GITHUB_EVENT_NAME``,
+``GITHUB_EVENT_PATH``, ``GITHUB_SHA``, ``GITHUB_WORKFLOW_REF``, ``RUNNER_TEMP``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "l9.core-analyze-receipt/v3"
+SESSION_SCHEMAS = ("l9.analyze-pytest-session/v1", "l9.analyze-pytest-session/v2")
+SESSION_SCHEMA = SESSION_SCHEMAS[-1]
+EXPECTED_FILE = "expected-tests.json"
+PR_CLASSES_FILE = ".l9/pr-classes.json"
+EXPECTED_SCHEMA = "l9.analyze-expected-tests/v1"
+COMPLETENESS = ("complete", "incomplete", "unknown")
+OBLIGATIONS = (
+    "revision_bound",
+    "scope_recorded",
+    "expected_derived",
+    "collection_complete",
+    "tests_passed",
+)
+OBLIGATION_STATUSES = ("satisfied", "unsatisfied", "unknown")
+MISSING_SAMPLE = 50
+RECEIPT_FILE = "l9-core-analyze-receipt.json"
+#: Written by .github/actions/run-repository-verification/run.py.
+REPORT_DIR = "l9-analyze-report"
+PHASES_RECORD_FILE = "phases.json"
+SCOPE_RECORD_FILE = "test-scope.json"
+PHASE_STATUSES = ("pass", "fail", "not_run", "unknown")
+CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
+SHA = re.compile(r"^[0-9a-f]{40}$")
+REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+COUNT_FIELDS = (
+    "collected",
+    "executed",
+    "passed",
+    "failed",
+    "errored",
+    "skipped",
+    "deselected",
+)
+OUTCOMES = ("passed", "failed", "errored", "skipped")
+ACTIONS = ("full", "scoped", "none", "not_run", "unknown")
+RESULTS = ("pass", "fail", "cancelled", "incomplete", "unknown")
+GIT_TIMEOUT_SECONDS = 30
+
+
+class ReceiptError(Exception):
+    """A receipt or report that cannot be read."""
+
+
+def _load_deriver() -> Any:
+    """``tools/expected_tests.py``, beside this file (``python3 -I`` keeps the
+    script's directory off ``sys.path``, so it is loaded by path)."""
+
+    path = Path(__file__).resolve().with_name("expected_tests.py")
+    spec = importlib.util.spec_from_file_location("l9_expected_tests", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - a broken checkout
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+expected_tests = _load_deriver()
+
+
+# --- reading the job's context -------------------------------------------------
+
+
+def _sha(value: str | None) -> str | None:
+    value = (value or "").strip()
+    return value if SHA.match(value) else None
+
+
+def _git(*args: str, cwd: Path) -> str | None:
+    try:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return completed.stdout.strip()
+
+
+def _event(env: Mapping[str, str]) -> dict[str, Any]:
+    path = env.get("GITHUB_EVENT_PATH", "").strip()
+    if not path:
+        return {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _get(data: Any, *keys: str) -> Any:
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def resolve_base(env: Mapping[str, str], tested: str | None) -> dict[str, Any]:
+    """The event's base, only when the event describes the tested revision."""
+
+    event_name = env.get("GITHUB_EVENT_NAME", "").strip()
+    event_sha = _sha(env.get("GITHUB_SHA"))
+    if tested is None:
+        return {"sha": None, "source": None, "reason": "tested revision unknown"}
+    if event_sha != tested:
+        return {
+            "sha": None,
+            "source": None,
+            "reason": "the event does not describe the tested revision "
+            "(a canary or nightly leg checks out another repository's head)",
+        }
+    payload = _event(env)
+    if event_name == "pull_request":
+        source, value = (
+            "pull_request.base.sha",
+            _get(payload, "pull_request", "base", "sha"),
+        )
+    elif event_name == "merge_group":
+        source, value = "merge_group.base_sha", _get(payload, "merge_group", "base_sha")
+    elif event_name == "push":
+        source, value = "push.before", payload.get("before")
+        if isinstance(value, str) and set(value) == {"0"}:
+            return {
+                "sha": None,
+                "source": source,
+                "reason": "a new branch has no predecessor",
+            }
+    else:
+        return {
+            "sha": None,
+            "source": None,
+            "reason": f"event {event_name or 'unknown'} has no base",
+        }
+    sha = _sha(value if isinstance(value, str) else None)
+    if sha is None:
+        return {
+            "sha": None,
+            "source": source,
+            "reason": "the event payload carries no base",
+        }
+    return {"sha": sha, "source": source, "reason": None}
+
+
+def resolve_workflow(
+    env: Mapping[str, str], core: Path | None, core_sha: str | None
+) -> tuple[str | None, str | None, str | None]:
+    """``(path, blob, reason)`` of the workflow file that ran."""
+
+    ref = env.get("GITHUB_WORKFLOW_REF", "").strip()
+    location, _at, version = ref.rpartition("@")
+    owner, _slash, rest = location.partition("/")
+    name, _slash, path = rest.partition("/")
+    if not (owner and name and path and version):
+        return None, None, f"workflow ref unreadable: {ref!r}"
+    repository = f"{owner}/{name}"
+    if repository.lower() != CORE_REPOSITORY.lower():
+        return path, None, f"the workflow is {repository}'s, not Core's"
+    if core is None or core_sha is None:
+        return path, None, "no Core checkout at the workflow sha"
+    blob = _sha(_git("rev-parse", f"{core_sha}:{path}", cwd=core))
+    if blob is None:
+        return path, None, f"{path} is not in Core at {core_sha}"
+    return path, blob, None
+
+
+# --- the structured report ------------------------------------------------------
+
+
+def _int(value: Any) -> int | None:
+    return (
+        value
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        else None
+    )
+
+
+def read_sessions(path: Path) -> list[dict[str, Any]]:
+    """The session lines; :class:`ReceiptError` names the first bad one."""
+
+    lines: list[dict[str, Any]] = []
+    text = path.read_text(encoding="utf-8")
+    for number, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            line = json.loads(raw)
+        except ValueError as error:
+            raise ReceiptError(
+                f"{path.name} line {number} is not JSON ({error})"
+            ) from error
+        if not isinstance(line, dict) or line.get("schema") not in SESSION_SCHEMAS:
+            raise ReceiptError(
+                f"{path.name} line {number} is not one of {list(SESSION_SCHEMAS)}"
+            )
+        if line.get("role") not in ("session", "worker"):
+            raise ReceiptError(f"{path.name} line {number} has no known role")
+        lines.append(line)
+    return lines
+
+
+def _unknown(reason: str, sessions: int | None = None) -> dict[str, Any]:
+    return {
+        "status": "unknown",
+        "reason": reason,
+        "sessions": sessions,
+        "partial": None,
+        **dict.fromkeys(COUNT_FIELDS),
+    }
+
+
+def _session_counts(
+    session: dict[str, Any], workers: dict[str, list[dict[str, Any]]]
+) -> dict[str, int] | list[str]:
+    """One session's counts, or the fields it did not record."""
+
+    values: dict[str, int | None] = {
+        name: _int(session.get(name))
+        for name in ("selected", "deselected", "collection_errors", *OUTCOMES)
+    }
+    if session.get("xdist") is True:
+        uid = str(session.get("testrunuid") or "")
+        found = [_int(worker.get("deselected")) for worker in workers.get(uid, [])]
+        known = [value for value in found if value is not None]
+        # Every worker collects and deselects the same items.
+        values["deselected"] = (
+            max(known) if known and len(known) == len(found) else None
+        )
+    missing = [name for name, value in values.items() if value is None]
+    if missing:
+        return missing
+    counts = {name: int(value or 0) for name, value in values.items()}
+    errored = counts["errored"] + counts["collection_errors"]
+    return {
+        "collected": counts["selected"] + counts["deselected"],
+        "deselected": counts["deselected"],
+        "passed": counts["passed"],
+        "failed": counts["failed"],
+        "errored": errored,
+        "skipped": counts["skipped"],
+        "executed": counts["passed"] + counts["failed"] + errored,
+    }
+
+
+def summarise(lines: Sequence[dict[str, Any]], action: str) -> dict[str, Any]:
+    """Counts over every recorded pytest session of the test phase."""
+
+    sessions = [line for line in lines if line["role"] == "session"]
+    workers: dict[str, list[dict[str, Any]]] = {}
+    for line in lines:
+        if line["role"] == "worker":
+            workers.setdefault(str(line.get("testrunuid") or ""), []).append(line)
+    if not sessions and action == "none":
+        return {
+            "status": "known",
+            "reason": "the test phase was skipped (scope: no affected tests)",
+            "sessions": 0,
+            "partial": True,
+            **dict.fromkeys(COUNT_FIELDS, 0),
+        }
+    if not sessions:
+        return _unknown(
+            "no pytest session was recorded (the test phase ran no pytest, "
+            "or ran it where the report plugin was not loaded)",
+            0,
+        )
+    totals = dict.fromkeys(COUNT_FIELDS, 0)
+    for index, session in enumerate(sessions, 1):
+        counts = _session_counts(session, workers)
+        if isinstance(counts, list):
+            return _unknown(
+                f"pytest session {index} of {len(sessions)} recorded no {', '.join(counts)}",
+                len(sessions),
+            )
+        for name in COUNT_FIELDS:
+            totals[name] += counts[name]
+    partial = (
+        action in ("scoped", "none")
+        or totals["deselected"] > 0
+        or totals["executed"] + totals["skipped"] < totals["collected"]
+    )
+    return {
+        "status": "known",
+        "reason": None,
+        "sessions": len(sessions),
+        "partial": partial,
+        **totals,
+    }
+
+
+def _attach(source: Path, out: Path) -> dict[str, Any] | None:
+    if not source.is_file():
+        return None
+    target = out / source.name
+    shutil.copyfile(source, target)
+    data = target.read_bytes()
+    return {
+        "file": source.name,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+    }
+
+
+def selected_suite(scope: dict[str, Any] | None, verify_outcome: str) -> dict[str, Any]:
+    if scope is None:
+        action = "not_run" if verify_outcome in ("skipped", "cancelled") else "unknown"
+        reason = (
+            f"repository verification {verify_outcome}"
+            if action == "not_run"
+            else "no test-scope record (the verification action at this pin writes none, "
+            "the contract is not V2, or verification stopped before its test phase)"
+        )
+        return {
+            "action": action,
+            "phase": None,
+            "scope_mode": None,
+            "selected_files": None,
+            "total_files": None,
+            "reason": reason,
+        }
+    recorded = scope.get("action")
+    return {
+        "action": recorded if recorded in ("full", "scoped", "none") else "unknown",
+        "phase": scope.get("phase") if isinstance(scope.get("phase"), str) else None,
+        "scope_mode": scope.get("scope_mode")
+        if isinstance(scope.get("scope_mode"), str)
+        else None,
+        "selected_files": _int(scope.get("selected_files")),
+        "total_files": _int(scope.get("total_files")),
+        "reason": scope.get("reason") if isinstance(scope.get("reason"), str) else None,
+    }
+
+
+PHASE_NAME = re.compile(r"[a-z][a-z0-9-]*")
+SESSION_FILE = re.compile(r"pytest-sessions-([a-z][a-z0-9-]*)\.jsonl")
+
+
+def phase_report_file(phase: str) -> str:
+    """The session file run-repository-verification writes for one phase."""
+
+    if PHASE_NAME.fullmatch(phase) is None:
+        raise ValueError(f"not a phase name: {phase!r}")
+    return f"pytest-sessions-{phase}.jsonl"
+
+
+def session_files(report: Path) -> dict[str, Path]:
+    """The per-phase session files in ``report``, keyed by phase.
+
+    Paths come from the directory listing, never from the phase record's
+    content, so a phase name can only select a file that is already there.
+    """
+
+    if not report.is_dir():
+        return {}
+    found: dict[str, Path] = {}
+    for path in report.iterdir():
+        match = SESSION_FILE.fullmatch(path.name)
+        if match is not None and path.is_file():
+            found[match.group(1)] = path
+    return found
+
+
+def counts_for_phase(
+    sessions_file: Path | None,
+    entry: dict[str, Any],
+    action: str,
+    errors: list[str],
+) -> dict[str, Any]:
+    """One phase's counts, from its own session file and nothing else."""
+
+    status = entry.get("phase_status")
+    if status == "not_run":
+        return _unknown(
+            "the phase did not run (an earlier phase failed or the job stopped)"
+        )
+    if status not in ("pass", "fail"):
+        return _unknown("the phase did not finish")
+    recorded = entry.get("report")
+    if isinstance(recorded, str) and recorded.startswith("unavailable"):
+        return _unknown(f"no structured report: {recorded}")
+    if sessions_file is None:
+        if action == "none":
+            return summarise([], action)
+        return _unknown(
+            "no structured report: the phase ran no pytest session the report "
+            "plugin saw (it ran no tests, or ran them with another runner, such as "
+            "unittest, node or a container)"
+        )
+    try:
+        lines = read_sessions(sessions_file)
+    except (OSError, UnicodeDecodeError, ReceiptError) as error:
+        errors.append(str(error))
+        return _unknown(f"the structured report is unreadable: {error}")
+    return summarise(lines, action)
+
+
+def read_phases(
+    report: Path, scope: dict[str, Any] | None, out: Path, errors: list[str]
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Every planned phase with its counts, or none and the reason."""
+
+    record_file = report / PHASES_RECORD_FILE
+    if not record_file.is_file():
+        return [], (
+            "no phase record (the verification action at this pin writes none, the "
+            "contract is not V2, or verification stopped before its phases)"
+        )
+    try:
+        loaded = json.loads(record_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        errors.append(f"{PHASES_RECORD_FILE} unreadable: {error}")
+        return [], f"the phase record is unreadable: {error}"
+    entries = [
+        entry
+        for entry in (loaded if isinstance(loaded, list) else [])
+        if isinstance(entry, dict)
+        and isinstance(entry.get("phase"), str)
+        and PHASE_NAME.fullmatch(entry["phase"])
+    ]
+    if not entries:
+        return [], "the phase record names no phase"
+    final = entries[-1]["phase"]
+    action = str((scope or {}).get("action") or "full")
+    files = session_files(report)
+    phases = [
+        _phase_entry(
+            entry,
+            files.get(entry["phase"]),
+            action if entry["phase"] == final else "full",
+            out,
+            errors,
+        )
+        for entry in entries
+    ]
+    return phases, None
+
+
+def _phase_entry(
+    entry: dict[str, Any],
+    sessions_file: Path | None,
+    action: str,
+    out: Path,
+    errors: list[str],
+) -> dict[str, Any]:
+    """One phase of the receipt, from its record entry and its session file."""
+
+    status = entry.get("phase_status")
+    report_state = entry.get("report")
+    return {
+        "phase": entry["phase"],
+        "status": status if status in PHASE_STATUSES else "unknown",
+        "report": report_state if isinstance(report_state, str) else None,
+        "counts": counts_for_phase(sessions_file, entry, action, errors),
+        "raw_report": None if sessions_file is None else _attach(sessions_file, out),
+    }
+
+
+# --- collection completeness ----------------------------------------------------
+
+
+def _no_completeness(
+    reason: str,
+    phase: str | None,
+    action: str | None,
+    roots: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "status": "unknown",
+        "complete": "unknown",
+        "reason": reason,
+        "phase": phase,
+        "scope": action,
+        "partial": None,
+        "expected": None,
+        "collected": None,
+        "missing": None,
+        "missing_sample": [],
+        "declared_roots": None if roots is None else list(roots),
+        "uncovered_roots": [],
+        "empty_roots": [],
+    }
+
+
+def declared_roots(
+    core: Path | None, core_sha: str | None, repository: str
+) -> tuple[list[str] | None, str]:
+    """The repository's ``test_roots`` in Core's ``.l9/pr-classes.json`` at
+    ``core_sha``: the declaration the run itself cannot narrow (PEC-CORE-5)."""
+
+    if core is None or core_sha is None:
+        return (
+            None,
+            "no Core checkout at the workflow sha to read declared test roots from",
+        )
+    text = _git("show", f"{core_sha}:{PR_CLASSES_FILE}", cwd=core)
+    if text is None:
+        return None, f"Core's {PR_CLASSES_FILE} is unreadable at {core_sha}"
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        return None, f"Core's {PR_CLASSES_FILE} is not JSON: {error}"
+    entry = _get(data, "repositories", repository)
+    roots = entry.get("test_roots") if isinstance(entry, dict) else None
+    if (
+        not isinstance(roots, list)
+        or not roots
+        or not all(isinstance(root, str) and root for root in roots)
+    ):
+        return None, (
+            f"no declared test roots for {repository} in Core's {PR_CLASSES_FILE}, "
+            "so nothing independent says which tests must run"
+        )
+    return list(roots), ""
+
+
+def _collected_identities(
+    sessions_file: Path | None, workspace: Path
+) -> tuple[set[str], str]:
+    """The test identities the phase's own pytest sessions selected, and the
+    directory (relative to ``workspace``) their node ids are relative to."""
+
+    if sessions_file is None:
+        raise ReceiptError(
+            "no structured report for the test phase (it ran no pytest session "
+            "the report plugin saw)"
+        )
+    lines = [
+        line for line in read_sessions(sessions_file) if line.get("role") == "session"
+    ]
+    if not lines:
+        raise ReceiptError("the test phase's report has no controlling session")
+    if any(not isinstance(line.get("items"), list) for line in lines):
+        raise ReceiptError(
+            "the report names no test identities (a session line older than "
+            f"{SESSION_SCHEMA})"
+        )
+    roots = {line.get("rootdir") for line in lines}
+    if len(roots) != 1 or not isinstance(next(iter(roots)), str):
+        raise ReceiptError(f"the sessions do not share one pytest rootdir: {roots}")
+    try:
+        root = Path(str(next(iter(roots)))).resolve().relative_to(workspace.resolve())
+    except ValueError as error:
+        raise ReceiptError("the pytest rootdir is outside the workspace") from error
+    collected = {
+        expected_tests.identity(str(nodeid))
+        for line in lines
+        for nodeid in line["items"]
+        if isinstance(nodeid, str)
+    }
+    return collected, "" if str(root) == "." else root.as_posix()
+
+
+def _scope_filter(
+    action: str, scope: dict[str, Any] | None, root: str
+) -> Callable[[str], bool] | None:
+    if action == "full":
+        return None
+    paths = (scope or {}).get("selected_paths")
+    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        raise ReceiptError("the scoped run recorded no list of selected test files")
+    selected = set(paths)
+    prefix = f"{root}/" if root else ""
+    return lambda path: f"{prefix}{path}" in selected
+
+
+def _write_expected(out: Path, document: dict[str, Any]) -> dict[str, Any]:
+    target = out / EXPECTED_FILE
+    data = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    target.write_bytes(data)
+    return {
+        "file": EXPECTED_FILE,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+    }
+
+
+@dataclass(frozen=True)
+class CompletenessInput:
+    """What completeness is judged from; ``roots`` is ``None`` when no root is
+    declared, and ``roots_reason`` then says why."""
+
+    workspace: Path
+    tested: str | None
+    phases: Sequence[dict[str, Any]]
+    scope: dict[str, Any] | None
+    action: str
+    report: Path
+    out: Path
+    roots: Sequence[str] | None
+    roots_reason: str = ""
+
+
+def _repository_path(root: str, path: str) -> str:
+    return f"{root}/{path}" if root else path
+
+
+def _root_coverage(
+    roots: Sequence[str], root: str, expected: frozenset[str], collected: set[str]
+) -> tuple[list[str], list[str]]:
+    """The declared roots holding expected tests that no collected test came
+    from (uncovered), and those holding no expected test at all (empty)."""
+
+    def files(ids: Iterable[str]) -> set[str]:
+        return {_repository_path(root, ident.split("::", 1)[0]) for ident in ids}
+
+    expected_files, collected_files = files(expected), files(collected)
+    uncovered, empty = [], []
+    for declared in roots:
+        if not any(expected_tests.in_roots(f, [declared]) for f in expected_files):
+            empty.append(declared)
+        elif not any(expected_tests.in_roots(f, [declared]) for f in collected_files):
+            uncovered.append(declared)
+    return uncovered, empty
+
+
+def _incomplete_reasons(
+    action: str, partial: bool, missing: Sequence[str], uncovered: Sequence[str]
+) -> list[str]:
+    reasons = []
+    if missing:
+        reasons.append(f"{len(missing)} expected test(s) not collected")
+    if uncovered:
+        reasons.append(
+            f"declared root(s) {', '.join(uncovered)} contributed no collected test"
+        )
+    if action == "scoped":
+        reasons.append("the run was scoped")
+    elif action == "none":
+        reasons.append("the scope skipped the test phase")
+    elif partial:
+        reasons.append(
+            "the run was partial (tests deselected or the run stopped early)"
+        )
+    return reasons
+
+
+def _collected_for(given: CompletenessInput, phase: str) -> tuple[set[str], str]:
+    if given.action == "none":
+        return set(), ""
+    return _collected_identities(
+        session_files(given.report).get(phase), given.workspace
+    )
+
+
+def _why_unknown(given: CompletenessInput, counts: Mapping[str, Any]) -> str | None:
+    """Why completeness cannot be judged at all, or ``None`` when it can."""
+
+    if given.tested is None:
+        return "no tested revision"
+    if not given.phases:
+        return "no phase record"
+    if given.roots is None:
+        return given.roots_reason
+    if given.action not in ("full", "scoped", "none"):
+        return f"the test scope is {given.action}"
+    if counts.get("status") != "known":
+        return f"the test phase's counts are unknown: {counts.get('reason')}"
+    return None
+
+
+def completeness_for(
+    given: CompletenessInput,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Whether the test phase collected every test the tested revision defines
+    under the repository's declared test roots, and the attached expected set.
+
+    The expected set comes from the source tree at ``tested``
+    (``tools/expected_tests.py``), bounded by the declared roots, never from
+    the report or the run's own configuration. ``complete`` is ``True`` only
+    when nothing expected is missing, every declared root that holds tests
+    contributed a collected test, and the run was full and not partial.
+    Whatever cannot be established is ``unknown`` with the reason, never
+    complete.
+    """
+
+    phases, action, roots = given.phases, given.action, given.roots
+    phase = str(phases[-1]["phase"]) if phases else None
+    counts = phases[-1]["counts"] if phases else {}
+    unknown = _why_unknown(given, counts)
+    if unknown is not None:
+        return _no_completeness(unknown, phase, action, roots), None
+    assert roots is not None and given.tested is not None and phase is not None
+    try:
+        collected, root = _collected_for(given, phase)
+        derived = expected_tests.derive(
+            given.workspace,
+            given.tested,
+            roots=roots,
+            root=root,
+            only=None if action == "none" else _scope_filter(action, given.scope, root),
+        )
+    except (OSError, UnicodeDecodeError, ReceiptError) as error:
+        return _no_completeness(str(error), phase, action, roots), None
+    except expected_tests.DerivationError as error:
+        return _no_completeness(
+            f"expected tests not derivable: {error}", phase, action, roots
+        ), None
+    if not derived.tests:
+        reason = (
+            "the revision defines no test under the declared roots in the selected "
+            f"scope ({len(collected)} collected)"
+        )
+        return _no_completeness(reason, phase, action, roots), None
+    missing = sorted(derived.tests - collected)
+    uncovered, empty = _root_coverage(roots, root, derived.tests, collected)
+    partial = bool(counts["partial"])
+    reasons = _incomplete_reasons(action, partial, missing, uncovered)
+    attachment = _write_expected(
+        given.out,
+        {
+            "schema": EXPECTED_SCHEMA,
+            "revision": given.tested,
+            "root": root,
+            "scope": {
+                "action": action,
+                "paths": (given.scope or {}).get("selected_paths"),
+            },
+            "rules": derived.rules.as_dict(),
+            "files": list(derived.files),
+            "tests": sorted(derived.tests),
+            "missing": missing,
+            "uncovered_roots": uncovered,
+            "empty_roots": empty,
+        },
+    )
+    return {
+        "status": "incomplete" if reasons else "complete",
+        "complete": not reasons,
+        "reason": "; ".join(reasons) or None,
+        "phase": phase,
+        "scope": action,
+        "partial": partial,
+        "expected": len(derived.tests),
+        "collected": len(derived.tests) - len(missing),
+        "missing": len(missing),
+        "missing_sample": missing[:MISSING_SAMPLE],
+        "declared_roots": list(roots),
+        "uncovered_roots": uncovered,
+        "empty_roots": empty,
+    }, attachment
+
+
+def _tests_passed(
+    job_status: str | None, phases: Sequence[dict[str, Any]]
+) -> tuple[str, str]:
+    final = phases[-1] if phases else None
+    counts = (final or {}).get("counts") or {}
+    failures = (counts.get("failed") or 0) + (counts.get("errored") or 0)
+    if job_status == "failure" or (final and final["status"] == "fail") or failures:
+        return "unsatisfied", "the job or its test phase failed"
+    if job_status == "success" and final and final["status"] == "pass":
+        if counts.get("status") == "known":
+            return "satisfied", "the test phase passed with no failure or error"
+        return "unknown", "the test phase passed but its counts are unknown"
+    return "unknown", f"job {job_status or 'unknown'}"
+
+
+def obligations_for(
+    tested: str | None,
+    suite: dict[str, Any],
+    completeness: dict[str, Any],
+    job_status: str | None,
+    phases: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Each obligation a passing receipt has to hold, with its status."""
+
+    collection = {"complete": "satisfied", "incomplete": "unsatisfied"}.get(
+        completeness["status"], "unknown"
+    )
+    passed, passed_detail = _tests_passed(job_status, phases)
+    rows = [
+        ("revision_bound", "satisfied" if tested else "unsatisfied",
+         tested or "no tested revision"),
+        ("scope_recorded",
+         "satisfied" if suite["action"] in ("full", "scoped", "none") else "unknown",
+         f"selected suite {suite['action']}"),
+        ("expected_derived",
+         "satisfied" if completeness["status"] != "unknown" else "unknown",
+         completeness["reason"] or "derived from the tested revision"),
+        ("collection_complete", collection,
+         completeness["reason"] or "every expected test was collected"),
+        ("tests_passed", passed, passed_detail),
+    ]  # fmt: skip
+    return [
+        {"id": ident, "status": status, "detail": detail}
+        for ident, status, detail in rows
+    ]
+
+
+def final_result(job_status: str | None, obligations: Sequence[dict[str, Any]]) -> str:
+    """``pass`` only when every obligation is satisfied; never on unknown."""
+
+    statuses = {row["id"]: row["status"] for row in obligations}
+    if job_status == "cancelled":
+        return "cancelled"
+    if job_status == "failure" or statuses.get("tests_passed") == "unsatisfied":
+        return "fail"
+    if all(status == "satisfied" for status in statuses.values()):
+        return "pass"
+    return "incomplete" if job_status == "success" else "unknown"
+
+
+def verdict_for(env: Mapping[str, str]) -> dict[str, Any]:
+    job_status = env.get("RECEIPT_JOB_STATUS", "").strip() or None
+    result = {"success": "pass", "failure": "fail", "cancelled": "cancelled"}.get(
+        job_status or "", "unknown"
+    )
+    return {
+        "result": result,
+        "job_status": job_status,
+        "repository_verification": env.get("RECEIPT_VERIFY_STATUS", "").strip() or None,
+        "verification_outcome": env.get("RECEIPT_VERIFY_OUTCOME", "").strip() or None,
+        "contract_mode": env.get("RECEIPT_VERIFY_MODE", "").strip() or None,
+        "failure_kind": env.get("RECEIPT_VERIFY_FAILURE", "").strip() or None,
+    }
+
+
+def _positive(value: str | None) -> int:
+    try:
+        number = int((value or "").strip())
+    except ValueError as error:
+        raise ReceiptError(f"not a positive integer: {value!r}") from error
+    if number < 1:
+        raise ReceiptError(f"not a positive integer: {value!r}")
+    return number
+
+
+def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any]:
+    """The receipt for this job; report files are copied into ``out``."""
+
+    errors: list[str] = []
+    repository = env.get("RECEIPT_REPOSITORY", "").strip()
+    if not REPOSITORY.match(repository):
+        raise ReceiptError(f"RECEIPT_REPOSITORY is not owner/name: {repository!r}")
+    run_id = _positive(env.get("GITHUB_RUN_ID"))
+    run_attempt = _positive(env.get("GITHUB_RUN_ATTEMPT"))
+    workspace = Path(env.get("RECEIPT_WORKSPACE", "").strip() or ".")
+    tested = _sha(_git("rev-parse", "HEAD", cwd=workspace))
+    if tested is None:
+        errors.append(f"the workspace {workspace} has no readable HEAD")
+    core_sha = _sha(env.get("CORE_SHA"))
+    workflow_path, workflow_blob, workflow_reason = resolve_workflow(
+        env, core, core_sha
+    )
+    if workflow_reason:
+        errors.append(f"workflow_blob: {workflow_reason}")
+    temp = env.get("RUNNER_TEMP", "").strip()
+    report = Path(temp, REPORT_DIR) if temp else Path(REPORT_DIR)
+    scope: dict[str, Any] | None = None
+    scope_file = report / SCOPE_RECORD_FILE
+    if scope_file.is_file():
+        try:
+            loaded = json.loads(scope_file.read_text(encoding="utf-8"))
+            scope = loaded if isinstance(loaded, dict) else None
+        except (OSError, ValueError) as error:
+            errors.append(f"{SCOPE_RECORD_FILE} unreadable: {error}")
+    verify_outcome = env.get("RECEIPT_VERIFY_OUTCOME", "").strip()
+    suite = selected_suite(scope, verify_outcome)
+    out.mkdir(parents=True, exist_ok=True)
+    phases, phases_reason = read_phases(report, scope, out, errors)
+    if not phases and verify_outcome in ("skipped", "cancelled"):
+        phases_reason = f"repository verification {verify_outcome}"
+    roots, roots_reason = declared_roots(core, core_sha, repository)
+    completeness, expected_attachment = completeness_for(
+        CompletenessInput(
+            workspace, tested, phases, scope, suite["action"], report, out,
+            roots, roots_reason,
+        )
+    )  # fmt: skip
+    verdict = verdict_for(env)
+    obligations = obligations_for(
+        tested, suite, completeness, verdict["job_status"], phases
+    )
+    verdict["result"] = final_result(verdict["job_status"], obligations)
+    return {
+        "schema": SCHEMA,
+        "repository": repository,
+        "run_id": run_id,
+        "run_attempt": run_attempt,
+        "job": env.get("GITHUB_JOB", "").strip(),
+        "matrix_id": env.get("RECEIPT_MATRIX_ID", "").strip(),
+        "event": env.get("GITHUB_EVENT_NAME", "").strip(),
+        "tested_revision": tested,
+        "requested_revision": _sha(env.get("RECEIPT_REVISION")),
+        "base": resolve_base(env, tested),
+        "core_sha": core_sha,
+        "workflow_path": workflow_path,
+        "workflow_blob": workflow_blob,
+        "class": env.get("RECEIPT_CLASS", "").strip() or None,
+        "mode": env.get("RECEIPT_CLASS_MODE", "").strip() or None,
+        "selected_suite": suite,
+        "phases": phases,
+        "phases_reason": phases_reason,
+        "completeness": completeness,
+        "obligations": obligations,
+        "verdict": verdict,
+        "raw_report": {
+            "phases": _attach(report / PHASES_RECORD_FILE, out),
+            "test_scope": _attach(scope_file, out),
+            "expected_tests": expected_attachment,
+        },
+        "errors": errors,
+    }
+
+
+def fallback(env: Mapping[str, str], error: BaseException) -> dict[str, Any]:
+    """A receipt that records why the full one could not be built."""
+
+    def number(name: str) -> int:
+        try:
+            return max(1, int(env.get(name, "").strip()))
+        except ValueError:
+            return 1
+
+    repository = env.get("RECEIPT_REPOSITORY", "").strip()
+    suite = selected_suite(None, "")
+    completeness = _no_completeness("the receipt could not be built", None, None)
+    verdict = verdict_for(env)
+    obligations = obligations_for(None, suite, completeness, verdict["job_status"], [])
+    verdict["result"] = final_result(verdict["job_status"], obligations)
+    return {
+        "schema": SCHEMA,
+        "repository": repository if REPOSITORY.match(repository) else "unknown/unknown",
+        "run_id": number("GITHUB_RUN_ID"),
+        "run_attempt": number("GITHUB_RUN_ATTEMPT"),
+        "job": env.get("GITHUB_JOB", "").strip(),
+        "matrix_id": env.get("RECEIPT_MATRIX_ID", "").strip(),
+        "event": env.get("GITHUB_EVENT_NAME", "").strip(),
+        "tested_revision": None,
+        "requested_revision": _sha(env.get("RECEIPT_REVISION")),
+        "base": {"sha": None, "source": None, "reason": "receipt incomplete"},
+        "core_sha": _sha(env.get("CORE_SHA")),
+        "workflow_path": None,
+        "workflow_blob": None,
+        "class": env.get("RECEIPT_CLASS", "").strip() or None,
+        "mode": env.get("RECEIPT_CLASS_MODE", "").strip() or None,
+        "selected_suite": suite,
+        "phases": [],
+        "phases_reason": f"the receipt could not be built: {error}",
+        "completeness": completeness,
+        "obligations": obligations,
+        "verdict": verdict,
+        "raw_report": {"phases": None, "test_scope": None, "expected_tests": None},
+        "errors": [f"{type(error).__name__}: {error}"],
+    }
+
+
+# --- validation ----------------------------------------------------------------
+
+
+Rule = tuple[Callable[[Any], bool], str]
+
+
+def _nullable(value: Any, kind: type) -> bool:
+    return value is None or (isinstance(value, kind) and not isinstance(value, bool))
+
+
+def _optional_string(value: Any) -> bool:
+    return _nullable(value, str)
+
+
+def _optional_sha(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and bool(SHA.match(value)))
+
+
+def _positive_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _count(value: Any) -> bool:
+    return _int(value) is not None
+
+
+def _optional_count(value: Any) -> bool:
+    return value is None or _count(value)
+
+
+def _attachment(value: Any) -> bool:
+    return value is None or (
+        isinstance(value, dict)
+        and set(value) == {"file", "sha256", "bytes"}
+        and isinstance(value["file"], str)
+        and isinstance(value["sha256"], str)
+        and re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) is not None
+        and _count(value["bytes"])
+    )
+
+
+STRING: Rule = (lambda value: isinstance(value, str), "a string")
+OPTIONAL_STRING: Rule = (_optional_string, "a string or null")
+OPTIONAL_SHA: Rule = (_optional_sha, "a full lowercase sha or null")
+POSITIVE: Rule = (_positive_integer, "a positive integer")
+OPTIONAL_COUNT: Rule = (_optional_count, "a non-negative integer or null")
+RECEIPT_RULES: dict[str, Rule] = {
+    "schema": (lambda value: value == SCHEMA, SCHEMA),
+    "repository": (
+        lambda value: isinstance(value, str) and bool(REPOSITORY.match(value)),
+        "owner/name",
+    ),
+    "run_id": POSITIVE,
+    "run_attempt": POSITIVE,
+    "job": STRING,
+    "matrix_id": STRING,
+    "event": STRING,
+    "tested_revision": OPTIONAL_SHA,
+    "requested_revision": OPTIONAL_SHA,
+    "core_sha": OPTIONAL_SHA,
+    "workflow_path": OPTIONAL_STRING,
+    "workflow_blob": OPTIONAL_SHA,
+    "class": OPTIONAL_STRING,
+    "mode": OPTIONAL_STRING,
+    "errors": (
+        lambda value: (
+            isinstance(value, list) and all(isinstance(i, str) for i in value)
+        ),
+        "a list of strings",
+    ),
+}
+BASE_RULES: dict[str, Rule] = {
+    "sha": OPTIONAL_SHA,
+    "source": OPTIONAL_STRING,
+    "reason": OPTIONAL_STRING,
+}
+SUITE_RULES: dict[str, Rule] = {
+    "action": (lambda value: value in ACTIONS, f"one of {list(ACTIONS)}"),
+    "phase": OPTIONAL_STRING,
+    "scope_mode": OPTIONAL_STRING,
+    "selected_files": OPTIONAL_COUNT,
+    "total_files": OPTIONAL_COUNT,
+    "reason": OPTIONAL_STRING,
+}
+VERDICT_RULES: dict[str, Rule] = {
+    "result": (lambda value: value in RESULTS, f"one of {list(RESULTS)}"),
+    "job_status": OPTIONAL_STRING,
+    "repository_verification": OPTIONAL_STRING,
+    "verification_outcome": OPTIONAL_STRING,
+    "contract_mode": OPTIONAL_STRING,
+    "failure_kind": OPTIONAL_STRING,
+}
+ATTACHMENT = "null or {file, sha256, bytes}"
+RAW_RULES: dict[str, Rule] = {
+    "phases": (_attachment, ATTACHMENT),
+    "test_scope": (_attachment, ATTACHMENT),
+    "expected_tests": (_attachment, ATTACHMENT),
+}
+
+
+def _string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+STRING_LIST: Rule = (_string_list, "a list of strings")
+COMPLETENESS_RULES: dict[str, Rule] = {
+    "status": (lambda value: value in COMPLETENESS, f"one of {list(COMPLETENESS)}"),
+    "complete": (
+        lambda value: value in (True, False, "unknown"),
+        "true, false or unknown",
+    ),
+    "partial": (
+        lambda value: value is None or isinstance(value, bool),
+        "true, false or null",
+    ),
+    "declared_roots": (
+        lambda value: value is None or _string_list(value),
+        "null or a list of globs",
+    ),
+    "uncovered_roots": STRING_LIST,
+    "empty_roots": STRING_LIST,
+    "reason": OPTIONAL_STRING,
+    "phase": OPTIONAL_STRING,
+    "scope": (
+        lambda value: value is None or value in ACTIONS,
+        f"null or one of {list(ACTIONS)}",
+    ),
+    "expected": OPTIONAL_COUNT,
+    "collected": OPTIONAL_COUNT,
+    "missing": OPTIONAL_COUNT,
+    "missing_sample": (
+        lambda value: (
+            isinstance(value, list)
+            and len(value) <= MISSING_SAMPLE
+            and all(isinstance(item, str) for item in value)
+        ),
+        f"a list of at most {MISSING_SAMPLE} test ids",
+    ),
+}
+OBLIGATION_RULES: dict[str, Rule] = {
+    "id": (lambda value: value in OBLIGATIONS, f"one of {list(OBLIGATIONS)}"),
+    "status": (
+        lambda value: value in OBLIGATION_STATUSES,
+        f"one of {list(OBLIGATION_STATUSES)}",
+    ),
+    "detail": STRING,
+}
+PHASE_RULES: dict[str, Rule] = {
+    "phase": (
+        lambda value: (
+            isinstance(value, str) and PHASE_NAME.fullmatch(value) is not None
+        ),
+        "a make target name",
+    ),
+    "status": (lambda value: value in PHASE_STATUSES, f"one of {list(PHASE_STATUSES)}"),
+    "report": OPTIONAL_STRING,
+    "raw_report": (_attachment, ATTACHMENT),
+}
+KNOWN_COUNT_RULES: dict[str, Rule] = {
+    **{name: (_count, "a non-negative integer when known") for name in COUNT_FIELDS},
+    "sessions": (_count, "a non-negative integer when known"),
+    "partial": (lambda value: isinstance(value, bool), "true or false when known"),
+    "reason": OPTIONAL_STRING,
+}
+UNKNOWN_COUNT_RULES: dict[str, Rule] = {
+    **{
+        name: (lambda value: value is None, "null when unknown")
+        for name in COUNT_FIELDS
+    },
+    "partial": (lambda value: value is None, "null when unknown"),
+    "sessions": OPTIONAL_COUNT,
+    "reason": (
+        lambda value: isinstance(value, str) and bool(value),
+        "a reason when unknown",
+    ),
+}
+
+
+def _check(value: Any, rules: dict[str, Rule], label: str, problems: list[str]) -> None:
+    """``value`` must be an object with exactly the rules' keys, each valid."""
+
+    if not isinstance(value, dict) or set(value) != set(rules):
+        problems.append(f"{label} must hold exactly {sorted(rules)}")
+        return
+    for name, (valid, description) in rules.items():
+        if not valid(value[name]):
+            problems.append(f"{label}.{name} must be {description}")
+
+
+def _check_counts(counts: Any, label: str, problems: list[str]) -> None:
+    keys = {"status", *KNOWN_COUNT_RULES}
+    if not isinstance(counts, dict) or set(counts) != keys:
+        problems.append(f"{label} must hold exactly {sorted(keys)}")
+        return
+    if counts["status"] not in ("known", "unknown"):
+        problems.append(f"{label}.status must be known or unknown")
+        return
+    rules = KNOWN_COUNT_RULES if counts["status"] == "known" else UNKNOWN_COUNT_RULES
+    for name, (valid, description) in rules.items():
+        if not valid(counts[name]):
+            problems.append(f"{label}.{name} must be {description}")
+
+
+def _check_phase(entry: Any, label: str, problems: list[str]) -> bool:
+    """Check one phase entry; True when it has the right shape."""
+
+    keys = {*PHASE_RULES, "counts"}
+    if not isinstance(entry, dict) or set(entry) != keys:
+        problems.append(f"{label} must hold exactly {sorted(keys)}")
+        return False
+    for name, (valid, description) in PHASE_RULES.items():
+        if not valid(entry[name]):
+            problems.append(f"{label}.{name} must be {description}")
+    _check_counts(entry["counts"], f"{label}.counts", problems)
+    return True
+
+
+def _check_phases(phases: Any, reason: Any, problems: list[str]) -> None:
+    if not isinstance(phases, list):
+        problems.append("phases must be a list")
+        return
+    if not phases and not (isinstance(reason, str) and reason):
+        problems.append("phases_reason must say why no phase is recorded")
+    if phases and reason is not None:
+        problems.append("phases_reason must be null when phases are recorded")
+    names = [
+        entry["phase"]
+        for index, entry in enumerate(phases)
+        if _check_phase(entry, f"phases[{index}]", problems)
+    ]
+    if len(names) != len(set(names)):
+        problems.append("phases must name each phase once")
+
+
+def _check_completeness(value: Any, problems: list[str]) -> None:
+    before = len(problems)
+    _check(value, COMPLETENESS_RULES, "completeness", problems)
+    if len(problems) > before:
+        return
+    numbers = [value[name] for name in ("expected", "collected", "missing")]
+    if value["status"] == "unknown":
+        if not value["reason"] or any(number is not None for number in numbers):
+            problems.append("completeness unknown needs a reason and null counts")
+        if value["complete"] != "unknown":
+            problems.append("completeness.complete is unknown when the status is")
+        return
+    if any(number is None for number in numbers) or value["partial"] is None:
+        problems.append("completeness known needs its counts and partial")
+        return
+    if value["declared_roots"] is None:
+        problems.append("completeness known needs the declared roots")
+    if value["expected"] != value["collected"] + value["missing"]:
+        problems.append("completeness.expected must be collected + missing")
+    whole = (
+        value["missing"] == 0
+        and not value["uncovered_roots"]
+        and value["partial"] is False
+        and value["scope"] == "full"
+    )
+    if value["complete"] is not (value["status"] == "complete") or (
+        value["complete"] is True and not whole
+    ):
+        problems.append(
+            "completeness is complete exactly when nothing is missing, no declared "
+            "root is uncovered, and the run was full and not partial"
+        )
+
+
+def _check_obligations(value: Any, problems: list[str]) -> None:
+    if not isinstance(value, list) or len(value) != len(OBLIGATIONS):
+        problems.append(f"obligations must list {list(OBLIGATIONS)}")
+        return
+    for index, (row, ident) in enumerate(zip(value, OBLIGATIONS)):
+        label = f"obligations[{index}]"
+        _check(row, OBLIGATION_RULES, label, problems)
+        if isinstance(row, dict) and row.get("id") != ident:
+            problems.append(f"{label}.id must be {ident}")
+
+
+def _check_result(receipt: dict[str, Any], problems: list[str]) -> None:
+    verdict, obligations = receipt["verdict"], receipt["obligations"]
+    if not isinstance(verdict, dict) or verdict.get("result") != "pass":
+        return
+    satisfied = isinstance(obligations, list) and all(
+        isinstance(row, dict) and row.get("status") == "satisfied"
+        for row in obligations
+    )
+    complete = (
+        isinstance(receipt["completeness"], dict)
+        and receipt["completeness"].get("status") == "complete"
+    )
+    if not (satisfied and complete):
+        problems.append(
+            "verdict.result is pass only when every obligation is satisfied"
+        )
+
+
+def validate(receipt: Any) -> list[str]:
+    """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v3``."""
+
+    if not isinstance(receipt, dict):
+        return ["a receipt is a JSON object"]
+    nested = {
+        "base",
+        "selected_suite",
+        "phases",
+        "phases_reason",
+        "completeness",
+        "obligations",
+        "verdict",
+        "raw_report",
+    }
+    required = set(RECEIPT_RULES) | nested
+    if set(receipt) != required:
+        missing = sorted(required - set(receipt))
+        extra = sorted(set(receipt) - required)
+        return [f"keys differ (missing {missing}, unexpected {extra})"]
+    problems: list[str] = []
+    for name, (valid, description) in RECEIPT_RULES.items():
+        if not valid(receipt[name]):
+            problems.append(f"{name} must be {description}")
+    _check(receipt["base"], BASE_RULES, "base", problems)
+    _check(receipt["selected_suite"], SUITE_RULES, "selected_suite", problems)
+    _check_phases(receipt["phases"], receipt["phases_reason"], problems)
+    _check_completeness(receipt["completeness"], problems)
+    _check_obligations(receipt["obligations"], problems)
+    _check(receipt["verdict"], VERDICT_RULES, "verdict", problems)
+    _check(receipt["raw_report"], RAW_RULES, "raw_report", problems)
+    _check_result(receipt, problems)
+    return problems
+
+
+# --- command line --------------------------------------------------------------
+
+
+def _write(args: argparse.Namespace) -> int:
+    out = Path(args.out)
+    env = dict(os.environ)
+    try:
+        receipt = build(env, out, Path(args.core) if args.core else None)
+    except Exception as error:  # noqa: BLE001 — a receipt is always written
+        print(f"::error title=Analyze receipt::the receipt is incomplete: {error}")
+        receipt = fallback(env, error)
+    problems = validate(receipt)
+    if problems:
+        print("::error title=Analyze receipt::" + "; ".join(problems))
+        receipt = fallback(env, ReceiptError("; ".join(problems)))
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / RECEIPT_FILE).write_text(
+            json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    except OSError as error:
+        print(f"::error title=Analyze receipt::no receipt could be written: {error}")
+        return 1
+    lines = [
+        f"Analyze receipt: {receipt['repository']} run {receipt['run_id']} attempt "
+        f"{receipt['run_attempt']}, tested {receipt['tested_revision'] or 'unknown'}, "
+        f"verdict {receipt['verdict']['result']}"
+        + ("" if receipt["phases"] else f", no phases ({receipt['phases_reason']})")
+    ]
+    lines += [_phase_summary(entry) for entry in receipt["phases"]]
+    lines.append(_completeness_summary(receipt["completeness"]))
+    print("\n".join(lines))
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as stream:
+            stream.write("".join(f"- {line}\n" for line in lines))
+    return 0
+
+
+def _completeness_summary(completeness: dict[str, Any]) -> str:
+    if completeness["status"] == "unknown":
+        return f"completeness unknown: {completeness['reason']}"
+    return (
+        f"completeness {completeness['status']}: {completeness['collected']} of "
+        f"{completeness['expected']} expected test(s) collected, "
+        f"{completeness['missing']} missing"
+    )
+
+
+def _phase_summary(entry: dict[str, Any]) -> str:
+    counts = entry["counts"]
+    head = f"  phase {entry['phase']} ({entry['status']}): counts {counts['status']}"
+    if counts["status"] != "known":
+        return f"{head} ({counts['reason']})"
+    return (
+        f"{head} (collected {counts['collected']}, executed {counts['executed']}, "
+        f"passed {counts['passed']}, failed {counts['failed']}, errored "
+        f"{counts['errored']}, skipped {counts['skipped']}, deselected "
+        f"{counts['deselected']}{', partial' if counts['partial'] else ''})"
+    )
+
+
+def _validate(args: argparse.Namespace) -> int:
+    try:
+        receipt = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"::error::{args.file} unreadable: {error}")
+        return 2
+    problems = validate(receipt)
+    for problem in problems:
+        print(f"::error::{args.file}: {problem}")
+    if problems:
+        return 1
+    print(f"{args.file}: valid {SCHEMA}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    write = sub.add_parser("write", help="write this job's receipt")
+    write.add_argument("--out", required=True)
+    write.add_argument("--core", default="")
+    write.set_defaults(func=_write)
+    check = sub.add_parser("validate", help="validate a receipt")
+    check.add_argument("file")
+    check.set_defaults(func=_validate)
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
