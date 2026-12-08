@@ -684,7 +684,10 @@ def expand(text: str) -> str:
             end = index + 2
             while end < len(lines):
                 following = lines[end]
-                if following.strip() and len(following) - len(following.lstrip(" ")) <= 6:
+                if (
+                    following.strip()
+                    and len(following) - len(following.lstrip(" ")) <= 6
+                ):
                     break
                 end += 1
             while end > index + 2 and not lines[end - 1].strip():

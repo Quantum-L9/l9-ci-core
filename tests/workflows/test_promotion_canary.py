@@ -123,7 +123,6 @@ class RenderTests(unittest.TestCase):
         size = (ROOT / pc.CANARY).stat().st_size
         self.assertLessEqual(size, 460_800, f"{pc.CANARY} is {size} bytes")
 
-
     def test_the_committed_canary_is_the_render_of_org_ci(self) -> None:
         base = pc.embedded_base(self.canary)
         # The inlined security.yml is the one at org-ci.yml's pin, which the
