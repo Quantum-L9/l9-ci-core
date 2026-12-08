@@ -13,11 +13,26 @@ restricted to the passing functions. Its own report is spotless (8 collected,
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import io
+import importlib.util
 import json
+import os
+import subprocess
+import sys
+import textwrap
+import unittest
+import unittest.mock
 from pathlib import Path
 from typing import Any
 
-from tests.tools.test_analyze_receipt import WriterCase, git, session
+from tests.tools.test_analyze_receipt import WriterCase, git, receipt_tool, session
+
+expected_tests = receipt_tool.expected_tests
+ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_DIR = ROOT / ".github/actions/run-repository-verification/pytest_report"
+HAS_PYTEST = importlib.util.find_spec("pytest") is not None
 
 MODULES = 8
 
@@ -29,7 +44,7 @@ def commit(workspace: Path, files: dict[str, str]) -> str:
         path.write_text(text, encoding="utf-8")
     git(workspace, "add", ".")
     git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
-        "-m", "tests")  # fmt: skip
+        "--allow-empty", "-m", "tests")  # fmt: skip
     return git(workspace, "rev-parse", "HEAD")
 
 
@@ -76,3 +91,420 @@ class WitnessTests(WriterCase):
             sorted(f"tests/test_m{index}.py::test_fail" for index in range(MODULES)),
             completeness["missing_sample"],
         )
+
+
+class CompletenessCase(WriterCase):
+    """A committed tree and a test-phase report naming the collected ids."""
+
+    def run_with(
+        self,
+        files: dict[str, str],
+        items: list[str],
+        *,
+        rootdir: Path | None = None,
+        scope: dict[str, Any] | None = None,
+        **overrides: str,
+    ) -> dict[str, Any]:
+        self.head = commit(self.workspace, files)
+        line = session(selected=len(items), passed=len(items), items=items,
+                       rootdir=str(rootdir or self.workspace))  # fmt: skip
+        self.write_report([line], scope)
+        env = {"RECEIPT_REVISION": self.head, "GITHUB_SHA": self.head, **overrides}
+        return self.build(**env)
+
+    def fresh(self, files: dict[str, str]) -> tuple[Path, str]:
+        """A new repository holding only ``files``."""
+        self.repositories = getattr(self, "repositories", 0) + 1
+        repository = self.temp / f"repo{self.repositories}"
+        repository.mkdir()
+        git(repository, "init", "-q")
+        return repository, commit(repository, files)
+
+    def expected(self, files: dict[str, str], root: str = "") -> set[str]:
+        repository, head = self.fresh(files)
+        return set(expected_tests.derive(repository, head, root=root).tests)
+
+
+class CompleteRunTests(CompletenessCase):
+    def test_a_whole_collection_passes_with_every_obligation(self) -> None:
+        files = eight_modules()
+        everything = passing_ids() + [i.replace("pass", "fail") for i in passing_ids()]
+        receipt = self.run_with(files, everything)
+        self.assertEqual("pass", receipt["verdict"]["result"])
+        self.assertEqual(
+            ("complete", 16, 16, 0),
+            tuple(receipt["completeness"][k] for k in ("status", "expected", "collected", "missing")),
+        )  # fmt: skip
+        self.assertEqual(
+            {"satisfied"}, {row["status"] for row in receipt["obligations"]}
+        )
+        attached = json.loads((self.out / "expected-tests.json").read_text())
+        self.assertEqual(self.head, attached["revision"])
+        self.assertEqual(16, len(attached["tests"]))
+        self.assertEqual([], attached["missing"])
+        self.assertEqual(
+            "expected-tests.json", receipt["raw_report"]["expected_tests"]["file"]
+        )
+
+    def test_the_write_summary_names_the_completeness(self) -> None:
+        self.head = commit(self.workspace, eight_modules())
+        self.write_report([session(selected=8, passed=8, items=passing_ids(),
+                                   rootdir=str(self.workspace))])  # fmt: skip
+        env = self.env(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head)
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt_tool.main(
+                    ["write", "--out", str(self.out), "--core", str(self.core)]
+                )
+        self.assertEqual(0, code)
+        self.assertIn(
+            "completeness incomplete: 8 of 16 expected test(s) collected, 8 missing",
+            out.getvalue(),
+        )
+        self.assertIn("verdict incomplete", out.getvalue())
+
+    def test_parametrized_items_count_as_their_test(self) -> None:
+        files = {
+            "tests/test_p.py": "import pytest\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_x(x):\n    pass\n"
+        }
+        receipt = self.run_with(
+            files, ["tests/test_p.py::test_x[1]", "tests/test_p.py::test_x[2]"]
+        )
+        self.assertEqual("complete", receipt["completeness"]["status"])
+
+    def test_extra_collected_items_do_not_hide_a_missing_test(self) -> None:
+        receipt = self.run_with(
+            {"tests/test_a.py": "def test_a():\n    pass\n\ndef test_b():\n    pass\n"},
+            ["tests/test_a.py::test_a", "tests/test_a.py::test_doc[extra]"],
+        )
+        self.assertEqual(
+            ["tests/test_a.py::test_b"], receipt["completeness"]["missing_sample"]
+        )
+
+    def test_a_failed_job_is_fail_whatever_the_completeness(self) -> None:
+        receipt = self.run_with(
+            eight_modules(), passing_ids(), RECEIPT_JOB_STATUS="failure"
+        )
+        self.assertEqual("fail", receipt["verdict"]["result"])
+        cancelled = self.build(RECEIPT_JOB_STATUS="cancelled", RECEIPT_REVISION=self.head,
+                               GITHUB_SHA=self.head)  # fmt: skip
+        self.assertEqual("cancelled", cancelled["verdict"]["result"])
+
+    def test_the_missing_sample_is_bounded(self) -> None:
+        body = "".join(f"def test_{n}():\n    pass\n\n" for n in range(70))
+        receipt = self.run_with(
+            {"tests/test_many.py": body}, ["tests/test_many.py::test_0"]
+        )
+        self.assertEqual((69, 50), (receipt["completeness"]["missing"], len(receipt["completeness"]["missing_sample"])))  # fmt: skip
+
+
+class ScopeTests(CompletenessCase):
+    def scoped(self, paths: Any) -> dict[str, Any]:
+        return {"phase": "test", "action": "scoped", "scope_mode": "on", "reason": "r",
+                "selected_files": 1, "selected_paths": paths, "total_files": 8,
+                "report": "plugin", "phase_status": "pass"}  # fmt: skip
+
+    def test_a_scoped_run_is_held_to_its_selected_files_only(self) -> None:
+        both = ["tests/test_m0.py::test_pass", "tests/test_m0.py::test_fail"]
+        receipt = self.run_with(
+            eight_modules(), both, scope=self.scoped(["tests/test_m0.py"])
+        )
+        self.assertEqual(("complete", 2), (receipt["completeness"]["status"], receipt["completeness"]["expected"]))  # fmt: skip
+        self.assertEqual("pass", receipt["verdict"]["result"])
+
+    def test_a_scoped_run_still_names_a_restricted_file(self) -> None:
+        receipt = self.run_with(eight_modules(), ["tests/test_m0.py::test_pass"],
+                                scope=self.scoped(["tests/test_m0.py"]))  # fmt: skip
+        self.assertEqual(
+            ["tests/test_m0.py::test_fail"], receipt["completeness"]["missing_sample"]
+        )
+
+    def test_a_scoped_run_without_its_file_list_is_unknown(self) -> None:
+        receipt = self.run_with(eight_modules(), passing_ids(), scope=self.scoped(None))
+        self.assertEqual("unknown", receipt["completeness"]["status"])
+        self.assertIn(
+            "no list of selected test files", receipt["completeness"]["reason"]
+        )
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+
+    def test_a_scope_that_selects_nothing_is_vacuously_complete(self) -> None:
+        scope = {**self.scoped([]), "action": "none", "selected_files": 0}
+        receipt = self.run_with(eight_modules(), [], scope=scope)
+        self.assertEqual(("complete", 0), (receipt["completeness"]["status"], receipt["completeness"]["expected"]))  # fmt: skip
+
+
+class UnknownCompletenessTests(CompletenessCase):
+    def assertUnknown(self, receipt: dict[str, Any], fragment: str) -> None:
+        self.assertEqual("unknown", receipt["completeness"]["status"])
+        self.assertIn(fragment, receipt["completeness"]["reason"])
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+        self.assertIsNone(receipt["raw_report"]["expected_tests"])
+
+    def test_a_rootdir_outside_the_workspace_is_unknown(self) -> None:
+        receipt = self.run_with(eight_modules(), passing_ids(), rootdir=self.temp)
+        self.assertUnknown(receipt, "outside the workspace")
+
+    def test_sessions_with_different_rootdirs_are_unknown(self) -> None:
+        self.head = commit(self.workspace, eight_modules())
+        self.write_report([session(items=[], rootdir=str(self.workspace)),
+                           session(items=[], rootdir=str(self.workspace / "tests"))])  # fmt: skip
+        self.assertUnknown(
+            self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head),
+            "one pytest rootdir",
+        )
+
+    def test_a_test_file_that_does_not_parse_is_unknown(self) -> None:
+        receipt = self.run_with({"tests/test_bad.py": "def test_x(:\n"}, [])
+        self.assertUnknown(receipt, "does not parse")
+
+    def test_a_revision_with_no_test_is_unknown_not_complete(self) -> None:
+        receipt = self.run_with({"src/app.py": "X = 1\n"}, ["src/app.py::doc"])
+        self.assertUnknown(receipt, "defines no test")
+
+    def test_no_tested_revision_is_unknown(self) -> None:
+        self.write_report([session(items=[], rootdir=str(self.workspace))])
+        broken = self.temp / "not-a-repo"
+        broken.mkdir()
+        self.assertUnknown(
+            self.build(RECEIPT_WORKSPACE=str(broken)), "no tested revision"
+        )
+
+    def test_a_test_phase_with_no_report_is_unknown(self) -> None:
+        self.head = commit(self.workspace, eight_modules())
+        self.write_scope({"phase": "test", "action": "full", "scope_mode": "off", "reason": "",
+                          "selected_files": None, "total_files": None, "report": "plugin",
+                          "phase_status": "pass"})  # fmt: skip
+        self.assertUnknown(
+            self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head),
+            "no structured report",
+        )
+
+    def test_a_report_with_no_controlling_session_is_unknown(self) -> None:
+        self.head = commit(self.workspace, eight_modules())
+        self.write_report(
+            [session(role="worker", items=[], rootdir=str(self.workspace))]
+        )
+        self.assertUnknown(
+            self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head),
+            "no controlling session",
+        )
+
+
+class DerivationTests(CompletenessCase):
+    def test_pytest_and_unittest_shapes(self) -> None:
+        source = textwrap.dedent(
+            """
+            import unittest
+            import pytest
+
+            def test_function(): pass
+            async def test_async(): pass
+            def helper(): pass
+
+            @pytest.fixture
+            def test_fixture(): pass
+
+            def test_off(): pass
+            test_off.__test__ = False
+
+            class TestPlain:
+                def test_method(self): pass
+                def helper(self): pass
+                class TestInner:
+                    def test_deep(self): pass
+
+            class TestWithInit:
+                def __init__(self): pass
+                def test_never(self): pass
+
+            class TestTurnedOff:
+                __test__ = False
+                def test_never(self): pass
+
+            class Cases(unittest.TestCase):
+                def test_case(self): pass
+
+            class MoreCases(Cases):
+                def test_more(self): pass
+
+            class NotATest:
+                def test_never(self): pass
+            """
+        )
+        self.assertEqual(
+            {
+                "tests/test_shapes.py::test_function",
+                "tests/test_shapes.py::test_async",
+                "tests/test_shapes.py::TestPlain::test_method",
+                "tests/test_shapes.py::TestPlain::TestInner::test_deep",
+                "tests/test_shapes.py::Cases::test_case",
+                "tests/test_shapes.py::MoreCases::test_more",
+            },
+            self.expected({"tests/test_shapes.py": source}),
+        )
+
+    def test_a_module_turned_off_defines_nothing(self) -> None:
+        files = {"tests/test_off.py": "__test__ = False\n\ndef test_x():\n    pass\n"}
+        self.assertEqual(set(), self.expected(files))
+
+    def test_default_files_and_norecursedirs(self) -> None:
+        body = "def test_x():\n    pass\n"
+        files = {"a/test_one.py": body, "b/two_test.py": body, "c/check.py": body,
+                 "venv/test_venv.py": body, ".hidden/test_h.py": body,
+                 "build/test_b.py": body, "c/test_data.txt": body}  # fmt: skip
+        self.assertEqual(
+            {"a/test_one.py::test_x", "b/two_test.py::test_x"}, self.expected(files)
+        )
+
+    def test_pyproject_options(self) -> None:
+        body = "def check_x():\n    pass\n\ndef test_y():\n    pass\n"
+        files = {
+            "pyproject.toml": textwrap.dedent(
+                """
+                [tool.pytest.ini_options]
+                testpaths = ["suite"]
+                python_files = ["check_*.py"]
+                python_functions = ["check_"]
+                """
+            ),
+            "suite/check_a.py": body,
+            "other/check_b.py": body,
+            "suite/test_c.py": body,
+        }
+        self.assertEqual({"suite/check_a.py::check_x"}, self.expected(files))
+
+    def test_pytest_ini_wins_and_globs_are_honoured(self) -> None:
+        body = "class CheckThing:\n    def test_a(self):\n        pass\n"
+        files = {
+            "pytest.ini": "[pytest]\npython_classes = Check*\ntestpaths = pkg*/tests\n",
+            "pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['nowhere']\n",
+            "pkg1/tests/test_a.py": body,
+            "other/tests/test_b.py": body,
+        }
+        self.assertEqual(
+            {"pkg1/tests/test_a.py::CheckThing::test_a"}, self.expected(files)
+        )
+
+    def test_setup_cfg_and_tox_ini(self) -> None:
+        body = "def test_x():\n    pass\n"
+        files = {"setup.cfg": "[metadata]\nname = x\n", "tox.ini": "[pytest]\ntestpaths = t\n",
+                 "t/test_a.py": body, "u/test_b.py": body}  # fmt: skip
+        self.assertEqual({"t/test_a.py::test_x"}, self.expected(files))
+        files["setup.cfg"] = "[tool:pytest]\ntestpaths = u\n"
+        del files["tox.ini"]
+        self.assertEqual({"u/test_b.py::test_x"}, self.expected(files))
+
+    def test_native_pytest_toml_table(self) -> None:
+        files = {"pyproject.toml": "[tool.pytest]\ntestpaths = ['t']\n",
+                 "t/test_a.py": "def test_x():\n    pass\n",
+                 "u/test_b.py": "def test_x():\n    pass\n"}  # fmt: skip
+        self.assertEqual({"t/test_a.py::test_x"}, self.expected(files))
+
+    def test_a_rootdir_below_the_workspace(self) -> None:
+        files = {"svc/pytest.ini": "[pytest]\ntestpaths = tests\n",
+                 "svc/tests/test_a.py": "def test_x():\n    pass\n",
+                 "tests/test_root.py": "def test_y():\n    pass\n"}  # fmt: skip
+        self.assertEqual({"tests/test_a.py::test_x"}, self.expected(files, root="svc"))
+        receipt = self.run_with(
+            files, ["tests/test_a.py::test_x"], rootdir=self.workspace / "svc"
+        )
+        self.assertEqual("complete", receipt["completeness"]["status"])
+
+    def test_only_the_committed_tree_is_read(self) -> None:
+        head = commit(self.workspace, {"tests/test_a.py": "def test_x():\n    pass\n"})
+        (self.workspace / "tests/test_b.py").write_text("def test_y():\n    pass\n")
+        self.assertEqual({"tests/test_a.py::test_x"},
+                         set(expected_tests.derive(self.workspace, head).tests))  # fmt: skip
+
+    def test_unreadable_configuration_cannot_be_derived(self) -> None:
+        for files, fragment in (
+            ({"pyproject.toml": "[tool.pytest.ini_options\n"}, "not valid TOML"),
+            ({"pytest.ini": "no section header\n"}, "not readable"),
+            ({"pyproject.toml": "[tool]\npytest = 1\n"}, "not a table"),
+            ({"pytest.ini": "[pytest]\n", "pyproject.toml": ""}, None),
+        ):
+            with self.subTest(fragment=fragment):
+                repository, head = self.fresh(files)
+                if fragment is None:
+                    expected_tests.derive(repository, head)
+                    continue
+                with self.assertRaisesRegex(expected_tests.DerivationError, fragment):
+                    expected_tests.derive(repository, head)
+
+    def test_an_unknown_revision_cannot_be_derived(self) -> None:
+        with self.assertRaises(expected_tests.DerivationError):
+            expected_tests.derive(self.workspace, "f" * 40)
+
+    def test_identity_drops_only_the_parametrization(self) -> None:
+        self.assertEqual("a.py::T::t", expected_tests.identity("a.py::T::t[x-[y]]"))
+        self.assertEqual("a.py::t", expected_tests.identity("a.py::t"))
+
+
+class ValidatorTests(CompletenessCase):
+    def receipt(self) -> dict[str, Any]:
+        everything = passing_ids() + [i.replace("pass", "fail") for i in passing_ids()]
+        return self.run_with(eight_modules(), everything)
+
+    def test_a_pass_that_is_not_complete_is_invalid(self) -> None:
+        receipt = self.receipt()
+        for mutate, fragment in (
+            (lambda r: r["obligations"][3].update(status="unknown"), "pass only when"),
+            (lambda r: r["completeness"].update(status="incomplete", missing=1, collected=15), "pass only when"),
+            (lambda r: r["completeness"].update(missing=3), "collected + missing"),
+            (lambda r: r["completeness"].update(status="unknown"), "unknown needs"),
+            (lambda r: r["completeness"].update(expected=None), "known needs"),
+            (lambda r: r["completeness"].update(status="complete", missing=1, collected=15), "exactly when"),
+            (lambda r: r["obligations"].pop(), "obligations must list"),
+            (lambda r: r["obligations"][0].update(id="tests_passed"), "id must be revision_bound"),
+            (lambda r: r["completeness"].update(missing_sample=[1]), "missing_sample"),
+        ):  # fmt: skip
+            with self.subTest(fragment=fragment):
+                broken = copy.deepcopy(receipt)
+                mutate(broken)
+                self.assertTrue(
+                    any(
+                        fragment in problem for problem in receipt_tool.validate(broken)
+                    ),
+                    receipt_tool.validate(broken),
+                )
+
+    def test_the_schema_refuses_a_pass_with_an_unsatisfied_obligation(self) -> None:
+        import jsonschema
+
+        from tests.tools.test_analyze_receipt import SCHEMA
+
+        broken = copy.deepcopy(self.receipt())
+        broken["obligations"][4]["status"] = "unknown"
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(broken, SCHEMA)
+
+
+# Exception (rules/95): the end-to-end witness needs real pytest, which Core's CI
+# interpreter does not install (requirements-ci.txt); WitnessTests above prove
+# the same counterexample there from the report shape the plugin writes. This
+# class runs wherever pytest exists. Removal trigger: pytest in Core's CI lock.
+@unittest.skipUnless(HAS_PYTEST, "pytest is not installed in this interpreter")
+class RealPytestWitnessTests(CompletenessCase):
+    def test_real_pytest_restricted_to_passing_tests_is_rejected(self) -> None:
+        self.head = commit(self.workspace, eight_modules())
+        sessions = self.report / receipt_tool.phase_report_file("test")
+        env = {**os.environ, "PYTEST_PLUGINS": "l9_analyze_report",
+               "PYTHONPATH": str(PLUGIN_DIR), "L9_ANALYZE_REPORT": str(sessions)}  # fmt: skip
+        env.pop("L9_ANALYZE_REPORT_OWNER", None)
+        env.pop("PYTEST_ADDOPTS", None)
+        completed = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *passing_ids()],
+            cwd=self.workspace, env=env, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.write_scope({"phase": "test", "action": "full", "scope_mode": "off", "reason": "",
+                          "selected_files": None, "total_files": None, "report": "plugin",
+                          "phase_status": "pass"})  # fmt: skip
+        receipt = self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head)
+        counts = receipt["phases"][-1]["counts"]
+        self.assertEqual(
+            (8, 8, 0), (counts["executed"], counts["passed"], counts["deselected"])
+        )
+        self.assertEqual(("incomplete", 8), (receipt["completeness"]["status"], receipt["completeness"]["missing"]))  # fmt: skip
+        self.assertEqual("incomplete", receipt["verdict"]["result"])

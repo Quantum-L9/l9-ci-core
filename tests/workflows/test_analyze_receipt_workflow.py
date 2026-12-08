@@ -1,9 +1,10 @@
 """CORE-RECEIPT (l9-ci-core#447): every Analyze job uploads its receipt.
 
-The `analyze` job of org-ci.yml ends with exactly two receipt steps: the writer
-(Core's tools/analyze_receipt.py, fetched at `github.workflow_sha`) and a
-pinned actions/upload-artifact. Both run on success and on failure
-(`if: always()`) and fail closed, as every Core step does. The artifact name embeds the run id, the run attempt and
+The `analyze` job of org-ci.yml ends with exactly three receipt steps: the
+writer (Core's tools/analyze_receipt.py, fetched at `github.workflow_sha`), a
+pinned actions/upload-artifact, and a check that the upload named an artifact
+(a run without its receipt artifact never ends green). All run on success and
+on failure (`if: always()`) and fail closed, as every Core step does. The artifact name embeds the run id, the run attempt and
 the matrix id, so it is deterministic per job and attempt and the promotion
 canary's legs, which share one run, never collide.
 """
@@ -34,17 +35,19 @@ def analyze_steps() -> list[dict]:
 class AnalyzeReceiptWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.steps = analyze_steps()
-        self.write, self.upload = self.steps[-2:]
+        self.write, self.upload, self.confirm = self.steps[-3:]
 
     def test_the_receipt_steps_end_the_analyze_job(self) -> None:
         self.assertEqual("receipt", self.write.get("id"))
         self.assertEqual("Write the Analyze receipt", self.write["name"])
         self.assertEqual("Upload the Analyze receipt", self.upload["name"])
+        self.assertEqual("receipt_upload", self.upload.get("id"))
+        self.assertEqual("Confirm the Analyze receipt artifact", self.confirm["name"])
         uploads = [s for s in self.steps if "upload-artifact" in str(s.get("uses", ""))]
         self.assertEqual([self.upload], uploads)
 
     def test_both_always_run_and_fail_closed(self) -> None:
-        for step in (self.write, self.upload):
+        for step in (self.write, self.upload, self.confirm):
             with self.subTest(step=step["name"]):
                 self.assertEqual("always()", str(step["if"]))
                 # Fail closed (tests/workflows/test_workflow_integrity_clean.py):
@@ -79,6 +82,21 @@ class AnalyzeReceiptWorkflowTests(unittest.TestCase):
             exits, len(re.findall(r"::error title=Analyze receipt::", run))
         )
 
+    def test_a_missing_artifact_fails_the_job(self) -> None:
+        # .github run 47999410778 emitted no artifact; a run like that is red.
+        env = self.confirm["env"]
+        self.assertEqual(
+            "${{ steps.receipt_upload.outputs.artifact-id }}",
+            env["RECEIPT_ARTIFACT_ID"],
+        )
+        run = self.confirm["run"]
+        self.assertIn('if [ -z "${RECEIPT_ARTIFACT_ID}" ]; then', run)
+        self.assertEqual(
+            run.count("exit 1"),
+            len(re.findall(r"::error title=Analyze receipt::", run)),
+        )
+        self.assertEqual(1, run.count("exit 1"))
+
     def test_the_writer_reads_no_log(self) -> None:
         self.assertNotIn("GITHUB_STEP_SUMMARY", self.write["run"])
         self.assertNotIn("tail", self.write["run"])
@@ -106,6 +124,7 @@ class CanaryReceiptTests(unittest.TestCase):
                     s for s in steps if s.get("name") == "Upload the Analyze receipt"
                 )
                 self.assertEqual(NAME, upload["with"]["name"])
+                self.assertIn("Confirm the Analyze receipt artifact", names)
                 runtime = next(s for s in steps if s.get("id") == "runtime")
                 self.assertIn("canary-", runtime["env"]["INPUT_MATRIX_ID"])
 

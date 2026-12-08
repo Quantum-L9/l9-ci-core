@@ -96,7 +96,8 @@ DRIVER = textwrap.dedent(
     call("pytest_configure", config=config)
     call("pytest_deselected", items=[object()] * spec["deselected"])
     nodeids = sorted({nodeid for nodeid, _when, _outcome in spec["reports"]})
-    call("pytest_collection_finish", session=types.SimpleNamespace(items=nodeids))
+    call("pytest_collection_finish", session=types.SimpleNamespace(
+        items=[types.SimpleNamespace(nodeid=nodeid) for nodeid in nodeids]))
     failed = False
     for nodeid, when, outcome in spec["reports"]:
         failed = failed or outcome == "failed"
@@ -117,6 +118,11 @@ REPORTS = [
     ["t::e", "call", "passed"],
     ["t::e", "teardown", "failed"],
 ]
+
+
+def item(nodeid: str) -> Any:
+    """A collected pytest item: the plugin reads only its node id."""
+    return types.SimpleNamespace(nodeid=nodeid)
 
 
 def report(nodeid: str, when: str, outcome: str) -> Any:
@@ -172,7 +178,7 @@ class PluginHookTests(unittest.TestCase):
         self.configure()
         plugin.pytest_deselected(items=[1, 2])
         plugin.pytest_collection_finish(
-            session=types.SimpleNamespace(items=list("abcde"))
+            session=types.SimpleNamespace(items=[item(name) for name in "abcde"])
         )
         plugin.pytest_collectreport(report=report("t", "collect", "failed"))
         for nodeid, when, outcome in REPORTS:
@@ -185,6 +191,8 @@ class PluginHookTests(unittest.TestCase):
             {k: line[k] for k in ("role", "selected", "deselected", "passed", "failed",
                                   "errored", "skipped", "collection_errors", "exitstatus", "xdist")},
         )  # fmt: skip
+        self.assertEqual(list("abcde"), line["items"])
+        self.assertEqual("l9.analyze-pytest-session/v2", line["schema"])
         counts = writer.summarise(self.lines(), "full")
         self.assertEqual(
             (7, 5, 3), (counts["collected"], counts["executed"], counts["errored"])
@@ -210,7 +218,9 @@ class PluginHookTests(unittest.TestCase):
     def test_an_xdist_worker_records_its_selection_only(self) -> None:
         self.configure(workerinput={"testrunuid": "u1"})
         plugin.pytest_deselected(items=[1, 2, 3])
-        plugin.pytest_collection_finish(session=types.SimpleNamespace(items=[1]))
+        plugin.pytest_collection_finish(
+            session=types.SimpleNamespace(items=[item("a")])
+        )
         plugin.pytest_runtest_logreport(report=report("t::a", "call", "passed"))
         plugin.pytest_sessionfinish(exitstatus=0)
         [line] = self.lines()
@@ -230,6 +240,8 @@ class PluginHookTests(unittest.TestCase):
         plugin.pytest_sessionfinish(exitstatus=0)
         [line] = self.lines()
         self.assertEqual((True, 2, "u2", None), (line["xdist"], line["selected"], line["testrunuid"], line["deselected"]))  # fmt: skip
+        # The controller collects nothing itself: the identities are the workers'.
+        self.assertEqual(["a", "b"], line["items"])
 
     def test_a_write_error_never_fails_the_session(self) -> None:
         os.environ[plugin.REPORT_ENV] = str(self.path.parent / "missing" / "x.jsonl")
@@ -404,6 +416,25 @@ class ScopeRecordTests(unittest.TestCase):
         self.assertEqual("off", record["scope_mode"])
         self.assertIn("push", str(record["reason"]))
 
+    def test_plan_records_the_scoped_files(self) -> None:
+        # The receipt holds a scoped run to exactly the files the scope chose.
+        record: dict[str, object] = {}
+        decision = {"mode": "scoped", "reason": "r", "selected": ["tests/test_b.py",
+                    "tests/test_a.py"], "total": 9, "argsfile": ""}  # fmt: skip
+        with (
+            unittest.mock.patch.object(runner, "test_scope_mode", return_value="on"),
+            unittest.mock.patch.object(
+                runner, "compute_test_scope", return_value=decision
+            ),
+            unittest.mock.patch.object(runner, "scope_base", return_value="b" * 40),
+        ):
+            runner.plan_test_scope(Path("."), "Quantum-L9/Consumer",
+                                   {"GITHUB_EVENT_NAME": "pull_request"}, record)  # fmt: skip
+        self.assertEqual(
+            ["tests/test_a.py", "tests/test_b.py"], record["selected_paths"]
+        )
+        self.assertEqual((2, 9), (record["selected_files"], record["total_files"]))
+
     def test_plan_without_a_record_behaves_as_before(self) -> None:
         self.assertEqual(
             ("full", ""),
@@ -470,6 +501,11 @@ class RealPytestTests(ReportedPhaseCase):
         record, error = self.run_phase(argv)
         self.assertIsInstance(error, runner.PhaseError)
         [line] = recorded_sessions(self.report)  # the nested pytest added no line
+        # The identities of the selected items, relative to pytest's rootdir.
+        self.assertIn("test_suite.py::test_passes", line["items"])
+        self.assertNotIn("test_suite.py::test_deselected", line["items"])
+        self.assertEqual(len(line["items"]), line["selected"])
+        self.assertEqual(self.workspace.resolve(), Path(line["rootdir"]).resolve())
         self.assertEqual(
             (5, 1, 2, 1, 1, 1),
             tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")),

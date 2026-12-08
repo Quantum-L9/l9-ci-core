@@ -1347,6 +1347,7 @@ def plan_test_scope(
             "action": "full",
             "reason": "",
             "selected_files": None,
+            "selected_paths": None,
             "total_files": None,
         }
     )
@@ -1371,6 +1372,9 @@ def plan_test_scope(
     total = decision.get("total") or 0
     count = len(selected) if isinstance(selected, list) else 0
     record.update({"reason": reason, "selected_files": count, "total_files": total})
+    if isinstance(selected, list) and all(isinstance(path, str) for path in selected):
+        # The receipt restricts the expected test set to exactly these files.
+        record["selected_paths"] = sorted(selected)
     if action == "scoped":
         argsfile = str(decision.get("argsfile") or "")
         if not argsfile or not Path(argsfile).is_file():

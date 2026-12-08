@@ -201,7 +201,11 @@ class CountsTests(WriterCase):
             {name: counts[name] for name in receipt_tool.COUNT_FIELDS},
         )  # fmt: skip
         self.assertFalse(counts["partial"])
-        self.assertEqual("pass", receipt["verdict"]["result"])
+        # Clean counts are not completeness: this report names no test
+        # identities, so the receipt cannot prove the collection was whole.
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertEqual("unknown", receipt["completeness"]["status"])
+        self.assertIn("no test identities", receipt["completeness"]["reason"])
         self.assertEqual("full", receipt["selected_suite"]["action"])
         self.assertEqual(self.head, receipt["tested_revision"])
         self.assertEqual("b" * 40, receipt["base"]["sha"])
@@ -325,7 +329,8 @@ class UnknownCountsTests(WriterCase):
         self.assertEqual([], receipt["phases"])
         self.assertIn("no phase record", receipt["phases_reason"])
         self.assertEqual("unknown", receipt["selected_suite"]["action"])
-        self.assertEqual("pass", receipt["verdict"]["result"])
+        self.assertEqual("success", receipt["verdict"]["job_status"])
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
         self.assertIsNone(receipt["raw_report"]["phases"])
 
     def test_a_phase_that_ran_no_pytest_is_unknown(self) -> None:
@@ -354,7 +359,7 @@ class UnknownCountsTests(WriterCase):
 
     def test_a_line_of_another_schema_is_unknown(self) -> None:
         self.write_report([{"schema": "other", "role": "session"}])
-        self.assertUnknown(self.build(), "is not l9.analyze-pytest-session/v1")
+        self.assertUnknown(self.build(), "is not one of")
 
     def test_skipped_verification_is_not_run(self) -> None:
         receipt = self.build(RECEIPT_VERIFY_OUTCOME="skipped", RECEIPT_VERIFY_STATUS="")
@@ -535,6 +540,7 @@ class InProcessCommandLineTests(WriterCase):
         self.assertEqual(0, code)
         self.assertIn("collected 5", out)
         self.assertIn("partial", out)
+        self.assertIn("completeness unknown: the report names no test identities", out)
         self.assertIn("Analyze receipt:", summary.read_text())
         jsonschema.validate(self.receipt(), SCHEMA)
 

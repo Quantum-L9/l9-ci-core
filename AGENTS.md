@@ -2555,10 +2555,11 @@ whose compact canary this render needs.
 
 ## 64. Every Analyze job uploads a receipt (2026-12-08) — campaign ci-core-analyze-01 CORE-RECEIPT, #447
 
-`Analyze (central Core)` ends with `Write the Analyze receipt` and `Upload the
-Analyze receipt`. Both run with `if: always()` and fail closed. They upload
+`Analyze (central Core)` ends with `Write the Analyze receipt`, `Upload the
+Analyze receipt` and `Confirm the Analyze receipt artifact`. All three run with
+`if: always()` and fail closed. They upload
 `l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>`, which holds
-`l9.core-analyze-receipt/v2` (`.l9/core-analyze-receipt.schema.json`,
+`l9.core-analyze-receipt/v3` (`.l9/core-analyze-receipt.schema.json`,
 `tools/analyze_receipt.py`) and the raw report. Consumer: Quantum-L9/.github#333
 (D7). Details are in `docs/analyze-receipt.md`.
 
@@ -2570,8 +2571,16 @@ Analyze receipt`. Both run with `if: always()` and fail closed. They upload
   phase's scope decision goes to `test-scope.json`. A phase without a
   structured report, for example a `unittest` run, is listed with counts
   `unknown` and the reason, never left out.
+- **Collection completeness** (CTO REMEDIATE 449): the receipt compares the
+  test ids the test phase collected with the set `tools/expected_tests.py`
+  derives from the git tree at the tested revision, restricted to the selected
+  scope. Missing tests make it `incomplete`; whatever cannot be derived is
+  `unknown`. `verdict.result` is `pass` only when every obligation
+  (`revision_bound`, `scope_recorded`, `expected_derived`,
+  `collection_complete`, `tests_passed`) is satisfied. The job fails when the
+  upload names no receipt artifact.
 - **Unchanged:**
-  - no option a phase runs with, and no verdict, budget or scope rule;
+  - no option a phase runs with, and no budget or scope rule;
   - the expense judge;
   - the required check's name;
   - which checks are required.

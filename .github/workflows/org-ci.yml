@@ -3267,10 +3267,13 @@ jobs:
       # revision, suite and counts it tested without its log. It runs last and
       # always, success or failure. Counts come only from the structured pytest
       # report run-repository-verification writes in RUNNER_TEMP; without one
-      # they are `unknown` with the reason. The writer always writes a receipt
-      # and exits 0; the step fails (closed, with ::error) only when Core at
-      # the workflow's revision cannot be fetched, which the expense judge
-      # needs as well, and the upload fails the job only when GitHub refuses it.
+      # they are `unknown` with the reason. Collection completeness compares the
+      # tests the run collected with those the tested revision defines (read
+      # from git, never from the report); the receipt passes only when every
+      # expected test was collected. The writer always writes a receipt and
+      # exits 0; the step fails (closed, with ::error) only when Core at the
+      # workflow's revision cannot be fetched, which the expense judge needs as
+      # well. The job fails when the upload names no artifact.
       - id: receipt
         name: Write the Analyze receipt
         if: always()
@@ -3315,7 +3318,8 @@ jobs:
           git -C "${core}" checkout -q --detach FETCH_HEAD
           python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
 
-      - name: Upload the Analyze receipt
+      - id: receipt_upload
+        name: Upload the Analyze receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -3327,3 +3331,19 @@ jobs:
           if-no-files-found: error
           # The longest GitHub keeps an artifact (docs/analyze-receipt.md).
           retention-days: 90
+
+      # A run without its receipt artifact cannot be bound to what it tested,
+      # so it never ends green: the upload's own output names the artifact,
+      # and an empty one (the write or the upload did not happen) fails here.
+      - name: Confirm the Analyze receipt artifact
+        if: always()
+        env:
+          RECEIPT_ARTIFACT_ID: ${{ steps.receipt_upload.outputs.artifact-id }}
+          RECEIPT_ARTIFACT_DIGEST: ${{ steps.receipt_upload.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RECEIPT_ARTIFACT_ID}" ]; then
+            echo "::error title=Analyze receipt::no receipt artifact was uploaded; this run is not bound to what it tested" >&2
+            exit 1
+          fi
+          echo "Analyze receipt artifact ${RECEIPT_ARTIFACT_ID} sha256:${RECEIPT_ARTIFACT_DIGEST}"

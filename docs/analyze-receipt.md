@@ -2,7 +2,9 @@
 
 Every job of the required check (`.l9/org-runtime-contract.yaml`
 `entrypoint.required_check`, org-ci.yml's `analyze` job) uploads one machine-readable receipt. It
-binds the run to the revision, suite and per-phase test counts it judged, so a consumer
+binds the run to the revision, suite and per-phase test counts it judged, and
+proves that the run collected every test the tested revision defines in the
+selected scope, so a consumer
 (Foundation's D7 admission closure, Quantum-L9/.github#333) does not have to
 read the job log. Logs expire, and they echo `REVISION` and `CORE_SHA` once per
 env block, so a log is not a single unambiguous record.
@@ -15,8 +17,10 @@ env block, so a log is not a single unambiguous record.
      `check`, `test` or `test-fast`), each with its status (`pass`, `fail`,
      `not_run`) and report state. A phase after a failing one stays `not_run`.
    - **`pytest-sessions-<phase>.jsonl`**: one line per pytest session of that
-     phase (`l9.analyze-pytest-session/v1`), from the `l9_analyze_report`
+     phase (`l9.analyze-pytest-session/v2`), from the `l9_analyze_report`
      plugin, which every phase runs with and which reads pytest's own hooks.
+     A session line also names its selected items (`items`, their node ids)
+     and pytest's `rootdir`.
      - The plugin is loaded through `PYTEST_PLUGINS` and `PYTHONPATH`, never
        through `PYTEST_ADDOPTS`, which the test scope owns.
      - A pytest a test starts records nothing.
@@ -24,16 +28,19 @@ env block, so a log is not a single unambiguous record.
      - A phase whose pytest cannot import the plugin runs again without it.
        That run decides the verdict, and that phase's counts are `unknown`.
    - **`test-scope.json`**: the phase, the scope mode, the action (`full`,
-     `scoped` or `none`), the file counts and the phase status.
+     `scoped` or `none`), the file counts, the list of selected test files
+     when scoped (`selected_paths`) and the phase status.
 2. **`org-ci.yml` `Write the Analyze receipt`** runs with `if: always()`. It
    fetches Core at `github.workflow_sha` and runs
    `tools/analyze_receipt.py write`. The writer always writes a receipt; the
    step fails only when Core at that revision cannot be fetched.
 3. **`Upload the Analyze receipt`** runs with `if: always()` and uses the
    pinned `actions/upload-artifact`.
+4. **`Confirm the Analyze receipt artifact`** runs with `if: always()` and
+   fails the job when the upload named no artifact (`artifact-id` empty).
 
-Both receipt steps fail closed, like every Core step. A job whose receipt
-cannot be written or uploaded is red.
+All three receipt steps fail closed, like every Core step. A job whose receipt
+cannot be written or uploaded, or that ends without its artifact, is red.
 
 ## The artifact
 
@@ -44,8 +51,11 @@ cannot be written or uploaded is red.
   - `l9-core-analyze-receipt.json`: the receipt;
   - `phases.json`, `test-scope.json` and each `pytest-sessions-<phase>.jsonl`,
     when they exist: the raw report, also named in the receipt with their
-    sha256.
-- **Schema:** `l9.core-analyze-receipt/v2`
+    sha256;
+  - `expected-tests.json` (`l9.analyze-expected-tests/v1`), when the
+    expected set was derived: the revision, root, scope, collection rules,
+    test files, every expected test id and every missing one.
+- **Schema:** `l9.core-analyze-receipt/v3`
   (`.l9/core-analyze-receipt.schema.json`). To validate a receipt:
   `python3 tools/analyze_receipt.py validate <file>`.
 - **Retention:** 90 days, the longest GitHub keeps an artifact. A repository
@@ -67,7 +77,9 @@ cannot be written or uploaded is red.
 | `selected_suite` | `test-scope.json`. The action is `not_run` when verification was skipped, and `unknown` without a record. |
 | `phases` | One entry per planned phase, in order: `phase`, `status`, `report`, `raw_report`, and `counts` summed over that phase's session lines (`collected`, `executed`, `passed`, `failed`, `errored` with collection errors included, `skipped`, `deselected`, `sessions`, `partial`) |
 | `phases_reason` | Why `phases` is empty (no phase record: an action pinned before v2, a V1 contract, or skipped verification); `null` otherwise |
-| `verdict` | `${{ job.status }}` at the receipt step (`pass`, `fail`, `cancelled` or `unknown`), with the verification step's typed outputs |
+| `completeness` | `status` (`complete`, `incomplete`, `unknown`), `reason`, `phase`, `scope`, `expected`, `collected`, `missing` and `missing_sample` (at most 50 ids). See "Collection completeness". |
+| `obligations` | In order: `revision_bound`, `scope_recorded`, `expected_derived`, `collection_complete`, `tests_passed`, each `satisfied`, `unsatisfied` or `unknown` with a detail |
+| `verdict` | `result` is `pass` only when every obligation is satisfied; `fail` when the job or its test phase failed; `cancelled`; `incomplete` for a green job whose receipt cannot prove the run whole; `unknown` otherwise. `job_status` is `${{ job.status }}` at the receipt step, with the verification step's typed outputs. |
 | `raw_report` | The attached report files and their sha256 |
 | `errors` | Anything the writer could not resolve |
 
@@ -87,10 +99,44 @@ A session file that is unreadable gives that phase `counts.status: unknown`,
 with every count `null` and a reason. Counts are never read from log text, and an
 unknown is never a pass.
 
+## Collection completeness
+
+Clean counts do not prove a whole run: a run that collects only the passing
+tests reports every test it ran as passed, nothing deselected and exit 0. The
+receipt therefore compares what the test phase collected with a set the run
+cannot narrow.
+
+- **Expected:** derived by `tools/expected_tests.py` from the source tree at
+  `tested_revision` (`git ls-tree`/`git cat-file`, never the working tree), by
+  pytest's conventions: `python_files`, `python_classes`, `python_functions`,
+  `testpaths` and `norecursedirs` from the first of `pytest.ini`,
+  `pyproject.toml`, `tox.ini` and `setup.cfg` that configures pytest at the
+  run's rootdir, with pytest's defaults otherwise. It counts module-level test
+  functions, methods of `Test*` classes without `__init__` (nested ones too),
+  and `test*` methods of `unittest.TestCase` subclasses. It skips fixtures and
+  anything `__test__ = False` turns off. `addopts` (`-k`, `-m`, `--ignore`,
+  `--deselect`) and `collect_ignore` narrow a run, never the expected set.
+- **Scope:** a scoped run is held to the files the scope selected
+  (`selected_paths`); a full run to every test file; a scope that selects
+  nothing is complete with zero expected.
+- **Collected:** the test phase's `items`, with a parametrized item counted as
+  its test.
+- **Result:** `missing = expected − collected`. Empty means `complete`;
+  otherwise `incomplete`, and the verdict is never `pass`.
+
+Completeness is `unknown`, and the verdict never `pass`, whenever it cannot be
+established: no tested revision, no phase or scope record, a scoped run
+without its file list, no report for the test phase, a session line without
+`items` (before v2), sessions with different rootdirs or a rootdir outside the
+workspace, an unreadable configuration or test file, or a revision that
+defines no test in the scope. A test phase run by anything but pytest is
+`unknown` for the same reason.
+
 ## Activation
 
 - **The receipt steps:** live wherever `org-ci.yml` runs at this revision.
 - **The structured report:** written by `run-repository-verification`, which
   `org-ci.yml` pins at a Core SHA (`CORE_ACTIONS_PIN`, §16). Until the pin
   advance that follows this change, the receipts record no phases, with
-  `phases_reason` saying there is no phase record.
+  `phases_reason` saying there is no phase record, and completeness is
+  `unknown`, so no receipt is `pass` before that advance.

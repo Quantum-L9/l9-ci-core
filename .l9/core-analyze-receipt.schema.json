@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://schemas.quantum-l9.dev/core/analyze-receipt/v2",
+  "$id": "https://schemas.quantum-l9.dev/core/analyze-receipt/v3",
   "title": "L9 Core Analyze receipt",
-  "description": "One per job of the required check (.l9/org-runtime-contract.yaml entrypoint.required_check) (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Each phase that runs is listed with its own counts, from the pytest sessions run-repository-verification recorded for it, never from log text; a phase without them is listed with counts unknown and the reason, never left out.",
+  "description": "One per job of the required check (.l9/org-runtime-contract.yaml entrypoint.required_check) (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Each phase that runs is listed with its own counts, from the pytest sessions run-repository-verification recorded for it, never from log text; a phase without them is listed with counts unknown and the reason, never left out. v3: completeness compares the test identities the test phase collected with the set derived from the source tree at tested_revision (tools/expected_tests.py), restricted to the selected scope; obligations lists what a passing receipt holds, and verdict.result is pass only when every obligation is satisfied. Anything that cannot be derived is unknown, never pass.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -24,13 +24,15 @@
     "selected_suite",
     "phases",
     "phases_reason",
+    "completeness",
+    "obligations",
     "verdict",
     "raw_report",
     "errors"
   ],
   "properties": {
     "schema": {
-      "const": "l9.core-analyze-receipt/v2"
+      "const": "l9.core-analyze-receipt/v3"
     },
     "repository": {
       "type": "string",
@@ -210,6 +212,57 @@
         "null"
       ]
     },
+    "completeness": {
+      "$ref": "#/$defs/completeness"
+    },
+    "obligations": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/obligation",
+          "properties": {
+            "id": {
+              "const": "revision_bound"
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/obligation",
+          "properties": {
+            "id": {
+              "const": "scope_recorded"
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/obligation",
+          "properties": {
+            "id": {
+              "const": "expected_derived"
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/obligation",
+          "properties": {
+            "id": {
+              "const": "collection_complete"
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/obligation",
+          "properties": {
+            "id": {
+              "const": "tests_passed"
+            }
+          }
+        }
+      ],
+      "items": false
+    },
     "verdict": {
       "type": "object",
       "additionalProperties": false,
@@ -227,6 +280,7 @@
             "pass",
             "fail",
             "cancelled",
+            "incomplete",
             "unknown"
           ]
         },
@@ -267,13 +321,17 @@
       "additionalProperties": false,
       "required": [
         "phases",
-        "test_scope"
+        "test_scope",
+        "expected_tests"
       ],
       "properties": {
         "phases": {
           "$ref": "#/$defs/attachment"
         },
         "test_scope": {
+          "$ref": "#/$defs/attachment"
+        },
+        "expected_tests": {
           "$ref": "#/$defs/attachment"
         }
       }
@@ -438,6 +496,183 @@
           }
         }
       ]
+    },
+    "obligation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "status",
+        "detail"
+      ],
+      "properties": {
+        "id": {
+          "enum": [
+            "revision_bound",
+            "scope_recorded",
+            "expected_derived",
+            "collection_complete",
+            "tests_passed"
+          ]
+        },
+        "status": {
+          "enum": [
+            "satisfied",
+            "unsatisfied",
+            "unknown"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "completeness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "phase",
+        "scope",
+        "expected",
+        "collected",
+        "missing",
+        "missing_sample"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "enum": [
+            null,
+            "full",
+            "scoped",
+            "none",
+            "not_run",
+            "unknown"
+          ]
+        },
+        "expected": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "collected": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "missing": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "missing_sample": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expected": {
+                "type": "null"
+              },
+              "collected": {
+                "type": "null"
+              },
+              "missing": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "expected": {
+                "type": "integer"
+              },
+              "collected": {
+                "type": "integer"
+              },
+              "missing": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "missing": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "incomplete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "missing": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "allOf": [
@@ -461,6 +696,43 @@
         "properties": {
           "phases_reason": {
             "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "properties": {
+              "result": {
+                "const": "pass"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "completeness": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "obligations": {
+            "not": {
+              "contains": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "const": "satisfied"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

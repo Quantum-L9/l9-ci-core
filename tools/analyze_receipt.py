@@ -5,7 +5,7 @@ Every job of the required check (``.l9/org-runtime-contract.yaml``
 ``entrypoint.required_check``, org-ci.yml's ``analyze``) ends with this tool (``org-ci.yml``, step
 ``Write the Analyze receipt``) and uploads its output directory as the artifact
 ``l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>``. The receipt
-(``l9.core-analyze-receipt/v2``, ``.l9/core-analyze-receipt.schema.json``) binds
+(``l9.core-analyze-receipt/v3``, ``.l9/core-analyze-receipt.schema.json``) binds
 the run to what it tested, without the job log:
 
 * ``tested_revision``: the commit the workspace has checked out (``git
@@ -24,8 +24,17 @@ the run to what it tested, without the job log:
   reason; counts are never guessed, a phase is never omitted, and a missing
   report is never ``pass``. Without a phase record ``phases`` is empty and
   ``phases_reason`` says why.
-* ``verdict``: the job's own status when the step ran, with the verification
-  step's typed outputs.
+* ``completeness``: whether the test phase collected every test the tested
+  revision defines in the selected scope. The expected set is derived from the
+  git tree at ``tested_revision`` (``tools/expected_tests.py``), never from the
+  report; ``missing`` is expected minus collected. Whatever cannot be derived
+  or compared is ``unknown`` with the reason, never complete.
+* ``obligations``: ``revision_bound``, ``scope_recorded``, ``expected_derived``,
+  ``collection_complete`` and ``tests_passed``, each satisfied, unsatisfied or
+  unknown.
+* ``verdict``: ``result`` is ``pass`` only when every obligation is satisfied
+  (``incomplete`` for a green job whose receipt cannot prove the run whole),
+  with the job's own status and the verification step's typed outputs.
 * ``raw_report``: the structured report files, copied beside the receipt with
   their sha256.
 
@@ -38,7 +47,7 @@ Subcommands (stdlib only; run with ``python3 -I``):
     the phases' counts become unknown. It exits 1 (with ``::error``) only when nothing
     could be written.
 ``validate FILE``
-    Check a receipt against ``l9.core-analyze-receipt/v2``: exit 0 valid, 1
+    Check a receipt against ``l9.core-analyze-receipt/v3``: exit 0 valid, 1
     invalid (each problem printed), 2 unreadable.
 
 Environment for ``write`` (set by the org-ci step): ``RECEIPT_REPOSITORY``,
@@ -54,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -64,8 +74,21 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "l9.core-analyze-receipt/v2"
-SESSION_SCHEMA = "l9.analyze-pytest-session/v1"
+SCHEMA = "l9.core-analyze-receipt/v3"
+SESSION_SCHEMAS = ("l9.analyze-pytest-session/v1", "l9.analyze-pytest-session/v2")
+SESSION_SCHEMA = SESSION_SCHEMAS[-1]
+EXPECTED_FILE = "expected-tests.json"
+EXPECTED_SCHEMA = "l9.analyze-expected-tests/v1"
+COMPLETENESS = ("complete", "incomplete", "unknown")
+OBLIGATIONS = (
+    "revision_bound",
+    "scope_recorded",
+    "expected_derived",
+    "collection_complete",
+    "tests_passed",
+)
+OBLIGATION_STATUSES = ("satisfied", "unsatisfied", "unknown")
+MISSING_SAMPLE = 50
 RECEIPT_FILE = "l9-core-analyze-receipt.json"
 #: Written by .github/actions/run-repository-verification/run.py.
 REPORT_DIR = "l9-analyze-report"
@@ -86,12 +109,29 @@ COUNT_FIELDS = (
 )
 OUTCOMES = ("passed", "failed", "errored", "skipped")
 ACTIONS = ("full", "scoped", "none", "not_run", "unknown")
-RESULTS = ("pass", "fail", "cancelled", "unknown")
+RESULTS = ("pass", "fail", "cancelled", "incomplete", "unknown")
 GIT_TIMEOUT_SECONDS = 30
 
 
 class ReceiptError(Exception):
     """A receipt or report that cannot be read."""
+
+
+def _load_deriver() -> Any:
+    """``tools/expected_tests.py``, beside this file (``python3 -I`` keeps the
+    script's directory off ``sys.path``, so it is loaded by path)."""
+
+    path = Path(__file__).resolve().with_name("expected_tests.py")
+    spec = importlib.util.spec_from_file_location("l9_expected_tests", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - a broken checkout
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+expected_tests = _load_deriver()
 
 
 # --- reading the job's context -------------------------------------------------
@@ -231,8 +271,10 @@ def read_sessions(path: Path) -> list[dict[str, Any]]:
             raise ReceiptError(
                 f"{path.name} line {number} is not JSON ({error})"
             ) from error
-        if not isinstance(line, dict) or line.get("schema") != SESSION_SCHEMA:
-            raise ReceiptError(f"{path.name} line {number} is not {SESSION_SCHEMA}")
+        if not isinstance(line, dict) or line.get("schema") not in SESSION_SCHEMAS:
+            raise ReceiptError(
+                f"{path.name} line {number} is not one of {list(SESSION_SCHEMAS)}"
+            )
         if line.get("role") not in ("session", "worker"):
             raise ReceiptError(f"{path.name} line {number} has no known role")
         lines.append(line)
@@ -495,6 +537,216 @@ def _phase_entry(
     }
 
 
+# --- collection completeness ----------------------------------------------------
+
+
+def _no_completeness(
+    reason: str, phase: str | None, action: str | None
+) -> dict[str, Any]:
+    return {
+        "status": "unknown",
+        "reason": reason,
+        "phase": phase,
+        "scope": action,
+        "expected": None,
+        "collected": None,
+        "missing": None,
+        "missing_sample": [],
+    }
+
+
+def _collected_identities(
+    sessions_file: Path | None, workspace: Path
+) -> tuple[set[str], str]:
+    """The test identities the phase's own pytest sessions selected, and the
+    directory (relative to ``workspace``) their node ids are relative to."""
+
+    if sessions_file is None:
+        raise ReceiptError(
+            "no structured report for the test phase (it ran no pytest session "
+            "the report plugin saw)"
+        )
+    lines = [
+        line for line in read_sessions(sessions_file) if line.get("role") == "session"
+    ]
+    if not lines:
+        raise ReceiptError("the test phase's report has no controlling session")
+    if any(not isinstance(line.get("items"), list) for line in lines):
+        raise ReceiptError(
+            "the report names no test identities (a session line older than "
+            f"{SESSION_SCHEMA})"
+        )
+    roots = {line.get("rootdir") for line in lines}
+    if len(roots) != 1 or not isinstance(next(iter(roots)), str):
+        raise ReceiptError(f"the sessions do not share one pytest rootdir: {roots}")
+    try:
+        root = Path(str(next(iter(roots)))).resolve().relative_to(workspace.resolve())
+    except ValueError as error:
+        raise ReceiptError("the pytest rootdir is outside the workspace") from error
+    collected = {
+        expected_tests.identity(str(nodeid))
+        for line in lines
+        for nodeid in line["items"]
+        if isinstance(nodeid, str)
+    }
+    return collected, "" if str(root) == "." else root.as_posix()
+
+
+def _scope_filter(
+    action: str, scope: dict[str, Any] | None, root: str
+) -> Callable[[str], bool] | None:
+    if action == "full":
+        return None
+    paths = (scope or {}).get("selected_paths")
+    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        raise ReceiptError("the scoped run recorded no list of selected test files")
+    selected = set(paths)
+    prefix = f"{root}/" if root else ""
+    return lambda path: f"{prefix}{path}" in selected
+
+
+def _write_expected(out: Path, document: dict[str, Any]) -> dict[str, Any]:
+    target = out / EXPECTED_FILE
+    data = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    target.write_bytes(data)
+    return {
+        "file": EXPECTED_FILE,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+    }
+
+
+def completeness_for(
+    workspace: Path,
+    tested: str | None,
+    phases: Sequence[dict[str, Any]],
+    scope: dict[str, Any] | None,
+    action: str,
+    report: Path,
+    out: Path,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Whether the test phase collected every test the tested revision defines
+    in the selected scope, and the attached expected set.
+
+    The expected set comes from the source tree at ``tested``
+    (``tools/expected_tests.py``), never from the report. Whatever cannot be
+    derived or compared is ``unknown`` with the reason, never complete.
+    """
+
+    phase = phases[-1]["phase"] if phases else None
+    if tested is None:
+        return _no_completeness("no tested revision", phase, action), None
+    if not phases:
+        return _no_completeness("no phase record", phase, action), None
+    if action == "none":
+        done = _no_completeness("", phase, action)
+        done.update(status="complete", reason="the selected scope names no test file",
+                    expected=0, collected=0, missing=0)  # fmt: skip
+        return done, None
+    if action not in ("full", "scoped"):
+        return _no_completeness(f"the test scope is {action}", phase, action), None
+    try:
+        collected, root = _collected_identities(
+            session_files(report).get(str(phase)), workspace
+        )
+        derived = expected_tests.derive(
+            workspace, tested, root=root, only=_scope_filter(action, scope, root)
+        )
+    except (OSError, UnicodeDecodeError, ReceiptError) as error:
+        return _no_completeness(str(error), phase, action), None
+    except expected_tests.DerivationError as error:
+        return _no_completeness(
+            f"expected tests not derivable: {error}", phase, action
+        ), None
+    if not derived.tests:
+        reason = f"the revision defines no test in the selected scope ({len(collected)} collected)"
+        return _no_completeness(reason, phase, action), None
+    missing = sorted(derived.tests - collected)
+    attachment = _write_expected(
+        out,
+        {
+            "schema": EXPECTED_SCHEMA,
+            "revision": tested,
+            "root": root,
+            "scope": {"action": action, "paths": (scope or {}).get("selected_paths")},
+            "rules": derived.rules.as_dict(),
+            "files": list(derived.files),
+            "tests": sorted(derived.tests),
+            "missing": missing,
+        },
+    )
+    return {
+        "status": "incomplete" if missing else "complete",
+        "reason": f"{len(missing)} expected test(s) not collected" if missing else None,
+        "phase": phase,
+        "scope": action,
+        "expected": len(derived.tests),
+        "collected": len(derived.tests) - len(missing),
+        "missing": len(missing),
+        "missing_sample": missing[:MISSING_SAMPLE],
+    }, attachment
+
+
+def _tests_passed(
+    job_status: str | None, phases: Sequence[dict[str, Any]]
+) -> tuple[str, str]:
+    final = phases[-1] if phases else None
+    counts = (final or {}).get("counts") or {}
+    failures = (counts.get("failed") or 0) + (counts.get("errored") or 0)
+    if job_status == "failure" or (final and final["status"] == "fail") or failures:
+        return "unsatisfied", "the job or its test phase failed"
+    if job_status == "success" and final and final["status"] == "pass":
+        if counts.get("status") == "known":
+            return "satisfied", "the test phase passed with no failure or error"
+        return "unknown", "the test phase passed but its counts are unknown"
+    return "unknown", f"job {job_status or 'unknown'}"
+
+
+def obligations_for(
+    tested: str | None,
+    suite: dict[str, Any],
+    completeness: dict[str, Any],
+    job_status: str | None,
+    phases: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Each obligation a passing receipt has to hold, with its status."""
+
+    collection = {"complete": "satisfied", "incomplete": "unsatisfied"}.get(
+        completeness["status"], "unknown"
+    )
+    passed, passed_detail = _tests_passed(job_status, phases)
+    rows = [
+        ("revision_bound", "satisfied" if tested else "unsatisfied",
+         tested or "no tested revision"),
+        ("scope_recorded",
+         "satisfied" if suite["action"] in ("full", "scoped", "none") else "unknown",
+         f"selected suite {suite['action']}"),
+        ("expected_derived",
+         "satisfied" if completeness["status"] != "unknown" else "unknown",
+         completeness["reason"] or "derived from the tested revision"),
+        ("collection_complete", collection,
+         completeness["reason"] or "every expected test was collected"),
+        ("tests_passed", passed, passed_detail),
+    ]  # fmt: skip
+    return [
+        {"id": ident, "status": status, "detail": detail}
+        for ident, status, detail in rows
+    ]
+
+
+def final_result(job_status: str | None, obligations: Sequence[dict[str, Any]]) -> str:
+    """``pass`` only when every obligation is satisfied; never on unknown."""
+
+    statuses = {row["id"]: row["status"] for row in obligations}
+    if job_status == "cancelled":
+        return "cancelled"
+    if job_status == "failure" or statuses.get("tests_passed") == "unsatisfied":
+        return "fail"
+    if all(status == "satisfied" for status in statuses.values()):
+        return "pass"
+    return "incomplete" if job_status == "success" else "unknown"
+
+
 def verdict_for(env: Mapping[str, str]) -> dict[str, Any]:
     job_status = env.get("RECEIPT_JOB_STATUS", "").strip() or None
     result = {"success": "pass", "failure": "fail", "cancelled": "cancelled"}.get(
@@ -555,6 +807,14 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
     phases, phases_reason = read_phases(report, scope, out, errors)
     if not phases and verify_outcome in ("skipped", "cancelled"):
         phases_reason = f"repository verification {verify_outcome}"
+    completeness, expected_attachment = completeness_for(
+        workspace, tested, phases, scope, suite["action"], report, out
+    )
+    verdict = verdict_for(env)
+    obligations = obligations_for(
+        tested, suite, completeness, verdict["job_status"], phases
+    )
+    verdict["result"] = final_result(verdict["job_status"], obligations)
     return {
         "schema": SCHEMA,
         "repository": repository,
@@ -574,10 +834,13 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
         "selected_suite": suite,
         "phases": phases,
         "phases_reason": phases_reason,
-        "verdict": verdict_for(env),
+        "completeness": completeness,
+        "obligations": obligations,
+        "verdict": verdict,
         "raw_report": {
             "phases": _attach(report / PHASES_RECORD_FILE, out),
             "test_scope": _attach(scope_file, out),
+            "expected_tests": expected_attachment,
         },
         "errors": errors,
     }
@@ -593,6 +856,11 @@ def fallback(env: Mapping[str, str], error: BaseException) -> dict[str, Any]:
             return 1
 
     repository = env.get("RECEIPT_REPOSITORY", "").strip()
+    suite = selected_suite(None, "")
+    completeness = _no_completeness("the receipt could not be built", None, None)
+    verdict = verdict_for(env)
+    obligations = obligations_for(None, suite, completeness, verdict["job_status"], [])
+    verdict["result"] = final_result(verdict["job_status"], obligations)
     return {
         "schema": SCHEMA,
         "repository": repository if REPOSITORY.match(repository) else "unknown/unknown",
@@ -609,11 +877,13 @@ def fallback(env: Mapping[str, str], error: BaseException) -> dict[str, Any]:
         "workflow_blob": None,
         "class": env.get("RECEIPT_CLASS", "").strip() or None,
         "mode": env.get("RECEIPT_CLASS_MODE", "").strip() or None,
-        "selected_suite": selected_suite(None, ""),
+        "selected_suite": suite,
         "phases": [],
         "phases_reason": f"the receipt could not be built: {error}",
-        "verdict": verdict_for(env),
-        "raw_report": {"phases": None, "test_scope": None},
+        "completeness": completeness,
+        "obligations": obligations,
+        "verdict": verdict,
+        "raw_report": {"phases": None, "test_scope": None, "expected_tests": None},
         "errors": [f"{type(error).__name__}: {error}"],
     }
 
@@ -714,6 +984,35 @@ ATTACHMENT = "null or {file, sha256, bytes}"
 RAW_RULES: dict[str, Rule] = {
     "phases": (_attachment, ATTACHMENT),
     "test_scope": (_attachment, ATTACHMENT),
+    "expected_tests": (_attachment, ATTACHMENT),
+}
+COMPLETENESS_RULES: dict[str, Rule] = {
+    "status": (lambda value: value in COMPLETENESS, f"one of {list(COMPLETENESS)}"),
+    "reason": OPTIONAL_STRING,
+    "phase": OPTIONAL_STRING,
+    "scope": (
+        lambda value: value is None or value in ACTIONS,
+        f"null or one of {list(ACTIONS)}",
+    ),
+    "expected": OPTIONAL_COUNT,
+    "collected": OPTIONAL_COUNT,
+    "missing": OPTIONAL_COUNT,
+    "missing_sample": (
+        lambda value: (
+            isinstance(value, list)
+            and len(value) <= MISSING_SAMPLE
+            and all(isinstance(item, str) for item in value)
+        ),
+        f"a list of at most {MISSING_SAMPLE} test ids",
+    ),
+}
+OBLIGATION_RULES: dict[str, Rule] = {
+    "id": (lambda value: value in OBLIGATIONS, f"one of {list(OBLIGATIONS)}"),
+    "status": (
+        lambda value: value in OBLIGATION_STATUSES,
+        f"one of {list(OBLIGATION_STATUSES)}",
+    ),
+    "detail": STRING,
 }
 PHASE_RULES: dict[str, Rule] = {
     "phase": (
@@ -802,8 +1101,54 @@ def _check_phases(phases: Any, reason: Any, problems: list[str]) -> None:
         problems.append("phases must name each phase once")
 
 
+def _check_completeness(value: Any, problems: list[str]) -> None:
+    before = len(problems)
+    _check(value, COMPLETENESS_RULES, "completeness", problems)
+    if len(problems) > before:
+        return
+    numbers = [value[name] for name in ("expected", "collected", "missing")]
+    if value["status"] == "unknown":
+        if not value["reason"] or any(number is not None for number in numbers):
+            problems.append("completeness unknown needs a reason and null counts")
+    elif any(number is None for number in numbers):
+        problems.append("completeness known needs its counts")
+    elif value["expected"] != value["collected"] + value["missing"]:
+        problems.append("completeness.expected must be collected + missing")
+    elif (value["status"] == "complete") != (value["missing"] == 0):
+        problems.append("completeness is complete exactly when nothing is missing")
+
+
+def _check_obligations(value: Any, problems: list[str]) -> None:
+    if not isinstance(value, list) or len(value) != len(OBLIGATIONS):
+        problems.append(f"obligations must list {list(OBLIGATIONS)}")
+        return
+    for index, (row, ident) in enumerate(zip(value, OBLIGATIONS)):
+        label = f"obligations[{index}]"
+        _check(row, OBLIGATION_RULES, label, problems)
+        if isinstance(row, dict) and row.get("id") != ident:
+            problems.append(f"{label}.id must be {ident}")
+
+
+def _check_result(receipt: dict[str, Any], problems: list[str]) -> None:
+    verdict, obligations = receipt["verdict"], receipt["obligations"]
+    if not isinstance(verdict, dict) or verdict.get("result") != "pass":
+        return
+    satisfied = isinstance(obligations, list) and all(
+        isinstance(row, dict) and row.get("status") == "satisfied"
+        for row in obligations
+    )
+    complete = (
+        isinstance(receipt["completeness"], dict)
+        and receipt["completeness"].get("status") == "complete"
+    )
+    if not (satisfied and complete):
+        problems.append(
+            "verdict.result is pass only when every obligation is satisfied"
+        )
+
+
 def validate(receipt: Any) -> list[str]:
-    """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v2``."""
+    """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v3``."""
 
     if not isinstance(receipt, dict):
         return ["a receipt is a JSON object"]
@@ -812,6 +1157,8 @@ def validate(receipt: Any) -> list[str]:
         "selected_suite",
         "phases",
         "phases_reason",
+        "completeness",
+        "obligations",
         "verdict",
         "raw_report",
     }
@@ -827,8 +1174,11 @@ def validate(receipt: Any) -> list[str]:
     _check(receipt["base"], BASE_RULES, "base", problems)
     _check(receipt["selected_suite"], SUITE_RULES, "selected_suite", problems)
     _check_phases(receipt["phases"], receipt["phases_reason"], problems)
+    _check_completeness(receipt["completeness"], problems)
+    _check_obligations(receipt["obligations"], problems)
     _check(receipt["verdict"], VERDICT_RULES, "verdict", problems)
     _check(receipt["raw_report"], RAW_RULES, "raw_report", problems)
+    _check_result(receipt, problems)
     return problems
 
 
@@ -862,12 +1212,23 @@ def _write(args: argparse.Namespace) -> int:
         + ("" if receipt["phases"] else f", no phases ({receipt['phases_reason']})")
     ]
     lines += [_phase_summary(entry) for entry in receipt["phases"]]
+    lines.append(_completeness_summary(receipt["completeness"]))
     print("\n".join(lines))
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as stream:
             stream.write("".join(f"- {line}\n" for line in lines))
     return 0
+
+
+def _completeness_summary(completeness: dict[str, Any]) -> str:
+    if completeness["status"] == "unknown":
+        return f"completeness unknown: {completeness['reason']}"
+    return (
+        f"completeness {completeness['status']}: {completeness['collected']} of "
+        f"{completeness['expected']} expected test(s) collected, "
+        f"{completeness['missing']} missing"
+    )
 
 
 def _phase_summary(entry: dict[str, Any]) -> str:

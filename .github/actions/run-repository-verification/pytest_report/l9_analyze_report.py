@@ -8,12 +8,15 @@ them. Nothing here reads log text, changes a test's outcome or the session's
 exit status, or fails a run: every error writing the report is swallowed, and
 a missing report is recorded by the receipt as ``counts: unknown``.
 
-Lines (schema ``l9.analyze-pytest-session/v1``):
+Lines (schema ``l9.analyze-pytest-session/v2``; v1 lacked ``items`` and
+``rootdir``):
 
 ``role: session``
     A controlling pytest process: ``selected`` (items run after deselection),
-    ``deselected``, per-outcome counts, ``collection_errors`` and
-    ``exitstatus``. Under pytest-xdist ``selected`` comes from the workers'
+    ``deselected``, per-outcome counts, ``collection_errors``, ``exitstatus``,
+    ``items`` (the sorted node ids of the selected items, so the receipt can
+    compare them with the tests the revision defines) and ``rootdir`` (the
+    directory those node ids are relative to). Under pytest-xdist ``selected`` comes from the workers'
     collection and ``deselected`` is ``null``: the workers deselect, and each
     writes its own ``worker`` line under the same ``testrunuid``.
 ``role: worker``
@@ -32,7 +35,7 @@ import json
 import os
 from typing import Any
 
-SCHEMA = "l9.analyze-pytest-session/v1"
+SCHEMA = "l9.analyze-pytest-session/v2"
 REPORT_ENV = "L9_ANALYZE_REPORT"
 OWNER_ENV = "L9_ANALYZE_REPORT_OWNER"
 
@@ -46,6 +49,8 @@ class _Recorder:
         self.deselected = 0
         self.collection_errors = 0
         self.xdist = False
+        self.rootdir: str | None = None
+        self.items: set[str] = set()
         self.results: dict[str, str] = {}
 
     def outcome(self, report: Any) -> None:
@@ -85,6 +90,8 @@ class _Recorder:
             record.update(counts)
             record["collection_errors"] = self.collection_errors
             record["exitstatus"] = int(exitstatus)
+            record["items"] = sorted(self.items)
+            record["rootdir"] = self.rootdir
         return record
 
     def write(self, exitstatus: Any) -> None:
@@ -113,6 +120,8 @@ def pytest_configure(config: Any) -> None:
         return  # a pytest run by a test, not the phase's own session
     os.environ[OWNER_ENV] = str(os.getpid())
     _RECORDER = _Recorder(path, "session", None)
+    root = getattr(config, "rootpath", None) or getattr(config, "rootdir", None)
+    _RECORDER.rootdir = None if root is None else str(root)
     manager = config.pluginmanager
     if manager.hasplugin("xdist") and not manager.hasplugin("l9_analyze_report_xdist"):
         manager.register(_XdistHooks(), "l9_analyze_report_xdist")
@@ -126,6 +135,8 @@ def pytest_deselected(items: Any) -> None:
 def pytest_collection_finish(session: Any) -> None:
     if _RECORDER is not None:
         _RECORDER.selected = len(session.items)
+        if _RECORDER.role == "session" and not _RECORDER.xdist:
+            _RECORDER.items.update(str(item.nodeid) for item in session.items)
 
 
 def pytest_collectreport(report: Any) -> None:
@@ -155,6 +166,7 @@ class _XdistHooks:
         if _RECORDER is None or _RECORDER.role != "session":
             return
         _RECORDER.xdist = True
+        _RECORDER.items.update(str(nodeid) for nodeid in ids)
         count = len(ids)
         if _RECORDER.selected is None or count > _RECORDER.selected:
             _RECORDER.selected = count

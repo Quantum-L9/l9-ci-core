@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
+# worse. Head steps digest: a7e62a00b0fa760a4732d28ce5d145ecbedae8eadab9d481fb2a17e6eadf99fc
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -3580,10 +3580,13 @@ jobs:
       # revision, suite and counts it tested without its log. It runs last and
       # always, success or failure. Counts come only from the structured pytest
       # report run-repository-verification writes in RUNNER_TEMP; without one
-      # they are `unknown` with the reason. The writer always writes a receipt
-      # and exits 0; the step fails (closed, with ::error) only when Core at
-      # the workflow's revision cannot be fetched, which the expense judge
-      # needs as well, and the upload fails the job only when GitHub refuses it.
+      # they are `unknown` with the reason. Collection completeness compares the
+      # tests the run collected with those the tested revision defines (read
+      # from git, never from the report); the receipt passes only when every
+      # expected test was collected. The writer always writes a receipt and
+      # exits 0; the step fails (closed, with ::error) only when Core at the
+      # workflow's revision cannot be fetched, which the expense judge needs as
+      # well. The job fails when the upload names no artifact.
       - id: receipt
         name: Write the Analyze receipt
         if: always()
@@ -3628,7 +3631,8 @@ jobs:
           git -C "${core}" checkout -q --detach FETCH_HEAD
           python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
 
-      - name: Upload the Analyze receipt
+      - id: receipt_upload
+        name: Upload the Analyze receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -3640,12 +3644,28 @@ jobs:
           if-no-files-found: error
           # The longest GitHub keeps an artifact (docs/analyze-receipt.md).
           retention-days: 90
+
+      # A run without its receipt artifact cannot be bound to what it tested,
+      # so it never ends green: the upload's own output names the artifact,
+      # and an empty one (the write or the upload did not happen) fails here.
+      - name: Confirm the Analyze receipt artifact
+        if: always()
+        env:
+          RECEIPT_ARTIFACT_ID: ${{ steps.receipt_upload.outputs.artifact-id }}
+          RECEIPT_ARTIFACT_DIGEST: ${{ steps.receipt_upload.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RECEIPT_ARTIFACT_ID}" ]; then
+            echo "::error title=Analyze receipt::no receipt artifact was uploaded; this run is not bound to what it tested" >&2
+            exit 1
+          fi
+          echo "Analyze receipt artifact ${RECEIPT_ARTIFACT_ID} sha256:${RECEIPT_ARTIFACT_DIGEST}"
       # --- canary record (not part of org-ci.yml) ---
       - name: Record the canary leg
         if: always()
         env:
           SIDE: head
-          DIGEST: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
+          DIGEST: a7e62a00b0fa760a4732d28ce5d145ecbedae8eadab9d481fb2a17e6eadf99fc
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4633,7 +4653,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
+          DIGEST: a7e62a00b0fa760a4732d28ce5d145ecbedae8eadab9d481fb2a17e6eadf99fc
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4938,7 +4958,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 522cf6486f39d23c499163c4fb6888e95cf476aa99e29d439884c7db511f787b
+          DIGEST: a7e62a00b0fa760a4732d28ce5d145ecbedae8eadab9d481fb2a17e6eadf99fc
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
