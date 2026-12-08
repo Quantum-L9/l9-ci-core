@@ -1,0 +1,97 @@
+{
+  "schema": "l9.audit-replay-corpus.v1",
+  "version": "2026-12-08.1",
+  "selection_rule": "A case is a pull request in the campaign repository set (Quantum-L9/Cursor-Governance, Quantum-L9/l9-ci-core, Quantum-L9/l9-ci-sdk) carrying an AUDIT FAIL verdict comment from the independent campaign auditor that (a) names the exact audited head, (b) states each finding with its failing subject and an executable negative regression witness or states that none exists, and (c) is followed on the same pull request by an AUDIT PASS whose head contains the producer's repair, so the finding is independently confirmed and resolved. Each finding's witness files are pinned by sha256 recomputed from the repository at the recorded commit. Seeded 2026-12-08 from conformance-auditor-2026-12-08; no l9-pr-audit audit.json bundle exists in the campaign repositories at that date. Cases are added only from real verdicts under this rule, never synthesized.",
+  "cases": [
+    {
+      "id": "cg-1612-a5",
+      "repository": "Quantum-L9/Cursor-Governance",
+      "pr": 1612,
+      "base_sha": "4f4b22fddba800532302ef53e4091ae09de3a171",
+      "audited_head": "207e442427b3867ef60241280cf8916559614415",
+      "verdict_url": "https://github.com/Quantum-L9/Cursor-Governance/pull/1612#issuecomment (AUDIT FAIL 2026-12-08T01:24:49Z; AUDIT PASS at 12eb838 2026-12-08T01:50:12Z)",
+      "ci_wall_seconds": 819,
+      "findings": [
+        {
+          "id": "F1",
+          "title": "the lane's new test file runs in no required pull-request check",
+          "subject_paths": [
+            "tests/skills/l9_pr_audit/test_swarm_auditor_profile.py",
+            "Repo.mk"
+          ],
+          "match_terms": [
+            "repo_test_fast_paths",
+            "required check",
+            "no required",
+            "not collected",
+            "pull-request job",
+            "pull request job"
+          ],
+          "witness": {
+            "commit": "207e442427b3867ef60241280cf8916559614415",
+            "files": [
+              {
+                "path": "tests/ops/scripts/test_pr_ci_test_coverage.py",
+                "sha256": "63723f17007c62d1c2fa7ef5fb58d416de2c55edd8509bfef455ad2ba91751cf"
+              },
+              {
+                "path": "tests/ops/scripts/test_required_ci_collects_all_tests.py",
+                "sha256": "a5dd37ea2c7f5239d0ff06f7d46d731efe1b4117f7c979460dd7d247d7007816"
+              }
+            ],
+            "tests": [
+              "tests/ops/scripts/test_pr_ci_test_coverage.py::test_every_collected_test_file_runs_on_pull_requests_or_is_pinned",
+              "tests/ops/scripts/test_required_ci_collects_all_tests.py::test_every_test_directory_is_collected_by_a_required_check"
+            ]
+          },
+          "ci_detected": true,
+          "ci_evidence": "the required check named by .l9/org-runtime-contract.yaml entrypoint.required_check.name (check run 147114465059) concluded failure at the audited head: make test-fast reported the two witness tests failing",
+          "repair_commits": [
+            "12eb838054b0676bff23be637f07646671caf625"
+          ],
+          "downstream_repair": null
+        }
+      ]
+    },
+    {
+      "id": "cg-1613-a2",
+      "repository": "Quantum-L9/Cursor-Governance",
+      "pr": 1613,
+      "base_sha": "4f4b22fddba800532302ef53e4091ae09de3a171",
+      "audited_head": "62d97094ae5cb1c4d2219244045f77523c94534d",
+      "verdict_url": "https://github.com/Quantum-L9/Cursor-Governance/pull/1613#issuecomment (AUDIT FAIL 2026-12-08T01:01:17Z; AUDIT PASS at f9af048 2026-12-08T01:52:03Z)",
+      "ci_wall_seconds": null,
+      "findings": [
+        {
+          "id": "F1",
+          "title": "the section 6.2.22 heading omits section 6.2.10 (2026-10-04) item 3, which its body supersedes",
+          "subject_paths": [
+            "CANONICAL_LAW.md"
+          ],
+          "match_terms": [
+            "item 3",
+            "items 2 and 3"
+          ],
+          "witness": {
+            "commit": "f737ebbdd6de7dcb0252e64fff742a30a921d9b4",
+            "files": [
+              {
+                "path": "tests/governance/test_authorized_independent_verification_contributions_audit.py",
+                "sha256": "6d77be720abd1239e7184c6b8fccfa2404fec1c639da9e00bda0e0a4ee45d2de"
+              }
+            ],
+            "tests": [
+              "tests/governance/test_authorized_independent_verification_contributions_audit.py::test_heading_names_every_item_the_body_supersedes"
+            ]
+          },
+          "ci_detected": false,
+          "ci_evidence": "no required check encodes the criterion; the witness file did not exist on the pull request at the audited head, and the required check named by .l9/org-runtime-contract.yaml entrypoint.required_check.name (check run 147113991448) was cancelled by a later push, so its wall time is unknown",
+          "repair_commits": [
+            "e9c356e2e1ac793b9677323cc8538950ea2852be"
+          ],
+          "downstream_repair": null
+        }
+      ]
+    }
+  ]
+}

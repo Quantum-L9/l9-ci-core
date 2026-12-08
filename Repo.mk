@@ -108,6 +108,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_blocking_check_classification.py \
 	tests/workflows/test_security_scan_outcomes.py \
 	tests/actions/test_resolve_service_tier.py \
+	tests/tools/test_audit_replay.py \
 	tests/repo_execution/test_service_tier_leaf.py
 
 # The interpreter command that runs the subset. self-ci.yml's Repository
