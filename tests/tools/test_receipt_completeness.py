@@ -425,7 +425,9 @@ class DerivationTests(CompletenessCase):
             repository, head, roots=(".claude/skills/s/tests/**",)
         )
         # Below the literal prefix the defaults still apply.
-        self.assertEqual({".claude/skills/s/tests/test_a.py::T::test_x"}, set(derived.tests))
+        self.assertEqual(
+            {".claude/skills/s/tests/test_a.py::T::test_x"}, set(derived.tests)
+        )
         # A broad root names no dot directory: `.claude` and `.hidden` stay dropped.
         self.assertEqual(set(), self.expected(files))
 
