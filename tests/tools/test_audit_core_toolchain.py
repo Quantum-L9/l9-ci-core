@@ -434,7 +434,10 @@ class ExceptionsFileTests(unittest.TestCase):
     def test_cores_own_file_is_valid_bounded_and_matches_the_semgrep_lock(self) -> None:
         document = json.loads((ROOT / audit.EXCEPTIONS).read_text(encoding="utf-8"))
         created = {dt.date.fromisoformat(e["created"]) for e in document["exceptions"]}
-        loaded = audit.load_exceptions(ROOT / audit.EXCEPTIONS, max(created))
+        # An empty file (no open exception) is valid on any day; the window
+        # check only needs a date when there is an entry to bound.
+        today = max(created, default=dt.date.today())
+        loaded = audit.load_exceptions(ROOT / audit.EXCEPTIONS, today)
         lock = json.loads((ROOT / audit.LOCK).read_text(encoding="utf-8"))
         semgrep = audit.pins(
             (ROOT / audit.SEMGREP_LOCKS / f"semgrep-{lock['semgrep']}.txt").read_text(
