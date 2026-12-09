@@ -26,7 +26,7 @@ findings sink run fails.
    request adding a workflow with the sink's name must not reach the Resolver call; the real sink runs only on
    those two events).
 3. Workflow permissions are exactly `contents: read` and `actions: read`; the job adds none.
-4. The job is `uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@989def385b1a49e450163bec87627a2c962ea705`
+4. The job is `uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@af24165e6c89b822f80763751109040fe893bc20`
    (full SHA), with `run-id: ${{ github.event.workflow_run.id }}` and
    `attempt-number: ${{ github.event.workflow_run.run_attempt }}`.
 5. Secrets `L9_FEEDBACK_TOKEN` and `L9_FEEDBACK_PSEUDONYM_KEY` are passed explicitly by name (no
@@ -58,12 +58,15 @@ or pin it, and nothing references its path. `org-ci.yml`, the reusable workflows
 facade, tag or pin changes, so no consumer CI fails and no consumer needs a version bump or repin. The
 `EXPECTED_WORKFLOWS` entry is a Core-internal test. D19 holds.
 
-## Called-workflow secret contract (Resolver `989def38`, `RESOLVER_REF 858d42f5`)
+## Called-workflow secret contract (Resolver `af24165e`, `RESOLVER_REF f0992088`)
+
+Repinned from `989def38` / `858d42f5` by lane INT-CORE-RESOLVER
+(`docs/campaigns/ci-fr01/lanes/INT-CORE-RESOLVER.md`); the called workflow's inputs and secrets are unchanged.
 
 - `resolver-feedback.yml:35-39`: both `L9_FEEDBACK_TOKEN` and `L9_FEEDBACK_PSEUDONYM_KEY` are
   `required: true`; header L14-16 says "repository or organization secrets".
-- An empty `L9_FEEDBACK_PSEUDONYM_KEY` fails the "Build feedback event" step: `cli.py:752-758` exits non-zero
-  when the key is under 32 bytes. An empty `L9_FEEDBACK_TOKEN` fails "Publish feedback": `cli.py:669-673`
+- An empty `L9_FEEDBACK_PSEUDONYM_KEY` fails the "Build feedback event" step: `cli.py:757` exits non-zero
+  when the key is under 32 bytes. An empty `L9_FEEDBACK_TOKEN` fails "Publish feedback": `cli.py:676`
   raises `feedback token environment variable L9_FEEDBACK_TOKEN is missing`. Neither path sends an event; the
   listener run goes red in Core only (not a required check, no consumer effect).
 - Both steps run only when acquisition found usable evidence (`steps.acquire.outputs.usable == 'true'`).
