@@ -52,6 +52,49 @@ supported:
       - observation project-mandatory-findings
       - observation project-sdk-validation
       - observation project-repository-metadata
+  # 342f80b5 (l9-ci-sdk v2.1.0 release candidate; #154, #159-#163 on
+  # e9407b71, SDK main), admitted 2026-12-09 by CI-FR01 INT-SDK step one:
+  # listed, not the default. It is the SHA SDK-REL-2 (l9-ci-sdk#171)
+  # qualified and pinned for the v2.1.0 tag. #163 adds manifest exclusions to
+  # the metadata projector, #160 reports a declared target Semgrep did not scan
+  # as partial coverage, #161 adds the stateless source evaluator, #162 reuses
+  # the detected Semgrep version in-process, #154 is SDK CI. No CLI path or
+  # artifact-protocol change; the integration contract stays
+  # l9.integration-contract/v1 (metadata 2.1.0, one additive coverage note), and
+  # requirements.txt is byte-identical to 7de738e9 (sha256 96cad347...), so
+  # requirements_sha256 and the runtime lock are unchanged. The default moves
+  # with INT-SDK step two, which advances the Core action pins to this
+  # admission's merge revision so the pinned provision-sdk admits it; until
+  # then this entry changes nothing for consumers.
+  - source: git
+    repository: https://github.com/Quantum-L9/l9-ci-sdk.git
+    revision: 342f80b547eb228b394cb70464d34ac0897ec2bc
+    integration_contract: l9.integration-contract/v1
+    requirements_sha256: 96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3
+    runtime_locks:
+      - cpython-3.12.14-linux-x86_64.txt
+    artifact_protocols:
+      - l9.finding-bundle/v1
+      - l9.agent-review-payload/v1
+      - l9.sarif-log/v1
+    required_cli_paths:
+      - providers detect
+      - providers inventory
+      - semgrep run
+      - semgrep normalize
+      - semgrep consumer-run
+      - gate evaluate
+      - bundle validate
+      - bundle project-agent-payload
+      - bundle project-sarif
+      - compatibility check
+      - baseline compare-tests
+      - baseline scan-packet-envelope
+      - baseline compare-scan
+      - baseline validate-ledger
+      - observation project-mandatory-findings
+      - observation project-sdk-validation
+      - observation project-repository-metadata
   # e9407b71 (l9-ci-sdk#150, #152, #153 on 7de738e9, SDK main), admitted
   # 2026-12-02 by ci-core-analyze-01 SDK-ADMIT: listed, not the default. #153
   # (SDK ROUTING-2) exempts a provable TestClient/ASGI receiver from
