@@ -389,7 +389,11 @@ def receipt(
 
 def receipt_path(repository: str, receipts: Path = RECEIPTS) -> Path:
     owner, name = _repository(repository).split("/", 1)
-    if ".." in (owner, name) or owner.startswith(".") or name.startswith("."):
+    # A component that is "." or ".." would leave the receipts directory, and
+    # GitHub issues no owner that starts with a dot. A repository name may:
+    # Quantum-L9/.github is real, and its receipt is .github.json inside the
+    # owner's directory, which escapes nothing.
+    if name in (".", "..") or owner.startswith("."):
         raise PromotionError(f"repository {repository!r} is not owner/name")
     return receipts / owner / f"{name}.json"
 
