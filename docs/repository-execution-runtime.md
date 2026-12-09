@@ -187,7 +187,10 @@ interpreter running the tool) or one of the pinned toolchain `ruff`, `mypy`,
   - 1 to 32 distinct patterns;
   - each pattern at most 200 characters, with no control characters;
   - each pattern valid on its own and inside the combined alternation;
-  - no pattern that matches the empty string, which would exclude every path.
+  - no pattern that matches the empty string, which would exclude every path;
+  - no pattern, and no combination of the patterns, that matches every path
+    of a fixed set of representative repository paths (`.+`, `^.`), which
+    would exclude every path too.
 
   Changing the declaration after a stamp makes `.pre-commit-config.yaml`
   drift: re-stamp.
