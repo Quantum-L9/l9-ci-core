@@ -3184,10 +3184,17 @@ def _make_shell_calls(text: str) -> list[str]:
 def _backtick_substitutions(line: str) -> list[str]:
     """The body of every backtick command substitution in ``line``.
 
-    A backtick inside single quotes is literal and is not a substitution. A
-    backtick inside double quotes is still a command substitution, and an
-    apostrophe inside double quotes is literal and must not start single-quote
-    mode.
+    Quoting follows POSIX sh. A backtick inside single quotes is literal and
+    is not a substitution, and a backslash there is literal too. A backtick
+    inside double quotes is still a command substitution, and an apostrophe
+    inside double quotes is literal and must not start single-quote mode.
+    Outside quotes a backslash quotes the next character, so ``\\'`` and
+    ``\\"`` are literal and never open a quoted span; inside double quotes
+    ``\\"`` and ``\\\\`` are literal and never close one.
+
+    An escaped backtick is still read as a substitution: this scan only runs
+    on an ``eval`` line, and ``eval`` re-parses its words, so an escaped
+    backtick handed to ``eval`` runs its body. Reading it fails closed.
     """
 
     bodies: list[str] = []
@@ -3195,6 +3202,14 @@ def _backtick_substitutions(line: str) -> list[str]:
     index = 0
     while index < len(line):
         char = line[index]
+        if char == "\\" and quote != "'" and index + 1 < len(line):
+            following = line[index + 1]
+            if following == "`":
+                index += 1
+                continue
+            if not quote or following in {'"', "\\", "$"}:
+                index += 2
+                continue
         if quote:
             if char == quote:
                 quote = ""
