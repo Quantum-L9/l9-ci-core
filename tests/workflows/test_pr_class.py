@@ -1698,3 +1698,23 @@ class AuditIntensityIsInertTests(ClassifierCase):
                 pr_class_replay.policy_for(with_key, repository),
                 pr_class_replay.policy_for(without, repository),
             )
+
+
+class DeclaredTestPhaseConfigTests(unittest.TestCase):
+    """``test_phase`` names a make phase and needs ``test_roots`` to measure."""
+
+    def check(self, entry: dict[str, object]) -> None:
+        pr_class._policy("Quantum-L9/Consumer", {"mode": "off", **entry})
+
+    def test_a_phase_name_with_roots_is_accepted(self) -> None:
+        self.check({"test_roots": ["tests/**"], "test_phase": "validate"})
+
+    def test_a_malformed_or_rootless_declaration_is_refused(self) -> None:
+        for entry in (
+            {"test_roots": ["tests/**"], "test_phase": "Validate"},
+            {"test_roots": ["tests/**"], "test_phase": ""},
+            {"test_roots": ["tests/**"], "test_phase": ["validate"]},
+            {"test_phase": "validate"},
+        ):
+            with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):
+                self.check(entry)

@@ -601,6 +601,32 @@ def declared_roots(
     return list(roots), ""
 
 
+def declared_test_phase(
+    core: Path | None, core_sha: str | None, repository: str
+) -> tuple[str | None, str]:
+    """The repository's ``test_phase`` in Core's ``.l9/pr-classes.json`` at
+    ``core_sha``: the phase whose sessions measure completeness, or ``None``
+    for the final phase. A declaration that cannot be read is the reason."""
+
+    if core is None or core_sha is None:
+        return None, ""
+    text = _git("show", f"{core_sha}:{PR_CLASSES_FILE}", cwd=core)
+    try:
+        data = json.loads(text) if text is not None else None
+    except ValueError:
+        data = None
+    entry = _get(data, "repositories", repository) if data is not None else None
+    if not isinstance(entry, dict) or "test_phase" not in entry:
+        return None, ""
+    phase = entry["test_phase"]
+    if not isinstance(phase, str) or not PHASE_NAME.fullmatch(phase):
+        return None, (
+            f"the declared test_phase {phase!r} for {repository} in Core's "
+            f"{PR_CLASSES_FILE} is not a phase name"
+        )
+    return phase, ""
+
+
 def _collected_identities(
     sessions_file: Path | None, workspace: Path
 ) -> tuple[set[str], str]:
@@ -676,6 +702,10 @@ class CompletenessInput:
     out: Path
     roots: Sequence[str] | None
     roots_reason: str = ""
+    #: The declared phase that measures completeness (``None``: the final
+    #: phase), and why a declaration could not be read.
+    test_phase: str | None = None
+    test_phase_reason: str = ""
 
 
 def _repository_path(root: str, path: str) -> str:
@@ -722,15 +752,19 @@ def _incomplete_reasons(
     return reasons
 
 
-def _collected_for(given: CompletenessInput, phase: str) -> tuple[set[str], str]:
-    if given.action == "none":
+def _collected_for(
+    given: CompletenessInput, phase: str, action: str
+) -> tuple[set[str], str]:
+    if action == "none":
         return set(), ""
     return _collected_identities(
         session_files(given.report).get(phase), given.workspace
     )
 
 
-def _why_unknown(given: CompletenessInput, counts: Mapping[str, Any]) -> str | None:
+def _why_unknown(
+    given: CompletenessInput, counts: Mapping[str, Any], action: str
+) -> str | None:
     """Why completeness cannot be judged at all, or ``None`` when it can."""
 
     if given.tested is None:
@@ -739,11 +773,30 @@ def _why_unknown(given: CompletenessInput, counts: Mapping[str, Any]) -> str | N
         return "no phase record"
     if given.roots is None:
         return given.roots_reason
-    if given.action not in ("full", "scoped", "none"):
-        return f"the test scope is {given.action}"
+    if given.test_phase_reason:
+        return given.test_phase_reason
+    if given.test_phase is not None and not any(
+        p["phase"] == given.test_phase for p in given.phases
+    ):
+        return f"the declared test phase {given.test_phase!r} is not a planned phase"
+    if action not in ("full", "scoped", "none"):
+        return f"the test scope is {action}"
     if counts.get("status") != "known":
         return f"the test phase's counts are unknown: {counts.get('reason')}"
     return None
+
+
+def measured_phase(
+    phases: Sequence[dict[str, Any]], declared: str | None
+) -> dict[str, Any] | None:
+    """The phase whose sessions measure completeness: the declared one, or the
+    final phase when none is declared."""
+
+    if not phases:
+        return None
+    if declared is None:
+        return phases[-1]
+    return next((p for p in phases if p["phase"] == declared), None)
 
 
 def completeness_for(
@@ -761,15 +814,18 @@ def completeness_for(
     complete.
     """
 
-    phases, action, roots = given.phases, given.action, given.roots
-    phase = str(phases[-1]["phase"]) if phases else None
-    counts = phases[-1]["counts"] if phases else {}
-    unknown = _why_unknown(given, counts)
+    phases, roots = given.phases, given.roots
+    measured = measured_phase(phases, given.test_phase)
+    phase = str(measured["phase"]) if measured else given.test_phase
+    counts = measured["counts"] if measured else {}
+    # The scope decides only the final phase; an earlier phase always runs whole.
+    action = given.action if measured is None or measured is phases[-1] else "full"
+    unknown = _why_unknown(given, counts, action)
     if unknown is not None:
         return _no_completeness(unknown, phase, action, roots), None
     assert roots is not None and given.tested is not None and phase is not None
     try:
-        collected, root = _collected_for(given, phase)
+        collected, root = _collected_for(given, phase, action)
         derived = expected_tests.derive(
             given.workspace,
             given.tested,
@@ -829,14 +885,21 @@ def completeness_for(
 
 
 def _tests_passed(
-    job_status: str | None, phases: Sequence[dict[str, Any]]
+    job_status: str | None,
+    phases: Sequence[dict[str, Any]],
+    declared: str | None = None,
 ) -> tuple[str, str]:
     final = phases[-1] if phases else None
-    counts = (final or {}).get("counts") or {}
+    measured = measured_phase(phases, declared) if declared else final
+    if declared and measured is None:
+        return "unknown", f"the declared test phase {declared!r} is not a planned phase"
+    counts = (measured or {}).get("counts") or {}
     failures = (counts.get("failed") or 0) + (counts.get("errored") or 0)
-    if job_status == "failure" or (final and final["status"] == "fail") or failures:
+    failed = any(p and p["status"] == "fail" for p in (final, measured))
+    if job_status == "failure" or failed or failures:
         return "unsatisfied", "the job or its test phase failed"
-    if job_status == "success" and final and final["status"] == "pass":
+    passed = all(p and p["status"] == "pass" for p in (final, measured))
+    if job_status == "success" and passed:
         if counts.get("status") == "known":
             return "satisfied", "the test phase passed with no failure or error"
         return "unknown", "the test phase passed but its counts are unknown"
@@ -849,13 +912,15 @@ def obligations_for(
     completeness: dict[str, Any],
     job_status: str | None,
     phases: Sequence[dict[str, Any]],
+    declared: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Each obligation a passing receipt has to hold, with its status."""
+    """Each obligation a passing receipt has to hold, with its status.
+    ``declared`` is the repository's declared test phase, if any."""
 
     collection = {"complete": "satisfied", "incomplete": "unsatisfied"}.get(
         completeness["status"], "unknown"
     )
-    passed, passed_detail = _tests_passed(job_status, phases)
+    passed, passed_detail = _tests_passed(job_status, phases, declared)
     rows = [
         ("revision_bound", "satisfied" if tested else "unsatisfied",
          tested or "no tested revision"),
@@ -949,15 +1014,16 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
     if not phases and verify_outcome in ("skipped", "cancelled"):
         phases_reason = f"repository verification {verify_outcome}"
     roots, roots_reason = declared_roots(core, core_sha, repository)
+    test_phase, test_phase_reason = declared_test_phase(core, core_sha, repository)
     completeness, expected_attachment = completeness_for(
         CompletenessInput(
             workspace, tested, phases, scope, suite["action"], report, out,
-            roots, roots_reason,
+            roots, roots_reason, test_phase, test_phase_reason,
         )
     )  # fmt: skip
     verdict = verdict_for(env)
     obligations = obligations_for(
-        tested, suite, completeness, verdict["job_status"], phases
+        tested, suite, completeness, verdict["job_status"], phases, test_phase
     )
     verdict["result"] = final_result(verdict["job_status"], obligations)
     return {
