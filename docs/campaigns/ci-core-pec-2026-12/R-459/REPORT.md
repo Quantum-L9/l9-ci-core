@@ -210,6 +210,7 @@ All tests are in `tests/workflows/test_pr_expense_guard.py`.
 | F1 (the two recipes, verbatim) | `DollarDollarAndBacktickBudgetTests.test_backtick_scan_honours_backslash_escapes_outside_quotes` |
 | F1, same class: `\"` inside double quotes | `DollarDollarAndBacktickBudgetTests.test_backtick_scan_honours_escaped_double_quote_inside_double_quotes` |
 | Fail-closed guard: escaped backtick re-parsed by `eval` | `DollarDollarAndBacktickBudgetTests.test_escaped_backtick_reparsed_by_eval_is_still_refused` |
+| Audit F2: `$'...'` ANSI-C escape (auditor test, unmodified) | `CiFr01AuditAnsiCQuoteTests.test_ansi_c_escaped_apostrophe_does_not_hide_a_backtick_eval` |
 | AC-TASK-002 | `docs/campaigns/ci-core-pec-2026-12/R-459/REPORT.md` ("Hosted receipt" section, plus the F1 section) |
 
 ### Decisions (lane-local)
@@ -233,6 +234,39 @@ All tests are in `tests/workflows/test_pr_expense_guard.py`.
    beyond F1, so it is left out of #467. The CTO confirmed it is the same class
    of hole and queued it as a separate follow-up lane (CTO ANSWER M-CI-003,
    item 4).
+4. **ANSI-C quoting (audit F2, CTO REMEDIATE M-CI-013).** The consumer
+   facades run recipes under bash (`tools/l9_repo/facades/make-v1.mk:12-13`,
+   `make-v2.mk:16-17`), where an unquoted `$'` opens a dollar-single-quoted
+   span. Inside it a backslash escapes the next character, so `\'` and `\\`
+   are literal. The scan used to treat `$'` as a plain single quote, so it
+   closed the span at `\'` and opened a new one at the next `'`, hiding the
+   later backtick `eval`. It now models `$'...'`: backslash pairs are consumed
+   and only an unescaped `'` closes it. A backtick inside `$'...'` stays
+   literal, as bash treats it. `$'` inside double quotes is not ANSI-C. Each
+   case was checked against `bash -c`, and the scan agreed with bash on all
+   of them.
+
+### Inherited change (audited as part of this lane)
+
+The PEC commit `199546c` (R-459-E, before the takeover) also changed the
+reusable-workflow walk. CTO REMEDIATE M-CI-013 ruled that it stays in #467:
+the auditor found no fail-open, and removing working code would be churn.
+
+- `tools/pr_expense_guard.py`:
+  - `_current_repository()` reads `GITHUB_REPOSITORY`.
+  - `_other_repository_workflow(uses)` is true when a job's
+    `owner/repo/.github/workflows/...` reference names a repository other
+    than the one being judged.
+  - `_walk_job_uses` skips such a reference instead of mapping it onto a
+    same-named file in this checkout, whatever its pin. A full 40-hex SHA
+    resolves like a branch or tag.
+  - A `./` reference whose file is missing is still `UNKNOWN_SCRIPT`.
+- Tests in `tests/workflows/test_pr_expense_guard.py`,
+  `ReusableWorkflowReferenceTests`:
+  - `test_a_sha_pinned_self_reference_resolves`
+  - `test_the_equivalent_branch_and_tag_references_resolve`
+  - `test_a_sha_pinned_other_repository_reference_is_not_this_trees_tests`
+  - `test_a_genuinely_unknown_script_still_yields_unknown`
 
 ### Validation (local, this head)
 
@@ -246,5 +280,12 @@ All tests are in `tests/workflows/test_pr_expense_guard.py`.
     `tests/repo_execution/test_facade.py`, `tests/workflows/test_self_ci_gating.py`
     and the three above) passed: 324 tests, 424 subtests.
   - `ruff check` and `ruff format --check` passed on the lane files.
+- Audit F2 fix (head after `39c584b`):
+  - The auditor's `CiFr01AuditAnsiCQuoteTests` came in at `39c584b` with
+    file sha256 `dca8988b7038ba33a1e2bf1cf4446d47589a64ddad49aca12bb3400ee1b0c76f`.
+    It was not modified, and both of its subtests pass with the fix.
+  - The lane `unittest` command ran 207 tests, OK.
+  - Every suite that imports the guard passed: 325 tests, 426 subtests.
+  - `ruff` is clean.
 - Hosted CI: recorded on the PR at the pushed head. A local PASS is not a
   hosted receipt.

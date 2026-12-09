@@ -3181,6 +3181,9 @@ def _make_shell_calls(text: str) -> list[str]:
     return calls
 
 
+_ANSI_C_QUOTE = "$'"
+
+
 def _backtick_substitutions(line: str) -> list[str]:
     """The body of every backtick command substitution in ``line``.
 
@@ -3192,6 +3195,12 @@ def _backtick_substitutions(line: str) -> list[str]:
     ``\\"`` are literal and never open a quoted span; inside double quotes
     ``\\"`` and ``\\\\`` are literal and never close one.
 
+    An unquoted ``$'`` opens a dollar-single-quoted (ANSI-C) span, as in bash
+    (the consumer facades' recipe shell) and POSIX.1-2024. Inside it a
+    backslash escapes the next character, so ``\\'`` and ``\\\\`` are literal
+    and only an unescaped ``'`` closes the span; a backtick there is literal,
+    as in single quotes.
+
     An escaped backtick is still read as a substitution: this scan only runs
     on an ``eval`` line, and ``eval`` re-parses its words, so an escaped
     backtick handed to ``eval`` runs its body. Reading it fails closed.
@@ -3202,6 +3211,9 @@ def _backtick_substitutions(line: str) -> list[str]:
     index = 0
     while index < len(line):
         char = line[index]
+        if char == "\\" and quote == _ANSI_C_QUOTE and index + 1 < len(line):
+            index += 2
+            continue
         if char == "\\" and quote != "'" and index + 1 < len(line):
             following = line[index + 1]
             if following == "`":
@@ -3211,7 +3223,7 @@ def _backtick_substitutions(line: str) -> list[str]:
                 index += 2
                 continue
         if quote:
-            if char == quote:
+            if char == quote[-1]:
                 quote = ""
             elif char == "`" and quote == '"':
                 end = line.find("`", index + 1)
@@ -3221,6 +3233,10 @@ def _backtick_substitutions(line: str) -> list[str]:
                 index = end + 1
                 continue
             index += 1
+            continue
+        if line.startswith(_ANSI_C_QUOTE, index):
+            quote = _ANSI_C_QUOTE
+            index += len(_ANSI_C_QUOTE)
             continue
         if char in {"'", '"'}:
             quote = char
