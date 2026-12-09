@@ -63,7 +63,8 @@ REPO_TEST_FAST_PATHS := \
 	tests/workflows/test_pr_expense_guard_node.py \
 	tests/workflows/test_pr_expense_guard_nested.py \
 	tests/publication/test_render_publication.py \
-	tests/workflows/test_org_nightly_dispatch.py
+	tests/workflows/test_org_nightly_dispatch.py \
+	tests/workflows/test_org_ci_verification_venv.py
 
 # Explicit PR subset from the frozen census. Not unittest discover. The recipe
 # fails if any listed path is missing or if collection is zero. The full suite
@@ -140,6 +141,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_pr_expense_guard_nested.py \
 	tests/publication/test_render_publication.py \
 	tests/workflows/test_org_nightly_dispatch.py \
+	tests/workflows/test_org_ci_verification_venv.py \
 	tests/actions/test_resolve_service_tier.py \
 	tests/tools/test_audit_replay.py \
 	tests/repo_execution/test_service_tier_leaf.py \
