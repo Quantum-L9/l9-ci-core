@@ -34,7 +34,7 @@ from __future__ import annotations
 import importlib.metadata
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 # pip's own vendored `packaging`: pip is present wherever this runs (install.sh
@@ -127,15 +127,15 @@ def _judge(
     return f"{where}, but the lock pins {dependency}=={installed}", False
 
 
-def check(
-    pins: Mapping[str, str],
-    overrides: Mapping[str, str],
-    dists: Dists,
-    environment: Mapping[str, str],
-) -> list[str]:
-    """Return every violation of the closure rules in the module docstring."""
-    errors = _pinning_errors(pins, overrides, dists)
-    used: set[str] = set()
+def _requirements(
+    pins: Mapping[str, str], dists: Dists, environment: Mapping[str, str]
+) -> Iterator[tuple[str, Requirement]]:
+    """Yield ``(where, requirement)`` for every applicable requirement.
+
+    Walks each locked package's base requirements and, for every extra a
+    requirement asks for on a locked and installed package, that extra's own
+    requirements; each ``(package, extra)`` pass runs once.
+    """
     todo = [(name, "") for name in sorted(pins) if name in dists]
     seen: set[tuple[str, str]] = set()
     while todo:
@@ -147,17 +147,32 @@ def check(
             requirement = Requirement(raw)
             if not _applies(requirement, extra, environment):
                 continue
-            where = f"{name}{f'[{extra}]' if extra else ''} requires {requirement}"
-            error, overridden = _judge(where, requirement, pins, overrides, dists)
-            if error:
-                errors.append(error)
+            yield (
+                f"{name}{f'[{extra}]' if extra else ''} requires {requirement}",
+                requirement,
+            )
             dependency = canonical(requirement.name)
-            if overridden:
-                used.add(dependency)
             if dependency in pins and dependency in dists:
                 todo.extend(
                     (dependency, canonical(e)) for e in sorted(requirement.extras)
                 )
+
+
+def check(
+    pins: Mapping[str, str],
+    overrides: Mapping[str, str],
+    dists: Dists,
+    environment: Mapping[str, str],
+) -> list[str]:
+    """Return every violation of the closure rules in the module docstring."""
+    errors = _pinning_errors(pins, overrides, dists)
+    used: set[str] = set()
+    for where, requirement in _requirements(pins, dists, environment):
+        error, overridden = _judge(where, requirement, pins, overrides, dists)
+        if error:
+            errors.append(error)
+        if overridden:
+            used.add(canonical(requirement.name))
     errors.extend(
         f"override {name}=={overrides[name]} is stale: no locked requirement "
         "conflicts with it, so the lock must not declare it"
