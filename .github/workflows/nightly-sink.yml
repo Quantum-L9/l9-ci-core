@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 47c4d48a696a466878a91cbb2cacd80d0fdd3f5beef3a54092d65a4f8d570d0d
+# and issues: write. Analyze steps digest: e501ff3c0a427c5188a2dd48400dd3e72bca19dc38f3bb335c64882a4b76b319
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -175,12 +175,12 @@ jobs:
       - id: consumer
         name: Resolve optional consumer metadata
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@0e64377df3805ffe6cf8dffbe4937875fed59481
 
       - id: gov
         name: Resolve central governance
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -216,7 +216,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -229,7 +229,7 @@ jobs:
         name: Detect repository language (SDK)
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN — detect-language (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           repo-class: ${{ steps.consumer.outputs['repo-class'] }}
@@ -258,7 +258,7 @@ jobs:
         name: Plan required instances (Core)
         if: steps.inventory.outcome == 'success'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           inventory: ${{ steps.inventory.outputs.path }}
           repository: ${{ matrix.repository }}
@@ -285,7 +285,7 @@ jobs:
         name: Install Semgrep (hash-locked central pin)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN — verified executable is handed to the SDK provider run.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
 
@@ -293,7 +293,7 @@ jobs:
         name: Run + normalize Semgrep (SDK)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: semgrep-run
@@ -319,7 +319,7 @@ jobs:
         name: Validate canonical bundle
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
@@ -501,7 +501,7 @@ jobs:
         name: Aggregate required instances (Core)
         if: always() && steps.plan.outcome == 'success'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           plan: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
           results-directory: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/results
@@ -510,7 +510,7 @@ jobs:
       - name: Project agent-review payload
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-agent-payload
@@ -521,7 +521,7 @@ jobs:
       - name: Project SARIF (SDK-owned)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-sarif
@@ -533,7 +533,7 @@ jobs:
         name: Route artifacts
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -555,7 +555,7 @@ jobs:
       - name: Build artifact manifest
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -604,7 +604,7 @@ jobs:
         name: Create artifact handoff descriptor
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           artifact-id: ${{ steps.upload.outputs.artifact-id }}
           artifact-name: ${{ steps.names.outputs['artifact-name'] }}
@@ -1013,7 +1013,7 @@ jobs:
           steps.biome_scope.outputs.applies == 'true'
           && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@0e64377df3805ffe6cf8dffbe4937875fed59481
 
       - name: Run Biome check (advisory in the nightly sink)
         id: biome_check
