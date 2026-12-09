@@ -820,9 +820,7 @@ class PlanTests(unittest.TestCase):
         with (
             redirect_stdout(out),
             mock.patch.dict("os.environ", {"GITHUB_OUTPUT": ""}),
-            mock.patch.object(
-                pc, "ls_remote", lambda repo, branch, token, env: "a" * 40
-            ),
+            mock.patch.object(pc, "ls_remote", return_value="a" * 40),
             # The temporary history has no commit at org-ci.yml's security.yml
             # pin; the provider is an IO boundary, like ls_remote.
             mock.patch.object(pc, "git_provider", return_value=security_provider),
