@@ -32,7 +32,7 @@ ACTION = ACTION_DIR / "action.yml"
 CHECK = ACTION_DIR / "check_coverage.py"
 SELF_SONAR = ROOT / ".github" / "workflows" / "self-sonar.yml"
 SCAN_ACTION = (
-    "SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4"
+    "SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16"
 )
 SCANNER_VERSION = "8.4.0.16527"
 COBERTURA = '<?xml version="1.0" ?>\n<coverage version="7.6" line-rate="0.5"><packages/></coverage>\n'
@@ -200,7 +200,7 @@ class RunSonarActionTests(unittest.TestCase):
     def test_scanner_pins_match_cores_own_sonar(self) -> None:
         self_sonar = SELF_SONAR.read_text(encoding="utf-8")
         for pinned in (
-            f"uses: {SCAN_ACTION} # v8.5.0",
+            f"uses: {SCAN_ACTION} # v8.5.1",
             f"scannerVersion: {SCANNER_VERSION}",
         ):
             self.assertIn(pinned, self.text)

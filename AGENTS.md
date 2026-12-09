@@ -1516,8 +1516,8 @@ Sonar in two of six campaign repositories, and each repository carried its own
   missing, empty, not well-formed XML, not Cobertura (`<coverage>` root), or
   outside the workspace (`check_coverage.py`). A scan that would read 0% because
   coverage never arrived does not run.
-- `SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4`
-  (v8.5.0) with `scannerVersion: 8.4.0.16527`, the pins of `self-sonar.yml`;
+- `SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16`
+  (v8.5.1) with `scannerVersion: 8.4.0.16527`, the pins of `self-sonar.yml`;
   `tests/actions/test_run_sonar.py` binds the two.
 - `quality-gate: advisory` (default) uploads without waiting; `blocking` waits up
   to 300 s and fails the step on a failed gate. The caller decides, and skips the
