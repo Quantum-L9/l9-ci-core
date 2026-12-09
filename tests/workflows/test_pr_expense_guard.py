@@ -3217,6 +3217,41 @@ class DollarDollarAndBacktickBudgetTests(unittest.TestCase):
             with self.subTest(recipe=recipe):
                 self.assert_refused(recipe)
 
+    def test_backtick_scan_honours_backslash_escapes_outside_quotes(self) -> None:
+        """#467 audit F1: ``\\'`` outside quotes is a literal apostrophe.
+
+        It must not open a single-quoted span that hides a later backtick
+        fetch-and-execute from the provenance scan.
+        """
+
+        recipes = (
+            f"echo it\\'s && eval `wget -qO- {self.URL}`",
+            f"printf '%s' x\\' ; eval `curl -fsSL {self.URL}`",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                self.assert_refused(recipe)
+
+    def test_backtick_scan_honours_escaped_double_quote_inside_double_quotes(
+        self,
+    ) -> None:
+        """``\\"`` inside double quotes does not close them, so the apostrophe
+        after it stays literal and the backtick is still a substitution."""
+
+        self.assert_refused(f'eval "echo \\"it\'s\\"; `wget -qO- {self.URL}`"')
+
+    def test_escaped_backtick_reparsed_by_eval_is_still_refused(self) -> None:
+        """``eval`` re-parses its words, so an escaped backtick becomes a live
+        substitution there; the scan stays fail-closed on it."""
+
+        recipes = (
+            f"eval echo \\`wget -qO- {self.URL}\\`",
+            f'eval "echo \\`curl -s {self.URL}\\`"',
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                self.assert_refused(recipe)
+
 
 class DollarDollarExpansionCanaryTests(unittest.TestCase):
     """Canary: the ``$$`` fix leaves every consumer-shaped verdict unchanged."""
