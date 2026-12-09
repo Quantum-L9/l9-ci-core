@@ -1778,5 +1778,116 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual([], reads, "a run already read is never read again")
 
 
+class CiFr01AuditRecoveryEvidenceTests(unittest.TestCase):
+    """CI-FR01 re-audit of #466 (REAUDIT-466), finding F1: a run read for the
+    first time on a recovery scan is folded by ``RETAIN_DAYS`` before
+    ``bounded`` builds the job-summary run table, so its url and reasons are
+    written nowhere.
+
+    The scenario is the incident this lane fixes: the last posted scan is six
+    days old (issue #421 was last updated 2026-12-03), so ``run`` re-reads from
+    ``scanned - OVERLAP`` and ``fold`` immediately folds every newly read run
+    older than ``RETAIN_DAYS`` (3) into a count-only aggregate. ``bounded``
+    computes ``detail`` from the window that is left, so those runs appear in
+    neither the issue body, the snapshot runs nor the job summary, while the
+    overflow note claims "the job summary lists every run this scan read with
+    its url and reasons".
+
+    Criteria: AC-TASK-001 ("no evidence dropped") and AC-TASK-001-AUDIT ("no
+    run's evidence may be dropped ... render() must not claim ... unless that
+    is true"). Auditor-contributed; do not weaken or skip.
+    """
+
+    NOW = "2026-12-09T12:00:00Z"
+    SCANNED = "2026-12-03T12:00:00Z"
+    FRESH = 47_000_000_000
+    CASES = (
+        (
+            "mismatch",
+            {
+                "verification": "2026-12-05T06:00:00Z repository verification: "
+                "FAIL (command; required; v2)"
+            },
+            "mismatch: repository verification FAIL (lean skips it)",
+        ),
+        (
+            "unknown",
+            {"codeql": ""},
+            "unknown: CodeQL reports no verdict line",
+        ),
+    )
+
+    def overflowing_window(self) -> list[dict[str, Any]]:
+        """More than 400 runs inside the last day: they stay in the window and
+        overflow one issue body, as in the audit's overflow volume."""
+        count = 3 * (counter.ISSUE_BODY_LIMIT // current_per_run_encoding_size() + 1)
+        end = datetime(2026, 12, 9, 11, 0, tzinfo=timezone.utc)
+        step = 86400 // count
+        verdicts = ("clean", "unknown", "not_docs", "mismatch", "clean", "fallback")
+        return [
+            retained_record(
+                46_000_000_000 + n,
+                (end - timedelta(seconds=step * (count - n))).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                verdicts[n % len(verdicts)],
+                pr=[n // 3],
+            )
+            for n in range(count)
+        ]
+
+    def recover(
+        self, previous_runs: list[dict[str, Any]], logs: dict[int, str | None]
+    ) -> tuple[dict[str, Any], str]:
+        runs = [listed_run(recorded_run(), self.FRESH, "2026-12-05T06:00:00Z")]
+        github = FakeGitHub(runs, recorded_jobs())
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": counter.SNAPSHOT_SCHEMA,
+                    "scanned": self.SCANNED,
+                    "runs": previous_runs,
+                    "folded": {},
+                }
+            )
+        ]
+        result = counter.run(
+            counter.read_only(github),
+            lambda repository, job: logs[job],
+            [REPO],
+            "2026-08-01T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        return result, github.issues[0]["body"]
+
+    def test_a_run_first_read_on_recovery_keeps_url_and_reasons(self) -> None:
+        url = f"https://github.com/{REPO}/actions/runs/{self.FRESH}"
+        for verdict, kwargs, reason in self.CASES:
+            with self.subTest(verdict=verdict):
+                result, _body = self.recover([], shadow_logs(**kwargs))
+                self.assertEqual(1, result["runs"], "the fresh run was read")
+                detail = str(result.get("detail") or "")
+                self.assertIn(url, detail, "its url is written somewhere durable")
+                self.assertIn(reason, detail, "its reasons are written somewhere")
+
+    def test_overflow_on_recovery_lists_every_run_read_in_the_job_summary(
+        self,
+    ) -> None:
+        url = f"https://github.com/{REPO}/actions/runs/{self.FRESH}"
+        window = self.overflowing_window()
+        self.assertGreater(len(window), 400)
+        for verdict, kwargs, reason in self.CASES:
+            with self.subTest(verdict=verdict):
+                result, body = self.recover(window, shadow_logs(**kwargs))
+                self.assertLessEqual(len(body), counter.ISSUE_BODY_LIMIT)
+                self.assertIn("job summary", body, "the body names the place")
+                detail = str(result.get("detail") or "")
+                self.assertIn(url, detail, "the body's claim must be true")
+                self.assertIn(reason, detail, "the body's claim must be true")
+
+
 if __name__ == "__main__":
     unittest.main()
