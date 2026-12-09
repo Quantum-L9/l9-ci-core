@@ -261,5 +261,71 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
         self.assertNotIn("workflow_dispatch", triggers(self.workflow))
 
 
+# Independent audit of PR #477 at d9cb8d21c3ecc519a0fb801dc67b29161a7b3c9a
+# (auditor criteria; the producer must not edit, weaken, skip or delete them).
+#
+# A-1: `workflow_run` matches the triggering workflow by its `name:` only, and
+# the run it starts holds this repository's secrets whatever started the
+# triggering run. Core is public and forkable, so a pull request can add a
+# workflow named "Nightly findings sink (Core)" (or give nightly-sink.yml a
+# pull_request trigger); when that run fails, this listener hands its run id to
+# the Resolver with L9_FEEDBACK_TOKEN and L9_FEEDBACK_PSEUDONYM_KEY, and the
+# Resolver reads that run's job logs and `l9-semgrep-nightly-*` artifacts and
+# publishes them to the Intelligence ingress as Core feedback. The real sink
+# runs only on `schedule` and `workflow_dispatch`; neither can be caused by a
+# fork. The call must be bound to those events, in a conjunction no `||` can
+# bypass.
+#
+# A-2: the listener's header names a test file that must exist.
+SINK_EVENTS = {"schedule", "workflow_dispatch"}
+EVENT_TERM = re.compile(r"github\.event\.workflow_run\.event\b")
+EVENT_EQUALS = re.compile(r"github\.event\.workflow_run\.event\s*==\s*'([^']*)'")
+OR_OPERANDS = re.compile(r"([^&|()]+)\|\|(?=([^&|()]+))")
+
+
+def top_level_or(condition: str) -> bool:
+    depth = 0
+    for index, char in enumerate(condition):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0 and condition.startswith("||", index):
+            return True
+    return False
+
+
+class CoreNightlyFeedbackAuditTests(unittest.TestCase):
+    def test_call_is_bound_to_scheduled_or_dispatched_sink_runs(self) -> None:
+        jobs = load(LISTENER)["jobs"]
+        assert isinstance(jobs, dict)
+        condition = " ".join(str(jobs["feedback"]["if"]).split())
+        self.assertIn(FAILURE_GATE, condition)
+        self.assertFalse(
+            top_level_or(condition),
+            f"a top-level || lets a run bypass the conjunction: {condition!r}",
+        )
+        events = EVENT_EQUALS.findall(condition)
+        self.assertTrue(
+            events,
+            "the Resolver call must require github.event.workflow_run.event to be "
+            f"one of {sorted(SINK_EVENTS)}; a pull_request run of a workflow named "
+            f"{SINK_NAME!r} otherwise reaches it with the feedback secrets: {condition!r}",
+        )
+        self.assertLessEqual(set(events), SINK_EVENTS)
+        for left, right in OR_OPERANDS.findall(condition):
+            self.assertTrue(
+                EVENT_EQUALS.fullmatch(left.strip())
+                and EVENT_EQUALS.fullmatch(right.strip()),
+                f"|| may only join workflow_run.event tests: {condition!r}",
+            )
+        self.assertEqual(
+            len(events),
+            len(EVENT_TERM.findall(condition)),
+            f"every workflow_run.event reference must be an == test: {condition!r}",
+        )
+
+    def test_header_names_only_existing_test_files(self) -> None:
+        named = re.findall(r"tests/[\w/.-]+\.py", LISTENER.read_text(encoding="utf-8"))
+        self.assertEqual([], [path for path in named if not (ROOT / path).is_file()])
+
+
 if __name__ == "__main__":
     unittest.main()
