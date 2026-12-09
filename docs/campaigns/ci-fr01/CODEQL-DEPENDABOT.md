@@ -68,7 +68,8 @@ literally the count is correct, but it says nothing about #468's code.
   0/0. Ruleset 27801869, "main-protection", also targets only `main` and
   carries no status checks.
 - **Applicable once the work targets `main`.** Ruleset 21895545 requires:
-  - 1 required status context, `Analyze (central Core)`
+  - 1 required status context: the check named by
+    `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`
     (`strict_required_status_checks_policy: false`);
   - 1 required workflow, `.github/workflows/org-ci.yml@refs/heads/main`.
 
