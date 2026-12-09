@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -1887,6 +1888,84 @@ class CiFr01AuditRecoveryEvidenceTests(unittest.TestCase):
                 detail = str(result.get("detail") or "")
                 self.assertIn(url, detail, "the body's claim must be true")
                 self.assertIn(reason, detail, "the body's claim must be true")
+
+
+class CodeqlVerdictLineTests(unittest.TestCase):
+    """VELOCITY-SHADOW: every verdict line the CodeQL job prints is read.
+
+    org-ci's "Judge CodeQL results" step was rewritten in #422 (changed lines,
+    touched languages only) and its verdict lines changed shape; the counter
+    kept the old pattern, so every docs-classed Cursor-Governance run since
+    read as ``unknown: CodeQL reports no verdict line``. The lines here are
+    rendered from the workflows' own ``head_line`` templates, so a change to
+    what the step prints breaks this test, not the count.
+    """
+
+    TEMPLATE = re.compile(r'head_line = f"(- CodeQL \(\{mode\}\): [^"]*)"')
+    VALUES = {
+        "mode": "blocking at error / high",
+        "len(head)": "7",
+        "len(failing)": "2",
+        "len(new)": "5",
+    }
+
+    def rendered(self, workflow: str) -> list[str]:
+        text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+        templates = self.TEMPLATE.findall(text)
+        self.assertEqual(
+            4, len(templates), f"{workflow}: the step's verdict lines moved"
+        )
+        return [
+            re.sub(r"\{([^}]*)\}", lambda m: self.VALUES[m.group(1)], t)
+            for t in templates
+        ]
+
+    def test_every_verdict_line_of_the_codeql_step_is_read(self) -> None:
+        expected = {
+            "no base": 0,  # nothing is new without a base
+            "touches no file": 0,  # no analysed language: nothing analysed
+            "findings:": 2,  # the blocking results on the changed lines
+            "result(s) on the changed lines, none": 5,  # results the short step skips
+        }
+        for workflow in ("org-ci.yml", "promotion-canary.yml"):
+            for line in self.rendered(workflow):
+                with self.subTest(workflow=workflow, line=line):
+                    key = next(k for k in expected if k in line)
+                    stamped = f"2026-12-09T18:40:08.3795787Z {line}"
+                    self.assertEqual(expected[key], counter.codeql_new_results(stamped))
+
+    def test_a_docs_run_touching_no_analysed_language_is_clean(self) -> None:
+        # Cursor-Governance run 48376572623 (#1793): docs only, CodeQL ran in
+        # full and analysed nothing; it was counted unknown.
+        line = (
+            "2026-12-09T18:40:08.3795787Z - CodeQL (blocking at error / high): "
+            "pass: the change touches no file of an analysed language"
+        )
+        record = counter.judge_run(
+            recorded_run(), recorded_jobs(), shadow_logs(codeql=line)
+        )
+        self.assertEqual(("clean", []), (record["verdict"], record["reasons"]))
+
+    def test_new_results_on_the_changed_lines_are_a_mismatch_where_short(self) -> None:
+        line = (
+            "2026-12-09T18:40:08Z - CodeQL (blocking at error / high): "
+            "pass: 3 result(s) on the changed lines, none at error / high or above"
+        )
+        record = counter.judge_run(
+            recorded_run(), recorded_jobs(), shadow_logs(codeql=line)
+        )
+        self.assertEqual("mismatch", record["verdict"])
+        self.assertIn(
+            "mismatch: CodeQL found 3 new result(s) (short skips it)", record["reasons"]
+        )
+
+    def test_an_unrecognised_codeql_line_stays_unknown(self) -> None:
+        line = "2026-12-09T18:40:08Z - CodeQL (blocking at error / high): pass: something else"
+        record = counter.judge_run(
+            recorded_run(), recorded_jobs(), shadow_logs(codeql=line)
+        )
+        self.assertEqual("unknown", record["verdict"])
+        self.assertIn("unknown: CodeQL reports no verdict line", record["reasons"])
 
 
 if __name__ == "__main__":

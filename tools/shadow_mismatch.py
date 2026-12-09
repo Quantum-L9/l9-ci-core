@@ -206,9 +206,15 @@ FALLBACK_REASONS = (
     ("head-unavailable", re.compile(r"^head [0-9a-f]{40} is not in this clone$")),
 )
 VERIFICATION_LINE = re.compile(r"repository verification: (?P<result>[A-Z_]+)")
+#: The CodeQL job's verdict line (org-ci "Judge CodeQL results"), in each shape
+#: it has printed: "N new result(s)" before #422; "N result(s) on the changed
+#: lines" and "N result(s) at error / high" since; and the two that analysed
+#: nothing new: no base, and (since #422) no analysed-language file touched.
 CODEQL_LINE = re.compile(
-    r"- CodeQL \([^)]*\): (?:(?P<pass>pass): (?P<new>\d+) new result|"
-    r"(?P<findings>findings): (?P<failing>\d+) new result|no base)"
+    r"- CodeQL \([^)]*\): (?:"
+    r"(?P<pass>pass): (?P<new>\d+) (?:new result|result\(s\) on the changed lines)|"
+    r"(?P<findings>findings): (?P<failing>\d+) (?:new result|result\(s\) at error)|"
+    r"no base|pass: the change touches no file of an analysed language)"
 )
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z ")
 
