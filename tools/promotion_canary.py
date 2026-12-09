@@ -75,7 +75,8 @@ Subcommands (stdlib only; run with ``python3 -I``):
 ``plan [--force]``
     Decide whether the checked-out change touches a canary path, whether it
     changes the ``analyze`` steps, and whether the embedded base leg is the
-    base tip's; resolve each declared repository's main head.
+    base tip's; resolve each declared repository's main head with
+    ``git ls-remote`` (see ``resolve``).
 
 ``verdict``
     Judge every repository before and after, and print the table.
@@ -86,15 +87,13 @@ Exit codes: 0 pass, 1 fail, 2 invalid input.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -1569,31 +1568,95 @@ def touched(paths: Sequence[str], watched: Sequence[str]) -> list[str]:
     )
 
 
-def _get(url: str, token: str) -> Any:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            **({"Authorization": f"Bearer {token}"} if token else {}),
-        },
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
-        return json.load(response)
+#: A declared branch is a plain ref name: no option, no revision syntax.
+BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def git_auth_env(token: str, base: dict[str, str]) -> dict[str, str]:
+    """``base`` plus a per-process git header carrying ``token``.
+
+    The token reaches git only as ``http.https://github.com/.extraheader``
+    through ``GIT_CONFIG_*`` (checkout-external's pattern): never as an
+    argument or a remote URL, so it is in no process listing and no error
+    message git prints.
+    """
+    env = {
+        key: value
+        for key, value in base.items()
+        if key not in {"L9_CANARY_TOKEN", "L9_CANARY_PRIVATE_TOKEN"}
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if not token:
+        return env
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    index = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
+    env[f"GIT_CONFIG_KEY_{index}"] = "http.https://github.com/.extraheader"
+    env[f"GIT_CONFIG_VALUE_{index}"] = f"AUTHORIZATION: basic {basic}"
+    env["GIT_CONFIG_COUNT"] = str(index + 1)
+    return env
+
+
+def _redact(text: str, token: str) -> str:
+    if not token:
+        return text
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return text.replace(basic, "***").replace(token, "***")
+
+
+def ls_remote(repository: str, branch: str, token: str, env: dict[str, str]) -> str:
+    """The commit ``refs/heads/<branch>`` of ``repository`` names, over git.
+
+    Git's smart HTTP, not the REST API. ``L9_GITHUB_READ_TOKEN`` is a
+    fine-grained personal token every org workflow shares, and the REST
+    primary rate limit is per user: once it is spent, ``GET
+    /repos/{o}/{r}/commits/{branch}`` answers 403 until the hourly reset
+    (docs/campaigns/ci-fr01/CANARY-403.md). Git transport reads the same
+    ref with the same token and the same ``contents: read`` permission
+    without drawing on that budget.
+    """
+    ref = f"refs/heads/{branch}"
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "ls-remote",
+                "--exit-code",
+                f"https://github.com/{repository}.git",
+                ref,
+            ],
+            env=git_auth_env(token, env),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CanaryError(f"cannot resolve {repository}@{branch}: {error}") from error
+    if result.returncode != 0:
+        detail = _redact((result.stderr or "").strip(), token) or "no such branch"
+        raise CanaryError(
+            f"cannot resolve {repository}@{branch}: git ls-remote exited "
+            f"{result.returncode}: {detail}"
+        )
+    for line in result.stdout.splitlines():
+        sha, _, name = line.partition("\t")
+        if name == ref:
+            return sha
+    raise CanaryError(f"cannot resolve {repository}@{branch}: {ref} is not listed")
 
 
 def resolve(entry: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    """A declared repository's branch head, read with its declared token.
+
+    A private repository is read with ``L9_CANARY_PRIVATE_TOKEN``, any other
+    with ``L9_CANARY_TOKEN`` (the job's own ``github.token``).
+    """
     token = env.get(
         "L9_CANARY_PRIVATE_TOKEN" if entry["private"] else "L9_CANARY_TOKEN", ""
     )
-    api = "https://api.github.com/repos/" + entry["repository"]
-    branch = urllib.parse.quote(entry["branch"], safe="")
-    try:
-        revision = _get(f"{api}/commits/{branch}", token)["sha"]
-    except (urllib.error.URLError, KeyError, ValueError, TypeError) as error:
-        raise CanaryError(
-            f"cannot resolve {entry['repository']}@{entry['branch']}: {error}"
-        ) from error
+    if not BRANCH.match(str(entry["branch"])) or ".." in str(entry["branch"]):
+        raise CanaryError(f"{entry['repository']}: invalid branch {entry['branch']!r}")
+    revision = ls_remote(entry["repository"], entry["branch"], token, env)
     if not SHA.match(str(revision)):
         raise CanaryError(f"{entry['repository']} head is not a full revision")
     slug = re.sub(r"[^a-z0-9]+", "-", entry["repository"].lower()).strip("-")
