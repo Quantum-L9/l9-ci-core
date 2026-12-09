@@ -27,6 +27,10 @@ and their logs, and records one verdict:
   fetch failed), not because of its diff; listed and tallied by reason
   (``fallback_by_reason``), never counted as a mismatch, an unknown or clean.
 * ``not_shadow``: a run whose class lines say ``off`` or ``on``; not listed.
+* ``baseline``: a run whose every job log is readable and none logs a CI-CLASS
+  line: a run from before the repository's CI-CLASS opt-in. It is no shadow
+  observation, so it is listed and counted apart (pre-shadow baseline), never
+  as clean, a mismatch or an unknown. A run with an unreadable log is unknown.
 
 Records are kept in the rolling issue's snapshot, keyed by run id, so a run
 once read is never re-read and survives log retention. Records older than
@@ -477,6 +481,16 @@ def judge_run(
             continue
         classes[name] = found
         by_step[found["job"]] = job
+    if (
+        jobs
+        and not classes
+        and all(logs.get(int(job["id"])) is not None for job in jobs)
+    ):
+        # Every log was read and none carries a class line: the run predates
+        # CI-CLASS here, so it holds no shadow observation (VELOCITY-SHADOW).
+        record["verdict"] = "baseline"
+        reasons.append("baseline: no job logs a CI-CLASS line (before CI-CLASS opt-in)")
+        return record
     modes = {c["mode"] for c in classes.values()}
     if modes and modes <= {"off", "on"} and not unreadable:
         record["verdict"] = "not_shadow"
@@ -787,7 +801,7 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
 
 
 #: Every verdict a record can carry: each has a count in the tally.
-VERDICTS = (*COUNTED, "not_docs", "superseded", "fallback")
+VERDICTS = (*COUNTED, "not_docs", "superseded", "fallback", "baseline")
 
 
 def _valid_aggregate(aggregate: object) -> bool:
@@ -1000,6 +1014,7 @@ EMPTY_COUNTS: Mapping[str, Any] = {
     "not_docs": 0,
     "superseded": 0,
     "fallback": 0,
+    "baseline": 0,
     "fallback_by_reason": {},
     "exit_met": False,
     "first": "",
@@ -1015,6 +1030,7 @@ def _repository_row(repository: str, counts: Mapping[str, Any] | None) -> str:
         f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
         f"**{c['mismatch']}** | "
         f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
+        f"{c.get('baseline', 0)} | "
         f"{_by_reason(c['fallback_by_reason'])} | "
         f"{'met' if c['exit_met'] else 'not met'} |"
     )
@@ -1121,9 +1137,9 @@ def render(
     lines += [
         "",
         "| Repository | Docs-classed runs | Clean | Clean docs PRs | Mismatches "
-        "| Unknown | Window (h) | Not docs | Superseded | Fallbacks by reason "
-        "| Exit criterion |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Unknown | Window (h) | Not docs | Superseded | Pre-shadow baseline "
+        "| Fallbacks by reason | Exit criterion |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines += [
         _repository_row(repository, counts.get(repository))

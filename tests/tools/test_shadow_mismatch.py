@@ -2111,5 +2111,74 @@ class ListingCapTests(unittest.TestCase):
             )
 
 
+class PreShadowBaselineTests(unittest.TestCase):
+    """VELOCITY-SHADOW: a run with no CI-CLASS line is baseline, not evidence.
+
+    Before a repository's CI-CLASS opt-in (Cursor-Governance: #412,
+    2026-12-02T10:35:56Z) its org-ci jobs print no class line. Such a run is no
+    shadow observation: it is listed as ``baseline`` and kept apart from the
+    shadow counts, never an agreement, a mismatch or an unknown. A run whose logs
+    cannot be read stays unknown: missing evidence is not baseline.
+    """
+
+    @staticmethod
+    def without_class_lines() -> dict[int, str | None]:
+        return {
+            job: "\n".join(
+                line for line in str(text).splitlines() if "CI-CLASS" not in line
+            )
+            for job, text in shadow_logs().items()
+        }
+
+    def test_a_run_with_no_class_line_in_any_job_is_baseline(self) -> None:
+        jobs = recorded_jobs()
+        jobs[0]["conclusion"] = "failure"  # a failure before opt-in is no mismatch
+        record = counter.judge_run(recorded_run(), jobs, self.without_class_lines())
+        self.assertEqual("baseline", record["verdict"])
+        self.assertEqual(
+            ["baseline: no job logs a CI-CLASS line (before CI-CLASS opt-in)"],
+            record["reasons"],
+        )
+
+    def test_unreadable_logs_stay_unknown_never_baseline(self) -> None:
+        logs = self.without_class_lines()
+        logs[next(iter(logs))] = None
+        record = counter.judge_run(recorded_run(), recorded_jobs(), logs)
+        self.assertEqual("unknown", record["verdict"])
+
+    def test_one_job_with_a_class_line_is_a_shadow_observation(self) -> None:
+        logs = self.without_class_lines()
+        first = next(iter(logs))
+        logs[first] = shadow_logs()[first]
+        record = counter.judge_run(recorded_run(), recorded_jobs(), logs)
+        self.assertNotEqual("baseline", record["verdict"])
+
+    def test_baseline_is_tallied_apart_from_the_shadow_counts(self) -> None:
+        base = counter.judge_run(
+            recorded_run(), recorded_jobs(), self.without_class_lines()
+        )
+        base["repository"] = REPO
+        shadow = counter.judge_run(
+            recorded_run(id=46858121611), recorded_jobs(), shadow_logs()
+        )
+        shadow["repository"] = REPO
+        counts = counter.tally([base, shadow])[REPO]
+        self.assertEqual(
+            (1, 1, 0, 0, 1),
+            (
+                counts["baseline"],
+                counts["clean"],
+                counts["mismatch"],
+                counts["unknown"],
+                counts["docs"],
+            ),
+        )
+        body = counter.render([base, shadow], "2026-12-02T13:00:00Z", "U", [REPO])
+        self.assertIn("Pre-shadow baseline", body)
+        folded, window = counter.fold({}, [base, shadow], "2026-12-09T13:00:00Z")
+        self.assertEqual([], window)
+        self.assertEqual(1, folded[REPO]["counts"]["baseline"])
+
+
 if __name__ == "__main__":
     unittest.main()
