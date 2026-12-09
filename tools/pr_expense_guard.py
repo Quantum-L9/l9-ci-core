@@ -697,19 +697,48 @@ def _walk_job_uses(
     hits: list[_Hit],
     seen: set[Path],
 ) -> None:
+    if _other_repository_workflow(uses):
+        return
     local = _local_workflow(uses)
     if local is None:
         hits.append(_Hit("UNKNOWN_SCRIPT", f"unreadable reusable workflow {uses}"))
         return
     path = root / local
     if not path.is_file():
-        # owner/repo/.github/workflows/name.yml@sha is another repository.
-        # When that file is not in this checkout it is not this tree's tests.
+        # A self-reference whose file is not in this checkout is not this
+        # tree's tests; a `./` reference whose file is missing is an error.
         if not uses.startswith("./"):
             return
         hits.append(_Hit("UNKNOWN_SCRIPT", f"missing reusable workflow {local}"))
         return
     _walk_workflow(root, path, event, hits, seen, inherited=True)
+
+
+def _current_repository() -> str:
+    """The repository the judge reads; empty when the runner does not say."""
+    return (os.environ.get("GITHUB_REPOSITORY") or "").strip()
+
+
+def _other_repository_workflow(uses: str) -> bool:
+    """True when ``uses`` names another repository's reusable workflow.
+
+    The judge reads this checkout, so ``owner/repo/.github/workflows/name``
+    names this tree's tests only when ``owner/repo`` is the repository being
+    judged (``GITHUB_REPOSITORY``). A reference to any other repository is that
+    tree's tests, never this one's: it is skipped, not mapped onto a
+    same-named file here, whatever its pin — a full 40-hex commit SHA resolves
+    exactly like a branch or tag.
+    """
+    path = uses.split("@", 1)[0]
+    if path.startswith("./"):
+        return False
+    marker = ".github/workflows/"
+    index = path.find(marker)
+    if index <= 0:
+        return False
+    owner_repo = path[:index].rstrip("/")
+    current = _current_repository()
+    return bool(current) and owner_repo.casefold() != current.casefold()
 
 
 def _local_workflow(uses: str) -> str | None:
@@ -3062,6 +3091,8 @@ _FETCH_EXECUTE = re.compile(
 )
 # A quoted literal inside interpreter code (`python3 -c "...'/abs/x.py'..."`).
 _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)\"""")
+# A download command word, for the backtick-substitution scan below.
+_BACKTICK_DOWNLOAD = re.compile(r"\b(?:curl|wget)\b")
 _MAKE_SHELL_CALL = "$(shell "
 _MAKE_VARIABLE_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"
@@ -3150,6 +3181,188 @@ def _make_shell_calls(text: str) -> list[str]:
     return calls
 
 
+_LEX_NORMAL = "normal"
+_LEX_SINGLE = "single-quote"
+_LEX_DOUBLE = "double-quote"
+_LEX_ANSI_C = "ansi-c"
+# Characters after ``\`` that stay escaped inside double quotes (POSIX).
+_DOUBLE_QUOTE_ESCAPES = frozenset('"\\$')
+
+
+# Characters after a backslash that stay escaped inside a backtick body (bash).
+_BACKTICK_BODY_ESCAPES = frozenset("`\\$")
+
+
+def _backtick_body(line: str, start: int) -> tuple[str, int] | None:
+    """``(body, closing index)`` of the backtick substitution opened at
+    ``start - 1``, or ``None`` when the line never closes it.
+
+    Inside backticks a backslash keeps its literal meaning except before a
+    backtick, a backslash or ``$`` (bash, "Command Substitution"); those two
+    characters stand for the second one. The body ends at the first backtick
+    that is not escaped, so a backslash-backtick pair inside it opens or
+    closes a nested substitution. The returned body is the text the subshell
+    parses, escapes removed.
+    """
+
+    body: list[str] = []
+    index = start
+    while index < len(line):
+        char = line[index]
+        following = line[index + 1 : index + 2]
+        if char == "\\" and following in _BACKTICK_BODY_ESCAPES:
+            body.append(following)
+            index += 2
+            continue
+        if char == "`":
+            return "".join(body), index
+        body.append(char)
+        index += 1
+    return None
+
+
+def _backtick_substitutions(line: str) -> list[str]:
+    """The body of every backtick command substitution in ``line``.
+
+    One left-to-right lexer over the bash recipe shell the consumer facades
+    declare (``tools/l9_repo/facades/make-v1.mk``, ``make-v2.mk``), following
+    POSIX.1-2024 quoting. The context stack starts at NORMAL; ``$(`` pushes a
+    NORMAL context, so quotes inside a command substitution open fresh spans
+    even inside double quotes. ``$`` is always read together with its next
+    character as one unit: ``$$`` (the PID) can never become the ``$`` of a
+    ``$'``.
+
+    ===============  ========================  ===============================
+    state            input                     action
+    ===============  ========================  ===============================
+    NORMAL           ``'``                     push SINGLE
+    NORMAL           ``"``                     push DOUBLE
+    NORMAL           ``$'``                    push ANSI-C
+    NORMAL           ``$"``                    push DOUBLE (locale string)
+    NORMAL           backslash + any char      BACKSLASH: both literal
+    NORMAL in $(..)  ``(`` / ``)``             nest / unnest; pop at depth 0
+    DOUBLE           ``"``                     pop
+    DOUBLE           backslash + ``"`` ``\\``  BACKSLASH: both literal
+                     or ``$``
+    DOUBLE           backslash + other char    the backslash alone is literal
+    DOUBLE           ``$'`` / ``$"``           ``$`` literal; next char re-read
+    NORMAL, DOUBLE   ``$$`` / ``${``           one unit, nothing pushed
+    NORMAL, DOUBLE   ``$(``                    push NORMAL (substitution)
+    NORMAL, DOUBLE   backtick                  record body up to the next
+                                               unescaped backtick, then lex
+                                               the body for nested ones
+    NORMAL, DOUBLE   backslash + backtick      read as a backtick (fail-closed)
+    SINGLE           ``'``                     pop; all else literal
+    ANSI-C           backslash + any char      BACKSLASH: both literal
+    ANSI-C           ``'``                     pop; all else literal
+    ===============  ========================  ===============================
+
+    Backticks are literal inside SINGLE and ANSI-C. An escaped backtick in
+    NORMAL or DOUBLE is still read as a substitution: this scan only runs on
+    an ``eval`` line, and ``eval`` re-parses its words, so an escaped backtick
+    handed to ``eval`` runs its body. Where the lexer is unsure it reads more
+    as code, never less: over-matching fails closed. Inside a backtick body
+    a backslash-backtick pair is a nested backtick, so the body runs to the
+    first unescaped backtick and is lexed again for the substitutions it
+    holds; a backtick the line never closes makes the rest of the line its
+    body. A line that ends inside an open quote or substitution is one the
+    lexer cannot model, so every backtick pair on it counts.
+    """
+
+    bodies: list[str] = []
+    stack = [_LEX_NORMAL]
+    depths = [0]
+    index = 0
+    while index < len(line):
+        state = stack[-1]
+        char = line[index]
+        following = line[index + 1 : index + 2]
+        if state in {_LEX_SINGLE, _LEX_ANSI_C}:
+            if state == _LEX_ANSI_C and char == "\\":
+                index += 2
+                continue
+            if char == "'":
+                stack.pop()
+                depths.pop()
+            index += 1
+            continue
+        if char == "\\":
+            if following == "`":
+                index += 1
+            elif state == _LEX_NORMAL or following in _DOUBLE_QUOTE_ESCAPES:
+                index += 2
+            else:
+                index += 1
+            continue
+        if char == "`":
+            closed = _backtick_body(line, index + 1)
+            if closed is None:
+                # No closing backtick the shell would accept: the lexer cannot
+                # tell where this substitution ends. Fail closed: the rest of
+                # the line counts as its body.
+                bodies.append(line[index + 1 :])
+                break
+            body, end = closed
+            bodies.append(body)
+            # The body is itself a script the subshell parses, so a nested
+            # (escaped) backtick inside it is a substitution of its own.
+            bodies.extend(_backtick_substitutions(body))
+            index = end + 1
+            continue
+        if char == "$":
+            if following == "(":
+                stack.append(_LEX_NORMAL)
+                depths.append(0)
+            elif state == _LEX_NORMAL and following == "'":
+                stack.append(_LEX_ANSI_C)
+                depths.append(0)
+            elif state == _LEX_NORMAL and following == '"':
+                stack.append(_LEX_DOUBLE)
+                depths.append(0)
+            elif following not in {"$", "{"}:
+                index += 1
+                continue
+            index += 2
+            continue
+        if state == _LEX_DOUBLE:
+            if char == '"':
+                stack.pop()
+                depths.pop()
+        elif char in {"'", '"'}:
+            stack.append(_LEX_SINGLE if char == "'" else _LEX_DOUBLE)
+            depths.append(0)
+        elif char == "(" and len(stack) > 1:
+            depths[-1] += 1
+        elif char == ")" and len(stack) > 1:
+            if depths[-1]:
+                depths[-1] -= 1
+            else:
+                stack.pop()
+                depths.pop()
+        index += 1
+    if len(stack) > 1:
+        # The line ended inside an open quote or substitution, so the lexer's
+        # model of it is wrong (or the shell rejects it). Fail closed: every
+        # backtick pair on the line counts.
+        bodies.extend(re.findall(r"`([^`]*)`", line))
+    return bodies
+
+
+def _backtick_fetch_execute(line: str) -> bool:
+    """A backtick substitution that downloads code, run through ``eval``.
+
+    ``eval `wget -qO- URL``` and ``eval "`curl -s URL`"`` fetch code and run
+    it, exactly as ``eval $(wget ...)`` does; the ``$(...)`` form is matched
+    by ``_FETCH_EXECUTE`` and this covers the backtick form.
+    """
+
+    if re.search(r"\beval\b", line) is None:
+        return False
+    return any(
+        _BACKTICK_DOWNLOAD.search(body) for body in _backtick_substitutions(line)
+    )
+
+
 class _ProvenanceScan:
     """Read the budgeted phase for code run or loaded from outside the revision."""
 
@@ -3190,7 +3403,12 @@ class _ProvenanceScan:
         for dep in target.deps:
             if not dep.startswith("."):
                 self.walk_target(dep)
-        self.scan("\n".join(target.recipe), "", 0, make_recipe=True)
+        # ``_parse_make_tree`` stores each recipe line through ``_expand_make``,
+        # which already turned every ``$$`` into the one ``$`` the shell sees.
+        # Collapsing ``$$`` again would rewrite the shell's PID ``$$`` into a
+        # lone ``$`` (``$$'x\'`` into an ANSI-C ``$'x\'``), so this is shell
+        # text, not make text.
+        self.scan("\n".join(target.recipe), "", 0, make_recipe=False)
 
     def scan(self, text: str, directory: str, depth: int, *, make_recipe: bool) -> None:
         if depth > _PROVENANCE_DEPTH:
@@ -3214,6 +3432,8 @@ class _ProvenanceScan:
             if "/" in word or word.startswith(("~", ".."))
         ):
             self.escape("code piped into a shell")
+        elif _backtick_fetch_execute(line):
+            self.escape("fetch-and-execute")
 
     def follow(self, path_word: str, directory: str, depth: int) -> None:
         """Read a script the phase runs, in its caller's working directory."""
@@ -3742,7 +3962,7 @@ def _expand_make(value: str, variables: Mapping[str, str], depth: int = 0) -> st
         opener = value[index + 1]
         if opener == "$":
             output.append("$")
-            index += 1
+            index += 2
             continue
         if opener not in "({":
             output.append(value[index])

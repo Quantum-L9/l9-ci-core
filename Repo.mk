@@ -61,6 +61,7 @@ REPO_TEST_FAST_PATHS := \
 	tests/workflows/test_pr_expense_guard.py \
 	tests/workflows/test_pr_expense_guard_audit.py \
 	tests/workflows/test_pr_expense_guard_node.py \
+	tests/workflows/test_pr_expense_guard_nested.py \
 	tests/publication/test_render_publication.py \
 	tests/workflows/test_org_nightly_dispatch.py
 
@@ -133,6 +134,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_pr_expense_guard.py \
 	tests/workflows/test_pr_expense_guard_audit.py \
 	tests/workflows/test_pr_expense_guard_node.py \
+	tests/workflows/test_pr_expense_guard_nested.py \
 	tests/publication/test_render_publication.py \
 	tests/workflows/test_org_nightly_dispatch.py \
 	tests/actions/test_resolve_service_tier.py \
