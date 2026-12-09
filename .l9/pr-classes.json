@@ -10,6 +10,7 @@
 			"test_roots": [
 				".claude/skills/l9-projection-admission/tests/**"
 			],
+			"test_phase": "validate",
 			"audit_intensity": {
 				"default": "standard",
 				"rules": [

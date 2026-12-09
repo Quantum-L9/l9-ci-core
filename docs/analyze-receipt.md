@@ -148,6 +148,20 @@ without `items` (before v2), sessions with different rootdirs or a rootdir
 outside the workspace, an unreadable configuration or test file, or a
 revision that defines no test under the declared roots.
 
+**A declared test phase** (FND-EVIDENCE, 2026-12-09). By default the final
+phase (`test`, or `test-fast` under make-v2) measures completeness. A
+repository whose suite runs in an earlier phase declares it beside its roots:
+`"test_phase": "validate"` in its `.l9/pr-classes.json` entry (a make phase
+name; it needs `test_roots`). That phase's sessions are then the collected set
+and `completeness.phase` names it; an earlier phase always runs whole, so its
+`scope` is `full` whatever the final phase's scope. `tests_passed` reads the
+declared phase's counts and still requires the final phase to pass: a failure
+in either fails the receipt. A declared phase that was not planned, or a
+declaration that is not a phase name, makes completeness `unknown`, never
+complete. Quantum-L9/.github declares `validate`: its projection-admission
+suite runs there with unittest, and its whole suite cannot fit the test-phase
+budget.
+
 **unittest test phases** (CORE-UNITTEST-HOOK). A phase that runs
 `python -m unittest`, directly or under `python -m coverage run -m unittest`
 (Core's own `REPO_TEST_RUNNER`), writes the same session line as pytest: a
