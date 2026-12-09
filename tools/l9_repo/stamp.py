@@ -109,6 +109,12 @@ STAMP_SCHEMAS: tuple[str, ...] = (STAMP_SCHEMA, STAMP_SCHEMA_V2)
 # the Ruff lint gate) never see it. Each entry is a pre-commit ``exclude``
 # pattern: a Python regular expression ``re.search``-ed against a
 # repository-relative path. A malformed declaration fails closed, everywhere.
+# Documentation is never generic code-quality scope (Quantum-L9/.github
+# ADR-0021; AGENTS.md §67). The stamped pre-commit file excludes it for every
+# hook, beside the presets' own root-anchored exclusions; this is a Core
+# constant, not a repository declaration, so no consumer narrows or widens it.
+DOCUMENTATION_EXCLUDE = "^docs/"
+
 FORMAT_EXCLUDE_PATH = pathlib.Path(".l9/format-exclude.json")
 FORMAT_EXCLUDE_SCHEMA = "l9.format-exclude/v1"
 FORMAT_EXCLUDE_HOOKS: tuple[str, ...] = ("ruff-check", "ruff-format")
@@ -457,6 +463,8 @@ def render_pre_commit(exclude: Iterable[str] = ()) -> bytes:
 # from the Core revision org-ci.yml pins. Every hook runs the lock-pinned tool
 # installed by `python -m pip install -r requirements-ci.txt`.
 minimum_pre_commit_version: "{minimum}"
+# docs/** is documentation, never code-quality scope (Quantum-L9/.github ADR-0021).
+exclude: '{DOCUMENTATION_EXCLUDE}'
 repos:
   - repo: local
     hooks:

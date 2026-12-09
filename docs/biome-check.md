@@ -25,6 +25,11 @@ AGENTS.md §16 (Biome activation), §40 (promotion canary).
 | … on any other event (dispatch, canary) | the whole tree | same |
 | `nightly-sink.yml` | the whole default branch, every repository the sink covers | advisory: findings go to code scanning (`l9-central/biome/`) and the rolling "Nightly findings" issue |
 
+Every row leaves the root `docs/` out (AGENTS.md §67, `Quantum-L9/.github`
+ADR-0021): the scope step drops it from the changed paths, and the whole tree is
+each top-level tracked entry except `docs`, so a repository's own
+`files.includes` cannot bring documentation back into the check.
+
 The check always reports. A repository without `biome.json` / `biome.jsonc`
 succeeds with "not applicable: no biome configuration"; a change that touches
 no file Biome handles succeeds with "no changed files in Biome's scope".

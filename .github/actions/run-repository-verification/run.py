@@ -51,7 +51,8 @@ unresolved merge conflict: git's complete marker block (``<<<<<<<``, an
 optional diff3 ``|||||||`` base, ``=======``, ``>>>>>>>``, each at column 0).
 One fails the run as a ``contract`` failure in both modes, whether or not the
 repository declares a contract. A lone ``=======`` or an indented sample is
-not a conflict. The SDK runtime (``.l9/runtime``) is never scanned.
+not a conflict. The SDK runtime (``.l9/runtime``) is never scanned, and
+neither is documentation under the root ``docs/`` (``AGENTS.md`` §67).
 
 On a ``pull_request`` only, the final test phase of a V2 contract can be
 scoped (PR-TEST-SCOPE, ``docs/pr-test-scope.md``): for a repository Core's
@@ -1705,6 +1706,15 @@ _run_git = subprocess.run
 # runtime Core provisions into the workspace (`.l9/runtime`).
 _UNSCANNED = (".git", ".l9/runtime")
 
+# Documentation is never generic code-quality scope (Quantum-L9/.github
+# ADR-0021; AGENTS.md §67): a conflict block quoted in a guide, or an example
+# merge, is prose. Root-anchored, so a nested `docs/` holding code is scanned.
+_DOCUMENTATION = "docs"
+
+
+def _is_documentation(relative: str) -> bool:
+    return relative == _DOCUMENTATION or relative.startswith(_DOCUMENTATION + "/")
+
 
 def _candidate_files(workspace: Path) -> list[str]:
     """Tracked files of a git work tree; every file of a plain directory.
@@ -1755,6 +1765,8 @@ def conflict_markers(workspace: Path) -> list[tuple[str, int]]:
     """
     found: list[tuple[str, int]] = []
     for relative in _candidate_files(workspace):
+        if _is_documentation(relative):
+            continue
         path = workspace / relative
         if path.is_symlink() or not path.is_file():
             continue

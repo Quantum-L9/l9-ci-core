@@ -9,6 +9,10 @@
 # `ruff==` pin in .github/actions/install-consumer-ci/requirements-consumer-ci.txt.
 line-length = 88
 target-version = "py312"
+# docs/** is documentation, never generic code-quality scope (Quantum-L9/.github
+# ADR-0021; AGENTS.md §67), as in the stamped preset.
+extend-exclude = ["docs/**"]
+force-exclude = true
 
 [lint]
 # Ruff's default rule set (pyflakes `F` + a curated pycodestyle `E` subset).

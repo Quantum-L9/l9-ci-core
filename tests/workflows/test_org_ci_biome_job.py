@@ -50,8 +50,13 @@ for arg in args[1:]:
         files[reporters[-1]] = arg.split("=", 1)[1]
     elif not arg.startswith("-"):
         paths.append(arg)
-if paths == ["."]:
-    paths = [str(p) for p in Path(".").rglob("*") if p.is_file() and ".git" not in p.parts]
+expanded = []
+for p in paths:
+    if Path(p).is_dir():
+        expanded += [str(f) for f in Path(p).rglob("*") if f.is_file() and ".git" not in f.parts]
+    else:
+        expanded.append(p)
+paths = expanded
 handled = [p for p in paths if p.endswith((".js", ".ts", ".json")) and p != "biome.json"]
 bad = [p for p in handled if "bad" in Path(p).name]
 diagnostics = []
@@ -239,6 +244,48 @@ class BiomeJobTests(unittest.TestCase):
                 code, _, summary = self.run_job(event, head, base)
                 self.assertEqual(1, code)
                 self.assertIn("of the whole tree", summary)
+
+    def test_documentation_is_never_judged_and_code_still_is(self) -> None:
+        # Quantum-L9/.github ADR-0021 (AGENTS.md §67): the root docs/ is dropped
+        # from Biome's paths whatever the repository's biome.json includes.
+        base = self.commit({"biome.json": "{}", "a.js": "1\n"}, "base")
+        head = self.commit(
+            {
+                "docs/examples/bad.json": "{,}\n",
+                "docs/archive/old_bad.js": "a == b\n",
+                "src/new_bad.js": "a == b\n",
+                "pkg/docs/nested_bad.js": "a == b\n",
+            },
+            "docs and code",
+        )
+        code, text, _ = self.run_job("pull_request", head, base)
+        self.assertEqual(1, code, text)
+        self.assertEqual(
+            ["pkg/docs/nested_bad.js", "src/new_bad.js"], sorted(self.judged())
+        )
+        self.assertNotIn("file=docs/", text)
+
+    def test_a_change_only_to_documentation_judges_nothing(self) -> None:
+        base = self.commit({"biome.json": "{}", "a.js": "1\n"}, "base")
+        head = self.commit({"docs/examples/bad.json": "{,}\n"}, "docs only")
+        code, text, summary = self.run_job("pull_request", head, base)
+        self.assertEqual(0, code, text)
+        self.assertIn("no changed files in Biome's scope", summary)
+        self.assertFalse(self.argv.exists(), "Biome never ran")
+
+    def test_the_whole_tree_leaves_documentation_out(self) -> None:
+        head = self.commit(
+            {"biome.json": "{}", "docs/old_bad.js": "a == b\n", "src/ok.js": "1\n"},
+            "base",
+        )
+        code, text, summary = self.run_job("workflow_dispatch", head)
+        self.assertEqual(0, code, text)
+        self.assertNotIn("docs", self.judged())
+        self.assertIn("of the whole tree", summary)
+        bad = self.commit({"src/new_bad.js": "a == b\n"}, "code debt")
+        code, text, _ = self.run_job("workflow_dispatch", bad)
+        self.assertEqual(1, code, text)
+        self.assertIn("file=src/new_bad.js", text)
 
     def test_an_unusable_base_fails_closed_and_names_it(self) -> None:
         head = self.commit({"biome.json": "{}"}, "base")

@@ -54,7 +54,9 @@ LOCK = ROOT / ".github" / "actions" / "install-consumer-ci" / "toolchain-lock.js
 ARCHIVE = r"^docs/.*/archive/"
 PATTERNS = [ARCHIVE, r"\.log$"]
 
-# The pre-#442 rendering, verbatim. Only the lock's pre-commit version varies.
+# The pre-#442 rendering, verbatim, plus the Core-owned top-level documentation
+# exclude of AGENTS.md §67 (Quantum-L9/.github ADR-0021), which every stamp
+# carries and no declaration changes. Only the lock's pre-commit version varies.
 PRE_442_PRE_COMMIT = """\
 # Core-owned: rendered from l9-ci-core
 # .github/actions/install-consumer-ci/toolchain-lock.json by
@@ -62,6 +64,8 @@ PRE_442_PRE_COMMIT = """\
 # from the Core revision org-ci.yml pins. Every hook runs the lock-pinned tool
 # installed by `python -m pip install -r requirements-ci.txt`.
 minimum_pre_commit_version: "{minimum}"
+# docs/** is documentation, never code-quality scope (Quantum-L9/.github ADR-0021).
+exclude: '^docs/'
 repos:
   - repo: local
     hooks:
@@ -144,7 +148,9 @@ class NoDeclarationIsByteIdentical(_Workspace):
     def test_a_stamp_without_a_declaration_writes_no_exclude(self) -> None:
         stamp(self.root, "python", REVISION)
         text = (self.root / PRE_COMMIT_PATH).read_text(encoding="utf-8")
-        self.assertNotIn("exclude", text)
+        # Only the Core documentation exclude (§67); no hook carries its own.
+        self.assertEqual(1, text.count("exclude"))
+        self.assertIn("\nexclude: '^docs/'\n", text)
         self.assertFalse((self.root / FORMAT_EXCLUDE_PATH).exists())
         self.assertEqual([], verify_stamp(self.root)[1])
 
@@ -169,7 +175,8 @@ class DeclarationReachesOnlyFormattingHooks(_Workspace):
         for hook in declared["repos"][0]["hooks"]:
             hook.pop("exclude", None)
         self.assertEqual(undeclared, declared)
-        self.assertNotIn("exclude", declared)  # no top-level exclude
+        # The top-level exclude is Core's documentation scope (§67) alone.
+        self.assertEqual("^docs/", declared["exclude"])
 
     def test_no_other_core_owned_file_changes_with_a_declaration(self) -> None:
         """Security and lint configuration never sees the exclude."""

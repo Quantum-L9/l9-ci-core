@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 456daecea4ec832238fae1e638ebbb06e58a19aaec3cb07ec3536c54e052d6df
+# worse. Head steps digest: 50b3938ac24d077a70f02f0cf4afd41f25de37fa047ff24ed5af0722f59b2057
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2486,8 +2486,7 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
-      - &c73ef836b60c9
-        name: Resolve Biome's scope
+      - name: Resolve Biome's scope
         id: biome__biome_scope
         env:
           REPOSITORY: ${{ matrix.repository }}
@@ -2519,9 +2518,17 @@ jobs:
             # A new branch or a first push has no previous revision.
             base=""
           fi
+          # Documentation is never Biome's scope, whatever the repository's own
+          # files.includes say (Quantum-L9/.github ADR-0021; AGENTS.md §67): the
+          # root docs/ is dropped from the paths here, so a consumer biome.json
+          # cannot bring it back. The whole tree is every top-level tracked entry
+          # but docs (Biome walks each directory it is given), a bounded argv.
           if [ -z "${base}" ]; then
+            git ls-tree --name-only -z "${REVISION}" | { grep -zvx 'docs' || true; } > "${paths}"
+            count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
             echo "scope=full" >> "$GITHUB_OUTPUT"
-            echo "Biome scope: the whole tree (${EVENT_NAME})"
+            echo "changed=${count}" >> "$GITHUB_OUTPUT"
+            echo "Biome scope: the whole tree (${EVENT_NAME}) but docs/: ${count} top-level entr(ies)"
             exit 0
           fi
           if ! printf '%s' "${base}" | grep -Eq '^[0-9a-f]{40}$'; then
@@ -2536,7 +2543,8 @@ jobs:
               exit 1
             fi
           fi
-          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" > "${paths}"
+          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" \
+            -- . ':(exclude)docs/**' > "${paths}"
           count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
           echo "scope=changed" >> "$GITHUB_OUTPUT"
           echo "changed=${count}" >> "$GITHUB_OUTPUT"
@@ -2643,8 +2651,7 @@ jobs:
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
         uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@b892d2aebed8117c1809c3b5789f5ac8b31e7305
 
-      - &c72b204d1d555
-        name: Run Biome check (blocking)
+      - name: Run Biome check (blocking)
         id: biome__biome_check
         if: steps.biome__biome_scope.outputs.applies == 'true'
         env:
@@ -2678,9 +2685,10 @@ jobs:
               with summary.open("a", encoding="utf-8") as stream:
                   stream.write("\n".join(lines) + "\n")
 
-          if scope == "changed" and not paths:
-              print("Biome: no changed files in Biome's scope")
-              write([f"{header}: pass: no changed files in Biome's scope"])
+          if not paths:
+              print("Biome: no files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope"] if scope == "changed"
+                    else [f"{header}: pass: no files in Biome's scope outside docs/"])
               sys.exit(0)
           executable = env.get("L9_BIOME_EXECUTABLE", "")
           if not executable or not Path(executable).is_file():
@@ -2693,7 +2701,7 @@ jobs:
               "--reporter=json", f"--reporter-file={report}",
               "--reporter=sarif", f"--reporter-file={sarif}",
           ]
-          command += ["--", *paths] if scope == "changed" else ["."]
+          command += ["--", *paths]
           code = subprocess.run(command, check=False).returncode
           try:
               data = json.loads(report.read_text(encoding="utf-8"))
@@ -3354,14 +3362,16 @@ jobs:
       # code runs; its bin leads PATH, so `python3` and `pip` in every later
       # step, the consumer's make phases included, are the venv's. Core's
       # own later steps run `python3 -I` on the standard library only.
-      - id: verification_python
+      - &cf15367857d65
+        id: verification_python
         name: Set up Core's locked Python for repository verification
         if: steps.pr_class.outputs.lean != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.14"
 
-      - id: verification_venv
+      - &c88f074d83084
+        id: verification_venv
         name: Isolate repository verification in a venv
         if: steps.pr_class.outputs.lean != 'true'
         shell: bash
@@ -3768,7 +3778,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 456daecea4ec832238fae1e638ebbb06e58a19aaec3cb07ec3536c54e052d6df
+          DIGEST: 50b3938ac24d077a70f02f0cf4afd41f25de37fa047ff24ed5af0722f59b2057
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4756,7 +4766,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 456daecea4ec832238fae1e638ebbb06e58a19aaec3cb07ec3536c54e052d6df
+          DIGEST: 50b3938ac24d077a70f02f0cf4afd41f25de37fa047ff24ed5af0722f59b2057
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5061,7 +5071,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 456daecea4ec832238fae1e638ebbb06e58a19aaec3cb07ec3536c54e052d6df
+          DIGEST: 50b3938ac24d077a70f02f0cf4afd41f25de37fa047ff24ed5af0722f59b2057
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5503,7 +5513,60 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
-      - *c73ef836b60c9
+      - name: Resolve Biome's scope
+        id: biome__biome_scope
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+          REVISION: ${{ matrix.revision }}
+          TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}
+          EVENT_NAME: push
+          PR_BASE: ''
+          MERGE_GROUP_BASE: ''
+          PUSH_BEFORE: ''
+        run: |
+          set -euo pipefail
+          paths="${RUNNER_TEMP}/biome-paths"
+          : > "${paths}"
+          echo "paths=${paths}" >> "$GITHUB_OUTPUT"
+          if [ ! -f biome.json ] && [ ! -f biome.jsonc ]; then
+            echo "applies=false" >> "$GITHUB_OUTPUT"
+            echo "Biome: not applicable: no biome configuration"
+            echo "- Biome (blocking): not applicable: no biome configuration (no biome.json or biome.jsonc at the repository root)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "applies=true" >> "$GITHUB_OUTPUT"
+          case "${EVENT_NAME}" in
+            pull_request) base="${PR_BASE}" ;;
+            merge_group) base="${MERGE_GROUP_BASE}" ;;
+            push) base="${PUSH_BEFORE}" ;;
+            *) base="" ;;
+          esac
+          if [ "${EVENT_NAME}" = "push" ] && { [ -z "${base}" ] || [ -z "${base//0/}" ]; }; then
+            # A new branch or a first push has no previous revision.
+            base=""
+          fi
+          if [ -z "${base}" ]; then
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+            echo "Biome scope: the whole tree (${EVENT_NAME})"
+            exit 0
+          fi
+          if ! printf '%s' "${base}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error title=Biome scope::the ${EVENT_NAME} base '${base}' is not a full commit id, so the changed files cannot be named"
+            exit 1
+          fi
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            if ! git -c "http.https://github.com/.extraheader=${auth}" \
+                -c protocol.version=2 fetch -q --depth=1 origin "${base}"; then
+              echo "::error title=Biome scope::the ${EVENT_NAME} base ${base} could not be fetched from ${REPOSITORY}, so the changed files cannot be named"
+              exit 1
+            fi
+          fi
+          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" > "${paths}"
+          count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
+          echo "scope=changed" >> "$GITHUB_OUTPUT"
+          echo "changed=${count}" >> "$GITHUB_OUTPUT"
+          echo "Biome scope: ${count} file(s) the ${EVENT_NAME} changes since ${base}"
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -5514,7 +5577,103 @@ jobs:
       - *cdba8c67e7398
       - *c2969b15e5a6b
 
-      - *c72b204d1d555
+      - name: Run Biome check (blocking)
+        id: biome__biome_check
+        if: steps.biome__biome_scope.outputs.applies == 'true'
+        env:
+          # Blocking here; the nightly sink renders this step advisory, so a
+          # finding reaches code scanning instead of stopping the night.
+          L9_BIOME_MODE: blocking
+          L9_BIOME_EXECUTABLE: ${{ steps.biome__biome.outputs.executable }}
+          L9_BIOME_VERSION: ${{ steps.biome__biome.outputs['provider-version'] }}
+          L9_BIOME_SCOPE: ${{ steps.biome__biome_scope.outputs.scope }}
+          L9_BIOME_PATHS: ${{ steps.biome__biome_scope.outputs.paths }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          env = os.environ
+          temp = Path(env["RUNNER_TEMP"])
+          summary = Path(env["GITHUB_STEP_SUMMARY"])
+          scope = env.get("L9_BIOME_SCOPE", "")
+          paths = [p for p in Path(env["L9_BIOME_PATHS"]).read_bytes().decode().split("\0") if p]
+          mode = env.get("L9_BIOME_MODE", "blocking")
+          if mode not in ("blocking", "advisory"):
+              sys.exit(f"::error title=Biome::unknown mode {mode!r}: the check cannot decide")
+          header = f"- Biome ({mode})"
+
+          def write(lines):
+              with summary.open("a", encoding="utf-8") as stream:
+                  stream.write("\n".join(lines) + "\n")
+
+          if scope == "changed" and not paths:
+              print("Biome: no changed files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope"])
+              sys.exit(0)
+          executable = env.get("L9_BIOME_EXECUTABLE", "")
+          if not executable or not Path(executable).is_file():
+              sys.exit("::error title=Biome::the verified Biome executable is missing; the check cannot run")
+          report = temp / "biome-report.json"
+          sarif = temp / "biome.sarif"
+          command = [
+              executable, "ci", "--no-errors-on-unmatched",
+              "--reporter=github",
+              "--reporter=json", f"--reporter-file={report}",
+              "--reporter=sarif", f"--reporter-file={sarif}",
+          ]
+          command += ["--", *paths] if scope == "changed" else ["."]
+          code = subprocess.run(command, check=False).returncode
+          try:
+              data = json.loads(report.read_text(encoding="utf-8"))
+              counts = data["summary"]
+              diagnostics = data.get("diagnostics", [])
+          except (OSError, ValueError, KeyError) as error:
+              sys.exit(f"::error title=Biome::biome ci exited {code} and wrote no readable report ({error}): `{' '.join(command[:2])} ...` failed before judging any file")
+          checked = int(counts.get("changed", 0)) + int(counts.get("unchanged", 0))
+          errors = int(counts.get("errors", 0))
+          warnings = int(counts.get("warnings", 0))
+          where = "the files this change touches" if scope == "changed" else "the whole tree"
+          if scope == "changed" and checked == 0 and code == 0:
+              print("Biome: no changed files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope ({len(paths)} changed file(s), none Biome handles)"])
+              sys.exit(0)
+          status = "pass" if code == 0 else "findings" if code == 1 else "error"
+          lines = [
+              f"{header}: {status}: {checked} file(s) of {where}, "
+              f"{errors} error(s), {warnings} warning(s) (Biome {env.get('L9_BIOME_VERSION', '?')})"
+          ]
+          shown = [d for d in diagnostics if d.get("severity") in ("error", "fatal")][:20]
+          if shown:
+              lines += ["", "| File | Line | Rule | Message |", "|---|---|---|---|"]
+              for item in shown:
+                  location = item.get("location") or {}
+                  # 0 is Biome's file-level position (a format diagnostic).
+                  start = (location.get("start") or {}).get("line") or "—"
+                  message = str(item.get("message", "")).replace("|", "\\|")[:200]
+                  lines.append(
+                      f"| `{location.get('path', '')}` | {start} | `{item.get('category', '')}` | {message} |"
+                  )
+              more = errors - len(shown)
+              if more > 0:
+                  lines.append(f"\n+{more} more error(s): see the annotations")
+          write(lines)
+          if code == 1 and mode == "advisory":
+              print(f"Biome (advisory): {errors} error(s) in {where}; reported, not enforced")
+              sys.exit(0)
+          if code == 1:
+              print(
+                  f"::error title=Biome::{errors} error(s) in {where}; each is annotated at its "
+                  "file and line above, and the first are listed in the job summary"
+              )
+          elif code != 0:
+              print(f"::error title=Biome::biome ci exited {code}: an infrastructure failure, not a finding")
+          sys.exit(code)
+          PY
       # --- inlined org-ci job biome org-ci.yml: end ---
       - *cf5a2ca6d10a2
       - name: Upload the biome job result
@@ -5735,6 +5894,26 @@ jobs:
 
       - *ca450ca0cdf96
 
+      # Consumer phases run on Core's locked Python in an isolated venv
+      # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/
+      # VERIFY-VENV.md). Without it the consumer's `make setup` installed
+      # with the runner image's system python3: pip fell back to a --user
+      # install, and imports resolved the Ubuntu image's
+      # /usr/lib/python3/dist-packages ahead of what the consumer pinned.
+      # Quantum-L9/l9-state#9 failed `make test` that way: pymongo imported
+      # the image's pyOpenSSL, which does not load against the cryptography
+      # the consumer installed (`module 'lib' has no attribute 'GEN_EMAIL'`).
+      # The interpreter is the lock's exact `python`
+      # (install-consumer-ci/toolchain-lock.json), bound by
+      # tests/workflows/test_workflow_toolchain_pins.py. The venv excludes
+      # the system and user site-packages and proves it before any consumer
+      # code runs; its bin leads PATH, so `python3` and `pip` in every later
+      # step, the consumer's make phases included, are the venv's. Core's
+      # own later steps run `python3 -I` on the standard library only.
+      - *cf15367857d65
+
+      - *c88f074d83084
+
       # Repository verification runs the consumer's `make setup`, which may
       # install OS packages with apt (e.g. Playwright's Chromium libraries and
       # fonts). Their downloaded .deb archives are cached per repository so an
@@ -5804,7 +5983,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
+          DIGEST: 456daecea4ec832238fae1e638ebbb06e58a19aaec3cb07ec3536c54e052d6df
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -6099,7 +6278,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
+          DIGEST: 456daecea4ec832238fae1e638ebbb06e58a19aaec3cb07ec3536c54e052d6df
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

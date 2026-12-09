@@ -2413,9 +2413,17 @@ jobs:
             # A new branch or a first push has no previous revision.
             base=""
           fi
+          # Documentation is never Biome's scope, whatever the repository's own
+          # files.includes say (Quantum-L9/.github ADR-0021; AGENTS.md §67): the
+          # root docs/ is dropped from the paths here, so a consumer biome.json
+          # cannot bring it back. The whole tree is every top-level tracked entry
+          # but docs (Biome walks each directory it is given), a bounded argv.
           if [ -z "${base}" ]; then
+            git ls-tree --name-only -z "${REVISION}" | { grep -zvx 'docs' || true; } > "${paths}"
+            count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
             echo "scope=full" >> "$GITHUB_OUTPUT"
-            echo "Biome scope: the whole tree (${EVENT_NAME})"
+            echo "changed=${count}" >> "$GITHUB_OUTPUT"
+            echo "Biome scope: the whole tree (${EVENT_NAME}) but docs/: ${count} top-level entr(ies)"
             exit 0
           fi
           if ! printf '%s' "${base}" | grep -Eq '^[0-9a-f]{40}$'; then
@@ -2430,7 +2438,8 @@ jobs:
               exit 1
             fi
           fi
-          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" > "${paths}"
+          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" \
+            -- . ':(exclude)docs/**' > "${paths}"
           count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
           echo "scope=changed" >> "$GITHUB_OUTPUT"
           echo "changed=${count}" >> "$GITHUB_OUTPUT"
@@ -2569,9 +2578,10 @@ jobs:
               with summary.open("a", encoding="utf-8") as stream:
                   stream.write("\n".join(lines) + "\n")
 
-          if scope == "changed" and not paths:
-              print("Biome: no changed files in Biome's scope")
-              write([f"{header}: pass: no changed files in Biome's scope"])
+          if not paths:
+              print("Biome: no files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope"] if scope == "changed"
+                    else [f"{header}: pass: no files in Biome's scope outside docs/"])
               sys.exit(0)
           executable = env.get("L9_BIOME_EXECUTABLE", "")
           if not executable or not Path(executable).is_file():
@@ -2584,7 +2594,7 @@ jobs:
               "--reporter=json", f"--reporter-file={report}",
               "--reporter=sarif", f"--reporter-file={sarif}",
           ]
-          command += ["--", *paths] if scope == "changed" else ["."]
+          command += ["--", *paths]
           code = subprocess.run(command, check=False).returncode
           try:
               data = json.loads(report.read_text(encoding="utf-8"))

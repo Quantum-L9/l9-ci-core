@@ -96,6 +96,34 @@ class TreeScanTests(unittest.TestCase):
         (nested / "mod.py").write_text(DIFF3, encoding="utf-8")
         self.assertEqual([("pkg/mod.py", 1)], runner.conflict_markers(self.root))
 
+    def test_root_documentation_is_not_scanned_and_code_still_is(self) -> None:
+        # Quantum-L9/.github ADR-0021 (AGENTS.md §67): a conflict block quoted in
+        # a guide under the root docs/ is prose; the same block in code, or in
+        # a nested docs/ that is not the documentation root, still fails.
+        git(self.root, "init", "--quiet")
+        files = {
+            "docs/guide/merging.md": CONFLICT,
+            "docs/archive/old.py": DIFF3,
+            "src/app.py": CONFLICT,
+            "src/pkg/docs/helper.py": CONFLICT,
+            "docsite/page.md": CONFLICT,
+        }
+        for name, text in files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        git(self.root, "add", "--", *files)
+        self.assertEqual(
+            [("docsite/page.md", 2), ("src/app.py", 2), ("src/pkg/docs/helper.py", 2)],
+            sorted(runner.conflict_markers(self.root)),
+        )
+
+    def test_a_plain_directory_skips_root_documentation_too(self) -> None:
+        (self.root / "docs").mkdir()
+        (self.root / "docs" / "example.md").write_text(CONFLICT, encoding="utf-8")
+        (self.root / "app.py").write_text(CONFLICT, encoding="utf-8")
+        self.assertEqual([("app.py", 2)], runner.conflict_markers(self.root))
+
     def test_an_unreadable_work_tree_is_never_reported_clean(self) -> None:
         git(self.root, "init", "--quiet")
         inside = subprocess.CompletedProcess([], 0, stdout="true\n", stderr="")
@@ -146,6 +174,12 @@ class VerificationOutcomeTests(unittest.TestCase):
     def test_a_conflict_fails_before_any_phase_of_a_contract_runs(self) -> None:
         files = {".l9/repo-workflow.json": '{"schema_version": 1}\n', "x.py": DIFF3}
         self.assertEqual(("fail", "contract"), self.verify(files))
+
+    def test_a_conflict_only_in_documentation_does_not_fail(self) -> None:
+        self.assertEqual(
+            ("not_applicable", "none"),
+            self.verify({"docs/merging.md": CONFLICT, "x.py": "print(1)\n"}),
+        )
 
     def test_a_clean_tree_without_a_contract_is_still_not_applicable(self) -> None:
         self.assertEqual(

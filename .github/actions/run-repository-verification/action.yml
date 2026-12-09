@@ -10,7 +10,8 @@ description: >
   verified byte-for-byte; drift blocks in every mode, and a repository
   without a stamp record is not stamp-checked. A tracked file holding an
   unresolved merge conflict (a complete <<<<<<< / ======= / >>>>>>> block)
-  fails every repository, with or without a contract.
+  fails every repository, with or without a contract. Documentation under
+  the root docs/ is not scanned (AGENTS.md §67).
 inputs:
   workspace:
     required: false
