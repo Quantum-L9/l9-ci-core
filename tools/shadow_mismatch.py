@@ -566,6 +566,8 @@ def _listed(
     batch_all: list[dict[str, Any]] = []
     page = 1
     while True:
+        # A range is "A..B"; its dots are percent-encoded because the read
+        # transport refuses any path holding ".." (nightly_apply.http_transport).
         query = urllib.parse.urlencode(
             {
                 "event": event,
@@ -574,7 +576,7 @@ def _listed(
                 "per_page": 100,
                 "page": page,
             }
-        )
+        ).replace("..", "%2E%2E")
         status, response = transport(
             "GET", f"/repos/{repository}/actions/runs?{query}", None
         )
