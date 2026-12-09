@@ -1196,10 +1196,10 @@ def run(
     # Every run this scan holds a record for, before RETAIN_DAYS folds any: a
     # run first read on a recovery scan may fold at once, and its url and
     # reasons must still reach the job summary (AC-TASK-001-AUDIT).
-    read = [dict(r) for r in kept]
+    held = [dict(r) for r in kept]
     folded, kept = fold(folded, kept, now)
     body, detail, folded, kept = bounded(
-        folded, kept, now, run_url, repositories, read=read
+        folded, kept, now, run_url, repositories, read=held
     )
     # Checkpoint the scan point before the full report: if the full-report post
     # fails, the snapshot (and with it every run already read) is still durable,

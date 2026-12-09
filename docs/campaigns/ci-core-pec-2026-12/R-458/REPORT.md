@@ -143,8 +143,10 @@ scan read.
 
 **The fix** (`tools/shadow_mismatch.py`):
 
-- `run()` keeps `read`, every run this scan holds a per-run record for, taken before the
-  `RETAIN_DAYS` fold, and passes it to `bounded(..., read=read)`.
+- `run()` keeps `held`, every run this scan holds a per-run record for, taken before the
+  `RETAIN_DAYS` fold, and passes it to `bounded(..., read=held)`. (The first push named
+  the local `read`, which shadowed `run()`'s `read` transport parameter; mypy rejected it
+  at `73be359` and it was renamed.)
 - `bounded()` builds `detail`, the job-summary run table (the durable, named place),
   from `read` and the window together, keyed by repository and run id. Every run read in
   this scan keeps its url and reasons there, folded or not.
@@ -178,6 +180,9 @@ scan read.
 - After the fix, same command: 69 tests, `OK`. All four subtests pass, and the 67
   existing tests stay green.
 - `ruff check tools/shadow_mismatch.py` and `ruff format --check` (ruff 0.16.9): clean.
+- `python -m mypy --show-error-codes --pretty` (mypy 2.3.0, the repository pin, with
+  `requirements-repo-runtime.txt` and `requirements-ci.txt`): "Success: no issues found
+  in 97 source files".
 - `Analyze (central Core)` and `Repository contract` at `df0c535` failed only on those
   four subtests (`Ran 1424 tests ... FAILED (failures=4, skipped=10)`): in-lane, the same
   product defect, cleared by this fix.
