@@ -4,10 +4,10 @@
   "grants": [],
   "auditors": [
     {
-      "session": "session_0144YsS13aLwZPDPVUf2n7eq",
+      "session": "session_0144YsS1tA6MEzNexiF5xvdN",
       "cto_session": "session_0144YsS5SiFVr1pYX4crX3kk",
       "author": "Claude <noreply@anthropic.com>",
-      "brief_sha256": "0333eed30e89bae95553ec7d1ffd08fb8fbc851b7c9b908b156a8c4dc74293d4"
+      "brief_sha256": "6ca540359bf6e904003d97b2742ba0975df3b9a0dc4509a72f1e6063155bc89a"
     }
   ]
 }
