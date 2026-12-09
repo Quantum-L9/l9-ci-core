@@ -29,10 +29,17 @@ if ! grep -Eq "^semgrep==${escaped}( |$)" "${LOCK}"; then
 fi
 
 # --require-hashes: every requirement is an exact version with sha256 digests;
-# pip refuses any unlisted package, version, or bytes, including a transitive
-# dependency the lock does not name. --only-binary :all: refuses source
+# pip refuses any unlisted version or bytes. --only-binary :all: refuses source
 # distributions, so installing a dependency can never execute it on the runner.
-python -m pip install --only-binary :all: --require-hashes -r "${LOCK}"
+# --no-deps: pip installs exactly the locked set and resolves nothing, because
+# a lock may declare an override (`# override: name==version`, a patched
+# release Semgrep's own metadata does not allow yet) that pip's resolver would
+# refuse. Completeness is then proved, not assumed: verify_closure.py checks
+# every locked package's requirements against the installed closure and
+# accepts only the lock's declared overrides, so a dependency the lock does
+# not name still fails the install.
+python -m pip install --no-deps --only-binary :all: --require-hashes -r "${LOCK}"
+python "${HERE}/verify_closure.py" "${LOCK}"
 
 # Resolve the console script from the same interpreter that performed the
 # hash-locked install. `command -v semgrep` is not authoritative: a stale or

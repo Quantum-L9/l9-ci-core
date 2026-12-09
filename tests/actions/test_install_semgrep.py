@@ -266,5 +266,211 @@ class InstallerTests(unittest.TestCase):
         )
 
 
+# --- Closure verification and overrides ------------------------------------
+# install.sh installs a lock with --no-deps so that a lock may declare an
+# override (`# override: name==version`): a patched dependency release that
+# Semgrep's own metadata does not allow yet (Semgrep pins mcp==1.29.0).
+# verify_closure.py then proves the installed closure whole and consistent
+# and accepts only declared overrides. No test here installs anything.
+
+LINUX = {
+    "implementation_name": "cpython",
+    "implementation_version": "3.12.0",
+    "os_name": "posix",
+    "platform_machine": "x86_64",
+    "platform_python_implementation": "CPython",
+    "platform_release": "",
+    "platform_system": "Linux",
+    "platform_version": "",
+    "python_full_version": "3.12.0",
+    "python_version": "3.12",
+    "sys_platform": "linux",
+}
+
+
+def load(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, ACTION / filename)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+verify = load("install_semgrep_verify_closure_test", "verify_closure.py")
+
+
+def closure():
+    """A small closure shaped like Semgrep's: an exact pin, an extra, a marker."""
+    pins = {
+        "semgrep": "1.0.0",
+        "mcp": "1.30.0",
+        "pyjwt": "2.15.1",
+        "cryptography": "51.0.1",
+        "anyio": "4.16.0",
+    }
+    dists = {
+        "semgrep": (
+            "1.0.0",
+            [
+                "mcp==1.29.0",
+                "pyjwt[crypto]<3,>=2.15.0",
+                'pywin32==311; sys_platform == "win32"',
+            ],
+        ),
+        "mcp": ("1.30.0", ["anyio>=4.5", 'typer>=0.16.0; extra == "cli"']),
+        "pyjwt": ("2.15.1", ['cryptography>=3.4.0; extra == "crypto"']),
+        "cryptography": ("51.0.1", []),
+        "anyio": ("4.16.0", []),
+    }
+    return pins, dists
+
+
+class CheckTests(unittest.TestCase):
+    def test_declared_override_is_the_only_accepted_conflict(self) -> None:
+        pins, dists = closure()
+        self.assertEqual([], verify.check(pins, {"mcp": "1.30.0"}, dists, LINUX))
+
+    def test_an_undeclared_conflict_fails(self) -> None:
+        pins, dists = closure()
+        errors = verify.check(pins, {}, dists, LINUX)
+        self.assertEqual(1, len(errors), errors)
+        self.assertIn("semgrep requires mcp==1.29.0", errors[0])
+        self.assertIn("the lock pins mcp==1.30.0", errors[0])
+
+    def test_a_stale_override_fails(self) -> None:
+        pins, dists = closure()
+        pins["mcp"] = "1.29.0"
+        dists["mcp"] = ("1.29.0", dists["mcp"][1])
+        errors = verify.check(pins, {"mcp": "1.29.0"}, dists, LINUX)
+        self.assertEqual(1, len(errors), errors)
+        self.assertIn("override mcp==1.29.0 is stale", errors[0])
+
+    def test_an_override_must_be_the_locked_version(self) -> None:
+        pins, dists = closure()
+        errors = verify.check(pins, {"mcp": "1.31.0"}, dists, LINUX)
+        self.assertTrue(
+            any("override mcp==1.31.0 is not the version" in e for e in errors), errors
+        )
+
+    def test_a_dependency_the_lock_does_not_name_fails(self) -> None:
+        pins, dists = closure()
+        del pins["anyio"]
+        del dists["anyio"]
+        errors = verify.check(pins, {"mcp": "1.30.0"}, dists, LINUX)
+        self.assertEqual(
+            ["mcp requires anyio>=4.5, which the lock does not pin"], errors
+        )
+
+    def test_extras_a_locked_package_asks_for_are_checked(self) -> None:
+        pins, dists = closure()
+        del pins["cryptography"]
+        del dists["cryptography"]
+        errors = verify.check(pins, {"mcp": "1.30.0"}, dists, LINUX)
+        self.assertEqual(1, len(errors), errors)
+        self.assertIn("pyjwt[crypto] requires cryptography", errors[0])
+
+    def test_markers_that_do_not_apply_are_ignored(self) -> None:
+        # pywin32 (win32 only) and typer (mcp[cli], never requested) are absent.
+        pins, dists = closure()
+        self.assertNotIn("pywin32", pins)
+        self.assertNotIn("typer", pins)
+        self.assertEqual([], verify.check(pins, {"mcp": "1.30.0"}, dists, LINUX))
+
+    def test_installed_versions_must_equal_the_lock(self) -> None:
+        pins, dists = closure()
+        dists["anyio"] = ("4.17.0", [])
+        errors = verify.check(pins, {"mcp": "1.30.0"}, dists, LINUX)
+        self.assertEqual(["anyio is installed at 4.17.0, the lock pins 4.16.0"], errors)
+
+    def test_a_locked_package_that_is_not_installed_fails(self) -> None:
+        pins, dists = closure()
+        del dists["anyio"]
+        errors = verify.check(pins, {"mcp": "1.30.0"}, dists, LINUX)
+        self.assertEqual(["anyio==4.16.0 is locked but not installed"], errors)
+
+
+class LockOverrideTests(unittest.TestCase):
+    def test_rendered_overrides_round_trip_through_the_verifier_parser(self) -> None:
+        text = load_generator().render(
+            "1.2.3",
+            "3.12",
+            [("mcp", "1.30.0", ["a" * 64]), ("semgrep", "1.2.3", ["b" * 64])],
+            {"mcp": "1.30.0"},
+        )
+        header = text.split("\n\n", 1)[0]
+        self.assertIn("# override: mcp==1.30.0", header)
+        self.assertIn("uv --override resolution", header)
+        pins, overrides = verify.parse_lock(text)
+        self.assertEqual({"mcp": "1.30.0", "semgrep": "1.2.3"}, pins)
+        self.assertEqual({"mcp": "1.30.0"}, overrides)
+
+    def test_a_lock_without_overrides_renders_as_before(self) -> None:
+        text = load_generator().render(
+            "1.2.3", "3.12", [("semgrep", "1.2.3", ["b" * 64])]
+        )
+        self.assertNotIn("override", text)
+        self.assertIn("from a pip resolution of semgrep==1.2.3", text)
+
+    def test_generator_refuses_malformed_or_semgrep_overrides(self) -> None:
+        for argv in (
+            ["--version", "1.0.0", "--override", "mcp>=1.30"],
+            ["--version", "1.0.0", "--override", "semgrep==1.0.1"],
+            [
+                "--version",
+                "1.0.0",
+                "--override",
+                "mcp==1.30.0",
+                "--override",
+                "MCP==1.30.1",
+            ],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(2, load_generator().main(argv))
+
+    def test_the_generator_checks_closures_for_the_central_runner_class(self) -> None:
+        environment = load_generator().target_environment("3.12")
+        self.assertEqual("linux", environment["sys_platform"])
+        self.assertEqual("x86_64", environment["platform_machine"])
+        self.assertEqual("3.12", environment["python_version"])
+
+    def test_every_shipped_override_is_pinned_at_its_declared_version(self) -> None:
+        for lock in sorted(LOCKS.glob("semgrep-*.txt")):
+            with self.subTest(lock=lock.name):
+                pins, overrides = verify.parse_lock(lock.read_text(encoding="utf-8"))
+                self.assertIn("semgrep", pins)
+                self.assertNotIn("semgrep", overrides)
+                for name, version in overrides.items():
+                    self.assertEqual(version, pins.get(name), name)
+
+
+class InstallerWiringTests(unittest.TestCase):
+    def test_installer_installs_without_resolution_then_verifies_the_closure(
+        self,
+    ) -> None:
+        text = (ACTION / "install.sh").read_text(encoding="utf-8")
+        install = next(
+            line
+            for line in text.splitlines()
+            if line.startswith("python -m pip install")
+        )
+        for flag in ("--no-deps", "--require-hashes", "--only-binary :all:"):
+            self.assertIn(flag, install)
+        verify_line = 'python "${HERE}/verify_closure.py" "${LOCK}"'
+        self.assertIn(verify_line, text)
+        self.assertLess(text.index(install), text.index(verify_line))
+        # Verification precedes resolving and trusting the console script.
+        self.assertLess(text.index(verify_line), text.index("sysconfig.get_path"))
+
+    def test_verifier_cli_refuses_a_lock_without_semgrep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "lock.txt"
+            lock.write_text(
+                "pip==26.2.1 \\\n    --hash=sha256:" + "0" * 64 + "\n", encoding="utf-8"
+            )
+            self.assertEqual(1, verify.main(["verify_closure.py", str(lock)]))
+            self.assertEqual(2, verify.main(["verify_closure.py"]))
+
+
 if __name__ == "__main__":
     unittest.main()
