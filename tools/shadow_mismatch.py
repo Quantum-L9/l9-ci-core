@@ -91,14 +91,20 @@ EVENTS = ("pull_request", "merge_group")
 ISSUE_TITLE = "CI-CLASS shadow mismatch count"
 ISSUE_MARKER = "<!-- l9-shadow-mismatch -->"
 SNAPSHOT = re.compile(r"<!-- l9-shadow-snapshot (\{[^\n]*?\}) -->")
-SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v3"
-#: A v2 snapshot holds every run and no aggregate: it is read as a v3 with
-#: nothing folded, so it converts losslessly on the first write.
-LEGACY_SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v2"
-#: A v1 snapshot predates class reasons and the ``fallback`` verdict
-#: (CI-CLASS-BASE-FETCH): its runs are read again from their logs, so a run a
-#: base fallback polluted is told apart from a true mismatch.
-OLD_SNAPSHOT_SCHEMAS = frozenset({"l9.shadow-mismatch-snapshot/v1"})
+SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v4"
+#: Superseded snapshots: their runs are read again from their logs.
+#: v1 predates class reasons and the ``fallback`` verdict (CI-CLASS-BASE-FETCH),
+#: so a run a base fallback polluted is told apart from a true mismatch.
+#: v2 and v3 predate reading the CodeQL verdict line #422 introduced (#507,
+#: VELOCITY-SHADOW): they recorded ``unknown`` where the logs say clean, and a
+#: v3 aggregate keeps no reasons to repair, so every run is judged again.
+OLD_SNAPSHOT_SCHEMAS = frozenset(
+    {
+        "l9.shadow-mismatch-snapshot/v1",
+        "l9.shadow-mismatch-snapshot/v2",
+        "l9.shadow-mismatch-snapshot/v3",
+    }
+)
 ISSUE_BODY_LIMIT = 65_536
 #: Runs still in progress at a scan, or created just before it, are read again.
 OVERLAP = timedelta(days=1)
@@ -531,35 +537,82 @@ def judge_run(
 # --- GitHub ----------------------------------------------------------------------
 
 
-def org_ci_runs(
-    transport: Transport, repository: str, since: str
-) -> list[dict[str, Any]]:
-    """Completed Core org-ci runs of the repository created at or after ``since``."""
+#: GitHub answers a runs listing with at most this many results, whatever its
+#: total_count says (10 pages of 100); a later page is empty. The listing holds
+#: every workflow's runs, so a back-read reaches it (Cursor-Governance: 2500
+#: pull_request runs from 2026-12-02 to 2026-12-09).
+LISTING_CAP = 1000
 
-    runs: list[dict[str, Any]] = []
+
+def _listed(
+    transport: Transport, repository: str, event: str, created: str
+) -> tuple[list[dict[str, Any]], bool]:
+    """(runs of every workflow, whether GitHub's cap may have cut the listing)."""
+
+    batch_all: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        query = urllib.parse.urlencode(
+            {
+                "event": event,
+                "status": "completed",
+                "created": created,
+                "per_page": 100,
+                "page": page,
+            }
+        )
+        status, response = transport(
+            "GET", f"/repos/{repository}/actions/runs?{query}", None
+        )
+        if status != 200 or not isinstance(response, dict):
+            raise CounterError(f"cannot list {repository} runs (HTTP {status})")
+        batch = response.get("workflow_runs") or []
+        batch_all += batch
+        if len(batch) < 100:
+            return batch_all, len(batch_all) >= LISTING_CAP
+        page += 1
+
+
+def org_ci_runs(
+    transport: Transport, repository: str, since: str, until: str | None = None
+) -> list[dict[str, Any]]:
+    """Completed Core org-ci runs of the repository created at or after ``since``.
+
+    A listing GitHub's cap may have cut is listed again in two halves of its
+    creation window, down to one minute; a minute that still reaches the cap
+    fails the scan rather than drop runs (L9-UNKNOWN-001). ``until`` bounds the
+    window when it must be split (default: now).
+    """
+
+    found: dict[int, dict[str, Any]] = {}
     for event in EVENTS:
-        page = 1
-        while True:
-            query = urllib.parse.urlencode(
-                {
-                    "event": event,
-                    "status": "completed",
-                    "created": f">={since}",
-                    "per_page": 100,
-                    "page": page,
-                }
-            )
-            status, response = transport(
-                "GET", f"/repos/{repository}/actions/runs?{query}", None
-            )
-            if status != 200 or not isinstance(response, dict):
-                raise CounterError(f"cannot list {repository} runs (HTTP {status})")
-            batch = response.get("workflow_runs") or []
-            runs += [r for r in batch if r.get("path") == WORKFLOW_PATH]
-            if len(batch) < 100:
-                break
-            page += 1
-    return sorted(runs, key=lambda r: int(r["id"]))
+        windows: list[tuple[str, str] | None] = [None]
+        while windows:
+            window = windows.pop()
+            created = f">={since}" if window is None else f"{window[0]}..{window[1]}"
+            batch, capped = _listed(transport, repository, event, created)
+            if capped:
+                low = _utc(since if window is None else window[0])
+                high = _utc(
+                    (until or datetime.now(timezone.utc).strftime(UTC_FORMAT))
+                    if window is None
+                    else window[1]
+                )
+                if high - low < timedelta(minutes=2):
+                    raise CounterError(
+                        f"cannot list {repository} {event} runs created in {created}: "
+                        f"GitHub returns at most {LISTING_CAP}"
+                    )
+                middle = low + (high - low) / 2
+                windows += [
+                    (low.strftime(UTC_FORMAT), middle.strftime(UTC_FORMAT)),
+                    (middle.strftime(UTC_FORMAT), high.strftime(UTC_FORMAT)),
+                ]
+                continue
+            for run in batch:
+                if run.get("path") == WORKFLOW_PATH:
+                    found[int(run["id"])] = run
+    return sorted(found.values(), key=lambda r: int(r["id"]))
 
 
 def run_jobs(transport: Transport, repository: str, run: int) -> list[dict[str, Any]]:
@@ -720,15 +773,10 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
         raise CounterError("the issue's snapshot is not valid JSON") from None
     if isinstance(data, dict) and data.get("schema") in OLD_SNAPSHOT_SCHEMAS:
         return None  # read every run again, from its log
-    if not isinstance(data, dict) or data.get("schema") not in (
-        SNAPSHOT_SCHEMA,
-        LEGACY_SNAPSHOT_SCHEMA,
-    ):
+    if not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA:
         raise CounterError("the issue's snapshot has an unknown schema")
     if not isinstance(data.get("runs"), list):
         raise CounterError("the issue's snapshot has no runs list")
-    if data["schema"] == LEGACY_SNAPSHOT_SCHEMA:
-        data = {**data, "schema": SNAPSHOT_SCHEMA, "folded": {}}
     folded = data.get("folded")
     if not isinstance(folded, dict) or not all(
         _valid_aggregate(a) for a in folded.values()
