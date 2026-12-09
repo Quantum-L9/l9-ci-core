@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+# worse. Head steps digest: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -333,6 +333,10 @@ jobs:
           regex = '''(?i)neo4j[_-]?password\s*[=:]\s*['"]?([a-zA-Z0-9!@#$%^&*()_+=-]{8,})['"]?'''
           secretGroup = 1
           keywords = ["neo4j_password", "neo4j-password", "neo4jpassword"]
+          [[rules.allowlists]]
+          description = "The L9 redaction marker (***REDACTED-BY-L9-<TAG>***) is not a password (l9-ci-core#441)"
+          regexTarget = "secret"
+          regexes = ['''^\*\*\*REDACTED-BY-L9-[A-Z0-9-]+\*\*\*$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys
@@ -3682,7 +3686,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4670,7 +4674,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4975,7 +4979,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
+          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5287,9 +5291,21 @@ jobs:
           )
           PY
           config_args=(--config "${config}")
+          scan_root="."
           case "${GITLEAKS_TARGET}" in
             git) ;;
-            dir) GITLEAKS_LOG_OPTS="" ;;
+            dir)
+              GITLEAKS_LOG_OPTS=""
+              # The tree minus .l9/runtime: the job's own untracked state (the
+              # SDK it provisions at .l9/runtime/sdk, its finding bundles), not
+              # this repository's content (l9-ci-core#427). `gitleaks dir` has
+              # no exclude flag, so the tree is staged without that one
+              # directory and scanned from inside, keeping paths repo-relative.
+              scan_root="${RUNNER_TEMP:-/tmp}/l9-gitleaks-tree"
+              rm -rf "${scan_root}"
+              mkdir -p "${scan_root}"
+              tar --exclude=./.l9/runtime -cf - . | tar -xf - -C "${scan_root}"
+              ;;
             *)
               echo "::error::GITLEAKS_TARGET must be git or dir (got '${GITLEAKS_TARGET}')"
               exit 2
@@ -5329,9 +5345,12 @@ jobs:
           # scanner itself runs and its exit code is the outcome.
           status=0
           report="${RUNNER_TEMP:-/tmp}/gitleaks-report.json"
+          workspace="$(pwd)"
+          cd "${scan_root}"
           /tmp/gitleaks "${GITLEAKS_TARGET}" "${config_args[@]}" "${range_args[@]}" \
             --no-banner --redact --exit-code 1 \
             --report-format json --report-path "${report}" . || status=$?
+          cd "${workspace}"
           case "${status}" in
             0) echo "outcome=executed_pass" >> "$GITHUB_OUTPUT" ;;
             1) echo "outcome=executed_fail" >> "$GITHUB_OUTPUT" ;;
@@ -6045,7 +6064,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
+          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -6340,7 +6359,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
+          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

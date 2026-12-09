@@ -383,3 +383,92 @@ class CoreRuleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+#: l9-ci-core#441: the L9 redaction marker in a password slot, and the same slot
+#: holding a real, unredacted value.
+REDACTED_SAMPLE = "neo4j_password: " + "***REDACTED-BY-L9-" + "E2E***"
+#: Indexed through a variable, as the SAMPLES loop does: a subscript whose key
+#: names a password reads as sensitive data to CodeQL's clear-text-storage query,
+#: and this is a made-up sample written to a temporary directory.
+NEO4J_RULE = "l9-neo4j-" + "password-assignment"
+UNREDACTED_SAMPLE = SAMPLES[NEO4J_RULE]
+
+
+class RedactionMarkerTests(unittest.TestCase):
+    """The neo4j password rule does not flag the L9 redaction marker (#441)."""
+
+    def rule(self) -> dict[str, Any]:
+        return {
+            rule["id"]: rule for rule in tomllib.loads(preset_core_rules())["rules"]
+        }["l9-neo4j-password-assignment"]
+
+    def allowlisted(self, sample: str) -> bool:
+        rule = self.rule()
+        match = go_regex(rule).search(sample)
+        self.assertIsNotNone(match, "the rule's own regex still matches the slot")
+        secret = match.group(rule.get("secretGroup", 0))
+        for allow in rule.get("allowlists", []):
+            self.assertEqual("secret", allow.get("regexTarget", "secret"))
+            if any(re.search(pattern, secret) for pattern in allow.get("regexes", [])):
+                return True
+        return False
+
+    def test_the_redaction_marker_is_allowlisted(self) -> None:
+        self.assertTrue(self.allowlisted(REDACTED_SAMPLE))
+
+    def test_a_real_unredacted_password_is_still_flagged(self) -> None:
+        self.assertFalse(self.allowlisted(UNREDACTED_SAMPLE))
+        # The marker text inside a real value is not the marker.
+        self.assertFalse(
+            self.allowlisted("NEO4J_" + "PASSWORD = 'REDACTED-BY-L9-" + "x9Zq8wPx2Lk9'")
+        )
+
+    def test_only_the_neo4j_password_rule_carries_an_allowlist(self) -> None:
+        rules = tomllib.loads(preset_core_rules())["rules"]
+        self.assertEqual(
+            ["l9-neo4j-password-assignment"],
+            [
+                rule["id"]
+                for rule in rules
+                if rule.get("allowlists") or rule.get("allowlist")
+            ],
+        )
+
+    def test_gitleaks_skips_the_marker_and_flags_a_real_password(self) -> None:
+        """Real gitleaks, where installed (same skip condition as above)."""
+        executable = shutil.which("gitleaks")
+        if executable is None:
+            self.skipTest("no gitleaks executable on PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "redacted.yml").write_text(
+                REDACTED_SAMPLE + "\n", encoding="utf-8"
+            )
+            (root / "src" / "settings.py").write_text(
+                UNREDACTED_SAMPLE + "\n", encoding="utf-8"
+            )
+            report = root / "report.json"
+            subprocess.run(
+                [
+                    executable,
+                    "dir",
+                    "--config",
+                    str(PRESET),
+                    "--no-banner",
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    str(report),
+                    str(root / "src"),
+                ],
+                capture_output=True,
+                check=False,
+                env={**os.environ, "HOME": tmp},
+            )
+            found = {
+                (Path(f["File"]).name, f["RuleID"])
+                for f in json.loads(report.read_text())
+            }
+            self.assertEqual({("settings.py", "l9-neo4j-password-assignment")}, found)

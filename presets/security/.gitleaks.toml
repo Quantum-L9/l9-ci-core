@@ -87,4 +87,8 @@ description = "A Neo4j password assigned a literal (from Cognitive.Engine.Graphs
 regex = '''(?i)neo4j[_-]?password\s*[=:]\s*['"]?([a-zA-Z0-9!@#$%^&*()_+=-]{8,})['"]?'''
 secretGroup = 1
 keywords = ["neo4j_password", "neo4j-password", "neo4jpassword"]
+[[rules.allowlists]]
+description = "The L9 redaction marker (***REDACTED-BY-L9-<TAG>***) is not a password (l9-ci-core#441)"
+regexTarget = "secret"
+regexes = ['''^\*\*\*REDACTED-BY-L9-[A-Z0-9-]+\*\*\*$''']
 # --- Core rules (end) ---
