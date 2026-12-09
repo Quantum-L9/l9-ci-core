@@ -1257,12 +1257,12 @@ def snapshot_issue(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 class RetentionFoldTests(unittest.TestCase):
-    """CORE-SHADOW: snapshot v3 folds old runs and keeps every count."""
+    """CORE-SHADOW: the snapshot (v3 on, now v4) folds old runs and keeps every count."""
 
     NOW = "2026-12-04T12:00:00Z"
 
     def test_retention_is_its_own_constant_and_outlasts_a_rescan(self) -> None:
-        self.assertEqual("l9.shadow-mismatch-snapshot/v3", counter.SNAPSHOT_SCHEMA)
+        self.assertEqual("l9.shadow-mismatch-snapshot/v4", counter.SNAPSHOT_SCHEMA)
         self.assertNotEqual(counter.EXIT_HOURS, counter.RETAIN_DAYS * 24)
         self.assertGreater(
             timedelta(days=counter.RETAIN_DAYS), counter.OVERLAP + timedelta(hours=6)
@@ -1276,9 +1276,10 @@ class RetentionFoldTests(unittest.TestCase):
         github.issues = [
             snapshot_issue(
                 {
-                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "schema": counter.SNAPSHOT_SCHEMA,
                     "scanned": self.NOW,
                     "runs": records,
+                    "folded": {},
                 }
             )
         ]
@@ -1378,7 +1379,9 @@ class RetentionFoldTests(unittest.TestCase):
         self.assertEqual(counter.tally([old]), result["counts"])
         self.assertEqual(1, result["runs"])
 
-    def test_a_v2_snapshot_converts_losslessly(self) -> None:
+    def test_a_v2_snapshot_is_read_again_from_the_logs(self) -> None:
+        # Superseded by v4 (VELOCITY-SHADOW): a v2 snapshot's runs were judged
+        # without the post-#422 CodeQL verdict line, so none is kept.
         records = [retained_record(1, "2026-12-04T10:00:00Z")]
         v2 = {
             "schema": "l9.shadow-mismatch-snapshot/v2",
@@ -1386,11 +1389,7 @@ class RetentionFoldTests(unittest.TestCase):
             "runs": records,
         }
         tail = f"<!-- l9-shadow-snapshot {json.dumps(v2)} -->"
-        data = counter.snapshot_of(tail)
-        self.assertEqual(
-            (counter.SNAPSHOT_SCHEMA, {}, records),
-            (data["schema"], data["folded"], data["runs"]),
-        )
+        self.assertIsNone(counter.snapshot_of(tail))
 
     def test_a_malformed_aggregate_fails_closed(self) -> None:
         for folded in ({REPO: {"counts": {"clean": -1}}}, [], {REPO: None}):
@@ -1511,9 +1510,10 @@ class AuditLiveRateFitsTests(unittest.TestCase):
         github.issues = [
             snapshot_issue(
                 {
-                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "schema": counter.SNAPSHOT_SCHEMA,
                     "scanned": self.NOW,
                     "runs": records,
+                    "folded": {},
                 }
             )
         ]
@@ -1590,9 +1590,10 @@ class OverflowAndResumeTests(unittest.TestCase):
         github.issues = [
             snapshot_issue(
                 {
-                    "schema": "l9.shadow-mismatch-snapshot/v2",
+                    "schema": counter.SNAPSHOT_SCHEMA,
                     "scanned": self.NOW,
                     "runs": records,
+                    "folded": {},
                 }
             )
         ]
@@ -1660,15 +1661,8 @@ class OverflowAndResumeTests(unittest.TestCase):
         )
         self.assertEqual([], reads, "a posted window is never read again")
 
-    def test_a_v2_and_a_v3_snapshot_still_load(self) -> None:
+    def test_a_current_snapshot_loads(self) -> None:
         records = [retained_record(1, "2026-12-04T10:00:00Z", "unknown")]
-        v2 = {
-            "schema": "l9.shadow-mismatch-snapshot/v2",
-            "scanned": "s",
-            "runs": records,
-        }
-        data = counter.snapshot_of(f"<!-- l9-shadow-snapshot {json.dumps(v2)} -->")
-        self.assertEqual(records, data["runs"])
         folded, window = counter.fold({}, records, self.NOW)
         v3 = {
             "schema": counter.SNAPSHOT_SCHEMA,
@@ -1966,6 +1960,225 @@ class CodeqlVerdictLineTests(unittest.TestCase):
         )
         self.assertEqual("unknown", record["verdict"])
         self.assertIn("unknown: CodeQL reports no verdict line", record["reasons"])
+
+
+class SnapshotV4RereadTests(unittest.TestCase):
+    """VELOCITY-SHADOW: a v2 or v3 snapshot is read again from the logs.
+
+    Every snapshot written before #507 holds runs judged by a counter that could
+    not read the post-#422 CodeQL verdict line, so they recorded ``unknown``
+    where the logs say clean (Cursor-Governance: 53 of 55 docs-classed runs).
+    Their aggregate keeps no reasons to repair, so, as for v1, the runs are
+    read again from their logs; the verdict rules are unchanged.
+    """
+
+    NOW = "2026-12-04T12:00:00Z"
+
+    def test_the_schema_is_v4(self) -> None:
+        self.assertEqual("l9.shadow-mismatch-snapshot/v4", counter.SNAPSHOT_SCHEMA)
+
+    def test_v1_v2_and_v3_snapshots_are_read_again(self) -> None:
+        for version in ("v1", "v2", "v3"):
+            with self.subTest(version=version):
+                snapshot = {
+                    "schema": f"l9.shadow-mismatch-snapshot/{version}",
+                    "scanned": self.NOW,
+                    "runs": [],
+                    "folded": {},
+                }
+                body = f"<!-- l9-shadow-snapshot {json.dumps(snapshot)} -->"
+                self.assertIsNone(counter.snapshot_of(body))
+
+    def test_a_v3_unknown_is_recounted_from_its_log(self) -> None:
+        # Cursor-Governance run 48376572623 (#1793): recorded unknown by the
+        # pre-#507 counter; its CodeQL log says no analysed language changed.
+        line = (
+            "2026-12-09T18:40:08.3795787Z - CodeQL (blocking at error / high): "
+            "pass: the change touches no file of an analysed language"
+        )
+        run = recorded_run(id=48376572623, created_at="2026-12-04T10:00:00Z")
+        stale = counter.judge_run(run, recorded_jobs(), shadow_logs(codeql=line))
+        stale.update(
+            repository=REPO,
+            verdict="unknown",
+            reasons=["unknown: CodeQL reports no verdict line"],
+        )
+        github = FakeGitHub([run], recorded_jobs())
+        github.issues = [
+            snapshot_issue(
+                {
+                    "schema": "l9.shadow-mismatch-snapshot/v3",
+                    "scanned": self.NOW,
+                    "runs": [stale],
+                    "folded": {},
+                }
+            )
+        ]
+        logs = shadow_logs(codeql=line)
+        result = counter.run(
+            github,
+            lambda repository, job: logs[job],
+            [REPO],
+            "2026-12-02T00:00:00Z",
+            "bot",
+            self.NOW,
+            "U",
+            write=github,
+        )
+        counts = result["counts"][REPO]
+        self.assertEqual(
+            (1, 0, 0), (counts["clean"], counts["unknown"], counts["mismatch"])
+        )
+        snapshot = counter.snapshot_of(github.issues[0]["body"])
+        self.assertEqual(counter.SNAPSHOT_SCHEMA, snapshot["schema"])
+
+
+class ListingCapTests(unittest.TestCase):
+    """VELOCITY-SHADOW: a listing GitHub caps at 1000 runs is split, never cut.
+
+    The runs listing returns at most 1000 results for a query, however many
+    match (Cursor-Governance: 2500 pull_request runs since 2026-12-02, every
+    workflow). A back-read from BACK_READ_SINCE would otherwise read only the
+    newest 1000 and drop the rest without a word.
+    """
+
+    CAP = 1000
+
+    class Capped:
+        """Serves runs by event and created range, at most CAP per query."""
+
+        def __init__(self, runs: list[dict[str, Any]]) -> None:
+            self.runs = runs
+            self.queries: list[str] = []
+
+        def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+            query = urllib.parse.parse_qs(path.split("?", 1)[1])
+            created = query["created"][0]
+            self.queries.append(created)
+            if created.startswith(">="):
+                low, high = created[2:], "9999"
+            else:
+                low, high = created.split("..")
+            match = sorted(
+                (
+                    r
+                    for r in self.runs
+                    if r["event"] == query["event"][0]
+                    and low <= r["created_at"] <= high
+                ),
+                key=lambda r: r["created_at"],
+                reverse=True,
+            )[: ListingCapTests.CAP]
+            page = int(query["page"][0])
+            per_page = int(query["per_page"][0])
+            batch = match[(page - 1) * per_page : page * per_page]
+            return 200, {"total_count": len(match), "workflow_runs": batch}
+
+    def runs(self, count: int) -> list[dict[str, Any]]:
+        start = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        return [
+            {
+                "id": 1000 + n,
+                "event": "pull_request",
+                "path": counter.WORKFLOW_PATH,
+                "created_at": (start + timedelta(minutes=5 * n)).strftime(
+                    counter.UTC_FORMAT
+                ),
+            }
+            for n in range(count)
+        ]
+
+    def test_every_run_is_listed_past_the_cap(self) -> None:
+        runs = self.runs(2500)
+        listed = counter.org_ci_runs(
+            self.Capped(runs), REPO, "2026-12-02T00:00:00Z", "2026-12-12T00:00:00Z"
+        )
+        self.assertEqual(sorted(r["id"] for r in runs), [r["id"] for r in listed])
+
+    def test_a_listing_under_the_cap_is_one_query_per_event(self) -> None:
+        github = self.Capped(self.runs(300))
+        listed = counter.org_ci_runs(github, REPO, "2026-12-02T00:00:00Z")
+        self.assertEqual(300, len(listed))
+        self.assertEqual(5, len(github.queries))  # 4 pull_request pages, 1 merge_group
+
+    def test_a_window_that_cannot_be_split_fails_closed(self) -> None:
+        same = [
+            {**run, "created_at": "2026-12-02T00:00:00Z"} for run in self.runs(1200)
+        ]
+        github = self.Capped(same)
+        with self.assertRaises(counter.CounterError):
+            counter.org_ci_runs(
+                github, REPO, "2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z"
+            )
+
+
+class PreShadowBaselineTests(unittest.TestCase):
+    """VELOCITY-SHADOW: a run with no CI-CLASS line is baseline, not evidence.
+
+    Before a repository's CI-CLASS opt-in (Cursor-Governance: #412,
+    2026-12-02T10:35:56Z) its org-ci jobs print no class line. Such a run is no
+    shadow observation: it is listed as ``baseline`` and kept apart from the
+    shadow counts, never an agreement, a mismatch or an unknown. A run whose logs
+    cannot be read stays unknown: missing evidence is not baseline.
+    """
+
+    @staticmethod
+    def without_class_lines() -> dict[int, str | None]:
+        return {
+            job: "\n".join(
+                line for line in str(text).splitlines() if "CI-CLASS" not in line
+            )
+            for job, text in shadow_logs().items()
+        }
+
+    def test_a_run_with_no_class_line_in_any_job_is_baseline(self) -> None:
+        jobs = recorded_jobs()
+        jobs[0]["conclusion"] = "failure"  # a failure before opt-in is no mismatch
+        record = counter.judge_run(recorded_run(), jobs, self.without_class_lines())
+        self.assertEqual("baseline", record["verdict"])
+        self.assertEqual(
+            ["baseline: no job logs a CI-CLASS line (before CI-CLASS opt-in)"],
+            record["reasons"],
+        )
+
+    def test_unreadable_logs_stay_unknown_never_baseline(self) -> None:
+        logs = self.without_class_lines()
+        logs[next(iter(logs))] = None
+        record = counter.judge_run(recorded_run(), recorded_jobs(), logs)
+        self.assertEqual("unknown", record["verdict"])
+
+    def test_one_job_with_a_class_line_is_a_shadow_observation(self) -> None:
+        logs = self.without_class_lines()
+        first = next(iter(logs))
+        logs[first] = shadow_logs()[first]
+        record = counter.judge_run(recorded_run(), recorded_jobs(), logs)
+        self.assertNotEqual("baseline", record["verdict"])
+
+    def test_baseline_is_tallied_apart_from_the_shadow_counts(self) -> None:
+        base = counter.judge_run(
+            recorded_run(), recorded_jobs(), self.without_class_lines()
+        )
+        base["repository"] = REPO
+        shadow = counter.judge_run(
+            recorded_run(id=46858121611), recorded_jobs(), shadow_logs()
+        )
+        shadow["repository"] = REPO
+        counts = counter.tally([base, shadow])[REPO]
+        self.assertEqual(
+            (1, 1, 0, 0, 1),
+            (
+                counts["baseline"],
+                counts["clean"],
+                counts["mismatch"],
+                counts["unknown"],
+                counts["docs"],
+            ),
+        )
+        body = counter.render([base, shadow], "2026-12-02T13:00:00Z", "U", [REPO])
+        self.assertIn("Pre-shadow baseline", body)
+        folded, window = counter.fold({}, [base, shadow], "2026-12-09T13:00:00Z")
+        self.assertEqual([], window)
+        self.assertEqual(1, folded[REPO]["counts"]["baseline"])
 
 
 if __name__ == "__main__":

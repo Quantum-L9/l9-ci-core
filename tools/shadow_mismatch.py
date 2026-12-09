@@ -27,6 +27,10 @@ and their logs, and records one verdict:
   fetch failed), not because of its diff; listed and tallied by reason
   (``fallback_by_reason``), never counted as a mismatch, an unknown or clean.
 * ``not_shadow``: a run whose class lines say ``off`` or ``on``; not listed.
+* ``baseline``: a run whose every job log is readable and none logs a CI-CLASS
+  line: a run from before the repository's CI-CLASS opt-in. It is no shadow
+  observation, so it is listed and counted apart (pre-shadow baseline), never
+  as clean, a mismatch or an unknown. A run with an unreadable log is unknown.
 
 Records are kept in the rolling issue's snapshot, keyed by run id, so a run
 once read is never re-read and survives log retention. Records older than
@@ -91,14 +95,20 @@ EVENTS = ("pull_request", "merge_group")
 ISSUE_TITLE = "CI-CLASS shadow mismatch count"
 ISSUE_MARKER = "<!-- l9-shadow-mismatch -->"
 SNAPSHOT = re.compile(r"<!-- l9-shadow-snapshot (\{[^\n]*?\}) -->")
-SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v3"
-#: A v2 snapshot holds every run and no aggregate: it is read as a v3 with
-#: nothing folded, so it converts losslessly on the first write.
-LEGACY_SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v2"
-#: A v1 snapshot predates class reasons and the ``fallback`` verdict
-#: (CI-CLASS-BASE-FETCH): its runs are read again from their logs, so a run a
-#: base fallback polluted is told apart from a true mismatch.
-OLD_SNAPSHOT_SCHEMAS = frozenset({"l9.shadow-mismatch-snapshot/v1"})
+SNAPSHOT_SCHEMA = "l9.shadow-mismatch-snapshot/v4"
+#: Superseded snapshots: their runs are read again from their logs.
+#: v1 predates class reasons and the ``fallback`` verdict (CI-CLASS-BASE-FETCH),
+#: so a run a base fallback polluted is told apart from a true mismatch.
+#: v2 and v3 predate reading the CodeQL verdict line #422 introduced (#507,
+#: VELOCITY-SHADOW): they recorded ``unknown`` where the logs say clean, and a
+#: v3 aggregate keeps no reasons to repair, so every run is judged again.
+OLD_SNAPSHOT_SCHEMAS = frozenset(
+    {
+        "l9.shadow-mismatch-snapshot/v1",
+        "l9.shadow-mismatch-snapshot/v2",
+        "l9.shadow-mismatch-snapshot/v3",
+    }
+)
 ISSUE_BODY_LIMIT = 65_536
 #: Runs still in progress at a scan, or created just before it, are read again.
 OVERLAP = timedelta(days=1)
@@ -471,6 +481,16 @@ def judge_run(
             continue
         classes[name] = found
         by_step[found["job"]] = job
+    if (
+        jobs
+        and not classes
+        and all(logs.get(int(job["id"])) is not None for job in jobs)
+    ):
+        # Every log was read and none carries a class line: the run predates
+        # CI-CLASS here, so it holds no shadow observation (VELOCITY-SHADOW).
+        record["verdict"] = "baseline"
+        reasons.append("baseline: no job logs a CI-CLASS line (before CI-CLASS opt-in)")
+        return record
     modes = {c["mode"] for c in classes.values()}
     if modes and modes <= {"off", "on"} and not unreadable:
         record["verdict"] = "not_shadow"
@@ -531,35 +551,97 @@ def judge_run(
 # --- GitHub ----------------------------------------------------------------------
 
 
-def org_ci_runs(
-    transport: Transport, repository: str, since: str
-) -> list[dict[str, Any]]:
-    """Completed Core org-ci runs of the repository created at or after ``since``."""
+#: GitHub answers a runs listing with at most this many results, whatever its
+#: total_count says (10 pages of 100); a later page is empty. The listing holds
+#: every workflow's runs, so a back-read reaches it (Cursor-Governance: 2500
+#: pull_request runs from 2026-12-02 to 2026-12-09).
+LISTING_CAP = 1000
 
+
+def _listed(
+    transport: Transport, repository: str, event: str, created: str
+) -> tuple[list[dict[str, Any]], bool]:
+    """(runs of every workflow, whether GitHub's cap may have cut the listing)."""
+
+    batch_all: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        query = urllib.parse.urlencode(
+            {
+                "event": event,
+                "status": "completed",
+                "created": created,
+                "per_page": 100,
+                "page": page,
+            }
+        )
+        status, response = transport(
+            "GET", f"/repos/{repository}/actions/runs?{query}", None
+        )
+        if status != 200 or not isinstance(response, dict):
+            raise CounterError(f"cannot list {repository} runs (HTTP {status})")
+        batch = response.get("workflow_runs") or []
+        batch_all += batch
+        if len(batch) < 100:
+            return batch_all, len(batch_all) >= LISTING_CAP
+        page += 1
+
+
+def _halves(
+    repository: str, event: str, low: datetime, high: datetime
+) -> list[tuple[str, str]]:
+    """A capped creation window in two halves; too short to split fails closed."""
+    if high - low < timedelta(minutes=2):
+        raise CounterError(
+            f"cannot list {repository} {event} runs created from "
+            f"{low.strftime(UTC_FORMAT)} to {high.strftime(UTC_FORMAT)}: "
+            f"GitHub returns at most {LISTING_CAP}"
+        )
+    middle = low + (high - low) / 2
+    return [
+        (low.strftime(UTC_FORMAT), middle.strftime(UTC_FORMAT)),
+        (middle.strftime(UTC_FORMAT), high.strftime(UTC_FORMAT)),
+    ]
+
+
+def _event_runs(
+    transport: Transport, repository: str, event: str, since: str, until: str
+) -> list[dict[str, Any]]:
+    """Every run of one event created from ``since``, past GitHub's cap."""
     runs: list[dict[str, Any]] = []
-    for event in EVENTS:
-        page = 1
-        while True:
-            query = urllib.parse.urlencode(
-                {
-                    "event": event,
-                    "status": "completed",
-                    "created": f">={since}",
-                    "per_page": 100,
-                    "page": page,
-                }
-            )
-            status, response = transport(
-                "GET", f"/repos/{repository}/actions/runs?{query}", None
-            )
-            if status != 200 or not isinstance(response, dict):
-                raise CounterError(f"cannot list {repository} runs (HTTP {status})")
-            batch = response.get("workflow_runs") or []
-            runs += [r for r in batch if r.get("path") == WORKFLOW_PATH]
-            if len(batch) < 100:
-                break
-            page += 1
-    return sorted(runs, key=lambda r: int(r["id"]))
+    batch, capped = _listed(transport, repository, event, f">={since}")
+    windows = _halves(repository, event, _utc(since), _utc(until)) if capped else []
+    if not capped:
+        runs += batch
+    while windows:
+        low, high = windows.pop()
+        batch, capped = _listed(transport, repository, event, f"{low}..{high}")
+        if capped:
+            windows += _halves(repository, event, _utc(low), _utc(high))
+        else:
+            runs += batch
+    return runs
+
+
+def org_ci_runs(
+    transport: Transport, repository: str, since: str, until: str | None = None
+) -> list[dict[str, Any]]:
+    """Completed Core org-ci runs of the repository created at or after ``since``.
+
+    A listing GitHub's cap may have cut is listed again in two halves of its
+    creation window, down to two minutes; a window that still reaches the cap
+    fails the scan rather than drop runs (L9-UNKNOWN-001). ``until`` bounds the
+    window when it must be split (default: now).
+    """
+
+    end = until or datetime.now(timezone.utc).strftime(UTC_FORMAT)
+    found = {
+        int(run["id"]): run
+        for event in EVENTS
+        for run in _event_runs(transport, repository, event, since, end)
+        if run.get("path") == WORKFLOW_PATH
+    }
+    return sorted(found.values(), key=lambda r: int(r["id"]))
 
 
 def run_jobs(transport: Transport, repository: str, run: int) -> list[dict[str, Any]]:
@@ -720,15 +802,10 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
         raise CounterError("the issue's snapshot is not valid JSON") from None
     if isinstance(data, dict) and data.get("schema") in OLD_SNAPSHOT_SCHEMAS:
         return None  # read every run again, from its log
-    if not isinstance(data, dict) or data.get("schema") not in (
-        SNAPSHOT_SCHEMA,
-        LEGACY_SNAPSHOT_SCHEMA,
-    ):
+    if not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA:
         raise CounterError("the issue's snapshot has an unknown schema")
     if not isinstance(data.get("runs"), list):
         raise CounterError("the issue's snapshot has no runs list")
-    if data["schema"] == LEGACY_SNAPSHOT_SCHEMA:
-        data = {**data, "schema": SNAPSHOT_SCHEMA, "folded": {}}
     folded = data.get("folded")
     if not isinstance(folded, dict) or not all(
         _valid_aggregate(a) for a in folded.values()
@@ -739,7 +816,7 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
 
 
 #: Every verdict a record can carry: each has a count in the tally.
-VERDICTS = (*COUNTED, "not_docs", "superseded", "fallback")
+VERDICTS = (*COUNTED, "not_docs", "superseded", "fallback", "baseline")
 
 
 def _valid_aggregate(aggregate: object) -> bool:
@@ -952,6 +1029,7 @@ EMPTY_COUNTS: Mapping[str, Any] = {
     "not_docs": 0,
     "superseded": 0,
     "fallback": 0,
+    "baseline": 0,
     "fallback_by_reason": {},
     "exit_met": False,
     "first": "",
@@ -967,6 +1045,7 @@ def _repository_row(repository: str, counts: Mapping[str, Any] | None) -> str:
         f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
         f"**{c['mismatch']}** | "
         f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
+        f"{c.get('baseline', 0)} | "
         f"{_by_reason(c['fallback_by_reason'])} | "
         f"{'met' if c['exit_met'] else 'not met'} |"
     )
@@ -1073,9 +1152,9 @@ def render(
     lines += [
         "",
         "| Repository | Docs-classed runs | Clean | Clean docs PRs | Mismatches "
-        "| Unknown | Window (h) | Not docs | Superseded | Fallbacks by reason "
-        "| Exit criterion |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Unknown | Window (h) | Not docs | Superseded | Pre-shadow baseline "
+        "| Fallbacks by reason | Exit criterion |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines += [
         _repository_row(repository, counts.get(repository))
