@@ -409,6 +409,26 @@ class DerivationTests(CompletenessCase):
             {"a/test_one.py::test_x", "b/two_test.py::test_x"}, self.expected(files)
         )
 
+    def test_a_declared_dot_directory_is_not_dropped_by_the_defaults(self) -> None:
+        """Quantum-L9/.github declares `.claude/skills/l9-projection-admission/tests/**`:
+        the default `.*` norecursedir must not empty a root the repository named."""
+        body = "import unittest\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n"
+        files = {
+            ".claude/skills/s/tests/test_a.py": body,
+            ".claude/skills/s/tests/.cache/test_c.py": body,
+            ".claude/skills/s/tests/build/test_b.py": body,
+            ".claude/other/test_o.py": body,
+            ".hidden/test_h.py": body,
+        }
+        repository, head = self.fresh(files)
+        derived = expected_tests.derive(
+            repository, head, roots=(".claude/skills/s/tests/**",)
+        )
+        # Below the literal prefix the defaults still apply.
+        self.assertEqual({".claude/skills/s/tests/test_a.py::T::test_x"}, set(derived.tests))
+        # A broad root names no dot directory: `.claude` and `.hidden` stay dropped.
+        self.assertEqual(set(), self.expected(files))
+
     def test_configuration_only_widens_what_counts_as_a_test(self) -> None:
         body = "def check_x():\n    pass\n\ndef test_y():\n    pass\n"
         files = {
