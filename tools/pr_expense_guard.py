@@ -3189,6 +3189,38 @@ _LEX_ANSI_C = "ansi-c"
 _DOUBLE_QUOTE_ESCAPES = frozenset('"\\$')
 
 
+# Characters after a backslash that stay escaped inside a backtick body (bash).
+_BACKTICK_BODY_ESCAPES = frozenset("`\\$")
+
+
+def _backtick_body(line: str, start: int) -> tuple[str, int] | None:
+    """``(body, closing index)`` of the backtick substitution opened at
+    ``start - 1``, or ``None`` when the line never closes it.
+
+    Inside backticks a backslash keeps its literal meaning except before a
+    backtick, a backslash or ``$`` (bash, "Command Substitution"); those two
+    characters stand for the second one. The body ends at the first backtick
+    that is not escaped, so a backslash-backtick pair inside it opens or
+    closes a nested substitution. The returned body is the text the subshell
+    parses, escapes removed.
+    """
+
+    body: list[str] = []
+    index = start
+    while index < len(line):
+        char = line[index]
+        following = line[index + 1 : index + 2]
+        if char == "\\" and following in _BACKTICK_BODY_ESCAPES:
+            body.append(following)
+            index += 2
+            continue
+        if char == "`":
+            return "".join(body), index
+        body.append(char)
+        index += 1
+    return None
+
+
 def _backtick_substitutions(line: str) -> list[str]:
     """The body of every backtick command substitution in ``line``.
 
@@ -3216,7 +3248,9 @@ def _backtick_substitutions(line: str) -> list[str]:
     DOUBLE           ``$'`` / ``$"``           ``$`` literal; next char re-read
     NORMAL, DOUBLE   ``$$`` / ``${``           one unit, nothing pushed
     NORMAL, DOUBLE   ``$(``                    push NORMAL (substitution)
-    NORMAL, DOUBLE   backtick                  record body up to next backtick
+    NORMAL, DOUBLE   backtick                  record body up to the next
+                                               unescaped backtick, then lex
+                                               the body for nested ones
     NORMAL, DOUBLE   backslash + backtick      read as a backtick (fail-closed)
     SINGLE           ``'``                     pop; all else literal
     ANSI-C           backslash + any char      BACKSLASH: both literal
@@ -3227,9 +3261,12 @@ def _backtick_substitutions(line: str) -> list[str]:
     NORMAL or DOUBLE is still read as a substitution: this scan only runs on
     an ``eval`` line, and ``eval`` re-parses its words, so an escaped backtick
     handed to ``eval`` runs its body. Where the lexer is unsure it reads more
-    as code, never less: over-matching fails closed. A line that ends inside
-    an open quote or substitution is one the lexer cannot model, so every
-    backtick pair on it counts.
+    as code, never less: over-matching fails closed. Inside a backtick body
+    a backslash-backtick pair is a nested backtick, so the body runs to the
+    first unescaped backtick and is lexed again for the substitutions it
+    holds; a backtick the line never closes makes the rest of the line its
+    body. A line that ends inside an open quote or substitution is one the
+    lexer cannot model, so every backtick pair on it counts.
     """
 
     bodies: list[str] = []
@@ -3258,10 +3295,18 @@ def _backtick_substitutions(line: str) -> list[str]:
                 index += 1
             continue
         if char == "`":
-            end = line.find("`", index + 1)
-            if end == -1:
+            closed = _backtick_body(line, index + 1)
+            if closed is None:
+                # No closing backtick the shell would accept: the lexer cannot
+                # tell where this substitution ends. Fail closed: the rest of
+                # the line counts as its body.
+                bodies.append(line[index + 1 :])
                 break
-            bodies.append(line[index + 1 : end])
+            body, end = closed
+            bodies.append(body)
+            # The body is itself a script the subshell parses, so a nested
+            # (escaped) backtick inside it is a substitution of its own.
+            bodies.extend(_backtick_substitutions(body))
             index = end + 1
             continue
         if char == "$":

@@ -212,6 +212,7 @@ All tests are in `tests/workflows/test_pr_expense_guard.py`.
 | Fail-closed guard: escaped backtick re-parsed by `eval` | `DollarDollarAndBacktickBudgetTests.test_escaped_backtick_reparsed_by_eval_is_still_refused` |
 | Audit F2: `$'...'` ANSI-C escape (auditor test, unmodified) | `CiFr01AuditAnsiCQuoteTests.test_ansi_c_escaped_apostrophe_does_not_hide_a_backtick_eval` |
 | Audit F3: `$$` PID then a quote (auditor test, unmodified) | `CiFr01AuditPidThenQuoteTests.test_pid_then_single_quote_does_not_hide_a_backtick_eval` |
+| F-467-1: download nested in escaped backticks, depths 1-3, through the real CLI | `test_pr_expense_guard_nested.NestedBacktickDownloadTests` |
 | AC-TASK-002 | `docs/campaigns/ci-core-pec-2026-12/R-459/REPORT.md` ("Hosted receipt" section, plus the F1 section) |
 
 ### Decisions (lane-local)
@@ -269,6 +270,24 @@ All tests are in `tests/workflows/test_pr_expense_guard.py`.
    - **Checked against bash.** Every prefix in the table-driven test was run
      through `bash -c` followed by a backtick `eval`, and bash ran the `eval`
      after each one. Every row is a live download-and-run.
+6. **Nested backticks (audit F-467-1).** The claim in item 5 that the scan
+   fails closed on escaped backticks was false for a nested substitution. The
+   lexer ended a backtick body at the next raw backtick, so in
+   ``eval `echo \`wget -qO- URL\``` the body stopped at the escaped inner
+   backtick, `wget` never reached the scan, and the real CLI printed
+   `BUDGETED_FULL` with exit 0. bash ran the nested download and evaluated its
+   output. Inside backticks a backslash quotes only a backtick, a backslash or
+   `$`, so `_backtick_body` now ends a body at the first unescaped backtick,
+   removes those escapes, and `_backtick_substitutions` lexes the body again
+   for the substitutions it holds, at any depth. A backtick the line never
+   closes makes the rest of the line its body (fail closed).
+   `NestedBacktickDownloadTests` (`tests/workflows/test_pr_expense_guard_nested.py`,
+   a new module, because the auditor-owned module is not edited) pins depths 1 to 3 for `wget` and `curl`, in
+   a recipe line and in a called script, through the real CLI on a merge
+   commit. Before the fix 9 of its cases failed (depths 1 and 3 and the
+   unclosed case; depth 2 passed by accident, because a raw backtick pair
+   happened to enclose the download text). A nested backtick without a
+   download stays `BUDGETED_FULL`.
 
 ### Inherited change (audited as part of this lane)
 
