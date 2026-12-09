@@ -211,6 +211,7 @@ All tests are in `tests/workflows/test_pr_expense_guard.py`.
 | F1, same class: `\"` inside double quotes | `DollarDollarAndBacktickBudgetTests.test_backtick_scan_honours_escaped_double_quote_inside_double_quotes` |
 | Fail-closed guard: escaped backtick re-parsed by `eval` | `DollarDollarAndBacktickBudgetTests.test_escaped_backtick_reparsed_by_eval_is_still_refused` |
 | Audit F2: `$'...'` ANSI-C escape (auditor test, unmodified) | `CiFr01AuditAnsiCQuoteTests.test_ansi_c_escaped_apostrophe_does_not_hide_a_backtick_eval` |
+| Audit F3: `$$` PID then a quote (auditor test, unmodified) | `CiFr01AuditPidThenQuoteTests.test_pid_then_single_quote_does_not_hide_a_backtick_eval` |
 | AC-TASK-002 | `docs/campaigns/ci-core-pec-2026-12/R-459/REPORT.md` ("Hosted receipt" section, plus the F1 section) |
 
 ### Decisions (lane-local)
@@ -245,6 +246,29 @@ All tests are in `tests/workflows/test_pr_expense_guard.py`.
    literal, as bash treats it. `$'` inside double quotes is not ANSI-C. Each
    case was checked against `bash -c`, and the scan agreed with bash on all
    of them.
+5. **One lexer, and a single `$$` un-escape (audit F3, CTO REMEDIATE
+   M-CI-027).** F3 had two parts.
+   - **Double un-escape (the true cause).** `_parse_make_tree` stores every
+     recipe line through `_expand_make`, which already turns `$$` into the one
+     `$` the shell sees. `_ProvenanceScan.walk_target` then scanned it with
+     `make_recipe=True`, which collapsed `$$` a second time. A Repo.mk
+     `$$$$'x\'` is the shell's `$$'x\'` (the PID, then a single-quoted word),
+     but the scan received `$'x\'`, an ANSI-C span that swallowed the later
+     backtick `eval`. That was harmless until F2 taught the scan `$'`.
+     Recipes are now scanned as shell text (`make_recipe=False`).
+     `_make_shell_calls` still passes raw makefile text, and its single
+     un-escape is correct.
+   - **Ad-hoc flags replaced.** `_backtick_substitutions` is now one
+     left-to-right lexer. Its states are NORMAL, SINGLE, DOUBLE and ANSI-C,
+     plus a one-character BACKSLASH step, with a context stack for `$(...)`.
+     `$` is always read with its next character as one unit (`$$`, `$'`,
+     `$"`, `$(`, `${`). The state table is in the function docstring.
+   - **Fail-closed rule kept.** Escaped backticks are still read as
+     substitutions. A line that ends inside an open quote or substitution is
+     one the lexer cannot model, so every backtick pair on it counts.
+   - **Checked against bash.** Every prefix in the table-driven test was run
+     through `bash -c` followed by a backtick `eval`, and bash ran the `eval`
+     after each one. Every row is a live download-and-run.
 
 ### Inherited change (audited as part of this lane)
 
@@ -287,5 +311,26 @@ the auditor found no fail-open, and removing working code would be churn.
   - The lane `unittest` command ran 207 tests, OK.
   - Every suite that imports the guard passed: 325 tests, 426 subtests.
   - `ruff` is clean.
+- Audit F3 fix (head after `1a15b95`):
+  - The auditor's `CiFr01AuditPidThenQuoteTests` came in at `1a15b95`. The
+    test file is unchanged since then (sha256
+    `259bd7a1878b47cb9af3021db619099f010cf21d902fa341698da104af3c8db6`), and
+    both subtests pass.
+  - The lane `unittest` command ran 208 tests, OK.
+- Table-driven test (M-CI-027): NOT IN THIS PR (UNKNOWN placement).
+  - The cross product is prefix {plain, `\'`, `$'…\'…'`, `$$`, `$$'…'`,
+    `$$'…\'`, `"…'…"`} x {backtick wget, backtick curl} x {`;`, `&&`}. It is
+    written with lexer-state and single-un-escape tests in
+    `tests/workflows/test_pr_expense_guard_lexer.py`. All 4 tests and 37
+    subtests pass locally against this head.
+  - It cannot land on #467 as built:
+    - `test_pr_expense_guard.py` carries auditor commits, so the role gate
+      refuses any builder edit to it.
+    - A new test module must be listed in `.github/workflows/self-ci.yml` or
+      `Repo.mk` (`test_every_discovered_module_is_classified_once`).
+      `.github/workflows/**` is prohibited by this campaign (DNB-001), and
+      neither file is in #467's footprint.
+  - Its placement is a CTO decision. The file is kept on the local branch
+    `campaign/ci-core-pec-2026-12-r-459-lexer-tests`.
 - Hosted CI: recorded on the PR at the pushed head. A local PASS is not a
   hosted receipt.

@@ -3181,73 +3181,125 @@ def _make_shell_calls(text: str) -> list[str]:
     return calls
 
 
-_ANSI_C_QUOTE = "$'"
+_LEX_NORMAL = "normal"
+_LEX_SINGLE = "single-quote"
+_LEX_DOUBLE = "double-quote"
+_LEX_ANSI_C = "ansi-c"
+# Characters after ``\`` that stay escaped inside double quotes (POSIX).
+_DOUBLE_QUOTE_ESCAPES = frozenset('"\\$')
 
 
 def _backtick_substitutions(line: str) -> list[str]:
     """The body of every backtick command substitution in ``line``.
 
-    Quoting follows POSIX sh. A backtick inside single quotes is literal and
-    is not a substitution, and a backslash there is literal too. A backtick
-    inside double quotes is still a command substitution, and an apostrophe
-    inside double quotes is literal and must not start single-quote mode.
-    Outside quotes a backslash quotes the next character, so ``\\'`` and
-    ``\\"`` are literal and never open a quoted span; inside double quotes
-    ``\\"`` and ``\\\\`` are literal and never close one.
+    One left-to-right lexer over the bash recipe shell the consumer facades
+    declare (``tools/l9_repo/facades/make-v1.mk``, ``make-v2.mk``), following
+    POSIX.1-2024 quoting. The context stack starts at NORMAL; ``$(`` pushes a
+    NORMAL context, so quotes inside a command substitution open fresh spans
+    even inside double quotes. ``$`` is always read together with its next
+    character as one unit: ``$$`` (the PID) can never become the ``$`` of a
+    ``$'``.
 
-    An unquoted ``$'`` opens a dollar-single-quoted (ANSI-C) span, as in bash
-    (the consumer facades' recipe shell) and POSIX.1-2024. Inside it a
-    backslash escapes the next character, so ``\\'`` and ``\\\\`` are literal
-    and only an unescaped ``'`` closes the span; a backtick there is literal,
-    as in single quotes.
+    ===============  ========================  ===============================
+    state            input                     action
+    ===============  ========================  ===============================
+    NORMAL           ``'``                     push SINGLE
+    NORMAL           ``"``                     push DOUBLE
+    NORMAL           ``$'``                    push ANSI-C
+    NORMAL           ``$"``                    push DOUBLE (locale string)
+    NORMAL           backslash + any char      BACKSLASH: both literal
+    NORMAL in $(..)  ``(`` / ``)``             nest / unnest; pop at depth 0
+    DOUBLE           ``"``                     pop
+    DOUBLE           backslash + ``"`` ``\\``  BACKSLASH: both literal
+                     or ``$``
+    DOUBLE           backslash + other char    the backslash alone is literal
+    DOUBLE           ``$'`` / ``$"``           ``$`` literal; next char re-read
+    NORMAL, DOUBLE   ``$$`` / ``${``           one unit, nothing pushed
+    NORMAL, DOUBLE   ``$(``                    push NORMAL (substitution)
+    NORMAL, DOUBLE   backtick                  record body up to next backtick
+    NORMAL, DOUBLE   backslash + backtick      read as a backtick (fail-closed)
+    SINGLE           ``'``                     pop; all else literal
+    ANSI-C           backslash + any char      BACKSLASH: both literal
+    ANSI-C           ``'``                     pop; all else literal
+    ===============  ========================  ===============================
 
-    An escaped backtick is still read as a substitution: this scan only runs
-    on an ``eval`` line, and ``eval`` re-parses its words, so an escaped
-    backtick handed to ``eval`` runs its body. Reading it fails closed.
+    Backticks are literal inside SINGLE and ANSI-C. An escaped backtick in
+    NORMAL or DOUBLE is still read as a substitution: this scan only runs on
+    an ``eval`` line, and ``eval`` re-parses its words, so an escaped backtick
+    handed to ``eval`` runs its body. Where the lexer is unsure it reads more
+    as code, never less: over-matching fails closed. A line that ends inside
+    an open quote or substitution is one the lexer cannot model, so every
+    backtick pair on it counts.
     """
 
     bodies: list[str] = []
-    quote = ""
+    stack = [_LEX_NORMAL]
+    depths = [0]
     index = 0
     while index < len(line):
+        state = stack[-1]
         char = line[index]
-        if char == "\\" and quote == _ANSI_C_QUOTE and index + 1 < len(line):
-            index += 2
-            continue
-        if char == "\\" and quote != "'" and index + 1 < len(line):
-            following = line[index + 1]
-            if following == "`":
-                index += 1
-                continue
-            if not quote or following in {'"', "\\", "$"}:
+        following = line[index + 1 : index + 2]
+        if state in {_LEX_SINGLE, _LEX_ANSI_C}:
+            if state == _LEX_ANSI_C and char == "\\":
                 index += 2
                 continue
-        if quote:
-            if char == quote[-1]:
-                quote = ""
-            elif char == "`" and quote == '"':
-                end = line.find("`", index + 1)
-                if end == -1:
-                    break
-                bodies.append(line[index + 1 : end])
-                index = end + 1
-                continue
+            if char == "'":
+                stack.pop()
+                depths.pop()
             index += 1
             continue
-        if line.startswith(_ANSI_C_QUOTE, index):
-            quote = _ANSI_C_QUOTE
-            index += len(_ANSI_C_QUOTE)
+        if char == "\\":
+            if following == "`":
+                index += 1
+            elif state == _LEX_NORMAL or following in _DOUBLE_QUOTE_ESCAPES:
+                index += 2
+            else:
+                index += 1
             continue
-        if char in {"'", '"'}:
-            quote = char
-        elif char == "`":
+        if char == "`":
             end = line.find("`", index + 1)
             if end == -1:
                 break
             bodies.append(line[index + 1 : end])
             index = end + 1
             continue
+        if char == "$":
+            if following == "(":
+                stack.append(_LEX_NORMAL)
+                depths.append(0)
+            elif state == _LEX_NORMAL and following == "'":
+                stack.append(_LEX_ANSI_C)
+                depths.append(0)
+            elif state == _LEX_NORMAL and following == '"':
+                stack.append(_LEX_DOUBLE)
+                depths.append(0)
+            elif following not in {"$", "{"}:
+                index += 1
+                continue
+            index += 2
+            continue
+        if state == _LEX_DOUBLE:
+            if char == '"':
+                stack.pop()
+                depths.pop()
+        elif char in {"'", '"'}:
+            stack.append(_LEX_SINGLE if char == "'" else _LEX_DOUBLE)
+            depths.append(0)
+        elif char == "(" and len(stack) > 1:
+            depths[-1] += 1
+        elif char == ")" and len(stack) > 1:
+            if depths[-1]:
+                depths[-1] -= 1
+            else:
+                stack.pop()
+                depths.pop()
         index += 1
+    if len(stack) > 1:
+        # The line ended inside an open quote or substitution, so the lexer's
+        # model of it is wrong (or the shell rejects it). Fail closed: every
+        # backtick pair on the line counts.
+        bodies.extend(re.findall(r"`([^`]*)`", line))
     return bodies
 
 
@@ -3306,7 +3358,12 @@ class _ProvenanceScan:
         for dep in target.deps:
             if not dep.startswith("."):
                 self.walk_target(dep)
-        self.scan("\n".join(target.recipe), "", 0, make_recipe=True)
+        # ``_parse_make_tree`` stores each recipe line through ``_expand_make``,
+        # which already turned every ``$$`` into the one ``$`` the shell sees.
+        # Collapsing ``$$`` again would rewrite the shell's PID ``$$`` into a
+        # lone ``$`` (``$$'x\'`` into an ANSI-C ``$'x\'``), so this is shell
+        # text, not make text.
+        self.scan("\n".join(target.recipe), "", 0, make_recipe=False)
 
     def scan(self, text: str, directory: str, depth: int, *, make_recipe: bool) -> None:
         if depth > _PROVENANCE_DEPTH:
