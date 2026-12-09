@@ -47,6 +47,8 @@ Classes:
 | Resolve optional consumer metadata | PLUMBING | |
 | Resolve central governance | PLUMBING | |
 | Validate consumer waiver pointers | BLOCKING_CORRECTNESS | A consumer cannot waive what Core did not make waivable |
+| Set up Core's locked Python for repository verification | PLUMBING | Installs the lock's exact `python` (setup-python pinned by SHA) for the consumer's make phases; skipped with verification on a lean change (CI3, docs/campaigns/ci-fr01/VERIFY-VENV.md) |
+| Isolate repository verification in a venv | BLOCKING_CORRECTNESS | Builds a venv from that interpreter without system or user site-packages and leads PATH with it; fails the job when its proof finds the venv reaching outside itself and the standard library, or the interpreter missing or not the locked version, since the consumer's phases would then not run in the environment Core declares (CI3) |
 | Route apt package archives to the verification cache | PLUMBING | Cache errors only warn |
 | Restore cached apt package archives | PLUMBING | |
 | Run repository verification contract | PLUMBING | Records the result; the enforce step below decides |

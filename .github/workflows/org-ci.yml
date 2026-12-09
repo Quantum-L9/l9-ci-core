@@ -3043,6 +3043,87 @@ jobs:
               raise SystemExit(f"::error::consumer waiver_refs are not centrally applicable: {unknown}")
           PY
 
+      # Consumer phases run on Core's locked Python in an isolated venv
+      # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/
+      # VERIFY-VENV.md). Without it the consumer's `make setup` installed
+      # with the runner image's system python3: pip fell back to a --user
+      # install, and imports resolved the Ubuntu image's
+      # /usr/lib/python3/dist-packages ahead of what the consumer pinned.
+      # Quantum-L9/l9-state#9 failed `make test` that way: pymongo imported
+      # the image's pyOpenSSL, which does not load against the cryptography
+      # the consumer installed (`module 'lib' has no attribute 'GEN_EMAIL'`).
+      # The interpreter is the lock's exact `python`
+      # (install-consumer-ci/toolchain-lock.json), bound by
+      # tests/workflows/test_workflow_toolchain_pins.py. The venv excludes
+      # the system and user site-packages and proves it before any consumer
+      # code runs; its bin leads PATH, so `python3` and `pip` in every later
+      # step, the consumer's make phases included, are the venv's. Core's
+      # own later steps run `python3 -I` on the standard library only.
+      - id: verification_python
+        name: Set up Core's locked Python for repository verification
+        if: steps.pr_class.outputs.lean != 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.14"
+
+      - id: verification_venv
+        name: Isolate repository verification in a venv
+        if: steps.pr_class.outputs.lean != 'true'
+        shell: bash
+        env:
+          LOCKED_PYTHON: ${{ steps.verification_python.outputs.python-path }}
+          LOCKED_PYTHON_VERSION: ${{ steps.verification_python.outputs.python-version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LOCKED_PYTHON:-}" ] || [ -z "${LOCKED_PYTHON_VERSION:-}" ]; then
+            echo "::error title=Verification venv::setup-python reported no interpreter; consumer phases would run on the system python3" >&2
+            exit 1
+          fi
+          venv="${RUNNER_TEMP}/l9-verification-venv"
+          rm -rf -- "${venv}"
+          # Never --system-site-packages: isolation is the point.
+          "${LOCKED_PYTHON}" -m venv "${venv}"
+          # The proof runs without -I or -s, so it sees the configuration the
+          # consumer's phases will see; -E drops PYTHON* variables, which
+          # those phases do not inherit from this step either.
+          VENV="${venv}" env -u PYTHONPATH -u PYTHONHOME -u PYTHONUSERBASE -u PYTHONNOUSERSITE \
+            "${venv}/bin/python" -E - <<'PY'
+          import os
+          import platform
+          import site
+          import sys
+          import sysconfig
+
+          venv = os.path.realpath(os.environ["VENV"])
+          expected = os.environ["LOCKED_PYTHON_VERSION"]
+          problems = []
+          if os.path.realpath(sys.prefix) != venv or sys.prefix == sys.base_prefix:
+              problems.append(f"interpreter prefix {sys.prefix} is not the venv {venv}")
+          if platform.python_version() != expected:
+              problems.append(f"venv runs Python {platform.python_version()}, not the locked {expected}")
+          if site.ENABLE_USER_SITE:
+              problems.append("the user site-packages is enabled")
+          paths = sysconfig.get_paths()
+          allowed = {os.path.realpath(paths[key]) for key in ("stdlib", "platstdlib", "purelib", "platlib")}
+          # lib-dynload sits in the base installation's stdlib; its
+          # site-packages beside it stays excluded (exact matches only).
+          allowed.update(os.path.realpath(os.path.join(paths[key], "lib-dynload")) for key in ("stdlib", "platstdlib"))
+          for entry in sys.path:
+              # '' is this program's own stdin; a missing entry (the stdlib
+              # zip) imports nothing.
+              if not entry or not os.path.exists(entry):
+                  continue
+              if os.path.realpath(entry) not in allowed:
+                  problems.append(f"sys.path reaches outside the venv and the standard library: {entry}")
+          if problems:
+              for problem in problems:
+                  print(f"::error title=Verification venv::{problem}")
+              raise SystemExit(1)
+          print(f"verification venv: Python {expected} at {venv}; system and user site-packages excluded")
+          PY
+          echo "${venv}/bin" >> "${GITHUB_PATH}"
+          echo "VIRTUAL_ENV=${venv}" >> "${GITHUB_ENV}"
+
       # Repository verification runs the consumer's `make setup`, which may
       # install OS packages with apt (e.g. Playwright's Chromium libraries and
       # fonts). Their downloaded .deb archives are cached per repository so an
