@@ -106,6 +106,27 @@ def _applies(
     return not extra or not marker.evaluate({**environment, "extra": ""})
 
 
+def _judge(
+    where: str,
+    requirement: Requirement,
+    pins: Mapping[str, str],
+    overrides: Mapping[str, str],
+    dists: Dists,
+) -> tuple[str | None, bool]:
+    """``(violation or None, override used)`` for one applicable requirement."""
+    dependency = canonical(requirement.name)
+    if dependency not in pins:
+        return f"{where}, which the lock does not pin", False
+    if dependency not in dists:
+        return None, False  # reported by _pinning_errors as not installed
+    installed = dists[dependency][0]
+    if requirement.specifier.contains(installed, prereleases=True):
+        return None, False
+    if dependency in overrides:
+        return None, True
+    return f"{where}, but the lock pins {dependency}=={installed}", False
+
+
 def check(
     pins: Mapping[str, str],
     overrides: Mapping[str, str],
@@ -126,20 +147,14 @@ def check(
             requirement = Requirement(raw)
             if not _applies(requirement, extra, environment):
                 continue
-            dependency = canonical(requirement.name)
             where = f"{name}{f'[{extra}]' if extra else ''} requires {requirement}"
-            if dependency not in pins:
-                errors.append(f"{where}, which the lock does not pin")
-            elif dependency in dists:
-                installed = dists[dependency][0]
-                if requirement.specifier.contains(installed, prereleases=True):
-                    pass
-                elif dependency in overrides:
-                    used.add(dependency)
-                else:
-                    errors.append(
-                        f"{where}, but the lock pins {dependency}=={installed}"
-                    )
+            error, overridden = _judge(where, requirement, pins, overrides, dists)
+            if error:
+                errors.append(error)
+            dependency = canonical(requirement.name)
+            if overridden:
+                used.add(dependency)
+            if dependency in pins and dependency in dists:
                 todo.extend(
                     (dependency, canonical(e)) for e in sorted(requirement.extras)
                 )
