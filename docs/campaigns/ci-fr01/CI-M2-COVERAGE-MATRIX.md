@@ -17,6 +17,12 @@ settle a fact (configuration held by a third-party app), the cell says
 
 ## 0. Which checks are required on Core main
 
+In this document, "the organization's required check" means the check named
+by `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`, which is
+the `analyze` job of `org-ci.yml` (`.l9/org-runtime-contract.yaml:27-29`).
+Core writes that name only in its two defining files
+(`tests/workflows/test_required_check_name.py`).
+
 - **Core ruleset:** `docs/release/rulesets/core-main-protection.json`
   requires seven Actions contexts:
   - `Lint and Type Check` (:42)
@@ -28,12 +34,11 @@ settle a fact (configuration held by a third-party app), the cell says
   - `Security scan / security` (:66)
 
   The table at `docs/release/rulesets/README.md:16-24` matches.
-- **Organization ruleset:** it requires `Analyze (central Core)` on every
-  default branch, Core's included (`docs/release/rulesets/README.md:87-90`).
+- **Organization ruleset:** it requires the organization's required check on
+  every default branch, Core's included (`docs/release/rulesets/README.md:87-90`).
 - **Live ruleset state is UNKNOWN.** Applying a ruleset is an org-admin
   action (`docs/release/rulesets/README.md:82-85`). On 2026-10-22 the live
-  attestation reported FAIL: only the organization's `Analyze (central Core)`
-  was bound (`docs/release/rulesets/README.md:5-9`).
+  attestation reported FAIL: only the organization's required check was bound (`docs/release/rulesets/README.md:5-9`).
 
 The following are **not required**: `gitleaks`, `pip-audit`, `npm-audit`,
 `semgrep-cloud-platform/scan`, both Sonar check runs and GitGuardian.
@@ -106,7 +111,7 @@ call. Error titles differ.
 
 ## 3. Semgrep: the three paths
 
-| | Path 1: `Analyze (central Core)` (org-ci `analyze`) | Path 2: `Analyze (semgrep) / Analyze (semgrep -> SDK)` | Path 3: `semgrep-cloud-platform/scan` (Semgrep AppSec Platform app, slug `semgrep-code-quantum-l9`) |
+| | Path 1: the organization's required check (org-ci job `analyze`) | Path 2: `Analyze (semgrep) / Analyze (semgrep -> SDK)` | Path 3: `semgrep-cloud-platform/scan` (Semgrep AppSec Platform app, slug `semgrep-code-quantum-l9`) |
 |---|---|---|---|
 | Runs Semgrep? | **No.** Semgrep was removed from `analyze` and moved to nightly by operator decision on 2026-11-21 (`docs/semgrep-runs-nightly.md:9-11`). The job summary prints "Semgrep: not run on pull requests; central-semgrep.yml runs it nightly" (`org-ci.yml:3151`). The `analyze` job (`org-ci.yml:2617-3349`) has no install-semgrep, invoke-sdk or `semgrep run` step (none matched). `central-semgrep.yml` is `workflow_call` only and "nothing calls it" (`central-semgrep.yml:16,23`) | yes | yes (external) |
 | Events | `org-ci.yml:62-66` and default-branch push, as for gitleaks | `self-analysis.yml`: `pull_request` (default types, so **no `edited`**), `merge_group`, push to `main`, `workflow_dispatch` | **UNKNOWN** (app-side) |
