@@ -275,6 +275,35 @@ def in_roots(path: str, roots: Iterable[str]) -> bool:
     return any(glob_regex(root).match(path) for root in roots)
 
 
+def _named_parts(path: str, roots: Iterable[str]) -> int:
+    """How many leading directories of ``path`` a declared root names literally.
+
+    pytest's default ``norecursedirs`` governs recursion from the rootdir. A
+    directory the repository's own declaration names (``.claude/skills/x/tests/**``
+    names ``.claude``, ``skills``, ``x`` and ``tests``) is not recursed into by
+    chance: it is declared, so the defaults never drop it. Directories below
+    that literal prefix still are (``tests/**`` still skips ``tests/.cache``).
+    """
+
+    parts = PurePosixPath(path).parent.parts
+    best = 0
+    for declared in roots:
+        if not glob_regex(declared).match(path):
+            continue
+        literal = []
+        for part in PurePosixPath(declared).parts:
+            if GLOB.search(part):
+                break
+            literal.append(part)
+        count = 0
+        for mine, named in zip(parts, literal):
+            if mine != named:
+                break
+            count += 1
+        best = max(best, count)
+    return best
+
+
 def discover_files(tree: Tree, rules: Rules, root: str = "") -> list[str]:
     """The tree's test files under the declared roots, relative to ``root``."""
 
@@ -289,9 +318,10 @@ def discover_files(tree: Tree, rules: Rules, root: str = "") -> list[str]:
             continue
         if not in_roots(name, rules.roots):
             continue
+        named = _named_parts(name, rules.roots) - len(PurePosixPath(prefix).parts)
         if any(
             fnmatch.fnmatchcase(part, pattern)
-            for part in pure.parent.parts
+            for part in pure.parent.parts[max(named, 0) :]
             for pattern in DEFAULT_NORECURSE
         ):
             continue

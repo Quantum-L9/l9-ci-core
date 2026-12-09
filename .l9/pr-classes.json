@@ -2,6 +2,37 @@
 	"schema": "l9.pr-classes/v1",
 	"kill_switch": false,
 	"repositories": {
+		"Quantum-L9/.github": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/*.md"
+			],
+			"test_roots": [
+				".claude/skills/l9-projection-admission/tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							"semantics/**",
+							"policies/**",
+							".github/workflows/**"
+						],
+						"why": "admitted organization semantics, org policy and CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**",
+							"*.md"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
 		"Quantum-L9/Cursor-Governance": {
 			"mode": "shadow",
 			"docs_allowlist": [
