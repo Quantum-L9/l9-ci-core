@@ -54,8 +54,18 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 
 CONFIG_KEYS = frozenset({"schema", "kill_switch", "repositories"})
 REPOSITORY_KEYS = frozenset(
-    {"mode", "docs_allowlist", "code_docs", "test_roots", "audit_intensity"}
+    {
+        "mode",
+        "docs_allowlist",
+        "code_docs",
+        "test_roots",
+        "test_phase",
+        "audit_intensity",
+    }
 )
+#: A make phase name (a facade target), as run-repository-verification names
+#: its per-phase session files.
+PHASE_NAME = re.compile(r"[a-z][a-z0-9-]*")
 #: Audit intensity tiers, weakest to strictest (C1, conformance-auditor-2026-12-08).
 #: Advisory: no workflow consumes them yet. ``routine``: deterministic CI only;
 #: ``standard``: CI + targeted structural checks; ``high_impact``: CI + a
@@ -287,6 +297,12 @@ def _policy(name: str, entry: object) -> Policy:
         raise ClassError(f"{name}: mode must be one of {list(MODES)}")
     if "audit_intensity" in entry:
         _audit_policy(name, entry["audit_intensity"])
+    if "test_phase" in entry:
+        phase = entry["test_phase"]
+        if not isinstance(phase, str) or not PHASE_NAME.fullmatch(phase):
+            raise ClassError(f"{name}.test_phase must be a make phase name")
+        if "test_roots" not in entry:
+            raise ClassError(f"{name}.test_phase needs test_roots to measure")
     return Policy(
         mode=str(mode),
         docs_allowlist=_globs(

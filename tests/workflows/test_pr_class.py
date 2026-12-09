@@ -675,12 +675,15 @@ class KillSwitchTests(ClassifierCase):
 
     def test_the_shipped_configuration_opts_in_shadow_only(self) -> None:
         """Shadow opt-in 1 (CI-CLASS spec): Core and Cursor-Governance are in
-        shadow; no repository is `on`, and the kill switch is off."""
+        shadow; no repository is `on`, and the kill switch is off. Foundation
+        (Quantum-L9/.github) is listed `off`: classification stays full there;
+        its entry only declares the test_roots the Analyze receipt reads."""
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
         self.assertEqual("l9.pr-classes/v1", config["schema"])
         self.assertIs(False, config["kill_switch"])
         self.assertEqual(
             {
+                "Quantum-L9/.github": "off",
                 "Quantum-L9/Cursor-Governance": "shadow",
                 "Quantum-L9/l9-ci-core": "shadow",
             },
@@ -1695,3 +1698,23 @@ class AuditIntensityIsInertTests(ClassifierCase):
                 pr_class_replay.policy_for(with_key, repository),
                 pr_class_replay.policy_for(without, repository),
             )
+
+
+class DeclaredTestPhaseConfigTests(unittest.TestCase):
+    """``test_phase`` names a make phase and needs ``test_roots`` to measure."""
+
+    def check(self, entry: dict[str, object]) -> None:
+        pr_class._policy("Quantum-L9/Consumer", {"mode": "off", **entry})
+
+    def test_a_phase_name_with_roots_is_accepted(self) -> None:
+        self.check({"test_roots": ["tests/**"], "test_phase": "validate"})
+
+    def test_a_malformed_or_rootless_declaration_is_refused(self) -> None:
+        for entry in (
+            {"test_roots": ["tests/**"], "test_phase": "Validate"},
+            {"test_roots": ["tests/**"], "test_phase": ""},
+            {"test_roots": ["tests/**"], "test_phase": ["validate"]},
+            {"test_phase": "validate"},
+        ):
+            with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):
+                self.check(entry)

@@ -61,6 +61,7 @@ REPO_TEST_FAST_PATHS := \
 	tests/workflows/test_pr_expense_guard.py \
 	tests/workflows/test_pr_expense_guard_audit.py \
 	tests/workflows/test_pr_expense_guard_node.py \
+	tests/workflows/test_pr_expense_guard_nested.py \
 	tests/publication/test_render_publication.py \
 	tests/workflows/test_org_nightly_dispatch.py
 
@@ -86,6 +87,7 @@ REPO_TEST_MODULES := \
 	tests/repo_execution/test_legacy_v1.py \
 	tests/repo_execution/test_repo_mk.py \
 	tests/repo_execution/test_stamp.py \
+	tests/repo_execution/test_format_exclude.py \
 	tests/settings_engine/test_settings_requirements.py \
 	tests/workflows/test_org_ci_security_checks.py \
 	tests/workflows/test_org_ci_hygiene_checks.py \
@@ -99,6 +101,7 @@ REPO_TEST_MODULES := \
 	tests/tools/test_manifest_integrity.py \
 	tests/tools/test_nightly_sink.py \
 	tests/tools/test_shadow_mismatch.py \
+	tests/tools/test_shadow_mismatch_budget.py \
 	tests/tools/test_project_required_repositories.py \
 	tests/tools/test_tool_ownership.py \
 	tests/workflows/test_merge_queue_triggers.py \
@@ -133,6 +136,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_pr_expense_guard.py \
 	tests/workflows/test_pr_expense_guard_audit.py \
 	tests/workflows/test_pr_expense_guard_node.py \
+	tests/workflows/test_pr_expense_guard_nested.py \
 	tests/publication/test_render_publication.py \
 	tests/workflows/test_org_nightly_dispatch.py \
 	tests/actions/test_resolve_service_tier.py \
