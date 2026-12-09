@@ -137,7 +137,8 @@ REPO_TEST_MODULES := \
 	tests/actions/test_resolve_service_tier.py \
 	tests/tools/test_audit_replay.py \
 	tests/repo_execution/test_service_tier_leaf.py \
-	tests/tools/test_pr_class_promotion.py
+	tests/tools/test_pr_class_promotion.py \
+	tests/governance/test_semgrep_policy_sdk_key_mirror.py
 
 # The interpreter command that runs the subset. self-ci.yml's Repository
 # contract job sets it to `python -m coverage run --parallel-mode -m unittest`
