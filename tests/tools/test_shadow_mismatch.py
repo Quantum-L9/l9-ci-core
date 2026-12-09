@@ -2181,5 +2181,53 @@ class PreShadowBaselineTests(unittest.TestCase):
         self.assertEqual(1, folded[REPO]["counts"]["baseline"])
 
 
+class ListingThroughProductionTransportTests(unittest.TestCase):
+    """VELOCITY-SHADOW: a split listing passes the production transport guard.
+
+    #510 queried a split window as ``created=A..B``. The production transport
+    (``nightly_apply.http_transport``) refuses any path holding ``..``, so the
+    first capped back-read on main failed (l9-ci-core run 48422598995). The
+    listing here runs through that real transport, with only the network
+    replaced.
+    """
+
+    def test_a_capped_listing_is_split_through_the_real_transport(self) -> None:
+        capped = ListingCapTests.Capped(ListingCapTests().runs(2500))
+        urls: list[str] = []
+
+        class Response(io.BytesIO):
+            status = 200
+
+            def __enter__(self) -> "Response":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                self.close()
+
+        class Opener:
+            def open(self, request: Any, timeout: float = 0) -> Response:
+                url = request.full_url
+                urls.append(url)
+                path = url[len(counter.nightly_apply.API) :]
+                _, body = capped("GET", path, None)
+                return Response(json.dumps(body).encode("utf-8"))
+
+        transport = counter.read_only(
+            counter.nightly_apply.http_transport("token", counter.READ_PREFIX)
+        )
+        original = urllib.request.build_opener
+        urllib.request.build_opener = lambda *a: Opener()  # type: ignore[assignment]
+        try:
+            listed = counter.org_ci_runs(
+                transport, REPO, "2026-12-02T00:00:00Z", "2026-12-12T00:00:00Z"
+            )
+        finally:
+            urllib.request.build_opener = original  # type: ignore[assignment]
+        self.assertEqual(2500, len(listed))
+        self.assertTrue(
+            any("created=2026" in url for url in urls), "the window was split"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
