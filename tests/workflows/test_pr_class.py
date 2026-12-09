@@ -918,6 +918,8 @@ class WorkflowTests(unittest.TestCase):
                 "codeql_verdict",
             },
             "analyze": {
+                "verification_python",
+                "verification_venv",
                 "apt_archive_cache_dir",
                 "apt_archive_cache",
                 "repository_verify",
