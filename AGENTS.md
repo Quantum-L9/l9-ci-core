@@ -2743,3 +2743,35 @@ defect in code, or in a nested `docs/`, still fails),
 ruff and mypy so that suite runs it in every job that installs Core's runtime;
 on Phase 4's bare python3 it skips under the same named condition as
 `tests/tools/test_check_toolchain_versions.py`.
+
+## 68. The §16 pin advance to ca586f3: documentation scope activated (2026-12-09) — realizes §67 for the fleet
+
+Every current Core composite-action pin at
+`b892d2aebed8117c1809c3b5789f5ac8b31e7305` advances to
+`ca586f31d535bacc0ab57d0a429af532f253780c`, the merge commit of #505 (§67) on
+`main`, by the §63 procedure.
+
+- **Rewritten:** `org-ci.yml` (5 pins) and `central-semgrep.yml` (14 pins) by
+  `python3 tools/advance_core_action_pins.py --workflow <file> ca586f3…`;
+  `--check` passes on both and on `nightly-sink.yml` (15). The one
+  `install-semgrep` pin in `analyze-semgrep.yml`; its older pins stay, as in
+  §56.
+- **Re-rendered:** `nightly-sink.yml`, `promotion-canary.yml` and the SDK
+  revision mirrors (`tools/render_sdk_pins.py`, default unchanged at
+  `7de738e9`). The canary's base leg keeps `main`'s `b892d2a` by design.
+- **Tests that pin the current revision:** `PIN` in
+  `tests/workflows/test_org_repository_verification.py`,
+  `LOCKED_SEMGREP_ACTION` in `tests/workflows/test_workflow_toolchain_pins.py`,
+  and the canary mirror line in `tests/tools/test_advance_core_action_pins.py`.
+- **Activated** (`git diff b892d2a ca586f3 -- .github/actions`):
+  - §67 (#505), `run-repository-verification`: the root `docs/` is not
+    scanned for conflict markers.
+  - #502, `install-semgrep` and `install-consumer-ci`: the lock's Semgrep
+    1.188.0 and the deletion of the eight expired audit exceptions, as read by
+    the pinned actions (`tool-ownership.json` re-rendered with it).
+  - #500, `provision-sdk` and `run-sonar`: the github-actions minor/patch bumps.
+- **Not activated by a pin:** the §67 preset bytes reach a consumer when it
+  re-stamps (v1) or resolves inherited config (v2); the Biome job's docs
+  exclusion is in `org-ci.yml` itself and was live at #505's merge.
+- **Rollback:** revert, or run the same procedure back to `b892d2a` and
+  re-render the canary.
