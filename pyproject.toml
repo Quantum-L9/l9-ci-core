@@ -28,6 +28,10 @@ files = [".github/actions", "tools"]
 warn_redundant_casts = true
 warn_unused_ignores = true
 no_implicit_optional = true
+# docs/** is documentation, never type-checked or collected (Quantum-L9/.github
+# ADR-0021; AGENTS.md §67), as in the stamped presets.
+exclude = "^docs/"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--ignore=docs"
