@@ -108,11 +108,27 @@ OVERLAP = timedelta(days=1)
 #: read from the aggregate's first/last, never cut to this. It must exceed
 #: ``OVERLAP`` plus the schedule's 6 h interval, so a run the next scan lists
 #: again is still in the window, never already folded. When the window alone
-#: outgrows one issue body (the live rate is ~143 runs a day), ``run`` folds its
-#: oldest runs too, but never one created within ``OVERLAP`` of the scan: the
-#: next scan lists only runs created after ``scanned - OVERLAP``, so the folded
-#: run-id watermark cannot hide a run that scan has still to read.
+#: outgrows one issue body (the live rate is ~143 runs a day), ``bounded`` folds
+#: the oldest runs of the window too, down to runs created within ``OVERLAP`` of
+#: the scan. A folded run created before ``scanned - OVERLAP`` advances the
+#: run-id watermark (``through``); one created within ``OVERLAP`` is recorded by
+#: exact id in the aggregate's ``recent`` instead (``_fold``), because the next
+#: scan lists it again and the watermark alone could hide a lower-id run that
+#: scan has still to read. ``_graduate`` moves a ``recent`` id into ``through``
+#: once the listing floor has passed it.
 RETAIN_DAYS = 3
+#: One scan reads at most ``SCAN_RUN_BUDGET`` runs and stops reading new runs
+#: once ``SCAN_SECONDS_BUDGET`` has passed, well inside the job's 30-minute
+#: timeout, so a backlog (a first scan from an old snapshot re-reads every run
+#: since ``BACK_READ_SINCE``) completes in bounded slices instead of being
+#: cancelled. A scan that stops early records a scan point that makes the next
+#: scan list every run it did not read; nothing it read is read again.
+SCAN_RUN_BUDGET = 600
+SCAN_SECONDS_BUDGET = 15 * 60
+#: While collecting, ``run`` checkpoints the snapshot after this many runs read,
+#: so a scan stopped from outside (a cancelled job) loses at most this many
+#: runs' reads; their evidence reaches the job summary first.
+CHECKPOINT_EVERY = 100
 #: The UTC timestamp form GitHub returns and this tool writes.
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -625,16 +641,15 @@ def http_log_reader(token: str, sleep: Sleep | None = None) -> ReadLog:
     return read
 
 
-def collect(
+def unread_runs(
     transport: Transport,
-    read_log: ReadLog,
     repository: str,
     since: str,
     known: Iterable[int] = (),
     folded_through: int = 0,
     recent: Iterable[Sequence[Any]] = (),
 ) -> list[dict[str, Any]]:
-    """A record for every run not already recorded.
+    """The listed runs not already recorded, in run-id order.
 
     ``folded_through`` is the repository aggregate's watermark: the largest
     folded run id. A run id at or below it (any attempt of it) was recorded and
@@ -645,19 +660,43 @@ def collect(
 
     seen = set(known)
     recent_ids = {int(pair[0]) for pair in recent}
-    records = []
-    for run in org_ci_runs(transport, repository, since):
-        if (
+    return [
+        run
+        for run in org_ci_runs(transport, repository, since)
+        if not (
             int(run["id"]) in seen
             or int(run["id"]) <= folded_through
             or int(run["id"]) in recent_ids
-        ):
-            continue
-        jobs = run_jobs(transport, repository, int(run["id"]))
-        logs = {int(job["id"]): read_log(repository, int(job["id"])) for job in jobs}
-        record = judge_run(run, jobs, logs)
-        record["repository"] = repository
-        if record["verdict"] != "not_shadow":
+        )
+    ]
+
+
+def read_run(
+    transport: Transport, read_log: ReadLog, repository: str, run: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The record of one listed run, or None when it is not a shadow run."""
+    jobs = run_jobs(transport, repository, int(run["id"]))
+    logs = {int(job["id"]): read_log(repository, int(job["id"])) for job in jobs}
+    record = judge_run(run, jobs, logs)
+    record["repository"] = repository
+    return None if record["verdict"] == "not_shadow" else record
+
+
+def collect(
+    transport: Transport,
+    read_log: ReadLog,
+    repository: str,
+    since: str,
+    known: Iterable[int] = (),
+    folded_through: int = 0,
+    recent: Iterable[Sequence[Any]] = (),
+) -> list[dict[str, Any]]:
+    """A record for every run not already recorded (``unread_runs``)."""
+
+    records = []
+    for run in unread_runs(transport, repository, since, known, folded_through, recent):
+        record = read_run(transport, read_log, repository, run)
+        if record is not None:
             records.append(record)
     return records
 
@@ -969,19 +1008,27 @@ def snapshot_checkpoint(
     scanned: str,
     records: Sequence[Mapping[str, Any]],
     folded: Mapping[str, Mapping[str, Any]],
+    run_url: str = "",
 ) -> str:
-    """The scan point alone: the marker plus the snapshot, no report tables.
+    """The scan point alone: the marker, where the evidence is, the snapshot.
 
-    ``run`` posts this before the full report, so a failed full-report post
-    still leaves the scan point on the issue and the next run does not re-read
-    the job logs of the runs this scan already read.
+    ``run`` posts this before the full report (and while it collects), only
+    after it has written every run it holds a record for to the job summary.
+    A failed full-report post therefore leaves the scan point on the issue, so
+    the next run does not re-read the job logs of the runs this scan read, and
+    every such run's url and reasons stay in the job summary this body names.
     """
     tail = (
         "<!-- l9-shadow-snapshot "
         f"{json.dumps(snapshot_document(scanned, records, folded), sort_keys=True)} "
         "-->"
     )
-    return ISSUE_MARKER + "\n" + tail + "\n"
+    note = (
+        f"_Checkpoint at scan point {scanned} (run {run_url or 'n/a'}); the full "
+        "report follows. Every run this scan read is listed with its url and "
+        "reasons in that run's job summary._"
+    )
+    return ISSUE_MARKER + "\n" + note + "\n\n" + tail + "\n"
 
 
 def render(
@@ -992,8 +1039,12 @@ def render(
     folded: Mapping[str, Mapping[str, Any]] | None = None,
     *,
     summary: bool = False,
+    scan_point: str | None = None,
 ) -> str:
+    """The issue body. ``scan_point`` (default ``scanned``) is the snapshot's
+    scan point: earlier than ``scanned`` when the scan stopped at its budget."""
     folded = dict(folded or {})
+    point = scan_point or scanned
     counts = tally(records, folded)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     lines = [
@@ -1006,6 +1057,14 @@ def render(
         f"- Exit criterion: at least {EXIT_HOURS} h and at least {EXIT_DOCS} "
         "clean docs-classed pull requests (distinct; re-runs and merge-group "
         "runs count once), with zero mismatches and zero unknowns.",
+    ]
+    if point != scanned:
+        lines.append(
+            f"- Partial scan: this scan reached its read budget, so its scan "
+            f"point is {point}; the next scan reads every unrecorded run created "
+            f"from {(_utc(point) - OVERLAP).strftime(UTC_FORMAT)} on."
+        )
+    lines += [
         "",
         "| Repository | Docs-classed runs | Clean | Clean docs PRs | Mismatches "
         "| Unknown | Window (h) | Not docs | Superseded | Fallbacks by reason "
@@ -1032,7 +1091,7 @@ def render(
     run_lines = _run_table(records)
     tail = (
         "<!-- l9-shadow-snapshot "
-        f"{json.dumps(snapshot_document(scanned, records, folded), sort_keys=True)} "
+        f"{json.dumps(snapshot_document(point, records, folded), sort_keys=True)} "
         "-->"
     )
     body = "\n".join([*lines, *run_lines, "", tail]) + "\n"
@@ -1062,6 +1121,7 @@ def bounded(
     repositories: Sequence[str],
     *,
     read: Sequence[Mapping[str, Any]] | None = None,
+    scan_point: str | None = None,
 ) -> tuple[str, str, dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """(body, detail, aggregate, window): the report, folding runs until it fits.
 
@@ -1076,6 +1136,7 @@ def bounded(
     moved the ones older than ``RETAIN_DAYS`` into the aggregate. A run first
     read on a recovery scan can be folded at once, so ``detail`` lists ``read``
     and the window together: a run read this scan is never missing from it.
+    ``scan_point`` is passed to ``render``.
     """
 
     floor = (_utc(now) - OVERLAP).strftime(UTC_FORMAT)
@@ -1087,7 +1148,15 @@ def bounded(
     kept: list[dict[str, Any]] = [dict(r) for r in window]
     while True:
         try:
-            body = render(kept, now, run_url, repositories, aggregate, summary=True)
+            body = render(
+                kept,
+                now,
+                run_url,
+                repositories,
+                aggregate,
+                summary=True,
+                scan_point=scan_point,
+            )
         except SnapshotOverflow:
             older = sorted(kept, key=lambda r: (str(r["created"]), int(r["run"])))
             if not older:
@@ -1166,6 +1235,28 @@ def _graduate(
     return out
 
 
+Evidence = Callable[[str], None]
+
+
+def _scan_point(
+    now: str, start: str, unread: Sequence[Mapping[str, Any]], unlisted: bool
+) -> str:
+    """The snapshot's scan point when runs are left unread.
+
+    The next scan lists runs created from ``scan point - OVERLAP`` on, so the
+    point is set to make that the earliest creation time of a run this scan did
+    not read: ``start`` itself when a repository was not listed at all. With
+    nothing left unread it is ``now``.
+    """
+    created = [str(run["created_at"]) for run in unread]
+    if unlisted:
+        created.append(start)
+    if not created:
+        return now
+    point = (_utc(min(created)) + OVERLAP).strftime(UTC_FORMAT)
+    return min(now, point)
+
+
 def run(
     read: Transport,
     read_log: ReadLog,
@@ -1176,8 +1267,23 @@ def run(
     run_url: str,
     *,
     write: Transport,
+    evidence: Evidence | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    run_budget: int = SCAN_RUN_BUDGET,
+    seconds_budget: float = SCAN_SECONDS_BUDGET,
+    checkpoint_every: int = CHECKPOINT_EVERY,
 ) -> dict[str, Any]:
-    """Read runs with ``read`` and ``read_log``; find and publish the issue with ``write``."""
+    """Read runs with ``read`` and ``read_log``; find and publish the issue with ``write``.
+
+    ``evidence`` receives the run table (every run's url and reasons) of each
+    run this scan holds a record for, before the snapshot that may fold that
+    run is posted: the issue never advances past evidence that is not already
+    durable. A scan reads at most ``run_budget`` runs and stops reading after
+    ``seconds_budget`` (by ``clock``); it checkpoints every ``checkpoint_every``
+    runs read, and a scan that stops early posts a scan point from which the
+    next scan reads every run it left.
+    """
+    started = clock()
     issue = find_issue(write, creator)
     previous = snapshot_of(str(issue.get("body") or "")) if issue else None
     kept = [dict(r) for r in (previous or {}).get("runs", [])]
@@ -1188,23 +1294,62 @@ def run(
         start = max(since, (rescan - OVERLAP).strftime(UTC_FORMAT))
         folded = _graduate(folded, start)
     known = {int(r["run"]) for r in kept}
-    for repository in repositories:
-        aggregate = folded.get(repository) or {}
-        through = int(aggregate.get("through", 0))
-        recent = aggregate.get("recent", [])
-        kept += collect(read, read_log, repository, start, known, through, recent)
     # Every run this scan holds a record for, before RETAIN_DAYS folds any: a
     # run first read on a recovery scan may fold at once, and its url and
     # reasons must still reach the job summary (AC-TASK-001-AUDIT).
     held = [dict(r) for r in kept]
-    folded, kept = fold(folded, kept, now)
-    body, detail, folded, kept = bounded(
-        folded, kept, now, run_url, repositories, read=held
-    )
-    # Checkpoint the scan point before the full report: if the full-report post
-    # fails, the snapshot (and with it every run already read) is still durable,
-    # so the next run does not re-read those runs' job logs.
-    number = publish(write, issue, snapshot_checkpoint(now, kept, folded))
+    written: set[tuple[str, int]] = set()
+    target: Mapping[str, Any] | None = issue
+
+    def checkpoint(point: str) -> tuple[int, str, str]:
+        """Write the evidence, then post the scan point: (issue, body, detail)."""
+        nonlocal folded, kept, target
+        aggregate, window = fold(folded, kept, now)
+        body, detail, aggregate, window = bounded(
+            aggregate, window, now, run_url, repositories, read=held, scan_point=point
+        )
+        listed: dict[tuple[str, int], Mapping[str, Any]] = {}
+        for record in [*held, *window]:
+            listed[(str(record["repository"]), int(record["run"]))] = record
+        unwritten = [r for key, r in listed.items() if key not in written]
+        if evidence is not None and unwritten:
+            evidence("\n".join(_run_table(unwritten)))
+        written.update(listed)
+        number = publish(
+            write, target, snapshot_checkpoint(point, window, aggregate, run_url)
+        )
+        target = {"number": number}
+        folded, kept = aggregate, window
+        return number, body, detail
+
+    reads = 0
+    pending = 0
+    unread: list[dict[str, Any]] = []
+    unlisted = False
+    for index, repository in enumerate(repositories):
+        aggregate = folded.get(repository) or {}
+        through = int(aggregate.get("through", 0))
+        recent = aggregate.get("recent", [])
+        listing = unread_runs(read, repository, start, known, through, recent)
+        for position, listed_run in enumerate(listing):
+            if reads >= run_budget or clock() - started >= seconds_budget:
+                unread = listing[position:]
+                break
+            record = read_run(read, read_log, repository, listed_run)
+            reads += 1
+            pending += 1
+            if record is not None:
+                kept.append(record)
+                held.append(dict(record))
+            if pending >= checkpoint_every:
+                later = index + 1 < len(repositories)
+                checkpoint(_scan_point(now, start, listing[position + 1 :], later))
+                pending = 0
+        if unread:
+            unlisted = index + 1 < len(repositories)
+            break
+    point = _scan_point(now, start, unread, unlisted)
+    number, body, detail = checkpoint(point)
     publish(write, {"number": number}, body)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     return {
@@ -1212,6 +1357,9 @@ def run(
         "counts": tally(kept, folded),
         "runs": len(kept) + folded_runs,
         "detail": detail,
+        "complete": not unread and not unlisted,
+        "scan_point": point,
+        "read": reads,
     }
 
 
@@ -1229,6 +1377,30 @@ def summary(result: Mapping[str, Any]) -> list[str]:
             f"exit criterion {'met' if c['exit_met'] else 'not met'}"
         )
     return lines
+
+
+def job_summary_evidence(target: str | None) -> Evidence:
+    """Append run tables to the job summary (the job log when there is none).
+
+    A failed write raises ``CounterError``: ``run`` calls this before it posts
+    the snapshot that may fold those runs, so the scan stops there and the
+    issue does not advance past evidence that was not written.
+    """
+
+    def write(text: str) -> None:
+        if not target:
+            print(text)
+            return
+        try:
+            with open(target, "a", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+        except OSError as error:
+            raise CounterError(
+                f"cannot write the run table to the job summary ({error}); "
+                "the snapshot is not advanced"
+            ) from None
+
+    return write
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1265,19 +1437,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             now,
             args.run_url,
             write=write,
+            evidence=job_summary_evidence(os.environ.get("GITHUB_STEP_SUMMARY")),
         )
     except CounterError as error:
         print(f"::error title=shadow mismatch counter::{error}")
         return 1
     lines = summary(result)
+    if not result.get("complete", True):
+        lines.append(
+            f"Partial scan: read budget reached; scan point {result['scan_point']}, "
+            "the next scan reads the rest."
+        )
     for line in lines:
         print(line)
     target = os.environ.get("GITHUB_STEP_SUMMARY")
     if target:
         with open(target, "a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
-            if result.get("detail"):
-                handle.write(result["detail"] + "\n")
     return 0
 
 

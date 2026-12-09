@@ -83,6 +83,7 @@ REPO_TEST_MODULES := \
 	tests/tools/test_manifest_integrity.py \
 	tests/tools/test_nightly_sink.py \
 	tests/tools/test_shadow_mismatch.py \
+	tests/tools/test_shadow_mismatch_budget.py \
 	tests/tools/test_project_required_repositories.py \
 	tests/tools/test_tool_ownership.py \
 	tests/workflows/test_merge_queue_triggers.py \
