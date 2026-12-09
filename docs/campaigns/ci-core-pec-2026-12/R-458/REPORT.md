@@ -183,6 +183,7 @@ scan read.
 - `python -m mypy --show-error-codes --pretty` (mypy 2.3.0, the repository pin, with
   `requirements-repo-runtime.txt` and `requirements-ci.txt`): "Success: no issues found
   in 97 source files".
-- `Analyze (central Core)` and `Repository contract` at `df0c535` failed only on those
-  four subtests (`Ran 1424 tests ... FAILED (failures=4, skipped=10)`): in-lane, the same
-  product defect, cleared by this fix.
+- The required check (`.l9/org-runtime-contract.yaml`
+  `entrypoint.required_check.name`) and `Repository contract` at `df0c535` failed
+  only on those four subtests (`Ran 1424 tests ... FAILED (failures=4,
+  skipped=10)`): in-lane, the same product defect, cleared by this fix.
