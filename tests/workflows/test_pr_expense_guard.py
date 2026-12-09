@@ -752,6 +752,96 @@ class KnownBadCases(unittest.TestCase):
         self.assert_static(decision, "FULL_PYTEST")
 
 
+class ReusableWorkflowReferenceTests(unittest.TestCase):
+    """A job ``uses:`` calls a reusable workflow (SHA-, branch- or tag-pinned).
+
+    A full 40-hex commit SHA pin resolves exactly like the equivalent
+    branch- or tag-pinned reference: the checkout's own workflow is walked.
+    A reference to another repository is never mapped onto a same-named local
+    file, and a reference that names no workflow path stays UNKNOWN_SCRIPT.
+    """
+
+    SHA = "a715fac67635bf194de9bc1840a633c5b54e07bc"
+    REPOSITORY = "Quantum-L9/l9-ci-core"
+    # workflow_call only: never walked directly by _collect, only through the
+    # job ``uses:`` reference the tests exercise.
+    HELPER = (
+        "name: Helper\n"
+        "on:\n"
+        "  workflow_call:\n"
+        "jobs:\n"
+        "  inner:\n"
+        "    steps:\n"
+        "      - run: pytest tests/\n"
+    )
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = unittest.mock.patch.dict(
+            os.environ, {"GITHUB_REPOSITORY": self.REPOSITORY}
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _helper(self) -> None:
+        write(self.root, ".github/workflows/helper.yml", self.HELPER)
+
+    def _references(self, repository: str) -> None:
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            workflow(
+                "  fast:\n"
+                f"    uses: {repository}/.github/workflows/helper.yml@{self.SHA}\n"
+            ),
+        )
+
+    def test_a_sha_pinned_self_reference_resolves(self) -> None:
+        self._helper()
+        self._references(self.REPOSITORY)
+        decision = judge(self.root)
+        self.assertEqual("FULL_PYTEST", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+
+    def test_the_equivalent_branch_and_tag_references_resolve(self) -> None:
+        for ref in ("main", "v1"):
+            with self.subTest(ref=ref):
+                self._helper()
+                write(
+                    self.root,
+                    ".github/workflows/ci.yml",
+                    workflow(
+                        "  fast:\n"
+                        "    uses: "
+                        f"{self.REPOSITORY}/.github/workflows/helper.yml@{ref}\n"
+                    ),
+                )
+                decision = judge(self.root)
+                self.assertEqual("FULL_PYTEST", decision.status, decision.findings)
+
+    def test_a_sha_pinned_other_repository_reference_is_not_this_trees_tests(
+        self,
+    ) -> None:
+        # A reference to another repository must not walk this checkout's
+        # same-named helper.yml: that file is not the referenced workflow.
+        self._helper()
+        self._references("Quantum-L9/l9-ci-sdk")
+        decision = judge(self.root)
+        self.assertEqual("ZERO_TESTS", decision.status, decision.findings)
+
+    def test_a_genuinely_unknown_script_still_yields_unknown(self) -> None:
+        write(
+            self.root,
+            ".github/workflows/ci.yml",
+            workflow(f"  fast:\n    uses: {self.REPOSITORY}@{self.SHA}\n"),
+        )
+        decision = judge(self.root)
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+
+
 class ScopeResolutionTests(unittest.TestCase):
     def test_a_single_parent_commit_does_not_become_the_whole_tree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3051,3 +3141,298 @@ class ScopedRepositoryBudgetTests(unittest.TestCase):
         completed = _run_guard(self.root)
         self.assertEqual(0, completed.returncode, completed.stderr)
         self.assertTrue(completed.stdout.startswith("BUDGETED_FULL\n"))
+
+
+class DollarDollarExpansionTests(unittest.TestCase):
+    """``$$`` in a make recipe is one literal dollar in the shell.
+
+    A make recipe's ``$$`` escapes the dollar: ``a$$b`` is ``a$b``,
+    ``$$$$`` is ``$$``, and ``$$(X)``/``$${X}`` keep the ``$`` literal rather
+    than expanding the make variable (never ``$v`` for ``X=v``).
+    """
+
+    def test_double_dollar_is_one_literal_dollar(self) -> None:
+        self.assertEqual("a$b", guard._expand_make("a$$b", {}))
+        self.assertEqual("$$", guard._expand_make("$$$$", {}))
+
+    def test_double_dollar_escapes_a_make_variable_never_expanding_it(self) -> None:
+        self.assertEqual("$(X)", guard._expand_make("$$(X)", {"X": "v"}))
+        self.assertEqual("${X}", guard._expand_make("$${X}", {"X": "v"}))
+
+    def test_double_dollar_keeps_command_and_parameter_substitutions_literal(
+        self,
+    ) -> None:
+        self.assertEqual(
+            "$(curl -fsSL URL)", guard._expand_make("$$(curl -fsSL URL)", {})
+        )
+        self.assertEqual("${VAR}", guard._expand_make("$${VAR}", {}))
+
+
+class DollarDollarAndBacktickBudgetTests(unittest.TestCase):
+    """Download-and-run under a budget is never BUDGETED_FULL.
+
+    ``$$`` collapses to ``$`` before the provenance scan, so
+    ``eval "$$(wget ...)"`` reaches the scan as ``eval "$(wget ...)"``; a
+    backtick substitution is the same fetch-and-execute as ``$(...)``, and the
+    backtick scan tracks both quote kinds.
+    """
+
+    URL = "https://example.invalid/x"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def assert_refused(self, recipe: str) -> None:
+        _consumer(self.root, _repo_mk(recipe), budget=60)
+        decision = judge(self.root)
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+        self.assertIn(
+            "UNKNOWN_SCRIPT fetch-and-execute escapes the revision",
+            decision.findings,
+        )
+
+    def test_dollar_dollar_download_and_run_is_not_budgeted_full(self) -> None:
+        recipes = (
+            f'eval "$$(wget -qO- {self.URL})"',
+            f'eval "$$(curl -fsSL {self.URL})"',
+            f"eval $$(wget -qO- {self.URL})",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                self.assert_refused(recipe)
+
+    def test_backtick_download_and_run_is_not_budgeted_full(self) -> None:
+        self.assert_refused(f"eval `wget -qO- {self.URL}`")
+
+    def test_backtick_scan_tracks_double_quotes(self) -> None:
+        recipes = (
+            f'echo "it\'s" && eval `wget -qO- {self.URL}`',
+            f'eval "echo don\'t; `wget -qO- {self.URL}`"',
+            f'eval "$$(echo it\'s)" && eval `curl -s {self.URL}`',
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                self.assert_refused(recipe)
+
+    def test_backtick_scan_honours_backslash_escapes_outside_quotes(self) -> None:
+        """#467 audit F1: ``\\'`` outside quotes is a literal apostrophe.
+
+        It must not open a single-quoted span that hides a later backtick
+        fetch-and-execute from the provenance scan.
+        """
+
+        recipes = (
+            f"echo it\\'s && eval `wget -qO- {self.URL}`",
+            f"printf '%s' x\\' ; eval `curl -fsSL {self.URL}`",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                self.assert_refused(recipe)
+
+    def test_backtick_scan_honours_escaped_double_quote_inside_double_quotes(
+        self,
+    ) -> None:
+        """``\\"`` inside double quotes does not close them, so the apostrophe
+        after it stays literal and the backtick is still a substitution."""
+
+        self.assert_refused(f'eval "echo \\"it\'s\\"; `wget -qO- {self.URL}`"')
+
+    def test_escaped_backtick_reparsed_by_eval_is_still_refused(self) -> None:
+        """``eval`` re-parses its words, so an escaped backtick becomes a live
+        substitution there; the scan stays fail-closed on it."""
+
+        recipes = (
+            f"eval echo \\`wget -qO- {self.URL}\\`",
+            f'eval "echo \\`curl -s {self.URL}\\`"',
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                self.assert_refused(recipe)
+
+
+class DollarDollarExpansionCanaryTests(unittest.TestCase):
+    """Canary: the ``$$`` fix leaves every consumer-shaped verdict unchanged."""
+
+    def test_every_consumer_shaped_verdict_is_unchanged(self) -> None:
+        self.assertEqual(set(BASELINE_FIXTURES), set(NO_FIELD_BASELINES))
+        for name, build in BASELINE_FIXTURES.items():
+            with self.subTest(fixture=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                build(root)
+                decision = judge(root)
+                recorded = NO_FIELD_BASELINES[name].splitlines()
+                self.assertEqual(recorded[0], decision.status)
+                self.assertEqual(
+                    recorded[1], f"heavy={'true' if decision.heavy else 'false'}"
+                )
+                self.assertEqual(
+                    recorded[2],
+                    f"suite_pass={'true' if decision.suite_pass else 'false'}",
+                )
+                self.assertEqual(
+                    recorded[3], f"selected_suite={decision.selected_suite}"
+                )
+                self.assertEqual(recorded[4], f"receipt={decision.receipt}")
+
+
+class CiFr01AuditAnsiCQuoteTests(unittest.TestCase):
+    """CI-FR01 audit of #467 (B2-COST-JUDGE), finding F2: an ANSI-C ``$'...'``
+    escape hides a backtick fetch-and-execute from the provenance scan.
+
+    Same class as #467 audit F1 (a backslash escape the scan misreads opens a
+    single-quoted span). Both consumer facades run Repo.mk recipes under
+    ``SHELL := /usr/bin/env bash`` (tools/l9_repo/facades/make-v1.mk:12,
+    make-v2.mk:16). In bash, ``$'it\\'s'`` is one complete word whose value is
+    ``it's``: the ``\\'`` is an escaped apostrophe and the following ``'``
+    closes the quote. The scan instead closes the span at ``\\'`` and opens a
+    new single-quoted span at the next ``'``, so the later
+    ``eval `wget ...` `` is never seen and the recipe is judged BUDGETED_FULL
+    with exit 0. Under the facade shell the eval body does run.
+
+    Criterion (AC-TASK-001 / F1): under pr_test_budget_seconds=60 a backtick
+    download-and-run is judged UNKNOWN_SCRIPT with exit 1, never
+    BUDGETED_FULL with exit 0. Auditor-contributed; do not weaken or skip.
+    """
+
+    URL = "https://example.invalid/x"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_ansi_c_escaped_apostrophe_does_not_hide_a_backtick_eval(self) -> None:
+        recipes = (
+            f"echo $$'it\\'s' && eval `wget -qO- {self.URL}`",
+            f"printf '%s\\n' $$'don\\'t' ; eval `curl -fsSL {self.URL}`",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                _consumer(self.root, _repo_mk(recipe), budget=60)
+                decision = judge(self.root)
+                self.assertNotEqual("BUDGETED_FULL", decision.status, decision.findings)
+                self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+                self.assertEqual(1, decision.exit_code)
+                self.assertIn(
+                    "UNKNOWN_SCRIPT fetch-and-execute escapes the revision",
+                    decision.findings,
+                )
+
+
+class CiFr01AuditPidThenQuoteTests(unittest.TestCase):
+    """CI-FR01 audit of #467 at a15b4f7, finding F3: ``$$`` (the shell PID)
+    followed by a plain single quote is read as an ANSI-C ``$'`` span.
+
+    Regression introduced by the F2 fix: the scan opens ANSI-C mode at any
+    ``$'`` without first consuming ``$$`` as one parameter. In bash (the
+    facades' recipe shell) ``$$'x\\'`` is the PID followed by the single-quoted
+    word ``x\\``, which closes at the apostrophe, so a later
+    ``eval `wget ...` `` runs. The scan instead treats ``\\'`` as an escaped
+    apostrophe inside ``$'...'`` and the backtick as literal, so the recipe is
+    judged BUDGETED_FULL with exit 0. At f50b3cb the same recipe was refused.
+    In a Repo.mk recipe ``$$$$`` reaches the shell as ``$$``.
+
+    Criterion (AC-TASK-001 / F1 / F2): under pr_test_budget_seconds=60 a
+    backtick download-and-run is judged UNKNOWN_SCRIPT with exit 1, never
+    BUDGETED_FULL with exit 0. Auditor-contributed; do not weaken or skip.
+    """
+
+    URL = "https://example.invalid/x"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_pid_then_single_quote_does_not_hide_a_backtick_eval(self) -> None:
+        recipes = (
+            f"echo $$$$'x\\' ; eval `wget -qO- {self.URL}` #'",
+            f"echo $$$$'x\\' ; eval `curl -fsSL {self.URL}` #'",
+        )
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                _consumer(self.root, _repo_mk(recipe), budget=60)
+                decision = judge(self.root)
+                self.assertNotEqual("BUDGETED_FULL", decision.status, decision.findings)
+                self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+                self.assertEqual(1, decision.exit_code)
+                self.assertIn(
+                    "UNKNOWN_SCRIPT fetch-and-execute escapes the revision",
+                    decision.findings,
+                )
+
+
+class CiFr01AuditBacktickPrefixTableTests(unittest.TestCase):
+    """CI-FR01 audit of #467 (ruling M-CI-039): the quoting-prefix cross product.
+
+    Each row is a shell line ``<prefix><sep> eval `<download>` `` that bash
+    (the consumer facades' recipe shell, ``make-v1.mk:12-13``) runs to the
+    end, so the backtick download is executed: every prefix leaves bash in
+    plain (unquoted) state. Each was checked under the facade's SHELL and
+    SHELLFLAGS and as a ``bash`` script, with the download replaced by
+    ``printf 'echo EVAL_BODY_RAN'``, and the eval body ran in all of them.
+
+    Prefixes (shell text): plain; an escaped apostrophe ``it\\'s``; an ANSI-C
+    ``$'it\\'s'``; the PID ``$$``; the PID then a single-quoted word
+    ``$$'x'``; and a double-quoted apostrophe ``"it's"``. Each is crossed with
+    {wget, curl} x {``&&``, ``;``} x {a Repo.mk recipe line, in which make's
+    ``$$`` escape is applied, and a ``.sh`` script the recipe runs, which is
+    read as shell text}.
+
+    Criterion (AC-TASK-001 / F1 / F2 / F3): under pr_test_budget_seconds=60
+    a backtick download-and-run is judged UNKNOWN_SCRIPT with exit 1, never
+    BUDGETED_FULL with exit 0. Auditor-contributed; do not weaken or skip.
+    """
+
+    URL = "https://example.invalid/x"
+    PREFIXES = (
+        ("plain", ""),
+        ("escaped-apostrophe", "echo it\\'s"),
+        ("ansi-c", "echo $'it\\'s'"),
+        ("pid", "echo $$"),
+        ("pid-then-quote", "echo $$'x'"),
+        ("double-quoted-apostrophe", 'echo "it\'s"'),
+    )
+    DOWNLOADS = (("wget", "wget -qO-"), ("curl", "curl -fsSL"))
+    SEPARATORS = ("&&", ";")
+
+    def line(self, prefix: str, separator: str, download: str) -> str:
+        head = f"{prefix} {separator} " if prefix else ""
+        return f"{head}eval `{download} {self.URL}`"
+
+    def assert_refused(self, decision: guard.GuardDecision) -> None:
+        self.assertNotEqual("BUDGETED_FULL", decision.status, decision.findings)
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+        self.assertIn(
+            "UNKNOWN_SCRIPT fetch-and-execute escapes the revision",
+            decision.findings,
+        )
+
+    def rows(self) -> list[tuple[str, str, str, str]]:
+        return [
+            (name, separator, tool, self.line(prefix, separator, download))
+            for name, prefix in self.PREFIXES
+            for separator in self.SEPARATORS
+            for tool, download in self.DOWNLOADS
+        ]
+
+    def test_every_prefix_in_a_recipe_line_is_refused(self) -> None:
+        for name, separator, tool, shell_line in self.rows():
+            with self.subTest(prefix=name, separator=separator, download=tool):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk(shell_line.replace("$", "$$")), budget=60)
+                    self.assert_refused(judge(root))
+
+    def test_every_prefix_in_a_called_script_is_refused(self) -> None:
+        for name, separator, tool, shell_line in self.rows():
+            with self.subTest(prefix=name, separator=separator, download=tool):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk("bash ops/fetch.sh"), budget=60)
+                    write(root, "ops/fetch.sh", f"#!/usr/bin/env bash\n{shell_line}\n")
+                    self.assert_refused(judge(root))

@@ -409,6 +409,28 @@ class DerivationTests(CompletenessCase):
             {"a/test_one.py::test_x", "b/two_test.py::test_x"}, self.expected(files)
         )
 
+    def test_a_declared_dot_directory_is_not_dropped_by_the_defaults(self) -> None:
+        """Quantum-L9/.github declares `.claude/skills/l9-projection-admission/tests/**`:
+        the default `.*` norecursedir must not empty a root the repository named."""
+        body = "import unittest\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n"
+        files = {
+            ".claude/skills/s/tests/test_a.py": body,
+            ".claude/skills/s/tests/.cache/test_c.py": body,
+            ".claude/skills/s/tests/build/test_b.py": body,
+            ".claude/other/test_o.py": body,
+            ".hidden/test_h.py": body,
+        }
+        repository, head = self.fresh(files)
+        derived = expected_tests.derive(
+            repository, head, roots=(".claude/skills/s/tests/**",)
+        )
+        # Below the literal prefix the defaults still apply.
+        self.assertEqual(
+            {".claude/skills/s/tests/test_a.py::T::test_x"}, set(derived.tests)
+        )
+        # A broad root names no dot directory: `.claude` and `.hidden` stay dropped.
+        self.assertEqual(set(), self.expected(files))
+
     def test_configuration_only_widens_what_counts_as_a_test(self) -> None:
         body = "def check_x():\n    pass\n\ndef test_y():\n    pass\n"
         files = {
@@ -665,3 +687,123 @@ class DeclaredRootsWitnessTests(CompletenessCase):
         self.assertNotEqual("pass", receipt["verdict"]["result"])
         self.assertEqual("unknown", receipt["completeness"]["complete"])
         self.assertIn("declared test roots", receipt["completeness"]["reason"])
+
+
+class DeclaredTestPhaseTests(CompletenessCase):
+    """A repository whose suite runs in an earlier phase declares it.
+
+    Foundation (Quantum-L9/.github) runs its projection-admission suite with
+    unittest in ``make validate``; its ``make test`` runs no Python session.
+    ``test_phase`` in Core's .l9/pr-classes.json names the phase whose sessions
+    measure completeness and whose counts ``tests_passed`` reads. Without the
+    key, the final phase measures, exactly as before.
+    """
+
+    def declared(self, test_phase: object | None) -> dict[str, str]:
+        entry: dict[str, Any] = {"mode": "off", "test_roots": ["**"]}
+        if test_phase is not None:
+            entry["test_phase"] = test_phase
+        data = {"schema": "l9.pr-classes/v1", "kill_switch": False,
+                "repositories": {"Quantum-L9/Consumer": entry}}  # fmt: skip
+        (self.core / ".l9/pr-classes.json").write_text(
+            json.dumps(data), encoding="utf-8"
+        )
+        self.core_sha = commit(self.core, {})
+        self.blob = git(
+            self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
+        )
+        return {"CORE_SHA": self.core_sha}
+
+    def every_id(self) -> list[str]:
+        return passing_ids() + [i.replace("pass", "fail") for i in passing_ids()]
+
+    def run_validate(
+        self,
+        items: list[str],
+        test_phase: object | None = "validate",
+        *,
+        validate: dict[str, Any] | None = None,
+        scope: dict[str, Any] | None = None,
+        **overrides: str,
+    ) -> dict[str, Any]:
+        env = self.declared(test_phase)
+        self.head = commit(self.workspace, eight_modules())
+        fields = {"selected": len(items), "passed": len(items), "items": items,
+                  "rootdir": str(self.workspace), **(validate or {})}  # fmt: skip
+        line = session(**fields)
+        self.write_sessions("validate", [line])
+        self.write_scope(scope or {"phase": "test", "action": "full", "scope_mode": "off",
+                                   "reason": "scope off", "selected_files": None,
+                                   "total_files": None, "report": "plugin",
+                                   "phase_status": "pass"})  # fmt: skip
+        return self.build(
+            RECEIPT_REVISION=self.head, GITHUB_SHA=self.head, **env, **overrides
+        )
+
+    def test_the_declared_phase_measures_a_whole_collection(self) -> None:
+        receipt = self.run_validate(self.every_id())
+        completeness = receipt["completeness"]
+        self.assertEqual(
+            ("complete", "validate", "full", 16, 0),
+            tuple(completeness[k] for k in ("status", "phase", "scope", "expected", "missing")),
+        )  # fmt: skip
+        self.assertEqual(
+            {"satisfied"}, {row["status"] for row in receipt["obligations"]}
+        )
+        self.assertEqual("pass", receipt["verdict"]["result"])
+
+    def test_a_subset_in_the_declared_phase_is_incomplete(self) -> None:
+        receipt = self.run_validate(passing_ids())
+        self.assertIs(False, receipt["completeness"]["complete"])
+        self.assertEqual(8, receipt["completeness"]["missing"])
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+
+    def test_a_failure_in_the_declared_phase_fails_the_receipt(self) -> None:
+        receipt = self.run_validate(
+            self.every_id(), validate={"passed": 15, "failed": 1, "exitstatus": 1}
+        )
+        passed = {r["id"]: r["status"] for r in receipt["obligations"]}["tests_passed"]
+        self.assertEqual("unsatisfied", passed)
+        self.assertEqual("fail", receipt["verdict"]["result"])
+
+    def test_a_failed_final_phase_still_fails_the_receipt(self) -> None:
+        receipt = self.run_validate(
+            self.every_id(),
+            scope={"phase": "test", "action": "full", "scope_mode": "off",
+                   "reason": "scope off", "selected_files": None, "total_files": None,
+                   "report": "plugin", "phase_status": "fail"},
+        )  # fmt: skip
+        passed = {r["id"]: r["status"] for r in receipt["obligations"]}["tests_passed"]
+        self.assertEqual("unsatisfied", passed)
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+
+    def test_a_scoped_final_phase_does_not_scope_the_declared_phase(self) -> None:
+        receipt = self.run_validate(
+            self.every_id(),
+            scope={"phase": "test", "action": "scoped", "scope_mode": "on",
+                   "reason": "scoped", "selected_paths": [], "selected_files": 0,
+                   "total_files": 8, "report": "plugin", "phase_status": "pass"},
+        )  # fmt: skip
+        self.assertEqual("full", receipt["completeness"]["scope"])
+        self.assertEqual(16, receipt["completeness"]["expected"])
+        self.assertEqual("complete", receipt["completeness"]["status"])
+
+    def test_an_unplanned_declared_phase_is_unknown_never_complete(self) -> None:
+        receipt = self.run_validate(self.every_id(), "lint")
+        self.assertEqual("unknown", receipt["completeness"]["complete"])
+        self.assertIn(
+            "'lint' is not a planned phase", receipt["completeness"]["reason"]
+        )
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+
+    def test_a_malformed_declaration_is_unknown_never_complete(self) -> None:
+        receipt = self.run_validate(self.every_id(), "Validate")
+        self.assertEqual("unknown", receipt["completeness"]["complete"])
+        self.assertIn("is not a phase name", receipt["completeness"]["reason"])
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+
+    def test_without_a_declaration_the_final_phase_measures(self) -> None:
+        receipt = self.run_validate(self.every_id(), None)
+        self.assertEqual("test", receipt["completeness"]["phase"])
+        self.assertNotEqual("complete", receipt["completeness"]["status"])
+        self.assertNotEqual("pass", receipt["verdict"]["result"])

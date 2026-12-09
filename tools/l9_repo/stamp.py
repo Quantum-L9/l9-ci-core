@@ -38,7 +38,10 @@ Deliberately not stamped (decision record: ``AGENTS.md`` §25):
 ``.pre-commit-config.yaml`` uses only ``repo: local`` hooks with
 ``language: unsupported`` (pre-commit 4.4.0's name for ``system``): each hook
 runs the tool ``requirements-ci.txt`` installed from the same lock, so a hook
-can never carry a second version pin that drifts from the lock.
+can never carry a second version pin that drifts from the lock. Its formatting
+hooks honour the repository's own ``.l9/format-exclude.json`` (l9-ci-core#442;
+``declared_format_exclude``), read and never written here; nothing else
+rendered here depends on it.
 
 Product-owned files (``Repo.mk``,
 ``pyproject.toml``, ``package.json``, source) are never written: the file set
@@ -97,6 +100,43 @@ STAMP_SCHEMA = "l9.core-stamp/v1"
 # v1 plus ``inherited``: profile paths the repository does not carry.
 STAMP_SCHEMA_V2 = "l9.core-stamp/v2"
 STAMP_SCHEMAS: tuple[str, ...] = (STAMP_SCHEMA, STAMP_SCHEMA_V2)
+
+# A repository-owned declaration of paths the *formatting* hooks of the stamped
+# ``.pre-commit-config.yaml`` must not rewrite: byte-exact archives such as raw
+# logs (l9-ci-core#442). Core reads it and never writes it. It reaches only the
+# ``ruff-check`` (``--fix``) and ``ruff-format`` hooks; ``mypy``, ``ruff.toml``,
+# ``.gitleaks.toml`` and every centrally run gate (gitleaks, Semgrep, CodeQL,
+# the Ruff lint gate) never see it. Each entry is a pre-commit ``exclude``
+# pattern: a Python regular expression ``re.search``-ed against a
+# repository-relative path. A malformed declaration fails closed, everywhere.
+FORMAT_EXCLUDE_PATH = pathlib.Path(".l9/format-exclude.json")
+FORMAT_EXCLUDE_SCHEMA = "l9.format-exclude/v1"
+FORMAT_EXCLUDE_HOOKS: tuple[str, ...] = ("ruff-check", "ruff-format")
+FORMAT_EXCLUDE_MAX_PATTERNS = 32
+FORMAT_EXCLUDE_MAX_LENGTH = 200
+_FORMAT_EXCLUDE_KEYS = frozenset({"schema", "exclude"})
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
+#: Repository-relative paths of every common shape: root and nested, hidden,
+#: upper- and lower-case, digit- and underscore-led, with and without an
+#: extension. A pattern (or the combined alternation) that matches all of them
+#: excludes every path in practice (``.+``, ``^.``, ``[^@]``), so it would
+#: switch formatting off wholesale exactly as one matching the empty string.
+_FORMAT_EXCLUDE_PROBES: tuple[str, ...] = (
+    "a.py",
+    "Z.pyi",
+    "0_migration.py",
+    "_private.py",
+    "Makefile",
+    "README.md",
+    ".hidden/x.py",
+    ".github/workflows/ci.yml",
+    "src/pkg/__init__.py",
+    "src/pkg/module.py",
+    "tests/test_module.py",
+    "stubs/pkg/types.pyi",
+    "bin/tool",
+    "docs/guide/index.md",
+)
 #: The facade a repository is stamped with when it declares none. A
 #: repository that declares another released facade (make-v2) keeps it: the
 #: contract and Makefile are rendered for the facade it declares.
@@ -248,6 +288,93 @@ def declared_budget(root: pathlib.Path, *, strict: bool = False) -> int | None:
     return None
 
 
+def validate_format_exclude(data: object) -> tuple[str, ...]:
+    """The patterns of a ``l9.format-exclude/v1`` document, or ``ContractError``.
+
+    Exactly ``schema`` and ``exclude``; ``exclude`` is a non-empty list of at
+    most ``FORMAT_EXCLUDE_MAX_PATTERNS`` distinct strings, each at most
+    ``FORMAT_EXCLUDE_MAX_LENGTH`` characters, free of control characters, a
+    valid Python regular expression, and unable to match the empty string or
+    every one of ``_FORMAT_EXCLUDE_PROBES`` (a pattern that matches every path
+    would switch formatting off wholesale); the combined alternation must not
+    match every probe either.
+    """
+
+    where = FORMAT_EXCLUDE_PATH.as_posix()
+    if not isinstance(data, dict) or not all(isinstance(key, str) for key in data):
+        _fail(f"{where}: must be a JSON object")
+    unknown = sorted(set(data) - _FORMAT_EXCLUDE_KEYS)
+    if unknown:
+        _fail(f"{where}: unsupported keys: {', '.join(unknown)}")
+    if data.get("schema") != FORMAT_EXCLUDE_SCHEMA:
+        _fail(f"{where}: schema must be {FORMAT_EXCLUDE_SCHEMA!r}")
+    patterns = data.get("exclude")
+    if not isinstance(patterns, list) or not patterns:
+        _fail(f"{where}: exclude must be a non-empty list of patterns")
+    if len(patterns) > FORMAT_EXCLUDE_MAX_PATTERNS:
+        _fail(
+            f"{where}: exclude holds {len(patterns)} patterns; at most "
+            f"{FORMAT_EXCLUDE_MAX_PATTERNS} are allowed"
+        )
+    for index, pattern in enumerate(patterns):
+        name = f"{where}: exclude[{index}]"
+        if not isinstance(pattern, str) or not pattern:
+            _fail(f"{name} must be a non-empty string; got {json.dumps(pattern)}")
+        if len(pattern) > FORMAT_EXCLUDE_MAX_LENGTH:
+            _fail(f"{name} is longer than {FORMAT_EXCLUDE_MAX_LENGTH} characters")
+        if _CONTROL_CHARACTER.search(pattern):
+            _fail(f"{name} contains a control character")
+        try:
+            compiled = re.compile(pattern)
+        except re.error as error:
+            _fail(f"{name} is not a valid regular expression ({error}): {pattern!r}")
+        if compiled.search(""):
+            _fail(f"{name} matches the empty string, so it would exclude every path")
+        if all(compiled.search(probe) for probe in _FORMAT_EXCLUDE_PROBES):
+            _fail(f"{name} matches every path, so it would exclude every path")
+    if len(set(patterns)) != len(patterns):
+        _fail(f"{where}: exclude names a pattern more than once")
+    # The hooks receive the alternation, so it must compile as a whole too: a
+    # pattern can be valid alone and not inside it (a global inline flag such
+    # as ``(?i)`` is only accepted at the start of an expression).
+    try:
+        combined = re.compile(_format_exclude_regex(patterns))
+    except re.error as error:
+        _fail(f"{where}: the patterns do not combine into one expression ({error})")
+    if all(combined.search(probe) for probe in _FORMAT_EXCLUDE_PROBES):
+        _fail(f"{where}: the patterns together match every path")
+    return tuple(patterns)
+
+
+def declared_format_exclude(root: pathlib.Path) -> tuple[str, ...]:
+    """The repository's validated format-exclude patterns; ``()`` when absent.
+
+    A present declaration that is unreadable or malformed raises
+    ``ContractError`` naming the problem, for every caller (stamp, validate,
+    inherited resolution): nothing is rendered from a declaration that cannot
+    be proven well formed.
+    """
+
+    path = root / FORMAT_EXCLUDE_PATH
+    if path.is_symlink():
+        _fail(f"{FORMAT_EXCLUDE_PATH}: must not be a symlink")
+    if not path.exists():
+        return ()
+    if not path.is_file():
+        _fail(f"{FORMAT_EXCLUDE_PATH}: must be a file")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        _fail(f"{FORMAT_EXCLUDE_PATH}: unreadable JSON: {error}")
+    return validate_format_exclude(data)
+
+
+def _format_exclude_regex(patterns: Iterable[str]) -> str:
+    """One pre-commit ``exclude`` regex: the alternation of the patterns."""
+
+    return "|".join(f"(?:{pattern})" for pattern in patterns)
+
+
 def render_contract(facade: str = STAMP_FACADE, budget: int | None = None) -> bytes:
     """The exact V2 contract, in its canonical byte form.
 
@@ -290,18 +417,39 @@ def render_python_version() -> bytes:
     return (_lock_version(_load_lock(), "python") + "\n").encode("utf-8")
 
 
-def render_pre_commit() -> bytes:
+def render_pre_commit(exclude: Iterable[str] = ()) -> bytes:
     """``.pre-commit-config.yaml`` bound to Core's toolchain lock.
 
     Every hook is ``repo: local`` and runs the lock-pinned tool that
     ``requirements-ci.txt`` installs (``python -m <tool>``); the only version
     the file names is ``minimum_pre_commit_version``, taken from the lock.
+
+    ``exclude`` is the repository's declared format-exclude patterns
+    (``.l9/format-exclude.json``). They become one ``exclude:`` line on each
+    formatting hook (``FORMAT_EXCLUDE_HOOKS``) and nowhere else. Without a
+    declaration the bytes are exactly those of a repository that never heard
+    of it.
     """
 
     lock = _load_lock()
     for tool in ("ruff", "mypy"):
         _lock_version(lock, tool)
     minimum = _lock_version(lock, "pre-commit")
+    declared = list(exclude)
+    patterns = (
+        validate_format_exclude({"schema": FORMAT_EXCLUDE_SCHEMA, "exclude": declared})
+        if declared
+        else ()
+    )
+    # A YAML single-quoted scalar: only ``'`` needs escaping (as ``''``), and
+    # validation already refused control characters.
+    exclude_line = (
+        "        exclude: '"
+        + _format_exclude_regex(patterns).replace("'", "''")
+        + "'\n"
+        if patterns
+        else ""
+    )
     text = f"""\
 # Core-owned: rendered from l9-ci-core
 # .github/actions/install-consumer-ci/toolchain-lock.json by
@@ -317,13 +465,13 @@ repos:
         entry: python -m ruff check --fix
         language: unsupported
         types_or: [python, pyi]
-        require_serial: true
+{exclude_line}        require_serial: true
       - id: ruff-format
         name: ruff format
         entry: python -m ruff format
         language: unsupported
         types_or: [python, pyi]
-        require_serial: true
+{exclude_line}        require_serial: true
       - id: mypy
         name: mypy
         entry: python -m mypy
@@ -394,6 +542,19 @@ def render_file(relative: str, facade: str = STAMP_FACADE) -> bytes:
     return source.read_bytes()
 
 
+def render_declared(relative: str, exclude: Iterable[str] = ()) -> bytes:
+    """``render_file`` for a repository's declarations.
+
+    Declared format-exclude patterns shape only ``.pre-commit-config.yaml``.
+    Without a declaration this is exactly ``render_file(relative)``.
+    """
+
+    patterns = tuple(exclude)
+    if patterns and relative == PRE_COMMIT_PATH:
+        return render_pre_commit(patterns)
+    return render_file(relative)
+
+
 def profile_files(profile: str) -> tuple[str, ...]:
     files = PROFILE_FILES.get(profile)
     if files is None:
@@ -404,11 +565,17 @@ def profile_files(profile: str) -> tuple[str, ...]:
 
 
 def render_profile(
-    profile: str, facade: str = STAMP_FACADE, budget: int | None = None
+    profile: str,
+    facade: str = STAMP_FACADE,
+    budget: int | None = None,
+    exclude: Iterable[str] = (),
 ) -> dict[str, bytes]:
     """Every Core-owned file of ``profile``. Only the contract and the
-    ``Makefile`` depend on the facade, and only the contract on a declared
-    budget; every other path is facade-free."""
+    ``Makefile`` depend on the facade, only the contract on a declared
+    budget, and only ``.pre-commit-config.yaml`` on declared format-exclude
+    patterns; every other path is facade-free."""
+
+    patterns = tuple(exclude)
 
     facade_owned = {
         CONTRACT_PATH.as_posix(): render_contract(facade, budget),
@@ -417,7 +584,7 @@ def render_profile(
     return {
         relative: facade_owned[relative]
         if relative in facade_owned
-        else render_file(relative)
+        else render_declared(relative, patterns)
         for relative in profile_files(profile)
     }
 
@@ -493,7 +660,10 @@ def stamp(
         )
     inherited = normalize_inherit(profile, inherit)
     everything = render_profile(
-        profile, facade or declared_facade(root), declared_budget(root, strict=True)
+        profile,
+        facade or declared_facade(root),
+        declared_budget(root, strict=True),
+        declared_format_exclude(root),
     )
     rendered = {
         relative: data
@@ -752,7 +922,10 @@ def classify_stamp(
     behind: list[str] = []
     inherited = set(inherited_paths(record))
     rendered = render_profile(
-        record["profile"], declared_facade(root), declared_budget(root)
+        record["profile"],
+        declared_facade(root),
+        declared_budget(root),
+        declared_format_exclude(root),
     )
     for relative, expected in rendered.items():
         path = root / relative
