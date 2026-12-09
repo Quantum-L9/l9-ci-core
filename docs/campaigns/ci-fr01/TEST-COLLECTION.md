@@ -36,8 +36,12 @@ There were two causes:
 ## Change
 
 - `Repo.mk`:
-  - The five modules below are appended to `REPO_TEST_MODULES`, so the
-    required check runs them.
+  - The five modules below are added to `REPO_TEST_MODULES`, so the required
+    check runs them. They are inserted right after the self-hosting mirror's
+    prefix (after `test_security_scan_outcomes.py`), not at the end. Open PR
+    #463 appends at the end, and the publish overlap gate blocked an
+    end-of-list insert as a textual conflict with it. This placement merges
+    cleanly with #463's head `55fa7eb` (`git merge-tree`).
   - The same five are declared in `REPO_TEST_FAST_PATHS`, the name the merge
     policy reads. A comment there states that Core has no `repo-test-fast` and
     that every entry must also be a `REPO_TEST_MODULES` file.
@@ -60,8 +64,8 @@ There were two causes:
     in self-ci's "Repository contract" job, which runs `make repo-test` under
     coverage.
 - The `test_core_self_hosting.py` `REPO_TEST_MODULES` mirror is a contiguous
-  prefix of the `make -n test` command. The modules were appended after it, so
-  the mirror stays valid unchanged.
+  prefix of the `make -n test` command. The modules were inserted after that
+  prefix, so the mirror stays valid unchanged.
 
 ## Modules screened
 
