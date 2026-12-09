@@ -54,7 +54,7 @@ This section is the re-audit lane spec for Quantum-L9/l9-ci-sdk#165. It carries 
 - Check runs at the head: 27 success, 1 skipped, 4 failure, 0 pending. mergeable_state: blocked. The failures are:
   - `Lint, type-check, test, coverage` (jobs 147777518891 and 147777460268): `Gate failed: tracked manifest must be current`.
   - `Reconcile repository derived state` (job 147777520307): `MANIFEST.md or the uv.lock root version does not match tracked truth.`
-  - `Analyze (central Core)` (job 147777523259): `make validate` exited 2 at `Repo.mk:192: manifest-check`, because `MANIFEST.md` is stale. The added `docs/campaigns/ci-core-pec-2026-12/SDK-156/REPORT.md` is not listed (`Files: 461` -> `462`).
+  - The required central check (the name at l9-ci-core `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`; job 147777523259): `make validate` exited 2 at `Repo.mk:192: manifest-check`, because `MANIFEST.md` is stale. The added `docs/campaigns/ci-core-pec-2026-12/SDK-156/REPORT.md` is not listed (`Files: 461` -> `462`).
 
 ### Acceptance criteria
 
