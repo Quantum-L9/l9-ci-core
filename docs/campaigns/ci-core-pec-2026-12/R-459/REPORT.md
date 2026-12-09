@@ -317,7 +317,8 @@ the auditor found no fail-open, and removing working code would be churn.
     `259bd7a1878b47cb9af3021db619099f010cf21d902fa341698da104af3c8db6`), and
     both subtests pass.
   - The lane `unittest` command ran 208 tests, OK.
-- Table-driven test (M-CI-027): NOT IN THIS PR (UNKNOWN placement).
+- Table-driven test (M-CI-027): not in this builder's commits; the auditor
+  adds it (CTO ANSWER M-CI-039).
   - The cross product is prefix {plain, `\'`, `$'…\'…'`, `$$`, `$$'…'`,
     `$$'…\'`, `"…'…"`} x {backtick wget, backtick curl} x {`;`, `&&`}. It is
     written with lexer-state and single-un-escape tests in
@@ -330,7 +331,11 @@ the auditor found no fail-open, and removing working code would be churn.
       `Repo.mk` (`test_every_discovered_module_is_classified_once`).
       `.github/workflows/**` is prohibited by this campaign (DNB-001), and
       neither file is in #467's footprint.
-  - Its placement is a CTO decision. The file is kept on the local branch
-    `campaign/ci-core-pec-2026-12-r-459-lexer-tests`.
+  - Appending it as a separate class was also refused by the role gate
+    (M-CI-036).
+  - Placement (CTO ANSWER M-CI-039, option a): the auditor appends the
+    cross-product table test as its own audit class during the re-audit. The
+    builder's draft is held as a standalone module on the local branch
+    `campaign/ci-core-pec-2026-12-r-459-lexer-tests`, commit `079f1e9`.
 - Hosted CI: recorded on the PR at the pushed head. A local PASS is not a
   hosted receipt.
