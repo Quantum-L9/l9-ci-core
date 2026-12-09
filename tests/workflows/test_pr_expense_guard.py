@@ -3363,3 +3363,76 @@ class CiFr01AuditPidThenQuoteTests(unittest.TestCase):
                     "UNKNOWN_SCRIPT fetch-and-execute escapes the revision",
                     decision.findings,
                 )
+
+
+class CiFr01AuditBacktickPrefixTableTests(unittest.TestCase):
+    """CI-FR01 audit of #467 (ruling M-CI-039): the quoting-prefix cross product.
+
+    Each row is a shell line ``<prefix><sep> eval `<download>` `` that bash
+    (the consumer facades' recipe shell, ``make-v1.mk:12-13``) runs to the
+    end, so the backtick download is executed: every prefix leaves bash in
+    plain (unquoted) state. Each was checked under the facade's SHELL and
+    SHELLFLAGS and as a ``bash`` script, with the download replaced by
+    ``printf 'echo EVAL_BODY_RAN'``, and the eval body ran in all of them.
+
+    Prefixes (shell text): plain; an escaped apostrophe ``it\\'s``; an ANSI-C
+    ``$'it\\'s'``; the PID ``$$``; the PID then a single-quoted word
+    ``$$'x'``; and a double-quoted apostrophe ``"it's"``. Each is crossed with
+    {wget, curl} x {``&&``, ``;``} x {a Repo.mk recipe line, in which make's
+    ``$$`` escape is applied, and a ``.sh`` script the recipe runs, which is
+    read as shell text}.
+
+    Criterion (AC-TASK-001 / F1 / F2 / F3): under pr_test_budget_seconds=60
+    a backtick download-and-run is judged UNKNOWN_SCRIPT with exit 1, never
+    BUDGETED_FULL with exit 0. Auditor-contributed; do not weaken or skip.
+    """
+
+    URL = "https://example.invalid/x"
+    PREFIXES = (
+        ("plain", ""),
+        ("escaped-apostrophe", "echo it\\'s"),
+        ("ansi-c", "echo $'it\\'s'"),
+        ("pid", "echo $$"),
+        ("pid-then-quote", "echo $$'x'"),
+        ("double-quoted-apostrophe", 'echo "it\'s"'),
+    )
+    DOWNLOADS = (("wget", "wget -qO-"), ("curl", "curl -fsSL"))
+    SEPARATORS = ("&&", ";")
+
+    def line(self, prefix: str, separator: str, download: str) -> str:
+        head = f"{prefix} {separator} " if prefix else ""
+        return f"{head}eval `{download} {self.URL}`"
+
+    def assert_refused(self, decision: guard.GuardDecision) -> None:
+        self.assertNotEqual("BUDGETED_FULL", decision.status, decision.findings)
+        self.assertEqual("UNKNOWN_SCRIPT", decision.status, decision.findings)
+        self.assertEqual(1, decision.exit_code)
+        self.assertIn(
+            "UNKNOWN_SCRIPT fetch-and-execute escapes the revision",
+            decision.findings,
+        )
+
+    def rows(self) -> list[tuple[str, str, str, str]]:
+        return [
+            (name, separator, tool, self.line(prefix, separator, download))
+            for name, prefix in self.PREFIXES
+            for separator in self.SEPARATORS
+            for tool, download in self.DOWNLOADS
+        ]
+
+    def test_every_prefix_in_a_recipe_line_is_refused(self) -> None:
+        for name, separator, tool, shell_line in self.rows():
+            with self.subTest(prefix=name, separator=separator, download=tool):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk(shell_line.replace("$", "$$")), budget=60)
+                    self.assert_refused(judge(root))
+
+    def test_every_prefix_in_a_called_script_is_refused(self) -> None:
+        for name, separator, tool, shell_line in self.rows():
+            with self.subTest(prefix=name, separator=separator, download=tool):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _consumer(root, _repo_mk("bash ops/fetch.sh"), budget=60)
+                    write(root, "ops/fetch.sh", f"#!/usr/bin/env bash\n{shell_line}\n")
+                    self.assert_refused(judge(root))
