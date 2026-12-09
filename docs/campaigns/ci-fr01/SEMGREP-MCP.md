@@ -99,8 +99,12 @@ Three installs were compared:
 - `1.188.0-stock`: mcp 1.29.0 and wcmatch 8.5.2;
 - `1.188.0-override`: this lock.
 
-The judged pair is stock against override. The scripts are in
-[`semgrep-mcp/`](semgrep-mcp/).
+The judged pair is stock against override. The CLI-driving scripts are in
+[`semgrep-mcp/`](semgrep-mcp/). The two probes that import Semgrep's own
+`target_manager` (`rule_targets.py`, `glob_matrix.py`) are kept as text in
+[`semgrep-mcp/semgrep-internals-probes.md`](semgrep-mcp/semgrep-internals-probes.md),
+because Core code never imports Semgrep
+(`tests/architecture/test_forbidden_sdk_ownership.py`).
 
 - **mcp.** `semgrep scan` imports mcp: `semgrep.cli` imports
   `semgrep.commands.mcp`, which imports `mcp.server.*` at module level. That
