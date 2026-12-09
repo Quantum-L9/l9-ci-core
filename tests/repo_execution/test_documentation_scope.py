@@ -48,20 +48,41 @@ FAILING_TEST = "def test_example() -> None:\n    assert False\n"
 PASSING_TEST = "def test_ok() -> None:\n    assert True\n"
 
 
-def _tool(name: str) -> list[str]:
-    """The lock-pinned tool through the interpreter, else the one on PATH.
-
-    Core's CI installs ruff, mypy and pytest into the interpreter
-    (requirements-ci.txt, ``make check``); a developer machine may carry the
-    executable only. A tool that is absent is a failure, never a skip: these
-    tests are the evidence that the presets hold.
-    """
+def _resolve(name: str) -> list[str] | None:
+    """The lock-pinned tool through the interpreter, else the one on PATH."""
     if importlib.util.find_spec(name) is not None:
         return [sys.executable, "-m", name]
     found = shutil.which(name)
-    if found is None:
-        raise AssertionError(f"{name} is not installed; install requirements-ci.txt")
-    return [found]
+    return None if found is None else [found]
+
+
+def _tool(name: str) -> list[str]:
+    argv = _resolve(name)
+    if argv is None:
+        raise AssertionError(
+            f"{name} is not installed; install requirements-repo-runtime.txt"
+        )
+    return argv
+
+
+# A real ruff, mypy and pytest must run for these cases to mean anything.
+#
+# Where they run: self-ci.yml's `Unit tests` and `Repository contract` jobs both
+# install requirements-repo-runtime.txt (which pins all three) before the
+# suite, so these cases execute on every Core pull request.
+#
+# Why the guard exists: Phase 4 release validation
+# (.github/actions/validate-release/validate_release.py) runs this same suite
+# on the runner's bare system python3, which carries none of them. That is the
+# one real condition this skip covers, the same one
+# tests/tools/test_check_toolchain_versions.py names; it is not a CI-wide
+# exemption.
+REQUIRES_REAL_TOOLCHAIN = unittest.skipUnless(
+    all(_resolve(name) is not None for name in ("ruff", "mypy", "pytest")),
+    "ruff/mypy/pytest are not installed in this interpreter (Phase 4 release "
+    "validation's bare python3); self-ci.yml's Unit tests and Repository "
+    "contract jobs install them and run these cases",
+)
 
 
 class _Workspace(unittest.TestCase):
@@ -88,6 +109,7 @@ class _Workspace(unittest.TestCase):
         )
 
 
+@REQUIRES_REAL_TOOLCHAIN
 class RuffPresetTests(_Workspace):
     def test_documentation_is_neither_linted_nor_formatted(self) -> None:
         self.write(
@@ -125,6 +147,7 @@ class RuffPresetTests(_Workspace):
         self.assertNotIn("docs/examples", output)
 
 
+@REQUIRES_REAL_TOOLCHAIN
 class MypyPresetTests(_Workspace):
     def test_duplicate_documentation_modules_never_stop_type_checking(self) -> None:
         self.write(
@@ -153,6 +176,7 @@ class MypyPresetTests(_Workspace):
         self.assertNotIn("Duplicate module", result.stdout)
 
 
+@REQUIRES_REAL_TOOLCHAIN
 class PytestPresetTests(_Workspace):
     def test_documentation_examples_are_never_collected(self) -> None:
         # No tests/ directory: testpaths matches nothing and pytest falls back

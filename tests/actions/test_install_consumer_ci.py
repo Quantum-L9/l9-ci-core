@@ -92,7 +92,9 @@ class InstallConsumerCiTests(unittest.TestCase):
         ``requirements-repo-runtime.txt`` provisions the interpreter that
         Core's ``Repo.mk`` ``repo-check`` leaf runs ruff and mypy through, and
         ``tools/check_toolchain_versions.py`` asserts that interpreter against
-        ``toolchain-lock.json``. If this file could drift from the lock, the
+        ``toolchain-lock.json``. pytest is there because Core's own suite runs
+        the pytest preset for real (AGENTS.md §67,
+        ``tests/repo_execution/test_documentation_scope.py``). If this file could drift from the lock, the
         preflight would fail for a repository that had correctly installed
         what its own requirements declared — the pin files would disagree and
         the gate would blame the environment.
@@ -104,12 +106,13 @@ class InstallConsumerCiTests(unittest.TestCase):
         lock = json.loads(LOCK.read_text(encoding="utf-8"))
         runtime = dict(PIN_RE.findall(REPO_RUNTIME.read_text(encoding="utf-8")))
         self.assertEqual(
-            {"ruff", "mypy"},
+            {"ruff", "mypy", "pytest"},
             set(runtime),
-            "requirements-repo-runtime.txt must pin exactly ruff and mypy; "
-            "the gate imports those two through `$(PYTHON) -m`",
+            "requirements-repo-runtime.txt must pin exactly ruff, mypy and "
+            "pytest; the gate imports ruff and mypy through `$(PYTHON) -m` and "
+            "the preset witness runs pytest the same way",
         )
-        for tool in ("ruff", "mypy"):
+        for tool in ("ruff", "mypy", "pytest"):
             with self.subTest(tool=tool):
                 self.assertEqual(
                     lock[tool],
