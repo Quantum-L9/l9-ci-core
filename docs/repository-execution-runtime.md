@@ -154,6 +154,46 @@ interpreter running the tool) or one of the pinned toolchain `ruff`, `mypy`,
   `.pre-commit-config.yaml` (`AGENTS.md` §25), plus `uv.toml` pinning uv's
   `required-version`; every profile also stamps `.gitleaks.toml`
   (`AGENTS.md` §26).
+- **Format exclude (`.l9/format-exclude.json`, l9-ci-core#442).** A
+  repository may declare paths that the formatting hooks of its stamped
+  `.pre-commit-config.yaml` must not rewrite. Typical cases are byte-exact
+  archives and raw logs. The file is repository-owned: `stamp` reads it and
+  never writes it.
+
+  ```json
+  {"schema": "l9.format-exclude/v1",
+   "exclude": ["^docs/.*/archive/", "\\.log$"]}
+  ```
+
+  Each entry is a pre-commit `exclude` pattern: a Python regular expression
+  matched with `re.search` against a repository-relative path. The stamp
+  renders their alternation as one `exclude:` line on the `ruff-check` and
+  `ruff-format` hooks only.
+
+  The declaration never reaches any of these, which stay byte-identical with
+  or without it:
+  - `mypy`;
+  - `ruff.toml`, so the central Ruff lint gate still sees every file;
+  - `.gitleaks.toml`;
+  - every centrally run scanner (gitleaks, Semgrep, CodeQL).
+
+  It is not a scanner allowlist. Without the file, the stamped bytes are
+  exactly those of a repository that never declared one.
+
+  A present declaration must meet all of the following, or `stamp`,
+  `validate`, inherited resolution and the admission bridge (a `contract`
+  failure) refuse it with an error naming the problem, and nothing is written:
+  - exactly `schema` and `exclude`;
+  - 1 to 32 distinct patterns;
+  - each pattern at most 200 characters, with no control characters;
+  - each pattern valid on its own and inside the combined alternation;
+  - no pattern that matches the empty string, which would exclude every path;
+  - no pattern, and no combination of the patterns, that matches every path
+    of a fixed set of representative repository paths (`.+`, `^.`), which
+    would exclude every path too.
+
+  Changing the declaration after a stamp makes `.pre-commit-config.yaml`
+  drift: re-stamp.
 - `python3 tools/render_tool_ownership.py [--check]`: render or check
   `.github/actions/install-consumer-ci/tool-ownership.json`
   (`l9.tool-ownership/v1`), the derived per-tool version / config / profile /
