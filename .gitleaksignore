@@ -22,3 +22,12 @@ aba5921a7a8a7594f3edab96e15b2f51f0f0ef49:tests/workflows/test_gitleaks_core_rule
 # from the URL since, so it cannot recur; this fingerprint covers the commit
 # that added it.
 c5ec555a43838212a88ac114450f5ed1e5a36742:tests/fixtures/service-tier/ceg-deep-plan.yml:l9-postgres-url-password:300
+# Reviewed false positive (2026-12-09): the #441 negative test sample (a neo4j
+# password assignment whose value is the L9 redaction marker prefix plus the
+# file's shared fixture placeholder), a synthetic lookalike. It was held
+# whole in two historical commits of #471. 3a1f854 builds it by concatenation
+# since, and the tip does not contain it. Auditor verdict GITLEAKS
+# FALSE-POSITIVE: CONCUR on l9-ci-core#471 (comment 7538464692, CI-FR01
+# M-CI-064) names exactly these two fingerprints.
+bb9e2485ca6c5243fb9b1d441d40b1c3b08a2fb6:tests/workflows/test_gitleaks_core_rules.py:l9-neo4j-password-assignment:418
+39bc13e9984449f43272b3c116ad7fe0f45d502f:tests/workflows/test_gitleaks_core_rules.py:l9-neo4j-password-assignment:419

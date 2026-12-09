@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: da475d39037020178161a46bcc9c565532a33c8bd65a8de0c1caf50dd4c152da
+# and issues: write. Analyze steps digest: 6c3d041bb1f7754fc8cba401c5780646588f8bd50dc31834f59738da1833e1e7
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1287,6 +1287,10 @@ jobs:
           regex = '''(?i)neo4j[_-]?password\s*[=:]\s*['"]?([a-zA-Z0-9!@#$%^&*()_+=-]{8,})['"]?'''
           secretGroup = 1
           keywords = ["neo4j_password", "neo4j-password", "neo4jpassword"]
+          [[rules.allowlists]]
+          description = "The L9 redaction marker (***REDACTED-BY-L9-<TAG>***) is not a password (l9-ci-core#441)"
+          regexTarget = "secret"
+          regexes = ['''^\*\*\*REDACTED-BY-L9-[A-Z0-9-]+\*\*\*$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys
