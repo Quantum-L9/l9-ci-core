@@ -116,6 +116,27 @@ FORMAT_EXCLUDE_MAX_PATTERNS = 32
 FORMAT_EXCLUDE_MAX_LENGTH = 200
 _FORMAT_EXCLUDE_KEYS = frozenset({"schema", "exclude"})
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
+#: Repository-relative paths of every common shape: root and nested, hidden,
+#: upper- and lower-case, digit- and underscore-led, with and without an
+#: extension. A pattern (or the combined alternation) that matches all of them
+#: excludes every path in practice (``.+``, ``^.``, ``[^@]``), so it would
+#: switch formatting off wholesale exactly as one matching the empty string.
+_FORMAT_EXCLUDE_PROBES: tuple[str, ...] = (
+    "a.py",
+    "Z.pyi",
+    "0_migration.py",
+    "_private.py",
+    "Makefile",
+    "README.md",
+    ".hidden/x.py",
+    ".github/workflows/ci.yml",
+    "src/pkg/__init__.py",
+    "src/pkg/module.py",
+    "tests/test_module.py",
+    "stubs/pkg/types.pyi",
+    "bin/tool",
+    "docs/guide/index.md",
+)
 #: The facade a repository is stamped with when it declares none. A
 #: repository that declares another released facade (make-v2) keeps it: the
 #: contract and Makefile are rendered for the facade it declares.
@@ -273,8 +294,10 @@ def validate_format_exclude(data: object) -> tuple[str, ...]:
     Exactly ``schema`` and ``exclude``; ``exclude`` is a non-empty list of at
     most ``FORMAT_EXCLUDE_MAX_PATTERNS`` distinct strings, each at most
     ``FORMAT_EXCLUDE_MAX_LENGTH`` characters, free of control characters, a
-    valid Python regular expression, and unable to match the empty string (a
-    pattern that matches every path would switch formatting off wholesale).
+    valid Python regular expression, and unable to match the empty string or
+    every one of ``_FORMAT_EXCLUDE_PROBES`` (a pattern that matches every path
+    would switch formatting off wholesale); the combined alternation must not
+    match every probe either.
     """
 
     where = FORMAT_EXCLUDE_PATH.as_posix()
@@ -307,15 +330,19 @@ def validate_format_exclude(data: object) -> tuple[str, ...]:
             _fail(f"{name} is not a valid regular expression ({error}): {pattern!r}")
         if compiled.search(""):
             _fail(f"{name} matches the empty string, so it would exclude every path")
+        if all(compiled.search(probe) for probe in _FORMAT_EXCLUDE_PROBES):
+            _fail(f"{name} matches every path, so it would exclude every path")
     if len(set(patterns)) != len(patterns):
         _fail(f"{where}: exclude names a pattern more than once")
     # The hooks receive the alternation, so it must compile as a whole too: a
     # pattern can be valid alone and not inside it (a global inline flag such
     # as ``(?i)`` is only accepted at the start of an expression).
     try:
-        re.compile(_format_exclude_regex(patterns))
+        combined = re.compile(_format_exclude_regex(patterns))
     except re.error as error:
         _fail(f"{where}: the patterns do not combine into one expression ({error})")
+    if all(combined.search(probe) for probe in _FORMAT_EXCLUDE_PROBES):
+        _fail(f"{where}: the patterns together match every path")
     return tuple(patterns)
 
 

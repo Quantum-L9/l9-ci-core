@@ -53,7 +53,10 @@ Validation (each rule fails closed):
 - each string at most 200 characters, with no control characters;
 - each pattern a valid Python regular expression, and the combined
   alternation compiles too;
-- no pattern matches the empty string, which would exclude every path.
+- no pattern matches the empty string, which would exclude every path;
+- no pattern, and no combination of the patterns, matches every path of a
+  fixed set of representative repository paths (`.+`, `^.`), which would
+  exclude every path too.
 
 Pattern semantics were checked in the locked pre-commit, 4.4.0
 (`toolchain-lock.json`). A hook's `exclude` is a Python regex `re.search`-ed

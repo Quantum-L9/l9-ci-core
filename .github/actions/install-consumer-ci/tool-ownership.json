@@ -13,7 +13,7 @@
     },
     {
       "path": "tools/l9_repo/stamp.py",
-      "sha256": "sha256:41b1820f58c15844b3f55154fb65a30960795108e97fbe31bcd7402166d78db6"
+      "sha256": "sha256:a82071cb274d7a16008acc17f154a3e39f7a2e549a36e7d1f846e4b7e4e0dc50"
     },
     {
       "path": "tools/l9_repo/tool_ownership.py",

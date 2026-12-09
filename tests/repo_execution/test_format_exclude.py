@@ -300,6 +300,26 @@ class MalformedDeclarationFailsClosed(_Workspace):
             "matches the empty string",
         ),
         (
+            "one-or-more anything",
+            {"schema": FORMAT_EXCLUDE_SCHEMA, "exclude": [".+"]},
+            "matches every path",
+        ),
+        (
+            "anchored any character",
+            {"schema": FORMAT_EXCLUDE_SCHEMA, "exclude": ["^."]},
+            "matches every path",
+        ),
+        (
+            "negated character class",
+            {"schema": FORMAT_EXCLUDE_SCHEMA, "exclude": ["[^@]"]},
+            "matches every path",
+        ),
+        (
+            "complementary patterns",
+            {"schema": FORMAT_EXCLUDE_SCHEMA, "exclude": ["^[a-m]", "^[^a-m]"]},
+            "together match every path",
+        ),
+        (
             "control character",
             {"schema": FORMAT_EXCLUDE_SCHEMA, "exclude": ["a\nb"]},
             "contains a control character",
