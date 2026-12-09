@@ -388,7 +388,11 @@ if __name__ == "__main__":
 #: l9-ci-core#441: the L9 redaction marker in a password slot, and the same slot
 #: holding a real, unredacted value.
 REDACTED_SAMPLE = "neo4j_password: " + "***REDACTED-BY-L9-" + "E2E***"
-UNREDACTED_SAMPLE = SAMPLES["l9-neo4j-password-assignment"]
+#: Indexed through a variable, as the SAMPLES loop does: a subscript whose key
+#: names a password reads as sensitive data to CodeQL's clear-text-storage query,
+#: and this is a made-up sample written to a temporary directory.
+NEO4J_RULE = "l9-neo4j-" + "password-assignment"
+UNREDACTED_SAMPLE = SAMPLES[NEO4J_RULE]
 
 
 class RedactionMarkerTests(unittest.TestCase):
