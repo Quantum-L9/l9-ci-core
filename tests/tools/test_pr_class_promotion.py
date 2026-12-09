@@ -311,9 +311,15 @@ class CliInputTests(unittest.TestCase):
             self.assertEqual(promotion.confined(inside), inside.resolve())
 
     def test_a_repository_name_cannot_escape_the_receipts(self) -> None:
-        for name in ("../x", "a/../b", "a/b/c", "a", "./b", "a/.."):
+        for name in ("../x", "a/../b", "a/b/c", "a", "./b", "a/..", "a/.", ".a/b"):
             with self.subTest(name=name), self.assertRaises(promotion.PromotionError):
                 promotion.receipt_path(name, Path("receipts"))
+
+    def test_a_dot_led_repository_name_stays_inside_the_receipts(self) -> None:
+        receipts = Path("receipts")
+        path = promotion.receipt_path("Quantum-L9/.github", receipts)
+        self.assertEqual(path, receipts / "Quantum-L9" / ".github.json")
+        self.assertEqual(path.parent.parent, receipts)
 
 
 class ModeFlipGateTests(unittest.TestCase):
