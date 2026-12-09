@@ -35,8 +35,8 @@ Two deliberate differences from `219fe92c`:
 
 ## Cause (diagnosed before the change)
 
-The failing evaluation is Quantum-L9/l9-state#9, head `9b619d3d`, job
-"Analyze (central Core)",
+The failing evaluation is Quantum-L9/l9-state#9, head `9b619d3d`, the required check's job
+(`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`),
 <https://github.com/Quantum-L9/l9-state/actions/runs/48181574624/job/147885626125>.
 
 - The `analyze` job had no setup-python ahead of verification. The
@@ -160,7 +160,7 @@ Plan:
    l9-state owner, or a new push to `agent/claude-code/STATE-S-BUDGET`.
 2. Observe it read-only:
    - `GET repos/Quantum-L9/l9-state/commits/<head>/check-runs`;
-   - the "Analyze (central Core)" job's steps "Isolate repository verification
+   - the required check's job (`entrypoint.required_check.name`), steps "Isolate repository verification
      in a venv" (which prints `verification venv: Python 3.12.14 …`), "Run
      repository verification contract" and "Enforce repository verification".
 3. The witness is that run URL with `make setup` installing into the venv (no
