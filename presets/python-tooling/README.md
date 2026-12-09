@@ -23,6 +23,7 @@ tool once the preset is stamped.
 | Ruff `select` / `ignore` | `E F B I UP` / `E501` | `l9-repo-template`; a superset of Core's own `E4 E7 E9 F` |
 | mypy | `strict = True`, `python_version = 3.12` | L9 standard; `l9-repo-template` runs strict |
 | pytest | `testpaths = tests` | `l9-repo-template` |
+| Ruff `extend-exclude` / `force-exclude`, mypy `exclude`, pytest `--ignore`, pre-commit `exclude` | the root `docs/` | `Quantum-L9/.github` ADR-0021; `AGENTS.md` §67 |
 
 Tool versions are not here: `requirements-ci.txt`, `.python-version`,
 `uv.toml` (`required-version`, `AGENTS.md` §26) and

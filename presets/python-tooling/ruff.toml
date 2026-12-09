@@ -6,6 +6,12 @@
 # repository's whole Ruff policy. Change it in Core, then re-stamp.
 line-length = 100
 target-version = "py312"
+# docs/** is documentation, never generic code-quality scope (Quantum-L9/.github
+# ADR-0021; AGENTS.md §67). Anchored at the repository root: a `docs` package
+# elsewhere stays linted. force-exclude holds the exclusion for paths passed
+# explicitly too, which is how pre-commit calls Ruff.
+extend-exclude = ["docs/**"]
+force-exclude = true
 
 [lint]
 select = ["E", "F", "B", "I", "UP"]

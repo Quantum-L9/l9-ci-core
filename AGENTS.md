@@ -2686,3 +2686,56 @@ is renewed or added.
   `paths` globs"): rule `paths` globs with a non-trailing slash become
   root-anchored. On the measured trees no finding changes.
 - **Rollback:** revert. `locks/semgrep-1.186.0.txt` stays.
+
+## 67. Documentation is never generic code-quality scope (2026-12-09) — realizes `Quantum-L9/.github` ADR-0021; amends §24, §25 and §48
+
+Operator decision, recorded at its owner as `Quantum-L9/.github`
+`docs/adr/0021-documentation-is-not-code-quality-scope.md`: every
+repository excludes the root `docs/` tree, recursively, from generic linting,
+formatting, static type checking, conflict-marker detection and automatic
+test discovery. Witnesses: Cursor-Governance main and merge groups red on
+tests reading deleted docs, and #1733 ejected from the merge queue on a
+`=======` prose divider (Cursor-Governance#1807 is that repository's own
+repair; Core changes nothing there).
+
+- **Stamped presets** (§24, §25). `ruff.toml` gains
+  `extend-exclude = ["docs/**"]` and `force-exclude = true`, so the exclusion
+  holds for the explicit paths pre-commit passes; `mypy.ini` gains
+  `exclude = ^docs/`; `pytest.ini` gains `addopts = --ignore=docs`, which
+  holds when `testpaths` matches nothing and pytest falls back to the
+  invocation directory; `biome.json` gains `!docs/**` and `.biomeignore`
+  `docs/`. The rendered `.pre-commit-config.yaml` carries the top-level
+  `exclude: '^docs/'` (`tools/l9_repo/stamp.py` `DOCUMENTATION_EXCLUDE`) for
+  every hook; a `.l9/format-exclude.json` declaration neither narrows nor
+  widens it.
+- **Central checks.** `run-repository-verification`'s conflict-marker scan
+  skips paths under the root `docs/`. The `Biome` job (§48) drops `docs/**`
+  from the changed paths and judges the whole tree as each top-level tracked
+  entry except `docs`, so an unstamped repository's own `files.includes`
+  cannot bring documentation back. `nightly-sink.yml` and
+  `promotion-canary.yml` are re-rendered from it.
+- **Root-anchored.** Only the repository's top-level `docs/` is
+  documentation. A package or test directory named `docs` anywhere else is
+  executable source and stays in every scan.
+- **Unchanged.** gitleaks, pip-audit, npm-audit, CodeQL, Semgrep, actionlint,
+  no-bytecode and sha-pins keep their scope: security scanning and
+  explicitly registered validators of machine-consumed artifacts under
+  `docs/` are not generic code-quality scope. Required check contexts and job
+  names are unchanged.
+- **Propagation.** The `Biome` job is `org-ci.yml` itself and takes effect
+  with this change. The conflict-scan change and the stamped bytes take
+  effect at the §16 pin advance to this change's merge revision; a stamped
+  `l9.core-stamp/v1` repository then re-stamps (§25 drift), and an
+  `l9.core-stamp/v2` repository that inherits the Python configuration (§32)
+  receives it at runtime with no re-stamp. Stamp drift keeps a consumer from
+  carrying a preset copy without the exclusion.
+- **Not decided.** No consumer's own `pyproject.toml` or workflow is edited:
+  an unstamped repository's local tool configuration remains its own until it
+  stamps.
+
+Tests: `tests/repo_execution/test_documentation_scope.py` (the real ruff,
+mypy and pytest on the stamped bytes: each docs witness passes and the same
+defect in code, or in a nested `docs/`, still fails),
+`tests/actions/test_repository_verification_conflict_markers.py`,
+`tests/workflows/test_org_ci_biome_job.py`,
+`tests/repo_execution/test_format_exclude.py`.

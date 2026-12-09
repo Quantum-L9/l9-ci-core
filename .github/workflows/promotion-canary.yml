@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
+# worse. Head steps digest: 9e15b3cb604361730751f3a0a1d915d21e004aaf1b7d12776213064198df82aa
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2486,8 +2486,7 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
-      - &c73ef836b60c9
-        name: Resolve Biome's scope
+      - name: Resolve Biome's scope
         id: biome__biome_scope
         env:
           REPOSITORY: ${{ matrix.repository }}
@@ -2519,9 +2518,17 @@ jobs:
             # A new branch or a first push has no previous revision.
             base=""
           fi
+          # Documentation is never Biome's scope, whatever the repository's own
+          # files.includes say (Quantum-L9/.github ADR-0021; AGENTS.md §67): the
+          # root docs/ is dropped from the paths here, so a consumer biome.json
+          # cannot bring it back. The whole tree is every top-level tracked entry
+          # but docs (Biome walks each directory it is given), a bounded argv.
           if [ -z "${base}" ]; then
+            git ls-tree --name-only -z "${REVISION}" | { grep -zvx 'docs' || true; } > "${paths}"
+            count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
             echo "scope=full" >> "$GITHUB_OUTPUT"
-            echo "Biome scope: the whole tree (${EVENT_NAME})"
+            echo "changed=${count}" >> "$GITHUB_OUTPUT"
+            echo "Biome scope: the whole tree (${EVENT_NAME}) but docs/: ${count} top-level entr(ies)"
             exit 0
           fi
           if ! printf '%s' "${base}" | grep -Eq '^[0-9a-f]{40}$'; then
@@ -2536,7 +2543,8 @@ jobs:
               exit 1
             fi
           fi
-          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" > "${paths}"
+          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" \
+            -- . ':(exclude)docs/**' > "${paths}"
           count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
           echo "scope=changed" >> "$GITHUB_OUTPUT"
           echo "changed=${count}" >> "$GITHUB_OUTPUT"
@@ -2634,7 +2642,8 @@ jobs:
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
-      - id: biome__biome
+      - &c2969b15e5a6b
+        id: biome__biome
         name: Install Biome (digest-locked central pin)
         if: >-
           steps.biome__biome_scope.outputs.applies == 'true'
@@ -2642,8 +2651,7 @@ jobs:
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
         uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@b892d2aebed8117c1809c3b5789f5ac8b31e7305
 
-      - &c72b204d1d555
-        name: Run Biome check (blocking)
+      - name: Run Biome check (blocking)
         id: biome__biome_check
         if: steps.biome__biome_scope.outputs.applies == 'true'
         env:
@@ -2677,9 +2685,10 @@ jobs:
               with summary.open("a", encoding="utf-8") as stream:
                   stream.write("\n".join(lines) + "\n")
 
-          if scope == "changed" and not paths:
-              print("Biome: no changed files in Biome's scope")
-              write([f"{header}: pass: no changed files in Biome's scope"])
+          if not paths:
+              print("Biome: no files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope"] if scope == "changed"
+                    else [f"{header}: pass: no files in Biome's scope outside docs/"])
               sys.exit(0)
           executable = env.get("L9_BIOME_EXECUTABLE", "")
           if not executable or not Path(executable).is_file():
@@ -2692,7 +2701,7 @@ jobs:
               "--reporter=json", f"--reporter-file={report}",
               "--reporter=sarif", f"--reporter-file={sarif}",
           ]
-          command += ["--", *paths] if scope == "changed" else ["."]
+          command += ["--", *paths]
           code = subprocess.run(command, check=False).returncode
           try:
               data = json.loads(report.read_text(encoding="utf-8"))
@@ -3136,7 +3145,8 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - id: toolchain
+      - &cdc4e7c691259
+        id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
         uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@b892d2aebed8117c1809c3b5789f5ac8b31e7305
@@ -3387,7 +3397,8 @@ jobs:
             ${{ steps.apt_archive_cache_dir.outputs.image }}
             ${{ steps.apt_archive_cache_dir.outputs.family }}
 
-      - id: repository_verify
+      - &c8cbfeeb67060
+        id: repository_verify
         name: Run repository verification contract
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
         if: steps.pr_class.outputs.lean != 'true'
@@ -3684,7 +3695,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
+          DIGEST: 9e15b3cb604361730751f3a0a1d915d21e004aaf1b7d12776213064198df82aa
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4672,7 +4683,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
+          DIGEST: 9e15b3cb604361730751f3a0a1d915d21e004aaf1b7d12776213064198df82aa
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4977,7 +4988,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
+          DIGEST: 9e15b3cb604361730751f3a0a1d915d21e004aaf1b7d12776213064198df82aa
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5419,7 +5430,60 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
-      - *c73ef836b60c9
+      - name: Resolve Biome's scope
+        id: biome__biome_scope
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+          REVISION: ${{ matrix.revision }}
+          TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}
+          EVENT_NAME: push
+          PR_BASE: ''
+          MERGE_GROUP_BASE: ''
+          PUSH_BEFORE: ''
+        run: |
+          set -euo pipefail
+          paths="${RUNNER_TEMP}/biome-paths"
+          : > "${paths}"
+          echo "paths=${paths}" >> "$GITHUB_OUTPUT"
+          if [ ! -f biome.json ] && [ ! -f biome.jsonc ]; then
+            echo "applies=false" >> "$GITHUB_OUTPUT"
+            echo "Biome: not applicable: no biome configuration"
+            echo "- Biome (blocking): not applicable: no biome configuration (no biome.json or biome.jsonc at the repository root)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "applies=true" >> "$GITHUB_OUTPUT"
+          case "${EVENT_NAME}" in
+            pull_request) base="${PR_BASE}" ;;
+            merge_group) base="${MERGE_GROUP_BASE}" ;;
+            push) base="${PUSH_BEFORE}" ;;
+            *) base="" ;;
+          esac
+          if [ "${EVENT_NAME}" = "push" ] && { [ -z "${base}" ] || [ -z "${base//0/}" ]; }; then
+            # A new branch or a first push has no previous revision.
+            base=""
+          fi
+          if [ -z "${base}" ]; then
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+            echo "Biome scope: the whole tree (${EVENT_NAME})"
+            exit 0
+          fi
+          if ! printf '%s' "${base}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error title=Biome scope::the ${EVENT_NAME} base '${base}' is not a full commit id, so the changed files cannot be named"
+            exit 1
+          fi
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            if ! git -c "http.https://github.com/.extraheader=${auth}" \
+                -c protocol.version=2 fetch -q --depth=1 origin "${base}"; then
+              echo "::error title=Biome scope::the ${EVENT_NAME} base ${base} could not be fetched from ${REPOSITORY}, so the changed files cannot be named"
+              exit 1
+            fi
+          fi
+          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" > "${paths}"
+          count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
+          echo "scope=changed" >> "$GITHUB_OUTPUT"
+          echo "changed=${count}" >> "$GITHUB_OUTPUT"
+          echo "Biome scope: ${count} file(s) the ${EVENT_NAME} changes since ${base}"
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -5428,15 +5492,105 @@ jobs:
       # only for a `docs` change in a repository Core has `on`; `codeql` is
       # `short` only when no analysed-language file changed there.
       - *cdba8c67e7398
-      - id: biome__biome
-        name: Install Biome (digest-locked central pin)
-        if: >-
-          steps.biome__biome_scope.outputs.applies == 'true'
-          && (steps.biome__biome_scope.outputs.scope == 'full' || steps.biome__biome_scope.outputs.changed != '0')
-        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@0e64377df3805ffe6cf8dffbe4937875fed59481
+      - *c2969b15e5a6b
 
-      - *c72b204d1d555
+      - name: Run Biome check (blocking)
+        id: biome__biome_check
+        if: steps.biome__biome_scope.outputs.applies == 'true'
+        env:
+          # Blocking here; the nightly sink renders this step advisory, so a
+          # finding reaches code scanning instead of stopping the night.
+          L9_BIOME_MODE: blocking
+          L9_BIOME_EXECUTABLE: ${{ steps.biome__biome.outputs.executable }}
+          L9_BIOME_VERSION: ${{ steps.biome__biome.outputs['provider-version'] }}
+          L9_BIOME_SCOPE: ${{ steps.biome__biome_scope.outputs.scope }}
+          L9_BIOME_PATHS: ${{ steps.biome__biome_scope.outputs.paths }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          env = os.environ
+          temp = Path(env["RUNNER_TEMP"])
+          summary = Path(env["GITHUB_STEP_SUMMARY"])
+          scope = env.get("L9_BIOME_SCOPE", "")
+          paths = [p for p in Path(env["L9_BIOME_PATHS"]).read_bytes().decode().split("\0") if p]
+          mode = env.get("L9_BIOME_MODE", "blocking")
+          if mode not in ("blocking", "advisory"):
+              sys.exit(f"::error title=Biome::unknown mode {mode!r}: the check cannot decide")
+          header = f"- Biome ({mode})"
+
+          def write(lines):
+              with summary.open("a", encoding="utf-8") as stream:
+                  stream.write("\n".join(lines) + "\n")
+
+          if scope == "changed" and not paths:
+              print("Biome: no changed files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope"])
+              sys.exit(0)
+          executable = env.get("L9_BIOME_EXECUTABLE", "")
+          if not executable or not Path(executable).is_file():
+              sys.exit("::error title=Biome::the verified Biome executable is missing; the check cannot run")
+          report = temp / "biome-report.json"
+          sarif = temp / "biome.sarif"
+          command = [
+              executable, "ci", "--no-errors-on-unmatched",
+              "--reporter=github",
+              "--reporter=json", f"--reporter-file={report}",
+              "--reporter=sarif", f"--reporter-file={sarif}",
+          ]
+          command += ["--", *paths] if scope == "changed" else ["."]
+          code = subprocess.run(command, check=False).returncode
+          try:
+              data = json.loads(report.read_text(encoding="utf-8"))
+              counts = data["summary"]
+              diagnostics = data.get("diagnostics", [])
+          except (OSError, ValueError, KeyError) as error:
+              sys.exit(f"::error title=Biome::biome ci exited {code} and wrote no readable report ({error}): `{' '.join(command[:2])} ...` failed before judging any file")
+          checked = int(counts.get("changed", 0)) + int(counts.get("unchanged", 0))
+          errors = int(counts.get("errors", 0))
+          warnings = int(counts.get("warnings", 0))
+          where = "the files this change touches" if scope == "changed" else "the whole tree"
+          if scope == "changed" and checked == 0 and code == 0:
+              print("Biome: no changed files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope ({len(paths)} changed file(s), none Biome handles)"])
+              sys.exit(0)
+          status = "pass" if code == 0 else "findings" if code == 1 else "error"
+          lines = [
+              f"{header}: {status}: {checked} file(s) of {where}, "
+              f"{errors} error(s), {warnings} warning(s) (Biome {env.get('L9_BIOME_VERSION', '?')})"
+          ]
+          shown = [d for d in diagnostics if d.get("severity") in ("error", "fatal")][:20]
+          if shown:
+              lines += ["", "| File | Line | Rule | Message |", "|---|---|---|---|"]
+              for item in shown:
+                  location = item.get("location") or {}
+                  # 0 is Biome's file-level position (a format diagnostic).
+                  start = (location.get("start") or {}).get("line") or "—"
+                  message = str(item.get("message", "")).replace("|", "\\|")[:200]
+                  lines.append(
+                      f"| `{location.get('path', '')}` | {start} | `{item.get('category', '')}` | {message} |"
+                  )
+              more = errors - len(shown)
+              if more > 0:
+                  lines.append(f"\n+{more} more error(s): see the annotations")
+          write(lines)
+          if code == 1 and mode == "advisory":
+              print(f"Biome (advisory): {errors} error(s) in {where}; reported, not enforced")
+              sys.exit(0)
+          if code == 1:
+              print(
+                  f"::error title=Biome::{errors} error(s) in {where}; each is annotated at its "
+                  "file and line above, and the first are listed in the job summary"
+              )
+          elif code != 0:
+              print(f"::error title=Biome::biome ci exited {code}: an infrastructure failure, not a finding")
+          sys.exit(code)
+          PY
       # --- inlined org-ci job biome org-ci.yml: end ---
       - *cf5a2ca6d10a2
       - name: Upload the biome job result
@@ -5548,7 +5702,7 @@ jobs:
           INPUT_PROFILE: ""
           INPUT_MATRIX_ID: canary-base-${{ matrix.slug }}
           INPUT_SDK_REVISION: ""
-          INPUT_SEMGREP_VERSION: "1.186.0"
+          INPUT_SEMGREP_VERSION: "1.188.0"
           INPUT_RETENTION: "14"
         run: |
           set -euo pipefail
@@ -5600,7 +5754,7 @@ jobs:
           sdk_revision = os.environ.get("INPUT_SDK_REVISION", "").strip()
           if sdk_revision and not re.fullmatch(r"[0-9a-f]{40}", sdk_revision):
               raise SystemExit("::error::sdk-revision must be a full 40-character lowercase SHA")
-          semgrep_version = os.environ.get("INPUT_SEMGREP_VERSION", "1.186.0").strip()
+          semgrep_version = os.environ.get("INPUT_SEMGREP_VERSION", "1.188.0").strip()
           if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", semgrep_version):
               raise SystemExit("::error::semgrep-version must be an exact x.y.z version")
           retention = int(os.environ.get("INPUT_RETENTION", "14"))
@@ -5633,10 +5787,7 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - id: toolchain
-        name: Report toolchain alignment (advisory)
-        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@0e64377df3805ffe6cf8dffbe4937875fed59481
+      - *cdc4e7c691259
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -5654,24 +5805,9 @@ jobs:
 
       - *c095a676e6a9b
 
-      - &c19958788d495
-        id: consumer
-        name: Resolve optional consumer metadata
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@0e64377df3805ffe6cf8dffbe4937875fed59481
+      - *c9c39acf8dde3
 
-      - &c37a32ad15fd7
-        id: gov
-        name: Resolve central governance
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          profile: ${{ steps.runtime.outputs.profile }}
-          provider: semgrep
-          event-name: ${{ steps.runtime.outputs['event-class'] }}
-          repository: ${{ matrix.repository }}
-          ref: refs/heads/${{ matrix.branch }}
-          product-kind: ${{ steps.consumer.outputs['product-kind'] }}
+      - *cf50b5e4b5e4c
 
       - *ca450ca0cdf96
 
@@ -5692,28 +5828,7 @@ jobs:
 
       - *c62a7c5fd5d5c
 
-      - id: repository_verify
-        name: Run repository verification contract
-        # CI-CLASS: a lean docs change does not run the consumer's make phases.
-        if: steps.pr_class.outputs.lean != 'true'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          workspace: .
-          # AGENTS.md §27: held only by the registry snapshot and the composer
-          # prefetch. Both run before and apart from the consumer's make
-          # targets. The verify step does not receive the token.
-          github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
-          # A declared external checkout owned outside Quantum-L9
-          # (cryptoxdog/IB-Odoo_19) is read with this token; only the
-          # external checkout step receives it, before any consumer code.
-          external-read-token: ${{ secrets.L9_EXTERNAL_READ_TOKEN }}
-          # Empty: the consumer's make runs under this run's own event. The
-          # promotion canary sets push and the leg's branch, since its legs
-          # check out a consumer's main head inside a Core pull_request run
-          # (AGENTS.md §45, row 27).
-          event-name: push
-          event-ref: refs/heads/${{ matrix.branch }}
+      - *c8cbfeeb67060
 
       # Keep only archives of package versions installed in this evaluation, so
       # superseded versions and packages a repository stopped installing drop
@@ -5765,7 +5880,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
+          DIGEST: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5875,7 +5990,7 @@ jobs:
           INPUT_PROFILE: ""
           INPUT_MATRIX_ID: canary-scanbase-${{ matrix.slug }}
           INPUT_SDK_REVISION: ""
-          INPUT_SEMGREP_VERSION: "1.186.0"
+          INPUT_SEMGREP_VERSION: "1.188.0"
           INPUT_RETENTION: "14"
         run: |
           set -euo pipefail
@@ -5927,7 +6042,7 @@ jobs:
           sdk_revision = os.environ.get("INPUT_SDK_REVISION", "").strip()
           if sdk_revision and not re.fullmatch(r"[0-9a-f]{40}", sdk_revision):
               raise SystemExit("sdk-revision must be a full 40-character lowercase SHA")
-          semgrep_version = os.environ.get("INPUT_SEMGREP_VERSION", "1.186.0").strip()
+          semgrep_version = os.environ.get("INPUT_SEMGREP_VERSION", "1.188.0").strip()
           if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", semgrep_version):
               raise SystemExit("semgrep-version must be an exact x.y.z version")
           retention = int(os.environ.get("INPUT_RETENTION", "14"))
@@ -5949,9 +6064,9 @@ jobs:
 
       - *c19792ce5e764
 
-      - *c19958788d495
+      - *c9c39acf8dde3
 
-      - *c37a32ad15fd7
+      - *cf50b5e4b5e4c
 
       - *c72aaec1264f5
 
@@ -5961,7 +6076,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@b892d2aebed8117c1809c3b5789f5ac8b31e7305
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -5970,15 +6085,7 @@ jobs:
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
 
-      - id: language
-        name: Detect repository language (SDK)
-        if: steps.gov.outputs.enabled == 'true'
-        # CORE_ACTIONS_PIN — detect-language (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          repo-class: ${{ steps.consumer.outputs['repo-class'] }}
-          root: .
+      - *c7d641f5598c7
 
       # L9-CI-CORE-003: every applicable provider/language instance is planned,
       # run and accounted for, so a second language is never silently dropped
@@ -5987,18 +6094,7 @@ jobs:
       # can touch the tree); requiredness is Core's (plan-required-instances).
       - *c4db8cde690dc
 
-      - id: plan
-        name: Plan required instances (Core)
-        if: steps.inventory.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          inventory: ${{ steps.inventory.outputs.path }}
-          repository: ${{ matrix.repository }}
-          revision: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          required-providers: ${{ steps.gov.outputs['required-provider'] == 'true' && 'semgrep' || '' }}
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
+      - *c924232fe7001
 
       # The provider toolchain is a locked contract, not a resolution. Core
       # selects the setup-python action by full SHA, the interpreter by exact
@@ -6010,118 +6106,27 @@ jobs:
       # above is untouched; only the provider install rides this interpreter.
       - *c07926cec922d
 
-      - id: semgrep
-        name: Install Semgrep (hash-locked central pin)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN — verified executable is handed to the SDK provider run.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
+      - *cf2e927a7d9b5
 
-      - id: bundle_run
-        name: Run + normalize Semgrep (SDK)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: semgrep-run
-          language: ${{ steps.language.outputs.language }}
-          raw-output: artifacts/raw/semgrep/${{ steps.runtime.outputs['matrix-id'] }}/report.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          # A clean checkout of the evaluated revision: nothing ran in it.
-          root: .
-          snapshot-id: ${{ matrix.revision }}
-          revision: ${{ matrix.revision }}
-          provider-executable: ${{ steps.semgrep.outputs.executable }}
-          strict: ${{ steps.gov.outputs.strict }}
-          required: ${{ steps.gov.outputs['required-provider'] }}
-          policy: ${{ steps.gov.outputs['sdk-policy'] }}
-          waivers: ${{ steps.gov.outputs['finding-waivers'] }}
-          waiver-repository: ${{ matrix.repository }}
-          # The Core-staged identity map for the detected language. Without it
-          # a strict profile (`release`) cannot resolve third-party rule
-          # identities and `semgrep run --strict` refuses the run outright.
-          identity-map: ${{ steps.gov.outputs['identity-map-directory'] }}/${{ steps.language.outputs.language }}.yaml
+      - *c2029bdda3acc
 
-      - id: bundle_validate
-        name: Validate canonical bundle
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
+      - *cd7477f7bc9aa
 
       - *c7eb8bbf6422e
 
       - *c1899307544b5
 
-      - id: aggregate
-        name: Aggregate required instances (Core)
-        if: always() && steps.plan.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          plan: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
-          results-directory: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/results
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/aggregate.json
+      - *c666ec965ed4c
 
-      - name: Project agent-review payload
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: bundle-project-agent-payload
-          input: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/agent-review-payload.json
-          strict: ${{ steps.gov.outputs.strict }}
+      - *ce933442c00e7
 
-      - name: Project SARIF (SDK-owned)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: bundle-project-sarif
-          input: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/results.sarif
-          strict: ${{ steps.gov.outputs.strict }}
+      - *cf0cece5f671b
 
-      - id: route
-        name: Route artifacts
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          raw-report: artifacts/raw/semgrep/${{ steps.runtime.outputs['matrix-id'] }}/report.json
-          bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          agent-payload: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/agent-review-payload.json
-          sarif: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/results.sarif
-          destination-root: artifacts
+      - *c9732ccb0b9f4
 
       - *c0d84052253e6
 
-      - name: Build artifact manifest
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          artifact-name: ${{ steps.names.outputs['artifact-name'] }}
-          repository: ${{ matrix.repository }}
-          repository-revision: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          artifact-root: artifacts
-          bundle: ${{ steps.route.outputs.bundle }}
-          agent-payload: ${{ steps.route.outputs['agent-payload'] }}
-          raw-directory: ${{ steps.route.outputs['raw-directory'] }}
-          routing-record: ${{ steps.route.outputs['routing-record'] }}
-          output: artifacts/metadata/${{ steps.runtime.outputs['matrix-id'] }}/artifact-index.json
+      - *cd3f320a408ea
 
       - *cea4748ed645a
 
@@ -6133,22 +6138,7 @@ jobs:
       # state written by this job only.
       - *ca8b44e436b83
 
-      - id: handoff
-        name: Create artifact handoff descriptor
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@0e64377df3805ffe6cf8dffbe4937875fed59481
-        with:
-          artifact-id: ${{ steps.upload.outputs.artifact-id }}
-          artifact-name: ${{ steps.names.outputs['artifact-name'] }}
-          artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          repository: ${{ matrix.repository }}
-          repository-revision: ${{ matrix.revision }}
-          workflow-head-sha: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          output: .l9/runtime/handoffs/${{ steps.runtime.outputs['matrix-id'] }}.json
+      - *c4c237b502e2e
 
       # Assurance evidence producers in SHADOW (CORE-OBS-SHADOW; operator
       # decision D28:B; l9-ci-core#144 in part). The SDK's own projectors
@@ -6185,7 +6175,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 477d29abfbe636d9e51187d6e9fad8630f1c3c586ff8e0f85f5e37ec9c6b6f15
+          DIGEST: f88db794e6b5415ed5149f48f166b79199824646d1b49cf841d61b775be26f82
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
