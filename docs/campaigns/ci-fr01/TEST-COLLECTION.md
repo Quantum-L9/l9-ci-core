@@ -98,9 +98,49 @@ already in `REPO_TEST_MODULES`.
 - **After.**
   - Local `make repo-test`: 1661 tests in 178 s, OK (+239 tests, +12 s, about
     7%).
-  - Hosted: recorded below from this PR's run.
+  - Required check at this PR's head `ca33616` (job 148018658024):
+    - `make test`: 1661 tests in 125.0 s, OK (skipped=10);
+    - the job: 2 min 33 s (03:22:20Z to 03:24:53Z).
+  - That is +29.5 s on `make test` and +31 s on the job.
+  - The job's own log lists every module's tests:
 
-All five fit easily: together they add about 10.5 s locally.
+    | Module | Tests that ran |
+    |---|---|
+    | `test_pr_expense_guard` | 156 |
+    | `test_pr_expense_guard_audit` | 17 |
+    | `test_pr_expense_guard_node` | 19 |
+    | `test_render_publication` | 13 |
+    | `test_org_nightly_dispatch` | 32 |
+
+  - The cost judge still bounds the phase (`BOUNDED_FAST`).
+
+The job's limit is `timeout-minutes: 30` (`.github/workflows/org-ci.yml`,
+analyze job). At 2 min 33 s, all five fit.
+
+## Combined proof with core#480 (CTO ANSWER M-CI-058)
+
+core#480 (B3, head `5b24d7d`) also edits `Repo.mk` `REPO_TEST_MODULES` and
+`tests/repo_execution/test_core_self_hosting.py`. Its hunk is
+mid-list, after `test_org_ci_codeql_job.py`. This PR's hunks are elsewhere in
+both files.
+
+- `git merge-tree --write-tree ca33616 5b24d7d` is clean (tree `076408d4`).
+- I committed the same merge locally on a throwaway branch (never pushed;
+  merge commit `f3bb9ce8`, tree `076408d4`). On it:
+
+  ```
+  tests/workflows/test_self_ci_gating.py::UnitTestsJobTests::test_every_discovered_module_is_classified_once PASSED
+  tests/repo_execution/test_core_self_hosting.py::RequiredAuditCollectionTests::test_every_fast_path_is_a_literal_repo_test_module PASSED
+  tests/repo_execution/test_core_self_hosting.py::RequiredAuditCollectionTests::test_make_test_invokes_every_fast_path PASSED
+  combined make repo-test: rc=0 170s
+  Ran 1665 tests in 168.684s
+  OK (skipped=7)
+  ```
+
+Core is make-v1 and has no `repo-test-fast`. `repo-test`, the phase `make
+test` runs in the required check, is the equivalent proof. Either merge order
+works. The other open overlap, #463, also merges cleanly with this head
+(`55fa7eb`).
 
 ## Ready-check evidence
 
@@ -116,15 +156,15 @@ All five fit easily: together they add about 10.5 s locally.
 
 ## Hosted receipt
 
-A local PASS is not a hosted receipt. The required check's time after the
-change, and ready-check's output on #467 after the merge of `main`, are
-UNKNOWN until those runs exist.
+A local PASS is not a hosted receipt. The required check's hosted time is
+recorded above. ready-check's output on #467 after `main` is merged into it
+stays UNKNOWN until this PR is on `main` and that merge has run.
 
-## Open question
+## Decision on the policy reader
 
 The merge policy reads only `REPO_TEST_FAST_PATHS` (and
 `governance-self-check`, and `repo-test-fast` `node --test` lines). It cannot
-see a make-v1 repository's `REPO_TEST_MODULES`. This lane makes Core declare
-the name the policy reads, and guards that declaration. Teaching
-`merge_policy` to read `REPO_TEST_MODULES` is a Cursor-Governance change,
-raised to the CTO rather than made here.
+see a make-v1 repository's `REPO_TEST_MODULES`. CTO ANSWER M-CI-058 (approved
+by the master, M-CI-015) rules that collection goes only through
+`REPO_TEST_FAST_PATHS`, never through an allowlist. So Core declares that name
+and guards the declaration, and the merge policy is not changed.
