@@ -70,6 +70,7 @@ REPO_TEST_MODULES := \
 	tests/repo_execution/test_legacy_v1.py \
 	tests/repo_execution/test_repo_mk.py \
 	tests/repo_execution/test_stamp.py \
+	tests/repo_execution/test_format_exclude.py \
 	tests/settings_engine/test_settings_requirements.py \
 	tests/workflows/test_org_ci_security_checks.py \
 	tests/workflows/test_org_ci_hygiene_checks.py \

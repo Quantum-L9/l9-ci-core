@@ -28,8 +28,10 @@ from typing import Any
 from .contract import ContractError
 from .stamp import (
     CORE_REPOSITORY,
+    declared_format_exclude,
     inherited_paths,
     load_stamp_record,
+    render_declared,
     render_file,
 )
 
@@ -84,9 +86,15 @@ def resolve(root: pathlib.Path) -> Resolution | None:
     inherited = inherited_paths(record)
     if not inherited:
         return None
+    exclude = declared_format_exclude(root.resolve())
     return Resolution(
         profile=record["profile"],
-        files={relative: render_file(relative) for relative in inherited},
+        files={
+            relative: render_declared(relative, exclude)
+            if exclude
+            else render_file(relative)
+            for relative in inherited
+        },
     )
 
 
