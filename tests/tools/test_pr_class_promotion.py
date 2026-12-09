@@ -439,5 +439,67 @@ class CoreConfigurationGateTests(unittest.TestCase):
         self.assertEqual(len(refusals), len(names))
 
 
+class CiFr01AuditReceiptPathConfinementTests(unittest.TestCase):
+    """CI-FR01 audit of #476 (CTO AUDIT M-CI-065, master M-CI-018).
+
+    #476 accepts a dot-led repository name (``Quantum-L9/.github``) as a
+    receipt path. These are the negative criteria that relaxation must not
+    break: every traversal stays refused, and every name that is accepted
+    resolves to a file directly inside ``receipts/<owner>/``.
+    Auditor-contributed; do not weaken or skip.
+    """
+
+    RECEIPTS = Path("receipts")
+
+    def test_traversal_and_malformed_names_stay_refused(self) -> None:
+        refused = (
+            # parent and current-directory components
+            "..",
+            "../x",
+            "x/..",
+            "a/../b",
+            "./b",
+            "a/.",
+            # an owner made only of dots, and a dot-led owner
+            ".../x",
+            ".a/b",
+            # absolute paths and empty components
+            "/etc/passwd",
+            "/a/b",
+            "a//b",
+            "//a",
+            # more than owner/name, separators and control characters
+            "a/b/c",
+            "a\\..\\b",
+            "a/b\n..",
+            "a/b\n",
+            "",
+            "a",
+        )
+        for name in refused:
+            with self.subTest(name=name), self.assertRaises(promotion.PromotionError):
+                promotion.receipt_path(name, self.RECEIPTS)
+
+    def test_every_accepted_name_stays_inside_its_owner_directory(self) -> None:
+        accepted = (
+            "Quantum-L9/.github",
+            "a/.b",
+            "a/..b",
+            "a/b..",
+            "a/...",
+            "a/b.",
+            "a/-",
+            "Quantum-L9/l9-ci-core",
+        )
+        root = self.RECEIPTS.resolve()
+        for name in accepted:
+            with self.subTest(name=name):
+                owner = name.split("/", 1)[0]
+                path = promotion.receipt_path(name, self.RECEIPTS).resolve()
+                self.assertEqual(root / owner, path.parent)
+                self.assertTrue(path.name.endswith(".json"))
+                self.assertNotIn("/", path.name)
+
+
 if __name__ == "__main__":
     unittest.main()
