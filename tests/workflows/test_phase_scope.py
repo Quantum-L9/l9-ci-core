@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -112,6 +115,12 @@ EXPECTED_WORKFLOWS = {
     # docs/nightly-deep-consumer-contract.md "Opening apply"). It never runs a suite itself. The retired stem nightly
     # stays rejected.
     "org-nightly-dispatch.yml",
+    # Resolver feedback for a failed nightly findings sink run
+    # (docs/specs/CORE-FEEDBACK-TRIGGER-WRITE.md): workflow_run on
+    # nightly-sink.yml, failure only, calls the Resolver's reusable
+    # resolver-feedback.yml. Core-only; no workflow_call trigger, never a
+    # required check.
+    "core-nightly-feedback.yml",
 }
 
 
@@ -167,6 +176,89 @@ class PhaseScopeTests(unittest.TestCase):
             path.name for path in (ROOT / ".github/actions").iterdir() if path.is_dir()
         }
         self.assertTrue(required.issubset(actual))
+
+
+# CORE-FEEDBACK-TRIGGER-WRITE (docs/specs/CORE-FEEDBACK-TRIGGER-WRITE.md): the
+# listener fires only on a completed "Nightly findings sink (Core)" run, calls
+# the Resolver's reusable feedback workflow only when that run failed, holds
+# exactly contents: read and actions: read, pins the Resolver workflow to a
+# full commit SHA and passes the two feedback secrets by name. It has no
+# workflow_call, so no consumer can call it.
+LISTENER = WORKFLOWS / "core-nightly-feedback.yml"
+SINK = WORKFLOWS / "nightly-sink.yml"
+SINK_NAME = "Nightly findings sink (Core)"
+RESOLVER_WORKFLOW = (
+    "Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml"
+)
+RESOLVER_SHA = "989def385b1a49e450163bec87627a2c962ea705"
+FAILURE_GATE = "github.event.workflow_run.conclusion == 'failure'"
+SECRETS = ("L9_FEEDBACK_TOKEN", "L9_FEEDBACK_PSEUDONYM_KEY")
+
+
+def load(path: Path) -> dict[object, object]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict), path
+    return data
+
+
+def triggers(workflow: dict[object, object]) -> dict[str, object]:
+    # PyYAML reads the bare key `on` as the boolean True.
+    found = workflow.get(True, workflow.get("on"))
+    assert isinstance(found, dict)
+    return found
+
+
+class CoreNightlyFeedbackTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.assertTrue(LISTENER.is_file(), f"{LISTENER.relative_to(ROOT)} is missing")
+        self.workflow = load(LISTENER)
+        jobs = self.workflow["jobs"]
+        assert isinstance(jobs, dict)
+        self.assertEqual(["feedback"], list(jobs))
+        self.job = jobs["feedback"]
+        assert isinstance(self.job, dict)
+
+    def test_triggers_only_on_completed_nightly_sink_runs(self) -> None:
+        self.assertEqual(
+            {"workflow_run": {"workflows": [SINK_NAME], "types": ["completed"]}},
+            triggers(self.workflow),
+        )
+
+    def test_trigger_name_matches_the_nightly_sink_workflow_name(self) -> None:
+        self.assertEqual(SINK_NAME, load(SINK)["name"])
+
+    def test_calls_resolver_only_on_failure(self) -> None:
+        self.assertEqual(FAILURE_GATE, self.job["if"])
+
+    def test_permissions_are_exactly_contents_and_actions_read(self) -> None:
+        self.assertEqual(
+            {"contents": "read", "actions": "read"}, self.workflow["permissions"]
+        )
+        self.assertNotIn("permissions", self.job)
+
+    def test_resolver_workflow_is_pinned_to_the_full_sha(self) -> None:
+        uses = self.job["uses"]
+        self.assertEqual(f"{RESOLVER_WORKFLOW}@{RESOLVER_SHA}", uses)
+        self.assertRegex(uses, re.compile(r"@[0-9a-f]{40}$"))
+
+    def test_inputs_bind_the_triggering_run(self) -> None:
+        self.assertEqual(
+            {
+                "run-id": "${{ github.event.workflow_run.id }}",
+                "attempt-number": "${{ github.event.workflow_run.run_attempt }}",
+            },
+            self.job["with"],
+        )
+
+    def test_secrets_are_passed_explicitly_by_name(self) -> None:
+        self.assertEqual(
+            {name: f"${{{{ secrets.{name} }}}}" for name in SECRETS},
+            self.job["secrets"],
+        )
+
+    def test_listener_is_not_callable_by_consumers(self) -> None:
+        self.assertNotIn("workflow_call", triggers(self.workflow))
+        self.assertNotIn("workflow_dispatch", triggers(self.workflow))
 
 
 if __name__ == "__main__":
