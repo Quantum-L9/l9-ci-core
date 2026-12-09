@@ -1017,11 +1017,18 @@ def render(
         for repository in sorted(set(repositories) | set(counts))
     ]
     if folded_runs:
-        lines += [
-            "",
+        folded_note = (
             f"_{folded_runs} run(s) are folded into the snapshot's "
-            "per-repository aggregate: counted above, not listed below._",
-        ]
+            "per-repository aggregate: counted above, not listed below."
+        )
+        if summary:
+            # ``bounded`` builds the job-summary detail from every run this
+            # scan read, folded or not, so this claim holds (AC-TASK-001-AUDIT).
+            folded_note += (
+                " Every run this scan read, folded or not, is listed with its "
+                "url and reasons in this scan's job summary."
+            )
+        lines += ["", folded_note + "_"]
     run_lines = _run_table(records)
     tail = (
         "<!-- l9-shadow-snapshot "
@@ -1053,6 +1060,8 @@ def bounded(
     now: str,
     run_url: str,
     repositories: Sequence[str],
+    *,
+    read: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[str, str, dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """(body, detail, aggregate, window): the report, folding runs until it fits.
 
@@ -1062,10 +1071,18 @@ def bounded(
     the caller to write to the job summary, the durable named place the body
     names. When no run is left and the body still does not fit, the counter
     fails rather than drop a run.
+
+    ``read`` is every run this scan held a per-run record for, before ``fold``
+    moved the ones older than ``RETAIN_DAYS`` into the aggregate. A run first
+    read on a recovery scan can be folded at once, so ``detail`` lists ``read``
+    and the window together: a run read this scan is never missing from it.
     """
 
     floor = (_utc(now) - OVERLAP).strftime(UTC_FORMAT)
-    detail = "\n".join(_run_table(window))
+    listed: dict[tuple[str, int], Mapping[str, Any]] = {}
+    for record in [*(read or ()), *window]:
+        listed[(str(record["repository"]), int(record["run"]))] = record
+    detail = "\n".join(_run_table(list(listed.values())))
     aggregate: dict[str, dict[str, Any]] = {r: dict(a) for r, a in folded.items()}
     kept: list[dict[str, Any]] = [dict(r) for r in window]
     while True:
@@ -1176,8 +1193,14 @@ def run(
         through = int(aggregate.get("through", 0))
         recent = aggregate.get("recent", [])
         kept += collect(read, read_log, repository, start, known, through, recent)
+    # Every run this scan holds a record for, before RETAIN_DAYS folds any: a
+    # run first read on a recovery scan may fold at once, and its url and
+    # reasons must still reach the job summary (AC-TASK-001-AUDIT).
+    read = [dict(r) for r in kept]
     folded, kept = fold(folded, kept, now)
-    body, detail, folded, kept = bounded(folded, kept, now, run_url, repositories)
+    body, detail, folded, kept = bounded(
+        folded, kept, now, run_url, repositories, read=read
+    )
     # Checkpoint the scan point before the full report: if the full-report post
     # fails, the snapshot (and with it every run already read) is still durable,
     # so the next run does not re-read those runs' job logs.

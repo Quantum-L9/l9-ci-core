@@ -120,3 +120,64 @@ fits. See "The change" above.
 - `OverflowAndResumeTests.test_a_run_at_overflow_volume_posts_and_the_next_run_does_not_reread`
 - `OverflowAndResumeTests.test_a_v2_and_a_v3_snapshot_still_load`
 - `OverflowAndResumeTests.test_overflow_keeps_each_verdicts_reasons_in_the_named_durable_place`
+
+## B11 remediation
+
+Brief-SHA256: 7e51ea914717da4d3a7642a19b3928d2ade435328f4413d18f1b29aca549c190
+Brief: B11-SHADOW-466 (CI-FR01, CTO ASSIGN M-CI-028). The digest is the sha256 of the
+brief text as dispatched, from `Brief-Kind: builder` through its last PUBLISH bullet,
+UTF-8, LF line endings, one trailing newline, with the relay's `&lt;`/`&gt;` read as
+`<`/`>` (the convention of `docs/campaigns/ci-fr01/REAUDIT-466.md`).
+Lane spec: `docs/campaigns/ci-fr01/REAUDIT-466.md` (core#478).
+
+**Finding F1** (auditor `session_0144YsS13aLwZPDPVUf2n7eq`, AUDIT FAIL at `df0c535`): a
+run first read on a recovery scan loses its url and reasons. When the last posted scan
+is older than `RETAIN_DAYS`, `run()` re-reads from `scanned - OVERLAP`, then
+`fold(folded, kept, now)` moves every newly read run older than `RETAIN_DAYS` into the
+count-only aggregate before `bounded()` built `detail` from the window that was left.
+Those runs were written to neither the issue body, the snapshot `runs` nor the job
+summary, while the overflow note claimed the job summary lists every run this scan read.
+
+**True cause:** `detail` was computed from the post-fold window, not from the runs the
+scan read.
+
+**The fix** (`tools/shadow_mismatch.py`):
+
+- `run()` keeps `read`, every run this scan holds a per-run record for, taken before the
+  `RETAIN_DAYS` fold, and passes it to `bounded(..., read=read)`.
+- `bounded()` builds `detail`, the job-summary run table (the durable, named place),
+  from `read` and the window together, keyed by repository and run id. Every run read in
+  this scan keeps its url and reasons there, folded or not.
+- `render(..., summary=True)` now names that place when runs are folded ("Every run this
+  scan read, folded or not, is listed with its url and reasons in this scan's job
+  summary."). The overflow note's claim, unchanged, is now true. Without `summary` (no
+  job-summary detail), render() claims nothing about the job summary.
+- `ISSUE_BODY_LIMIT`, `OVERLAP` and `RETAIN_DAYS` are unchanged; no workflow is edited.
+  The issue body and snapshot are unchanged: the fix adds runs only to the job-summary
+  detail, which `main()` already writes to `GITHUB_STEP_SUMMARY`.
+
+**Acceptance (verbatim from the campaign source):**
+
+- AC-TASK-001:
+
+  > Run cost bounded by new runs; progress survives a failed post; body fits at 3x the overflowing volume with exact tallies; v2/v3 snapshots load; no evidence dropped; no limits raised; no workflow edit.
+
+- AC-TASK-001-AUDIT:
+
+  > AUDIT FINDING TO FIX (auditor, #458@0862eb7): when the snapshot overflows, no run's evidence may be dropped. The compact run encoding must keep each run's reasons (the only record of why a run is a mismatch, unknown or fallback) and its url; if they cannot fit the issue body, they must be written to a durable, named place that the rendered body names (the job summary output this tool already writes is acceptable if every run's reasons appear there), and render() must not claim 'every run is in the snapshot and the job summary' unless that is true. Add failing-first tests at overflow volume (more than 400 runs) proving that a mismatch run, an unknown run and a fallback run each keep their reasons in the named durable place.
+
+**Evidence:**
+
+- The auditor's test file is unmodified: `tests/tools/test_shadow_mismatch.py` sha256
+  `d231a5d75ce245e072a5d39a0a81a3f416d4a6d5735128698946579db16a3949` (the verdict's).
+- Before the fix (tree `df0c535`): `python3 -m unittest tests.tools.test_shadow_mismatch`
+  ran 69 tests, `FAILED (failures=4)`: exactly the four
+  `CiFr01AuditRecoveryEvidenceTests` subtests (mismatch and unknown, in
+  `test_a_run_first_read_on_recovery_keeps_url_and_reasons` and
+  `test_overflow_on_recovery_lists_every_run_read_in_the_job_summary`).
+- After the fix, same command: 69 tests, `OK`. All four subtests pass, and the 67
+  existing tests stay green.
+- `ruff check tools/shadow_mismatch.py` and `ruff format --check` (ruff 0.16.9): clean.
+- `Analyze (central Core)` and `Repository contract` at `df0c535` failed only on those
+  four subtests (`Ran 1424 tests ... FAILED (failures=4, skipped=10)`): in-lane, the same
+  product defect, cleared by this fix.
