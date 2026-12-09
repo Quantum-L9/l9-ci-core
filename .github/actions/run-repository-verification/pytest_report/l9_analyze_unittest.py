@@ -162,8 +162,13 @@ class Reporter:
             pass
 
 
+WRAPPED = "_l9_analyze_wrapped"
+
+
 def _wrap(runner_class: Any, reporter: Reporter) -> None:
     original = runner_class.run
+    if getattr(original, WRAPPED, False):
+        return  # another copy of this hook already reports this runner
 
     def run(self: Any, test: Any) -> Any:
         cases = _cases(test)
@@ -196,6 +201,7 @@ def _wrap(runner_class: Any, reporter: Reporter) -> None:
             pass
         return result
 
+    setattr(run, WRAPPED, True)
     runner_class.run = run
 
 

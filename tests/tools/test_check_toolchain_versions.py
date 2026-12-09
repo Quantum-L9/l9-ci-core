@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import contextlib
+import io
 import json
 import pathlib
 import sys
@@ -341,6 +342,66 @@ class ToolchainConformanceTests(unittest.TestCase):
                     f"`-m {name}` reports a different version than "
                     "importlib.metadata sees in the same interpreter",
                 )
+
+
+class BootstrapCommandTests(unittest.TestCase):
+    """#440: a refusal names the exact command that provisions the gate.
+
+    `make check` runs on whatever interpreter ``PYTHON`` names (python3 by
+    default). Saying only "`make setup`" sent a fresh session to provision the
+    default interpreter, which a PEP 668 system python refuses, and never said
+    to pass the same ``PYTHON`` to both targets.
+    """
+
+    def _refusal(self, *, managed: bool) -> str:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            _write_lock(root, {"ruff": "0.0.1-wrong", "mypy": "0.0.2-wrong"})
+            stderr = io.StringIO()
+            with (
+                _interpreter_reporting({}),
+                unittest.mock.patch.object(
+                    check_toolchain_versions, "externally_managed",
+                    return_value=managed,
+                ),
+                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):  # fmt: skip
+                self.assertEqual(2, main(["--root", str(root)]))
+        return stderr.getvalue()
+
+    def test_a_provisionable_interpreter_is_named_in_both_targets(self) -> None:
+        text = self._refusal(managed=False)
+        self.assertIn(
+            f"make setup PYTHON={sys.executable} && make check PYTHON={sys.executable}",
+            text,
+        )
+
+    def test_an_externally_managed_interpreter_is_sent_to_a_venv(self) -> None:
+        text = self._refusal(managed=True)
+        self.assertIn(
+            f"{sys.executable} -m venv .venv && make setup PYTHON=.venv/bin/python"
+            " && make check PYTHON=.venv/bin/python",
+            text,
+        )
+        self.assertNotIn(f"make setup PYTHON={sys.executable}", text)
+
+    def test_a_marker_in_the_stdlib_makes_an_interpreter_externally_managed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            stdlib = pathlib.Path(temporary)
+            self.assertFalse(
+                check_toolchain_versions.externally_managed(stdlib, in_venv=False)
+            )
+            (stdlib / "EXTERNALLY-MANAGED").write_text("[externally-managed]\n")
+            self.assertTrue(
+                check_toolchain_versions.externally_managed(stdlib, in_venv=False)
+            )
+            # A venv on that interpreter is never managed: pip installs into it.
+            self.assertFalse(
+                check_toolchain_versions.externally_managed(stdlib, in_venv=True)
+            )
 
 
 if __name__ == "__main__":

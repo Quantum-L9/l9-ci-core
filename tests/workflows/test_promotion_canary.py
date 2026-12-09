@@ -820,9 +820,9 @@ class PlanTests(unittest.TestCase):
         with (
             redirect_stdout(out),
             mock.patch.dict("os.environ", {"GITHUB_OUTPUT": ""}),
-            mock.patch.object(pc, "_get", lambda url, token: {"sha": "a" * 40}),
+            mock.patch.object(pc, "ls_remote", return_value="a" * 40),
             # The temporary history has no commit at org-ci.yml's security.yml
-            # pin; the provider is an IO boundary, like _get.
+            # pin; the provider is an IO boundary, like ls_remote.
             mock.patch.object(pc, "git_provider", return_value=security_provider),
         ):
             self.assertEqual(0, pc.main(["--root", tmp, "plan"]))
@@ -899,12 +899,12 @@ class PlanTests(unittest.TestCase):
     def test_the_private_repository_is_resolved_with_the_private_token(self) -> None:
         seen = []
 
-        def fake(url: str, token: str) -> dict[str, str]:
-            seen.append((url.split("/repos/")[1].split("/commits")[0], token))
-            return {"sha": "a" * 40}
+        def fake(repository: str, branch: str, token: str, env: object) -> str:
+            seen.append((repository, token))
+            return "a" * 40
 
         env = {"L9_CANARY_TOKEN": "public", "L9_CANARY_PRIVATE_TOKEN": "private"}
-        with mock.patch.object(pc, "_get", fake):
+        with mock.patch.object(pc, "ls_remote", fake):
             for entry in pc.load_declaration(ROOT):
                 pc.resolve(entry, env)
         tokens = dict(seen)
@@ -1507,6 +1507,146 @@ class UndeclaredDefaultTests(unittest.TestCase):
     @staticmethod
     def canary() -> str:
         return (ROOT / pc.CANARY).read_text(encoding="utf-8")
+
+
+class ResolveTransportTests(unittest.TestCase):
+    """``resolve`` reads a branch head over git, never the REST API.
+
+    Regression for CI-FR01 CANARY-403 (docs/campaigns/ci-fr01/CANARY-403.md):
+    the plan read ``GET /repos/Quantum-L9/l9-ci-sdk/commits/main`` with
+    ``L9_GITHUB_READ_TOKEN``, a shared fine-grained personal token, and got
+    HTTP 403 whenever that user's REST rate limit was spent. ``git
+    ls-remote`` reads the same ref with the same token and permission
+    without drawing on the REST budget.
+    """
+
+    SDK = {"repository": "Quantum-L9/l9-ci-sdk", "branch": "main", "private": True}
+    CORE = {"repository": "Quantum-L9/l9-ci-core", "branch": "main", "private": False}
+    ENV = {"L9_CANARY_TOKEN": "public-tok", "L9_CANARY_PRIVATE_TOKEN": "private-tok"}
+
+    @staticmethod
+    def _basic(token: str) -> str:
+        import base64
+
+        return base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+    def _run(self, entry: dict, stdout: str, returncode: int = 0, stderr: str = ""):
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+        with mock.patch.object(pc.subprocess, "run", fake):
+            leg = pc.resolve(entry, dict(self.ENV))
+        return leg, calls
+
+    def test_the_module_makes_no_rest_call(self) -> None:
+        source = (ROOT / "tools" / "promotion_canary.py").read_text(encoding="utf-8")
+        self.assertNotIn("api.github.com", source)
+        self.assertNotIn("urllib", source)
+
+    def test_the_private_repository_is_read_over_git_with_the_private_token(
+        self,
+    ) -> None:
+        sha = "b" * 40
+        leg, calls = self._run(self.SDK, f"{sha}\trefs/heads/main\n")
+        self.assertEqual(sha, leg["revision"])
+        ((argv, kwargs),) = calls
+        self.assertEqual(
+            [
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "https://github.com/Quantum-L9/l9-ci-sdk.git",
+                "refs/heads/main",
+            ],
+            argv,
+        )
+        env = kwargs["env"]
+        # The token reaches git only as a header, never in argv or a URL.
+        self.assertNotIn("private-tok", " ".join(argv))
+        self.assertNotIn("L9_CANARY_PRIVATE_TOKEN", env)
+        self.assertNotIn("L9_CANARY_TOKEN", env)
+        index = int(env["GIT_CONFIG_COUNT"]) - 1
+        self.assertEqual(
+            "http.https://github.com/.extraheader", env[f"GIT_CONFIG_KEY_{index}"]
+        )
+        self.assertEqual(
+            f"AUTHORIZATION: basic {self._basic('private-tok')}",
+            env[f"GIT_CONFIG_VALUE_{index}"],
+        )
+        self.assertEqual("0", env["GIT_TERMINAL_PROMPT"])
+
+    def test_a_public_repository_is_read_with_the_job_token(self) -> None:
+        _, calls = self._run(self.CORE, f"{'c' * 40}\trefs/heads/main\n")
+        ((argv, kwargs),) = calls
+        env = kwargs["env"]
+        index = int(env["GIT_CONFIG_COUNT"]) - 1
+        self.assertEqual(
+            f"AUTHORIZATION: basic {self._basic('public-tok')}",
+            env[f"GIT_CONFIG_VALUE_{index}"],
+        )
+
+    def test_a_refusal_is_reported_with_the_token_redacted(self) -> None:
+        stderr = (
+            "remote: Write access to repository not granted.\n"
+            f"fatal: unable to access (private-tok {self._basic('private-tok')}): "
+            "The requested URL returned error: 403"
+        )
+        with self.assertRaises(pc.CanaryError) as caught:
+            self._run(self.SDK, "", returncode=128, stderr=stderr)
+        message = str(caught.exception)
+        self.assertIn("cannot resolve Quantum-L9/l9-ci-sdk@main", message)
+        self.assertIn("exited 128", message)
+        self.assertIn("error: 403", message)
+        self.assertNotIn("private-tok", message)
+        self.assertNotIn(self._basic("private-tok"), message)
+
+    def test_only_the_exact_ref_counts(self) -> None:
+        with self.assertRaises(pc.CanaryError):
+            self._run(self.SDK, f"{'d' * 40}\trefs/heads/x/refs/heads/main\n")
+
+    def test_a_branch_with_revision_or_option_syntax_is_refused(self) -> None:
+        for bad in ("-u", "main..x", "main^", "main~1", "a:b", "@{1}", ""):
+            entry = dict(self.SDK, branch=bad)
+            with self.subTest(bad=bad), self.assertRaises(pc.CanaryError):
+                self._run(entry, "")
+
+    def test_a_real_ls_remote_reads_the_branch_head(self) -> None:
+        """End to end through git, with github.com mapped to a local repository."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "Quantum-L9" / "l9-ci-sdk.git"
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": tmp,
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            }
+            subprocess.run(
+                ["git", "init", "-q", "-b", "main", str(repo)], env=env, check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "c"],
+                env=env,
+                check=True,
+            )
+            head = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            env.update(self.ENV)
+            env["GIT_CONFIG_COUNT"] = "1"
+            env["GIT_CONFIG_KEY_0"] = f"url.{Path(tmp).as_uri()}/.insteadOf"
+            env["GIT_CONFIG_VALUE_0"] = "https://github.com/"
+            self.assertEqual(head, pc.resolve(self.SDK, env)["revision"])
+            with self.assertRaises(pc.CanaryError):
+                pc.resolve(dict(self.SDK, branch="absent"), env)
 
 
 class ResolveBaseTests(unittest.TestCase):
