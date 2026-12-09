@@ -292,7 +292,7 @@ jobs:
         # source revision changing. The action ships a hash-locked closure and
         # fails closed on a version it has no lock for. org-ci.yml already
         # installs Semgrep this way; this is the same mechanism, not a second.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           semgrep-version: ${{ inputs.semgrep-version }}
       - name: Run + normalize semgrep (SDK)

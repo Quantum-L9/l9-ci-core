@@ -1,0 +1,13 @@
+{
+  "schema": "l9.cto-grants/v1",
+  "campaign": "ci-core-pec-2026-12",
+  "grants": [],
+  "auditors": [
+    {
+      "session": "session_0144YsS13aLwZPDPVUf2n7eq",
+      "cto_session": "session_0144YsS5SiFVr1pYX4crX3kk",
+      "author": "Claude <noreply@anthropic.com>",
+      "brief_sha256": "0333eed30e89bae95553ec7d1ffd08fb8fbc851b7c9b908b156a8c4dc74293d4"
+    }
+  ]
+}
