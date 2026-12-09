@@ -21,7 +21,7 @@ findings sink run fails.
 1. The workflow triggers only on `workflow_run` of workflow `Nightly findings sink (Core)` (the `name:` of
    `nightly-sink.yml`), `types: [completed]`.
 2. The calling job is gated on `github.event.workflow_run.conclusion == 'failure'`, in conjunction with
-   `github.event.workflow_run.event` being `schedule` or `workflow_dispatch` (auditor finding A-1 on #477:
+   `github.event.workflow_run.event` being `schedule` or `workflow_dispatch` (master ruling FW-M6 on auditor finding A-1, #477; a failed nightly run started by any other event must not fire feedback:
    `workflow_run` matches by workflow name only and the triggered run holds Core's secrets, so a fork pull
    request adding a workflow with the sink's name must not reach the Resolver call; the real sink runs only on
    those two events).
@@ -37,6 +37,10 @@ findings sink run fails.
 7. `CoreNightlyFeedbackTests` (and the auditor's `CoreNightlyFeedbackAuditTests`) in `tests/workflows/test_phase_scope.py` asserts 1–5, that the trigger string
    equals `nightly-sink.yml`'s `name:` (the generated name is coupled), and that the workflow has no
    `workflow_call` or `workflow_dispatch` trigger. They fail without the file and pass with it.
+   `is_sink_event_gate` checks requirement 2: known-good tests pass for the exact gate (either event order,
+   any whitespace); known-bad tests require it to refuse a missing event gate, a single event, another event
+   (`pull_request`, `push`), a top-level `||` that bypasses the conjunction, a dropped failure gate, and a
+   `!=` exclusion in place of the allow-list.
 
 ## Prohibited
 

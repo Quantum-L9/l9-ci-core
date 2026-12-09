@@ -193,6 +193,21 @@ RESOLVER_WORKFLOW = (
 RESOLVER_SHA = "989def385b1a49e450163bec87627a2c962ea705"
 FAILURE_GATE = "github.event.workflow_run.conclusion == 'failure'"
 SECRETS = ("L9_FEEDBACK_TOKEN", "L9_FEEDBACK_PSEUDONYM_KEY")
+# Requirement 2 (master ruling FW-M6): a failed sink run fires feedback only
+# when it was started by `schedule` or `workflow_dispatch`.
+SINK_EVENT_GATES = {
+    f"{FAILURE_GATE} && (github.event.workflow_run.event == '{first}' || "
+    f"github.event.workflow_run.event == '{second}')"
+    for first, second in (
+        ("schedule", "workflow_dispatch"),
+        ("workflow_dispatch", "schedule"),
+    )
+}
+
+
+def is_sink_event_gate(condition: object) -> bool:
+    """True only for the exact requirement-2 gate, whitespace-normalised."""
+    return " ".join(str(condition).split()) in SINK_EVENT_GATES
 
 
 def load(path: Path) -> dict[object, object]:
@@ -230,11 +245,40 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
     def test_calls_resolver_only_on_failed_scheduled_or_dispatched_runs(
         self,
     ) -> None:
-        self.assertEqual(
+        self.assertTrue(is_sink_event_gate(self.job["if"]), self.job["if"])
+
+    def test_gate_check_accepts_the_exact_gate(self) -> None:
+        # Known-good: the requirement-2 gate, either event order, any wrapping.
+        for good in (
             f"{FAILURE_GATE} && (github.event.workflow_run.event == 'schedule' || "
             "github.event.workflow_run.event == 'workflow_dispatch')",
-            " ".join(str(self.job["if"]).split()),
-        )
+            f"{FAILURE_GATE} &&\n  (github.event.workflow_run.event == "
+            "'workflow_dispatch' ||\n  github.event.workflow_run.event == 'schedule')\n",
+        ):
+            with self.subTest(condition=good):
+                self.assertTrue(is_sink_event_gate(good))
+
+    def test_gate_check_refuses_a_missing_or_widened_event_gate(self) -> None:
+        # Known-bad: no event gate, another event allowed, an || that bypasses
+        # the conjunction, or the failure gate dropped.
+        for bad in (
+            FAILURE_GATE,
+            f"{FAILURE_GATE} && github.event.workflow_run.event == 'schedule'",
+            f"{FAILURE_GATE} && (github.event.workflow_run.event == 'schedule' || "
+            "github.event.workflow_run.event == 'pull_request')",
+            f"{FAILURE_GATE} && (github.event.workflow_run.event == 'schedule' || "
+            "github.event.workflow_run.event == 'workflow_dispatch' || "
+            "github.event.workflow_run.event == 'push')",
+            f"{FAILURE_GATE} && github.event.workflow_run.event == 'schedule' || "
+            "github.event.workflow_run.event == 'workflow_dispatch'",
+            f"{FAILURE_GATE} || (github.event.workflow_run.event == 'schedule' || "
+            "github.event.workflow_run.event == 'workflow_dispatch')",
+            "github.event.workflow_run.event == 'schedule' || "
+            "github.event.workflow_run.event == 'workflow_dispatch'",
+            f"{FAILURE_GATE} && (github.event.workflow_run.event != 'pull_request')",
+        ):
+            with self.subTest(condition=bad):
+                self.assertFalse(is_sink_event_gate(bad))
 
     def test_permissions_are_exactly_contents_and_actions_read(self) -> None:
         self.assertEqual(
