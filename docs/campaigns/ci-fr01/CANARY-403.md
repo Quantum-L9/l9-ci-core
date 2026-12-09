@@ -113,3 +113,23 @@ things:
 
 A further test runs a real `git ls-remote` with github.com mapped to a local
 repository, so no network is needed.
+
+## Witness
+
+The fix merged as eededd3a (#474).
+
+- **Exercised witness:** on #474 at 63974a17 (the same code as main), `Plan
+  promotion canary` changed `tools/promotion_canary.py` and so applied. It
+  resolved every declared head over git, including the private
+  `Quantum-L9/l9-ci-sdk@342f80b5`, with `L9_GITHUB_READ_TOKEN`. Plan run:
+  [48204210155 / 147963870514](https://github.com/Quantum-L9/l9-ci-core/actions/runs/48204210155/job/147963870514).
+  `Promotion canary (Core)` passed in the same run:
+  [job 147973811374](https://github.com/Quantum-L9/l9-ci-core/actions/runs/48204210155/job/147973811374).
+- **Post-merge pull request on main (this PR):** this PR changes only this
+  document, which is not a canary path. Its plan therefore stops at "No canary
+  path changed; the canary does not apply." and never calls `resolve()`. Its two
+  canary checks show that the workflow runs on main's code. They do not exercise
+  the 403 path.
+- **Non-vacuous post-merge witness:** a `workflow_dispatch` of
+  `promotion-canary.yml` on main runs `plan --force`, which resolves every leg.
+  It has **NOT RUN**.
