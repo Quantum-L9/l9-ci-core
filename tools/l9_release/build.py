@@ -19,7 +19,7 @@ Adapters:
 
 The make-v1 phases (``setup validate check test``) are a precondition.
 ``--phases run`` executes them in a separate clean clone of the exact commit
-first; Core's release runner always uses it, because org CI never evaluates a
+first, one Make invocation per phase, in order, stopping at the first failure; Core's release runner always uses it, because org CI never evaluates a
 consumer's default-branch commit. ``--phases verified-upstream`` is for a
 caller holding its own green evidence at that exact SHA (for example a manual
 release right after verification). There is no default.
@@ -230,9 +230,26 @@ def build_round(
 def run_phases(
     workspace: pathlib.Path, commit: str, epoch: int, scratch: pathlib.Path
 ) -> None:
+    """Run each make-v1 phase as its own Make invocation, in order, fail-fast.
+
+    One clean clone of the exact commit serves every phase, so what ``setup``
+    establishes (a ``.venv``, installed tools) is what the later phases use.
+    The phases are separate invocations, never ``make setup validate check
+    test``: the make-v1/make-v2 ABI is one invocation per phase, which is how
+    org CI runs it, and Make reads a Makefile once per invocation. A consumer
+    Repo.mk that resolves ``PYTHON :=`` at parse time would otherwise pick the
+    system interpreter before ``setup`` created the venv, and every later
+    phase would run under it. The first failing phase refuses the build;
+    later phases do not run. ``test`` is the full suite in both facades
+    (make-v2's ``test-fast`` is the pull-request selection, never a release
+    gate).
+    """
+
     source = scratch / "phases"
     gitops.clean_clone(workspace, source, commit)
-    _run(["make", *PHASES], source, _environment(epoch), "make-v1 phases")
+    environment = _environment(epoch)
+    for phase in PHASES:
+        _run(["make", phase], source, environment, f"make-v1 phase {phase}")
 
 
 def sums_text(files: dict[str, bytes]) -> str:
