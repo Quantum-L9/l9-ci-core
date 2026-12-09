@@ -27,14 +27,17 @@ import unittest
 
 import yaml
 
-from tools.l9_repo.stamp import (
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from l9_repo.stamp import (  # noqa: E402
     DOCUMENTATION_EXCLUDE,
     PRE_COMMIT_PATH,
     PRESETS_DIR,
     render_file,
 )
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
 ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
 
