@@ -128,9 +128,14 @@ names `verification_python` and `verification_venv`.
 
 Local evidence at the PR head:
 
-- `tests/workflows`, `tests/repo_execution`, `tests/tools/test_pr_test_scope.py`
-  and `tests/test_unittest_collectability.py`: 1514 passed, 1 skipped (a
-  `skipUnless` that main already carries, not this module);
+- after merging main `a1d6b10`: `tests/workflows`, `tests/repo_execution`,
+  `tests/tools`, `tests/actions`, `tests/governance`, `tests/publication`,
+  `tests/settings_engine` and `tests/test_unittest_collectability.py` pass
+  (skips are `skipUnless` guards main already carries, not this module);
+- the two new steps move the compact canary's SDK-revision mirror from line
+  3924 to 4008, so `PIN1_REQUIRED_MIRRORS` in
+  `tests/tools/test_advance_core_action_pins.py` names the new line (3952 in the
+  expanded canary; the old comment's 3766 was already stale);
 - the new module under `python -m unittest` (the required check's runner):
   9 tests OK;
 - `tools/promotion_canary.py render --check` matches;
