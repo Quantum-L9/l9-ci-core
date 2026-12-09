@@ -154,7 +154,6 @@ jobs:
             tests/provisioning/test_sdk_source_validation.py
             tests/publication/test_publication_boundary.py
             tests/publication/test_publish_check.py
-            tests/publication/test_render_publication.py
             tests/release/test_control_plane_attestation.py
             tests/release/test_release_contract.py
             tests/release/test_release_writers.py
@@ -175,7 +174,6 @@ jobs:
             tests/workflows/test_org_ci_event_resolution.py
             tests/workflows/test_org_ci_runtime_environment.py
             tests/workflows/test_org_ci_toolchain_steps.py
-            tests/workflows/test_org_nightly_dispatch.py
             tests/workflows/test_org_policy_pin.py
             tests/workflows/test_org_repository_verification.py
             tests/workflows/test_org_runtime_contract.py
@@ -184,9 +182,6 @@ jobs:
             tests/workflows/test_phase_3_workflows.py
             tests/workflows/test_phase_4_workflows.py
             tests/workflows/test_phase_scope.py
-            tests/workflows/test_pr_expense_guard.py
-            tests/workflows/test_pr_expense_guard_audit.py
-            tests/workflows/test_pr_expense_guard_node.py
             tests/workflows/test_private_sdk_read_token.py
             tests/workflows/test_promotion_canary.py
             tests/workflows/test_registry_required_mode.py

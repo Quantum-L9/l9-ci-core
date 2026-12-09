@@ -48,6 +48,22 @@ repo-check: ## Toolchain conformance, ruff check, ruff format --check, mypy
 	@$(PYTHON) -m ruff format --check .
 	@$(PYTHON) -m mypy
 
+# Auditor and security regression modules that must run in the required check
+# (.l9/org-runtime-contract.yaml entrypoint.required_check.name; it runs
+# `make test`, so repo-test below). The merge
+# policy's ready-check reads this name in Repo.mk to decide that an audit test
+# is collected by a required check (AUDIT_TEST_UNCOLLECTED). Core has no
+# repo-test-fast target: every entry here is also listed literally in
+# REPO_TEST_MODULES, which is what actually runs them, and
+# tests/repo_execution/test_repo_mk.py fails if one is not. Keep entries literal
+# files; never remove one to save time.
+REPO_TEST_FAST_PATHS := \
+	tests/workflows/test_pr_expense_guard.py \
+	tests/workflows/test_pr_expense_guard_audit.py \
+	tests/workflows/test_pr_expense_guard_node.py \
+	tests/publication/test_render_publication.py \
+	tests/workflows/test_org_nightly_dispatch.py
+
 # Explicit PR subset from the frozen census. Not unittest discover. The recipe
 # fails if any listed path is missing or if collection is zero. The full suite
 # is the Core-local test-deep target.
@@ -115,7 +131,12 @@ REPO_TEST_MODULES := \
 	tests/actions/test_resolve_service_tier.py \
 	tests/tools/test_audit_replay.py \
 	tests/repo_execution/test_service_tier_leaf.py \
-	tests/tools/test_pr_class_promotion.py
+	tests/tools/test_pr_class_promotion.py \
+	tests/workflows/test_pr_expense_guard.py \
+	tests/workflows/test_pr_expense_guard_audit.py \
+	tests/workflows/test_pr_expense_guard_node.py \
+	tests/publication/test_render_publication.py \
+	tests/workflows/test_org_nightly_dispatch.py
 
 # The interpreter command that runs the subset. self-ci.yml's Repository
 # contract job sets it to `python -m coverage run --parallel-mode -m unittest`
