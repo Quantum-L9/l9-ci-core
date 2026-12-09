@@ -5,7 +5,7 @@
   "sources": [
     {
       "path": ".github/actions/install-consumer-ci/toolchain-lock.json",
-      "sha256": "sha256:ef38f6b4333b9e1428823fd066f533f8e9a3d474f743fb78bf4b1249dc63f181"
+      "sha256": "sha256:e4b40cd5bc2f0128d90692f7a94da311866f0898a00ec4d852b4bc2d5010dcae"
     },
     {
       "path": ".github/actions/install-consumer-ci/core-owned-tools.json",
@@ -233,7 +233,7 @@
     },
     {
       "name": "semgrep",
-      "version": "1.186.0",
+      "version": "1.188.0",
       "configs": [],
       "profiles": [],
       "pre_commit_hook_profiles": [],
