@@ -88,6 +88,7 @@ REPO_TEST_MODULES = (
     "tests/workflows/test_central_semgrep_required_instances.py",
     "tests/workflows/test_org_ci_biome_job.py",
     "tests/workflows/test_org_ci_codeql_job.py",
+    "tests/workflows/test_org_ci_codeql_dependabot.py",
     "tests/workflows/test_org_ci_actionlint_job.py",
     "tests/workflows/test_pr_class.py",
     "tests/workflows/test_pr_class_readers.py",
@@ -212,6 +213,59 @@ class CoreConsumerTests(unittest.TestCase):
         spec.loader.exec_module(bridge)
         document = bridge.load_contract(ROOT / ".l9/repo-workflow.json")
         self.assertEqual("v2", bridge.classify_contract(document))
+
+
+def _make_list(text: str, name: str) -> list[str]:
+    """The literal words of every ``name :=``/``+=``/``=`` assignment in Repo.mk."""
+
+    lines = text.splitlines()
+    words: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        head, separator, chunk = line.partition("=")
+        if not separator or head.rstrip(":+ \t") != name:
+            continue
+        while chunk.rstrip().endswith("\\") and index < len(lines):
+            chunk = chunk.rstrip()[:-1] + " " + lines[index]
+            index += 1
+        words += chunk.rstrip("\\").split()
+    return words
+
+
+class RequiredAuditCollectionTests(unittest.TestCase):
+    """``REPO_TEST_FAST_PATHS`` names only modules the required check runs.
+
+    The merge policy's ready-check reads ``REPO_TEST_FAST_PATHS`` in Repo.mk as
+    "collected by a required check" (AUDIT_TEST_UNCOLLECTED). Core has no
+    repo-test-fast target; its required check runs ``make test`` (repo-test over
+    ``REPO_TEST_MODULES``). So the declaration is true only while every entry is
+    a literal, existing module that ``make test`` really invokes.
+    """
+
+    def test_every_fast_path_is_a_literal_repo_test_module(self) -> None:
+        text = REPO_MK.read_text(encoding="utf-8")
+        fast = _make_list(text, "REPO_TEST_FAST_PATHS")
+        modules = _make_list(text, "REPO_TEST_MODULES")
+        self.assertTrue(fast, "REPO_TEST_FAST_PATHS is empty or unreadable")
+        self.assertEqual(len(fast), len(set(fast)), "duplicate REPO_TEST_FAST_PATHS")
+        for path in fast:
+            with self.subTest(path=path):
+                self.assertNotRegex(path, r"[$*?\[\]{}@]", "entries must be literal")
+                self.assertRegex(path, r"^tests/.+/test_[^/]+\.py$")
+                self.assertTrue((ROOT / path).is_file(), f"{path} does not exist")
+                self.assertIn(path, modules, "the required check would not run it")
+
+    @unittest.skipUnless(shutil.which("make"), "GNU make is not installed")
+    def test_make_test_invokes_every_fast_path(self) -> None:
+        text = REPO_MK.read_text(encoding="utf-8")
+        result = make(ROOT, "-n", "test")
+        self.assertEqual(0, result.returncode, result.stderr)
+        invoked = result.stdout.split()
+        for path in _make_list(text, "REPO_TEST_FAST_PATHS"):
+            with self.subTest(path=path):
+                self.assertIn(path, invoked)
 
 
 if __name__ == "__main__":
