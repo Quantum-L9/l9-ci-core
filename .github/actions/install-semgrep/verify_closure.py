@@ -20,10 +20,12 @@ An override exists only to move a dependency to a patched release that an
 upstream package's metadata does not yet allow (Semgrep pins ``mcp==X``); the
 lock names it so the exception is reviewable, never silent.
 
-    python verify_closure.py LOCK
+    python verify_closure.py VERSION
 
-Exit 0 when the closure holds; 1 with one ``install-semgrep:`` line per
-violation otherwise. ``lock_semgrep.py`` runs the same ``check`` against the
+``VERSION`` is the exact Semgrep x.y.z; the lock is this action's own
+``locks/semgrep-VERSION.txt``, never a caller-chosen path. Exit 0 when the
+closure holds; 1 with one ``install-semgrep:`` line per violation; 2 on an
+invalid invocation. ``lock_semgrep.py`` runs the same ``check`` against the
 downloaded wheels' metadata before it writes a lock.
 """
 
@@ -32,7 +34,7 @@ from __future__ import annotations
 import importlib.metadata
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 # pip's own vendored `packaging`: pip is present wherever this runs (install.sh
@@ -43,10 +45,13 @@ from pip._vendor.packaging.markers import default_environment
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.version import Version
 
+LOCKS = Path(__file__).resolve().parent / "locks"
+VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+) \\$")
 OVERRIDE = re.compile(r"^# override: ([a-z0-9][a-z0-9-]*)==(\S+)$")
 
 Dists = Mapping[str, tuple[str, Sequence[str]]]
+Installed = Callable[[Sequence[str]], dict[str, tuple[str, list[str]]]]
 
 
 def canonical(name: str) -> str:
@@ -67,6 +72,40 @@ def parse_lock(text: str) -> tuple[dict[str, str], dict[str, str]]:
     return pins, overrides
 
 
+def _pinning_errors(
+    pins: Mapping[str, str], overrides: Mapping[str, str], dists: Dists
+) -> list[str]:
+    """Overrides name their locked version; every pin is installed as locked."""
+    errors = [
+        f"override {name}=={version} is not the version the lock pins"
+        for name, version in sorted(overrides.items())
+        if pins.get(name) != version
+    ]
+    for name, version in sorted(pins.items()):
+        if name not in dists:
+            errors.append(f"{name}=={version} is locked but not installed")
+        elif Version(dists[name][0]) != Version(version):
+            installed = dists[name][0]
+            errors.append(
+                f"{name} is installed at {installed}, the lock pins {version}"
+            )
+    return errors
+
+
+def _applies(
+    requirement: Requirement, extra: str, environment: Mapping[str, str]
+) -> bool:
+    """True when ``requirement`` belongs to the pass for ``extra`` (``""`` = base)."""
+    marker = requirement.marker
+    if marker is None:
+        return not extra
+    if not marker.evaluate({**environment, "extra": extra}):
+        return False
+    # In an extra's pass, a requirement that also holds without the extra is a
+    # base requirement, already checked in the base pass.
+    return not extra or not marker.evaluate({**environment, "extra": ""})
+
+
 def check(
     pins: Mapping[str, str],
     overrides: Mapping[str, str],
@@ -74,19 +113,7 @@ def check(
     environment: Mapping[str, str],
 ) -> list[str]:
     """Return every violation of the closure rules in the module docstring."""
-    errors: list[str] = []
-    for name, version in sorted(overrides.items()):
-        if pins.get(name) != version:
-            errors.append(
-                f"override {name}=={version} is not the version the lock pins"
-            )
-    for name, version in sorted(pins.items()):
-        if name not in dists:
-            errors.append(f"{name}=={version} is locked but not installed")
-        elif Version(dists[name][0]) != Version(version):
-            errors.append(
-                f"{name} is installed at {dists[name][0]}, the lock pins {version}"
-            )
+    errors = _pinning_errors(pins, overrides, dists)
     used: set[str] = set()
     todo = [(name, "") for name in sorted(pins) if name in dists]
     seen: set[tuple[str, str]] = set()
@@ -97,35 +124,30 @@ def check(
         seen.add((name, extra))
         for raw in dists[name][1]:
             requirement = Requirement(raw)
-            marker = requirement.marker
-            if marker is not None:
-                if not marker.evaluate({**environment, "extra": extra}):
-                    continue
-                if extra and marker.evaluate({**environment, "extra": ""}):
-                    continue  # a base requirement, already checked with extra ""
-            elif extra:
+            if not _applies(requirement, extra, environment):
                 continue
             dependency = canonical(requirement.name)
             where = f"{name}{f'[{extra}]' if extra else ''} requires {requirement}"
             if dependency not in pins:
                 errors.append(f"{where}, which the lock does not pin")
-                continue
-            if dependency not in dists:
-                continue  # reported above as locked but not installed
-            installed = dists[dependency][0]
-            if not requirement.specifier.contains(installed, prereleases=True):
-                if dependency in overrides:
+            elif dependency in dists:
+                installed = dists[dependency][0]
+                if requirement.specifier.contains(installed, prereleases=True):
+                    pass
+                elif dependency in overrides:
                     used.add(dependency)
                 else:
                     errors.append(
                         f"{where}, but the lock pins {dependency}=={installed}"
                     )
-            todo.extend((dependency, canonical(e)) for e in sorted(requirement.extras))
-    for name in sorted(set(overrides) - used):
-        errors.append(
-            f"override {name}=={overrides[name]} is stale: no locked requirement conflicts "
-            "with it, so the lock must not declare it"
-        )
+                todo.extend(
+                    (dependency, canonical(e)) for e in sorted(requirement.extras)
+                )
+    errors.extend(
+        f"override {name}=={overrides[name]} is stale: no locked requirement "
+        "conflicts with it, so the lock must not declare it"
+        for name in sorted(set(overrides) - used)
+    )
     return errors
 
 
@@ -141,23 +163,38 @@ def installed(names: Sequence[str]) -> dict[str, tuple[str, list[str]]]:
     return found
 
 
-def main(argv: Sequence[str]) -> int:
-    if len(argv) != 2:
-        print("usage: verify_closure.py LOCK", file=sys.stderr)
-        return 2
-    pins, overrides = parse_lock(Path(argv[1]).read_text(encoding="utf-8"))
+def verify_text(text: str, inventory: Installed | None = None) -> list[str]:
+    """Violations of a lock's text against the packages ``inventory`` reports.
+
+    ``inventory`` defaults to this interpreter's installed packages.
+    """
+    pins, overrides = parse_lock(text)
     if "semgrep" not in pins:
-        print("install-semgrep: the lock pins no semgrep", file=sys.stderr)
-        return 1
+        return ["the lock pins no semgrep"]
     environment = {str(k): str(v) for k, v in default_environment().items()}
-    errors = check(pins, overrides, installed(sorted(pins)), environment)
+    found = (inventory or installed)(sorted(pins))
+    return check(pins, overrides, found, environment)
+
+
+def main(argv: Sequence[str]) -> int:
+    if len(argv) != 2 or not VERSION.match(argv[1]):
+        print("usage: verify_closure.py <exact x.y.z Semgrep version>", file=sys.stderr)
+        return 2
+    lock = LOCKS / f"semgrep-{argv[1]}.txt"
+    if not lock.is_file():
+        print(f"install-semgrep: no lock at locks/{lock.name}", file=sys.stderr)
+        return 2
+    text = lock.read_text(encoding="utf-8")
+    errors = verify_text(text)
     for error in errors:
         print(f"install-semgrep: closure: {error}", file=sys.stderr)
     if errors:
         return 1
+    pins, overrides = parse_lock(text)
     declared = ", ".join(f"{n}=={v}" for n, v in sorted(overrides.items())) or "none"
     print(
-        f"install-semgrep: closure verified ({len(pins)} locked packages; overrides: {declared})"
+        f"install-semgrep: closure verified ({len(pins)} locked packages; "
+        f"overrides: {declared})"
     )
     return 0
 

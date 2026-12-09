@@ -21,7 +21,7 @@ are never listed.
 that Semgrep's own metadata does not allow yet, e.g. a patched ``mcp`` while
 Semgrep pins ``mcp==1.29.0``. pip has no override, so with overrides the
 closure is resolved by ``uv pip compile --override`` for the same runner class
-(``--uv``, default ``uv`` on PATH), and each resolved pin is then downloaded
+(``uv`` from PATH), and each resolved pin is then downloaded
 with ``pip download --no-deps`` and checked against PyPI's digests exactly as
 above. The lock declares every override (``# override: name==version``);
 ``install.sh`` installs with ``--no-deps`` and ``verify_closure.py`` accepts
@@ -41,6 +41,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -59,8 +60,8 @@ PLATFORMS = (
     "manylinux2014_x86_64",
 )
 DEFAULT_PIP = "26.2.1"
-VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-OVERRIDE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9][0-9A-Za-z.!+-]*)$")
+VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+OVERRIDE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\d[0-9A-Za-z.!+-]*)$")
 PINNED = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)$")
 
 
@@ -137,10 +138,14 @@ def resolve_overridden(
     version: str,
     python: str,
     overrides: dict[str, str],
-    uv: str,
     destination: Path,
 ) -> list[Path]:
     """Resolve with ``uv pip compile --override``, then fetch each pin with pip."""
+    uv = shutil.which("uv")
+    if uv is None:
+        raise LockError(
+            "--override needs uv on PATH (Core pins it in toolchain-lock.json)"
+        )
     override_file = destination / "overrides.txt"
     override_file.write_text(
         "".join(f"{name}=={pinned}\n" for name, pinned in sorted(overrides.items())),
@@ -247,12 +252,11 @@ def build(
     pip_version: str,
     context: ssl.SSLContext,
     overrides: dict[str, str] | None = None,
-    uv: str = "uv",
 ) -> str:
     overrides = dict(overrides or {})
     with tempfile.TemporaryDirectory() as scratch:
         if overrides:
-            wheels = resolve_overridden(version, python, overrides, uv, Path(scratch))
+            wheels = resolve_overridden(version, python, overrides, Path(scratch))
         else:
             wheels = resolve_closure(version, python, Path(scratch))
         entries: list[tuple[str, str, list[str]]] = []
@@ -308,7 +312,6 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME==VERSION",
         help="pin a dependency release the closure's metadata does not allow",
     )
-    parser.add_argument("--uv", default="uv", help="uv executable (overrides only)")
     parser.add_argument(
         "--output",
         default=None,
@@ -323,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     if not VERSION.match(arguments.version):
         print("lock_semgrep: --version must be an exact x.y.z", file=sys.stderr)
         return 2
-    if not re.fullmatch(r"3\.[0-9]+", arguments.python):
+    if not re.fullmatch(r"3\.\d+", arguments.python):
         print("lock_semgrep: --python must be 3.N", file=sys.stderr)
         return 2
     try:
@@ -346,7 +349,6 @@ def main(argv: list[str] | None = None) -> int:
             arguments.pip,
             context,
             overrides,
-            arguments.uv,
         )
     except (LockError, OSError, KeyError, ValueError) as error:
         print(f"lock_semgrep: {error}", file=sys.stderr)

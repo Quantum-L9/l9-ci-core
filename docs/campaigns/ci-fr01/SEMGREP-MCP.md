@@ -99,12 +99,12 @@ Three installs were compared:
 - `1.188.0-stock`: mcp 1.29.0 and wcmatch 8.5.2;
 - `1.188.0-override`: this lock.
 
-The judged pair is stock against override. The CLI-driving scripts are in
-[`semgrep-mcp/`](semgrep-mcp/). The two probes that import Semgrep's own
-`target_manager` (`rule_targets.py`, `glob_matrix.py`) are kept as text in
-the appendix [Semgrep-internals probes](#appendix-semgrep-internals-probes),
-because Core code never imports Semgrep
-(`tests/architecture/test_forbidden_sdk_ownership.py`).
+The judged pair is stock against override. Every evidence script is kept as
+text in the appendix [Evidence scripts](#appendix-evidence-scripts), not as
+Core code: they are operator evidence, never run by a workflow, and two of
+them import Semgrep's own `target_manager`, which Core code never does
+(`tests/architecture/test_forbidden_sdk_ownership.py`). To rerun one, save
+its block to a scratch file outside the repository.
 
 - **mcp.** `semgrep scan` imports mcp: `semgrep.cli` imports
   `semgrep.commands.mcp`, which imports `mcp.server.*` at module level. That
@@ -173,7 +173,7 @@ outside this lane, and reported to the CTO.
 
 ## Audit
 
-`semgrep-mcp/run_audit.sh` runs `self-toolchain-audit.yml`'s commands, with
+`run_audit.sh` (appendix) runs `self-toolchain-audit.yml`'s commands, with
 Core's pinned uv 0.13.8 and pip-audit 2.9.0, on a tree carrying this change
 with `toolchain-lock.json` at semgrep 1.188.0:
 
@@ -220,13 +220,401 @@ default and the toolchain lock to 1.188.0, and deletes the eight
 exceptions, which is when the audit goes green. One PR versus two is an open
 CTO question (M-CI-006). This spec records whichever the CTO decides.
 
-## Appendix: Semgrep-internals probes
-These two probes import the installed Semgrep's own `semgrep.target_manager`, so they are
-kept here as text, never as a Core `.py` file: Core does not import Semgrep
-(`tests/architecture/test_forbidden_sdk_ownership.py`; Semgrep belongs to l9-ci-sdk).
-To rerun one, save the block to a scratch file outside the repository and run it with the
-interpreter of the Semgrep install under test, as each docstring says. Results are quoted in
-the sections above.
+## Appendix: Evidence scripts
+
+Run the two Semgrep-internals probes (`rule_targets.py`, `glob_matrix.py`)
+with the interpreter of the Semgrep install under test.
+
+### `scan_diff.py`
+
+```python
+#!/usr/bin/env python3
+"""Differential Semgrep scan: same rules, same corpus, same flags, N installs.
+
+Evidence script for docs/campaigns/ci-fr01/SEMGREP-MCP.md; never run by a
+workflow. Runs ``semgrep scan`` the way the l9-ci-sdk provider builds it
+(environment reduced to PATH, HOME, TMPDIR, TEMP, TMP; cwd = corpus;
+--disable-nosem, --timeout 30, --timeout-threshold 0, --exclude .l9/runtime,
+end-of-options, ".") for each install and language, then compares targets
+scanned, targets skipped, findings and errors.
+
+    scan_diff.py INSTALLS CORPORA OUTDIR RULES_DIR SDK_RULESETS
+
+INSTALLS and CORPORA are comma-separated paths. RULES_DIR holds the frozen
+registry rules (registry-python.yml, registry-typescript.yml); SDK_RULESETS is
+an SDK checkout's ``l9_ci/rulesets/semgrep``. The last two installs are the
+judged pair and must be identical on every key.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+KEYS = ("scanned", "skipped", "results", "errors", "exit")
+
+
+def normalize(report: dict) -> dict:
+    results = sorted(
+        [
+            r["check_id"],
+            r["path"],
+            r["start"]["line"],
+            r["start"]["col"],
+            r["end"]["line"],
+            r["end"]["col"],
+            hashlib.sha256(r["extra"].get("lines", "").encode()).hexdigest()[:16],
+        ]
+        for r in report.get("results", [])
+    )
+    paths = report.get("paths", {})
+    errors = sorted(
+        [e.get("type", ""), str(e.get("path", "")), str(e.get("rule_id", ""))]
+        for e in report.get("errors", [])
+    )
+    skipped = sorted(
+        [s.get("path", ""), s.get("reason", "")] for s in paths.get("skipped") or []
+    )
+    return {
+        "scanned": sorted(paths.get("scanned", [])),
+        "skipped": skipped,
+        "results": results,
+        "errors": errors,
+    }
+
+
+def run(install: Path, corpus: Path, configs: list[Path], out: Path) -> dict:
+    report = out.with_suffix(".raw.json")
+    argv = [str(install / "bin" / "semgrep"), "scan", "--json-output", str(report)]
+    for config in configs:
+        argv += ["--config", str(config)]
+    argv += ["--exclude", ".l9/runtime", "--disable-nosem"]
+    argv += ["--timeout", "30", "--timeout-threshold", "0", "--", "."]
+    allowed = {"PATH", "HOME", "TMPDIR", "TEMP", "TMP"}
+    env = {k: v for k, v in os.environ.items() if k in allowed}
+    done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        argv,
+        cwd=corpus,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=1800,
+        check=False,
+    )
+    if not report.exists():
+        tail = done.stderr[-2000:]
+        raise SystemExit(
+            f"{install.name} {corpus.name}: no report ({done.returncode})\n{tail}"
+        )
+    data = normalize(json.loads(report.read_text(encoding="utf-8")))
+    data["exit"] = done.returncode
+    out.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    return data
+
+
+def main(argv: list[str]) -> int:
+    installs = [Path(p) for p in argv[1].split(",")]
+    corpora = [Path(p) for p in argv[2].split(",")]
+    outdir, rules, sdk = Path(argv[3]), Path(argv[4]), Path(argv[5])
+    configs = {
+        "python": [rules / "registry-python.yml", sdk / "python"],
+        "typescript": [rules / "registry-typescript.yml", sdk / "typescript"],
+    }
+    outdir.mkdir(parents=True, exist_ok=True)
+    names = [i.name for i in installs]
+    judged = names[-2], names[-1]
+    differs = False
+    for corpus in corpora:
+        for language, config in configs.items():
+            row = {
+                i.name: run(
+                    i,
+                    corpus,
+                    config,
+                    outdir / f"{corpus.name}.{language}.{i.name}.json",
+                )
+                for i in installs
+            }
+            cells = " ".join(
+                f"{n}[scanned={len(row[n]['scanned'])} skipped={len(row[n]['skipped'])} "
+                f"findings={len(row[n]['results'])} errors={len(row[n]['errors'])} "
+                f"exit={row[n]['exit']}]"
+                for n in names
+            )
+            print(f"{corpus.name}/{language}: {cells}")
+            for n in names[1:]:
+                for key in KEYS:
+                    if row[n][key] != row[names[0]][key]:
+                        print(f"  differs {names[0]} vs {n}: {key}")
+            for key in KEYS:
+                if row[judged[0]][key] != row[judged[1]][key]:
+                    differs = True
+                    print(f"  JUDGED PAIR DIFFERS {judged[0]} vs {judged[1]}: {key}")
+    print(
+        f"judged {judged[0]} vs {judged[1]}: {'DIFFERENT' if differs else 'IDENTICAL'}"
+    )
+    return 1 if differs else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
+```
+
+### `consumer_diff.py`
+
+```python
+#!/usr/bin/env python3
+"""Run each fleet consumer rulepack over its own repository with N installs.
+
+Evidence script for docs/campaigns/ci-fr01/SEMGREP-MCP.md; never run by a
+workflow. A consumer rulepack (l9-ci-sdk ADR 0021) must give every rule a
+``paths.include``, so consumer runs are where Semgrep's Python-side wcmatch
+filtering is live. The consumer execution keeps the repository's
+``.semgrepignore`` and inline ``nosemgrep`` (only central required runs
+disable them), so no --disable-nosem here.
+
+    consumer_diff.py INSTALLS OUTDIR CHECKOUT=RULEFILE[,RULEFILE] ...
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def scan(install: Path, checkout: Path, rule_files: list[str], report: Path) -> dict:
+    argv = [str(install / "bin" / "semgrep"), "scan", "--json-output", str(report)]
+    for rule_file in rule_files:
+        argv += ["--config", rule_file]
+    argv += ["--timeout", "30", "--timeout-threshold", "0", "--", "."]
+    allowed = {"PATH", "HOME", "TMPDIR", "TEMP", "TMP"}
+    env = {k: v for k, v in os.environ.items() if k in allowed}
+    done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        argv,
+        cwd=checkout,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=1800,
+        check=False,
+    )
+    data = json.loads(report.read_text(encoding="utf-8"))
+    return {
+        "exit": done.returncode,
+        "results": sorted(
+            [r["check_id"], r["path"], r["start"]["line"], r["start"]["col"]]
+            for r in data["results"]
+        ),
+        "scanned": sorted(data["paths"]["scanned"]),
+        "errors": len(data["errors"]),
+    }
+
+
+def main(argv: list[str]) -> int:
+    installs = [Path(p) for p in argv[1].split(",")]
+    outdir = Path(argv[2])
+    outdir.mkdir(parents=True, exist_ok=True)
+    differs = False
+    for spec in argv[3:]:
+        checkout_text, _, files = spec.partition("=")
+        checkout = Path(checkout_text)
+        rows = {}
+        for install in installs:
+            report = outdir / f"{checkout.name}.{install.name}.json"
+            rows[install.name] = scan(install, checkout, files.split(","), report)
+            row = rows[install.name]
+            print(
+                f"{checkout.name} {install.name}: findings={len(row['results'])} "
+                f"scanned={len(row['scanned'])} errors={row['errors']} exit={row['exit']}"
+            )
+        names = list(rows)
+        for name in names[1:]:
+            if rows[name] != rows[names[0]]:
+                print(f"  {checkout.name}: {names[0]} vs {name} DIFFER")
+        if rows[names[-2]] != rows[names[-1]]:
+            differs = True
+    print("judged last two installs:", "DIFFERENT" if differs else "IDENTICAL")
+    return 1 if differs else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
+```
+
+### `make_glob_corpus.py`
+
+```python
+#!/usr/bin/env python3
+"""Build the synthetic targeting corpus and rulepack for the wcmatch proof.
+
+Evidence script for docs/campaigns/ci-fr01/SEMGREP-MCP.md; never run by a
+workflow. Semgrep's Python layer uses wcmatch only for a rule's
+``paths.include`` / ``paths.exclude`` (target_manager.py
+filter_includes/filter_excludes -> globfilter -> glob.globmatch with
+GLOBSTAR | DOTGLOB). The rules Core composes today declare no ``paths``, so
+this corpus exercises that code end to end: every rule matches every line
+(``pattern-regex: '.+'``) and differs only in its ``paths``, so the set of
+files a rule reports is exactly the set wcmatch let through.
+
+    make_glob_corpus.py OUTDIR      # writes OUTDIR/corpus and OUTDIR/rules.yml
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+FILES = [
+    "a.py",
+    "b.ts",
+    ".hidden.py",
+    ".dir/x.py",
+    ".dir/.y.ts",
+    "src/main.py",
+    "src/app/main.ts",
+    "src/app/deep/er/est/z.py",
+    "tests/test_a.py",
+    "tests/unit/test_b.ts",
+    "test/c.py",
+    "vendor/lib.py",
+    "src/vendor/lib.ts",
+    "node_modules/m/index.ts",
+    "build/out.py",
+    "a b/space name.py",
+    "br[ack]et/f.py",
+    "brace{x,y}/f.ts",
+    "star*dir/f.py",
+    "q?mark/f.ts",
+    "unicodé/ü.py",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab/x.py",
+    "a.b.c.d/e.f.g.py",
+    "src/x.test.ts",
+    "src/x.spec.py",
+    "docs/conf.py",
+    ".github/scripts/s.py",
+    "migrations/0001_init.py",
+    "pkg/__init__.py",
+    "pkg/sub/__main__.py",
+    "-dash/f.py",
+    "UPPER/Case.PY.py",
+]
+
+PATTERNS = [
+    "tests/",
+    "test_*.py",
+    "*.test.ts",
+    "/src",
+    "/src/",
+    "src/app",
+    "**/vendor/**",
+    "vendor",
+    "node_modules/",
+    ".dir",
+    ".*",
+    "*.py",
+    "**/*.ts",
+    "deep/**/z.py",
+    "/docs/conf.py",
+    "a b",
+    "br[ack]et",
+    "br\\[ack\\]et",
+    "[ab].py",
+    "[!a].py",
+    "*/*/*.py",
+    "a*b*c*d*",
+    "*a*a*a*a*a*b*",
+    "**/**/**/z.py",
+    "src/**/*.ts",
+    "*.spec.*",
+    "migrations/*",
+    "pkg/**/__*__.py",
+    "-dash",
+    "UPPER/*.py",
+    "unicodé",
+    "?.py",
+    "**",
+    "star*dir",
+    "q?mark",
+]
+
+
+def main(argv: list[str]) -> int:
+    out = Path(argv[1])
+    corpus = out / "corpus"
+    for name in FILES:
+        path = corpus / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("value = 1\n", encoding="utf-8")
+    rules = []
+    for index, pattern in enumerate(PATTERNS):
+        for mode in ("include", "exclude"):
+            for language in ("python", "typescript"):
+                rules.append(
+                    {
+                        "id": f"glob-{index:02d}-{mode}-{language}",
+                        "message": f"{mode} {pattern!r}",
+                        "severity": "INFO",
+                        "languages": [language],
+                        "pattern-regex": ".+",
+                        "paths": {mode: [pattern]},
+                    }
+                )
+    # JSON is valid YAML; it keeps every pattern byte exact.
+    (out / "rules.yml").write_text(
+        json.dumps({"rules": rules}, indent=1), encoding="utf-8"
+    )
+    print(f"{len(FILES)} files, {len(rules)} rules -> {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
+```
+
+### `run_audit.sh`
+
+```bash
+#!/usr/bin/env bash
+# Run Core's toolchain audit the way self-toolchain-audit.yml does, on a tree.
+#
+# Evidence script for docs/campaigns/ci-fr01/SEMGREP-MCP.md; never run by a
+# workflow. Same commands, in the same order, as the workflow's "Resolve" and
+# "Audit the pinned toolchain (pip-audit)" steps: resolve with Core's pinned
+# uv, validate the exceptions file (expired/malformed fail here), audit each
+# layer with pip-audit into JSON (no ignore), then judge.
+#
+#   run_audit.sh TREE OUTDIR [TODAY]
+#
+# uv and pip-audit must be the versions toolchain-lock.json pins and on PATH.
+set -euo pipefail
+tree="$1"
+out="$2"
+today="${3:-$(date -u +%F)}"
+mkdir -p "${out}"
+cd "${tree}"
+python3 -I tools/audit_core_toolchain.py resolve --uv uv --output-dir "${out}"
+excepted="$(python3 -I tools/audit_core_toolchain.py exceptions --today "${today}")"
+echo "toolchain audit: $(printf '%s' "${excepted}" | grep -c . || true) excepted advisory id(s)"
+for layer in "${out}"/layer-*.txt; do
+  echo "pip-audit: auditing $(grep -c '==' "${layer}") pinned package(s) from ${layer##*/}"
+  rc=0
+  pip-audit --desc on --disable-pip --no-deps -r "${layer}" \
+    --format json --output "${layer%.txt}.json" || rc=$?
+  if [ "${rc}" -gt 1 ] || [ ! -s "${layer%.txt}.json" ]; then
+    echo "pip-audit could not audit ${layer} (exit ${rc})" >&2
+    exit 2
+  fi
+done
+python3 -I tools/audit_core_toolchain.py judge --today "${today}" --reports "${out}"
+```
 
 ### `rule_targets.py`
 

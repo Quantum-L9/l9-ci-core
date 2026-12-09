@@ -10,6 +10,7 @@ keep the installer fail-closed without ever running pip.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import re
 import shutil
@@ -17,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -290,7 +293,8 @@ LINUX = {
 
 def load(name: str, filename: str):
     spec = importlib.util.spec_from_file_location(name, ACTION / filename)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -456,20 +460,220 @@ class InstallerWiringTests(unittest.TestCase):
         )
         for flag in ("--no-deps", "--require-hashes", "--only-binary :all:"):
             self.assertIn(flag, install)
-        verify_line = 'python "${HERE}/verify_closure.py" "${LOCK}"'
+        verify_line = 'python "${HERE}/verify_closure.py" "${VERSION}"'
         self.assertIn(verify_line, text)
         self.assertLess(text.index(install), text.index(verify_line))
         # Verification precedes resolving and trusting the console script.
         self.assertLess(text.index(verify_line), text.index("sysconfig.get_path"))
 
-    def test_verifier_cli_refuses_a_lock_without_semgrep(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            lock = Path(tmp) / "lock.txt"
-            lock.write_text(
-                "pip==26.2.1 \\\n    --hash=sha256:" + "0" * 64 + "\n", encoding="utf-8"
+
+class VerifierCliTests(unittest.TestCase):
+    def test_cli_takes_an_exact_version_never_a_path(self) -> None:
+        for argv in (
+            ["verify_closure.py"],
+            ["verify_closure.py", "1.188"],
+            ["verify_closure.py", "../../etc/passwd"],
+            ["verify_closure.py", "1.0.0", "extra"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(2, verify.main(argv))
+
+    def test_cli_refuses_a_version_without_a_shipped_lock(self) -> None:
+        self.assertEqual(2, verify.main(["verify_closure.py", "9.9.9"]))
+
+    def test_cli_reports_violations_and_success(self) -> None:
+        with mock.patch.object(verify, "verify_text", return_value=["boom"]):
+            self.assertEqual(1, verify.main(["verify_closure.py", "1.188.0"]))
+        with mock.patch.object(verify, "verify_text", return_value=[]):
+            self.assertEqual(0, verify.main(["verify_closure.py", "1.188.0"]))
+
+    def test_a_lock_without_semgrep_is_refused(self) -> None:
+        text = "pip==26.2.1 \\\n    --hash=sha256:" + "0" * 64 + "\n"
+        self.assertEqual(["the lock pins no semgrep"], verify.verify_text(text))
+
+    def test_verify_text_checks_the_inventory_it_is_given(self) -> None:
+        pins, dists = closure()
+        text = "# override: mcp==1.30.0\n" + "".join(
+            f"{name}=={version} \\\n    --hash=sha256:{'0' * 64}\n"
+            for name, version in pins.items()
+        )
+        self.assertEqual([], verify.verify_text(text, lambda names: dict(dists)))
+        with mock.patch.object(verify, "installed", lambda names: {}):
+            errors = verify.verify_text(text)
+        self.assertIn("semgrep==1.0.0 is locked but not installed", errors)
+
+    def test_installed_reads_this_interpreters_metadata(self) -> None:
+        found = verify.installed(["pip", "l9-no-such-distribution"])
+        self.assertEqual(["pip"], list(found))
+        self.assertRegex(found["pip"][0], r"^\d+\.")
+
+
+def fake_wheel(directory: Path, name: str, version: str, requires: list[str]) -> Path:
+    """A wheel with only METADATA, enough for the generator's closure check."""
+    wheel = directory / f"{name}-{version}-py3-none-any.whl"
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+    metadata += "".join(f"Requires-Dist: {r}\n" for r in requires)
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(f"{name}-{version}.dist-info/METADATA", metadata)
+    return wheel
+
+
+class GeneratorOverrideTests(unittest.TestCase):
+    """The override path of lock_semgrep.py, with uv, pip and PyPI faked."""
+
+    def setUp(self) -> None:
+        self.module = load_generator()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def uv_result(self, stdout: str, returncode: int = 0):
+        return subprocess.CompletedProcess(["uv"], returncode, stdout, "uv said no")
+
+    def resolve(self, stdout: str, *, returncode: int = 0, wheels: int | None = None):
+        downloaded: list[list[str]] = []
+
+        def download(requirements, python, destination, *, no_deps):
+            downloaded.append(list(requirements))
+            self.assertTrue(no_deps)
+            for requirement in requirements[: wheels if wheels is not None else None]:
+                name, version = requirement.split("==")
+                fake_wheel(destination, name, version, [])
+
+        with (
+            mock.patch.object(self.module.shutil, "which", return_value="/opt/uv"),
+            mock.patch.object(
+                self.module.subprocess,
+                "run",
+                return_value=self.uv_result(stdout, returncode),
+            ) as run,
+            mock.patch.object(self.module, "pip_download", side_effect=download),
+        ):
+            wheels_found = self.module.resolve_overridden(
+                "1.0.0", "3.12", {"mcp": "1.30.0"}, self.tmp
             )
-            self.assertEqual(1, verify.main(["verify_closure.py", str(lock)]))
-            self.assertEqual(2, verify.main(["verify_closure.py"]))
+        return wheels_found, run, downloaded
+
+    def test_overrides_resolve_with_uv_then_download_each_pin_without_deps(
+        self,
+    ) -> None:
+        wheels, run, downloaded = self.resolve("mcp==1.30.0\nsemgrep==1.0.0\n")
+        self.assertEqual(2, len(wheels))
+        self.assertEqual([["mcp==1.30.0", "semgrep==1.0.0"]], downloaded)
+        argv = run.call_args.args[0]
+        self.assertEqual("/opt/uv", argv[0])
+        for flag in (
+            "--override",
+            "--no-config",
+            "--only-binary",
+            "x86_64-manylinux_2_34",
+        ):
+            self.assertIn(flag, argv)
+        self.assertEqual("semgrep==1.0.0\n", run.call_args.kwargs["input"])
+        overrides = (self.tmp / "overrides.txt").read_text(encoding="utf-8")
+        self.assertEqual("mcp==1.30.0\n", overrides)
+
+    def test_override_resolution_fails_closed(self) -> None:
+        cases = (
+            ("uv failure", "", 1, None),
+            ("not a pin", "mcp>=1.30\n", 0, None),
+            ("override dropped", "mcp==1.29.0\nsemgrep==1.0.0\n", 0, None),
+            ("missing wheel", "mcp==1.30.0\nsemgrep==1.0.0\n", 0, 1),
+        )
+        for label, stdout, returncode, wheels in cases:
+            with self.subTest(label), self.assertRaises(self.module.LockError):
+                self.resolve(stdout, returncode=returncode, wheels=wheels)
+            shutil.rmtree(self.tmp)
+            self.tmp.mkdir()
+
+    def test_overrides_need_uv_on_path(self) -> None:
+        with (
+            mock.patch.object(self.module.shutil, "which", return_value=None),
+            self.assertRaises(self.module.LockError),
+        ):
+            self.module.resolve_overridden("1.0.0", "3.12", {"mcp": "1.30.0"}, self.tmp)
+
+    def test_pip_download_targets_the_runner_class(self) -> None:
+        ok = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(self.module.subprocess, "run", return_value=ok) as run:
+            self.module.pip_download(["a==1"], "3.12", self.tmp, no_deps=True)
+        argv = run.call_args.args[0]
+        self.assertIn("--no-deps", argv)
+        self.assertIn("cp312", argv)
+        self.assertEqual(len(self.module.PLATFORMS), argv.count("--platform"))
+        failed = subprocess.CompletedProcess([], 1, "", "no")
+        with (
+            mock.patch.object(self.module.subprocess, "run", return_value=failed),
+            self.assertRaises(self.module.LockError),
+        ):
+            self.module.pip_download(["a==1"], "3.12", self.tmp, no_deps=False)
+
+    def test_wheel_metadata_reads_version_and_requirements(self) -> None:
+        wheel = fake_wheel(self.tmp, "mcp", "1.30.0", ["anyio>=4.5"])
+        self.assertEqual(("1.30.0", ["anyio>=4.5"]), self.module.wheel_metadata(wheel))
+        empty = self.tmp / "empty-1.0-py3-none-any.whl"
+        with zipfile.ZipFile(empty, "w") as archive:
+            archive.writestr("empty/__init__.py", "")
+        with self.assertRaises(self.module.LockError):
+            self.module.wheel_metadata(empty)
+
+    def build(self, overrides: dict[str, str]) -> str:
+        wheels = [
+            fake_wheel(self.tmp, "semgrep", "1.0.0", ["mcp==1.29.0"]),
+            fake_wheel(self.tmp, "mcp", "1.30.0", []),
+        ]
+
+        def digests(name, version, context):
+            wheel = (
+                next(w for w in wheels if w.name.startswith(f"{name}-"))
+                if (name != "pip")
+                else None
+            )
+            digest = (
+                hashlib.sha256(wheel.read_bytes()).hexdigest() if wheel else "f" * 64
+            )
+            return name, [digest]
+
+        with (
+            mock.patch.object(self.module, "resolve_overridden", return_value=wheels),
+            mock.patch.object(self.module, "wheel_digests", side_effect=digests),
+        ):
+            return self.module.build("1.0.0", "3.12", "26.2.1", None, overrides)
+
+    def test_build_writes_a_verified_lock_that_declares_its_overrides(self) -> None:
+        text = self.build({"mcp": "1.30.0"})
+        pins, overrides = verify.parse_lock(text)
+        self.assertEqual({"mcp": "1.30.0", "pip": "26.2.1", "semgrep": "1.0.0"}, pins)
+        self.assertEqual({"mcp": "1.30.0"}, overrides)
+
+    def test_build_refuses_a_closure_whose_conflict_is_undeclared(self) -> None:
+        # mcp 1.30.0 conflicts with semgrep's mcp==1.29.0 but is not declared;
+        # the declared wcmatch override pins nothing the lock holds.
+        with self.assertRaisesRegex(self.module.LockError, "closure check failed"):
+            self.build({"wcmatch": "11.2"})
+
+    def test_main_writes_the_lock_or_fails_closed(self) -> None:
+        output = self.tmp / "lock.txt"
+        argv = [
+            "--version",
+            "1.0.0",
+            "--override",
+            "mcp==1.30.0",
+            "--output",
+            str(output),
+        ]
+        with mock.patch.object(self.module, "build", return_value="lock\n") as build:
+            self.assertEqual(0, self.module.main(argv))
+        self.assertEqual("lock\n", output.read_text(encoding="utf-8"))
+        self.assertEqual({"mcp": "1.30.0"}, build.call_args.args[4])
+        error = self.module.LockError("no")
+        with mock.patch.object(self.module, "build", side_effect=error):
+            self.assertEqual(1, self.module.main(argv))
+
+    def test_parse_overrides_canonicalises_names(self) -> None:
+        self.assertEqual(
+            {"ruamel-yaml": "0.19.1"},
+            self.module.parse_overrides(["ruamel.yaml==0.19.1"]),
+        )
 
 
 if __name__ == "__main__":

@@ -39,7 +39,7 @@ fi
 # accepts only the lock's declared overrides, so a dependency the lock does
 # not name still fails the install.
 python -m pip install --no-deps --only-binary :all: --require-hashes -r "${LOCK}"
-python "${HERE}/verify_closure.py" "${LOCK}"
+python "${HERE}/verify_closure.py" "${VERSION}"
 
 # Resolve the console script from the same interpreter that performed the
 # hash-locked install. `command -v semgrep` is not authoritative: a stale or
