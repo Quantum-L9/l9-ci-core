@@ -48,7 +48,7 @@ def job_named(workflow: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 SCAN_ACTION = (
-    "SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4"
+    "SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16"
 )
 CHECKOUT_ACTION = "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5"
 SCANNER_VERSION = "8.4.0.16527"
@@ -59,7 +59,7 @@ class SelfSonarTests(unittest.TestCase):
         self.text = WORKFLOW.read_text(encoding="utf-8")
 
     def test_scan_action_and_checkout_are_full_shas(self) -> None:
-        self.assertIn(f"uses: {SCAN_ACTION} # v8.5.0", self.text)
+        self.assertIn(f"uses: {SCAN_ACTION} # v8.5.1", self.text)
         self.assertIn(f"uses: {CHECKOUT_ACTION} # v4.2.0", self.text)
         self.assertIn(f"scannerVersion: {SCANNER_VERSION}", self.text)
         for reference in re.findall(r"uses:\s*(\S+)", self.text):
