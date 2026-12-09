@@ -2654,3 +2654,35 @@ Analyze receipt carries its phase record and a `complete` value.
   other consumer stays `complete: "unknown"`, never `pass`.
 - **Rollback:** revert, or run the same procedure back to `f750d4b` and
   re-render the canary.
+
+## 66. The §16 pin advance to b892d2a: Semgrep 1.188.0 activated (2026-12-09) — CI-FR01 B8 step two
+
+Step two of #479 (`docs/campaigns/ci-fr01/SEMGREP-MCP.md`, Packaging). The
+`Core toolchain audit` had failed on `main` and on every Core pull request
+since the eight Semgrep 1.186.0 exceptions expired on 2026-12-05
+(`GHSA-5h93-6whr-6q8j expired on 2026-12-05; fix or renew it`). No exception
+is renewed or added.
+
+- **Pins.** Every current Core composite-action pin at
+  `0e64377df3805ffe6cf8dffbe4937875fed59481` advances to
+  `b892d2aebed8117c1809c3b5789f5ac8b31e7305`, the merge commit of #479 on
+  `main`, by the §63 procedure: `org-ci.yml` (5) and `central-semgrep.yml`
+  (14) by `tools/advance_core_action_pins.py`, `--check` passing on both and on
+  `nightly-sink.yml` (15), and the one `install-semgrep` pin in
+  `analyze-semgrep.yml`.
+- **Versions.** Every 1.186.0 default moves to 1.188.0: `toolchain-lock.json`,
+  the regenerated `tool-ownership.json`, org-ci, central-semgrep,
+  analyze-semgrep and sdk-contract-check.
+- **Re-rendered:** `nightly-sink.yml` and `promotion-canary.yml`. The canary's
+  base leg keeps `main`'s `0e64377` and 1.186.0 by design.
+- **Exceptions.** The audited closure is now `locks/semgrep-1.188.0.txt`
+  (mcp 1.30.0, wcmatch 11.2, opentelemetry-api fixed), so all eight entries
+  match no finding and are deleted; `audit-exceptions.yaml` is empty. The
+  audit reads `105 pinned package(s) audited, 0 finding(s) excepted, 0 open`.
+- **Activated** besides `install-semgrep` (#479: `--no-deps` install and
+  `verify_closure.py`): #491's `resolve-governance/semgrep-policy.yaml`
+  classification of the location-independent SDK rule id.
+- **Consumer effect** (SEMGREP-MCP.md, "Semgrep 1.188.0 itself re-anchors rule
+  `paths` globs"): rule `paths` globs with a non-trailing slash become
+  root-anchored. On the measured trees no finding changes.
+- **Rollback:** revert. `locks/semgrep-1.186.0.txt` stays.
