@@ -587,45 +587,60 @@ def _listed(
         page += 1
 
 
+def _halves(
+    repository: str, event: str, low: datetime, high: datetime
+) -> list[tuple[str, str]]:
+    """A capped creation window in two halves; too short to split fails closed."""
+    if high - low < timedelta(minutes=2):
+        raise CounterError(
+            f"cannot list {repository} {event} runs created from "
+            f"{low.strftime(UTC_FORMAT)} to {high.strftime(UTC_FORMAT)}: "
+            f"GitHub returns at most {LISTING_CAP}"
+        )
+    middle = low + (high - low) / 2
+    return [
+        (low.strftime(UTC_FORMAT), middle.strftime(UTC_FORMAT)),
+        (middle.strftime(UTC_FORMAT), high.strftime(UTC_FORMAT)),
+    ]
+
+
+def _event_runs(
+    transport: Transport, repository: str, event: str, since: str, until: str
+) -> list[dict[str, Any]]:
+    """Every run of one event created from ``since``, past GitHub's cap."""
+    runs: list[dict[str, Any]] = []
+    batch, capped = _listed(transport, repository, event, f">={since}")
+    windows = _halves(repository, event, _utc(since), _utc(until)) if capped else []
+    if not capped:
+        runs += batch
+    while windows:
+        low, high = windows.pop()
+        batch, capped = _listed(transport, repository, event, f"{low}..{high}")
+        if capped:
+            windows += _halves(repository, event, _utc(low), _utc(high))
+        else:
+            runs += batch
+    return runs
+
+
 def org_ci_runs(
     transport: Transport, repository: str, since: str, until: str | None = None
 ) -> list[dict[str, Any]]:
     """Completed Core org-ci runs of the repository created at or after ``since``.
 
     A listing GitHub's cap may have cut is listed again in two halves of its
-    creation window, down to one minute; a minute that still reaches the cap
+    creation window, down to two minutes; a window that still reaches the cap
     fails the scan rather than drop runs (L9-UNKNOWN-001). ``until`` bounds the
     window when it must be split (default: now).
     """
 
-    found: dict[int, dict[str, Any]] = {}
-    for event in EVENTS:
-        windows: list[tuple[str, str] | None] = [None]
-        while windows:
-            window = windows.pop()
-            created = f">={since}" if window is None else f"{window[0]}..{window[1]}"
-            batch, capped = _listed(transport, repository, event, created)
-            if capped:
-                low = _utc(since if window is None else window[0])
-                high = _utc(
-                    (until or datetime.now(timezone.utc).strftime(UTC_FORMAT))
-                    if window is None
-                    else window[1]
-                )
-                if high - low < timedelta(minutes=2):
-                    raise CounterError(
-                        f"cannot list {repository} {event} runs created in {created}: "
-                        f"GitHub returns at most {LISTING_CAP}"
-                    )
-                middle = low + (high - low) / 2
-                windows += [
-                    (low.strftime(UTC_FORMAT), middle.strftime(UTC_FORMAT)),
-                    (middle.strftime(UTC_FORMAT), high.strftime(UTC_FORMAT)),
-                ]
-                continue
-            for run in batch:
-                if run.get("path") == WORKFLOW_PATH:
-                    found[int(run["id"])] = run
+    end = until or datetime.now(timezone.utc).strftime(UTC_FORMAT)
+    found = {
+        int(run["id"]): run
+        for event in EVENTS
+        for run in _event_runs(transport, repository, event, since, end)
+        if run.get("path") == WORKFLOW_PATH
+    }
     return sorted(found.values(), key=lambda r: int(r["id"]))
 
 

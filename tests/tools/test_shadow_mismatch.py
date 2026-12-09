@@ -2105,9 +2105,10 @@ class ListingCapTests(unittest.TestCase):
         same = [
             {**run, "created_at": "2026-12-02T00:00:00Z"} for run in self.runs(1200)
         ]
+        github = self.Capped(same)
         with self.assertRaises(counter.CounterError):
             counter.org_ci_runs(
-                self.Capped(same), REPO, "2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z"
+                github, REPO, "2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z"
             )
 
 
