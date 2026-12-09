@@ -20,7 +20,11 @@ findings sink run fails.
 
 1. The workflow triggers only on `workflow_run` of workflow `Nightly findings sink (Core)` (the `name:` of
    `nightly-sink.yml`), `types: [completed]`.
-2. The calling job is gated on `github.event.workflow_run.conclusion == 'failure'`.
+2. The calling job is gated on `github.event.workflow_run.conclusion == 'failure'`, in conjunction with
+   `github.event.workflow_run.event` being `schedule` or `workflow_dispatch` (auditor finding A-1 on #477:
+   `workflow_run` matches by workflow name only and the triggered run holds Core's secrets, so a fork pull
+   request adding a workflow with the sink's name must not reach the Resolver call; the real sink runs only on
+   those two events).
 3. Workflow permissions are exactly `contents: read` and `actions: read`; the job adds none.
 4. The job is `uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@989def385b1a49e450163bec87627a2c962ea705`
    (full SHA), with `run-id: ${{ github.event.workflow_run.id }}` and
@@ -30,7 +34,7 @@ findings sink run fails.
 6. `tests/workflows/test_phase_scope.py` `EXPECTED_WORKFLOWS` gains exactly one entry,
    `core-nightly-feedback.yml`. Every existing Core workflow test (phase scope, external action pins, workflow
    permissions, inventory) passes.
-7. `CoreNightlyFeedbackTests` in `tests/workflows/test_phase_scope.py` asserts 1–5, that the trigger string
+7. `CoreNightlyFeedbackTests` (and the auditor's `CoreNightlyFeedbackAuditTests`) in `tests/workflows/test_phase_scope.py` asserts 1–5, that the trigger string
    equals `nightly-sink.yml`'s `name:` (the generated name is coupled), and that the workflow has no
    `workflow_call` or `workflow_dispatch` trigger. They fail without the file and pass with it.
 

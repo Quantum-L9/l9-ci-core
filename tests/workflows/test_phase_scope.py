@@ -227,8 +227,14 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
     def test_trigger_name_matches_the_nightly_sink_workflow_name(self) -> None:
         self.assertEqual(SINK_NAME, load(SINK)["name"])
 
-    def test_calls_resolver_only_on_failure(self) -> None:
-        self.assertEqual(FAILURE_GATE, self.job["if"])
+    def test_calls_resolver_only_on_failed_scheduled_or_dispatched_runs(
+        self,
+    ) -> None:
+        self.assertEqual(
+            f"{FAILURE_GATE} && (github.event.workflow_run.event == 'schedule' || "
+            "github.event.workflow_run.event == 'workflow_dispatch')",
+            " ".join(str(self.job["if"]).split()),
+        )
 
     def test_permissions_are_exactly_contents_and_actions_read(self) -> None:
         self.assertEqual(
