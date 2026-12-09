@@ -2739,3 +2739,7 @@ defect in code, or in a nested `docs/`, still fails),
 `tests/actions/test_repository_verification_conflict_markers.py`,
 `tests/workflows/test_org_ci_biome_job.py`,
 `tests/repo_execution/test_format_exclude.py`.
+`requirements-repo-runtime.txt` pins pytest from `toolchain-lock.json` beside
+ruff and mypy so that suite runs it in every job that installs Core's runtime;
+on Phase 4's bare python3 it skips under the same named condition as
+`tests/tools/test_check_toolchain_versions.py`.
