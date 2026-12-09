@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
+# worse. Head steps digest: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -194,8 +194,7 @@ jobs:
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
-      - &c29be9d81bca4
-        name: Secret scan (gitleaks)
+      - name: Secret scan (gitleaks)
         id: gitleaks__gitleaks
         env:
           # Incoming code only: the commits the event adds (base..head for a
@@ -395,9 +394,21 @@ jobs:
           )
           PY
           config_args=(--config "${config}")
+          scan_root="."
           case "${GITLEAKS_TARGET}" in
             git) ;;
-            dir) GITLEAKS_LOG_OPTS="" ;;
+            dir)
+              GITLEAKS_LOG_OPTS=""
+              # The tree minus .l9/runtime: the job's own untracked state (the
+              # SDK it provisions at .l9/runtime/sdk, its finding bundles), not
+              # this repository's content (l9-ci-core#427). `gitleaks dir` has
+              # no exclude flag, so the tree is staged without that one
+              # directory and scanned from inside, keeping paths repo-relative.
+              scan_root="${RUNNER_TEMP:-/tmp}/l9-gitleaks-tree"
+              rm -rf "${scan_root}"
+              mkdir -p "${scan_root}"
+              tar --exclude=./.l9/runtime -cf - . | tar -xf - -C "${scan_root}"
+              ;;
             *)
               echo "::error::GITLEAKS_TARGET must be git or dir (got '${GITLEAKS_TARGET}')"
               exit 2
@@ -437,9 +448,12 @@ jobs:
           # scanner itself runs and its exit code is the outcome.
           status=0
           report="${RUNNER_TEMP:-/tmp}/gitleaks-report.json"
+          workspace="$(pwd)"
+          cd "${scan_root}"
           /tmp/gitleaks "${GITLEAKS_TARGET}" "${config_args[@]}" "${range_args[@]}" \
             --no-banner --redact --exit-code 1 \
             --report-format json --report-path "${report}" . || status=$?
+          cd "${workspace}"
           case "${status}" in
             0) echo "outcome=executed_pass" >> "$GITHUB_OUTPUT" ;;
             1) echo "outcome=executed_fail" >> "$GITHUB_OUTPUT" ;;
@@ -2615,7 +2629,8 @@ jobs:
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
-      - id: biome__biome
+      - &cb99042a411e0
+        id: biome__biome
         name: Install Biome (digest-locked central pin)
         if: >-
           steps.biome__biome_scope.outputs.applies == 'true'
@@ -3117,7 +3132,8 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - id: toolchain
+      - &c8bb5809d8d43
+        id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
         uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@0e64377df3805ffe6cf8dffbe4937875fed59481
@@ -3368,7 +3384,8 @@ jobs:
             ${{ steps.apt_archive_cache_dir.outputs.image }}
             ${{ steps.apt_archive_cache_dir.outputs.family }}
 
-      - id: repository_verify
+      - &c080f279b2bf6
+        id: repository_verify
         name: Run repository verification contract
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
         if: steps.pr_class.outputs.lean != 'true'
@@ -3665,7 +3682,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
+          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4653,7 +4670,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
+          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4958,7 +4975,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
+          DIGEST: 3100532ff0b19437c642f7a0ea8f713f03e047efe73774a59fd26cb657b9164f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5070,7 +5087,334 @@ jobs:
       # only for a `docs` change in a repository Core has `on`; `codeql` is
       # `short` only when no analysed-language file changed there.
       - *c4a47806b1efb
-      - *c29be9d81bca4
+      - name: Secret scan (gitleaks)
+        id: gitleaks__gitleaks
+        env:
+          # Incoming code only: the commits the event adds (base..head for a
+          # pull request or merge group, before..after for a push); every other
+          # event scans the whole history.
+          GITLEAKS_LOG_OPTS: ""
+          GITLEAKS_SCOPE: event
+          # `git`: the commits in scope. The nightly sink inlines this step
+          # with `dir` (the whole tree of the default branch), findings
+          # reported rather than failing (`GITLEAKS_FINDINGS_FAIL: "false"`)
+          # and written as SARIF to GITLEAKS_SARIF for code scanning.
+          GITLEAKS_TARGET: git
+          GITLEAKS_FINDINGS_FAIL: "true"
+          GITLEAKS_SARIF: ""
+          EVENT_NAME: push
+          PR_BASE: ''
+          PR_HEAD: ''
+          MERGE_GROUP_BASE: ''
+          MERGE_GROUP_HEAD: ''
+          PUSH_BEFORE: ''
+          EVENT_SHA: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          case "${GITLEAKS_SCOPE:-history}" in
+            history) ;;
+            event)
+              if [ -z "${GITLEAKS_LOG_OPTS}" ]; then
+                case "${EVENT_NAME}" in
+                  pull_request|pull_request_target) GITLEAKS_LOG_OPTS="${PR_BASE}..${PR_HEAD}" ;;
+                  merge_group) GITLEAKS_LOG_OPTS="${MERGE_GROUP_BASE}..${MERGE_GROUP_HEAD}" ;;
+                  push)
+                    if [ -z "${PUSH_BEFORE}" ] || [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ]; then
+                      GITLEAKS_LOG_OPTS="-1 ${EVENT_SHA}"
+                    else
+                      GITLEAKS_LOG_OPTS="${PUSH_BEFORE}..${EVENT_SHA}"
+                    fi
+                    ;;
+                  *) ;;
+                esac
+              fi
+              ;;
+            *)
+              echo "::error::gitleaks-scope must be history or event (got '${GITLEAKS_SCOPE}')"
+              exit 2
+              ;;
+          esac
+          # Rules written for the scan: `[extend] useDefault = true`, the Core
+          # rules (presets/security/.gitleaks.toml, between its "Core rules"
+          # markers; docs/gitleaks-core-rules.md), and the repository's
+          # `[allowlist]` when it has one. A repository's `[[rules]]` and an
+          # `[extend].path` are not copied and do not fail the job. Reviewed
+          # false positives belong in .gitleaksignore, which gitleaks reads
+          # from the scanned tree.
+          GITLEAKS_VERSION="8.24.3"
+          GITLEAKS_SHA256="9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
+          # gitleaks' default rules at that version. Checksum-pinned like
+          # the binary. `[extend] useDefault = true` applies them.
+          GITLEAKS_DEFAULTS_SHA256="8f393899dbdc67e4eae580909e496acab9cf3a75aacfb6fac56b6eb16bb9e051"
+          config="${RUNNER_TEMP:-/tmp}/l9-gitleaks.toml"
+          core_rules="${RUNNER_TEMP:-/tmp}/l9-gitleaks-core-rules.toml"
+          defaults="${RUNNER_TEMP:-/tmp}/l9-gitleaks-defaults.toml"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "${defaults}" \
+            "https://raw.githubusercontent.com/gitleaks/gitleaks/v${GITLEAKS_VERSION}/config/gitleaks.toml"
+          actual_defaults="$(sha256sum "${defaults}" | awk '{print $1}')"
+          if [ "${actual_defaults}" != "${GITLEAKS_DEFAULTS_SHA256}" ]; then
+            echo "::error::gitleaks default rules checksum mismatch: got ${actual_defaults}"
+            exit 2
+          fi
+          cat > "${core_rules}" <<'TOML'
+          [[rules]]
+          id = "l9-openai-api-key"
+          description = "OpenAI API key without the T3BlbkFJ marker (from Enrichment.Inference.Engine)"
+          regex = '''\bsk-[a-zA-Z0-9]{20,}\b'''
+          keywords = ["sk-"]
+
+          [[rules]]
+          id = "l9-openai-project-key"
+          description = "OpenAI project or service key without the T3BlbkFJ marker (from Cognitive.Engine.Graphs)"
+          regex = '''\bsk-(?:proj|svcacct|admin)-[a-zA-Z0-9_-]{80,}'''
+          keywords = ["sk-proj-", "sk-svcacct-", "sk-admin-"]
+
+          [[rules]]
+          id = "l9-api-key-assignment"
+          description = "An API key or secret key assigned a literal of 20+ characters, at any entropy (from Enrichment.Inference.Engine, Cognitive.Engine.Graphs)"
+          regex = '''(?i)(?:api[_-]?key|apikey|api[_-]?secret|secret[_-]?key)\s*[=:]\s*['"][a-zA-Z0-9_\-]{20,}['"]'''
+          keywords = ["api_key", "api-key", "apikey", "api_secret", "api-secret", "secret_key", "secret-key", "secretkey"]
+
+          [[rules]]
+          id = "l9-slack-bot-token"
+          description = "Slack bot token with any digit-group length (from Enrichment.Inference.Engine)"
+          regex = '''xoxb-[0-9]{10,}-[0-9]{10,}-[a-zA-Z0-9]{20,}'''
+          keywords = ["xoxb-"]
+
+          [[rules]]
+          id = "l9-private-key-header"
+          description = "A private key header, even without a full body (from Enrichment.Inference.Engine, Cognitive.Engine.Graphs)"
+          regex = '''-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----'''
+          keywords = ["private key-----"]
+
+          [[rules]]
+          id = "l9-jwt"
+          description = "A JSON Web Token with short segments (from Enrichment.Inference.Engine, Cognitive.Engine.Graphs)"
+          regex = '''\beyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}'''
+          keywords = ["eyj"]
+
+          [[rules]]
+          id = "l9-perplexity-api-key"
+          description = "Perplexity API key (from Enrichment.Inference.Engine)"
+          regex = '''\bpplx-[a-zA-Z0-9]{40,}'''
+          keywords = ["pplx-"]
+
+          [[rules]]
+          id = "l9-postgres-url-password"
+          description = "PostgreSQL URL with an inline password (from Enrichment.Inference.Engine, Cognitive.Engine.Graphs)"
+          regex = '''postgres(?:ql)?://[^:\s/@]+:([^@\s/]+)@[a-zA-Z0-9._-]+'''
+          secretGroup = 1
+          keywords = ["postgres://", "postgresql://"]
+
+          [[rules]]
+          id = "l9-redis-url-password"
+          description = "Redis URL with an inline password (from Enrichment.Inference.Engine, Cognitive.Engine.Graphs)"
+          regex = '''rediss?://[^:\s/@]*:([^@\s/]+)@[a-zA-Z0-9._-]+'''
+          secretGroup = 1
+          keywords = ["redis://", "rediss://"]
+
+          [[rules]]
+          id = "l9-neo4j-url-password"
+          description = "Neo4j or Bolt URL with an inline password (from Cognitive.Engine.Graphs)"
+          regex = '''(?:neo4j|bolt)(?:\+s(?:sc)?)?://[a-zA-Z0-9]+:([^@\s]+)@[a-zA-Z0-9._-]+'''
+          secretGroup = 1
+          keywords = ["neo4j://", "neo4j+s://", "neo4j+ssc://", "bolt://", "bolt+s://", "bolt+ssc://"]
+
+          [[rules]]
+          id = "l9-neo4j-password-assignment"
+          description = "A Neo4j password assigned a literal (from Cognitive.Engine.Graphs)"
+          regex = '''(?i)neo4j[_-]?password\s*[=:]\s*['"]?([a-zA-Z0-9!@#$%^&*()_+=-]{8,})['"]?'''
+          secretGroup = 1
+          keywords = ["neo4j_password", "neo4j-password", "neo4jpassword"]
+          TOML
+          python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          def emit_scalar(value):
+              if isinstance(value, bool):
+                  return "true" if value else "false"
+              if isinstance(value, int):
+                  return str(value)
+              if isinstance(value, str):
+                  return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+              if isinstance(value, list):
+                  return "[" + ", ".join(emit_scalar(item) for item in value) + "]"
+              raise TypeError(type(value).__name__)
+
+          def emit_allowlist(table):
+              if not isinstance(table, dict):
+                  sys.exit("::error::.gitleaks.toml [allowlist] must be a table")
+              lines = ["[allowlist]"]
+              for key, value in table.items():
+                  try:
+                      lines.append(f"{key} = {emit_scalar(value)}")
+                  except TypeError as error:
+                      sys.exit(
+                          f"::error::.gitleaks.toml allowlist.{key} cannot be copied ({error})"
+                      )
+              return "\n".join(lines) + "\n"
+
+          source, defaults, core_path, target = (Path(arg) for arg in sys.argv[1:5])
+          core_text = core_path.read_text(encoding="utf-8")
+          if not core_text.endswith("\n"):
+              core_text += "\n"
+          core = tomllib.loads(core_text)["rules"]
+          # The pinned defaults file is checksummed above. Read it so a missing file
+          # fails here too. [extend] useDefault applies those rules; they are not copied.
+          tomllib.loads(defaults.read_text(encoding="utf-8"))
+          text = source.read_text(encoding="utf-8") if source.is_file() else ""
+          data = {}
+          if text.strip():
+              try:
+                  data = tomllib.loads(text)
+              except tomllib.TOMLDecodeError as error:
+                  sys.exit(f"::error::.gitleaks.toml is not valid TOML: {error}")
+          if not isinstance(data, dict):
+              sys.exit("::error::.gitleaks.toml must be a table")
+          parts = ["[extend]\nuseDefault = true\n\n", core_text]
+          allow = data.get("allowlist")
+          if allow:
+              parts.append("\n" + emit_allowlist(allow))
+          produced = "".join(parts)
+          tomllib.loads(produced)
+          target.write_text(produced, encoding="utf-8")
+          ignored = len(data.get("rules") or [])
+          print(
+              f"gitleaks rules: defaults + {len(core)} Core rule(s);"
+              f" {ignored} repository rule(s) not copied"
+          )
+          PY
+          config_args=(--config "${config}")
+          case "${GITLEAKS_TARGET}" in
+            git) ;;
+            dir) GITLEAKS_LOG_OPTS="" ;;
+            *)
+              echo "::error::GITLEAKS_TARGET must be git or dir (got '${GITLEAKS_TARGET}')"
+              exit 2
+              ;;
+          esac
+          # With no range, scan the evaluated revision's own history (HEAD),
+          # never every ref in the clone: gitleaks' default is `git log --all`,
+          # and a fetch-depth 0 checkout holds every branch, so an unrelated
+          # branch would decide this revision's verdict.
+          if [ "${GITLEAKS_TARGET:-git}" = git ] && [ -z "${GITLEAKS_LOG_OPTS}" ]; then
+            GITLEAKS_LOG_OPTS="HEAD"
+          fi
+          range_args=()
+          if [ -n "${GITLEAKS_LOG_OPTS}" ]; then
+            # The range must resolve in this clone before gitleaks runs:
+            # gitleaks exits 1 both for findings and for a git log error, so an
+            # unresolvable range would otherwise read as a failed scan. The
+            # options are word-split on purpose; they are git log arguments.
+            # shellcheck disable=SC2086
+            if ! git log --format=%H ${GITLEAKS_LOG_OPTS} -- > /dev/null; then
+              echo "::error::gitleaks range '${GITLEAKS_LOG_OPTS}' does not resolve in this clone; fetch its history"
+              exit 2
+            fi
+            range_args=(--log-opts="${GITLEAKS_LOG_OPTS}")
+          fi
+          # HTTPS only, on every redirect too (the release redirects to a CDN).
+          curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          actual_sha="$(sha256sum /tmp/gitleaks.tar.gz | awk '{print $1}')"
+          if [ "${actual_sha}" != "${GITLEAKS_SHA256}" ]; then
+            echo "::error::gitleaks checksum mismatch: got ${actual_sha}"
+            exit 1
+          fi
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          # Everything above is acquisition. A failure there ends the step with
+          # no outcome, which the report labels not_executed. From here the
+          # scanner itself runs and its exit code is the outcome.
+          status=0
+          report="${RUNNER_TEMP:-/tmp}/gitleaks-report.json"
+          /tmp/gitleaks "${GITLEAKS_TARGET}" "${config_args[@]}" "${range_args[@]}" \
+            --no-banner --redact --exit-code 1 \
+            --report-format json --report-path "${report}" . || status=$?
+          case "${status}" in
+            0) echo "outcome=executed_pass" >> "$GITHUB_OUTPUT" ;;
+            1) echo "outcome=executed_fail" >> "$GITHUB_OUTPUT" ;;
+            *) echo "outcome=not_executed" >> "$GITHUB_OUTPUT" ;;
+          esac
+          # Signal law: every finding named by file, line, rule and commit,
+          # never by its value (the report is redacted and the secret and
+          # match fields are not read).
+          scope_text="${GITLEAKS_LOG_OPTS:-the whole history}"
+          [ "${GITLEAKS_TARGET}" = dir ] && scope_text="the whole tree"
+          [ "${GITLEAKS_LOG_OPTS}" = HEAD ] && scope_text="the evaluated revision's history"
+          SCOPE_TEXT="${scope_text}" STATUS="${status}" REPORT="${report}" \
+            python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          env = os.environ
+          status = int(env["STATUS"])
+          try:
+              findings = json.loads(Path(env["REPORT"]).read_text(encoding="utf-8")) or []
+          except (OSError, ValueError):
+              findings = []
+          scope = env["SCOPE_TEXT"]
+          label = "nightly, reported" if env.get("GITLEAKS_FINDINGS_FAIL") == "false" else "blocking"
+          if status == 0:
+              line = f"- gitleaks ({label}): pass: no secret in {scope}"
+          elif status == 1:
+              line = f"- gitleaks ({label}): findings: {len(findings)} secret(s) in {scope} (values never printed)"
+          else:
+              line = f"- gitleaks ({label}): error: gitleaks exited {status}; no result for {scope}"
+          lines = [line]
+          if findings:
+              lines += ["", "| File | Line | Rule | Commit |", "|---|---|---|---|"]
+          for item in findings[:20]:
+              path = str(item.get("File", "")).replace(",", "%2C").replace(":", "%3A")
+              rule = str(item.get("RuleID", ""))
+              commit = str(item.get("Commit", ""))[:12]
+              print(
+                  f"::error file={path},line={item.get('StartLine', 1)},title=gitleaks {rule}::"
+                  f"a {rule} secret is {'committed in ' + commit if commit else 'in the tree'}; the value is redacted"
+              )
+              lines.append(f"| `{item.get('File', '')}` | {item.get('StartLine', '')} | `{rule}` | `{commit}` |")
+          if len(findings) > 20:
+              lines.append(f"\n+{len(findings) - 20} more: see the job log")
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+              stream.write("\n".join(lines) + "\n")
+          if env.get("GITLEAKS_SARIF") and status in (0, 1):
+              # Code scanning's copy (nightly): file, line and rule only.
+              rules = sorted({str(item.get("RuleID", "")) for item in findings})
+              sarif = {
+                  "version": "2.1.0",
+                  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+                  "runs": [{
+                      "tool": {"driver": {
+                          "name": "gitleaks",
+                          "informationUri": "https://github.com/gitleaks/gitleaks",
+                          "rules": [{"id": rule, "shortDescription": {"text": f"{rule} secret"}} for rule in rules],
+                      }},
+                      "results": [{
+                          "ruleId": str(item.get("RuleID", "")),
+                          "level": "error",
+                          "message": {"text": f"a {item.get('RuleID', '')} secret is committed here; the value is redacted"},
+                          "locations": [{"physicalLocation": {
+                              "artifactLocation": {"uri": str(item.get("File", "")).removeprefix("./")},
+                              "region": {"startLine": max(int(item.get("StartLine") or 1), 1)},
+                          }}],
+                      } for item in findings],
+                  }],
+              }
+              Path(env["GITLEAKS_SARIF"]).parent.mkdir(parents=True, exist_ok=True)
+              Path(env["GITLEAKS_SARIF"]).write_text(json.dumps(sarif, indent=2) + "\n", encoding="utf-8")
+          if status == 1 and env.get("GITLEAKS_FINDINGS_FAIL") == "false":
+              print(f"gitleaks: {len(findings)} secret(s) in {scope}, reported to code scanning")
+          elif status == 1:
+              print(f"::error title=gitleaks::{len(findings)} secret(s) in {scope}; each is annotated at its file and line")
+          elif status != 0:
+              print(f"::error title=gitleaks::gitleaks exited {status}: an infrastructure failure, not a finding")
+          PY
+          if [ "${status}" -eq 1 ] && [ "${GITLEAKS_FINDINGS_FAIL}" = "false" ]; then
+            exit 0
+          fi
+          exit "${status}"
       # --- inlined org-ci job gitleaks org-ci.yml: end ---
       - *c2a6dc5e97fa0
       - name: Upload the gitleaks job result
@@ -5409,13 +5753,7 @@ jobs:
       # only for a `docs` change in a repository Core has `on`; `codeql` is
       # `short` only when no analysed-language file changed there.
       - *cdba8c67e7398
-      - id: biome__biome
-        name: Install Biome (digest-locked central pin)
-        if: >-
-          steps.biome__biome_scope.outputs.applies == 'true'
-          && (steps.biome__biome_scope.outputs.scope == 'full' || steps.biome__biome_scope.outputs.changed != '0')
-        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@f750d4bbc740b88637035c01f395c58e9efd3ddd
+      - *cb99042a411e0
 
       - *c72b204d1d555
       # --- inlined org-ci job biome org-ci.yml: end ---
@@ -5614,10 +5952,7 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - id: toolchain
-        name: Report toolchain alignment (advisory)
-        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@f750d4bbc740b88637035c01f395c58e9efd3ddd
+      - *c8bb5809d8d43
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -5635,24 +5970,9 @@ jobs:
 
       - *c095a676e6a9b
 
-      - &c1f04ae32b132
-        id: consumer
-        name: Resolve optional consumer metadata
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@f750d4bbc740b88637035c01f395c58e9efd3ddd
+      - *c19958788d495
 
-      - &c19d6e59ffb81
-        id: gov
-        name: Resolve central governance
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          profile: ${{ steps.runtime.outputs.profile }}
-          provider: semgrep
-          event-name: ${{ steps.runtime.outputs['event-class'] }}
-          repository: ${{ matrix.repository }}
-          ref: refs/heads/${{ matrix.branch }}
-          product-kind: ${{ steps.consumer.outputs['product-kind'] }}
+      - *c37a32ad15fd7
 
       - *ca450ca0cdf96
 
@@ -5673,28 +5993,7 @@ jobs:
 
       - *c62a7c5fd5d5c
 
-      - id: repository_verify
-        name: Run repository verification contract
-        # CI-CLASS: a lean docs change does not run the consumer's make phases.
-        if: steps.pr_class.outputs.lean != 'true'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          workspace: .
-          # AGENTS.md §27: held only by the registry snapshot and the composer
-          # prefetch. Both run before and apart from the consumer's make
-          # targets. The verify step does not receive the token.
-          github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
-          # A declared external checkout owned outside Quantum-L9
-          # (cryptoxdog/IB-Odoo_19) is read with this token; only the
-          # external checkout step receives it, before any consumer code.
-          external-read-token: ${{ secrets.L9_EXTERNAL_READ_TOKEN }}
-          # Empty: the consumer's make runs under this run's own event. The
-          # promotion canary sets push and the leg's branch, since its legs
-          # check out a consumer's main head inside a Core pull_request run
-          # (AGENTS.md §45, row 27).
-          event-name: push
-          event-ref: refs/heads/${{ matrix.branch }}
+      - *c080f279b2bf6
 
       # Keep only archives of package versions installed in this evaluation, so
       # superseded versions and packages a repository stopped installing drop
@@ -5746,7 +6045,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: a7e62a00b0fa760a4732d28ce5d145ecbedae8eadab9d481fb2a17e6eadf99fc
+          DIGEST: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5930,9 +6229,9 @@ jobs:
 
       - *c19792ce5e764
 
-      - *c1f04ae32b132
+      - *c19958788d495
 
-      - *c19d6e59ffb81
+      - *c37a32ad15fd7
 
       - *c72aaec1264f5
 
@@ -5942,7 +6241,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@0e64377df3805ffe6cf8dffbe4937875fed59481
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -5951,15 +6250,7 @@ jobs:
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
 
-      - id: language
-        name: Detect repository language (SDK)
-        if: steps.gov.outputs.enabled == 'true'
-        # CORE_ACTIONS_PIN — detect-language (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          repo-class: ${{ steps.consumer.outputs['repo-class'] }}
-          root: .
+      - *ca6366dcba260
 
       # L9-CI-CORE-003: every applicable provider/language instance is planned,
       # run and accounted for, so a second language is never silently dropped
@@ -5968,18 +6259,7 @@ jobs:
       # can touch the tree); requiredness is Core's (plan-required-instances).
       - *c4db8cde690dc
 
-      - id: plan
-        name: Plan required instances (Core)
-        if: steps.inventory.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          inventory: ${{ steps.inventory.outputs.path }}
-          repository: ${{ matrix.repository }}
-          revision: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          required-providers: ${{ steps.gov.outputs['required-provider'] == 'true' && 'semgrep' || '' }}
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
+      - *ca4146eb8f04a
 
       # The provider toolchain is a locked contract, not a resolution. Core
       # selects the setup-python action by full SHA, the interpreter by exact
@@ -5991,118 +6271,27 @@ jobs:
       # above is untouched; only the provider install rides this interpreter.
       - *c07926cec922d
 
-      - id: semgrep
-        name: Install Semgrep (hash-locked central pin)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN — verified executable is handed to the SDK provider run.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
+      - *ce99a6281cedc
 
-      - id: bundle_run
-        name: Run + normalize Semgrep (SDK)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: semgrep-run
-          language: ${{ steps.language.outputs.language }}
-          raw-output: artifacts/raw/semgrep/${{ steps.runtime.outputs['matrix-id'] }}/report.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          # A clean checkout of the evaluated revision: nothing ran in it.
-          root: .
-          snapshot-id: ${{ matrix.revision }}
-          revision: ${{ matrix.revision }}
-          provider-executable: ${{ steps.semgrep.outputs.executable }}
-          strict: ${{ steps.gov.outputs.strict }}
-          required: ${{ steps.gov.outputs['required-provider'] }}
-          policy: ${{ steps.gov.outputs['sdk-policy'] }}
-          waivers: ${{ steps.gov.outputs['finding-waivers'] }}
-          waiver-repository: ${{ matrix.repository }}
-          # The Core-staged identity map for the detected language. Without it
-          # a strict profile (`release`) cannot resolve third-party rule
-          # identities and `semgrep run --strict` refuses the run outright.
-          identity-map: ${{ steps.gov.outputs['identity-map-directory'] }}/${{ steps.language.outputs.language }}.yaml
+      - *c5d5e6ca8ecb4
 
-      - id: bundle_validate
-        name: Validate canonical bundle
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
+      - *c0a489c151455
 
       - *c7eb8bbf6422e
 
       - *c1899307544b5
 
-      - id: aggregate
-        name: Aggregate required instances (Core)
-        if: always() && steps.plan.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          plan: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
-          results-directory: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/results
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/aggregate.json
+      - *cae645a179767
 
-      - name: Project agent-review payload
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: bundle-project-agent-payload
-          input: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/agent-review-payload.json
-          strict: ${{ steps.gov.outputs.strict }}
+      - *c0ca3b7d78057
 
-      - name: Project SARIF (SDK-owned)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: bundle-project-sarif
-          input: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/results.sarif
-          strict: ${{ steps.gov.outputs.strict }}
+      - *c4bcde1e8f97e
 
-      - id: route
-        name: Route artifacts
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          raw-report: artifacts/raw/semgrep/${{ steps.runtime.outputs['matrix-id'] }}/report.json
-          bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          agent-payload: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/agent-review-payload.json
-          sarif: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/results.sarif
-          destination-root: artifacts
+      - *cb290898fc3d8
 
       - *c0d84052253e6
 
-      - name: Build artifact manifest
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          artifact-name: ${{ steps.names.outputs['artifact-name'] }}
-          repository: ${{ matrix.repository }}
-          repository-revision: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          artifact-root: artifacts
-          bundle: ${{ steps.route.outputs.bundle }}
-          agent-payload: ${{ steps.route.outputs['agent-payload'] }}
-          raw-directory: ${{ steps.route.outputs['raw-directory'] }}
-          routing-record: ${{ steps.route.outputs['routing-record'] }}
-          output: artifacts/metadata/${{ steps.runtime.outputs['matrix-id'] }}/artifact-index.json
+      - *c21b1c4fe8e21
 
       - *cea4748ed645a
 
@@ -6114,22 +6303,7 @@ jobs:
       # state written by this job only.
       - *ca8b44e436b83
 
-      - id: handoff
-        name: Create artifact handoff descriptor
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@f750d4bbc740b88637035c01f395c58e9efd3ddd
-        with:
-          artifact-id: ${{ steps.upload.outputs.artifact-id }}
-          artifact-name: ${{ steps.names.outputs['artifact-name'] }}
-          artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          repository: ${{ matrix.repository }}
-          repository-revision: ${{ matrix.revision }}
-          workflow-head-sha: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          output: .l9/runtime/handoffs/${{ steps.runtime.outputs['matrix-id'] }}.json
+      - *c795f17e4298e
 
       # Assurance evidence producers in SHADOW (CORE-OBS-SHADOW; operator
       # decision D28:B; l9-ci-core#144 in part). The SDK's own projectors
@@ -6166,7 +6340,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: a7e62a00b0fa760a4732d28ce5d145ecbedae8eadab9d481fb2a17e6eadf99fc
+          DIGEST: f4264f18beb968f35bc214769a7d88e82c1cf7758386bd5f5d3c4e59c1bd84f5
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
