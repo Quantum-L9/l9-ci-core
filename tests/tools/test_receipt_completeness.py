@@ -306,6 +306,17 @@ class ScopeTests(CompletenessCase):
         self.assertEqual("complete_scoped", receipt["completeness"]["status"])
         self.assertEqual(("pass", None), (receipt["verdict"]["result"], receipt["verdict"]["omission_gate"]))  # fmt: skip
 
+    def test_xdist_group_ids_are_collected_not_omitted(self) -> None:
+        # CCVC L4 finding: Cursor-Governance runs test-fast with
+        # --dist=loadgroup, and its xdist_group-marked tests reach the report as
+        # "<nodeid>@<group>". A correct selection must stay complete_scoped.
+        both = ["tests/test_m0.py::test_pass@grp", "tests/test_m0.py::test_fail@grp"]
+        scope = {**self.scoped(["tests/test_m0.py"]), "selection": "authoritative"}
+        receipt = self.run_with(eight_modules(), both, scope=scope)
+        completeness = receipt["completeness"]
+        self.assertEqual(("complete_scoped", 2, 0), (completeness["status"], completeness["collected"], completeness["missing"]))  # fmt: skip
+        self.assertEqual(("pass", None), (receipt["verdict"]["result"], receipt["verdict"]["omission_gate"]))  # fmt: skip
+
     def test_a_scoped_run_without_its_file_list_is_unknown(self) -> None:
         receipt = self.run_with(eight_modules(), passing_ids(), scope=self.scoped(None))
         self.assertEqual("unknown", receipt["completeness"]["status"])
@@ -615,6 +626,19 @@ class DerivationTests(CompletenessCase):
     def test_identity_drops_only_the_parametrization(self) -> None:
         self.assertEqual("a.py::T::t", expected_tests.identity("a.py::T::t[x-[y]]"))
         self.assertEqual("a.py::t", expected_tests.identity("a.py::t"))
+
+    def test_identity_drops_an_xdist_group_suffix(self) -> None:
+        # CCVC L4: under --dist=loadgroup pytest-xdist reports an
+        # xdist_group-marked item as "<nodeid>@<group>". It names the same test.
+        for nodeid, test in (
+            ("a.py::t@grp", "a.py::t"),
+            ("a.py::T::t@g_1", "a.py::T::t"),
+            ("a.py::t[1-2]@grp", "a.py::t"),
+            ("a.py::t[a@b]", "a.py::t"),
+            ("a.py::t[a@b]@grp", "a.py::t"),
+        ):
+            with self.subTest(nodeid=nodeid):
+                self.assertEqual(test, expected_tests.identity(nodeid))
 
 
 class ValidatorTests(CompletenessCase):
