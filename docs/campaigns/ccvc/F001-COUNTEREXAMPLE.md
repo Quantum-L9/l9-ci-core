@@ -218,9 +218,21 @@ AssertionError: Lists differ: ['tests/slow/test_slow.py'] != []
 unexpected success, which makes `wasSuccessful()` false. With the catalog
 widened so the phase collects `tests/slow` (a stand-in for the fix), the run
 reports `FAILED (unexpected successes=1)`. So the fix lane cannot land without
-removing the decorator. The decorator was chosen because Core's required check
-can go red; it was raised as a CTO-QUESTION before commit, with this choice
-recommended.
+removing the decorator.
+
+Decision (CTO ANSWER, B24 witness question, 2026-12-10): **Option A**. Core's
+required check can go red, so the brief required a CTO-QUESTION before committing
+a failing witness. The answer was to keep the witness as a strict expected
+failure:
+
+- While the omission exists, the acceptance test fails as expected.
+- When the L3 selector fix lands, the test passes, which unittest reports as an
+  unexpected success.
+- Strict mode then turns `repo-test` red, so the fix PR must remove the
+  `@unittest.expectedFailure` marker.
+
+The rejected Option B was to commit the test failing outright and leave Core red
+until the fix landed.
 
 ## Reproduction scripts
 
