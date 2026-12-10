@@ -19,9 +19,11 @@
  "run_data_repos": [
   "l9-ci-core",
   "Cursor-Governance",
-  "Constellation.Gate"
+  "Constellation.Gate",
+  "l9-ci-sdk",
+  "Cognitive.Engine.Graphs",
+  "Enrichment.Inference.Engine"
  ],
- "run_data_gap": "l9-ci-sdk, Cognitive.Engine.Graphs, Enrichment.Inference.Engine: Actions REST not reachable from this session without a push attach; static inventory only (measurements UNKNOWN).",
  "provenance": {
   "static_inventory": "read-only helper agents over local checkouts at the revisions above; every version/config cites file:line inside each record",
   "run_data": "read-only helper agent, gh api REST GET only; sampling stated per repo in measurements.<repo>.sampling",
@@ -29,7 +31,9 @@
    "F-003 job pairs 142432719253/142432719280 and 148805301142/148805304335",
    "F-004 jobs 148220564714/148109307077",
    "F-005 log lines in jobs 148753110777 and 148577685649",
-   "CG native CodeQL pull_request runs all predate b45fe775b (2026-12-02T10:01Z)"
+   "CG native CodeQL pull_request runs all predate b45fe775b (2026-12-02T10:01Z)",
+   "D5 pairs EIE 42935c1e (PR #568 base main, 2026-12-09): jobs 148614566330 (Test Suite, 'Run PR-fast tests', 7.9 min) / 148614301493 ({required_check}, 5.3 min); 26 of 26 sampled post-#487 PR SHAs ran both",
+   "CEG/EIE native codeql.yml pull_request runs all predate 1e2df88 (CEG #644, 2026-12-02T12:29Z) / db1f0fe7 (EIE #487, 2026-12-02T10:53Z)"
   ]
  },
  "required_checks": [
@@ -30891,6 +30895,2707 @@
     "coverage_artifacts": []
    },
    "coverage_jobs_summary": []
+  },
+  "l9-ci-sdk": {
+   "run_count_listed": 556,
+   "sampling": {
+    "dynamic": "all 136 completed runs",
+    "schedule": "all 14 completed runs",
+    "push": "all 110 completed runs",
+    "pull_request": "all 296 completed runs"
+   },
+   "by_event": {
+    "pull_request": {
+     "runs_listed": 296,
+     "runs_completed": 296,
+     "distinct_head_shas": 50,
+     "wall_min_per_run_all_completed": {
+      "n": 296,
+      "median": 0.38,
+      "p90": 3.75,
+      "total": 324.6
+     },
+     "runs_with_jobs_sampled": 296,
+     "job_minutes_per_run_sampled": {
+      "n": 296,
+      "median": 0.47,
+      "p90": 3.74,
+      "total": 426.1
+     },
+     "est_total_job_minutes_scaled": 426.1,
+     "per_sha_job_minutes_sampled": {
+      "n": 50,
+      "median": 8.88,
+      "p90": 10.31,
+      "total": 426.1
+     },
+     "per_sha_run_count": {
+      "n": 50,
+      "median": 6.0,
+      "p90": 6.0,
+      "total": 296
+     }
+    },
+    "push": {
+     "runs_listed": 110,
+     "runs_completed": 110,
+     "distinct_head_shas": 65,
+     "wall_min_per_run_all_completed": {
+      "n": 110,
+      "median": 2.95,
+      "p90": 4.86,
+      "total": 267.7
+     },
+     "runs_with_jobs_sampled": 110,
+     "job_minutes_per_run_sampled": {
+      "n": 110,
+      "median": 2.9,
+      "p90": 4.82,
+      "total": 276.3
+     },
+     "est_total_job_minutes_scaled": 276.3
+    },
+    "schedule": {
+     "runs_listed": 14,
+     "runs_completed": 14,
+     "distinct_head_shas": 5,
+     "wall_min_per_run_all_completed": {
+      "n": 14,
+      "median": 3.66,
+      "p90": 4.62,
+      "total": 51.0
+     },
+     "runs_with_jobs_sampled": 14,
+     "job_minutes_per_run_sampled": {
+      "n": 14,
+      "median": 3.62,
+      "p90": 4.56,
+      "total": 50.2
+     },
+     "est_total_job_minutes_scaled": 50.2
+    },
+    "other": {
+     "runs_listed": 136,
+     "runs_completed": 136,
+     "distinct_head_shas": 62,
+     "wall_min_per_run_all_completed": {
+      "n": 136,
+      "median": 0.98,
+      "p90": 1.15,
+      "total": 137.2
+     },
+     "runs_with_jobs_sampled": 136,
+     "job_minutes_per_run_sampled": {
+      "n": 136,
+      "median": 1.19,
+      "p90": 1.68,
+      "total": 171.7
+     },
+     "est_total_job_minutes_scaled": 171.7
+    }
+   },
+   "by_workflow_event": {
+    ".github/workflows/ci.yml | push": {
+     "name": "SDK self-validation",
+     "runs": 65,
+     "median_wall": 3.83,
+     "sampled_runs": 65,
+     "median_job_min": 3.8,
+     "total_job_min_sampled": 245.8
+    },
+    "dynamic/github-code-scanning/codeql | other": {
+     "name": "Scheduled",
+     "runs": 64,
+     "median_wall": 0.98,
+     "sampled_runs": 64,
+     "median_job_min": 1.55,
+     "total_job_min_sampled": 106.3
+    },
+    "dynamic/github-code-quality/codeql | other": {
+     "name": "Code Quality: Scheduled",
+     "runs": 63,
+     "median_wall": 1.0,
+     "sampled_runs": 63,
+     "median_job_min": 0.92,
+     "total_job_min_sampled": 58.9
+    },
+    ".github/workflows/l9-biome-scan-dogfood.yml | pull_request": {
+     "name": "L9 Biome Static Checks (SDK self-CI)",
+     "runs": 50,
+     "median_wall": 0.13,
+     "sampled_runs": 50,
+     "median_job_min": 0.07,
+     "total_job_min_sampled": 3.9
+    },
+    ".github/workflows/l9-self-ci.yml | pull_request": {
+     "name": "L9 Self CI",
+     "runs": 50,
+     "median_wall": 0.93,
+     "sampled_runs": 50,
+     "median_job_min": 1.83,
+     "total_job_min_sampled": 85.9
+    },
+    ".github/workflows/l9-yaml-governance-dogfood.yml | pull_request": {
+     "name": "L9 YAML Governance Dogfood",
+     "runs": 50,
+     "median_wall": 0.18,
+     "sampled_runs": 50,
+     "median_job_min": 0.35,
+     "total_job_min_sampled": 18.1
+    },
+    ".github/workflows/l9-manifest-reconcile.yml | pull_request": {
+     "name": "L9 Manifest Reconcile",
+     "runs": 50,
+     "median_wall": 0.22,
+     "sampled_runs": 50,
+     "median_job_min": 0.17,
+     "total_job_min_sampled": 8.5
+    },
+    ".github/workflows/ci.yml | pull_request": {
+     "name": "SDK self-validation",
+     "runs": 50,
+     "median_wall": 4.08,
+     "sampled_runs": 50,
+     "median_job_min": 4.02,
+     "total_job_min_sampled": 190.6
+    },
+    ".github/workflows/org-ci.yml | pull_request": {
+     "name": "Organization CI (Core)",
+     "runs": 46,
+     "median_wall": 1.27,
+     "sampled_runs": 46,
+     "median_job_min": 2.62,
+     "total_job_min_sampled": 119.2
+    },
+    ".github/workflows/l9-self-ci.yml | push": {
+     "name": "L9 Self CI",
+     "runs": 15,
+     "median_wall": 0.9,
+     "sampled_runs": 15,
+     "median_job_min": 1.75,
+     "total_job_min_sampled": 24.2
+    },
+    ".github/workflows/l9-yaml-governance-dogfood.yml | push": {
+     "name": "L9 YAML Governance Dogfood",
+     "runs": 15,
+     "median_wall": 0.17,
+     "sampled_runs": 15,
+     "median_job_min": 0.33,
+     "total_job_min_sampled": 5.1
+    },
+    ".github/workflows/l9-biome-scan-dogfood.yml | push": {
+     "name": "L9 Biome Static Checks (SDK self-CI)",
+     "runs": 15,
+     "median_wall": 0.12,
+     "sampled_runs": 15,
+     "median_job_min": 0.07,
+     "total_job_min_sampled": 1.1
+    },
+    ".github/workflows/ci.yml | schedule": {
+     "name": "SDK self-validation",
+     "runs": 14,
+     "median_wall": 3.66,
+     "sampled_runs": 14,
+     "median_job_min": 3.62,
+     "total_job_min_sampled": 50.2
+    },
+    "dynamic/dependabot/dependabot-updates | other": {
+     "name": "pre_commit in /. - Update #1737634747",
+     "runs": 6,
+     "median_wall": 0.68,
+     "sampled_runs": 6,
+     "median_job_min": 0.62,
+     "total_job_min_sampled": 4.6
+    },
+    "dynamic/dependabot/update-graph | other": {
+     "name": "Configured Graph Update: uv in /. #1757315739",
+     "runs": 3,
+     "median_wall": 0.7,
+     "sampled_runs": 3,
+     "median_job_min": 0.62,
+     "total_job_min_sampled": 1.9
+    }
+   },
+   "top_jobs_by_total_minutes_sampled": [
+    {
+     "name": "Lint, type-check, test, coverage",
+     "count": 129,
+     "median": 3.82,
+     "total": 486.6,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "Analyze (python)",
+     "count": 127,
+     "median": 0.92,
+     "total": 118.6,
+     "events": [
+      "dynamic"
+     ]
+    },
+    {
+     "name": "Analyze (actions)",
+     "count": 64,
+     "median": 0.67,
+     "total": 46.5,
+     "events": [
+      "dynamic"
+     ]
+    },
+    {
+     "name": "CodeQL",
+     "count": 46,
+     "median": 0.78,
+     "total": 42.4,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "{required_check}",
+     "count": 46,
+     "median": 0.95,
+     "total": 39.3,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "L9 Self-CI Gate",
+     "count": 65,
+     "median": 0.25,
+     "total": 15.9,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Classify PR",
+     "count": 65,
+     "median": 0.23,
+     "total": 15.2,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Validate (YAML + Python syntax)",
+     "count": 65,
+     "median": 0.22,
+     "total": 14.8,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Typecheck (mypy, advisory)",
+     "count": 65,
+     "median": 0.3,
+     "total": 14.7,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Lint (Ruff, advisory)",
+     "count": 65,
+     "median": 0.27,
+     "total": 13.8,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "L9 Audit (advisory)",
+     "count": 65,
+     "median": 0.18,
+     "total": 12.5,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Semgrep (L9 AST, advisory)",
+     "count": 65,
+     "median": 0.22,
+     "total": 10.6,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "pip-audit",
+     "count": 46,
+     "median": 0.13,
+     "total": 9.6,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Reconcile repository derived state",
+     "count": 50,
+     "median": 0.17,
+     "total": 8.5,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Secret Scan (new secrets only, advisory)",
+     "count": 65,
+     "median": 0.12,
+     "total": 7.6,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "yaml-governance / zizmor security audit",
+     "count": 65,
+     "median": 0.1,
+     "total": 7.2,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "yaml-governance / yamllint",
+     "count": 65,
+     "median": 0.1,
+     "total": 6.6,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "yaml-governance / actionlint",
+     "count": 65,
+     "median": 0.08,
+     "total": 5.2,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "gitleaks",
+     "count": 46,
+     "median": 0.1,
+     "total": 5.1,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Supply Chain / SBOM (advisory)",
+     "count": 65,
+     "median": 0.0,
+     "total": 5.0,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "biome ci",
+     "count": 65,
+     "median": 0.07,
+     "total": 4.9,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Biome",
+     "count": 46,
+     "median": 0.11,
+     "total": 4.8,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "actionlint",
+     "count": 46,
+     "median": 0.1,
+     "total": 4.8,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "no-bytecode",
+     "count": 46,
+     "median": 0.1,
+     "total": 4.6,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Dependabot",
+     "count": 6,
+     "median": 0.62,
+     "total": 4.6,
+     "events": [
+      "dynamic"
+     ]
+    },
+    {
+     "name": "npm-audit",
+     "count": 46,
+     "median": 0.1,
+     "total": 4.4,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "yaml-governance / Governance JSON contract",
+     "count": 65,
+     "median": 0.07,
+     "total": 4.2,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "sha-pins",
+     "count": 46,
+     "median": 0.08,
+     "total": 4.2,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "update-uv-graph",
+     "count": 3,
+     "median": 0.62,
+     "total": 1.9,
+     "events": [
+      "dynamic"
+     ]
+    }
+   ],
+   "schedule_workflows": {
+    ".github/workflows/ci.yml": {
+     "name": "SDK self-validation",
+     "runs": 14,
+     "median_wall": 3.66,
+     "median_job_min": 3.62,
+     "examples": [
+      {
+       "run_id": 45763639104,
+       "created": "2026-11-26T05:45:16Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 139719237964,
+         "name": "Lint, type-check, test, coverage",
+         "min": 3.65
+        }
+       ]
+      },
+      {
+       "run_id": 45947661405,
+       "created": "2026-11-27T05:45:12Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 140335964813,
+         "name": "Lint, type-check, test, coverage",
+         "min": 3.65
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "artifact_sample": "NOT COLLECTED",
+   "coverage_jobs_summary": [
+    [
+     null,
+     "pull_request"
+    ],
+    [
+     null,
+     "push"
+    ],
+    [
+     null,
+     "schedule"
+    ]
+   ]
+  },
+  "Cognitive.Engine.Graphs": {
+   "run_count_listed": 14469,
+   "sampling": {
+    "pull_request": "SHA-stratified random sample (seed 42): all runs of 47 of 672 head SHAs = 705 of 10254 completed runs",
+    "pull_request_target": "all 666 completed runs",
+    "dynamic": "all 771 completed runs",
+    "pull_request_review": "all 701 completed runs",
+    "push": "300 most recent of 2028 completed runs",
+    "workflow_run": "all 11 completed runs",
+    "workflow_dispatch": "all 11 completed runs",
+    "schedule": "all 12 completed runs",
+    "issues": "all 15 completed runs"
+   },
+   "by_event": {
+    "pull_request": {
+     "runs_listed": 10254,
+     "runs_completed": 10254,
+     "distinct_head_shas": 672,
+     "wall_min_per_run_all_completed": {
+      "n": 10254,
+      "median": 0.28,
+      "p90": 1.35,
+      "total": 6374.3
+     },
+     "runs_with_jobs_sampled": 705,
+     "job_minutes_per_run_sampled": {
+      "n": 705,
+      "median": 0.25,
+      "p90": 1.67,
+      "total": 622.7
+     },
+     "est_total_job_minutes_scaled": 9057.0,
+     "per_sha_job_minutes_sampled": {
+      "n": 47,
+      "median": 13.02,
+      "p90": 16.18,
+      "total": 622.7
+     },
+     "per_sha_run_count": {
+      "n": 47,
+      "median": 16.0,
+      "p90": 17.0,
+      "total": 705
+     }
+    },
+    "push": {
+     "runs_listed": 2028,
+     "runs_completed": 2028,
+     "distinct_head_shas": 169,
+     "wall_min_per_run_all_completed": {
+      "n": 2028,
+      "median": 0.32,
+      "p90": 1.69,
+      "total": 1261.8
+     },
+     "runs_with_jobs_sampled": 300,
+     "job_minutes_per_run_sampled": {
+      "n": 300,
+      "median": 0.3,
+      "p90": 2.02,
+      "total": 227.0
+     },
+     "est_total_job_minutes_scaled": 1534.5
+    },
+    "schedule": {
+     "runs_listed": 12,
+     "runs_completed": 12,
+     "distinct_head_shas": 5,
+     "wall_min_per_run_all_completed": {
+      "n": 12,
+      "median": 2.33,
+      "p90": 3.31,
+      "total": 24.8
+     },
+     "runs_with_jobs_sampled": 12,
+     "job_minutes_per_run_sampled": {
+      "n": 12,
+      "median": 3.07,
+      "p90": 5.01,
+      "total": 34.8
+     },
+     "est_total_job_minutes_scaled": 34.8
+    },
+    "workflow_dispatch": {
+     "runs_listed": 11,
+     "runs_completed": 11,
+     "distinct_head_shas": 9,
+     "wall_min_per_run_all_completed": {
+      "n": 11,
+      "median": 9.8,
+      "p90": 17.17,
+      "total": 124.6
+     },
+     "runs_with_jobs_sampled": 11,
+     "job_minutes_per_run_sampled": {
+      "n": 11,
+      "median": 12.52,
+      "p90": 20.35,
+      "total": 147.8
+     },
+     "est_total_job_minutes_scaled": 147.8
+    },
+    "other": {
+     "runs_listed": 2164,
+     "runs_completed": 2164,
+     "distinct_head_shas": 842,
+     "wall_min_per_run_all_completed": {
+      "n": 2164,
+      "median": 0.13,
+      "p90": 1.88,
+      "total": 1405.8
+     },
+     "runs_with_jobs_sampled": 2164,
+     "job_minutes_per_run_sampled": {
+      "n": 2164,
+      "median": 0.07,
+      "p90": 1.82,
+      "total": 1291.0
+     },
+     "est_total_job_minutes_scaled": 1291.0
+    }
+   },
+   "by_workflow_event": {
+    ".github/workflows/governance.yml | pull_request": {
+     "name": "Governance",
+     "runs": 1135,
+     "median_wall": 0.2,
+     "sampled_runs": 79,
+     "median_job_min": 0.2,
+     "total_job_min_sampled": 18.9
+    },
+    "dynamic/github-code-quality/codeql | other": {
+     "name": "Code Quality: PR #565",
+     "runs": 763,
+     "median_wall": 1.68,
+     "sampled_runs": 763,
+     "median_job_min": 1.62,
+     "total_job_min_sampled": 1235.0
+    },
+    ".github/workflows/coderabbit-notify.yml | other": {
+     "name": "CodeRabbit Review Notify",
+     "runs": 701,
+     "median_wall": 0.02,
+     "sampled_runs": 701,
+     "median_job_min": 0.0,
+     "total_job_min_sampled": 0
+    },
+    ".github/workflows/contracts.yml | pull_request": {
+     "name": "Contract Enforcement",
+     "runs": 671,
+     "median_wall": 0.22,
+     "sampled_runs": 47,
+     "median_job_min": 0.5,
+     "total_job_min_sampled": 14.3
+    },
+    ".github/workflows/pr-review-enforcement.yml | pull_request": {
+     "name": "PR Review Enforcement",
+     "runs": 671,
+     "median_wall": 0.17,
+     "sampled_runs": 47,
+     "median_job_min": 0.12,
+     "total_job_min_sampled": 9.6
+    },
+    ".github/workflows/l9-lint-test-node.yml | pull_request": {
+     "name": "L9 Lint and Test (Node)",
+     "runs": 671,
+     "median_wall": 0.13,
+     "sampled_runs": 47,
+     "median_job_min": 0.12,
+     "total_job_min_sampled": 6.1
+    },
+    ".github/workflows/terminology-guard.yml | pull_request": {
+     "name": "Terminology Guard",
+     "runs": 671,
+     "median_wall": 0.17,
+     "sampled_runs": 47,
+     "median_job_min": 0.12,
+     "total_job_min_sampled": 6.6
+    },
+    ".github/workflows/sonar.yml | pull_request": {
+     "name": "Sonar",
+     "runs": 671,
+     "median_wall": 1.17,
+     "sampled_runs": 47,
+     "median_job_min": 1.13,
+     "total_job_min_sampled": 54.2
+    },
+    ".github/workflows/l9-lint-test.yml | pull_request": {
+     "name": "L9 Lint and Test",
+     "runs": 671,
+     "median_wall": 0.25,
+     "sampled_runs": 47,
+     "median_job_min": 0.2,
+     "total_job_min_sampled": 6.3
+    },
+    ".github/workflows/audit.yml | pull_request": {
+     "name": "L9 Audit Harness",
+     "runs": 671,
+     "median_wall": 0.33,
+     "sampled_runs": 47,
+     "median_job_min": 0.28,
+     "total_job_min_sampled": 17.4
+    },
+    ".github/workflows/release-drafter.yml | other": {
+     "name": "Release Drafter",
+     "runs": 666,
+     "median_wall": 0.12,
+     "sampled_runs": 666,
+     "median_job_min": 0.07,
+     "total_job_min_sampled": 31.1
+    },
+    ".github/workflows/docker-build.yml | pull_request": {
+     "name": "Docker Build & Push",
+     "runs": 597,
+     "median_wall": 0.82,
+     "sampled_runs": 40,
+     "median_job_min": 0.74,
+     "total_job_min_sampled": 38.9
+    },
+    ".github/workflows/ci.yml | pull_request": {
+     "name": "CI Pipeline",
+     "runs": 597,
+     "median_wall": 0.8,
+     "sampled_runs": 40,
+     "median_job_min": 1.57,
+     "total_job_min_sampled": 82.3
+    },
+    ".github/workflows/ci-quality.yml | pull_request": {
+     "name": "Quality Gates",
+     "runs": 597,
+     "median_wall": 0.68,
+     "sampled_runs": 40,
+     "median_job_min": 1.02,
+     "total_job_min_sampled": 43.9
+    },
+    ".github/workflows/compliance.yml | pull_request": {
+     "name": "Architecture Compliance Check",
+     "runs": 597,
+     "median_wall": 0.25,
+     "sampled_runs": 40,
+     "median_job_min": 0.2,
+     "total_job_min_sampled": 8.6
+    },
+    ".github/workflows/supply-chain.yml | pull_request": {
+     "name": "Supply Chain Security",
+     "runs": 597,
+     "median_wall": 0.38,
+     "sampled_runs": 40,
+     "median_job_min": 0.67,
+     "total_job_min_sampled": 30.5
+    },
+    ".github/workflows/org-ci.yml | pull_request": {
+     "name": "Organization CI (Core)",
+     "runs": 597,
+     "median_wall": 3.28,
+     "sampled_runs": 40,
+     "median_job_min": 6.35,
+     "total_job_min_sampled": 248.9
+    },
+    ".github/workflows/docs-code-sync.yml | pull_request": {
+     "name": "Docs-Code Sync Validation",
+     "runs": 537,
+     "median_wall": 0.22,
+     "sampled_runs": 38,
+     "median_job_min": 0.15,
+     "total_job_min_sampled": 6.5
+    },
+    ".github/workflows/codeql.yml | pull_request": {
+     "name": "CodeQL Analysis",
+     "runs": 303,
+     "median_wall": 1.57,
+     "sampled_runs": 19,
+     "median_job_min": 1.65,
+     "total_job_min_sampled": 29.6
+    },
+    ".github/workflows/l9-lint-test-node.yml | push": {
+     "name": "L9 Lint and Test (Node)",
+     "runs": 169,
+     "median_wall": 0.13,
+     "sampled_runs": 25,
+     "median_job_min": 0.15,
+     "total_job_min_sampled": 3.8
+    },
+    ".github/workflows/contracts.yml | push": {
+     "name": "Contract Enforcement",
+     "runs": 169,
+     "median_wall": 0.27,
+     "sampled_runs": 25,
+     "median_job_min": 0.58,
+     "total_job_min_sampled": 14.6
+    },
+    ".github/workflows/compliance.yml | push": {
+     "name": "Architecture Compliance Check",
+     "runs": 169,
+     "median_wall": 0.25,
+     "sampled_runs": 25,
+     "median_job_min": 0.2,
+     "total_job_min_sampled": 5.1
+    },
+    ".github/workflows/audit.yml | push": {
+     "name": "L9 Audit Harness",
+     "runs": 169,
+     "median_wall": 0.32,
+     "sampled_runs": 25,
+     "median_job_min": 0.27,
+     "total_job_min_sampled": 6.6
+    },
+    ".github/workflows/release-drafter.yml | push": {
+     "name": "Release Drafter",
+     "runs": 169,
+     "median_wall": 0.13,
+     "sampled_runs": 25,
+     "median_job_min": 0.08,
+     "total_job_min_sampled": 2.0
+    },
+    ".github/workflows/lint-autofix.yml | push": {
+     "name": "Lint Autofix (Ruff)",
+     "runs": 169,
+     "median_wall": 0.28,
+     "sampled_runs": 25,
+     "median_job_min": 0.25,
+     "total_job_min_sampled": 6.2
+    },
+    ".github/workflows/l9-lint-test.yml | push": {
+     "name": "L9 Lint and Test",
+     "runs": 169,
+     "median_wall": 0.3,
+     "sampled_runs": 25,
+     "median_job_min": 0.25,
+     "total_job_min_sampled": 6.4
+    },
+    ".github/workflows/ci-quality.yml | push": {
+     "name": "Quality Gates",
+     "runs": 169,
+     "median_wall": 0.67,
+     "sampled_runs": 25,
+     "median_job_min": 1.02,
+     "total_job_min_sampled": 25.4
+    },
+    ".github/workflows/supply-chain.yml | push": {
+     "name": "Supply Chain Security",
+     "runs": 169,
+     "median_wall": 0.85,
+     "sampled_runs": 25,
+     "median_job_min": 1.17,
+     "total_job_min_sampled": 26.6
+    },
+    ".github/workflows/codeql.yml | push": {
+     "name": "CodeQL Analysis",
+     "runs": 169,
+     "median_wall": 1.7,
+     "sampled_runs": 25,
+     "median_job_min": 1.58,
+     "total_job_min_sampled": 42.3
+    },
+    ".github/workflows/ci.yml | push": {
+     "name": "CI Pipeline",
+     "runs": 169,
+     "median_wall": 0.95,
+     "sampled_runs": 25,
+     "median_job_min": 2.27,
+     "total_job_min_sampled": 48.4
+    },
+    ".github/workflows/docker-build.yml | push": {
+     "name": "Docker Build & Push",
+     "runs": 169,
+     "median_wall": 1.9,
+     "sampled_runs": 25,
+     "median_job_min": 1.92,
+     "total_job_min_sampled": 39.6
+    },
+    ".github/workflows/governance.yml | other": {
+     "name": "Governance",
+     "runs": 15,
+     "median_wall": 0.12,
+     "sampled_runs": 15,
+     "median_job_min": 0.07,
+     "total_job_min_sampled": 1.0
+    },
+    ".github/workflows/sonar.yml | other": {
+     "name": "Sonar",
+     "runs": 11,
+     "median_wall": 0.18,
+     "sampled_runs": 11,
+     "median_job_min": 0.12,
+     "total_job_min_sampled": 8.7
+    },
+    ".github/workflows/deep-plan.yml | workflow_dispatch": {
+     "name": "deep apply 2026-11-30 ceg-deep/v1 nd1-45b8df4ffd5c63309c45934b8567b3acedd5fe99",
+     "runs": 11,
+     "median_wall": 9.8,
+     "sampled_runs": 11,
+     "median_job_min": 12.52,
+     "total_job_min_sampled": 147.8
+    },
+    "dynamic/dependabot/dependabot-updates | other": {
+     "name": "pre_commit in /. - Update #1740621479",
+     "runs": 6,
+     "median_wall": 2.58,
+     "sampled_runs": 6,
+     "median_job_min": 2.5,
+     "total_job_min_sampled": 13.8
+    },
+    ".github/workflows/nightly.yml | schedule": {
+     "name": "Nightly",
+     "runs": 6,
+     "median_wall": 3.16,
+     "sampled_runs": 6,
+     "median_job_min": 4.81,
+     "total_job_min_sampled": 29.1
+    },
+    ".github/workflows/docs-code-sync.yml | schedule": {
+     "name": "Docs-Code Sync Validation",
+     "runs": 2,
+     "median_wall": 0.21,
+     "sampled_runs": 2,
+     "median_job_min": 0.15,
+     "total_job_min_sampled": 0.3
+    },
+    ".github/workflows/codeql.yml | schedule": {
+     "name": "CodeQL Analysis",
+     "runs": 2,
+     "median_wall": 1.57,
+     "sampled_runs": 2,
+     "median_job_min": 1.51,
+     "total_job_min_sampled": 3.0
+    },
+    ".github/workflows/supply-chain.yml | schedule": {
+     "name": "Supply Chain Security",
+     "runs": 2,
+     "median_wall": 0.97,
+     "sampled_runs": 2,
+     "median_job_min": 1.18,
+     "total_job_min_sampled": 2.4
+    },
+    "dynamic/dependabot/update-graph | other": {
+     "name": "Configured Graph Update: uv in /. #1774843148",
+     "runs": 2,
+     "median_wall": 0.79,
+     "sampled_runs": 2,
+     "median_job_min": 0.71,
+     "total_job_min_sampled": 1.4
+    }
+   },
+   "top_jobs_by_total_minutes_sampled": [
+    {
+     "name": "Analyze (python)",
+     "count": 763,
+     "median": 1.62,
+     "total": 1235.0,
+     "events": [
+      "dynamic"
+     ]
+    },
+    {
+     "name": "{required_check}",
+     "count": 40,
+     "median": 3.1,
+     "total": 123.2,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Deep plan",
+     "count": 11,
+     "median": 9.62,
+     "total": 122.7,
+     "events": [
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "CodeQL",
+     "count": 40,
+     "median": 2.04,
+     "total": 87.5,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Build & Push Container",
+     "count": 65,
+     "median": 0.83,
+     "total": 78.5,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Analyze Python Code",
+     "count": 46,
+     "median": 1.63,
+     "total": 74.9,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "SonarQube Cloud",
+     "count": 58,
+     "median": 1.1,
+     "total": 54.2,
+     "events": [
+      "pull_request",
+      "workflow_run"
+     ]
+    },
+    {
+     "name": "OpenSSF Scorecard",
+     "count": 132,
+     "median": 0.32,
+     "total": 52.9,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "Semgrep Policy Check",
+     "count": 71,
+     "median": 0.52,
+     "total": 38.3,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "update-release-draft",
+     "count": 405,
+     "median": 0.08,
+     "total": 33.0,
+     "events": [
+      "pull_request_target",
+      "push"
+     ]
+    },
+    {
+     "name": "Pre-commit Hooks",
+     "count": 65,
+     "median": 0.43,
+     "total": 26.7,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Validate Structure",
+     "count": 65,
+     "median": 0.2,
+     "total": 25.1,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Release measure",
+     "count": 9,
+     "median": 2.95,
+     "total": 24.4,
+     "events": [
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "audit",
+     "count": 72,
+     "median": 0.27,
+     "total": 24.0,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Security Scanning",
+     "count": 65,
+     "median": 0.33,
+     "total": 20.0,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Test (make test)",
+     "count": 6,
+     "median": 3.1,
+     "total": 19.0,
+     "events": [
+      "schedule"
+     ]
+    },
+    {
+     "name": "License Compliance",
+     "count": 67,
+     "median": 0.22,
+     "total": 18.2,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "Secrets Scan (GitGuardian)",
+     "count": 65,
+     "median": 0.23,
+     "total": 17.1,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Core Toolchain (advisory)",
+     "count": 65,
+     "median": 0.13,
+     "total": 16.9,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Dependabot",
+     "count": 6,
+     "median": 2.5,
+     "total": 13.8,
+     "events": [
+      "dynamic"
+     ]
+    },
+    {
+     "name": "compliance",
+     "count": 65,
+     "median": 0.2,
+     "total": 13.7,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "pr / body",
+     "count": 79,
+     "median": 0.13,
+     "total": 13.1,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Generate SBOM",
+     "count": 132,
+     "median": 0.12,
+     "total": 12.8,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "Lint and Type Check",
+     "count": 72,
+     "median": 0.23,
+     "total": 12.7,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "YAML Validation",
+     "count": 65,
+     "median": 0.18,
+     "total": 12.2,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Scan for Contract Violations",
+     "count": 72,
+     "median": 0.18,
+     "total": 10.6,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Enforce PR Policies",
+     "count": 47,
+     "median": 0.12,
+     "total": 9.6,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Gate_SDK Channel",
+     "count": 65,
+     "median": 0.13,
+     "total": 8.8,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "SonarQube Cloud (deep-plan coverage, main)",
+     "count": 58,
+     "median": 0.0,
+     "total": 8.7,
+     "events": [
+      "pull_request",
+      "workflow_run"
+     ]
+    },
+    {
+     "name": "Verify Contract Files Exist",
+     "count": 72,
+     "median": 0.13,
+     "total": 8.0,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Biome",
+     "count": 40,
+     "median": 0.12,
+     "total": 7.1,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Validate Docs Sync",
+     "count": 40,
+     "median": 0.15,
+     "total": 6.8,
+     "events": [
+      "pull_request",
+      "schedule"
+     ]
+    },
+    {
+     "name": "pip-audit",
+     "count": 40,
+     "median": 0.13,
+     "total": 6.7,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Check Terminology Consistency",
+     "count": 47,
+     "median": 0.12,
+     "total": 6.6,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "gitleaks",
+     "count": 40,
+     "median": 0.12,
+     "total": 6.3,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Verify L9_META Headers",
+     "count": 72,
+     "median": 0.12,
+     "total": 6.2,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Autofix Ruff Lint/Format Violations",
+     "count": 25,
+     "median": 0.25,
+     "total": 6.2,
+     "events": [
+      "push"
+     ]
+    },
+    {
+     "name": "Detect Node package",
+     "count": 72,
+     "median": 0.07,
+     "total": 5.9,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "pr / gates",
+     "count": 79,
+     "median": 0.07,
+     "total": 5.9,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "npm-audit",
+     "count": 40,
+     "median": 0.12,
+     "total": 5.3,
+     "events": [
+      "pull_request"
+     ]
+    }
+   ],
+   "schedule_workflows": {
+    ".github/workflows/docs-code-sync.yml": {
+     "name": "Docs-Code Sync Validation",
+     "runs": 2,
+     "median_wall": 0.21,
+     "median_job_min": 0.15,
+     "examples": [
+      {
+       "run_id": 46366728555,
+       "created": "2026-11-30T06:29:50Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 141674059329,
+         "name": "Validate Docs Sync",
+         "min": 0.15
+        }
+       ]
+      },
+      {
+       "run_id": 47721841757,
+       "created": "2026-12-07T00:21:23Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 146311038111,
+         "name": "Validate Docs Sync",
+         "min": 0.15
+        }
+       ]
+      }
+     ]
+    },
+    ".github/workflows/codeql.yml": {
+     "name": "CodeQL Analysis",
+     "runs": 2,
+     "median_wall": 1.57,
+     "median_job_min": 1.51,
+     "examples": [
+      {
+       "run_id": 46476943929,
+       "created": "2026-11-30T17:46:00Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 142053533035,
+         "name": "Analyze Python Code",
+         "min": 1.4833333333333334
+        }
+       ]
+      },
+      {
+       "run_id": 47761094963,
+       "created": "2026-12-07T06:05:35Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 146435478438,
+         "name": "Analyze Python Code",
+         "min": 1.5333333333333334
+        }
+       ]
+      }
+     ]
+    },
+    ".github/workflows/supply-chain.yml": {
+     "name": "Supply Chain Security",
+     "runs": 2,
+     "median_wall": 0.97,
+     "median_job_min": 1.18,
+     "examples": [
+      {
+       "run_id": 46423990031,
+       "created": "2026-11-30T13:00:06Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 141866143505,
+         "name": "OpenSSF Scorecard",
+         "min": 1.0
+        },
+        {
+         "id": 141866143820,
+         "name": "License Compliance",
+         "min": 0.25
+        },
+        {
+         "id": 141866146045,
+         "name": "Generate SBOM",
+         "min": 0.0
+        },
+        {
+         "id": 141866146632,
+         "name": "Dependency Review",
+         "min": 0.0
+        }
+       ]
+      },
+      {
+       "run_id": 47740615074,
+       "created": "2026-12-07T03:11:11Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 146370701656,
+         "name": "OpenSSF Scorecard",
+         "min": 0.85
+        },
+        {
+         "id": 146370701989,
+         "name": "License Compliance",
+         "min": 0.26666666666666666
+        },
+        {
+         "id": 146370703457,
+         "name": "Dependency Review",
+         "min": 0.0
+        },
+        {
+         "id": 146370703683,
+         "name": "Generate SBOM",
+         "min": 0.0
+        }
+       ]
+      }
+     ]
+    },
+    ".github/workflows/nightly.yml": {
+     "name": "Nightly",
+     "runs": 6,
+     "median_wall": 3.16,
+     "median_job_min": 4.81,
+     "examples": [
+      {
+       "run_id": 47309079211,
+       "created": "2026-12-04T09:42:49Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 144959491152,
+         "name": "Setup (make setup)",
+         "min": 0.16666666666666666
+        },
+        {
+         "id": 144959491729,
+         "name": "Validate (make validate)",
+         "min": 0.2833333333333333
+        },
+        {
+         "id": 144959491739,
+         "name": "Check (make check)",
+         "min": 0.5166666666666667
+        },
+        {
+         "id": 144959491751,
+         "name": "Deep slot",
+         "min": 0.11666666666666667
+        },
+        {
+         "id": 144959491832,
+         "name": "Test (make test)",
+         "min": 3.0
+        },
+        {
+         "id": 144959491927,
+         "name": "Semgrep Policy Check",
+         "min": 0.5833333333333334
+        }
+       ]
+      },
+      {
+       "run_id": 47505620392,
+       "created": "2026-12-05T09:42:24Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 145629105210,
+         "name": "Deep slot",
+         "min": 0.13333333333333333
+        },
+        {
+         "id": 145629105346,
+         "name": "Semgrep Policy Check",
+         "min": 0.4666666666666667
+        },
+        {
+         "id": 145629105352,
+         "name": "Check (make check)",
+         "min": 0.4166666666666667
+        },
+        {
+         "id": 145629105360,
+         "name": "Setup (make setup)",
+         "min": 0.18333333333333332
+        },
+        {
+         "id": 145629105377,
+         "name": "Test (make test)",
+         "min": 3.05
+        },
+        {
+         "id": 145629105390,
+         "name": "Validate (make validate)",
+         "min": 0.35
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "artifact_sample": "NOT COLLECTED",
+   "coverage_jobs_summary": [
+    [
+     null,
+     "pull_request"
+    ],
+    [
+     null,
+     "workflow_run"
+    ]
+   ]
+  },
+  "Enrichment.Inference.Engine": {
+   "run_count_listed": 11928,
+   "sampling": {
+    "pull_request": "SHA-stratified random sample (seed 42): all runs of 47 of 561 head SHAs = 704 of 8393 completed runs",
+    "pull_request_target": "all 557 completed runs",
+    "dynamic": "all 673 completed runs",
+    "pull_request_review": "all 650 completed runs",
+    "issues": "all 22 completed runs",
+    "workflow_dispatch": "all 24 completed runs",
+    "schedule": "all 18 completed runs",
+    "push": "300 most recent of 1591 completed runs"
+   },
+   "by_event": {
+    "pull_request": {
+     "runs_listed": 8393,
+     "runs_completed": 8393,
+     "distinct_head_shas": 561,
+     "wall_min_per_run_all_completed": {
+      "n": 8393,
+      "median": 0.32,
+      "p90": 3.13,
+      "total": 7744.5
+     },
+     "runs_with_jobs_sampled": 704,
+     "job_minutes_per_run_sampled": {
+      "n": 704,
+      "median": 0.28,
+      "p90": 5.4,
+      "total": 902.6
+     },
+     "est_total_job_minutes_scaled": 10760.7,
+     "per_sha_job_minutes_sampled": {
+      "n": 47,
+      "median": 18.37,
+      "p90": 23.48,
+      "total": 902.6
+     },
+     "per_sha_run_count": {
+      "n": 47,
+      "median": 14.0,
+      "p90": 18.0,
+      "total": 704
+     }
+    },
+    "push": {
+     "runs_listed": 1591,
+     "runs_completed": 1591,
+     "distinct_head_shas": 135,
+     "wall_min_per_run_all_completed": {
+      "n": 1591,
+      "median": 0.48,
+      "p90": 2.02,
+      "total": 1596.2
+     },
+     "runs_with_jobs_sampled": 300,
+     "job_minutes_per_run_sampled": {
+      "n": 300,
+      "median": 0.5,
+      "p90": 2.02,
+      "total": 404.6
+     },
+     "est_total_job_minutes_scaled": 2145.7
+    },
+    "schedule": {
+     "runs_listed": 18,
+     "runs_completed": 18,
+     "distinct_head_shas": 12,
+     "wall_min_per_run_all_completed": {
+      "n": 18,
+      "median": 4.72,
+      "p90": 6.48,
+      "total": 77.0
+     },
+     "runs_with_jobs_sampled": 18,
+     "job_minutes_per_run_sampled": {
+      "n": 18,
+      "median": 7.37,
+      "p90": 9.97,
+      "total": 119.7
+     },
+     "est_total_job_minutes_scaled": 119.7
+    },
+    "workflow_dispatch": {
+     "runs_listed": 24,
+     "runs_completed": 24,
+     "distinct_head_shas": 22,
+     "wall_min_per_run_all_completed": {
+      "n": 24,
+      "median": 6.35,
+      "p90": 10.22,
+      "total": 161.7
+     },
+     "runs_with_jobs_sampled": 24,
+     "job_minutes_per_run_sampled": {
+      "n": 24,
+      "median": 13.46,
+      "p90": 18.56,
+      "total": 327.1
+     },
+     "est_total_job_minutes_scaled": 327.1
+    },
+    "other": {
+     "runs_listed": 1902,
+     "runs_completed": 1902,
+     "distinct_head_shas": 697,
+     "wall_min_per_run_all_completed": {
+      "n": 1902,
+      "median": 0.13,
+      "p90": 1.83,
+      "total": 1204.9
+     },
+     "runs_with_jobs_sampled": 1902,
+     "job_minutes_per_run_sampled": {
+      "n": 1902,
+      "median": 0.07,
+      "p90": 1.75,
+      "total": 1102.5
+     },
+     "est_total_job_minutes_scaled": 1102.5
+    }
+   },
+   "by_workflow_event": {
+    ".github/workflows/governance.yml | pull_request": {
+     "name": "Governance",
+     "runs": 893,
+     "median_wall": 0.2,
+     "sampled_runs": 65,
+     "median_job_min": 0.2,
+     "total_job_min_sampled": 12.0
+    },
+    "dynamic/github-code-quality/codeql | other": {
+     "name": "Code Quality: PR #425",
+     "runs": 665,
+     "median_wall": 1.68,
+     "sampled_runs": 665,
+     "median_job_min": 1.6,
+     "total_job_min_sampled": 1058.0
+    },
+    ".github/workflows/coderabbit-notify.yml | other": {
+     "name": "CodeRabbit Review Notify",
+     "runs": 650,
+     "median_wall": 0.02,
+     "sampled_runs": 650,
+     "median_job_min": 0.0,
+     "total_job_min_sampled": 0
+    },
+    ".github/workflows/l9-constitution-gate.yml | pull_request": {
+     "name": "L9 Constitution Gate",
+     "runs": 561,
+     "median_wall": 0.18,
+     "sampled_runs": 47,
+     "median_job_min": 0.13,
+     "total_job_min_sampled": 14.0
+    },
+    ".github/workflows/gitguardian.yml | pull_request": {
+     "name": "GitGuardian",
+     "runs": 561,
+     "median_wall": 0.3,
+     "sampled_runs": 47,
+     "median_job_min": 0.23,
+     "total_job_min_sampled": 12.6
+    },
+    ".github/workflows/supply-chain.yml | pull_request": {
+     "name": "Supply Chain Security",
+     "runs": 561,
+     "median_wall": 0.37,
+     "sampled_runs": 47,
+     "median_job_min": 0.72,
+     "total_job_min_sampled": 32.6
+    },
+    ".github/workflows/pr-review-enforcement.yml | pull_request": {
+     "name": "PR Review Enforcement",
+     "runs": 561,
+     "median_wall": 0.17,
+     "sampled_runs": 47,
+     "median_job_min": 0.12,
+     "total_job_min_sampled": 5.6
+    },
+    ".github/workflows/l9-contract-control.yml | pull_request": {
+     "name": "L9 Contract Control",
+     "runs": 561,
+     "median_wall": 0.3,
+     "sampled_runs": 47,
+     "median_job_min": 0.25,
+     "total_job_min_sampled": 24.2
+    },
+    ".github/workflows/pr-pipeline.yml | pull_request": {
+     "name": "PR Pipeline (Full Gate)",
+     "runs": 561,
+     "median_wall": 1.63,
+     "sampled_runs": 47,
+     "median_job_min": 2.33,
+     "total_job_min_sampled": 149.2
+    },
+    ".github/workflows/release-drafter.yml | other": {
+     "name": "Release Drafter",
+     "runs": 557,
+     "median_wall": 0.13,
+     "sampled_runs": 557,
+     "median_job_min": 0.07,
+     "total_job_min_sampled": 27.9
+    },
+    ".github/workflows/docker-build.yml | pull_request": {
+     "name": "Docker Build & Push",
+     "runs": 536,
+     "median_wall": 0.45,
+     "sampled_runs": 47,
+     "median_job_min": 0.38,
+     "total_job_min_sampled": 19.6
+    },
+    ".github/workflows/org-ci.yml | pull_request": {
+     "name": "Organization CI (Core)",
+     "runs": 536,
+     "median_wall": 2.9,
+     "sampled_runs": 47,
+     "median_job_min": 5.68,
+     "total_job_min_sampled": 261.8
+    },
+    ".github/workflows/ci.yml | pull_request": {
+     "name": "CI Pipeline",
+     "runs": 536,
+     "median_wall": 4.55,
+     "sampled_runs": 47,
+     "median_job_min": 6.53,
+     "total_job_min_sampled": 309.6
+    },
+    ".github/workflows/docs-consistency.yml | pull_request": {
+     "name": "docs-consistency",
+     "runs": 508,
+     "median_wall": 0.17,
+     "sampled_runs": 44,
+     "median_job_min": 0.11,
+     "total_job_min_sampled": 5.4
+    },
+    ".github/workflows/docs-sync.yml | pull_request": {
+     "name": "Docs Sync Validation",
+     "runs": 507,
+     "median_wall": 0.15,
+     "sampled_runs": 45,
+     "median_job_min": 0.08,
+     "total_job_min_sampled": 4.1
+    },
+    ".github/workflows/compliance.yml | pull_request": {
+     "name": "Architecture Compliance",
+     "runs": 418,
+     "median_wall": 0.2,
+     "sampled_runs": 37,
+     "median_job_min": 0.13,
+     "total_job_min_sampled": 6.8
+    },
+    ".github/workflows/audit-pr-review.yml | pull_request": {
+     "name": "Audit PR Review",
+     "runs": 408,
+     "median_wall": 0.37,
+     "sampled_runs": 36,
+     "median_job_min": 0.32,
+     "total_job_min_sampled": 11.6
+    },
+    ".github/workflows/gitleaks.yml | pull_request": {
+     "name": "Gitleaks Secret Scan",
+     "runs": 264,
+     "median_wall": 0.2,
+     "sampled_runs": 20,
+     "median_job_min": 0.15,
+     "total_job_min_sampled": 2.9
+    },
+    ".github/workflows/codeql.yml | pull_request": {
+     "name": "CodeQL Analysis",
+     "runs": 239,
+     "median_wall": 1.65,
+     "sampled_runs": 20,
+     "median_job_min": 1.49,
+     "total_job_min_sampled": 30.6
+    },
+    ".github/workflows/refactoring-validation.yml | pull_request": {
+     "name": "Refactoring Safety Gate",
+     "runs": 182,
+     "median_wall": 0.02,
+     "sampled_runs": 14,
+     "median_job_min": 0.0,
+     "total_job_min_sampled": 0
+    },
+    ".github/workflows/supply-chain.yml | push": {
+     "name": "Supply Chain Security",
+     "runs": 135,
+     "median_wall": 0.38,
+     "sampled_runs": 26,
+     "median_job_min": 0.59,
+     "total_job_min_sampled": 15.4
+    },
+    ".github/workflows/gitguardian.yml | push": {
+     "name": "GitGuardian",
+     "runs": 135,
+     "median_wall": 0.3,
+     "sampled_runs": 26,
+     "median_job_min": 0.25,
+     "total_job_min_sampled": 6.4
+    },
+    ".github/workflows/gitleaks.yml | push": {
+     "name": "Gitleaks Secret Scan",
+     "runs": 135,
+     "median_wall": 0.2,
+     "sampled_runs": 26,
+     "median_job_min": 0.13,
+     "total_job_min_sampled": 3.6
+    },
+    ".github/workflows/release-drafter.yml | push": {
+     "name": "Release Drafter",
+     "runs": 135,
+     "median_wall": 0.13,
+     "sampled_runs": 26,
+     "median_job_min": 0.08,
+     "total_job_min_sampled": 2.0
+    },
+    ".github/workflows/l9-constitution-gate.yml | push": {
+     "name": "L9 Constitution Gate",
+     "runs": 135,
+     "median_wall": 0.55,
+     "sampled_runs": 26,
+     "median_job_min": 0.47,
+     "total_job_min_sampled": 12.1
+    },
+    ".github/workflows/l9-contract-control.yml | push": {
+     "name": "L9 Contract Control",
+     "runs": 135,
+     "median_wall": 0.8,
+     "sampled_runs": 25,
+     "median_job_min": 0.57,
+     "total_job_min_sampled": 18.2
+    },
+    ".github/workflows/docker-build.yml | push": {
+     "name": "Docker Build & Push",
+     "runs": 135,
+     "median_wall": 1.02,
+     "sampled_runs": 26,
+     "median_job_min": 1.25,
+     "total_job_min_sampled": 31.8
+    },
+    ".github/workflows/codeql.yml | push": {
+     "name": "CodeQL Analysis",
+     "runs": 135,
+     "median_wall": 1.67,
+     "sampled_runs": 25,
+     "median_job_min": 1.68,
+     "total_job_min_sampled": 43.2
+    },
+    ".github/workflows/pr-pipeline.yml | push": {
+     "name": "PR Pipeline (Full Gate)",
+     "runs": 135,
+     "median_wall": 1.17,
+     "sampled_runs": 26,
+     "median_job_min": 1.46,
+     "total_job_min_sampled": 39.1
+    },
+    ".github/workflows/ci.yml | push": {
+     "name": "CI Pipeline",
+     "runs": 135,
+     "median_wall": 5.07,
+     "sampled_runs": 26,
+     "median_job_min": 9.02,
+     "total_job_min_sampled": 222.7
+    },
+    ".github/workflows/compliance.yml | push": {
+     "name": "Architecture Compliance",
+     "runs": 121,
+     "median_wall": 0.38,
+     "sampled_runs": 26,
+     "median_job_min": 0.32,
+     "total_job_min_sampled": 8.7
+    },
+    ".github/workflows/docs-sync.yml | push": {
+     "name": "Docs Sync Validation",
+     "runs": 120,
+     "median_wall": 0.15,
+     "sampled_runs": 16,
+     "median_job_min": 0.09,
+     "total_job_min_sampled": 1.5
+    },
+    ".github/workflows/ci.yml | workflow_dispatch": {
+     "name": "CI Pipeline",
+     "runs": 24,
+     "median_wall": 6.35,
+     "sampled_runs": 24,
+     "median_job_min": 13.46,
+     "total_job_min_sampled": 327.1
+    },
+    ".github/workflows/governance.yml | other": {
+     "name": "Governance",
+     "runs": 22,
+     "median_wall": 0.12,
+     "sampled_runs": 22,
+     "median_job_min": 0.07,
+     "total_job_min_sampled": 1.4
+    },
+    ".github/workflows/ci.yml | schedule": {
+     "name": "CI Pipeline",
+     "runs": 14,
+     "median_wall": 4.81,
+     "sampled_runs": 14,
+     "median_job_min": 7.67,
+     "total_job_min_sampled": 114.7
+    },
+    "dynamic/dependabot/dependabot-updates | other": {
+     "name": "pre_commit in /. - Update #1740584506",
+     "runs": 6,
+     "median_wall": 2.94,
+     "sampled_runs": 6,
+     "median_job_min": 2.87,
+     "total_job_min_sampled": 13.8
+    },
+    ".github/workflows/codeql.yml | schedule": {
+     "name": "CodeQL Analysis",
+     "runs": 2,
+     "median_wall": 2.03,
+     "sampled_runs": 2,
+     "median_job_min": 1.97,
+     "total_job_min_sampled": 3.9
+    },
+    ".github/workflows/supply-chain.yml | schedule": {
+     "name": "Supply Chain Security",
+     "runs": 2,
+     "median_wall": 0.35,
+     "sampled_runs": 2,
+     "median_job_min": 0.52,
+     "total_job_min_sampled": 1.0
+    },
+    "dynamic/dependabot/update-graph | other": {
+     "name": "Configured Graph Update: uv in /. #1774730849",
+     "runs": 2,
+     "median_wall": 0.75,
+     "sampled_runs": 2,
+     "median_job_min": 0.68,
+     "total_job_min_sampled": 1.4
+    }
+   },
+   "top_jobs_by_total_minutes_sampled": [
+    {
+     "name": "Analyze (python)",
+     "count": 665,
+     "median": 1.6,
+     "total": 1058.0,
+     "events": [
+      "dynamic"
+     ]
+    },
+    {
+     "name": "Test Suite",
+     "count": 111,
+     "median": 3.63,
+     "total": 447.5,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "Integration Tests (Redis + Neo4j Enterprise + Gate/CEG peers)",
+     "count": 111,
+     "median": 0.0,
+     "total": 142.4,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "Semgrep Policy Check",
+     "count": 184,
+     "median": 0.88,
+     "total": 133.2,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "{required_check}",
+     "count": 47,
+     "median": 2.55,
+     "total": 123.6,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "CodeQL",
+     "count": 47,
+     "median": 2.07,
+     "total": 101.2,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "PostgreSQL Integration Tests",
+     "count": 78,
+     "median": 1.12,
+     "total": 85.4,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "CodeQL Analysis (python)",
+     "count": 47,
+     "median": 1.67,
+     "total": 77.8,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "SonarCloud / SonarCloud Scan",
+     "count": 73,
+     "median": 1.02,
+     "total": 74.3,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "OpenSSF Scorecard",
+     "count": 111,
+     "median": 0.68,
+     "total": 62.9,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "Test (pytest + coverage)",
+     "count": 20,
+     "median": 2.25,
+     "total": 43.3,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "L9 Constitution Gate",
+     "count": 73,
+     "median": 0.42,
+     "total": 40.1,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Lint and Type Check",
+     "count": 111,
+     "median": 0.38,
+     "total": 34.8,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "Build & Push Image",
+     "count": 73,
+     "median": 0.4,
+     "total": 32.4,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "update-release-draft",
+     "count": 357,
+     "median": 0.08,
+     "total": 29.9,
+     "events": [
+      "pull_request_target",
+      "push"
+     ]
+    },
+    {
+     "name": "Select and Run Gates",
+     "count": 72,
+     "median": 0.3,
+     "total": 25.6,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Validate Structure",
+     "count": 111,
+     "median": 0.22,
+     "total": 25.2,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "License Compliance",
+     "count": 75,
+     "median": 0.28,
+     "total": 22.1,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "CycloneDX SBOM (SOC 2 CC9.2)",
+     "count": 75,
+     "median": 0.28,
+     "total": 21.4,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule"
+     ]
+    },
+    {
+     "name": "Secret scan",
+     "count": 73,
+     "median": 0.25,
+     "total": 18.9,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Architecture Compliance Gate",
+     "count": 63,
+     "median": 0.28,
+     "total": 15.5,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Tier 2 Constitution + Attestation Tests",
+     "count": 73,
+     "median": 0.27,
+     "total": 14.1,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Dependabot",
+     "count": 6,
+     "median": 2.87,
+     "total": 13.8,
+     "events": [
+      "dynamic"
+     ]
+    },
+    {
+     "name": "L9 Audit Review",
+     "count": 36,
+     "median": 0.32,
+     "total": 11.6,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Gate_SDK Channel",
+     "count": 111,
+     "median": 0.12,
+     "total": 11.2,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "Vulnerability Scan",
+     "count": 73,
+     "median": 0.0,
+     "total": 11.0,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Lint (Ruff + Mypy)",
+     "count": 20,
+     "median": 0.43,
+     "total": 8.6,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Constitution + Attestation",
+     "count": 72,
+     "median": 0.17,
+     "total": 8.4,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Review Signal",
+     "count": 72,
+     "median": 0.15,
+     "total": 8.4,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "pr / body",
+     "count": 65,
+     "median": 0.13,
+     "total": 8.0,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Container SBOM",
+     "count": 73,
+     "median": 0.0,
+     "total": 7.9,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Constitution Verify",
+     "count": 73,
+     "median": 0.13,
+     "total": 7.7,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Docs Consistency",
+     "count": 73,
+     "median": 0.1,
+     "total": 7.7,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "SonarCloud (full catalog) / SonarCloud Scan",
+     "count": 6,
+     "median": 1.27,
+     "total": 7.3,
+     "events": [
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "pip-audit",
+     "count": 47,
+     "median": 0.15,
+     "total": 7.0,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Secret scanning (SOC 2 CC6.1)",
+     "count": 46,
+     "median": 0.13,
+     "total": 6.5,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    },
+    {
+     "name": "Architecture Compliance",
+     "count": 20,
+     "median": 0.32,
+     "total": 6.2,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "actionlint",
+     "count": 47,
+     "median": 0.1,
+     "total": 6.1,
+     "events": [
+      "pull_request"
+     ]
+    },
+    {
+     "name": "Changed Integration Tests (Redis + Neo4j Enterprise + Gate/CEG peers)",
+     "count": 54,
+     "median": 0.0,
+     "total": 6.1,
+     "events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+     ]
+    },
+    {
+     "name": "Validate Documentation",
+     "count": 61,
+     "median": 0.08,
+     "total": 5.6,
+     "events": [
+      "pull_request",
+      "push"
+     ]
+    }
+   ],
+   "schedule_workflows": {
+    ".github/workflows/ci.yml": {
+     "name": "CI Pipeline",
+     "runs": 14,
+     "median_wall": 4.81,
+     "median_job_min": 7.67,
+     "examples": [
+      {
+       "run_id": 45742793410,
+       "created": "2026-11-26T02:29:45Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 139651638659,
+         "name": "OpenSSF Scorecard",
+         "min": 0.7833333333333333
+        },
+        {
+         "id": 139651638914,
+         "name": "Validate Structure",
+         "min": 0.23333333333333334
+        },
+        {
+         "id": 139651638974,
+         "name": "Gate_SDK Channel",
+         "min": 0.11666666666666667
+        },
+        {
+         "id": 139651639024,
+         "name": "Deep dispatch admission",
+         "min": 0.06666666666666667
+        },
+        {
+         "id": 139651731669,
+         "name": "Lint and Type Check",
+         "min": 0.36666666666666664
+        },
+        {
+         "id": 139651731677,
+         "name": "Semgrep Policy Check",
+         "min": 1.3166666666666667
+        },
+        {
+         "id": 139651731756,
+         "name": "Test Suite",
+         "min": 2.75
+        },
+        {
+         "id": 139651731777,
+         "name": "Generate SBOM",
+         "min": 0.16666666666666666
+        },
+        {
+         "id": 139651731821,
+         "name": "Security Scanning",
+         "min": 0.16666666666666666
+        },
+        {
+         "id": 139651733239,
+         "name": "Integration Tests (Redis + Neo4j Enterprise + Gate/CEG peers)",
+         "min": 0.0
+        },
+        {
+         "id": 139651734028,
+         "name": "SonarCloud (full catalog)",
+         "min": 0.0
+        },
+        {
+         "id": 139651734236,
+         "name": "Deep Sonar admission",
+         "min": 0.0
+        }
+       ]
+      },
+      {
+       "run_id": 45928702666,
+       "created": "2026-11-27T02:30:14Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 140276064310,
+         "name": "OpenSSF Scorecard",
+         "min": 0.9
+        },
+        {
+         "id": 140276064563,
+         "name": "Gate_SDK Channel",
+         "min": 0.1
+        },
+        {
+         "id": 140276064667,
+         "name": "Validate Structure",
+         "min": 0.2
+        },
+        {
+         "id": 140276064710,
+         "name": "Deep dispatch admission",
+         "min": 0.06666666666666667
+        },
+        {
+         "id": 140276140330,
+         "name": "Test Suite",
+         "min": 3.1666666666666665
+        },
+        {
+         "id": 140276140394,
+         "name": "Security Scanning",
+         "min": 0.21666666666666667
+        },
+        {
+         "id": 140276140418,
+         "name": "Semgrep Policy Check",
+         "min": 0.85
+        },
+        {
+         "id": 140276140427,
+         "name": "Lint and Type Check",
+         "min": 0.36666666666666664
+        },
+        {
+         "id": 140276140464,
+         "name": "Generate SBOM",
+         "min": 0.15
+        },
+        {
+         "id": 140276142123,
+         "name": "Deep Sonar admission",
+         "min": 0.0
+        },
+        {
+         "id": 140276142573,
+         "name": "Integration Tests (Redis + Neo4j Enterprise + Gate/CEG peers)",
+         "min": 0.0
+        },
+        {
+         "id": 140276143039,
+         "name": "SonarCloud (full catalog)",
+         "min": 0.0
+        }
+       ]
+      }
+     ]
+    },
+    ".github/workflows/codeql.yml": {
+     "name": "CodeQL Analysis",
+     "runs": 2,
+     "median_wall": 2.03,
+     "median_job_min": 1.97,
+     "examples": [
+      {
+       "run_id": 46446588671,
+       "created": "2026-11-30T15:07:13Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 141945534542,
+         "name": "CodeQL Analysis (python)",
+         "min": 1.75
+        }
+       ]
+      },
+      {
+       "run_id": 47747926455,
+       "created": "2026-12-07T04:15:07Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 146393903228,
+         "name": "CodeQL Analysis (python)",
+         "min": 2.183333333333333
+        }
+       ]
+      }
+     ]
+    },
+    ".github/workflows/supply-chain.yml": {
+     "name": "Supply Chain Security",
+     "runs": 2,
+     "median_wall": 0.35,
+     "median_job_min": 0.52,
+     "examples": [
+      {
+       "run_id": 46420246397,
+       "created": "2026-11-30T12:36:22Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 141853248918,
+         "name": "License Compliance",
+         "min": 0.2833333333333333
+        },
+        {
+         "id": 141853249343,
+         "name": "CycloneDX SBOM (SOC 2 CC9.2)",
+         "min": 0.2
+        },
+        {
+         "id": 141853251438,
+         "name": "Dependency Review",
+         "min": 0.0
+        }
+       ]
+      },
+      {
+       "run_id": 47739647580,
+       "created": "2026-12-07T03:02:54Z",
+       "conclusion": "success",
+       "jobs": [
+        {
+         "id": 146367658019,
+         "name": "License Compliance",
+         "min": 0.3
+        },
+        {
+         "id": 146367658292,
+         "name": "CycloneDX SBOM (SOC 2 CC9.2)",
+         "min": 0.25
+        },
+        {
+         "id": 146367659552,
+         "name": "Dependency Review",
+         "min": 0.0
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "artifact_sample": "NOT COLLECTED",
+   "coverage_jobs_summary": [
+    [
+     null,
+     "pull_request"
+    ],
+    [
+     null,
+     "push"
+    ],
+    [
+     null,
+     "schedule"
+    ],
+    [
+     null,
+     "workflow_dispatch"
+    ]
+   ]
   }
  },
  "api_errors": [
@@ -30959,18 +33664,19 @@
    ],
    "repo": "Cognitive.Engine.Graphs",
    "what": "Core nightly-full-suite CEG leg (13 10 * * *) and CEG nightly.yml make test (41 9 * * *)",
-   "evidence": "workflow files only; CEG run data UNKNOWN (no REST)"
+   "evidence": "CEG nightly.yml schedule: 6 runs, median 4.81 job-min; Core nightly-full-suite CEG leg per Core measurements; suite equivalence not proven"
   },
   {
    "group": "D5",
-   "verdict": "duplicate (static only)",
+   "verdict": "duplicate (confirmed by run data)",
    "checks": [
     "C0330",
     "C0417"
    ],
    "repo": "Enrichment.Inference.Engine",
    "what": "EIE ci.yml test runs make test-fast on pull_request; org-ci Analyze runs the same target on the same PR head",
-   "evidence": "workflow files only; EIE run data UNKNOWN"
+   "evidence": "PR #568 (base main) head 42935c1e: native Test Suite job 148614566330 ran 'Run PR-fast tests' 7.9 min; org-ci {required_check} job 148614301493 5.3 min; 26/26 sampled PR SHAs after CI-DEDUP-EIE (#487) ran both",
+   "keep_apart": "only the native job uploads the PR-fast coverage report; org-ci keeps no coverage artifact, so coverage retention must move with any removal"
   },
   {
    "group": "D6",
@@ -31034,9 +33740,9 @@
    "checks": [
     "C0028"
    ],
-   "repo": "l9-ci-core, Constellation.Gate",
+   "repo": "l9-ci-core, Constellation.Gate, l9-ci-sdk, Cognitive.Engine.Graphs, Enrichment.Inference.Engine",
    "what": "GitHub CodeQL default setup (dynamic, CLI 2.27.6, security-extended, whole repo, alert upload) runs alongside org-ci CodeQL (2.27.5, changed lines, gate)",
-   "evidence": "Core: 386 Analyze (python) + 386 Analyze (actions) runs, 796 job-min/14d, e.g. job 140730741017, log 148773665225 'Using CodeQL CLI version 2.27.6' 'queries: security-extended'; Gate: 348+174 runs, 563 job-min/14d",
+   "evidence": "Core: 386 Analyze (python) + 386 Analyze (actions) runs, 796 job-min/14d, e.g. job 140730741017, log 148773665225 'Using CodeQL CLI version 2.27.6' 'queries: security-extended'; Gate: 348+174 runs, 563 job-min/14d; SDK default setup 127+64 runs 165 job-min/14d; CEG 763 runs 1,235 job-min/14d; EIE 665 runs 1,058 job-min/14d. CEG and EIE also run a native codeql.yml (default suite) on push:main + weekly cron, so main is analyzed by three CodeQL mechanisms there",
    "keep_apart": "default setup keeps code-scanning alerts current per push; org-ci gates changed lines and uploads nothing; Core is also covered daily by nightly-sink whole-tree CodeQL with SARIF, Gate is not"
   },
   {
@@ -31079,17 +33785,16 @@
   }
  },
  "savings_estimates": {
-  "basis": "ESTIMATES. Job-minutes over 2026-11-26..2026-12-09; sampled event totals scaled by SHA ratio (Core PR x3.89, CG PR x20.7, CG merge_group x3.96); schedules and Gate unsampled.",
+  "basis": "ESTIMATES. Job-minutes over 2026-11-26..2026-12-09; sampled event totals scaled by SHA ratio (Core PR x3.89, CG PR x20.7, CG merge_group x3.96); schedules and Gate unsampled. CEG PR x14.3 (672/47 SHAs), EIE PR x11.9 (561/47 SHAs); SDK all runs.",
   "before_state_job_minutes_14d": {
    "l9-ci-core": 17531,
    "Cursor-Governance": 39201,
    "Constellation.Gate": 1585,
-   "total_measured": 58316,
-   "unmeasured": [
-    "l9-ci-sdk",
-    "Cognitive.Engine.Graphs",
-    "Enrichment.Inference.Engine"
-   ]
+   "l9-ci-sdk": 924,
+   "Cognitive.Engine.Graphs": 12065,
+   "Enrichment.Inference.Engine": 14456,
+   "total_measured": 85762,
+   "unmeasured": []
   },
   "items": [
    {
@@ -31114,8 +33819,8 @@
    },
    {
     "group": "K2",
-    "estimate_job_min_14d": "up to 1359, conditional",
-    "how": "retire CodeQL default setup on Core (796; nightly-sink covers whole-tree SARIF daily) and Gate (563; no nightly-sink leg) only if per-push alert freshness is not required"
+    "estimate_job_min_14d": "up to 3,817, conditional",
+    "how": "retire GitHub CodeQL default setup on Core (796), Gate (563), SDK (165), CEG (1,235), EIE (1,058) only if per-push alert freshness is not required; Core/CG/CEG/EIE/SDK also get daily whole-tree CodeQL SARIF from nightly-sink, Gate does not"
    },
    {
     "group": "K1",
@@ -31123,12 +33828,25 @@
     "how": "CG runs whole-tree CodeQL three times a day on main (push default suite, codeql-nightly, nightly-sink leg); default suite is a subset of security-extended"
    },
    {
-    "group": "D4,D5,D6,D8,D9",
-    "estimate_job_min_14d": "UNKNOWN",
-    "how": "no run data (SDK/CEG/EIE REST not reachable); D9 small"
+    "group": "D5",
+    "estimate_job_min_14d": "~1,250 in the 7.5 days after #487 (288 PR SHAs x median 4.34 min); ~2,300 per 14 d if that rate holds",
+    "how": "drop the native EIE PR-fast run on PRs into main, moving its coverage upload to the org-ci run first"
+   },
+   {
+    "group": "D4,D6,D8,D9",
+    "estimate_job_min_14d": "small (<100 each) or UNKNOWN",
+    "how": "see census"
    }
   ],
-  "total_identified": "~1,300 certain-direction + up to ~1,500 conditional of 58,316 measured (about 2-5%)",
+  "total_identified": "~3,500 clear duplicates (14 d basis) + up to ~3,950 conditional, of 85,762 measured (about 4-9%)",
   "structural_note": "Cost is driven by revision volume, not same-SHA re-runs: org-ci re-ran on an unchanged SHA 8 times in Core, once in CG, never in Gate. CG alone tested 1,488 PR head SHAs and 317 merge-queue SHAs in 14 days at ~21 and ~16 job-min each (median)."
+ },
+ "run_data_access": {
+  "l9-ci-core": "attached with push for lane work; Actions GET only for measurement",
+  "Cursor-Governance": "session source repository; Actions GET only",
+  "Constellation.Gate": "add_repo read attach; Actions GET only",
+  "l9-ci-sdk": "add_repo read gave git only (Actions REST 403); attached with push per CTO ANSWER B22, used for Actions GET only",
+  "Cognitive.Engine.Graphs": "same as l9-ci-sdk",
+  "Enrichment.Inference.Engine": "same as l9-ci-sdk"
  }
 }
