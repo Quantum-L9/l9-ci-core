@@ -36,7 +36,8 @@ determined statically is marked `UNKNOWN` with the reason.
 
 The record contract is enforced by
 `tests/campaigns/test_ccvc_l0_inventory_contract.py`, which the required
-check collects through `REPO_TEST_MODULES`. It is AUDITOR-4's acceptance test
+check collects through `REPO_TEST_MODULES`. The test and its registration
+land in stacked child PR #519, which merges after this one (ADR-0052). It is AUDITOR-4's acceptance test
 (sha256 `ec499de4…`) after `ruff format`. The syntax tree is identical; only
 the line wrapping differs. Its four rules:
 - Every record names what it executes.
