@@ -144,7 +144,8 @@ class DependencyDetectorTests(unittest.TestCase):
     def test_install_outside_the_core_checkout_is_caught(self) -> None:
         steps = yaml.safe_load(C1C_STEPS)
         steps.insert(
-            2, {"name": "Install", "run": "pip install --requirement requirements-ci.txt"}
+            2,
+            {"name": "Install", "run": "pip install --requirement requirements-ci.txt"},
         )
         self.assertEqual(
             ["requirements-ci.txt install does not run in the Core checkout"],
