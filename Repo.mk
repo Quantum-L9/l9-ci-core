@@ -66,7 +66,8 @@ REPO_TEST_FAST_PATHS := \
 	tests/workflows/test_org_nightly_dispatch.py \
 	tests/workflows/test_org_ci_verification_venv.py \
 	tests/workflows/test_pip_audit_specimen_verdict.py \
-	tests/release_engine/test_build_phases.py
+	tests/release_engine/test_build_phases.py \
+	tests/actions/test_f001_selection_catalog_omission.py
 
 # Explicit PR subset from the frozen census. Not unittest discover. The recipe
 # fails if any listed path is missing or if collection is zero. The full suite
@@ -114,6 +115,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_nightly_apply.py \
 	tests/tools/test_pr_test_scope.py \
 	tests/actions/test_repository_verification_test_scope.py \
+	tests/actions/test_f001_selection_catalog_omission.py \
 	tests/actions/test_repository_verification_receipt_report.py \
 	tests/actions/test_repository_verification_unittest_report.py \
 	tests/tools/test_analyze_receipt.py \
