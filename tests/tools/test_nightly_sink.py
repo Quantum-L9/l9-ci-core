@@ -230,6 +230,35 @@ class PublishTests(unittest.TestCase):
             2, len([c for c in github.calls if "/code-scanning/sarifs/" in c[1]])
         )
 
+    def test_a_codeql_upload_rejected_in_processing_fails_after_the_others(
+        self,
+    ) -> None:
+        """Default setup accepts the POST (202) and fails processing (48508904847)."""
+        github = FakeGitHub()
+        # Sorted order: codeql-actions, gitleaks, python.
+        github.processing = ["failed", "complete", "complete"]
+        files = {"codeql-actions": sarif(), "python": sarif(), "gitleaks": sarif()}
+        with self.assertRaises(sink.SinkError) as raised:
+            sink.publish(
+                github, REPO, SHA, "refs/heads/main", files, sleep=lambda _: None
+            )
+        self.assertIn("codeql-actions (code scanning rejected", str(raised.exception))
+        self.assertIn("default setup", str(raised.exception))
+        self.assertEqual(3, len(github.made("POST", "/code-scanning/sarifs")))
+        self.assertEqual([], github.processing, "the others were processed")
+
+    def test_any_other_upload_rejected_in_processing_still_fails_at_once(
+        self,
+    ) -> None:
+        github = FakeGitHub()
+        github.processing = ["failed", "complete"]
+        files = {"gitleaks": sarif(), "python": sarif()}
+        with self.assertRaises(sink.UploadRejected):
+            sink.publish(
+                github, REPO, SHA, "refs/heads/main", files, sleep=lambda _: None
+            )
+        self.assertEqual(1, len(github.made("POST", "/code-scanning/sarifs")))
+
     def test_any_other_refused_upload_still_fails_at_once(self) -> None:
         github = FakeGitHub()
         github.upload_status = 403

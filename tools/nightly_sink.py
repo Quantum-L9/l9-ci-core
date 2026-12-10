@@ -145,6 +145,28 @@ class SinkError(Exception):
     """A step that cannot conclude: the run fails rather than pass silently."""
 
 
+class UploadRejected(SinkError):
+    """Code scanning accepted an upload (HTTP 202), then failed processing it.
+
+    This is how a CodeQL analysis is refused while CodeQL default setup is
+    enabled: the POST succeeds and processing reports "CodeQL analyses from
+    advanced configurations cannot be processed when the default setup is
+    enabled" (run 48508904847).
+    """
+
+    @property
+    def detail(self) -> str:
+        return str(self)
+
+
+class UploadRefused(SinkError):
+    """Code scanning refused an upload at the POST (no HTTP 202 with an id)."""
+
+    def __init__(self, name: str, status: int) -> None:
+        super().__init__(f"code scanning refused the {name} upload (HTTP {status})")
+        self.detail = f"HTTP {status}"
+
+
 # --- publish ------------------------------------------------------------------
 
 
@@ -281,6 +303,23 @@ def _tracked_files_only(
     return reduced, dropped
 
 
+def _upload(
+    transport: Transport,
+    repository: str,
+    name: str,
+    body: Mapping[str, Any],
+    sleep: Callable[[float], None],
+) -> tuple[str, str]:
+    """POST one SARIF and wait for processing: (upload id, final state)."""
+    status, response = transport(
+        "POST", f"/repos/{repository}/code-scanning/sarifs", body
+    )
+    if status != 202 or not isinstance(response, dict) or not response.get("id"):
+        raise UploadRefused(name, status)
+    upload = str(response["id"])
+    return upload, _await_processing(transport, repository, upload, sleep)
+
+
 def publish(
     transport: Transport,
     repository: str,
@@ -298,7 +337,8 @@ def publish(
     nothing sent; each upload record then carries ``dropped``, the count of
     untracked results its category lost.
 
-    A refused CodeQL upload (``codeql-<language>``) does not stop the others:
+    A refused CodeQL upload (``codeql-<language>``), whether refused at the
+    POST or rejected while processing (``UploadRejected``), does not stop the others:
     code scanning refuses CodeQL analyses while a repository's CodeQL default
     setup is enabled (docs/codeql-check.md), and that must not cost the
     repository its Semgrep, gitleaks or Biome findings. Every other category
@@ -317,16 +357,15 @@ def publish(
             "ref": ref,
             "sarif": encode(categorised(sarif, name)),
         }
-        status, response = transport(
-            "POST", f"/repos/{repository}/code-scanning/sarifs", body
-        )
-        if status != 202 or not isinstance(response, dict) or not response.get("id"):
-            if name.startswith(CODEQL_PREFIX):
-                refused.append(f"{name} (HTTP {status})")
-                continue
-            raise SinkError(f"code scanning refused the {name} upload (HTTP {status})")
-        upload = str(response["id"])
-        state = _await_processing(transport, repository, upload, sleep)
+        try:
+            upload, state = _upload(transport, repository, name, body, sleep)
+        except (UploadRefused, UploadRejected) as error:
+            # Default setup refuses a CodeQL analysis at the POST or, after
+            # accepting it (HTTP 202), while processing it.
+            if not name.startswith(CODEQL_PREFIX):
+                raise
+            refused.append(f"{name} ({error.detail})")
+            continue
         record: dict[str, Any] = {"name": name, "upload": upload, "status": state}
         if name in dropped:
             record["dropped"] = dropped[name]
@@ -492,7 +531,7 @@ def _await_processing(
             return "complete"
         if status == 200 and state == "failed":
             errors = response.get("errors") if isinstance(response, dict) else None
-            raise SinkError(f"code scanning rejected upload {upload}: {errors}")
+            raise UploadRejected(f"code scanning rejected upload {upload}: {errors}")
         sleep(PROCESSING_INTERVAL)
     raise SinkError(f"code scanning did not finish processing upload {upload}")
 
