@@ -80,6 +80,11 @@ CONFIG_FILES = (PYTEST_INI, "pyproject.toml", "tox.ini", "setup.cfg")
 INI_SECTIONS = {PYTEST_INI: "pytest", "tox.ini": "pytest", "setup.cfg": "tool:pytest"}
 GIT_TIMEOUT_SECONDS = 60
 PARAMETRIZED = re.compile(r"\[.*\]$", re.DOTALL)
+#: pytest-xdist's ``--dist=loadgroup`` appends ``@<group>`` to the node id of an
+#: item marked ``xdist_group`` (after any ``[param]``). The test it names is the
+#: id without it. A test name cannot hold ``@``; a parametrization may, so only
+#: a suffix after the name or after the closing ``]`` is the group.
+XDIST_GROUP = re.compile(r"^(?P<test>[^\[@]+(?:\[.*\])?)@[^\[\]]*$", re.DOTALL)
 GLOB = re.compile(r"[*?\[]")
 
 
@@ -511,6 +516,11 @@ def derive(
 
 
 def identity(nodeid: str) -> str:
-    """The test a collected node id names: its parametrization dropped."""
+    """The test a collected node id names: its xdist group suffix and its
+    parametrization dropped (CCVC L4: an ``@group`` id counted as missing)."""
 
+    head, sep, tail = nodeid.rpartition("::")
+    grouped = XDIST_GROUP.match(tail)
+    if sep and grouped:
+        nodeid = f"{head}{sep}{grouped.group('test')}"
     return PARAMETRIZED.sub("", nodeid)
