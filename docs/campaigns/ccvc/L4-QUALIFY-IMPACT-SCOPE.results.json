@@ -1,0 +1,291 @@
+{
+  "schema": "l9.ccvc-l4-qualification/v1",
+  "core_sha": "6581cdad7529b6628ea267ebaf3ed465a9623707",
+  "consumer": "Quantum-L9/Cursor-Governance",
+  "consumer_base": "ea891a4180b2b617569a3af70bc860328f16c951",
+  "mode_scoped": "run.py plan_test_scope + run_reported_test_phase -> make test-fast (event pull_request), then tools/analyze_receipt.py write",
+  "mode_full": {
+    "status": "NOT RUN",
+    "reason": "blocked by finding 2: Cursor-Governance's full `make test` does not complete within its own SUITE_TIMEOUT_SECONDS=1800 (ops/scripts/run_python_test_suites.py:110); the local execution gate also refuses a whole-catalog run in a chat turn and L9_FULL_PYTEST_AUTHORIZED was not used (CTO answer B24 L4 (3))",
+    "evidence": {
+      "run": 48280210504,
+      "job": 148220564714,
+      "consumer_revision": "1ee1c9d14885fbd5ddd383193370fad71c5f9e38",
+      "result": "repo-root: FAIL(exit=124)",
+      "job_seconds": 1827
+    }
+  },
+  "ci_baselines": {
+    "test_fast_catalog": {
+      "source": "promotion canary run 48464556266 (Quantum-L9/l9-ci-core#521), Cursor-Governance legs",
+      "pytest_seconds": [
+        771.95,
+        1223.01,
+        943.86
+      ],
+      "tests": "2 failed, 14055 passed (CG 88d6a0fb main-red)"
+    },
+    "full_suite": {
+      "source": "nightly-full-suite run 48280210504 job 148220564714",
+      "result": "timeout exit=124 at the 1800s suite cap; job 10:21:19Z-10:51:46Z"
+    }
+  },
+  "defects": [
+    {
+      "id": "D1-out-of-catalog",
+      "area": "ops/scripts (F-001 class: test outside REPO_TEST_FAST_PATHS)",
+      "file": "ops/scripts/pr_threads.py",
+      "change": {
+        "old": "    comment(slug, args.pr, body, run=run)\n    return 0\n",
+        "new": "    return 0\n"
+      },
+      "witness": "ops/scripts/tests/test_pr_threads.py",
+      "witness_base": "pass",
+      "witness_with_defect": "2 failed, 19 passed in 1.34s",
+      "defect_commit_local": "3b4fa72ba461a8cfdf1ca3ef1c799d492bc44f2e",
+      "scoped": {
+        "selected_files": 3,
+        "total_files": 1009,
+        "collected_files": 3,
+        "collected_items": 32,
+        "failed": 2,
+        "failing_files": [
+          "ops/scripts/tests/test_pr_threads.py"
+        ],
+        "caught": true,
+        "phase_seconds": 21.6,
+        "receipt_status": "complete_scoped",
+        "receipt_expected": 25,
+        "receipt_collected": 25,
+        "receipt_missing": 0,
+        "verdict": "fail",
+        "omission_gate": null,
+        "receipt_exit": 0
+      },
+      "full": {
+        "status": "NOT RUN",
+        "reason": "finding 2"
+      }
+    },
+    {
+      "id": "D2-shared-module",
+      "area": "ops/scripts/lib (shared: reaches environment, ops, tests/adapters, tests/environment, tests/ops, tests/workflows)",
+      "file": "ops/scripts/lib/workspace_roots.py",
+      "change": {
+        "old": "    return [workspace, *repos]\n",
+        "new": "    return [*repos]\n"
+      },
+      "witness": "tests/ops/scripts/test_workspace_roots.py",
+      "witness_base": "pass",
+      "witness_with_defect": "1 failed, 17 passed in 3.79s",
+      "defect_commit_local": "60c92d1e2f360b9c4a8cdf291f56a86733a912d4",
+      "scoped": {
+        "selected_files": 42,
+        "total_files": 1009,
+        "collected_files": 42,
+        "collected_items": 958,
+        "failed": 9,
+        "failing_files": [
+          "tests/ops/memory/test_cli.py",
+          "tests/ops/memory/test_cross_repo_lifecycle.py",
+          "tests/ops/memory/test_namespace_context.py",
+          "tests/ops/scripts/test_claude_projection_multi_repo.py",
+          "tests/ops/scripts/test_workspace_roots.py"
+        ],
+        "caught": true,
+        "phase_seconds": 47.4,
+        "receipt_status": "omitted",
+        "receipt_expected": 738,
+        "receipt_collected": 709,
+        "receipt_missing": 29,
+        "verdict": "fail",
+        "omission_gate": "fails",
+        "receipt_exit": 1
+      },
+      "full": {
+        "status": "NOT RUN",
+        "reason": "finding 2"
+      },
+      "scoped_with_fix": {
+        "core": "ccvc/l4-receipt-xdist-group 0f9b4170 (Quantum-L9/l9-ci-core#523)",
+        "selected_files": 42,
+        "collected_files": 42,
+        "collected_items": 958,
+        "failed": 9,
+        "phase_seconds": 48.8,
+        "receipt_status": "complete_scoped",
+        "receipt_expected": 738,
+        "receipt_collected": 738,
+        "receipt_missing": 0,
+        "verdict": "fail",
+        "omission_gate": null
+      },
+      "finding": "finding 1: false omitted; 29 xdist_group ids (<nodeid>@<group>) in tests/workflows/test_gmp_executor_*.py counted missing although collected"
+    },
+    {
+      "id": "D3-autonomy-gate",
+      "area": "ops/autonomy",
+      "file": "ops/autonomy/memory_lane_exemption.py",
+      "change": {
+        "old": "        return bool(_PLAIN_MEMORY_RE.match(command))\n",
+        "new": "        return False\n"
+      },
+      "witness": "tests/ops/autonomy/test_memory_lane_exemption.py",
+      "witness_base": "pass",
+      "witness_with_defect": "1 failed, 35 passed in 0.47s",
+      "defect_commit_local": "12ee1c569861469e4709ad1cef76b083edc0c841",
+      "scoped": {
+        "selected_files": 4,
+        "total_files": 1009,
+        "collected_files": 4,
+        "collected_items": 190,
+        "failed": 1,
+        "failing_files": [
+          "tests/ops/autonomy/test_memory_lane_exemption.py"
+        ],
+        "caught": true,
+        "phase_seconds": 21.3,
+        "receipt_status": "complete_scoped",
+        "receipt_expected": 73,
+        "receipt_collected": 73,
+        "receipt_missing": 0,
+        "verdict": "fail",
+        "omission_gate": null,
+        "receipt_exit": 0
+      },
+      "full": {
+        "status": "NOT RUN",
+        "reason": "finding 2"
+      }
+    },
+    {
+      "id": "D4-program-execution",
+      "area": "environment/program-execution/compiler",
+      "file": "environment/program-execution/compiler/architecture_coverage.py",
+      "change": {
+        "old": "        return \"PASS\" if not self.failures else \"FAIL\"\n",
+        "new": "        return \"PASS\"\n"
+      },
+      "witness": "environment/program-execution/compiler/tests/test_architecture_coverage.py",
+      "witness_base": "pass",
+      "witness_with_defect": "4 failed, 17 passed in 1.42s",
+      "defect_commit_local": "f245ba5ef5394c105455b01b1db87a19bb1ee0dd",
+      "scoped": {
+        "selected_files": 3,
+        "total_files": 1009,
+        "collected_files": 3,
+        "collected_items": 41,
+        "failed": 4,
+        "failing_files": [
+          "environment/program-execution/compiler/tests/test_architecture_coverage.py"
+        ],
+        "caught": true,
+        "phase_seconds": 21.6,
+        "receipt_status": "complete_scoped",
+        "receipt_expected": 32,
+        "receipt_collected": 32,
+        "receipt_missing": 0,
+        "verdict": "fail",
+        "omission_gate": null,
+        "receipt_exit": 0
+      },
+      "full": {
+        "status": "NOT RUN",
+        "reason": "finding 2"
+      }
+    },
+    {
+      "id": "D5-memory-receipts",
+      "area": "ops/memory (shared: receipts reach 58 tests in 5 areas)",
+      "file": "ops/memory/receipts.py",
+      "change": {
+        "old": "        return self.store_healthy and self.status in {\"complete\", \"partial\"}\n",
+        "new": "        return self.store_healthy and self.status in {\"complete\"}\n"
+      },
+      "witness": "tests/ops/memory/test_receipts.py",
+      "witness_base": "pass",
+      "witness_with_defect": "1 failed, 16 passed in 0.20s",
+      "defect_commit_local": "650d4475e4dceb9a50ae97cb9b3d59d4f8b97071",
+      "scoped": {
+        "selected_files": 59,
+        "total_files": 1009,
+        "collected_files": 59,
+        "collected_items": 1532,
+        "failed": 8,
+        "failing_files": [
+          "tests/ops/memory/test_cli.py",
+          "tests/ops/memory/test_control_plane_client.py",
+          "tests/ops/memory/test_cross_repo_lifecycle.py",
+          "tests/ops/memory/test_diagnostics.py",
+          "tests/ops/memory/test_receipts.py"
+        ],
+        "caught": true,
+        "phase_seconds": 60.6,
+        "receipt_status": "omitted",
+        "receipt_expected": 1162,
+        "receipt_collected": 1133,
+        "receipt_missing": 29,
+        "verdict": "fail",
+        "omission_gate": "fails",
+        "receipt_exit": 1
+      },
+      "full": {
+        "status": "NOT RUN",
+        "reason": "finding 2"
+      },
+      "scoped_with_fix": {
+        "core": "ccvc/l4-receipt-xdist-group 0f9b4170 (Quantum-L9/l9-ci-core#523)",
+        "selected_files": 59,
+        "collected_files": 59,
+        "collected_items": 1532,
+        "failed": 8,
+        "phase_seconds": 64.0,
+        "receipt_status": "complete_scoped",
+        "receipt_expected": 1162,
+        "receipt_collected": 1162,
+        "receipt_missing": 0,
+        "verdict": "fail",
+        "omission_gate": null
+      },
+      "finding": "finding 1: false omitted; 29 xdist_group ids (<nodeid>@<group>) in tests/workflows/test_gmp_executor_*.py counted missing although collected"
+    },
+    {
+      "id": "D6-skill-routing",
+      "area": "ops/skill_routing",
+      "file": "ops/skill_routing/route_prompt.py",
+      "change": {
+        "old": "    return \" \".join(re.sub(r\"[^a-z0-9+#./_-]+\", \" \", text.lower()).split())\n",
+        "new": "    return \" \".join(re.sub(r\"[^a-z0-9+#./_-]+\", \" \", text).split())\n"
+      },
+      "witness": "ops/skill_routing/tests",
+      "witness_base": "pass",
+      "witness_with_defect": "6 failed, 108 passed, 47 subtests passed in 20.02s",
+      "defect_commit_local": "cf2830b58e8ea6e214232b0aaa7baafc5a564e50",
+      "scoped": {
+        "selected_files": 11,
+        "total_files": 1009,
+        "collected_files": 11,
+        "collected_items": 206,
+        "failed": 7,
+        "failing_files": [
+          "environment/agents/adapters/cursor/tests/test_before_submit_router.py",
+          "ops/skill_routing/tests/test_registry.py",
+          "ops/skill_routing/tests/test_route_prompt.py"
+        ],
+        "caught": true,
+        "phase_seconds": 32.0,
+        "receipt_status": "complete_scoped",
+        "receipt_expected": 153,
+        "receipt_collected": 153,
+        "receipt_missing": 0,
+        "verdict": "fail",
+        "omission_gate": null,
+        "receipt_exit": 0
+      },
+      "full": {
+        "status": "NOT RUN",
+        "reason": "finding 2"
+      }
+    }
+  ]
+}
