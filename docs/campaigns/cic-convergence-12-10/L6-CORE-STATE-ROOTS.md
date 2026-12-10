@@ -60,8 +60,8 @@ roots the same way.
 
 The pin test `tests/workflows/test_pr_class.py::KillSwitchTests::test_the_shipped_configuration_opts_in_shadow_only`
 asserts the exact repository→mode map. It needs one line, `"Quantum-L9/l9-state": "off"`, as a4ece21
-added for `.github`. That file is outside this lane's write paths, so it was raised to the CTO as a
-question.
+added for `.github`. That file was outside this lane's write paths. The CTO granted that one line
+plus a docstring sentence (CTO ANSWER, recorded as CIC4), and both are in this PR.
 
 ## Evidence that `tests/**` covers every State test
 
@@ -83,8 +83,8 @@ question.
 
 - `pytest tests/workflows/test_pr_class.py tests/workflows/test_pr_class_readers.py
   tests/tools/test_receipt_completeness.py tests/tools/test_analyze_receipt.py
-  tests/tools/test_pr_class_promotion.py tests/tools/test_shadow_mismatch.py`: 352 passed. The one
-  failure is the pin test, which waits on the CTO answer.
+  tests/tools/test_pr_class_promotion.py tests/tools/test_shadow_mismatch.py`: all pass, including
+  the updated pin test.
 - Full suite: NOT RUN in-session (gate); CI owns it.
 
 ## After merge

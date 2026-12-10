@@ -677,7 +677,8 @@ class KillSwitchTests(ClassifierCase):
         """Shadow opt-in 1 (CI-CLASS spec): Core and Cursor-Governance are in
         shadow; no repository is `on`, and the kill switch is off. Foundation
         (Quantum-L9/.github) is listed `off`: classification stays full there;
-        its entry only declares the test_roots the Analyze receipt reads."""
+        its entry only declares the test_roots the Analyze receipt reads.
+        Quantum-L9/l9-state is listed `off` for the same reason."""
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
         self.assertEqual("l9.pr-classes/v1", config["schema"])
         self.assertIs(False, config["kill_switch"])
@@ -686,6 +687,7 @@ class KillSwitchTests(ClassifierCase):
                 "Quantum-L9/.github": "off",
                 "Quantum-L9/Cursor-Governance": "shadow",
                 "Quantum-L9/l9-ci-core": "shadow",
+                "Quantum-L9/l9-state": "off",
             },
             {name: entry["mode"] for name, entry in config["repositories"].items()},
         )
