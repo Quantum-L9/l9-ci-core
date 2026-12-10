@@ -29,15 +29,19 @@ when an existing secret can serve this purpose and should."
 
 - `.github/workflows/control-plane-attestation.yml`: the verifier step's
   `L9_CONTROL_PLANE_TOKEN` is now
-  `${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.GH_TOKEN }}`. The Environment
-  secret still wins when present; otherwise the existing organization secret
-  `GH_TOKEN` is used. The header comment states this.
+  `${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.L9_GITHUB_READ_TOKEN }}`.
+  The Environment secret still wins when present. Otherwise the verifier uses
+  `L9_GITHUB_READ_TOKEN`, the organization read credential Core already uses
+  (`analyze-semgrep.yml:245`, `central-semgrep.yml:254`, and the
+  run-repository-verification and checkout-external actions). The operator
+  directed this ("check which one core already uses and use the same one"),
+  superseding the ASSIGN's earlier `GH_TOKEN`. The header comment states it.
 - `tests/release/test_control_plane_attestation.py`
   (`test_environment_secret_is_scoped_only_to_the_verifier_step`): this test
   pins the exact secret expression, so it follows the directed contract
   change. It keeps every scoping assertion: the credential is exposed to the
   verifier step only, never at job scope, and appears exactly once. It adds
-  one assertion: `secrets.GH_TOKEN` appears exactly once. This file is
+  one assertion: `secrets.L9_GITHUB_READ_TOKEN` appears exactly once. This file is
   outside the ASSIGN's listed write paths. I edited it because the ASSIGN's
   change cannot pass CI without it.
 
@@ -47,9 +51,11 @@ artifact all stay as they were.
 
 ## Evidence
 
-- `GH_TOKEN` scope: UNVERIFIED. This session cannot read secret values or org
-  settings. Prior record: scope UNKNOWN.
-- `SDK_TOKEN` is the fallback candidate if `GH_TOKEN` also returns 403.
+- `L9_GITHUB_READ_TOKEN` Administration: read: UNVERIFIED. This session cannot
+  read secret values or org settings. Prior record: read-only, with a 403
+  seen before (FACTORY-RELIABILITY-01 findings.yaml:723). If immutable
+  releases still returns 403 with it, that is evidence it lacks the scope,
+  and `GH_TOKEN` is tried next, then `SDK_TOKEN`.
 - Ruleset 21895545 `strict_required_status_checks_policy=False` (verified via
   REST) still fails the fourth check. That is separate operator item CNV-10;
   this lane does not change it.

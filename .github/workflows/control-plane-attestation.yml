@@ -17,8 +17,9 @@
 #
 # The verifier's admin credential (L9_CONTROL_PLANE_TOKEN) is exposed only to
 # the verifier step. It is the control-plane-attestation Environment secret
-# L9_CONTROL_PLANE_TOKEN when one is set, else the existing organization secret
-# GH_TOKEN: reusing an org credential creates and copies no secret. Either must
+# L9_CONTROL_PLANE_TOKEN when one is set, else L9_GITHUB_READ_TOKEN, the
+# organization read credential Core already uses (analyze-semgrep.yml,
+# central-semgrep.yml): reusing it creates and copies no secret. Either must
 # hold repository Administration: read on Quantum-L9/l9-ci-core for the
 # immutable-releases check. GITHUB_TOKEN is the read-only fallback; it can read
 # some checks but not immutable releases, so a run with only that token remains
@@ -98,7 +99,7 @@ jobs:
           --only-binary :all: --requirement requirements-ci.txt
       - name: Attest the live control plane
         env:
-          L9_CONTROL_PLANE_TOKEN: ${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.GH_TOKEN }}
+          L9_CONTROL_PLANE_TOKEN: ${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.L9_GITHUB_READ_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
