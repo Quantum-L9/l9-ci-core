@@ -15,10 +15,14 @@
 # workflow runs only against trusted Core main: after a main push, daily at a
 # non-peak minute, or by a main-ref manual dispatch.
 #
-# L9_CONTROL_PLANE_TOKEN must be an environment secret in the
-# control-plane-attestation Environment. It is exposed only to the verifier
-# step. GITHUB_TOKEN is the read-only fallback; it can read some checks but not
-# immutable releases, so a run with only that token remains UNKNOWN and fails.
+# The verifier's admin credential (L9_CONTROL_PLANE_TOKEN) is exposed only to
+# the verifier step. It is the control-plane-attestation Environment secret
+# L9_CONTROL_PLANE_TOKEN when one is set, else the existing organization secret
+# GH_TOKEN: reusing an org credential creates and copies no secret. Either must
+# hold repository Administration: read on Quantum-L9/l9-ci-core for the
+# immutable-releases check. GITHUB_TOKEN is the read-only fallback; it can read
+# some checks but not immutable releases, so a run with only that token remains
+# UNKNOWN and fails.
 #
 # The verifier fails closed: it exits non-zero unless every check is PASS, and
 # a state it cannot determine is reported UNKNOWN, never PASS. A fallback JSON
@@ -94,7 +98,7 @@ jobs:
           --only-binary :all: --requirement requirements-ci.txt
       - name: Attest the live control plane
         env:
-          L9_CONTROL_PLANE_TOKEN: ${{ secrets.L9_CONTROL_PLANE_TOKEN }}
+          L9_CONTROL_PLANE_TOKEN: ${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.GH_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

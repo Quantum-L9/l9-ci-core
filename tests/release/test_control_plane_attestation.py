@@ -761,10 +761,11 @@ class AutomaticWorkflowTests(unittest.TestCase):
         self.assertNotRegex(self.text, r"(?m)^\s+[a-z-]+:\s*write\s*$")
 
     def test_environment_secret_is_scoped_only_to_the_verifier_step(self) -> None:
-        secret = "${{ secrets.L9_CONTROL_PLANE_TOKEN }}"
+        secret = "${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.GH_TOKEN }}"
         verifier = self.step("Attest the live control plane")
         self.assertEqual(secret, verifier["env"]["L9_CONTROL_PLANE_TOKEN"])
         self.assertEqual(1, self.text.count(secret))
+        self.assertEqual(1, self.text.count("secrets.GH_TOKEN"))
         self.assertNotIn("env", self.job)
         for step in self.steps:
             if step is verifier:
