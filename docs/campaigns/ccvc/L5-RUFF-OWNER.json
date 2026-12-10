@@ -1,0 +1,472 @@
+{
+ "schema": "l9.ccvc.l5-ruff-owner/v1",
+ "finding": "F-003",
+ "placeholders": {
+  "{required_check}": ".l9/org-runtime-contract.yaml entrypoint.required_check.name (org-ci.yml job 'analyze')"
+ },
+ "subjects": {
+  "core": {
+   "repository": "Quantum-L9/l9-ci-core",
+   "revision": "1c54b944978ccd1c502000dedceab1bebe805198",
+   "execution": "org-ci.yml job analyze -> run-repository-verification -> consumer make setup + make check (CG Repo.mk:168 -> ops/make/quality.mk:79-81)"
+  },
+  "cg_native": {
+   "repository": "Quantum-L9/Cursor-Governance",
+   "revision": "b9f48d1d1dd36e75f05265b6d9193be0fc0680d1",
+   "execution": ".github/workflows/l9-lint-test.yml job lint, steps at :99-102"
+  },
+  "tested_cg_revision": "b9f48d1d1dd36e75f05265b6d9193be0fc0680d1"
+ },
+ "matrix": [
+  {
+   "dimension": "ruff_version",
+   "core": {
+    "value": "0.16.1",
+    "evidence": [
+     "CG pyproject.toml:42 @b9f48d1d1dd3",
+     "CG uv.lock:2038-2039",
+     "make check log: .venv/bin/ruff --version = ruff 0.16.1 (run R-B)"
+    ]
+   },
+   "cg_native": {
+    "value": "0.16.1",
+    "evidence": [
+     "CG pyproject.toml:42 @b9f48d1d1dd3",
+     "CG uv.lock:2038-2039",
+     "uv run ruff --version = ruff 0.16.1 (run R-A)"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "ruff_binary_sha256",
+   "core": {
+    "value": "455c163b13faaf36be559a64bd68b3fb9ebd70dc4d1e3487861f4db6b65f7e4f",
+    "evidence": [
+     "run R-B .venv/bin/ruff"
+    ]
+   },
+   "cg_native": {
+    "value": "455c163b13faaf36be559a64bd68b3fb9ebd70dc4d1e3487861f4db6b65f7e4f",
+    "evidence": [
+     "run R-A .venv/bin/ruff"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "environment_install",
+   "core": {
+    "value": "uv==0.12.1 bootstrap (Repo.mk:165) + uv sync --locked --no-build --managed-python --extra dev (ensure_uv_environment.sh:363)",
+    "evidence": [
+     "CG Repo.mk:164-166",
+     "CG ops/make/core.mk:16-17",
+     "CG ops/scripts/ensure_uv_environment.sh:363"
+    ]
+   },
+   "cg_native": {
+    "value": "uv==0.13.8 bootstrap + uv sync --locked --no-build --extra dev on setup-python 3.12",
+    "evidence": [
+     "CG .github/workflows/l9-lint-test.yml:88-89"
+    ]
+   },
+   "equivalent": true,
+   "note": "different uv and interpreter provenance, same locked ruff wheel; the binary is identical (ruff_binary_sha256), so the difference cannot change a result"
+  },
+  {
+   "dimension": "config_source",
+   "core": {
+    "value": "CG pyproject.toml [tool.ruff] at the tested revision",
+    "evidence": [
+     "CG pyproject.toml:86-117"
+    ]
+   },
+   "cg_native": {
+    "value": "same file",
+    "evidence": [
+     "CG pyproject.toml:86-117"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "effective_check_settings",
+   "core": {
+    "value": "577-line `ruff check --show-settings .` output",
+    "evidence": [
+     "run R-B"
+    ]
+   },
+   "cg_native": {
+    "value": "577-line output, byte-identical after path normalisation",
+    "evidence": [
+     "run R-A"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "effective_format_settings",
+   "core": {
+    "value": "`ruff format --show-settings .` output",
+    "evidence": [
+     "run R-B"
+    ]
+   },
+   "cg_native": {
+    "value": "identical after path normalisation",
+    "evidence": [
+     "run R-A"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "rule_set",
+   "core": {
+    "value": "select E, F, I, UP; line-length 100; target py312",
+    "evidence": [
+     "CG pyproject.toml:87-88,117"
+    ]
+   },
+   "cg_native": {
+    "value": "same",
+    "evidence": [
+     "CG pyproject.toml:87-88,117"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "target_paths",
+   "core": {
+    "value": "`.` (repository root)",
+    "evidence": [
+     "CG ops/make/quality.mk:80-81"
+    ]
+   },
+   "cg_native": {
+    "value": "`.` (repository root)",
+    "evidence": [
+     "CG .github/workflows/l9-lint-test.yml:100,102"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "exclusions",
+   "core": {
+    "value": "pyproject exclude/extend-exclude + force-exclude; .gitignore (respect-gitignore in a git checkout)",
+    "evidence": [
+     "CG pyproject.toml:93-114",
+     "CG .gitignore:13,15"
+    ]
+   },
+   "cg_native": {
+    "value": "same",
+    "evidence": [
+     "CG pyproject.toml:93-114",
+     "CG .gitignore:13,15"
+    ]
+   },
+   "equivalent": true,
+   "note": "pyproject `exclude` replaces ruff's default excludes, so `.venv` is excluded only by .gitignore; outside a git checkout ruff lints site-packages (observed: 2,418 files would be reformatted in a non-git export). Both CI recipes check out with git init + fetch, so both are equal; the dependence is a shared fragility, not a difference"
+  },
+  {
+   "dimension": "operations",
+   "core": {
+    "value": "ruff check . then ruff format --check . (make stops at the first failure)",
+    "evidence": [
+     "CG ops/make/quality.mk:79-81"
+    ]
+   },
+   "cg_native": {
+    "value": "ruff check . then ruff format --check . (job stops at the first failed step)",
+    "evidence": [
+     "CG .github/workflows/l9-lint-test.yml:99-102"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "output_format",
+   "core": {
+    "value": "default text",
+    "evidence": [
+     "CG ops/make/quality.mk:80"
+    ]
+   },
+   "cg_native": {
+    "value": "--output-format=github (annotations)",
+    "evidence": [
+     "CG .github/workflows/l9-lint-test.yml:100"
+    ]
+   },
+   "equivalent": true,
+   "note": "presentation only; same findings and exit status"
+  },
+  {
+   "dimension": "fail_policy",
+   "core": {
+    "value": "non-zero ruff exit fails `make check`, repository verification and the {required_check} job; no continue-on-error",
+    "evidence": [
+     "Core org-ci.yml:3176-3181",
+     "run R-B probe: make repo-check exit 2"
+    ]
+   },
+   "cg_native": {
+    "value": "non-zero exit fails the step and the `Lint and Type Check` job; ruff steps have no continue-on-error (only mypy does, :109)",
+    "evidence": [
+     "CG .github/workflows/l9-lint-test.yml:99-102,109",
+     "run R-A probe: exit 1 / 1"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "blocking_status",
+   "core": {
+    "value": "{required_check} is required by organization ruleset 21895545",
+    "evidence": [
+     "Core .l9/org-runtime-interface.yaml:190-198"
+    ]
+   },
+   "cg_native": {
+    "value": "`Lint and Type Check` is a required context in the CG main-protection ruleset",
+    "evidence": [
+     "CG .github/workflows/l9-lint-test.yml:14-17 (comment)"
+    ]
+   },
+   "equivalent": true,
+   "note": "both block a pull request; retiring the CG ruff steps keeps the CG job (mypy, lock check, controller guard, conflict scan remain), so the required context still reports"
+  },
+  {
+   "dimension": "revision_tested",
+   "core": {
+    "value": "github.sha: the PR merge ref on pull_request, the queue SHA on merge_group",
+    "evidence": [
+     "Core org-ci.yml:2812-2815"
+    ]
+   },
+   "cg_native": {
+    "value": "github.sha: same on pull_request and merge_group",
+    "evidence": [
+     "CG .github/workflows/l9-lint-test.yml:59-62"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "findings_on_clean_tree",
+   "core": {
+    "value": "exit 0; All checks passed; 2725 files already formatted",
+    "evidence": [
+     "run R-B"
+    ]
+   },
+   "cg_native": {
+    "value": "exit 0; 2725 files already formatted",
+    "evidence": [
+     "run R-A"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "findings_on_probe",
+   "core": {
+    "value": "7 findings: E501, E711, F401 x2, I001, UP031, UP045 in zz_l5probe/bad_lint.py; 1 file would be reformatted; docs/ and dist/ probes skipped",
+    "evidence": [
+     "run R-B"
+    ]
+   },
+   "cg_native": {
+    "value": "identical 7 findings (JSON diff empty); 1 file would be reformatted; same skips",
+    "evidence": [
+     "run R-A"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "event_pull_request_default_base",
+   "core": {
+    "value": "yes (1,335 runs / 14 d)",
+    "evidence": [
+     "Core org-ci.yml:63-64",
+     "L0 run data 2026-11-26..12-09"
+    ]
+   },
+   "cg_native": {
+    "value": "yes",
+    "evidence": [
+     "CG l9-lint-test.yml:18"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "event_merge_group",
+   "core": {
+    "value": "yes (317 runs / 14 d)",
+    "evidence": [
+     "Core org-ci.yml:65",
+     "L0 run data"
+    ]
+   },
+   "cg_native": {
+    "value": "yes (317 runs)",
+    "evidence": [
+     "CG l9-lint-test.yml:22-23"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  },
+  {
+   "dimension": "event_pull_request_other_base",
+   "core": {
+    "value": "no: the organization ruleset binds pull requests into the default branch only",
+    "evidence": [
+     "L0 run data: 1,485 native vs 1,335 org-ci PR runs"
+    ]
+   },
+   "cg_native": {
+    "value": "yes",
+    "evidence": [
+     "CG l9-lint-test.yml:18 (no branch filter)"
+    ]
+   },
+   "equivalent": false,
+   "note": "timing only: stacked-PR content reaches main through a default-base PR or the queue, where org-ci runs"
+  },
+  {
+   "dimension": "event_push_main",
+   "core": {
+    "value": "no: 0 org-ci runs on CG push in 14 d; the ruleset does not instantiate org-ci on native push (Core interface claim ruleset-instantiates-workflow-on-native-push is UNKNOWN; this data disproves it for CG). Core nightly-full-suite runs CG `make check` on the main tip daily (job 148220564714, log: `+ make check`, `ruff check .`, `ruff format --check .`)",
+    "evidence": [
+     "Core .l9/org-runtime-interface.yaml:200-212",
+     "L0 run data",
+     "Core job 148220564714"
+    ]
+   },
+   "cg_native": {
+    "value": "yes, every push to main (335 runs / 14 d)",
+    "evidence": [
+     "CG l9-lint-test.yml:24-26",
+     "L0 run data"
+    ]
+   },
+   "equivalent": false,
+   "note": "guarantee gap: 122 of 335 main SHAs in the window were PR merges that bypassed the merge queue (all 122 have an associated PR; 0 direct pushes). For those, org-ci checked the PR merge ref at PR time, never the landed SHA; only the native push run checks the landed tree at push time. Core sees it at most ~24 h later on the tip only, inside a nightly that is red every night on `make test`"
+  },
+  {
+   "dimension": "event_schedule",
+   "core": {
+    "value": "Core nightly-full-suite 13 10 * * * runs CG make check on the main tip",
+    "evidence": [
+     "Core job 148220564714"
+    ]
+   },
+   "cg_native": {
+    "value": "37 6 * * *",
+    "evidence": [
+     "CG l9-lint-test.yml:30-31"
+    ]
+   },
+   "equivalent": true,
+   "note": "both re-check main daily; neither adds content coverage beyond push"
+  },
+  {
+   "dimension": "ci_class_lean_skip",
+   "core": {
+    "value": "never for CG: CI-CLASS mode is shadow, lean requires mode on; CG docs_allowlist is docs/**, which ruff excludes anyway",
+    "evidence": [
+     "Core .l9/pr-classes.json:37-38",
+     "Core tools/pr_class.py:11-12"
+    ]
+   },
+   "cg_native": {
+    "value": "not applicable (always runs)",
+    "evidence": [
+     "CG l9-lint-test.yml:52-102"
+    ]
+   },
+   "equivalent": true,
+   "note": null
+  }
+ ],
+ "real_runs": {
+  "R-A": {
+   "recipe": "native: uv 0.13.8, `uv sync --locked --no-build --extra dev`, `uv run --frozen --no-build ruff check . --output-format=github`, `uv run --frozen --no-build ruff format --check .`",
+   "checkout": "git archive b9f48d1d1dd3 + git init (matches the CI git checkout)",
+   "clean": {
+    "check_exit": 0,
+    "format_exit": 0,
+    "formatted": 2725
+   },
+   "probe": {
+    "check_exit": 1,
+    "format_exit": 1,
+    "findings": 7,
+    "would_reformat": 1
+   }
+  },
+  "R-B": {
+   "recipe": "org-ci: uv 0.12.1 first on PATH, `make repo-setup`, `make repo-check`",
+   "checkout": "git archive b9f48d1d1dd3 + git init",
+   "clean": {
+    "make_repo_check_exit": 0,
+    "formatted": 2725
+   },
+   "probe": {
+    "make_repo_check_exit": 2,
+    "format_check_exit": 1,
+    "findings": 7,
+    "would_reformat": 1
+   }
+  },
+  "probe_files": {
+   "zz_l5probe/bad_lint.py": "F401 x2, I001, UP045, E711, UP031, E501",
+   "zz_l5probe/bad_format.py": "format violation",
+   "docs/zz_l5probe_excluded.py": "F401 in an excluded path (must be skipped)",
+   "dist/zz_l5probe_ignored.py": "F401 in a gitignored path (must be skipped)"
+  },
+  "findings_diff": "empty (identical sorted (file, code, row, column) sets)"
+ },
+ "gaps": [
+  {
+   "id": "G1",
+   "dimension": "event_push_main",
+   "kind": "guarantee",
+   "statement": "Core never checks the exact landed main SHA at push time; 122/335 landed SHAs in 14 d were queue-bypassing PR merges checked by nobody else at push time"
+  },
+  {
+   "id": "G2",
+   "dimension": "event_pull_request_other_base",
+   "kind": "timing",
+   "statement": "PRs into non-default bases get ruff feedback only from the native run; content is still checked before it reaches main"
+  }
+ ],
+ "verdict": "DIFFERENT",
+ "verdict_reason": "Tool, version, binary, configuration, effective settings, scope, revision, fail policy and findings are equivalent wherever both run (pull_request into main, merge_group). Core does not run on pushes to Cursor-Governance main, so the native push-time run is the only per-commit check of landed main SHAs (G1).",
+ "proposal": {
+  "core_config_absorption": "none possible: G1 is an event gap, not a config gap. No Core config value makes org-ci run on a consumer push; the organization required-workflow ruleset does not instantiate org-ci on native push for CG (0 runs), and Core has no trigger of its own on consumer pushes.",
+  "smallest_closure": "Require the merge queue for every merge into Cursor-Governance main (organization/CG ruleset; not a Core change). Then every landed main SHA is a merge_group SHA that org-ci already checked on that exact revision, G1 closes, and Core becomes a superset for ruff content; G2 remains timing-only.",
+  "core_alternative": "A Core-owned default-branch dispatcher (the remedy .l9/org-runtime-interface.yaml:200-212 names) would need a push trigger Core does not have; out of scope without a new App or consumer workflow.",
+  "build_status": "not built; awaiting CTO approval per lane brief"
+ }
+}
