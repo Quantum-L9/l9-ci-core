@@ -173,6 +173,20 @@ jobs:
             echo "::error::checked out $actual, not the requested $REQUESTED"
             exit 1
           fi
+      # A library binding's declared refresh runs here, in the consumer
+      # checkout, and the Gate SDK consumers' refreshes call uv (`uv lock
+      # --upgrade-package`, constellation-gate/scripts/lock_requirements.sh).
+      # ubuntu-latest ships no uv (runner image ubuntu-26.04 20261129.15.1,
+      # docs/campaigns/ccvc/C1C-CONVERGE-UV.md). Both selections are copies of
+      # toolchain-lock.json (`python`, `uv`), as in release-runner.yml, bound
+      # by tests/workflows/test_workflow_toolchain_pins.py.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.14"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.8"
+          enable-cache: false
       - name: Converge
         env:
           TOKEN: ${{ steps.app.outputs.token }}
