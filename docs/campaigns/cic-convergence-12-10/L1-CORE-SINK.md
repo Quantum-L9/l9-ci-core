@@ -116,3 +116,44 @@ The night cannot be green from Core alone:
 
 Acceptance "a `workflow_dispatch` run concludes success" is NOT MET until both
 are done.
+
+## Decisions, escalations and Foundation semantics (CTO directive, AUTONOMY-001..003)
+
+Decisions resolved without escalation (evidence-determined):
+
+- **Who owns CodeQL.** The org-wide `CodeQL` check owns it, not default setup.
+  `docs/codeql-check.md` (operator decision 2026-11-21) settles this, so no new
+  ownership design was proposed.
+- **Fix location.** The processing-rejection defect is fixed in Core's
+  `publish()`, the existing authoritative owner of the upload contract, with
+  the minimum change. No consumer override and no new pipeline.
+- **No App permission change and no default-setup probe redesign.** Making the
+  skip fire would need GitHub App Administration: read, a permission-ceiling
+  change. The documented path, step (c), removes the cause instead.
+- **Ratchet verdicts stand.** The CEG and Cursor-Governance rises are real
+  consumer findings. No baseline was reset, raised or waived: a blanket waiver
+  of 39+ alerts would have no justification.
+- **The `rose: true` on empty categories is not a defect.** The
+  `_judge_migration` docstring documents it.
+
+Escalations, and why investigation cannot resolve them:
+
+- **CTO-BLOCKER (reserved admin setting):** disable CodeQL default setup on
+  `l9-ci-core` and `l9-ci-sdk`. It is a repository setting, outside agent
+  authority.
+- **CTO-QUESTION (cross-repo dependency):** the fixes for CEG #1197 and the
+  Cursor-Governance Semgrep rise live in those repositories, outside this
+  lane's write paths.
+
+Foundation semantics that removed ambiguity:
+
+- **L9-UNKNOWN-001:** an unreadable default-setup state stays unknown, and
+  nothing is skipped on it. `l9-ci-sdk`'s state is recorded as UNKNOWN, not
+  inferred as fact.
+- **L9-VALIDATION-001 / L9-CORRECTNESS-001:** the ratchet's criteria are not
+  relaxed to obtain green.
+- **L9-AUTH-001/002:** the sink's capability to upload does not authorize
+  widening its token permissions.
+
+Genuine semantic gaps: none found. The contract in `docs/codeql-check.md` was
+already complete; the code did not meet it for processing-time rejections.
