@@ -16,13 +16,17 @@ import io
 import pathlib
 import re
 import shlex
+import sys
 import unittest
 
 import yaml
 
-from tools.l9_bindings import converge
-
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+from l9_bindings import converge  # noqa: E402
+
 WORKFLOW = ROOT / ".github" / "workflows" / "binding-converge.yml"
 MODULE = "tools.l9_bindings"
 
