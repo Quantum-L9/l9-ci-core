@@ -47,6 +47,39 @@ def provisioning_problems(steps: list[dict]) -> list[str]:
     return problems
 
 
+CORE_REQUIREMENTS = "--requirement requirements-ci.txt"
+
+
+def dependency_problems(steps: list[dict]) -> list[str]:
+    """Core's pinned closure must be installed into the selected interpreter.
+
+    tools/l9_bindings imports PyYAML. setup-python's interpreter has no
+    third-party packages, so an install of requirements-ci.txt must follow the
+    last setup-python and precede Converge (Binding schedule run 48630943342:
+    ``ModuleNotFoundError: No module named 'yaml'`` in every converge job).
+    """
+    names = [str(step.get("name", "")) for step in steps]
+    if "Converge" not in names:
+        return ["no Converge step"]
+    converge = names.index("Converge")
+    pythons = [
+        i
+        for i, step in enumerate(steps[:converge])
+        if str(step.get("uses", "")).startswith(SETUP_PYTHON)
+    ]
+    start = pythons[-1] + 1 if pythons else 0
+    installs = [
+        step
+        for step in steps[start:converge]
+        if CORE_REQUIREMENTS in " ".join(str(step.get("run", "")).split())
+    ]
+    if not installs:
+        return ["no requirements-ci.txt install between python setup and Converge"]
+    if any(step.get("working-directory") != "core" for step in installs):
+        return ["requirements-ci.txt install does not run in the Core checkout"]
+    return []
+
+
 PRE_FIX_STEPS = """
 - name: Prove the Core checkout is the requested Core commit
   run: "true"
@@ -80,10 +113,53 @@ class DetectorTests(unittest.TestCase):
         )
 
 
+C1C_STEPS = """
+- uses: actions/setup-python@x
+  with:
+    python-version: "3.12.14"
+- uses: astral-sh/setup-uv@x
+  with:
+    version: "0.13.8"
+- name: Converge
+  run: python3 -m tools.l9_bindings converge
+"""
+
+
+class DependencyDetectorTests(unittest.TestCase):
+    def test_python_without_core_requirements_is_caught(self) -> None:
+        self.assertEqual(
+            ["no requirements-ci.txt install between python setup and Converge"],
+            dependency_problems(yaml.safe_load(C1C_STEPS)),
+        )
+
+    def test_install_before_python_setup_does_not_count(self) -> None:
+        install = {
+            "name": "Install",
+            "working-directory": "core",
+            "run": "python -m pip install --requirement requirements-ci.txt",
+        }
+        steps = [install] + yaml.safe_load(C1C_STEPS)
+        self.assertEqual(1, len(dependency_problems(steps)))
+
+    def test_install_outside_the_core_checkout_is_caught(self) -> None:
+        steps = yaml.safe_load(C1C_STEPS)
+        steps.insert(
+            2, {"name": "Install", "run": "pip install --requirement requirements-ci.txt"}
+        )
+        self.assertEqual(
+            ["requirements-ci.txt install does not run in the Core checkout"],
+            dependency_problems(steps),
+        )
+
+
 class ConvergeToolchainTests(unittest.TestCase):
     def test_converge_job_provisions_uv_and_python_first(self) -> None:
         document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual([], provisioning_problems(converge_steps(document)))
+
+    def test_converge_job_installs_core_requirements_into_its_python(self) -> None:
+        document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        self.assertEqual([], dependency_problems(converge_steps(document)))
 
 
 if __name__ == "__main__":

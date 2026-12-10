@@ -189,6 +189,16 @@ jobs:
         with:
           version: "0.13.8"
           enable-cache: false
+      # tools/l9_bindings imports PyYAML (model.py). The setup-python
+      # interpreter above carries no third-party packages, unlike the image's
+      # system python3 the plan job uses, so install Core's pinned closure
+      # (requirements-ci.txt) into it before Converge, as
+      # control-plane-attestation.yml does.
+      - name: Install Core-pinned binding engine dependencies
+        working-directory: core
+        run: >-
+          python -m pip install --quiet --disable-pip-version-check
+          --only-binary :all: --requirement requirements-ci.txt
       - name: Converge
         env:
           TOKEN: ${{ steps.app.outputs.token }}
