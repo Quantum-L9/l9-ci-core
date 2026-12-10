@@ -1419,53 +1419,77 @@ def _check_phases(phases: Any, reason: Any, problems: list[str]) -> None:
         problems.append("phases must name each phase once")
 
 
-def _check_completeness(value: Any, problems: list[str]) -> None:
-    before = len(problems)
-    _check(value, COMPLETENESS_RULES, "completeness", problems)
-    if len(problems) > before:
-        return
+def _check_unknown_state(value: dict[str, Any], problems: list[str]) -> None:
     numbers = [value[name] for name in ("expected", "collected", "missing")]
-    if value["status"] == "unknown":
-        if not value["reason"] or any(number is not None for number in numbers):
-            problems.append("completeness unknown needs a reason and null counts")
-        if value["complete"] != "unknown":
-            problems.append("completeness.complete is unknown when the status is")
-        return
+    if not value["reason"] or any(number is not None for number in numbers):
+        problems.append("completeness unknown needs a reason and null counts")
+    if value["complete"] != "unknown":
+        problems.append("completeness.complete is unknown when the status is")
+
+
+def _check_known_counts(value: dict[str, Any], problems: list[str]) -> bool:
+    """The counts a known state needs; ``False`` when they are absent."""
+
+    numbers = [value[name] for name in ("expected", "collected", "missing")]
     if any(number is None for number in numbers) or value["partial"] is None:
         problems.append("completeness known needs its counts and partial")
-        return
+        return False
     if value["declared_roots"] is None:
         problems.append("completeness known needs the declared roots")
     if value["expected"] != value["collected"] + value["missing"]:
         problems.append("completeness.expected must be collected + missing")
-    status, scope = value["status"], value["scope"]
-    if status == "complete_scoped":
-        if scope not in ("scoped", "none") or value["missing"] != 0:
+    return True
+
+
+def _check_scoped_state(value: dict[str, Any], problems: list[str]) -> None:
+    """``complete_scoped`` and ``omitted``: a scoped run, judged by its selection."""
+
+    scope, missing = value["scope"], value["missing"]
+    if value["status"] == "complete_scoped":
+        if scope not in ("scoped", "none") or missing != 0:
             problems.append(
                 "completeness complete_scoped is a scoped run that missed nothing"
             )
         if value["complete"] is not True:
             problems.append("completeness complete_scoped is complete")
-    elif status == "omitted":
-        if scope != "scoped" or value["missing"] < 1:
-            problems.append(
-                "completeness omitted is a scoped run that missed a selected test"
-            )
-        if value["complete"] is not False:
-            problems.append("completeness omitted is not complete")
-    else:
-        whole = (
-            value["missing"] == 0
-            and not value["uncovered_roots"]
-            and value["partial"] is False
+        return
+    if scope != "scoped" or missing < 1:
+        problems.append(
+            "completeness omitted is a scoped run that missed a selected test"
         )
-        if scope != "full":
-            problems.append("completeness unscoped is a full run")
-        if value["complete"] is not whole:
-            problems.append(
-                "completeness unscoped is complete exactly when nothing is missing, "
-                "no declared root is uncovered, and the run was not partial"
-            )
+    if value["complete"] is not False:
+        problems.append("completeness omitted is not complete")
+
+
+def _check_unscoped_state(value: dict[str, Any], problems: list[str]) -> None:
+    whole = (
+        value["missing"] == 0
+        and not value["uncovered_roots"]
+        and value["partial"] is False
+    )
+    if value["scope"] != "full":
+        problems.append("completeness unscoped is a full run")
+    if value["complete"] is not whole:
+        problems.append(
+            "completeness unscoped is complete exactly when nothing is missing, "
+            "no declared root is uncovered, and the run was not partial"
+        )
+
+
+def _check_completeness(value: Any, problems: list[str]) -> None:
+    before = len(problems)
+    _check(value, COMPLETENESS_RULES, "completeness", problems)
+    if len(problems) > before:
+        return
+    if value["status"] == "unknown":
+        _check_unknown_state(value, problems)
+        return
+    if not _check_known_counts(value, problems):
+        return
+    if value["status"] in ("complete_scoped", "omitted"):
+        _check_scoped_state(value, problems)
+    else:
+        _check_unscoped_state(value, problems)
 
 
 def _check_obligations(value: Any, problems: list[str]) -> None:

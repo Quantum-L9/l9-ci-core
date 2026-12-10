@@ -271,7 +271,7 @@ class ScopedPhaseOmissionTests(unittest.TestCase):
         record: dict[str, object] = {}
         scope = runner.plan_test_scope(self.workspace, REPOSITORY, os.environ, record)
         self.assertEqual(scope[0], "scoped", record)
-        self.assertEqual("authoritative", record["selection"])
+        self.assertEqual(record["selection"], "authoritative")
         selected = record["selected_paths"]
         assert isinstance(selected, list)
         self.assertIn(OUT_OF_CATALOG, selected)
