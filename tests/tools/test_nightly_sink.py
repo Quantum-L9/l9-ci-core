@@ -252,14 +252,10 @@ class PublishTests(unittest.TestCase):
     ) -> None:
         github = FakeGitHub()
         github.processing = ["failed", "complete"]
+        files = {"gitleaks": sarif(), "python": sarif()}
         with self.assertRaises(sink.UploadRejected):
             sink.publish(
-                github,
-                REPO,
-                SHA,
-                "refs/heads/main",
-                {"gitleaks": sarif(), "python": sarif()},
-                sleep=lambda _: None,
+                github, REPO, SHA, "refs/heads/main", files, sleep=lambda _: None
             )
         self.assertEqual(1, len(github.made("POST", "/code-scanning/sarifs")))
 

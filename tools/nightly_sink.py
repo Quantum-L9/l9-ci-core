@@ -154,6 +154,18 @@ class UploadRejected(SinkError):
     enabled" (run 48508904847).
     """
 
+    @property
+    def detail(self) -> str:
+        return str(self)
+
+
+class UploadRefused(SinkError):
+    """Code scanning refused an upload at the POST (no HTTP 202 with an id)."""
+
+    def __init__(self, name: str, status: int) -> None:
+        super().__init__(f"code scanning refused the {name} upload (HTTP {status})")
+        self.detail = f"HTTP {status}"
+
 
 # --- publish ------------------------------------------------------------------
 
@@ -291,6 +303,23 @@ def _tracked_files_only(
     return reduced, dropped
 
 
+def _upload(
+    transport: Transport,
+    repository: str,
+    name: str,
+    body: Mapping[str, Any],
+    sleep: Callable[[float], None],
+) -> tuple[str, str]:
+    """POST one SARIF and wait for processing: (upload id, final state)."""
+    status, response = transport(
+        "POST", f"/repos/{repository}/code-scanning/sarifs", body
+    )
+    if status != 202 or not isinstance(response, dict) or not response.get("id"):
+        raise UploadRefused(name, status)
+    upload = str(response["id"])
+    return upload, _await_processing(transport, repository, upload, sleep)
+
+
 def publish(
     transport: Transport,
     repository: str,
@@ -328,23 +357,14 @@ def publish(
             "ref": ref,
             "sarif": encode(categorised(sarif, name)),
         }
-        status, response = transport(
-            "POST", f"/repos/{repository}/code-scanning/sarifs", body
-        )
-        if status != 202 or not isinstance(response, dict) or not response.get("id"):
-            if name.startswith(CODEQL_PREFIX):
-                refused.append(f"{name} (HTTP {status})")
-                continue
-            raise SinkError(f"code scanning refused the {name} upload (HTTP {status})")
-        upload = str(response["id"])
         try:
-            state = _await_processing(transport, repository, upload, sleep)
-        except UploadRejected as error:
-            # Default setup refuses a CodeQL analysis after accepting the POST
-            # (HTTP 202, then processing fails), not only at the POST.
+            upload, state = _upload(transport, repository, name, body, sleep)
+        except (UploadRefused, UploadRejected) as error:
+            # Default setup refuses a CodeQL analysis at the POST or, after
+            # accepting it (HTTP 202), while processing it.
             if not name.startswith(CODEQL_PREFIX):
                 raise
-            refused.append(f"{name} ({error})")
+            refused.append(f"{name} ({error.detail})")
             continue
         record: dict[str, Any] = {"name": name, "upload": upload, "status": state}
         if name in dropped:
