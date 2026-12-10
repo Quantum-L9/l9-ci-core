@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 4fcad3408a1b085ead1ba296e1af3897d72efef7b0816c2a8d1acee128f6ea4d
+# and issues: write. Analyze steps digest: 7b4f82243dc8b432718e8b455e66d6daffe0aadea1ee3ee1de90bda9e49e188b
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -753,6 +753,13 @@ jobs:
           trap 'rm -rf -- "${clean}"' EXIT
           git clone --quiet --no-checkout --no-hardlinks . "${clean}/repo" || absent "no clean checkout of the revision"
           git -C "${clean}/repo" -c advice.detachedHead=false checkout --quiet --detach "${OBS_REVISION}" || absent "revision not in the checkout"
+          # The SDK manifest contract is opt-in (l9-ci-sdk ADR 0009): a
+          # repository adopts it by tracking MANIFEST.md. Projected for a
+          # repository that never adopted it, the check reports `failed` for a
+          # contract the repository does not have. No tracked manifest means no
+          # observation and a declared absence, which is never a pass.
+          git -C "${clean}/repo" ls-files --error-unmatch -- MANIFEST.md >/dev/null 2>&1 \
+            || absent "repository does not track MANIFEST.md; SDK manifest contract not adopted"
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           if "${L9_CI}" observation project-repository-metadata --repository-root "${clean}/repo" --tracked-only \
             --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \

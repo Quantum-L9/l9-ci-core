@@ -162,28 +162,33 @@ class Harness(unittest.TestCase):
         self.runner_temp = self.tmp / "runner-temp"
         self.runner_temp.mkdir()
 
-        # Fixed dates: the commit (so OBS_REVISION) is identical in every
-        # setUp, whatever second the test runs in.
+        self.git("init", "--quiet")
+        (self.tmp / "app.py").write_text("print('ok')\n", encoding="utf-8")
+        # The fixture adopts the SDK manifest contract (l9-ci-sdk ADR 0009) by
+        # tracking MANIFEST.md. Only an adopting repository is projected.
+        (self.tmp / "MANIFEST.md").write_text("# Manifest\n", encoding="utf-8")
+        self.git("add", "--", "app.py", "MANIFEST.md")
+        return self.commit("fixture")
+
+    def git(self, *args: str) -> str:
+        # Fixed dates: a commit (so OBS_REVISION) is identical in every setUp,
+        # whatever second the test runs in.
         fixed = "2026-12-05T00:00:00+00:00"
         env = {
             **os.environ,
             "GIT_AUTHOR_DATE": fixed,
             "GIT_COMMITTER_DATE": fixed,
         }
+        return subprocess.run(
+            ["git", "-C", str(self.tmp), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+        ).stdout.strip()
 
-        def git(*args: str) -> str:
-            return subprocess.run(
-                ["git", "-C", str(self.tmp), *args],
-                capture_output=True,
-                text=True,
-                check=True,
-                env=env,
-            ).stdout.strip()
-
-        git("init", "--quiet")
-        (self.tmp / "app.py").write_text("print('ok')\n", encoding="utf-8")
-        git("add", "--", "app.py")
-        git(
+    def commit(self, message: str) -> str:
+        self.git(
             "-c",
             "user.name=fixture",
             "-c",
@@ -191,9 +196,9 @@ class Harness(unittest.TestCase):
             "commit",
             "--quiet",
             "-m",
-            "fixture",
+            message,
         )
-        return git("rev-parse", "HEAD")
+        return self.git("rev-parse", "HEAD")
 
     def records(self) -> list[dict[str, Any]]:
         if not self.log.exists():
@@ -414,6 +419,30 @@ class PresentEvidenceTests(Harness):
             result.stdout,
         )
         self.assertEqual([], self.calls(), "no projector may run")
+        self.assertEqual([], list(self.runner_temp.iterdir()), "checkout left behind")
+
+    def test_metadata_for_a_repository_without_a_manifest_is_a_declared_absence(
+        self,
+    ) -> None:
+        """The SDK manifest contract is opt-in (l9-ci-sdk ADR 0009): a
+        repository adopts it by tracking MANIFEST.md. The canary projected
+        l9.repository-metadata for l9-ci-core, which tracks none, and the SDK
+        reported `failed` for a contract the repository never adopted
+        (l9-assurance#62 shadow parity, run 48216578608). A repository with no
+        tracked manifest gets no observation and a declared absence. That is
+        never a pass: Assurance reads it as indeterminate."""
+        self.git("rm", "--quiet", "--cached", "--", "MANIFEST.md")
+        revision = self.commit("no manifest")
+        result = self.run_step("obs_metadata", OBS_REVISION=revision)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(
+            "evidence absent: l9.repository-metadata (repository does not track "
+            "MANIFEST.md; SDK manifest contract not adopted)",
+            result.stdout,
+        )
+        self.assertEqual([], self.calls(), "no projector may run")
+        self.assertFalse((self.out / "repository-metadata.json").exists())
+        self.assertNotIn("observation emitted", self.summary_text())
         self.assertEqual([], list(self.runner_temp.iterdir()), "checkout left behind")
 
     def test_metadata_does_not_wait_on_the_bundle(self) -> None:
