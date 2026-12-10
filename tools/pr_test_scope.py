@@ -30,14 +30,32 @@ repository is matched by its dotted suffix (``l9_repo.contract`` reaches
 ``tools/l9_repo/contract.py``), and a file ``ast`` cannot parse is assumed to
 import every changed module. Every approximation selects more, never less.
 
-Standard library only; it imports nothing from Core and runs as
+The candidates are the consumer's executable tests (CCVC F-006): the tracked
+files pytest's own recursion from the rootdir would collect under the
+consumer's configuration at ``head``. A candidate matches ``python_files``,
+lies in no directory ``norecursedirs`` names, and is not removed by
+``addopts`` ``--ignore`` or ``--ignore-glob``. The configuration is read through
+``tools/expected_tests.py`` ``pytest_options``, Core's one reader of it. A
+test-shaped file outside that scope, such as one under ``docs/`` or an archive
+the consumer excludes, is never selected, ignored or counted; the decision
+lists it under ``excluded``.
+
+``testpaths`` is deliberately not applied. pytest uses it only for an
+invocation that names no path, and the consumer's test target names its own
+paths, so narrowing on ``testpaths`` could drop tests the phase runs. A path
+the consumer's test target names explicitly is collected by pytest even inside
+an excluded directory. That contradicts the consumer's own configuration and
+is not modelled. An unreadable configuration is the full suite.
+
+Standard library only. It imports nothing from Core except its sibling
+``tools/expected_tests.py`` (loaded by path), and runs as
 
     python3 -I tools/pr_test_scope.py --workspace <dir> --base <sha> \\
         --head <sha> [--output-dir <dir>]
 
 It always exits 0 and prints one JSON object: ``mode``, ``reason``,
-``selected``, ``ignored``, ``total``, ``changed``, ``no_cov`` and ``argsfile``
-(the written argsfile, or empty).
+``selected``, ``ignored``, ``total``, ``changed``, ``no_cov``, ``excluded``,
+``discovery`` and ``argsfile`` (the written argsfile, or empty).
 """
 
 from __future__ import annotations
@@ -45,14 +63,17 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
+from typing import Any, NamedTuple
 
 MODE_FULL = "full"
 MODE_SCOPED = "scoped"
@@ -192,6 +213,150 @@ def forces_full(path: str) -> bool:
 
 def is_docs(path: str) -> bool:
     return path.startswith("docs/") and path.endswith(".md")
+
+
+# --- executable scope (CCVC F-006) ---------------------------------------------
+
+
+def _load_expected_tests() -> Any:
+    """``tools/expected_tests.py`` beside this file, the owner of how a
+    consumer's pytest configuration is read (by path: ``python3 -I`` keeps
+    this directory off ``sys.path``)."""
+
+    path = Path(__file__).resolve().with_name("expected_tests.py")
+    spec = importlib.util.spec_from_file_location("l9_expected_tests_scope", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - a broken checkout
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_EXPECTED_TESTS = _load_expected_tests()
+
+
+def _option_words(value: object, name: str) -> tuple[str, ...]:
+    """An ini-style option: whitespace-separated words, or a TOML list."""
+
+    if isinstance(value, str):
+        return tuple(value.split())
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(word for item in value for word in item.split())
+    raise ScopeError(f"the pytest option {name} is unreadable: {value!r}")
+
+
+def _addopts_tokens(value: object) -> list[str]:
+    if isinstance(value, str):
+        try:
+            return shlex.split(value)
+        except ValueError as error:
+            raise ScopeError(f"the pytest addopts are unreadable: {error}") from None
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return [token for item in value for token in _addopts_tokens(item)]
+    raise ScopeError(f"the pytest addopts are unreadable: {value!r}")
+
+
+def _repository_path(value: str) -> str:
+    """A path option as a repository path (relative to the rootdir)."""
+
+    path = PurePosixPath(value.strip())
+    return path.as_posix().removeprefix("./").rstrip("/") or "."
+
+
+def _option_values(tokens: Sequence[str], option: str) -> list[str]:
+    """Every value of ``option`` in ``tokens``: ``--opt=v`` and ``--opt v``."""
+
+    values = []
+    for index, token in enumerate(tokens):
+        if token.startswith(f"{option}="):
+            values.append(token.split("=", 1)[1])
+        elif token == option and index + 1 < len(tokens):
+            values.append(tokens[index + 1])
+    return values
+
+
+def _fnmatch_ex(pattern: str, path: str) -> bool:
+    """pytest's ``fnmatch_ex``: a pattern without a separator matches the
+    basename, and one with a separator matches the path's tail."""
+
+    if "/" not in pattern:
+        return fnmatch.fnmatchcase(PurePosixPath(path).name, pattern)
+    return fnmatch.fnmatchcase(f"/{path}", f"*/{pattern.lstrip('/')}")
+
+
+class Discovery(NamedTuple):
+    """The consumer's pytest discovery scope: which tracked files pytest's
+    recursion from the rootdir collects."""
+
+    config: str | None
+    python_files: tuple[str, ...]
+    norecursedirs: tuple[str, ...]
+    ignore: tuple[str, ...]
+    ignore_glob: tuple[str, ...]
+
+    def exclusion(self, path: str) -> str | None:
+        """Why pytest's recursion would not collect ``path``, or ``None``.
+
+        A path that does not match ``python_files`` is not a test at all and
+        gets the reason ``""``.
+        """
+
+        if not any(_fnmatch_ex(pattern, path) for pattern in self.python_files):
+            return ""
+        for ignored in self.ignore:
+            if ignored == "." or path == ignored or path.startswith(f"{ignored}/"):
+                return f"--ignore={ignored}"
+        for glob in self.ignore_glob:
+            if fnmatch.fnmatchcase(path, glob):
+                return f"--ignore-glob={glob}"
+        parents = PurePosixPath(path).parents
+        for directory in reversed(
+            [p.as_posix() for p in parents if p.as_posix() != "."]
+        ):
+            for pattern in self.norecursedirs:
+                if _fnmatch_ex(pattern, directory):
+                    return f"norecursedirs {pattern} ({directory})"
+        return None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "config": self.config,
+            "python_files": list(self.python_files),
+            "norecursedirs": list(self.norecursedirs),
+            "ignore": list(self.ignore),
+            "ignore_glob": list(self.ignore_glob),
+        }
+
+
+def read_discovery(workspace: Path, revision: str) -> Discovery:
+    """The discovery scope of the consumer's pytest configuration at
+    ``revision``, read through ``expected_tests.pytest_options``."""
+
+    expected = _EXPECTED_TESTS
+    try:
+        tree = expected.Tree.at(workspace, revision)
+        config, options = expected.pytest_options(tree)
+    except expected.DerivationError as error:
+        raise ScopeError(f"the pytest configuration is unreadable: {error}") from None
+    python_files = expected.DEFAULT_FILES
+    if "python_files" in options:
+        python_files = _option_words(options["python_files"], "python_files")
+    norecursedirs = expected.DEFAULT_NORECURSE
+    if "norecursedirs" in options:
+        norecursedirs = _option_words(options["norecursedirs"], "norecursedirs")
+    tokens = _addopts_tokens(options.get("addopts", ""))
+    return Discovery(
+        config=config,
+        python_files=tuple(python_files),
+        norecursedirs=tuple(norecursedirs),
+        ignore=tuple(
+            _repository_path(value) for value in _option_values(tokens, "--ignore")
+        ),
+        ignore_glob=tuple(
+            _repository_path(value) for value in _option_values(tokens, "--ignore-glob")
+        ),
+    )
 
 
 def module_names(path: str, src_root: bool) -> list[str]:
@@ -417,9 +582,22 @@ def decide(workspace: Path, base: str, head: str) -> dict[str, object]:
         shown = ", ".join(forcing[:3]) + (" ..." if len(forcing) > 3 else "")
         raise ScopeError(f"a change to {shown} can change every test")
     tracked = tracked_files(workspace)
-    tests = [path for path in tracked if is_test_file(path)]
+    discovery = read_discovery(workspace, _resolve_commit(workspace, head))
+    tests: list[str] = []
+    excluded: list[dict[str, str]] = []
+    for path in tracked:
+        if not path.endswith(".py"):
+            continue
+        reason = discovery.exclusion(path)
+        if reason is None:
+            tests.append(path)
+        elif reason or is_test_file(path):
+            # Test-shaped (or python_files-shaped) but outside the consumer's
+            # discovery scope: never a candidate, listed with the reason.
+            excluded.append({"path": path, "reason": reason or "python_files"})
     if not tests:
-        raise ScopeError("the repository tracks no pytest file")
+        raise ScopeError("the repository tracks no pytest file pytest would collect")
+    test_set = set(tests)
     python_files = [
         path
         for path in tracked
@@ -430,7 +608,7 @@ def decide(workspace: Path, base: str, head: str) -> dict[str, object]:
     graph.add_virtual(path for path in changed_python if path not in graph.imports)
     graph.link()
     unreadable_tests = sorted(
-        path for path in graph.unparsed if is_test_file(path) or path in changed
+        path for path in graph.unparsed if path in test_set or path in changed
     )
     if unreadable_tests:
         raise ScopeError(f"cannot parse {unreadable_tests[0]}")
@@ -472,6 +650,8 @@ def decide(workspace: Path, base: str, head: str) -> dict[str, object]:
         "total": len(tests),
         "changed": len(changed),
         "no_cov": uses_pytest_cov(workspace),
+        "excluded": excluded,
+        "discovery": discovery.as_dict(),
     }
     decision["reason"] = (
         f"{len(changed)} changed path(s) reach {len(selected)} test file(s)"
@@ -524,6 +704,8 @@ def run(workspace: Path, base: str, head: str, output_dir: Path) -> dict[str, ob
         "total": 0,
         "changed": 0,
         "no_cov": False,
+        "excluded": [],
+        "discovery": None,
         "argsfile": "",
     }
 

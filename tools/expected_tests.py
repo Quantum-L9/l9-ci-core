@@ -190,6 +190,27 @@ def read_rules(tree: Tree, root: str = "", roots: tuple[str, ...] = ()) -> Rules
     """The conventions in force at ``root`` (the first config file pytest
     uses), bounded by the declared ``roots``."""
 
+    config, options = pytest_options(tree, root)
+    if config is None:
+        return Rules(roots=roots)
+    return Rules(
+        config=config,
+        python_files=_widened(DEFAULT_FILES, options.get("python_files")),
+        python_classes=_widened(DEFAULT_CLASSES, options.get("python_classes")),
+        python_functions=_widened(DEFAULT_FUNCTIONS, options.get("python_functions")),
+        roots=roots,
+    )
+
+
+def pytest_options(tree: Tree, root: str = "") -> tuple[str | None, dict[str, object]]:
+    """The configuration file pytest uses at ``root`` and its options.
+
+    The first of ``CONFIG_FILES`` present in the tree that configures pytest,
+    as a repository path, and its option table; ``(None, {})`` when none does.
+    This is Core's one reader of a consumer's pytest configuration:
+    :func:`read_rules` and ``tools/pr_test_scope.py`` both read through it.
+    """
+
     present = set(tree.files)
     for name in CONFIG_FILES:
         path = str(PurePosixPath(root, name)) if root else name
@@ -198,16 +219,8 @@ def read_rules(tree: Tree, root: str = "", roots: tuple[str, ...] = ()) -> Rules
         options = _ini_options(_Rooted(tree, root), name)
         if options is None:
             continue
-        return Rules(
-            config=path,
-            python_files=_widened(DEFAULT_FILES, options.get("python_files")),
-            python_classes=_widened(DEFAULT_CLASSES, options.get("python_classes")),
-            python_functions=_widened(
-                DEFAULT_FUNCTIONS, options.get("python_functions")
-            ),
-            roots=roots,
-        )
-    return Rules(roots=roots)
+        return path, options
+    return None, {}
 
 
 def _widened(defaults: tuple[str, ...], configured: object) -> tuple[str, ...]:
