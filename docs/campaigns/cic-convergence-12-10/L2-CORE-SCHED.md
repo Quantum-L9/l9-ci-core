@@ -128,14 +128,20 @@ job. That interpreter has no third-party packages. The plan job still runs the
 image's system `python3`, which has PyYAML. No run had reached converge
 since #518, because plan failed first.
 
-Change: `binding-converge.yml` now installs Core's pinned closure
-(`requirements-ci.txt`, PyYAML) into that interpreter from the Core checkout,
-before Converge. This is the same step and flags `control-plane-attestation.yml`
-uses. `tests/workflows/test_binding_converge_toolchain.py` gains
+Change: `binding-converge.yml` now installs Core's existing hash-locked PyYAML
+closure (`requirements-settings.txt`, built for CPython 3.12.14 linux x86_64)
+into that interpreter from the Core checkout, before Converge. It uses
+`--require-hashes --only-binary :all:`, as `settings-runner.yml` does. The
+first push used the unhashed `requirements-ci.txt`. Sonar flagged that as
+githubactions:S8544 ("dependencies without locking resolved versions") and
+failed the gate with Security Rating C, so the install was switched to the
+hash-locked file, the documented pip secure-install mode (Context7
+`/websites/pip_pypa_io_en_stable`). No new lock was created.
+`tests/workflows/test_binding_converge_toolchain.py` gains
 `dependency_problems`. Its detectors catch the C1C shape (python without the
-install), an install placed before the python setup, and an install run
-outside the Core checkout. The workflow test asserts that the converge job
-satisfies it.
+install), an install placed before the python setup, an install run outside
+the Core checkout, and an install without `--require-hashes`. The workflow
+test asserts that the converge job satisfies it.
 
 ## Decisions (CTO DIRECTIVE, L9-AUTONOMY-001..003)
 

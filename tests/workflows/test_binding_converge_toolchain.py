@@ -47,16 +47,18 @@ def provisioning_problems(steps: list[dict]) -> list[str]:
     return problems
 
 
-CORE_REQUIREMENTS = "--requirement requirements-ci.txt"
+CORE_REQUIREMENTS = "--requirement requirements-settings.txt"
 
 
 def dependency_problems(steps: list[dict]) -> list[str]:
-    """Core's pinned closure must be installed into the selected interpreter.
+    """Core's hash-locked closure must be installed into the selected interpreter.
 
     tools/l9_bindings imports PyYAML. setup-python's interpreter has no
-    third-party packages, so an install of requirements-ci.txt must follow the
-    last setup-python and precede Converge (Binding schedule run 48630943342:
-    ``ModuleNotFoundError: No module named 'yaml'`` in every converge job).
+    third-party packages, so a hash-checked install of requirements-settings.txt
+    (Core's hash-locked PyYAML closure for CPython 3.12.14) must follow the last
+    setup-python and precede Converge (Binding schedule run 48630943342:
+    ``ModuleNotFoundError: No module named 'yaml'`` in every converge job; an
+    unhashed install is Sonar githubactions:S8544).
     """
     names = [str(step.get("name", "")) for step in steps]
     if "Converge" not in names:
@@ -74,9 +76,11 @@ def dependency_problems(steps: list[dict]) -> list[str]:
         if CORE_REQUIREMENTS in " ".join(str(step.get("run", "")).split())
     ]
     if not installs:
-        return ["no requirements-ci.txt install between python setup and Converge"]
+        return ["no locked requirements install between python setup and Converge"]
     if any(step.get("working-directory") != "core" for step in installs):
-        return ["requirements-ci.txt install does not run in the Core checkout"]
+        return ["locked requirements install does not run in the Core checkout"]
+    if any("--require-hashes" not in str(step.get("run", "")) for step in installs):
+        return ["locked requirements install does not require hashes"]
     return []
 
 
@@ -126,29 +130,38 @@ C1C_STEPS = """
 
 
 class DependencyDetectorTests(unittest.TestCase):
+    LOCKED = (
+        "python -m pip install --require-hashes --only-binary :all: "
+        "--requirement requirements-settings.txt"
+    )
+
     def test_python_without_core_requirements_is_caught(self) -> None:
         self.assertEqual(
-            ["no requirements-ci.txt install between python setup and Converge"],
+            ["no locked requirements install between python setup and Converge"],
             dependency_problems(yaml.safe_load(C1C_STEPS)),
         )
 
     def test_install_before_python_setup_does_not_count(self) -> None:
-        install = {
-            "name": "Install",
-            "working-directory": "core",
-            "run": "python -m pip install --requirement requirements-ci.txt",
-        }
+        install = {"name": "Install", "working-directory": "core", "run": self.LOCKED}
         steps = [install] + yaml.safe_load(C1C_STEPS)
         self.assertEqual(1, len(dependency_problems(steps)))
 
     def test_install_outside_the_core_checkout_is_caught(self) -> None:
         steps = yaml.safe_load(C1C_STEPS)
+        steps.insert(2, {"name": "Install", "run": self.LOCKED})
+        self.assertEqual(
+            ["locked requirements install does not run in the Core checkout"],
+            dependency_problems(steps),
+        )
+
+    def test_install_without_hash_checking_is_caught(self) -> None:
+        steps = yaml.safe_load(C1C_STEPS)
+        unhashed = self.LOCKED.replace("--require-hashes ", "")
         steps.insert(
-            2,
-            {"name": "Install", "run": "pip install --requirement requirements-ci.txt"},
+            2, {"name": "Install", "working-directory": "core", "run": unhashed}
         )
         self.assertEqual(
-            ["requirements-ci.txt install does not run in the Core checkout"],
+            ["locked requirements install does not require hashes"],
             dependency_problems(steps),
         )
 
