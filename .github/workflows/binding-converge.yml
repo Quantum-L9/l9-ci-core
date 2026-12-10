@@ -189,6 +189,17 @@ jobs:
         with:
           version: "0.13.8"
           enable-cache: false
+      # tools/l9_bindings imports PyYAML (model.py). The setup-python
+      # interpreter above carries no third-party packages, unlike the image's
+      # system python3 the plan job uses, so install a hash-locked PyYAML into
+      # it before Converge. requirements-settings.txt is Core's existing
+      # hash-locked PyYAML closure for exactly this interpreter (CPython
+      # 3.12.14, linux x86_64; settings-runner.yml installs it the same way).
+      - name: Install Core-pinned binding engine dependencies
+        working-directory: core
+        run: >-
+          python -m pip install --quiet --disable-pip-version-check
+          --require-hashes --only-binary :all: --requirement requirements-settings.txt
       - name: Converge
         env:
           TOKEN: ${{ steps.app.outputs.token }}

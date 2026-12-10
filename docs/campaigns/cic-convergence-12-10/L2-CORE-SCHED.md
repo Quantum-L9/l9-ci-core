@@ -110,6 +110,39 @@ Both are operator-reserved and reported as a CTO-BLOCKER. No code changed.
 Converged on their own branches. See the lane transcript for the
 ready-to-merge lines.
 
+### 5. Binding schedule converge jobs: latent PyYAML defect, fixed here
+
+After #526 and template #91 (pin 5e0bc0f), dispatched dry run 48630943342 on
+template `de82e45` reached past `discover`: job `converge / plan` concluded
+success. Every `converge / converge (<consumer>)` job then failed:
+
+```
+  File ".../core/tools/l9_bindings/model.py", line 21, in <module>
+    import yaml
+ModuleNotFoundError: No module named 'yaml'
+```
+
+Classification: **product defect at the Core owner, latent until the plan
+fix.** Core #518 (C1C) added `actions/setup-python` (3.12.14) to the converge
+job. That interpreter has no third-party packages. The plan job still runs the
+image's system `python3`, which has PyYAML. No run had reached converge
+since #518, because plan failed first.
+
+Change: `binding-converge.yml` now installs Core's existing hash-locked PyYAML
+closure (`requirements-settings.txt`, built for CPython 3.12.14 linux x86_64)
+into that interpreter from the Core checkout, before Converge. It uses
+`--require-hashes --only-binary :all:`, as `settings-runner.yml` does. The
+first push used the unhashed `requirements-ci.txt`. Sonar flagged that as
+githubactions:S8544 ("dependencies without locking resolved versions") and
+failed the gate with Security Rating C, so the install was switched to the
+hash-locked file, the documented pip secure-install mode (Context7
+`/websites/pip_pypa_io_en_stable`). No new lock was created.
+`tests/workflows/test_binding_converge_toolchain.py` gains
+`dependency_problems`. Its detectors catch the C1C shape (python without the
+install), an install placed before the python setup, an install run outside
+the Core checkout, and an install without `--require-hashes`. The workflow
+test asserts that the converge job satisfies it.
+
 ## Decisions (CTO DIRECTIVE, L9-AUTONOMY-001..003)
 
 Resolved without escalation:
