@@ -149,6 +149,89 @@ class ModelTests(unittest.TestCase):
             model.parse(document)
 
 
+class SchemaTests(unittest.TestCase):
+    """``.l9/bindings.schema.json`` and the loader agree (CCVC C1d).
+
+    The digest conditional used to fire when ``fields`` was absent (an absent
+    property satisfies ``properties``), so the schema required ``artifact`` of
+    every library binding while the loader accepted them. The three real
+    consumer files are the regression witnesses
+    (``tests/fixtures/consumer-bindings/README.md`` cites their source commits).
+    """
+
+    SCHEMA = ROOT / ".l9" / "bindings.schema.json"
+    CONSUMERS = ROOT / "tests" / "fixtures" / "consumer-bindings"
+    CONSUMER_FILES = (
+        "Constellation.Gate.bindings.yaml",
+        "Cognitive.Engine.Graphs.bindings.yaml",
+        "Enrichment.Inference.Engine.bindings.yaml",
+        "Cursor-Governance.bindings.yaml",
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import jsonschema
+        import yaml
+
+        cls.yaml = yaml
+        schema = json.loads(cls.SCHEMA.read_text(encoding="utf-8"))
+        validator_class = jsonschema.validators.validator_for(schema)
+        validator_class.check_schema(schema)
+        cls.validator = validator_class(schema)
+
+    def errors(self, document: object) -> list[str]:
+        return sorted(error.message for error in self.validator.iter_errors(document))
+
+    def test_real_consumer_bindings_pass_the_schema_and_the_loader(self) -> None:
+        for name in self.CONSUMER_FILES:
+            with self.subTest(consumer=name):
+                document = self.yaml.safe_load(
+                    (self.CONSUMERS / name).read_text(encoding="utf-8")
+                )
+                self.assertEqual(self.errors(document), [])
+                model.parse(document, name)
+
+    def test_the_engine_examples_pass_the_schema(self) -> None:
+        for document in (CONTRACT, LIBRARY):
+            with self.subTest(consumer=document["consumer"]):
+                self.assertEqual(self.errors(document), [])
+                model.parse(document)
+
+    def test_a_digest_field_still_requires_an_artifact_in_both(self) -> None:
+        document = json.loads(json.dumps(CONTRACT))
+        del document["bindings"][0]["artifact"]
+        self.assertEqual(self.errors(document), ["'artifact' is a required property"])
+        with self.assertRaisesRegex(model.BindingsInvalid, "artifact"):
+            model.parse(document)
+
+    def test_a_field_takes_one_path_or_a_non_empty_list_in_both(self) -> None:
+        for version in (
+            "expected_package_version",
+            ["expected_package_version", "release_evidence.package_version"],
+            {"path": ["expected_package_version", "a.b"]},
+        ):
+            with self.subTest(version=version):
+                document = json.loads(json.dumps(CONTRACT))
+                document["bindings"][0]["fields"]["version"] = version
+                self.assertEqual(self.errors(document), [])
+                model.parse(document)
+        for version in ([], ["not a dotted path"], {"path": []}):
+            with self.subTest(version=version):
+                document = json.loads(json.dumps(CONTRACT))
+                document["bindings"][0]["fields"]["version"] = version
+                self.assertNotEqual(self.errors(document), [])
+                with self.assertRaises(model.BindingsInvalid):
+                    model.parse(document)
+
+    def test_fields_without_a_digest_need_no_artifact_in_both(self) -> None:
+        document = json.loads(json.dumps(CONTRACT))
+        binding = document["bindings"][0]
+        del binding["artifact"]
+        del binding["fields"]["digest"]
+        self.assertEqual(self.errors(document), [])
+        model.parse(document)
+
+
 class LockTests(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = pathlib.Path(tempfile.mkdtemp())

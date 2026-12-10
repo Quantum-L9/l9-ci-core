@@ -109,20 +109,31 @@
           }
         },
         {
-          "if": { "properties": { "fields": { "required": ["digest"] } } },
+          "if": {
+            "required": ["fields"],
+            "properties": { "fields": { "required": ["digest"] } }
+          },
           "then": { "required": ["artifact"] }
         }
       ]
     },
+    "dotted": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$" },
+    "dotted_paths": {
+      "description": "One dotted path, or a non-empty list of them (every path is written), as tools/l9_bindings/model.py _paths accepts.",
+      "oneOf": [
+        { "$ref": "#/$defs/dotted" },
+        { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/dotted" } }
+      ]
+    },
     "destination": {
       "oneOf": [
-        { "type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$" },
+        { "$ref": "#/$defs/dotted_paths" },
         {
           "type": "object",
           "additionalProperties": false,
           "required": ["path"],
           "properties": {
-            "path": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$" },
+            "path": { "$ref": "#/$defs/dotted_paths" },
             "template": {
               "type": "string",
               "description": "revision_note only. Tokens: {tag} {commit} {object} {version} {channel}."
