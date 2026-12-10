@@ -51,11 +51,18 @@ artifact all stay as they were.
 
 ## Evidence
 
-- `L9_GITHUB_READ_TOKEN` Administration: read: UNVERIFIED. This session cannot
-  read secret values or org settings. Prior record: read-only, with a 403
-  seen before (FACTORY-RELIABILITY-01 findings.yaml:723). If immutable
-  releases still returns 403 with it, that is evidence it lacks the scope,
-  and `GH_TOKEN` is tried next, then `SDK_TOKEN`.
+- `L9_GITHUB_READ_TOKEN` lacks Administration: read (proven). After #533
+  merged, push run 48638073901 at `5e30dc3` (job 149479784011) passed the
+  token to the verifier (`L9_CONTROL_PLANE_TOKEN: ***`) and logged:
+  `UNKNOWN immutable releases … reason: cannot read the immutable-releases
+  setting (HTTP 403: {"message":"Resource not accessible by personal access
+  token", …}); the credential likely lacks repository administration:read`.
+- Follow-up (this change, per CTO directive): the fallback chain is now
+  `${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.GH_TOKEN || secrets.L9_GITHUB_READ_TOKEN }}`.
+  `GH_TOKEN`'s scope is UNVERIFIED, and the next main push run proves it. If
+  it also answers 403, the exact response is reported, and a scoped token
+  becomes an operator item (CIC13). The separate freshness FAIL (org ruleset
+  21895545, CNV-10) is operator-only and this lane does not touch it.
 - Ruleset 21895545 `strict_required_status_checks_policy=False` (verified via
   REST) still fails the fourth check. That is separate operator item CNV-10;
   this lane does not change it.
