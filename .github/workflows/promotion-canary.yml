@@ -5826,10 +5826,10 @@ jobs:
       # they are `unknown` with the reason. Collection completeness compares the
       # tests the run collected with those the tested revision defines (read
       # from git, never from the report); the receipt passes only when every
-      # expected test was collected. The writer always writes a receipt and
-      # exits 0; the step fails (closed, with ::error) only when Core at the
-      # workflow's revision cannot be fetched, which the expense judge needs as
-      # well. The job fails when the upload names no artifact.
+      # expected test was collected. The writer always writes a receipt; the
+      # step fails (::error) when Core at the workflow's revision cannot be
+      # fetched, and when an authoritative selection omitted a test (v4, CCVC
+      # L3: exits 1 after writing). The job fails when no artifact uploads.
       - *c4fc4d75fd12e
 
       - *c10f121186c79
@@ -5843,7 +5843,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
+          DIGEST: 5b32e763fd694f4c10e1aa2e0834a32c9e283baf6987c327937dd18622959332
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -6138,7 +6138,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
+          DIGEST: 5b32e763fd694f4c10e1aa2e0834a32c9e283baf6987c327937dd18622959332
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
