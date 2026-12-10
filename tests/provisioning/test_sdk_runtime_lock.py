@@ -14,7 +14,7 @@ assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-SDK_REVISION = "7de738e9d33193f2ca72bbd6f8de4d1b92f5011c"
+SDK_REVISION = "342f80b547eb228b394cb70464d34ac0897ec2bc"
 REQUIREMENTS_SHA256 = "96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3"
 LOCK_NAME = "cpython-3.12.14-linux-x86_64.txt"
 

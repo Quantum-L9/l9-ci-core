@@ -2802,3 +2802,38 @@ Record: `docs/campaigns/ccvc/L3-AUTHORITATIVE-SELECTOR.md`. CTO answer B24
 - **`Quantum-L9/.github` still reads v3.** Its admission checker
   (`check_admission_closure.py`) requires `l9.core-analyze-receipt/v3`; see the
   record's merge-order dependency.
+
+## 70. SDK `342f80b5` (l9-ci 2.1.0 RC) is the default (2026-12-10) — CI-FR01 INT-SDK step two
+
+`.l9/sdk-compatibility.yaml` `default.revision` moves from
+`7de738e9d33193f2ca72bbd6f8de4d1b92f5011c` to `342f80b5` (l9-ci-sdk v2.1.0 RC,
+SDK-REL-2 l9-ci-sdk#171), the entry INT-SDK step one (#499, merge `2aa99691`)
+admitted. It is the second of the two promotion steps (§43, §57).
+
+- **No action-pin rewrite.** Step two advances the Core action pins to a
+  revision whose `provision-sdk` lists `342f80b5`. Every current pin is
+  already at `ca586f3` (§68), which descends from `2aa99691`, and
+  `provision.py` admits any revision its own manifest lists. Moving the pins
+  further would activate later, unrelated changes.
+- **Rendered:** `python3 tools/render_sdk_pins.py` rewrote every mirror of the
+  default: the scan's `sdk-revision` fallback (`central-semgrep.yml`,
+  `nightly-sink.yml`, the canary's head leg), the `provision-sdk` input default
+  and constants, `sdk-contract-check.yml`, `.l9/architecture.yaml`,
+  `.l9/artifact-protocol.yaml` and the test constants. `--check` passes. The
+  canary's base leg keeps `main`'s `7de738e9` by design.
+- **Manifest order:** the default is `supported[0]`, so the `342f80b5` entry
+  comes first and `7de738e9` second, as the tested rollback.
+- **Unchanged:** `requirements.txt` is byte-identical at both revisions
+  (sha256 `96cad347…`), so `requirements_sha256` and the runtime lock
+  `cpython-3.12.14-linux-x86_64.txt` are unchanged.
+- **Activated** for consumers by the scan fallback (SDK `7de738e9` →
+  `342f80b5`): #163, manifest exclusions in the metadata projector (the
+  l9-ci-sdk nightly `REPOSITORY_METADATA` false fail); #160, a declared target
+  Semgrep did not scan reported as partial coverage; #161, the stateless
+  source evaluator; #162, the detected Semgrep version reused in-process;
+  #154, SDK CI.
+- **Tests:** `tests/provisioning/test_sdk_admit_342f80b.py` now asserts step
+  two (the release candidate is the default and first, `7de738e9` listed
+  second with the default's fields).
+- **Rollback:** set `default.revision` back to `7de738e9`, move its entry
+  first, and run `tools/render_sdk_pins.py`, in one PR.

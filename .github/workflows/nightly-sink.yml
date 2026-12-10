@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 7b4f82243dc8b432718e8b455e66d6daffe0aadea1ee3ee1de90bda9e49e188b
+# and issues: write. Analyze steps digest: 3f2efed070b33bf3fc9e060243d36995e8878e8295ec20941f289ebaa73f2ead
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -220,7 +220,7 @@ jobs:
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-          sdk-revision: ${{ steps.runtime.outputs['sdk-revision'] || '7de738e9d33193f2ca72bbd6f8de4d1b92f5011c' }}
+          sdk-revision: ${{ steps.runtime.outputs['sdk-revision'] || '342f80b547eb228b394cb70464d34ac0897ec2bc' }}
           # AGENTS.md §27: l9-ci-sdk is private. Read-only org secret; the
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}

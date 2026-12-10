@@ -248,7 +248,7 @@ jobs:
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-          sdk-revision: ${{ steps.runtime.outputs['sdk-revision'] || '7de738e9d33193f2ca72bbd6f8de4d1b92f5011c' }}
+          sdk-revision: ${{ steps.runtime.outputs['sdk-revision'] || '342f80b547eb228b394cb70464d34ac0897ec2bc' }}
           # AGENTS.md §27: l9-ci-sdk is private. Read-only org secret; the
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
