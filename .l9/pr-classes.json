@@ -154,6 +154,34 @@
 					}
 				]
 			}
+		},
+		"Quantum-L9/l9-state": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
 		}
 	}
 }
