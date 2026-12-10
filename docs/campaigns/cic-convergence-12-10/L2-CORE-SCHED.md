@@ -110,6 +110,40 @@ Both are operator-reserved and reported as a CTO-BLOCKER. No code changed.
 Converged on their own branches. See the lane transcript for the
 ready-to-merge lines.
 
+## Decisions (CTO DIRECTIVE, L9-AUTONOMY-001..003)
+
+Resolved without escalation:
+
+- **Where the binding fix lives.** In Core. The CLI's `_parser()` and its tests
+  (`--token token discover`) set the contract, and the workflow broke it
+  (L9-OWNER-001: the CLI owns its argument grammar).
+- **Settings.** No Core change. #293 is the owner fix. Under CIC1 (A) the
+  template pin moved to `75a521f`, the fix commit itself: the minimum delta,
+  following precedent #89, which pins to the fix commit
+  (l9-repo-template#90).
+- **Out-of-footprint `Repo.mk`.** The new test must be classified
+  (`test_every_discovered_module_is_classified_once`). The publication gate
+  admits `Repo.mk` only as a stacked child (ADR-0052). That child targets this
+  PR's branch, so merging it there makes #526 complete and green. I raised this
+  as a CTO-QUESTION first and withdrew it: an existing governed mechanism
+  settles it.
+- **Updating #523/#524 to main.** Not required for their acceptance (green,
+  `clean`, ruleset non-strict). Every route I tried was refused, and I did not
+  work around any of them.
+
+Escalated:
+
+- Control-plane attestation needs `L9_CONTROL_PLANE_TOKEN` and a strict
+  ruleset or a merge queue. Both are reserved authority (credentials, org
+  admin), so they went to the CTO as a CTO-BLOCKER.
+- CIC1: writing l9-repo-template crosses repositories, so it went to the CTO
+  as a CTO-QUESTION. Answered A.
+
+Foundation semantics that removed ambiguity: L9-OWNER-001 (fix at the owner),
+L9-UNKNOWN-001 (the attestation's UNKNOWN is correct behavior, not a defect),
+L9-VALIDATION-001 (no gate relaxed to get green). Genuine semantic gaps: none
+found.
+
 ## Validation
 
 - `uv run --frozen pytest -q tests/workflows/test_binding_converge_cli_args.py tests/workflows/test_binding_converge_toolchain.py tests/bindings/test_converge_git.py`
