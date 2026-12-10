@@ -145,6 +145,16 @@ class SinkError(Exception):
     """A step that cannot conclude: the run fails rather than pass silently."""
 
 
+class UploadRejected(SinkError):
+    """Code scanning accepted an upload (HTTP 202), then failed processing it.
+
+    This is how a CodeQL analysis is refused while CodeQL default setup is
+    enabled: the POST succeeds and processing reports "CodeQL analyses from
+    advanced configurations cannot be processed when the default setup is
+    enabled" (run 48508904847).
+    """
+
+
 # --- publish ------------------------------------------------------------------
 
 
@@ -298,7 +308,8 @@ def publish(
     nothing sent; each upload record then carries ``dropped``, the count of
     untracked results its category lost.
 
-    A refused CodeQL upload (``codeql-<language>``) does not stop the others:
+    A refused CodeQL upload (``codeql-<language>``), whether refused at the
+    POST or rejected while processing (``UploadRejected``), does not stop the others:
     code scanning refuses CodeQL analyses while a repository's CodeQL default
     setup is enabled (docs/codeql-check.md), and that must not cost the
     repository its Semgrep, gitleaks or Biome findings. Every other category
@@ -326,7 +337,15 @@ def publish(
                 continue
             raise SinkError(f"code scanning refused the {name} upload (HTTP {status})")
         upload = str(response["id"])
-        state = _await_processing(transport, repository, upload, sleep)
+        try:
+            state = _await_processing(transport, repository, upload, sleep)
+        except UploadRejected as error:
+            # Default setup refuses a CodeQL analysis after accepting the POST
+            # (HTTP 202, then processing fails), not only at the POST.
+            if not name.startswith(CODEQL_PREFIX):
+                raise
+            refused.append(f"{name} ({error})")
+            continue
         record: dict[str, Any] = {"name": name, "upload": upload, "status": state}
         if name in dropped:
             record["dropped"] = dropped[name]
@@ -492,7 +511,7 @@ def _await_processing(
             return "complete"
         if status == 200 and state == "failed":
             errors = response.get("errors") if isinstance(response, dict) else None
-            raise SinkError(f"code scanning rejected upload {upload}: {errors}")
+            raise UploadRejected(f"code scanning rejected upload {upload}: {errors}")
         sleep(PROCESSING_INTERVAL)
     raise SinkError(f"code scanning did not finish processing upload {upload}")
 
