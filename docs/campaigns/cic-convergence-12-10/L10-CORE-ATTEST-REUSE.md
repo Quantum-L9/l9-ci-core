@@ -57,9 +57,12 @@ artifact all stay as they were.
   `UNKNOWN immutable releases … reason: cannot read the immutable-releases
   setting (HTTP 403: {"message":"Resource not accessible by personal access
   token", …}); the credential likely lacks repository administration:read`.
-- Follow-up (this change): the fallback is now the existing organization
-  secret `GH_TOKEN`. Its scope is UNVERIFIED, and the next main push run
-  proves it. If it also answers 403, `SDK_TOKEN` is tried the same way.
+- Follow-up (this change, per CTO directive): the fallback chain is now
+  `${{ secrets.L9_CONTROL_PLANE_TOKEN || secrets.GH_TOKEN || secrets.L9_GITHUB_READ_TOKEN }}`.
+  `GH_TOKEN`'s scope is UNVERIFIED, and the next main push run proves it. If
+  it also answers 403, the exact response is reported, and a scoped token
+  becomes an operator item (CIC13). The separate freshness FAIL (org ruleset
+  21895545, CNV-10) is operator-only and this lane does not touch it.
 - Ruleset 21895545 `strict_required_status_checks_policy=False` (verified via
   REST) still fails the fourth check. That is separate operator item CNV-10;
   this lane does not change it.
