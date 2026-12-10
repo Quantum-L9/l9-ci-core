@@ -34,6 +34,26 @@ event, revision, tool, version, configuration and assertion, and cites a
 file:line for every version and config value. A value that cannot be
 determined statically is marked `UNKNOWN` with the reason.
 
+The record contract is enforced by
+`tests/campaigns/test_ccvc_l0_inventory_contract.py`, which the required
+check collects through `REPO_TEST_MODULES`. It is AUDITOR-4's acceptance test
+(sha256 `ec499de4…`) after `ruff format`. The syntax tree is identical; only
+the line wrapping differs. Its four rules:
+- Every record names what it executes.
+- No tool field is empty without an `UNKNOWN` and a reason.
+- Every "duplicate" census group shares a triggering event.
+- No "duplicate" group leaves a defining criterion `UNKNOWN`.
+
+How tools are recorded:
+- **Inline `run:` steps** are tools of kind `script`. The version is
+  `inline@<revision>`, the config is the script text, and the assertion names
+  the step. A step that swallows failures in-script (`|| true`, `|| :`,
+  `|| echo`) is marked "partly advisory".
+- **Reusable-workflow calls** are tools of kind `reusable-workflow:<path>`.
+- **Core and SDK action steps** are tools of kind `action:<name>`.
+- These step-level tools were filled in from each workflow's YAML at the
+  recorded revision by the lane owner, not by a helper.
+
 **Run data.** GitHub Actions REST, created 2026-11-26..2026-12-09, for all six
 repositories. Complete run lists: Core 4,284 runs, CG 18,517, Gate 959,
 SDK 556, CEG 14,469, EIE 11,928. Job timings cover every schedule, dispatch,
@@ -98,8 +118,8 @@ with equivalent configuration and scope, on the same revision. A group marked
 |---|---|---|---|
 | D1 | duplicate | CG Ruff: native `l9-lint-test.yml:99-102` and org-ci Analyze → `Repo.mk:168` → `ops/make/quality.mk:79-81` | Same ruff 0.16.1 (`uv.lock:2039`), config, `.` scope and PR head. The native job also has steps org-ci lacks (manifest guard, conflict-marker scan, advisory mypy). |
 | D2 | duplicate | Core PRs run ruff+mypy three times (Lint and Type Check, Repository contract, Analyze) and the 80-module `repo-test` twice | Same version, config and head SHA. Unit tests (90 modules) is disjoint from repo-test and is kept. |
-| D3 | duplicate | CG full suite twice nightly: Core `nightly-full-suite` leg (10:13 UTC) and CG `l9-lint-test` schedule (06:37 UTC) | Both test main nightly. Main can move in the 3.5 h between them, and suite-selection equivalence is UNKNOWN. |
-| D4 | duplicate (static) | CEG full suite twice nightly: Core leg (10:13) and CEG `nightly.yml` `make test` (09:41) | Same target. No run data. |
+| D3 | overlap, equivalence UNKNOWN | CG full suite in two nightlies: Core `nightly-full-suite` leg (`13 10 * * *`) and CG `l9-lint-test` schedule (`37 6 * * *`) | Not a duplicate under the definition. The two share no trigger and tested a different main SHA each night (12-05 `186a2f95e13f` vs `2ff6c4a0b4db`; 12-08 `a4f5df5e8864` vs `6b4419b0e8b6`; 12-09 `4cd59c548cc0` vs `1ee1c9d14885`), and suite equivalence is UNKNOWN. Each asserts main at a different time. |
+| D4 | overlap, equivalence UNKNOWN | CEG full suite in two nightlies: Core leg (`13 10 * * *`) and CEG `nightly.yml` `make test` (`41 9 * * *`) | No shared trigger, so the runs can test different main SHAs. Suite equivalence is UNKNOWN. |
 | D5 | duplicate (run data) | EIE `ci.yml` "Test Suite" and org-ci {required_check} both run PR-fast tests on the PR head | Survived CI-DEDUP-EIE (#487): all 26 sampled PR SHAs after it ran both. Example: PR #568 into `main`, head `42935c1e`, jobs 148614566330 (7.9 min) and 148614301493 (5.3 min). Only the native job uploads the coverage report, so that must move before removal. |
 | D6 | partial (static) | CEG `ci.yml` precommit (ruff, mypy, pytest-unit, gitleaks) and security (gitleaks) against org-ci gitleaks/Analyze | Same tools on the same PR. Versions are sourced differently (pre-commit vs Core floating tag `v2`). |
 | D7 | keep (superset) | Gate Baseline Ratchet Required Tests (full suite) and org-ci Analyze `test-fast` | Different guarantee: full suite vs bounded selection. The selection is the redundant part on PRs where both run. |
@@ -184,7 +204,7 @@ rows not shown, are in the JSON.
   148805301142 / 148805304335, 2026-12-10.
 - Logs 148753051124 and 148577685607 show both ruff commands.
 
-**F-004 (two nightly suites): confirmed for CG.**
+**F-004 (two nightly suites): the overlap is confirmed for CG; whether it is a duplicate is UNKNOWN.** Both nightlies ran on each of the three nights below, but each tested a different main SHA, and suite equivalence is not proven (census D3).
 
 | Date | Core nightly-full-suite CG leg | CG `l9-lint-test` schedule |
 |---|---|---|
@@ -217,16 +237,17 @@ Basis: the 14-day job-minutes above. These are estimates, not measurements.
 |---|---|---|
 | D2 | ~520 | One of Repository contract / Analyze on Core PRs |
 | D2 (lint) | ≤140 | Third ruff/mypy copy on Core PRs |
-| D3 | ~270 | One CG full suite per night |
+| D3 | ~270, conditional on proven equivalence | One CG full suite per night, only if both nightlies run the same suites and one nightly time is accepted |
 | D1 | ≤360, likely <100 | Ruff steps in the CG native lint job (the job keeps unique steps) |
 | D5 | ~1,250 measured (7.5 d after #487), ~2,300 per 14 d | Native EIE PR-fast run on PRs into `main`, after moving its coverage upload to the org-ci run |
 | K2 | up to 3,817, conditional | Retire default-setup CodeQL on Core (796), Gate (563), SDK (165), CEG (1,235) and EIE (1,058), only if per-push alert freshness is not required |
 | K1 | ~137, conditional | CG runs whole-tree CodeQL three times a day on main |
-| D4, D6, D8, D9 | small (<100 each) or UNKNOWN | See census |
+| D4 | UNKNOWN, conditional on proven equivalence | One CEG full suite per night |
+| D6, D8, D9 | small (<100 each) or UNKNOWN | See census |
 
-Total identified: about 3,500 job-min of clear duplicates per 14 days, plus up
-to about 3,950 that need a guarantee decision. That is roughly 4–9% of the
-measured 85,800.
+Total identified: about 3,250 job-min of clear duplicates per 14 days, plus up
+to about 4,220 that are conditional: they need a guarantee decision or proof of
+equivalence (D3). That is roughly 4–9% of the measured 85,800.
 
 **The larger lever is structural.** The overlap between mechanisms deciding
 when to test (Core required workflows, consumer native workflows, Core
