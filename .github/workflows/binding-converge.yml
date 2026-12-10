@@ -121,8 +121,10 @@ jobs:
             python3 -c 'import json,os; print(json.dumps([os.environ["TARGET"]]))' \
               > consumers.json
           else
-            python3 -m tools.l9_bindings discover \
-              --org "${GITHUB_REPOSITORY_OWNER}" --token "$TOKEN" > consumers.json
+            # --token is a top-level option of l9-bindings (tools/l9_bindings/
+            # converge.py _parser), so it precedes the stage, as in Converge.
+            python3 -m tools.l9_bindings --token "$TOKEN" discover \
+              --org "${GITHUB_REPOSITORY_OWNER}" > consumers.json
           fi
           echo "consumers=$(cat consumers.json)" >> "$GITHUB_OUTPUT"
           cat consumers.json
