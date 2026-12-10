@@ -1,5 +1,8 @@
 {
  "schema": "l9.ccvc.l0-inventory/v1",
+ "placeholders": {
+  "{required_check}": "the organization required check: .l9/org-runtime-contract.yaml entrypoint.required_check.name (org-ci.yml job 'analyze'); written by reference, never as a literal (tests/workflows/test_required_check_name.py)"
+ },
  "generated": "2026-12-10",
  "scope_exclusions": [
   "make pr (operator: excluded entirely)"
@@ -32,7 +35,7 @@
  "required_checks": [
   {
    "repo": "Quantum-L9/l9-ci-core",
-   "name": "Analyze (central Core)",
+   "name": "{required_check}",
    "source": ".l9/org-runtime-contract.yaml:27-29 (org ruleset, all governed repos incl. l9-ci-core and l9-ci-sdk; SDK docs/adr/0016-organization-managed-l9-ci.md:44)"
   },
   {
@@ -72,7 +75,7 @@
   },
   {
    "repo": "Quantum-L9/l9-ci-sdk",
-   "name": "Analyze (central Core)",
+   "name": "{required_check}",
    "source": ".l9/org-runtime-contract.yaml:27-29 in l9-ci-core; l9-ci-sdk docs/adr/0016-organization-managed-l9-ci.md:44"
   },
   {
@@ -1560,7 +1563,7 @@
    "workflow_file": ".github/workflows/org-ci.yml",
    "workflow_name": "Organization CI (Core)",
    "job_key": "analyze",
-   "job_name": "Analyze (central Core)",
+   "job_name": "{required_check}",
    "line": 2646,
    "events": [
     "pull_request types:opened,synchronize,reopened,edited",
@@ -1623,7 +1626,7 @@
      "assertion": "advisory (HOUSEKEEPING)"
     }
    ],
-   "blocking": "REQUIRED: \"Analyze (central Core)\" (org ruleset l9-canonical-ci-required, all governed repos incl. Core+SDK; .l9/org-runtime-contract.yaml:27-29)",
+   "blocking": "REQUIRED: \"{required_check}\" (org ruleset l9-canonical-ci-required, all governed repos incl. Core+SDK; .l9/org-runtime-contract.yaml:27-29)",
    "note": "Semgrep NOT run on PR (docs/blocking-check-classification.md; org-ci.yml:2667-2668, 3261).",
    "id": "C0031"
   },
@@ -24872,7 +24875,7 @@
    "workflow_file": "Quantum-L9/l9-ci-core:.github/workflows/org-ci.yml (org-required workflow; no file in consumer)",
    "workflow_name": "Organization CI (Core)",
    "job_key": "analyze",
-   "job_name": "Analyze (central Core)",
+   "job_name": "{required_check}",
    "line": 2646,
    "matrix_leg": null,
    "events": [
@@ -25495,7 +25498,7 @@
    "workflow_file": "Quantum-L9/l9-ci-core:.github/workflows/org-ci.yml (org-required workflow; no file in consumer)",
    "workflow_name": "Organization CI (Core)",
    "job_key": "analyze",
-   "job_name": "Analyze (central Core)",
+   "job_name": "{required_check}",
    "line": 2646,
    "matrix_leg": null,
    "events": [
@@ -26153,7 +26156,7 @@
    "workflow_file": "Quantum-L9/l9-ci-core:.github/workflows/org-ci.yml (org-required workflow; no file in consumer)",
    "workflow_name": "Organization CI (Core)",
    "job_key": "analyze",
-   "job_name": "Analyze (central Core)",
+   "job_name": "{required_check}",
    "line": 2646,
    "matrix_leg": null,
    "events": [
@@ -26788,7 +26791,7 @@
    "workflow_file": "Quantum-L9/l9-ci-core:.github/workflows/org-ci.yml (org-required workflow; no file in consumer)",
    "workflow_name": "Organization CI (Core)",
    "job_key": "analyze",
-   "job_name": "Analyze (central Core)",
+   "job_name": "{required_check}",
    "line": 2646,
    "matrix_leg": null,
    "events": [
@@ -26889,9 +26892,9 @@
  "notes": {
   "core_sdk": [
    "Ruff: org-ci.yml contains NO direct ruff invocation; org-ci.yml:3177-3197 is \"Run repository verification contract\" (run-repository-verification@ca586f31), which runs the consumer make setup->validate->check->test|test-fast. Ruff there is consumer-owned (version/args UNKNOWN per consumer; Core consumer pin 0.16.1 at .github/actions/install-consumer-ci/requirements-consumer-ci.txt:7 and toolchain-lock.json:2; preset presets/python-tooling/ruff.toml).",
-   "Ruff on a Core PR runs 3x: self-ci Lint and Type Check (self-ci.yml:63,65), self-ci Repository contract via make check (Repo.mk:47-48), and org-ci Analyze (central Core) via repository verification of Core itself (Core Repo.mk repo-check). Same version 0.16.1, same ruff.toml; only --output-format differs.",
-   "mypy likewise 3x on Core PRs (self-ci.yml:67, Repo.mk:49 via Repository contract, Analyze (central Core)).",
-   "Core tests: self-ci Unit tests (90 modules, self-ci.yml:113-202) + Repository contract repo-test (80 modules, Repo.mk:74-154) are disjoint and together = all 170 tests/**/test_*.py; Analyze (central Core) re-runs repo-test (80) for Core; Governance validate re-runs tests/governance (14, all already in the two lists); nightly-deep (cron 17 7 * * *) re-runs all 170 via unittest discover. docs/release/rulesets/README.md:48-54 says 17/79 modules \u2014 stale vs Repo.mk/self-ci.yml.",
+   "Ruff on a Core PR runs 3x: self-ci Lint and Type Check (self-ci.yml:63,65), self-ci Repository contract via make check (Repo.mk:47-48), and org-ci {required_check} via repository verification of Core itself (Core Repo.mk repo-check). Same version 0.16.1, same ruff.toml; only --output-format differs.",
+   "mypy likewise 3x on Core PRs (self-ci.yml:67, Repo.mk:49 via Repository contract, {required_check}).",
+   "Core tests: self-ci Unit tests (90 modules, self-ci.yml:113-202) + Repository contract repo-test (80 modules, Repo.mk:74-154) are disjoint and together = all 170 tests/**/test_*.py; {required_check} re-runs repo-test (80) for Core; Governance validate re-runs tests/governance (14, all already in the two lists); nightly-deep (cron 17 7 * * *) re-runs all 170 via unittest discover. docs/release/rulesets/README.md:48-54 says 17/79 modules \u2014 stale vs Repo.mk/self-ci.yml.",
    "SDK tests: Repo.mk PYTEST_FAST_PATHS (Repo.mk:60) lists all 22 test dirs = whole tests/ tree, so the \"PR selection\" equals the whole suite apart from coverage floor (83 vs fail_under 80) and marker skips; scheduled ci.yml (cron 41 5 * * *) reruns whole suite; tests/gates rerun again for 100% evaluator coverage (ci.yml:157-159).",
    "SDK ruff runs twice per PR: ci.yml validate (scoped l9_ci tests scripts, gating) and l9-self-ci.yml lint (whole tree, advisory, unconditionally non-failing).",
    "Semgrep version skew: Core central 1.188.0 (toolchain-lock.json:6; analyze-semgrep.yml:76; central-semgrep.yml:48; org-ci.yml:2691) vs SDK self-CI 1.186.0 (l9-self-ci.yml:395, also read by ci.yml:87-94).",
@@ -28370,7 +28373,7 @@
      ]
     },
     {
-     "name": "Analyze (central Core)",
+     "name": "{required_check}",
      "count": 85,
      "median": 1.57,
      "total": 133.1,
@@ -28458,7 +28461,7 @@
      ]
     },
     {
-     "name": "Default-branch push / Analyze (central Core)",
+     "name": "Default-branch push / {required_check}",
      "count": 34,
      "median": 2.22,
      "total": 78.0,
@@ -29570,7 +29573,7 @@
    },
    "top_jobs_by_total_minutes_sampled": [
     {
-     "name": "Analyze (central Core)",
+     "name": "{required_check}",
      "count": 147,
      "median": 7.08,
      "total": 1146.3,
@@ -30639,7 +30642,7 @@
      ]
     },
     {
-     "name": "Analyze (central Core)",
+     "name": "{required_check}",
      "count": 119,
      "median": 0.72,
      "total": 124.2,
@@ -30932,7 +30935,7 @@
    ],
    "repo": "l9-ci-core",
    "what": "Core PRs run ruff+mypy three times and the 80-module repo-test twice",
-   "same": "Lint and Type Check (self-ci.yml:63-65), Repository contract (make check/test, Repo.mk:47-48,159-165) and Analyze (central Core) (repository verification runs the same make-v1 phases) at one head SHA",
+   "same": "Lint and Type Check (self-ci.yml:63-65), Repository contract (make check/test, Repo.mk:47-48,159-165) and {required_check} (repository verification runs the same make-v1 phases) at one head SHA",
    "keep_apart": "Unit tests (90 modules) is disjoint from repo-test (80 modules); together they cover all 170 test files"
   },
   {
@@ -31000,7 +31003,7 @@
     "C0197"
    ],
    "repo": "l9-ci-sdk",
-   "what": "SDK ci.yml validate runs pinned ruff 0.16.1 (blocking); l9-self-ci.yml lint runs ruff advisory with an unpinned fallback (l9-self-ci.yml:330); SDK Analyze (central Core) runs make check again",
+   "what": "SDK ci.yml validate runs pinned ruff 0.16.1 (blocking); l9-self-ci.yml lint runs ruff advisory with an unpinned fallback (l9-self-ci.yml:330); SDK {required_check} runs make check again",
    "evidence": "static; SDK run data UNKNOWN"
   },
   {
@@ -31092,7 +31095,7 @@
    {
     "group": "D2",
     "estimate_job_min_14d": 520,
-    "how": "drop one of Repository contract / Analyze (central Core) repeat on Core PRs (Analyze 133.1 sampled x 3.89)"
+    "how": "drop one of Repository contract / {required_check} repeat on Core PRs (Analyze 133.1 sampled x 3.89)"
    },
    {
     "group": "D2-lint",

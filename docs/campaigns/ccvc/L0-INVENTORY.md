@@ -13,6 +13,10 @@ Operator intent, verbatim:
 - "Some repeated executions provide legitimately different guarantees."
 - `make pr` is excluded entirely.
 
+`{required_check}` stands for the organization required check, named only in
+`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name` (org-ci job
+`analyze`).
+
 ## Revisions and sources
 
 | Repository | Revision |
@@ -63,14 +67,14 @@ are listed in `provenance.verified_by_lane_owner`.
   merge_group. Each consumer therefore runs whatever Core main is at that
   moment.
 - **org-ci jobs.** It has nine: gitleaks, pip-audit, npm-audit, no-bytecode,
-  sha-pins, CodeQL, actionlint, Biome, and "Analyze (central Core)".
-- **"Analyze (central Core)" runs the consumer's own phases.** It runs
+  sha-pins, CodeQL, actionlint, Biome, and "{required_check}".
+- **"{required_check}" runs the consumer's own phases.** It runs
   `make setup validate check test-fast` (or `test` under make-v1) through
   repository verification. So Ruff, mypy and pytest inside org-ci are the
   consumer's own tools, at its own versions. Gate is a case in point: it runs
   ruff 0.15.22 (`constellation-gate/requirements-dev.lock:38`), not Core's
   0.16.1.
-- **Required checks.** "Analyze (central Core)" is required for every governed
+- **Required checks.** "{required_check}" is required for every governed
   repository (`.l9/org-runtime-contract.yaml:27-29`). Core's own required set
   is listed in `docs/release/rulesets/core-main-protection.json:42-66`; its
   live application is UNKNOWN (applying it is an org-admin action).
@@ -127,7 +131,7 @@ under 400 job-min across all three repositories and are in the JSON.
 - **Cost follows revision volume.** CG tested 1,488 PR head SHAs and 317
   merge-queue SHAs at a median ~21 and ~16 job-min each. org-ci is the largest
   single workflow on CG PRs: 1,335 runs, median 13.3 job-min, of which
-  "Analyze (central Core)" is about 7 min and CodeQL about 4.
+  "{required_check}" is about 7 min and CodeQL about 4.
 - **Retained coverage:**
   - Core: `self-ci.yml` uploads `coverage-unit-tests` and
     `coverage-repository-contract` on pull_request and push (SonarCloud
