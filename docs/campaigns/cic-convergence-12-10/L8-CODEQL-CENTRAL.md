@@ -71,15 +71,23 @@ Disable CodeQL, or `PATCH /repos/Quantum-L9/<repo>/code-scanning/default-setup`
 with `state=not-configured`. Afterwards `GET .../code-scanning/default-setup`
 must read `"state":"not-configured"` on both.
 
-## Demonstration (pending the blocker and Core #527)
+## Demonstration
 
 | Step | Run id | Result |
 |---|---|---|
-| default setup off, Core | — | pending operator |
-| default setup off, SDK | — | pending operator |
-| Core #527 merged | — | pending (merges held for the auditor) |
-| `nightly-sink.yml` dispatch, Core + SDK jobs | — | pending |
-| code-scanning analyses list shows the accepted CodeQL categories | — | pending (needs a credential that can read analyses) |
+| default setup off, Core | — | not done: `GET .../code-scanning/default-setup` reads `configured` (2026-12-10 20:20Z) |
+| default setup off, SDK | — | not done: same, `configured` |
+| Core #527 merged | — | merged |
+| `nightly-sink.yml` dispatch on Core `main` `a303ebb`, `repository=Quantum-L9/l9-ci-core` | 48632251921, job 149459136833 | CodeQL analysed (`CodeQL head python: analyzed`, actions likewise). Publish refused the CodeQL uploads: `code scanning rejected upload 16633eb4-…: ['CodeQL analyses from advanced configurations cannot be processed when the default setup is enabled']` (`codeql-actions`, `codeql-python`) |
+| `nightly-sink.yml` dispatch on Core `main` `a303ebb`, `repository=Quantum-L9/l9-ci-sdk` | 48632258299, job 149462283129 | same: analysed, then `code scanning rejected upload 870b1d94-…` for `codeql-actions` and `codeql-python`, same reason |
+| code-scanning analyses list shows the accepted CodeQL categories | — | UNVERIFIED: the proxy returns HTTP 403 on `code-scanning/analyses`. Pages to check: <https://github.com/Quantum-L9/l9-ci-core/security/code-scanning?query=tool%3ACodeQL> and <https://github.com/Quantum-L9/l9-ci-sdk/security/code-scanning?query=tool%3ACodeQL>; also whether the non-CodeQL categories of runs 48632251921 / 48632258299 were accepted (Core #527 publishes them before the CodeQL refusal) |
+
+Analysis on the centralized path is demonstrated on both repositories. SARIF
+publication for CodeQL stays blocked until default setup is off. The enforcing
+configuration is at
+<https://github.com/organizations/Quantum-L9/settings/security_products/configurations/edit/283447>
+(`Quantum-L9-org-config-1`, enforced). Re-dispatching the same two runs after
+that change is the remaining proof step.
 
 ## Decisions resolved without escalation (L9-AUTONOMY-001)
 
