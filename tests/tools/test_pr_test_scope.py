@@ -347,5 +347,141 @@ class ScopedPytestEndToEndTests(unittest.TestCase):
         self.assertRegex(result.stdout, r"\b1 deselected in [0-9.]+s")
 
 
+# CCVC F-006: test-shaped files outside the consumer's pytest discovery scope.
+# Each one imports the changed module, so the import graph alone selects it.
+EXCLUDED_BY_CONFIG = {
+    "docs/examples/test_doc_example.py": "from pkg.core import value\n\n"
+    "def test_doc():\n    assert value() == 1\n",
+    "pkg/_archived/test_old.py": "from pkg.core import value\n\n"
+    "def test_old():\n    assert value() == 1\n",
+    "tools/self_test.py": "from pkg.core import value\n\n"
+    "def test_self():\n    assert value() == 1\n",
+    "legacy/test_legacy.py": "from pkg.core import value\n\n"
+    "def test_legacy():\n    assert value() == 1\n",
+}
+CORE_CHANGE: dict[str, str | None] = {"pkg/core.py": "def value():\n    return 1\n\n"}
+
+
+class ExecutableScopeTests(unittest.TestCase):
+    """Only tests the consumer's own pytest configuration collects are
+    candidates (CCVC F-006): ``norecursedirs``, ``addopts`` ``--ignore`` and
+    ``--ignore-glob``, and ``python_files``, read from the consumer's
+    configuration at the head revision."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "consumer"
+        self.root.mkdir()
+        self.repo = ScopeRepository(self.root)
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def configure(self, files: dict[str, str | None]) -> None:
+        self.repo.write({**EXCLUDED_BY_CONFIG, **files})
+        self.repo.base = self.repo.commit("configure pytest")
+
+    def excluded(self, decision: dict[str, object]) -> dict[str, str]:
+        rows = decision["excluded"]
+        assert isinstance(rows, list)
+        return {row["path"]: row["reason"] for row in rows}
+
+    def candidates(self, decision: dict[str, object]) -> set[str]:
+        selected, ignored = decision["selected"], decision["ignored"]
+        assert isinstance(selected, list)
+        assert isinstance(ignored, list)
+        return set(selected) | set(ignored)
+
+    def test_configured_exclusions_are_never_candidates(self) -> None:
+        self.configure(
+            {
+                "pyproject.toml": "[tool.pytest.ini_options]\n"
+                'norecursedirs = ["docs", "_archived", ".git"]\n'
+                'addopts = "-q --ignore=tools/self_test.py '
+                '--ignore-glob=legacy/*"\n'
+            }
+        )
+        decision = self.repo.change(CORE_CHANGE)
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(
+            ["tests/test_helper.py", "tests/test_leaf.py"], decision["selected"]
+        )
+        self.assertEqual(
+            {
+                "docs/examples/test_doc_example.py": "norecursedirs docs (docs)",
+                "pkg/_archived/test_old.py": "norecursedirs _archived (pkg/_archived)",
+                "tools/self_test.py": "--ignore=tools/self_test.py",
+                "legacy/test_legacy.py": "--ignore-glob=legacy/*",
+            },
+            self.excluded(decision),
+        )
+        self.assertFalse(self.candidates(decision) & set(EXCLUDED_BY_CONFIG))
+        # The five executable test files of BASE_FILES, nothing else.
+        self.assertEqual(5, decision["total"])
+        argsfile = Path(str(decision["argsfile"])).read_text(encoding="utf-8")
+        for path in EXCLUDED_BY_CONFIG:
+            self.assertNotIn(path, argsfile)
+        discovery = decision["discovery"]
+        assert isinstance(discovery, dict)
+        self.assertEqual("pyproject.toml", discovery["config"])
+
+    def test_without_configuration_pytest_default_norecursedirs_apply(self) -> None:
+        self.configure(
+            {
+                "build/test_built.py": "from pkg.core import value\n\n"
+                "def test_built():\n    assert value()\n",
+                ".hidden/test_hidden.py": "from pkg.core import value\n\n"
+                "def test_hidden():\n    assert value()\n",
+            }
+        )
+        decision = self.repo.change(CORE_CHANGE)
+        excluded = self.excluded(decision)
+        self.assertEqual(
+            {
+                "build/test_built.py": "norecursedirs build (build)",
+                ".hidden/test_hidden.py": "norecursedirs .* (.hidden)",
+            },
+            excluded,
+        )
+        # No configuration excludes these, so they stay candidates and the
+        # import graph selects them.
+        for path in EXCLUDED_BY_CONFIG:
+            self.assertIn(path, decision["selected"])
+        discovery = decision["discovery"]
+        assert isinstance(discovery, dict)
+        self.assertIsNone(discovery["config"])
+
+    def test_testpaths_does_not_narrow_the_candidates(self) -> None:
+        # testpaths bounds only an invocation that names no path; the
+        # consumer's test target names its own and can run integration/.
+        self.configure(
+            {"pytest.ini": "[pytest]\ntestpaths = tests\nnorecursedirs = docs\n"}
+        )
+        decision = self.repo.change(
+            {"integration/test_flow.py": "def test_flow():\n    assert 1\n"}
+        )
+        self.assertEqual(["integration/test_flow.py"], decision["selected"])
+
+    def test_python_files_replaces_the_default_patterns(self) -> None:
+        self.configure(
+            {
+                "setup.cfg": "[tool:pytest]\npython_files = check_*.py\n",
+                "tests/check_core.py": "from pkg.core import value\n\n"
+                "def test_check():\n    assert value() == 1\n",
+            }
+        )
+        decision = self.repo.change(CORE_CHANGE)
+        self.assertEqual(["tests/check_core.py"], decision["selected"])
+        self.assertEqual(
+            "python_files", self.excluded(decision)["tests/test_helper.py"]
+        )
+
+    def test_unreadable_configuration_runs_the_full_suite(self) -> None:
+        self.configure({"pyproject.toml": "[tool.pytest.ini_options\nbroken =\n"})
+        decision = self.repo.change(CORE_CHANGE)
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("pytest configuration is unreadable", str(decision["reason"]))
+
+
 if __name__ == "__main__":
     unittest.main()
