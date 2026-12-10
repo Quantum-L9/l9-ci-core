@@ -66,7 +66,8 @@ REPO_TEST_FAST_PATHS := \
 	tests/workflows/test_org_nightly_dispatch.py \
 	tests/workflows/test_org_ci_verification_venv.py \
 	tests/workflows/test_pip_audit_specimen_verdict.py \
-	tests/release_engine/test_build_phases.py
+	tests/release_engine/test_build_phases.py \
+	tests/workflows/test_core_checkout_repository.py
 
 # Explicit PR subset from the frozen census. Not unittest discover. The recipe
 # fails if any listed path is missing or if collection is zero. The full suite
@@ -151,7 +152,8 @@ REPO_TEST_MODULES := \
 	tests/repo_execution/test_service_tier_leaf.py \
 	tests/tools/test_pr_class_promotion.py \
 	tests/governance/test_semgrep_policy_sdk_key_mirror.py \
-	tests/release_engine/test_build_phases.py
+	tests/release_engine/test_build_phases.py \
+	tests/workflows/test_core_checkout_repository.py
 
 # The interpreter command that runs the subset. self-ci.yml's Repository
 # contract job sets it to `python -m coverage run --parallel-mode -m unittest`

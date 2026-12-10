@@ -90,6 +90,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          # Under workflow_call actions/checkout defaults repository to the
+          # CALLER (github.repository); a Core sha must be fetched from Core.
+          repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
           persist-credentials: false
       - name: Prove the checkout is the requested Core commit
@@ -156,9 +159,20 @@ jobs:
       - name: Check out Core at the requested commit
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
           persist-credentials: false
           path: core
+      - name: Prove the Core checkout is the requested Core commit
+        env:
+          REQUESTED: ${{ inputs.core-ref }}
+        working-directory: core
+        run: |
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$REQUESTED" ]; then
+            echo "::error::checked out $actual, not the requested $REQUESTED"
+            exit 1
+          fi
       - name: Converge
         env:
           TOKEN: ${{ steps.app.outputs.token }}
