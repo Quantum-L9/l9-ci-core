@@ -2775,3 +2775,30 @@ Every current Core composite-action pin at
   exclusion is in `org-ci.yml` itself and was live at #505's merge.
 - **Rollback:** revert, or run the same procedure back to `b892d2a` and
   re-render the canary.
+
+## 69. One authoritative PR test selector; Analyze receipt v4 (2026-12-10) — CCVC L3; amends §64
+
+Record: `docs/campaigns/ccvc/L3-AUTHORITATIVE-SELECTOR.md`. CTO answer B24
+(L3 design) approved all four parts.
+
+- **The selection is the test set.** On a scoped `pull_request` or
+  `merge_group`, `tools/pr_test_scope.py` writes every selected test file into
+  the `PYTEST_ADDOPTS` argsfile as an absolute positional path, ahead of the
+  `--ignore`/`--deselect` lines. pytest unions them with the consumer's own
+  test paths, so a selected test outside the consumer's catalog is added. The
+  consumer contract is unchanged: the final test phase runs pytest once, from
+  the workspace, honouring `PYTEST_ADDOPTS`.
+- **The fail-safe is the whole suite.** In a repository Core has `on`, a scope
+  that resolves to `full`, or a scoped run that misfires, runs the facade's
+  `test` (make-v2), never `test-fast`'s catalog alone
+  (`run-repository-verification/run.py` `full_suite_argv`).
+- **Receipt v4 amends §64.** `l9.core-analyze-receipt/v4`
+  (`.l9/core-analyze-receipt.schema.json`) has completeness states
+  `complete_scoped`, `omitted`, `unscoped` and `unknown`. `omitted` fails the
+  job (`verdict.omission_gate: fails`; `analyze_receipt.py write` exits 1 after
+  writing) only for a scope record marked `selection: authoritative`. That
+  condition is in effect lifted at the §16 pin advance that carries this
+  change.
+- **`Quantum-L9/.github` still reads v3.** Its admission checker
+  (`check_admission_closure.py`) requires `l9.core-analyze-receipt/v3`; see the
+  record's merge-order dependency.

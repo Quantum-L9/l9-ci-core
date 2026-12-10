@@ -33,11 +33,16 @@ env block, so a log is not a single unambiguous record.
        That run decides the verdict, and that phase's counts are `unknown`.
    - **`test-scope.json`**: the phase, the scope mode, the action (`full`,
      `scoped` or `none`), the file counts, the list of selected test files
-     when scoped (`selected_paths`) and the phase status.
+     when scoped (`selected_paths`), the phase status, `selection:
+     authoritative` when the scope tool's decision is the test set itself
+     (CCVC L3), and `full_suite` (the command a full run uses) where the
+     fail-safe applies.
 2. **`org-ci.yml` `Write the Analyze receipt`** runs with `if: always()`. It
    fetches Core at `github.workflow_sha` and runs
-   `tools/analyze_receipt.py write`. The writer always writes a receipt; the
-   step fails only when Core at that revision cannot be fetched.
+   `tools/analyze_receipt.py write`. The writer always writes a receipt. The
+   step fails when Core at that revision cannot be fetched, and, since v4,
+   when the omission gate fails (see "Collection completeness"): the receipt
+   is written and uploaded first.
 3. **`Upload the Analyze receipt`** runs with `if: always()` and uses the
    pinned `actions/upload-artifact`.
 4. **`Confirm the Analyze receipt artifact`** runs with `if: always()` and
@@ -59,7 +64,7 @@ cannot be written or uploaded, or that ends without its artifact, is red.
   - `expected-tests.json` (`l9.analyze-expected-tests/v1`), when the
     expected set was derived: the revision, root, scope, collection rules,
     test files, every expected test id and every missing one.
-- **Schema:** `l9.core-analyze-receipt/v3`
+- **Schema:** `l9.core-analyze-receipt/v4` (CCVC L3; v3 until then)
   (`.l9/core-analyze-receipt.schema.json`). To validate a receipt:
   `python3 tools/analyze_receipt.py validate <file>`.
 - **Retention:** 90 days, the longest GitHub keeps an artifact. A repository
@@ -78,12 +83,12 @@ cannot be written or uploaded, or that ends without its artifact, is red.
 | `core_sha` | `${{ github.workflow_sha }}` |
 | `workflow_path`, `workflow_blob` | `GITHUB_WORKFLOW_REF`, and that file's blob in Core at `core_sha` |
 | `class`, `mode` | The CI-CLASS step's outputs (no new decision) |
-| `selected_suite` | `test-scope.json`. The action is `not_run` when verification was skipped, and `unknown` without a record. |
+| `selected_suite` | `test-scope.json`: `action`, `phase`, `scope_mode`, `selection` (`authoritative` or `null`), `selected_files`, `total_files`, `reason`. The action is `not_run` when verification was skipped, and `unknown` without a record. |
 | `phases` | One entry per planned phase, in order: `phase`, `status`, `report`, `raw_report`, and `counts` summed over that phase's session lines (`collected`, `executed`, `passed`, `failed`, `errored` with collection errors included, `skipped`, `deselected`, `sessions`, `partial`) |
 | `phases_reason` | Why `phases` is empty (no phase record: an action pinned before v2, a V1 contract, or skipped verification); `null` otherwise |
-| `completeness` | `status` (`complete`, `incomplete`, `unknown`), `complete` (`true`, `false`, `"unknown"`), `reason`, `phase`, `scope`, `partial`, `expected`, `collected`, `missing`, `missing_sample` (at most 50 ids), `declared_roots`, `uncovered_roots` and `empty_roots`. See "Collection completeness". |
+| `completeness` | `status` (`complete_scoped`, `omitted`, `unscoped`, `unknown`), `complete` (`true`, `false`, `"unknown"`), `reason`, `phase`, `scope`, `partial`, `expected`, `collected`, `missing`, `missing_sample` (at most 50 ids), `declared_roots`, `uncovered_roots` and `empty_roots`. See "Collection completeness". |
 | `obligations` | In order: `revision_bound`, `scope_recorded`, `expected_derived`, `collection_complete`, `tests_passed`, each `satisfied`, `unsatisfied` or `unknown` with a detail |
-| `verdict` | `result` is `pass` only when every obligation is satisfied; `fail` when the job or its test phase failed; `cancelled`; `incomplete` for a green job whose receipt cannot prove the run whole; `unknown` otherwise. `job_status` is `${{ job.status }}` at the receipt step, with the verification step's typed outputs. |
+| `verdict` | `result` is `pass` only when every obligation is satisfied; `fail` when the job or its test phase failed, or the omission gate fails; `cancelled`; `incomplete` for a green job whose receipt cannot prove the run whole; `unknown` otherwise. `job_status` is `${{ job.status }}` at the receipt step, with the verification step's typed outputs. `omission_gate` is `fails`, `reported` or `null` (see "Collection completeness"). |
 | `raw_report` | The attached report files and their sha256 |
 | `errors` | Anything the writer could not resolve |
 
@@ -127,19 +132,36 @@ compares what the test phase collected with a set the run cannot narrow.
   (`python_files`, `python_classes`, `python_functions` add to pytest's
   defaults). Nothing narrows the set: not `testpaths`, `norecursedirs`,
   `addopts` (`-k`, `-m`, `--ignore`, `--deselect`) nor `collect_ignore`.
-- **Scope:** a scoped run is held to the files the scope selected
-  (`selected_paths`) for `missing`, but is never complete; a run the scope
-  skipped misses every expected test.
+- **Scope (v4, CCVC L3):** the scope's selection is the test set. A scoped run
+  is held to the files the scope selected (`selected_paths`); a run the scope
+  skipped (`none`) selected nothing and expects nothing.
 - **Collected:** the test phase's `items`, with a parametrized item counted as
   its test.
 - **Fields:** `missing = expected − collected`; `uncovered_roots` are the
   declared roots that hold expected tests but contributed no collected one;
   `empty_roots` hold no test at the revision (for example `**/conftest.py`);
   `partial` is the test phase's own.
-- **`complete`** is `true` only when nothing is missing, no declared root is
-  uncovered, `partial` is false and the run was full. Otherwise it is `false`
-  (`status: incomplete`, with the reasons), or `"unknown"`, and the verdict is
-  never `pass`.
+- **States (v4):**
+  - `complete_scoped`: a scoped run (`scoped` or `none`) that collected every
+    selected test. `complete: true`; it passes like any whole run.
+    `uncovered_roots` is empty, since a declared root the selection does not
+    reach is not a gap of the run.
+  - `omitted`: a scoped run that did not collect a selected test
+    (`missing > 0`). `complete: false`.
+  - `unscoped`: a full run (`full`). `complete` is `true` only when nothing
+    expected is missing, no declared root is uncovered and `partial` is false;
+    otherwise `false`, with the reasons, and the verdict is never `pass`. What
+    an unscoped run misses is reported, never gated.
+- **The omission gate:** `omitted` fails the job (`verdict.omission_gate:
+  fails`, `verdict.result: fail`, and `write` exits 1) only when the scope
+  record says `selection: authoritative`. That marker is written by a
+  `run-repository-verification` that passes the selection to pytest
+  positionally, so a selected test cannot be left out by the consumer's own
+  test paths. A record without it comes from an action pinned before that
+  selector, which can only subtract from the consumer's paths; its `omitted`
+  is `reported` and the verdict stays `incomplete`. See the L3 campaign record
+  (`docs/campaigns/ccvc/L3-AUTHORITATIVE-SELECTOR.md`) for when this condition
+  is lifted.
 
 Completeness is `unknown` whenever it cannot be established: no tested
 revision, no phase or scope record, no declared roots, a scoped run without

@@ -92,7 +92,8 @@ class WitnessTests(WriterCase):
     def test_the_eight_omitted_regressions_are_named(self) -> None:
         receipt = self.restricted_run()
         completeness = receipt["completeness"]
-        self.assertEqual("incomplete", completeness["status"])
+        # v4: a full run that misses tests is unscoped and not complete.
+        self.assertEqual(("unscoped", False), (completeness["status"], completeness["complete"]))  # fmt: skip
         self.assertEqual((16, 8, 8), (completeness["expected"], completeness["collected"], completeness["missing"]))  # fmt: skip
         self.assertEqual(
             sorted(f"tests/test_m{index}.py::test_fail" for index in range(MODULES)),
@@ -154,8 +155,8 @@ class CompleteRunTests(CompletenessCase):
         receipt = self.run_with(files, everything)
         self.assertEqual("pass", receipt["verdict"]["result"])
         self.assertEqual(
-            ("complete", 16, 16, 0),
-            tuple(receipt["completeness"][k] for k in ("status", "expected", "collected", "missing")),
+            ("unscoped", True, 16, 16, 0),
+            tuple(receipt["completeness"][k] for k in ("status", "complete", "expected", "collected", "missing")),
         )  # fmt: skip
         self.assertEqual(
             {"satisfied"}, {row["status"] for row in receipt["obligations"]}
@@ -181,7 +182,7 @@ class CompleteRunTests(CompletenessCase):
                 )
         self.assertEqual(0, code)
         self.assertIn(
-            "completeness incomplete: 8 of 16 expected test(s) collected, 8 missing",
+            "completeness unscoped: 8 of 16 expected test(s) collected, 8 missing",
             out.getvalue(),
         )
         self.assertIn("verdict incomplete", out.getvalue())
@@ -193,7 +194,7 @@ class CompleteRunTests(CompletenessCase):
         receipt = self.run_with(
             files, ["tests/test_p.py::test_x[1]", "tests/test_p.py::test_x[2]"]
         )
-        self.assertEqual("complete", receipt["completeness"]["status"])
+        self.assertEqual(("unscoped", True), (receipt["completeness"]["status"], receipt["completeness"]["complete"]))  # fmt: skip
 
     def test_extra_collected_items_do_not_hide_a_missing_test(self) -> None:
         receipt = self.run_with(
@@ -227,17 +228,20 @@ class ScopeTests(CompletenessCase):
                 "selected_files": 1, "selected_paths": paths, "total_files": 8,
                 "report": "plugin", "phase_status": "pass"}  # fmt: skip
 
-    def test_a_scoped_run_is_never_complete(self) -> None:
-        # Every selected test ran, but a scoped run is partial: the full-suite
-        # obligation is not met (PEC-CORE-5).
+    def test_a_scoped_run_that_ran_its_selection_is_complete_scoped(self) -> None:
+        # CCVC L3: a scoped run is judged against its own selection. Every
+        # selected test ran, so it is complete_scoped and passes; it is no
+        # longer "incomplete" for being scoped.
         both = ["tests/test_m0.py::test_pass", "tests/test_m0.py::test_fail"]
         receipt = self.run_with(
             eight_modules(), both, scope=self.scoped(["tests/test_m0.py"])
         )
         completeness = receipt["completeness"]
-        self.assertEqual(("incomplete", False, 2, 0), (completeness["status"], completeness["complete"], completeness["expected"], completeness["missing"]))  # fmt: skip
-        self.assertIn("the run was scoped", completeness["reason"])
-        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertEqual(("complete_scoped", True, 2, 0), (completeness["status"], completeness["complete"], completeness["expected"], completeness["missing"]))  # fmt: skip
+        self.assertIsNone(completeness["reason"])
+        self.assertEqual([], completeness["uncovered_roots"])
+        self.assertEqual("pass", receipt["verdict"]["result"])
+        self.assertIsNone(receipt["verdict"]["omission_gate"])
 
     def test_a_scoped_run_still_names_a_restricted_file(self) -> None:
         receipt = self.run_with(eight_modules(), ["tests/test_m0.py::test_pass"],
@@ -245,6 +249,62 @@ class ScopeTests(CompletenessCase):
         self.assertEqual(
             ["tests/test_m0.py::test_fail"], receipt["completeness"]["missing_sample"]
         )
+        self.assertEqual("omitted", receipt["completeness"]["status"])
+
+    def test_an_authoritative_selection_that_omitted_a_test_fails(self) -> None:
+        # CCVC L3 / F-001: the selection named tests/test_m0.py and its
+        # test_fail never ran. The record is authoritative, so the job fails.
+        scope = {**self.scoped(["tests/test_m0.py"]), "selection": "authoritative"}
+        receipt = self.run_with(eight_modules(), ["tests/test_m0.py::test_pass"], scope=scope)  # fmt: skip
+        completeness = receipt["completeness"]
+        self.assertEqual(("omitted", False, 2, 1), (completeness["status"], completeness["complete"], completeness["expected"], completeness["missing"]))  # fmt: skip
+        self.assertEqual("1 selected test(s) not collected", completeness["reason"])
+        self.assertEqual("authoritative", receipt["selected_suite"]["selection"])
+        self.assertEqual(("fail", "fails"), (receipt["verdict"]["result"], receipt["verdict"]["omission_gate"]))  # fmt: skip
+        self.assertEqual([], receipt_tool.validate(receipt))
+
+    def test_an_older_record_that_omitted_a_test_is_reported_not_failed(self) -> None:
+        # A record without selection: authoritative comes from a verification
+        # action that predates the selector and cannot add a test.
+        receipt = self.run_with(eight_modules(), ["tests/test_m0.py::test_pass"],
+                                scope=self.scoped(["tests/test_m0.py"]))  # fmt: skip
+        self.assertIsNone(receipt["selected_suite"]["selection"])
+        self.assertEqual(("incomplete", "reported"), (receipt["verdict"]["result"], receipt["verdict"]["omission_gate"]))  # fmt: skip
+
+    def test_write_exits_non_zero_on_an_authoritative_omission(self) -> None:
+        # The receipt step fails the job, after writing the receipt.
+        self.head = commit(self.workspace, eight_modules())
+        scope = {**self.scoped(["tests/test_m0.py"]), "selection": "authoritative"}
+        self.write_report([session(selected=1, passed=1, items=["tests/test_m0.py::test_pass"],
+                                   rootdir=str(self.workspace))], scope)  # fmt: skip
+        env = self.env(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head)
+        for selection, code in (("authoritative", 1), (None, 0)):
+            with self.subTest(selection=selection):
+                record = {**scope, "selection": selection}
+                self.write_report([session(selected=1, passed=1, items=["tests/test_m0.py::test_pass"],
+                                           rootdir=str(self.workspace))], record)  # fmt: skip
+                with unittest.mock.patch.dict(os.environ, env, clear=True):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        result = receipt_tool.main(
+                            ["write", "--out", str(self.out), "--core", str(self.core)]
+                        )
+                self.assertEqual(code, result, out.getvalue())
+                written = json.loads((self.out / receipt_tool.RECEIPT_FILE).read_text())
+                self.assertEqual("omitted", written["completeness"]["status"])
+                if code:
+                    self.assertIn(
+                        "the selected test set was not run: 1 selected test(s) not "
+                        "collected (tests/test_m0.py::test_fail)",
+                        out.getvalue(),
+                    )
+
+    def test_an_authoritative_complete_scoped_run_passes(self) -> None:
+        both = ["tests/test_m0.py::test_pass", "tests/test_m0.py::test_fail"]
+        scope = {**self.scoped(["tests/test_m0.py"]), "selection": "authoritative"}
+        receipt = self.run_with(eight_modules(), both, scope=scope)
+        self.assertEqual("complete_scoped", receipt["completeness"]["status"])
+        self.assertEqual(("pass", None), (receipt["verdict"]["result"], receipt["verdict"]["omission_gate"]))  # fmt: skip
 
     def test_a_scoped_run_without_its_file_list_is_unknown(self) -> None:
         receipt = self.run_with(eight_modules(), passing_ids(), scope=self.scoped(None))
@@ -254,12 +314,15 @@ class ScopeTests(CompletenessCase):
         )
         self.assertEqual("incomplete", receipt["verdict"]["result"])
 
-    def test_a_scope_that_skips_the_test_phase_misses_everything(self) -> None:
-        scope = {**self.scoped([]), "action": "none", "selected_files": 0}
+    def test_a_scope_that_selects_nothing_expects_nothing(self) -> None:
+        # CCVC L3: the selection is the expected set; an empty selection (the
+        # scope skipped the phase) expects nothing and is complete_scoped.
+        scope = {**self.scoped([]), "action": "none", "selected_files": 0,
+                 "selection": "authoritative"}  # fmt: skip
         receipt = self.run_with(eight_modules(), [], scope=scope)
         completeness = receipt["completeness"]
-        self.assertEqual(("incomplete", 16, 16), (completeness["status"], completeness["expected"], completeness["missing"]))  # fmt: skip
-        self.assertIn("skipped the test phase", completeness["reason"])
+        self.assertEqual(("complete_scoped", True, 0, 0, 0), (completeness["status"], completeness["complete"], completeness["expected"], completeness["collected"], completeness["missing"]))  # fmt: skip
+        self.assertIsNone(receipt["verdict"]["omission_gate"])
 
 
 class UnknownCompletenessTests(CompletenessCase):
@@ -522,7 +585,7 @@ class DerivationTests(CompletenessCase):
         receipt = self.run_with(
             files, ["tests/test_a.py::test_x"], rootdir=self.workspace / "svc"
         )
-        self.assertEqual("complete", receipt["completeness"]["status"])
+        self.assertEqual(("unscoped", True), (receipt["completeness"]["status"], receipt["completeness"]["complete"]))  # fmt: skip
 
     def test_only_the_committed_tree_is_read(self) -> None:
         head = commit(self.workspace, {"tests/test_a.py": "def test_x():\n    pass\n"})
@@ -563,16 +626,19 @@ class ValidatorTests(CompletenessCase):
         receipt = self.receipt()
         for mutate, fragment in (
             (lambda r: r["obligations"][3].update(status="unknown"), "pass only when"),
-            (lambda r: r["completeness"].update(status="incomplete", missing=1, collected=15), "pass only when"),
+            (lambda r: r["completeness"].update(status="unscoped", complete=False, missing=1, collected=15, reason="1 expected test(s) not collected"), "pass only when"),
             (lambda r: r["completeness"].update(missing=3), "collected + missing"),
             (lambda r: r["completeness"].update(status="unknown"), "unknown needs"),
             (lambda r: r["completeness"].update(expected=None), "known needs"),
-            (lambda r: r["completeness"].update(status="complete", missing=1, collected=15), "exactly when"),
+            (lambda r: r["completeness"].update(missing=1, collected=15), "exactly when"),
             (lambda r: r["obligations"].pop(), "obligations must list"),
             (lambda r: r["obligations"][0].update(id="tests_passed"), "id must be revision_bound"),
             (lambda r: r["completeness"].update(missing_sample=[1]), "missing_sample"),
             (lambda r: r["completeness"].update(partial=True), "exactly when"),
-            (lambda r: r["completeness"].update(scope="scoped"), "exactly when"),
+            (lambda r: r["completeness"].update(scope="scoped"), "unscoped is a full run"),
+            (lambda r: r["completeness"].update(status="complete_scoped"), "complete_scoped is a scoped run"),
+            (lambda r: r["completeness"].update(status="omitted", complete=False), "omitted is a scoped run"),
+            (lambda r: r["verdict"].update(omission_gate="fails"), "omission_gate"),
             (lambda r: r["completeness"].update(uncovered_roots=["tests/**"]), "exactly when"),
             (lambda r: r["completeness"].update(complete="unknown"), "exactly when"),
             (lambda r: r["completeness"].update(partial=None), "needs its counts and partial"),
@@ -627,7 +693,7 @@ class RealPytestWitnessTests(CompletenessCase):
         self.assertEqual(
             (8, 8, 0), (counts["executed"], counts["passed"], counts["deselected"])
         )
-        self.assertEqual(("incomplete", 8), (receipt["completeness"]["status"], receipt["completeness"]["missing"]))  # fmt: skip
+        self.assertEqual(("unscoped", False, 8), (receipt["completeness"]["status"], receipt["completeness"]["complete"], receipt["completeness"]["missing"]))  # fmt: skip
         self.assertEqual("incomplete", receipt["verdict"]["result"])
 
 
@@ -744,8 +810,8 @@ class DeclaredTestPhaseTests(CompletenessCase):
         receipt = self.run_validate(self.every_id())
         completeness = receipt["completeness"]
         self.assertEqual(
-            ("complete", "validate", "full", 16, 0),
-            tuple(completeness[k] for k in ("status", "phase", "scope", "expected", "missing")),
+            ("unscoped", True, "validate", "full", 16, 0),
+            tuple(completeness[k] for k in ("status", "complete", "phase", "scope", "expected", "missing")),
         )  # fmt: skip
         self.assertEqual(
             {"satisfied"}, {row["status"] for row in receipt["obligations"]}
@@ -786,7 +852,7 @@ class DeclaredTestPhaseTests(CompletenessCase):
         )  # fmt: skip
         self.assertEqual("full", receipt["completeness"]["scope"])
         self.assertEqual(16, receipt["completeness"]["expected"])
-        self.assertEqual("complete", receipt["completeness"]["status"])
+        self.assertEqual(("unscoped", True), (receipt["completeness"]["status"], receipt["completeness"]["complete"]))  # fmt: skip
 
     def test_an_unplanned_declared_phase_is_unknown_never_complete(self) -> None:
         receipt = self.run_validate(self.every_id(), "lint")

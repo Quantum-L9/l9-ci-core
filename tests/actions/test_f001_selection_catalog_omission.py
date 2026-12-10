@@ -1,16 +1,19 @@
-"""F-001 witness: a scoped test phase never runs an affected test outside the
-consumer's literal fast catalog (CCVC campaign, docs/campaigns/ccvc/F001-COUNTEREXAMPLE.md).
+"""F-001 regression: a scoped test phase runs every affected test, including one
+outside the consumer's literal fast catalog (CCVC campaign,
+docs/campaigns/ccvc/F001-COUNTEREXAMPLE.md, fixed by
+docs/campaigns/ccvc/L3-AUTHORITATIVE-SELECTOR.md).
 
 The required test phase of a make-v2 consumer on a judged event is
 ``make test-fast``, whose recipe names a literal list of test paths (the
 consumer's catalog; Cursor-Governance's ``REPO_TEST_FAST_PATHS``). On a
 ``pull_request`` or ``merge_group`` Core's ``tools/pr_test_scope.py`` selects
 the test files the change can affect, and the runner hands pytest an argsfile
-through ``PYTEST_ADDOPTS``. The argsfile only carries ``--ignore``,
-``--deselect`` and ``--no-cov``: it can remove tests from what the recipe names,
-never add one. A selected test file outside the catalog is therefore never
-collected, the phase passes on the catalog's tests alone, and a defect only
-that test sees reaches the base branch.
+through ``PYTEST_ADDOPTS``. Before CCVC L3 the argsfile only carried
+``--ignore``, ``--deselect`` and ``--no-cov``: it could remove tests from what
+the recipe names, never add one, so a selected test file outside the catalog
+was never collected and a defect only that test sees passed the phase. Since
+L3 the argsfile names every selected file positionally, so the selection is
+the test set.
 
 The consumer here is a git repository built per test with a ``Makefile``
 whose ``test-fast`` names only ``tests/fast`` and whose ``test`` names
@@ -24,14 +27,12 @@ The local reproduction against a real Cursor-Governance checkout with real
 pytest is in the campaign document.
 
 * ``ScopedPhaseOmissionTests.test_scoped_required_phase_runs_every_affected_test``
-  is the F-001 acceptance test. It fails while the omission exists and is
-  committed as ``unittest.expectedFailure``. An expected failure that passes
-  is an unexpected success, which fails the run, so the change that removes
-  the omission must remove the decorator.
-* The two other tests stay green either way. One shows the selector does mark
-  the out-of-catalog test as affected. The other shows an unscoped run of the
-  whole suite fails on the defect, so the scoped run passing is the omission
-  and not a stand-in artifact.
+  is the F-001 acceptance test. It was committed (#514) as a strict
+  ``unittest.expectedFailure`` while the omission existed; L3 made it pass and
+  removed the marker, so it is now an ordinary regression test.
+* The two other tests pin the selector marking the out-of-catalog test as
+  affected, and an unscoped run of the whole suite failing on the defect, so
+  the scoped run's result is the selection's and not a stand-in artifact.
 """
 
 from __future__ import annotations
@@ -256,20 +257,21 @@ class ScopedPhaseOmissionTests(unittest.TestCase):
             runner.run_phase("test", ["make", "test"], self.workspace)
         self.assertIn(OUT_OF_CATALOG, self.collected_files()[-1])
 
-    @unittest.expectedFailure
     def test_scoped_required_phase_runs_every_affected_test(self) -> None:
         """F-001 acceptance: the scoped required phase must collect every test
         file the scope selected, and so fail on the defect.
 
-        Today the runner plans ``scoped`` with an argsfile that can only
-        subtract from ``make test-fast``'s literal catalog. The phase collects
-        ``tests/fast/test_fast.py`` alone and passes, while the selected
-        ``tests/slow/test_slow.py`` would fail.
+        Before CCVC L3 the runner planned ``scoped`` with an argsfile that could
+        only subtract from ``make test-fast``'s literal catalog: the phase
+        collected ``tests/fast/test_fast.py`` alone and passed, while the
+        selected ``tests/slow/test_slow.py`` would fail. The argsfile now names
+        the selection positionally, so the phase collects it and fails.
         """
 
         record: dict[str, object] = {}
         scope = runner.plan_test_scope(self.workspace, REPOSITORY, os.environ, record)
         self.assertEqual(scope[0], "scoped", record)
+        self.assertEqual("authoritative", record["selection"])
         selected = record["selected_paths"]
         assert isinstance(selected, list)
         self.assertIn(OUT_OF_CATALOG, selected)

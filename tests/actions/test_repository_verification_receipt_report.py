@@ -394,7 +394,16 @@ class ReportedPhaseTests(ReportedPhaseCase):
     def test_a_failure_that_is_not_the_plugin_is_never_rerun(self) -> None:
         calls: list[str] = []
 
-        def run(phase, argv, workspace, budget, scope, *, budget_scoped_only=False):
+        def run(
+            phase,
+            argv,
+            workspace,
+            budget,
+            scope,
+            *,
+            budget_scoped_only=False,
+            full_argv=None,
+        ):
             calls.append(phase)
             raise runner.PhaseError(phase, argv, 1, ["1 failed\n"])
 

@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
+# worse. Head steps digest: bd416e5490527201b3a393e090e67b6ad1a0584bed863590b66ee0909947cef0
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -3695,10 +3695,12 @@ jobs:
       # they are `unknown` with the reason. Collection completeness compares the
       # tests the run collected with those the tested revision defines (read
       # from git, never from the report); the receipt passes only when every
-      # expected test was collected. The writer always writes a receipt and
-      # exits 0; the step fails (closed, with ::error) only when Core at the
-      # workflow's revision cannot be fetched, which the expense judge needs as
-      # well. The job fails when the upload names no artifact.
+      # expected test was collected. The writer always writes a receipt. The
+      # step fails (closed, with ::error) when Core at the workflow's revision
+      # cannot be fetched, which the expense judge needs as well, and when an
+      # authoritative scoped selection omitted a selected test (receipt v4,
+      # CCVC L3: the writer exits 1 after writing; the upload still runs). The
+      # job fails when the upload names no artifact.
       - &c4fc4d75fd12e
         id: receipt
         name: Write the Analyze receipt
@@ -3780,7 +3782,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
+          DIGEST: bd416e5490527201b3a393e090e67b6ad1a0584bed863590b66ee0909947cef0
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4775,7 +4777,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
+          DIGEST: bd416e5490527201b3a393e090e67b6ad1a0584bed863590b66ee0909947cef0
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5080,7 +5082,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
+          DIGEST: bd416e5490527201b3a393e090e67b6ad1a0584bed863590b66ee0909947cef0
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5843,7 +5845,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 38b922992104320e51819a9a8da203a7b67b3dab72708963b1103e16baab2129
+          DIGEST: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -6126,50 +6128,7 @@ jobs:
 
       - *cfd4a7cc176f8
 
-      - id: obs_metadata
-        name: Project repository-metadata observation (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
-        env:
-          L9_CI: ${{ steps.sdk.outputs.executable }}
-          SDK_OUTCOME: ${{ steps.sdk.outcome }}
-          OBS_DIR: .l9/runtime/assurance-observations/${{ steps.runtime.outputs['matrix-id'] }}
-          OBS_REPOSITORY: ${{ matrix.repository }}
-          OBS_REVISION: ${{ matrix.revision }}
-          OBS_RUN_ID: ${{ github.run_id }}
-          OBS_ATTEMPT: ${{ github.run_attempt }}
-          OBS_DIGEST: ${{ steps.gov.outputs['governance-digest'] }}
-        run: |
-          set -euo pipefail
-          check=l9.repository-metadata
-          absent() {
-            echo "evidence absent: ${check} ($1)"
-            echo "- Assurance (shadow) \`${check}\`: evidence absent ($1); no observation" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-            exit 0
-          }
-          [ "${SDK_OUTCOME}" = success ] && [ -n "${L9_CI}" ] || absent "SDK not provisioned"
-          [[ "${OBS_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || absent "no configuration digest"
-          mkdir -p "${OBS_DIR}" || absent "cannot create the observation directory"
-          # The projector refuses a dirty tree, and this job has already written
-          # the SDK and its runtime files into the checkout. Measure the committed
-          # revision itself: a local clone detached at OBS_REVISION, outside the
-          # workspace, removed on exit. The SDK still checks HEAD == --revision.
-          clean="$(mktemp -d "${RUNNER_TEMP:-/tmp}/l9-assurance-clean.XXXXXX")" || absent "no temporary directory"
-          trap 'rm -rf -- "${clean}"' EXIT
-          git clone --quiet --no-checkout --no-hardlinks . "${clean}/repo" || absent "no clean checkout of the revision"
-          git -C "${clean}/repo" -c advice.detachedHead=false checkout --quiet --detach "${OBS_REVISION}" || absent "revision not in the checkout"
-          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          if "${L9_CI}" observation project-repository-metadata --repository-root "${clean}/repo" --tracked-only \
-            --repository "${OBS_REPOSITORY}" --revision "${OBS_REVISION}" \
-            --configuration-digest "${OBS_DIGEST}" \
-            --run-id "${OBS_RUN_ID}" --attempt "${OBS_ATTEMPT}" \
-            --started-at "${now}" --completed-at "${now}" --mode shadow \
-            --output "${OBS_DIR}/repository-metadata.json" --format json; then
-            echo "- Assurance (shadow) \`${check}\`: observation emitted (not a gate)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          else
-            status=$?
-            rm -f -- "${OBS_DIR}/repository-metadata.json"
-            absent "projector failed (exit ${status})"
-          fi
+      - *c5fa1474e9e22
 
       - *c665486d208b1
 
@@ -6181,7 +6140,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 38b922992104320e51819a9a8da203a7b67b3dab72708963b1103e16baab2129
+          DIGEST: c256d26557d66ab4cbeec70aeecf330b4f109648110317425205f83c21300741
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

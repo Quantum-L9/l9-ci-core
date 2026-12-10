@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://schemas.quantum-l9.dev/core/analyze-receipt/v3",
+  "$id": "https://schemas.quantum-l9.dev/core/analyze-receipt/v4",
   "title": "L9 Core Analyze receipt",
-  "description": "One per job of the required check (.l9/org-runtime-contract.yaml entrypoint.required_check) (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Each phase that runs is listed with its own counts, from the pytest sessions run-repository-verification recorded for it, never from log text; a phase without them is listed with counts unknown and the reason, never left out. v3: completeness compares the test identities the test phase collected with the set derived from the source tree at tested_revision (tools/expected_tests.py), restricted to the selected scope; obligations lists what a passing receipt holds, and verdict.result is pass only when every obligation is satisfied. Anything that cannot be derived is unknown, never pass. Completeness is bounded by the repository's declared test_roots in Core's .l9/pr-classes.json at core_sha (PEC-CORE-5): complete is true only when nothing expected is missing, every declared root holding tests contributed a collected test (uncovered_roots empty), and the run was full and not partial; with no declared roots it is unknown.",
+  "description": "One per job of the required check (.l9/org-runtime-contract.yaml entrypoint.required_check) (l9-ci-core#447, docs/analyze-receipt.md). Written by tools/analyze_receipt.py and uploaded as the artifact l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>. Each phase that runs is listed with its own counts, from the pytest sessions run-repository-verification recorded for it, never from log text; a phase without them is listed with counts unknown and the reason, never left out. Completeness compares the test identities the test phase collected with the set derived from the source tree at tested_revision (tools/expected_tests.py), bounded by the repository's declared test_roots in Core's .l9/pr-classes.json at core_sha (PEC-CORE-5); obligations lists what a passing receipt holds, and verdict.result is pass only when every obligation is satisfied. Anything that cannot be derived is unknown, never pass. v4 (CCVC L3): a scoped run is judged against its own selection: complete_scoped when every selected test was collected (scope none selects nothing), omitted when any was not; a full run is unscoped, complete only when nothing expected is missing, every declared root holding tests contributed a collected test, and the run was not partial. verdict.omission_gate is fails for an omitted run whose scope record is selection authoritative (the job fails, result fail) and reported for an omitted run whose record predates the authoritative selector.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -32,7 +32,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "l9.core-analyze-receipt/v3"
+      "const": "l9.core-analyze-receipt/v4"
     },
     "repository": {
       "type": "string",
@@ -118,6 +118,7 @@
         "action",
         "phase",
         "scope_mode",
+        "selection",
         "selected_files",
         "total_files",
         "reason"
@@ -143,6 +144,13 @@
             "string",
             "null"
           ]
+        },
+        "selection": {
+          "enum": [
+            null,
+            "authoritative"
+          ],
+          "description": "authoritative when the scope tool's decision is the test set itself (CCVC L3); null for any record that predates it."
         },
         "selected_files": {
           "type": [
@@ -272,7 +280,8 @@
         "repository_verification",
         "verification_outcome",
         "contract_mode",
-        "failure_kind"
+        "failure_kind",
+        "omission_gate"
       ],
       "properties": {
         "result": {
@@ -313,6 +322,14 @@
             "string",
             "null"
           ]
+        },
+        "omission_gate": {
+          "enum": [
+            null,
+            "fails",
+            "reported"
+          ],
+          "description": "fails: an authoritative selection omitted a test and the job fails; reported: an omitted run whose record predates the authoritative selector; null otherwise."
         }
       }
     },
@@ -548,8 +565,9 @@
       "properties": {
         "status": {
           "enum": [
-            "complete",
-            "incomplete",
+            "complete_scoped",
+            "omitted",
+            "unscoped",
             "unknown"
           ]
         },
@@ -691,7 +709,7 @@
           "if": {
             "properties": {
               "status": {
-                "const": "complete"
+                "const": "complete_scoped"
               }
             }
           },
@@ -703,14 +721,11 @@
               "missing": {
                 "const": 0
               },
-              "partial": {
-                "const": false
-              },
               "scope": {
-                "const": "full"
-              },
-              "uncovered_roots": {
-                "maxItems": 0
+                "enum": [
+                  "scoped",
+                  "none"
+                ]
               }
             }
           }
@@ -719,7 +734,7 @@
           "if": {
             "properties": {
               "status": {
-                "const": "incomplete"
+                "const": "omitted"
               }
             }
           },
@@ -727,6 +742,58 @@
             "properties": {
               "complete": {
                 "const": false
+              },
+              "missing": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "scope": {
+                "const": "scoped"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unscoped"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "scope": {
+                "const": "full"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unscoped"
+              },
+              "complete": {
+                "const": true
+              }
+            },
+            "required": [
+              "status",
+              "complete"
+            ]
+          },
+          "then": {
+            "properties": {
+              "missing": {
+                "const": 0
+              },
+              "partial": {
+                "const": false
+              },
+              "uncovered_roots": {
+                "maxItems": 0
               }
             }
           }
@@ -775,8 +842,8 @@
         "properties": {
           "completeness": {
             "properties": {
-              "status": {
-                "const": "complete"
+              "complete": {
+                "const": true
               }
             }
           },
@@ -790,6 +857,44 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "properties": {
+              "omission_gate": {
+                "const": "fails"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "verdict": {
+            "properties": {
+              "result": {
+                "const": "fail"
+              }
+            }
+          },
+          "completeness": {
+            "properties": {
+              "status": {
+                "const": "omitted"
+              }
+            }
+          },
+          "selected_suite": {
+            "properties": {
+              "selection": {
+                "const": "authoritative"
               }
             }
           }

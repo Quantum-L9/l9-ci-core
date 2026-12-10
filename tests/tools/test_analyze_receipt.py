@@ -663,11 +663,12 @@ class ContextEdgeTests(WriterCase):
 
     def test_a_scope_record_with_odd_values_is_normalised(self) -> None:
         self.write_scope({"action": "most", "phase": 3, "scope_mode": None, "reason": 1,
-                          "selected_files": -1, "total_files": "x", "report": "plugin"})  # fmt: skip
+                          "selected_files": -1, "total_files": "x", "report": "plugin",
+                          "selection": "maybe"})  # fmt: skip
         suite = self.build()["selected_suite"]
         self.assertEqual(
-            {"action": "unknown", "phase": None, "scope_mode": None, "selected_files": None,
-             "total_files": None, "reason": None},
+            {"action": "unknown", "phase": None, "scope_mode": None, "selection": None,
+             "selected_files": None, "total_files": None, "reason": None},
             suite,
         )  # fmt: skip
 
