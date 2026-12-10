@@ -200,6 +200,10 @@ jobs:
           git config "http.https://github.com/.extraheader" "${auth}"
           git -c protocol.version=2 fetch --quiet --no-tags origin "refs/heads/${BRANCH}"
           git checkout --quiet --detach FETCH_HEAD
+          # Record the default branch as a local branch: the build's clean
+          # clone (gitops.clean_clone) copies refs/heads/* only, and a target
+          # test that resolves origin/<branch> in it needs the ref to exist.
+          git update-ref "refs/heads/${BRANCH}" HEAD
           echo "commit=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
       - id: plan
         name: Plan

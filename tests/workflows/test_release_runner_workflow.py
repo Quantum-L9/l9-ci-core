@@ -11,13 +11,22 @@ App installation token; one repository's failure never blocks another.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+from l9_release import gitops  # noqa: E402
+
 WORKFLOW = ROOT / ".github" / "workflows" / "release-runner.yml"
 ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 APP_TOKEN = "actions/create-github-app-token@"
@@ -185,6 +194,80 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         text = ORG_CI.read_text(encoding="utf-8")
         self.assertNotIn("release-engine", text)
         self.assertNotIn("l9_release", text)
+
+
+def _git(cwd: pathlib.Path, env: dict[str, str], *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class TargetCheckoutBranchRefTests(unittest.TestCase):
+    """The build's phases clone resolves ``origin/<default branch>``.
+
+    CEG c01fd557: the target checkout held only a detached FETCH_HEAD, and
+    ``gitops.clean_clone`` copies ``refs/heads/*`` only, so a CEG test that
+    reads ``origin/main`` (and then ``git fetch origin main``) failed in the
+    phases clone. The "target" step runs here verbatim, against a local bare
+    repository that stands in for github.com through ``url.<base>.insteadOf``.
+    """
+
+    def test_phases_clone_resolves_the_default_branch(self) -> None:
+        steps = load()["jobs"]["release"]["steps"]
+        [step] = [s for s in steps if s.get("id") == "target"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            remotes = base / "github"
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": str(base),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.test",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.test",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": f"url.{remotes.as_uri()}/.insteadOf",
+                "GIT_CONFIG_VALUE_0": "https://github.com/",
+            }
+            bare = remotes / "Quantum-L9" / "fixture.git"
+            bare.mkdir(parents=True)
+            _git(bare, env, "init", "--quiet", "--bare")
+            seed = base / "seed"
+            seed.mkdir()
+            _git(seed, env, "init", "--quiet", "-b", "main")
+            (seed / "README").write_text("fixture\n", encoding="utf-8")
+            _git(seed, env, "add", "README")
+            _git(seed, env, "commit", "--quiet", "-m", "seed")
+            _git(seed, env, "push", "--quiet", str(bare), "main:main")
+            expected = _git(seed, env, "rev-parse", "HEAD")
+
+            runner = base / "runner"
+            runner.mkdir()
+            output = base / "github_output"
+            output.touch()
+            step_env = {
+                **env,
+                "TOKEN": "fixture-token",
+                "REPOSITORY": "Quantum-L9/fixture",
+                "BRANCH": "main",
+                "GITHUB_OUTPUT": str(output),
+            }
+            subprocess.run(
+                ["bash", "-c", step["run"]], cwd=runner, env=step_env, check=True
+            )
+            self.assertEqual(
+                f"commit={expected}", output.read_text(encoding="utf-8").strip()
+            )
+
+            phases = base / "phases"
+            gitops.clean_clone(runner / "target", phases, expected)
+            resolved = _git(
+                phases, env, "rev-parse", "--verify", "origin/main^{commit}"
+            )
+            self.assertEqual(expected, resolved)
+            self.assertEqual(expected, _git(phases, env, "rev-parse", "HEAD"))
 
 
 if __name__ == "__main__":
