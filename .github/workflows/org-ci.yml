@@ -3380,10 +3380,10 @@ jobs:
       # they are `unknown` with the reason. Collection completeness compares the
       # tests the run collected with those the tested revision defines (read
       # from git, never from the report); the receipt passes only when every
-      # expected test was collected. The writer always writes a receipt and
-      # exits 0; the step fails (closed, with ::error) only when Core at the
-      # workflow's revision cannot be fetched, which the expense judge needs as
-      # well. The job fails when the upload names no artifact.
+      # expected test was collected. The writer always writes a receipt; the
+      # step fails (::error) when Core at the workflow's revision cannot be
+      # fetched, and when an authoritative selection omitted a test (v4, CCVC
+      # L3: exits 1 after writing). The job fails when no artifact uploads.
       - id: receipt
         name: Write the Analyze receipt
         if: always()

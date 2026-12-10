@@ -219,8 +219,17 @@ class ScopeDecisionTests(unittest.TestCase):
         for path in decision["ignored"]:
             self.assertIn(f"--deselect={path}", lines)
             self.assertIn(f"--ignore={(self.root.resolve() / path).as_posix()}", lines)
+        # The selection is positional and absolute, before every option, and
+        # no option names a selected file.
+        selected = [
+            (self.root.resolve() / path).as_posix() for path in decision["selected"]
+        ]
+        self.assertTrue(selected)
+        self.assertEqual(selected, lines[: len(selected)])
         for path in decision["selected"]:
-            self.assertFalse(any(path in line for line in lines))
+            self.assertFalse(
+                any(path in line for line in lines if line.startswith("-"))
+            )
 
     def test_no_cov_only_when_the_repository_uses_pytest_cov(self) -> None:
         self.repo.write({"Makefile": "test:\n\tpython -m pytest tests\n"})
@@ -337,14 +346,36 @@ class ScopedPytestEndToEndTests(unittest.TestCase):
         self.assertIn("2 passed", result.stdout)
         self.assertNotIn("failed", result.stdout)
 
-    def test_a_call_whose_every_file_is_deselected_reports_no_tests_ran(
+    def test_the_selection_is_added_to_a_call_that_names_none_of_it(
         self,
     ) -> None:
+        # CCVC L3: the consumer's command line names only an unselected file
+        # (its catalog); pytest unions the argsfile's positional selection
+        # with it, so the selected files run and the named one is deselected.
         decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
         result = self.pytest(str(decision["argsfile"]), "tests/test_other.py")
-        # pytest exit 5; run.py recognises this tail and reruns unscoped.
-        self.assertEqual(5, result.returncode, result.stdout + result.stderr)
-        self.assertRegex(result.stdout, r"\b1 deselected in [0-9.]+s")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"\b2 passed, 1 deselected in [0-9.]+s")
+
+    def test_a_selected_failing_test_outside_the_named_paths_fails_the_run(
+        self,
+    ) -> None:
+        # The F-001 shape: the defect is seen only by a selected test the
+        # consumer's command line does not name.
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 2\n"})
+        self.assertIn("tests/test_leaf.py", decision["selected"])
+        result = self.pytest(str(decision["argsfile"]), "tests/test_other.py")
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("FAILED tests/test_leaf.py::test_leaf", result.stdout)
+        self.assertIn("FAILED tests/test_helper.py::test_double", result.stdout)
+
+    def test_a_selected_file_the_command_line_also_names_runs_once(self) -> None:
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
+        result = self.pytest(
+            str(decision["argsfile"]), "tests/test_helper.py", "tests/test_leaf.py"
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"\b2 passed in [0-9.]+s")
 
 
 # CCVC F-006: test-shaped files outside the consumer's pytest discovery scope.

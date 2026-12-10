@@ -130,3 +130,41 @@ of #424, so the scoped test phase reaches the fleet. Every other repository
 stays `off`. The fallbacks above are unchanged: an unmappable change, a missing
 base or a tool failure runs the whole suite, and `merge_group` and the nightly
 full suite always run it whole.
+
+## Amendment 2026-12-10: the selection is authoritative (CCVC L3)
+
+Operator target, verbatim: "one authoritative selector: repos declare
+topology, Core resolves affected tests and can ADD them." CCVC F-001
+(`docs/campaigns/ccvc/F001-COUNTEREXAMPLE.md`) proved that an argsfile that only
+subtracts can leave an affected test out. Cursor-Governance's `test-fast` names
+a literal catalog, and a selected test outside it was never collected, so the
+phase passed over a defect.
+
+What changed (`docs/campaigns/ccvc/L3-AUTHORITATIVE-SELECTOR.md`):
+
+- **The selection is positional.** The argsfile now opens with the absolute
+  path of every selected test file. pytest unions positional arguments from
+  `PYTEST_ADDOPTS` with the consumer's own command line and collects a file
+  once. A selected file the consumer's test target does not name is therefore
+  added, and one it names is not run twice. The `--ignore`/`--deselect` lines
+  for every other candidate are unchanged. No new consumer input exists: the
+  contract is that the consumer's final test phase runs pytest once, from the
+  workspace, honouring `PYTEST_ADDOPTS`.
+- **The candidates are executable tests.** This came in L2 F-006
+  (`docs/campaigns/ccvc/L2-F006-EXECUTABLE-SCOPE.md`): the consumer's own
+  pytest configuration bounds what can be selected. Topology stays where it is
+  declared today: the consumer's pytest configuration, plus Core's per-repository
+  `test_roots` in `.l9/pr-classes.json`.
+- **The fail-safe is the whole suite.** On a `pull_request` or `merge_group`
+  in a repository Core has `on`, a scope that cannot be resolved (`full`), or
+  a scoped run that misfires, runs the facade's `test` (make-v2), never the
+  consumer's bounded `test-fast` catalog alone. `none` still skips. `push`,
+  `shadow`, `off` and make-v1 are unchanged.
+- **The record says so.** `test-scope.json` carries `selection:
+  authoritative` for a `scoped` or `none` decision, and `full_suite` where the
+  fail-safe applies. The Analyze receipt (v4, `docs/analyze-receipt.md`) holds
+  such a run to its selection. A selected test that was not collected is
+  `omitted` and fails the job.
+- **Superseded in this record:** "Run only the selected test files" was
+  previously achieved only by subtraction. The section "A scope that misfires
+  runs the whole phase" now means the whole suite (`test`) under make-v2.

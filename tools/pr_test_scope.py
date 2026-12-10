@@ -12,11 +12,16 @@ when Core's ``.l9/pr-test-scope.json`` has the repository in ``shadow`` or
     conftest change, more than ``MAX_CHANGED`` changed paths, a non-Python
     change no test names, no tracked test file at all, or any error.
 ``scoped``
-    Run only the selected test files. The argsfile carries ``--ignore`` and
-    ``--deselect`` for every other tracked test file (``--ignore`` skips a
-    directory-collected file; ``--deselect`` also removes a file the Makefile
-    names explicitly, which ``--ignore`` does not), plus ``--no-cov`` when the
-    repository statically uses pytest-cov.
+    Run exactly the selected test files: this decision is the authoritative
+    selection (CCVC L3). The argsfile names every selected file by its
+    absolute path as a positional argument, so pytest collects it even when
+    the consumer's test target does not name it (pytest unions positional
+    arguments from ``PYTEST_ADDOPTS`` with the command line's and collects a
+    file once). It also carries ``--ignore`` and ``--deselect`` for every
+    other candidate (``--ignore`` skips a directory-collected file;
+    ``--deselect`` also removes a file the Makefile names explicitly, which
+    ``--ignore`` does not), plus ``--no-cov`` when the repository statically
+    uses pytest-cov.
 ``none``
     No test file is affected. pytest would exit 5 ("no tests ran") with every
     file deselected, so the caller skips the test phase instead.
@@ -667,8 +672,13 @@ def write_argsfile(
     """One pytest argument per line (pytest >= 8.2 ``@argsfile``)."""
 
     lines = []
-    ignored = decision["ignored"]
+    selected, ignored = decision["selected"], decision["ignored"]
+    assert isinstance(selected, list)
     assert isinstance(ignored, list)
+    # The selection itself: positional, absolute, so a selected file outside
+    # the consumer's own test paths is added (CCVC F-001 / L3).
+    for path in selected:
+        lines.append((workspace / path).as_posix())
     for path in ignored:
         lines.append(f"--ignore={(workspace / path).as_posix()}")
         lines.append(f"--deselect={path}")

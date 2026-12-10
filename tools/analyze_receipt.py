@@ -79,13 +79,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "l9.core-analyze-receipt/v3"
+SCHEMA = "l9.core-analyze-receipt/v4"
 SESSION_SCHEMAS = ("l9.analyze-pytest-session/v1", "l9.analyze-pytest-session/v2")
 SESSION_SCHEMA = SESSION_SCHEMAS[-1]
 EXPECTED_FILE = "expected-tests.json"
 PR_CLASSES_FILE = ".l9/pr-classes.json"
 EXPECTED_SCHEMA = "l9.analyze-expected-tests/v1"
-COMPLETENESS = ("complete", "incomplete", "unknown")
+COMPLETENESS = ("complete_scoped", "omitted", "unscoped", "unknown")
+#: The scope record's ``selection`` when the scope tool's decision is the test
+#: set itself (CCVC L3, ``run-repository-verification/run.py``). Only such a
+#: record's ``omitted`` fails the job (:func:`omission_gate`).
+SELECTION_AUTHORITATIVE = "authoritative"
+SELECTIONS = (SELECTION_AUTHORITATIVE,)
+#: ``verdict.omission_gate``: ``fails`` (an authoritative selection omitted a
+#: test; the job fails), ``reported`` (omitted, but the record predates the
+#: authoritative selector, so it is reported, not enforced), or ``None``.
+OMISSION_GATES = ("fails", "reported")
 OBLIGATIONS = (
     "revision_bound",
     "scope_recorded",
@@ -402,17 +411,20 @@ def selected_suite(scope: dict[str, Any] | None, verify_outcome: str) -> dict[st
             "action": action,
             "phase": None,
             "scope_mode": None,
+            "selection": None,
             "selected_files": None,
             "total_files": None,
             "reason": reason,
         }
     recorded = scope.get("action")
+    selection = scope.get("selection")
     return {
         "action": recorded if recorded in ("full", "scoped", "none") else "unknown",
         "phase": scope.get("phase") if isinstance(scope.get("phase"), str) else None,
         "scope_mode": scope.get("scope_mode")
         if isinstance(scope.get("scope_mode"), str)
         else None,
+        "selection": selection if selection in SELECTIONS else None,
         "selected_files": _int(scope.get("selected_files")),
         "total_files": _int(scope.get("total_files")),
         "reason": scope.get("reason") if isinstance(scope.get("reason"), str) else None,
@@ -731,9 +743,11 @@ def _root_coverage(
     return uncovered, empty
 
 
-def _incomplete_reasons(
-    action: str, partial: bool, missing: Sequence[str], uncovered: Sequence[str]
+def _unscoped_reasons(
+    partial: bool, missing: Sequence[str], uncovered: Sequence[str]
 ) -> list[str]:
+    """Why an unscoped (full) run is not whole; empty when it is."""
+
     reasons = []
     if missing:
         reasons.append(f"{len(missing)} expected test(s) not collected")
@@ -741,15 +755,30 @@ def _incomplete_reasons(
         reasons.append(
             f"declared root(s) {', '.join(uncovered)} contributed no collected test"
         )
-    if action == "scoped":
-        reasons.append("the run was scoped")
-    elif action == "none":
-        reasons.append("the scope skipped the test phase")
-    elif partial:
+    if partial:
         reasons.append(
             "the run was partial (tests deselected or the run stopped early)"
         )
     return reasons
+
+
+def _state(
+    action: str, partial: bool, missing: Sequence[str], uncovered: Sequence[str]
+) -> tuple[str, bool, str | None]:
+    """``(status, complete, reason)`` (CCVC L3).
+
+    A scoped run (``scoped`` or ``none``) is judged against its own selection:
+    ``complete_scoped`` when every selected test was collected, ``omitted``
+    when any was not. A full run is ``unscoped``; it is complete only when it
+    is whole, and what it misses is reported, never enforced.
+    """
+
+    if action in ("scoped", "none"):
+        if missing:
+            return "omitted", False, f"{len(missing)} selected test(s) not collected"
+        return "complete_scoped", True, None
+    reasons = _unscoped_reasons(partial, missing, uncovered)
+    return "unscoped", not reasons, "; ".join(reasons) or None
 
 
 def _collected_for(
@@ -824,6 +853,23 @@ def completeness_for(
     if unknown is not None:
         return _no_completeness(unknown, phase, action, roots), None
     assert roots is not None and given.tested is not None and phase is not None
+    if action == "none":
+        # The selection is empty: nothing was expected, nothing ran.
+        return {
+            "status": "complete_scoped",
+            "complete": True,
+            "reason": None,
+            "phase": phase,
+            "scope": action,
+            "partial": bool(counts["partial"]),
+            "expected": 0,
+            "collected": 0,
+            "missing": 0,
+            "missing_sample": [],
+            "declared_roots": list(roots),
+            "uncovered_roots": [],
+            "empty_roots": [],
+        }, None
     try:
         collected, root = _collected_for(given, phase, action)
         derived = expected_tests.derive(
@@ -831,7 +877,7 @@ def completeness_for(
             given.tested,
             roots=roots,
             root=root,
-            only=None if action == "none" else _scope_filter(action, given.scope, root),
+            only=_scope_filter(action, given.scope, root),
         )
     except (OSError, UnicodeDecodeError, ReceiptError) as error:
         return _no_completeness(str(error), phase, action, roots), None
@@ -847,8 +893,11 @@ def completeness_for(
         return _no_completeness(reason, phase, action, roots), None
     missing = sorted(derived.tests - collected)
     uncovered, empty = _root_coverage(roots, root, derived.tests, collected)
+    if action == "scoped":
+        # A declared root the selection does not reach is not a gap of the run.
+        uncovered = []
     partial = bool(counts["partial"])
-    reasons = _incomplete_reasons(action, partial, missing, uncovered)
+    status, complete, state_reason = _state(action, partial, missing, uncovered)
     attachment = _write_expected(
         given.out,
         {
@@ -868,9 +917,9 @@ def completeness_for(
         },
     )
     return {
-        "status": "incomplete" if reasons else "complete",
-        "complete": not reasons,
-        "reason": "; ".join(reasons) or None,
+        "status": status,
+        "complete": complete,
+        "reason": state_reason,
         "phase": phase,
         "scope": action,
         "partial": partial,
@@ -917,9 +966,10 @@ def obligations_for(
     """Each obligation a passing receipt has to hold, with its status.
     ``declared`` is the repository's declared test phase, if any."""
 
-    collection = {"complete": "satisfied", "incomplete": "unsatisfied"}.get(
-        completeness["status"], "unknown"
-    )
+    if completeness["status"] == "unknown":
+        collection = "unknown"
+    else:
+        collection = "satisfied" if completeness["complete"] is True else "unsatisfied"
     passed, passed_detail = _tests_passed(job_status, phases, declared)
     rows = [
         ("revision_bound", "satisfied" if tested else "unsatisfied",
@@ -940,13 +990,37 @@ def obligations_for(
     ]
 
 
-def final_result(job_status: str | None, obligations: Sequence[dict[str, Any]]) -> str:
-    """``pass`` only when every obligation is satisfied; never on unknown."""
+def omission_gate(suite: dict[str, Any], completeness: dict[str, Any]) -> str | None:
+    """``fails`` when an authoritative selection omitted a test (the job
+    fails), ``reported`` when an older record's run omitted one, else ``None``.
+
+    Only a scope record that ``run.py`` marks ``selection: authoritative``
+    (CCVC L3) is held to its selection: a consumer whose pinned verification
+    action predates that selector cannot add a test, so its omissions are
+    reported until its pin advances (docs/analyze-receipt.md).
+    """
+
+    if completeness["status"] != "omitted":
+        return None
+    return "fails" if suite.get("selection") == SELECTION_AUTHORITATIVE else "reported"
+
+
+def final_result(
+    job_status: str | None,
+    obligations: Sequence[dict[str, Any]],
+    gate: str | None = None,
+) -> str:
+    """``pass`` only when every obligation is satisfied; never on unknown.
+    ``fail`` when the omission gate fails."""
 
     statuses = {row["id"]: row["status"] for row in obligations}
     if job_status == "cancelled":
         return "cancelled"
-    if job_status == "failure" or statuses.get("tests_passed") == "unsatisfied":
+    if (
+        job_status == "failure"
+        or statuses.get("tests_passed") == "unsatisfied"
+        or gate == "fails"
+    ):
         return "fail"
     if all(status == "satisfied" for status in statuses.values()):
         return "pass"
@@ -965,6 +1039,7 @@ def verdict_for(env: Mapping[str, str]) -> dict[str, Any]:
         "verification_outcome": env.get("RECEIPT_VERIFY_OUTCOME", "").strip() or None,
         "contract_mode": env.get("RECEIPT_VERIFY_MODE", "").strip() or None,
         "failure_kind": env.get("RECEIPT_VERIFY_FAILURE", "").strip() or None,
+        "omission_gate": None,
     }
 
 
@@ -1025,7 +1100,10 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
     obligations = obligations_for(
         tested, suite, completeness, verdict["job_status"], phases, test_phase
     )
-    verdict["result"] = final_result(verdict["job_status"], obligations)
+    verdict["omission_gate"] = omission_gate(suite, completeness)
+    verdict["result"] = final_result(
+        verdict["job_status"], obligations, verdict["omission_gate"]
+    )
     return {
         "schema": SCHEMA,
         "repository": repository,
@@ -1179,6 +1257,10 @@ SUITE_RULES: dict[str, Rule] = {
     "action": (lambda value: value in ACTIONS, f"one of {list(ACTIONS)}"),
     "phase": OPTIONAL_STRING,
     "scope_mode": OPTIONAL_STRING,
+    "selection": (
+        lambda value: value is None or value in SELECTIONS,
+        f"null or one of {list(SELECTIONS)}",
+    ),
     "selected_files": OPTIONAL_COUNT,
     "total_files": OPTIONAL_COUNT,
     "reason": OPTIONAL_STRING,
@@ -1190,6 +1272,10 @@ VERDICT_RULES: dict[str, Rule] = {
     "verification_outcome": OPTIONAL_STRING,
     "contract_mode": OPTIONAL_STRING,
     "failure_kind": OPTIONAL_STRING,
+    "omission_gate": (
+        lambda value: value is None or value in OMISSION_GATES,
+        f"null or one of {list(OMISSION_GATES)}",
+    ),
 }
 ATTACHMENT = "null or {file, sha256, bytes}"
 RAW_RULES: dict[str, Rule] = {
@@ -1333,38 +1419,77 @@ def _check_phases(phases: Any, reason: Any, problems: list[str]) -> None:
         problems.append("phases must name each phase once")
 
 
+def _check_unknown_state(value: dict[str, Any], problems: list[str]) -> None:
+    numbers = [value[name] for name in ("expected", "collected", "missing")]
+    if not value["reason"] or any(number is not None for number in numbers):
+        problems.append("completeness unknown needs a reason and null counts")
+    if value["complete"] != "unknown":
+        problems.append("completeness.complete is unknown when the status is")
+
+
+def _check_known_counts(value: dict[str, Any], problems: list[str]) -> bool:
+    """The counts a known state needs; ``False`` when they are absent."""
+
+    numbers = [value[name] for name in ("expected", "collected", "missing")]
+    if any(number is None for number in numbers) or value["partial"] is None:
+        problems.append("completeness known needs its counts and partial")
+        return False
+    if value["declared_roots"] is None:
+        problems.append("completeness known needs the declared roots")
+    if value["expected"] != value["collected"] + value["missing"]:
+        problems.append("completeness.expected must be collected + missing")
+    return True
+
+
+def _check_scoped_state(value: dict[str, Any], problems: list[str]) -> None:
+    """``complete_scoped`` and ``omitted``: a scoped run, judged by its selection."""
+
+    scope, missing = value["scope"], value["missing"]
+    if value["status"] == "complete_scoped":
+        if scope not in ("scoped", "none") or missing != 0:
+            problems.append(
+                "completeness complete_scoped is a scoped run that missed nothing"
+            )
+        if value["complete"] is not True:
+            problems.append("completeness complete_scoped is complete")
+        return
+    if scope != "scoped" or missing < 1:
+        problems.append(
+            "completeness omitted is a scoped run that missed a selected test"
+        )
+    if value["complete"] is not False:
+        problems.append("completeness omitted is not complete")
+
+
+def _check_unscoped_state(value: dict[str, Any], problems: list[str]) -> None:
+    whole = (
+        value["missing"] == 0
+        and not value["uncovered_roots"]
+        and value["partial"] is False
+    )
+    if value["scope"] != "full":
+        problems.append("completeness unscoped is a full run")
+    if value["complete"] is not whole:
+        problems.append(
+            "completeness unscoped is complete exactly when nothing is missing, "
+            "no declared root is uncovered, and the run was not partial"
+        )
+
+
 def _check_completeness(value: Any, problems: list[str]) -> None:
     before = len(problems)
     _check(value, COMPLETENESS_RULES, "completeness", problems)
     if len(problems) > before:
         return
-    numbers = [value[name] for name in ("expected", "collected", "missing")]
     if value["status"] == "unknown":
-        if not value["reason"] or any(number is not None for number in numbers):
-            problems.append("completeness unknown needs a reason and null counts")
-        if value["complete"] != "unknown":
-            problems.append("completeness.complete is unknown when the status is")
+        _check_unknown_state(value, problems)
         return
-    if any(number is None for number in numbers) or value["partial"] is None:
-        problems.append("completeness known needs its counts and partial")
+    if not _check_known_counts(value, problems):
         return
-    if value["declared_roots"] is None:
-        problems.append("completeness known needs the declared roots")
-    if value["expected"] != value["collected"] + value["missing"]:
-        problems.append("completeness.expected must be collected + missing")
-    whole = (
-        value["missing"] == 0
-        and not value["uncovered_roots"]
-        and value["partial"] is False
-        and value["scope"] == "full"
-    )
-    if value["complete"] is not (value["status"] == "complete") or (
-        value["complete"] is True and not whole
-    ):
-        problems.append(
-            "completeness is complete exactly when nothing is missing, no declared "
-            "root is uncovered, and the run was full and not partial"
-        )
+    if value["status"] in ("complete_scoped", "omitted"):
+        _check_scoped_state(value, problems)
+    else:
+        _check_unscoped_state(value, problems)
 
 
 def _check_obligations(value: Any, problems: list[str]) -> None:
@@ -1388,7 +1513,7 @@ def _check_result(receipt: dict[str, Any], problems: list[str]) -> None:
     )
     complete = (
         isinstance(receipt["completeness"], dict)
-        and receipt["completeness"].get("status") == "complete"
+        and receipt["completeness"].get("complete") is True
     )
     if not (satisfied and complete):
         problems.append(
@@ -1396,8 +1521,24 @@ def _check_result(receipt: dict[str, Any], problems: list[str]) -> None:
         )
 
 
+def _check_gate(receipt: dict[str, Any], problems: list[str]) -> None:
+    verdict, suite = receipt["verdict"], receipt["selected_suite"]
+    completeness = receipt["completeness"]
+    if not all(isinstance(part, dict) for part in (verdict, suite, completeness)):
+        return
+    if "status" not in completeness:
+        return
+    if verdict.get("omission_gate") != omission_gate(suite, completeness):
+        problems.append(
+            "verdict.omission_gate is fails exactly for an omitted authoritative "
+            "selection, reported for any other omitted run, and null otherwise"
+        )
+    elif verdict.get("omission_gate") == "fails" and verdict.get("result") != "fail":
+        problems.append("verdict.result is fail when the omission gate fails")
+
+
 def validate(receipt: Any) -> list[str]:
-    """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v3``."""
+    """Every way ``receipt`` differs from ``l9.core-analyze-receipt/v4``."""
 
     if not isinstance(receipt, dict):
         return ["a receipt is a JSON object"]
@@ -1428,6 +1569,7 @@ def validate(receipt: Any) -> list[str]:
     _check(receipt["verdict"], VERDICT_RULES, "verdict", problems)
     _check(receipt["raw_report"], RAW_RULES, "raw_report", problems)
     _check_result(receipt, problems)
+    _check_gate(receipt, problems)
     return problems
 
 
@@ -1467,6 +1609,14 @@ def _write(args: argparse.Namespace) -> int:
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as stream:
             stream.write("".join(f"- {line}\n" for line in lines))
+    if receipt["verdict"].get("omission_gate") == "fails":
+        completeness = receipt["completeness"]
+        sample = ", ".join(completeness["missing_sample"][:5])
+        print(
+            "::error title=Analyze receipt::the selected test set was not run: "
+            f"{completeness['missing']} selected test(s) not collected ({sample})"
+        )
+        return 1
     return 0
 
 

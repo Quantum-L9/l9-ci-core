@@ -928,6 +928,10 @@ TEST_SCOPE_MODES = frozenset({"off", "shadow", "on"})
 TEST_SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
 TEST_SCOPE_TIMEOUT_SECONDS = 180
 TEST_SCOPE_ENV = "PYTEST_ADDOPTS"
+#: The scope record's ``selection`` when the scope tool's decision is the test
+#: set itself (CCVC L3). The Analyze receipt fails an ``omitted`` run only for
+#: such a record (docs/analyze-receipt.md).
+SELECTION_AUTHORITATIVE = "authoritative"
 #: A scoped phase that failed with one of these in its tail failed because of
 #: the scope (every collected test deselected in one pytest call, an argsfile
 #: or option that pytest does not know), so the phase runs again unscoped and
@@ -1124,13 +1128,20 @@ def run_reported_test_phase(
     record: dict[str, object],
     *,
     budget_scoped_only: bool = False,
+    full_argv: list[str] | None = None,
 ) -> None:
     """:func:`run_test_phase` under :func:`run_reported_phase`; ``record`` (the
     scope decision and the phase's outcome) is written as the scope record."""
 
     def run() -> None:
         run_test_phase(
-            phase, argv, workspace, budget, scope, budget_scoped_only=budget_scoped_only
+            phase,
+            argv,
+            workspace,
+            budget,
+            scope,
+            budget_scoped_only=budget_scoped_only,
+            full_argv=full_argv,
         )
 
     try:
@@ -1393,6 +1404,10 @@ def plan_test_scope(
         return "full", ""
     _summary(f"pr-test-scope: {effect}")
     record["action"] = action
+    if action in ("scoped", "none"):
+        # CCVC L3: the scope tool's selection is the test set (positional in the
+        # argsfile), so the receipt may hold the run to it.
+        record["selection"] = SELECTION_AUTHORITATIVE
     if action == "scoped":
         existing = environ.get(TEST_SCOPE_ENV, "").strip()
         option = f"@{decision['argsfile']}"
@@ -1432,6 +1447,7 @@ def run_test_phase(
     scope: tuple[str, str],
     *,
     budget_scoped_only: bool = False,
+    full_argv: list[str] | None = None,
 ) -> None:
     """The final test phase, scoped when ``scope`` says so.
 
@@ -1443,15 +1459,26 @@ def run_test_phase(
     With ``budget_scoped_only`` (a repository Core has ``on``, CI-LAT-2) the
     budget bounds the scoped run alone; a full phase, and the unscoped rerun
     after a misfire, run without it, so a fallback never times out.
+
+    ``full_argv`` is what a full phase runs (CCVC L3 fail-safe): on a scoped
+    event in a repository Core has ``on``, :func:`full_suite_argv` makes it the
+    facade's whole suite, never the consumer's bounded catalog. It defaults to
+    ``argv``.
     """
 
     full_budget = None if budget_scoped_only else budget
+    full = argv if full_argv is None else full_argv
     action, addopts = scope
     if action == "none":
         print(f"phase {phase} skipped: scope: no affected tests", flush=True)
         return
     if action != "scoped":
-        run_phase(phase, argv, workspace, budget=full_budget)
+        if full != argv:
+            print(
+                "+ " + " ".join(full) + " (scope fail-safe: the whole suite)",
+                flush=True,
+            )
+        run_phase(phase, full, workspace, budget=full_budget)
         return
     try:
         with _phase_environment(TEST_SCOPE_ENV, addopts):
@@ -1463,7 +1490,28 @@ def run_test_phase(
             f"pr-test-scope: the scoped {phase} failed because of the scope; "
             "running the full test phase"
         )
-        run_phase(phase, argv, workspace, budget=full_budget)
+        run_phase(phase, full, workspace, budget=full_budget)
+
+
+def full_suite_argv(facade: str, phase: str, record: dict[str, object]) -> list[str]:
+    """What the final phase runs when it is not scoped (CCVC L3 fail-safe).
+
+    On a ``pull_request`` or ``merge_group`` in a repository Core has ``on``,
+    a make-v2 consumer's ``test-fast`` is its bounded catalog. When the scope
+    cannot be resolved (``full``), or a scoped run misfires, the phase runs the
+    facade's ``test``: the whole suite, never the catalog alone. Every other
+    case runs the phase itself, exactly as before.
+    """
+
+    event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    if (
+        facade == "make-v2"
+        and phase == FAST_TEST_PHASE
+        and event in TEST_SCOPE_EVENTS
+        and record.get("scope_mode") == "on"
+    ):
+        return ["make", "test"]
+    return ["make", phase]
 
 
 def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) -> None:
@@ -1500,6 +1548,9 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             record = ledger.record(phase)
             if phase == phases[-1]:
                 scope = plan_test_scope(workspace, repository, os.environ, record)
+                full_argv = full_suite_argv(facade, phase, record)
+                if full_argv != argv:
+                    record["full_suite"] = " ".join(full_argv)
                 print("+", " ".join(argv), flush=True)
                 run_reported_test_phase(
                     phase,
@@ -1509,6 +1560,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                     scope,
                     record,
                     budget_scoped_only=scoped_only,
+                    full_argv=full_argv,
                 )
                 continue
             print("+", " ".join(argv), flush=True)

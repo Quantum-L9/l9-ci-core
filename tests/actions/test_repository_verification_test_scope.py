@@ -67,6 +67,7 @@ class ScopeWiringCase(unittest.TestCase):
         self.calls: list[tuple[str, str | None]] = []
         self.budgets: list[tuple[str, int | None]] = []
         self.tool_calls: list[list[str]] = []
+        self.argvs: list[list[str]] = []
         self.decision: dict[str, object] = self.scoped()
         self.failures: list[Exception] = []
         environ = {
@@ -119,6 +120,7 @@ class ScopeWiringCase(unittest.TestCase):
 
     def fake_phase(self, phase, argv, workspace, budget=None) -> None:
         self.calls.append((phase, os.environ.get("PYTEST_ADDOPTS")))
+        self.argvs.append(list(argv))
         self.budgets.append((phase, budget))
         if self.failures and phase == argv[-1] and phase.startswith("test"):
             raise self.failures.pop(0)
@@ -142,6 +144,71 @@ class ScopeWiringCase(unittest.TestCase):
 
     def summary_text(self) -> str:
         return self.summary.read_text(encoding="utf-8")
+
+
+class FullSuiteFailSafeTests(ScopeWiringCase):
+    """CCVC L3: a scoped event the scope cannot resolve runs the whole suite
+    (the facade's ``test``), never the consumer's bounded catalog; a resolved
+    scope is the authoritative selection and its record says so."""
+
+    def scope_record(self) -> dict[str, object]:
+        path = self.temp / runner.ANALYZE_REPORT_DIR / runner.SCOPE_RECORD_FILE
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_a_scoped_run_is_the_catalog_target_and_authoritative(self) -> None:
+        self.run_v2()
+        self.assertEqual(["make", "test-fast"], self.argvs[-1])
+        record = self.scope_record()
+        self.assertEqual("authoritative", record["selection"])
+        self.assertEqual("make test", record["full_suite"])
+
+    def test_no_affected_test_is_an_authoritative_empty_selection(self) -> None:
+        self.decision = dict(self.scoped(), mode="none", selected=[], argsfile="")
+        self.run_v2()
+        self.assertEqual("authoritative", self.scope_record()["selection"])
+
+    def test_an_unresolvable_scope_runs_the_whole_suite(self) -> None:
+        for decision in (
+            {"mode": "full", "reason": "a change to uv.lock can change every test"},
+            OSError("no python"),
+        ):
+            with self.subTest(decision=decision):
+                self.argvs.clear()
+                self.decision = decision  # type: ignore[assignment]
+                self.run_v2()
+                self.assertEqual(["make", "test"], self.argvs[-1])
+                self.assertEqual("test-fast", self.calls[-1][0])
+                record = self.scope_record()
+                self.assertEqual("full", record["action"])
+                self.assertNotIn("selection", record)
+
+    def test_a_scope_misfire_reruns_the_whole_suite(self) -> None:
+        self.failures = [
+            runner.PhaseError(
+                "test-fast", ["make", "test-fast"], 2, ["3 deselected in 0.10s\n"]
+            )
+        ]
+        self.run_v2()
+        self.assertEqual([["make", "test-fast"], ["make", "test"]], self.argvs[-2:])
+
+    def test_shadow_off_and_unscoped_events_keep_the_phase(self) -> None:
+        for mode in ("shadow", "off"):
+            with self.subTest(mode=mode):
+                self.set_policy(mode)
+                self.decision = {"mode": "full", "reason": "doubt"}
+                self.argvs.clear()
+                self.run_v2()
+                self.assertEqual(["make", "test-fast"], self.argvs[-1])
+        self.set_policy("on")
+        os.environ["GITHUB_EVENT_NAME"] = "push"
+        self.argvs.clear()
+        self.run_v2()
+        self.assertEqual(["make", "test-fast"], self.argvs[-1])
+
+    def test_make_v1_has_only_its_whole_suite(self) -> None:
+        self.decision = {"mode": "full", "reason": "doubt"}
+        self.run_v2("make-v1")
+        self.assertEqual(["make", "test"], self.argvs[-1])
 
 
 class ScopeAppliedTests(ScopeWiringCase):
