@@ -36,6 +36,9 @@ from l9_settings.errors import SettingsRefused  # noqa: E402
 from l9_settings.transport import Response  # noqa: E402
 
 OWNER = "Quantum-L9"
+# Live change time older than every fixture observed.at: the real API always
+# returns updated_at on the repository, a ruleset and an environment.
+LIVE_UPDATED_AT = "2026-11-19T12:00:00Z"
 API = "https://api.github.test"
 SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -123,6 +126,7 @@ class FakeGitHub:
                 200,
                 {
                     "visibility": "private",
+                    "updated_at": LIVE_UPDATED_AT,
                     "allow_merge_commit": False,
                     "allow_squash_merge": True,
                 },
@@ -146,6 +150,7 @@ class FakeGitHub:
                 200,
                 {
                     "name": "deploy",
+                    "updated_at": LIVE_UPDATED_AT,
                     "protection_rules": [],
                     "deployment_branch_policy": {
                         "protected_branches": False,
@@ -170,6 +175,7 @@ class FakeGitHub:
                 {
                     **copy.deepcopy(RULESET),
                     "id": 11,
+                    "updated_at": LIVE_UPDATED_AT,
                     "rules": [
                         {"type": "deletion"},
                         {
@@ -269,6 +275,7 @@ class EngineTests(unittest.TestCase):
             200,
             {
                 "visibility": "public",
+                "updated_at": LIVE_UPDATED_AT,
                 "allow_merge_commit": False,
                 "allow_squash_merge": True,
             },
@@ -285,6 +292,7 @@ class EngineTests(unittest.TestCase):
             200,
             {
                 "visibility": "public",
+                "updated_at": LIVE_UPDATED_AT,
                 "allow_merge_commit": False,
                 "allow_squash_merge": True,
             },
@@ -635,13 +643,213 @@ class DeclarationAndCliTests(unittest.TestCase):
         self.assertEqual(2, self.cli("apply", github=github)[0])
         self.assertEqual([], github.writes())
 
+    @staticmethod
+    def drifted() -> FakeGitHub:
+        """Live main-protection gained a merge_queue rule after observed.at."""
+        github = FakeGitHub()
+        key = ("GET", f"{github.base}/rulesets/11")
+        _, detail = github.state[key]
+        rules = [
+            *copy.deepcopy(detail["rules"]),
+            {"type": "merge_queue", "parameters": {"merge_method": "MERGE"}},
+        ]
+        github.state[key] = (
+            200,
+            {**detail, "rules": rules, "updated_at": "2026-12-07T10:00:00Z"},
+        )
+        return github
+
+    def test_dry_run_plan_prints_drift_and_exits_refused(self) -> None:
+        github = self.drifted()
+        code, text = self.cli("plan", github=github)
+        self.assertEqual(1, code)
+        self.assertIn("### Drift", text)
+        self.assertIn("rulesets[main-protection]", text)
+        self.assertEqual([], github.writes())
+
+    def test_apply_refuses_drift_without_writing(self) -> None:
+        github = self.drifted()
+        code, text = self.cli("apply", github=github)
+        self.assertEqual(1, code)
+        self.assertNotIn("applied ~", text)
+        self.assertEqual([], github.writes())
+
     def test_plan_json_out(self) -> None:
         out = pathlib.Path(self._tmp.name) / "plan.json"
         self.assertEqual(0, self.cli("plan", "--out", str(out))[0])
         self.assertEqual(
-            {"changes": [], "notes": [], "unreadable": [], "unappliable": []},
+            {
+                "changes": [],
+                "notes": [],
+                "unreadable": [],
+                "unappliable": [],
+                "drift": [],
+                "refused": [],
+            },
             json.loads(out.read_text()),
         )
+
+
+class DriftGuardTests(unittest.TestCase):
+    """Fail closed when live state changed after the declaration was observed.
+
+    Regression for settings-apply run 48732281055 (2026-12-11T06:56Z): a
+    declaration observed 2026-11-20 overwrote later live changes (visibility,
+    auto-merge, a merge-queue rule) on Quantum-L9/Cursor-Governance.
+    """
+
+    OBSERVED = "2026-11-20T00:00:00Z"
+    LATER = "2026-12-07T10:00:00.123Z"
+
+    def setUp(self) -> None:
+        self.github = FakeGitHub()
+        self.api = Api(self.github, API)
+
+    def plan(self, document: dict[str, Any]):
+        return plan_settings(self.api, OWNER, {"svc": document})
+
+    def live_repo(self, **fields: Any) -> None:
+        _, repo = self.github.state[("GET", self.github.base)]
+        self.github.state[("GET", self.github.base)] = (200, {**repo, **fields})
+
+    def live_ruleset(self, **fields: Any) -> None:
+        key = ("GET", f"{self.github.base}/rulesets/11")
+        _, detail = self.github.state[key]
+        self.github.state[key] = (200, {**detail, **fields})
+
+    def stale_queue_overwrite(self) -> None:
+        """Live gained a merge_queue rule after observation; the declaration lacks it."""
+        _, detail = self.github.state[("GET", f"{self.github.base}/rulesets/11")]
+        rules = [
+            *copy.deepcopy(detail["rules"]),
+            {"type": "merge_queue", "parameters": {"merge_method": "MERGE"}},
+        ]
+        self.live_ruleset(rules=rules, updated_at=self.LATER)
+
+    def test_stale_ruleset_overwrite_is_refused_and_never_written(self) -> None:
+        self.stale_queue_overwrite()
+        plan = self.plan(declared())
+        self.assertEqual([], plan.changes)
+        self.assertEqual(
+            ["rulesets[main-protection]"], [c.setting for c in plan.refused]
+        )
+        self.assertEqual(1, len(plan.drift))
+        self.assertIn(self.LATER, plan.drift[0])
+        self.assertIn(self.OBSERVED, plan.drift[0])
+        self.assertEqual([], apply_plan(self.api, plan))
+        self.assertEqual([], self.github.writes())
+
+    def test_stale_visibility_and_merge_overwrite_is_refused(self) -> None:
+        # The 06:56Z shape: live went public with auto-merge after observation.
+        self.live_repo(
+            visibility="public", allow_merge_commit=True, updated_at=self.LATER
+        )
+        plan = self.plan(declared())
+        self.assertEqual([], plan.changes)
+        self.assertEqual(
+            ["actions.access_level", "merge.allow_merge_commit", "visibility"],
+            sorted(c.setting for c in plan.refused),
+        )
+        self.assertEqual([], apply_plan(self.api, plan))
+        self.assertEqual([], self.github.writes())
+
+    def test_drift_refuses_the_whole_repository(self) -> None:
+        # One drifted object withholds every write to that repository,
+        # including settings that are not themselves drift-checkable.
+        self.stale_queue_overwrite()
+        document = declared(merge={"allow_merge_commit": True})
+        document["actions"]["default_workflow_permissions"] = "write"
+        plan = self.plan(document)
+        self.assertEqual([], plan.changes)
+        self.assertEqual(
+            {
+                "rulesets[main-protection]",
+                "merge.allow_merge_commit",
+                "actions.workflow_permissions",
+            },
+            {c.setting for c in plan.refused},
+        )
+        apply_plan(self.api, plan)
+        self.assertEqual([], self.github.writes())
+
+    def test_matching_declaration_applies(self) -> None:
+        # Re-observed after the live change: the declaration is current and writes.
+        self.live_repo(updated_at=self.LATER)
+        self.stale_queue_overwrite()
+        document = declared(
+            visibility="internal",
+            observed={"at": "2026-12-11T20:00:00Z", "method": "fixture"},
+        )
+        plan = self.plan(document)
+        self.assertEqual([], plan.drift)
+        self.assertEqual(
+            ["visibility", "rulesets[main-protection]"],
+            [c.setting for c in plan.changes],
+        )
+        self.assertEqual([], apply_plan(self.api, plan))
+        self.assertEqual(
+            [
+                ("PATCH", self.github.base),
+                ("PUT", f"{self.github.base}/rulesets/11"),
+            ],
+            [(m, p) for m, p, _ in self.github.writes()],
+        )
+
+    def test_live_change_at_observed_instant_is_not_drift(self) -> None:
+        self.live_repo(updated_at=self.OBSERVED)
+        plan = self.plan(declared(visibility="internal"))
+        self.assertEqual([], plan.drift)
+        self.assertEqual(["visibility"], [c.setting for c in plan.changes])
+
+    def test_unknown_is_never_written_even_when_live_changed(self) -> None:
+        self.live_repo(visibility="public", updated_at=self.LATER)
+        self.stale_queue_overwrite()
+        plan = self.plan(
+            declared(
+                visibility="UNKNOWN",
+                merge="UNKNOWN",
+                actions="UNKNOWN",
+                environments="UNKNOWN",
+                rulesets="UNKNOWN",
+            )
+        )
+        self.assertEqual([], plan.changes)
+        self.assertEqual([], plan.refused)
+        self.assertEqual([], plan.drift)
+        apply_plan(self.api, plan)
+        self.assertEqual([], self.github.writes())
+
+    def test_missing_live_change_time_fails_closed(self) -> None:
+        _, repo = self.github.state[("GET", self.github.base)]
+        del repo["updated_at"]
+        plan = self.plan(declared(visibility="internal"))
+        self.assertEqual([], plan.changes)
+        self.assertTrue(any("missing or unparseable" in d for d in plan.drift))
+
+    def test_unparseable_observed_at_fails_closed(self) -> None:
+        document = declared(
+            visibility="internal", observed={"at": "yesterday", "method": "x"}
+        )
+        plan = self.plan(document)
+        self.assertEqual([], plan.changes)
+        self.assertTrue(any("observed.at" in d for d in plan.drift))
+
+    def test_environment_changed_after_observation_is_drift(self) -> None:
+        key = ("GET", f"{self.github.base}/environments/deploy")
+        _, env = self.github.state[key]
+        self.github.state[key] = (200, {**env, "updated_at": self.LATER})
+        document = declared()
+        document["environments"][0]["wait_timer"] = 5
+        plan = self.plan(document)
+        self.assertEqual([], plan.changes)
+        self.assertEqual(["environments[deploy]"], [c.setting for c in plan.refused])
+
+    def test_creating_a_missing_ruleset_is_not_drift(self) -> None:
+        self.live_repo(updated_at=self.LATER)
+        extra = {**copy.deepcopy(RULESET), "name": "tags"}
+        plan = self.plan(declared(rulesets=[copy.deepcopy(RULESET), extra]))
+        self.assertEqual([], plan.drift)
+        self.assertEqual(["rulesets[tags]"], [c.setting for c in plan.changes])
 
 
 if __name__ == "__main__":
