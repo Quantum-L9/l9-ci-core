@@ -44,8 +44,8 @@ jobs:
       - name: Install lint tools
         run: |
           set -euo pipefail
-          python -m pip install --upgrade --only-binary :all: pip
-          pip install --only-binary :all: -r requirements-ci.txt
+          python -m pip install --require-hashes --only-binary :all: -r requirements-pip-locked.txt
+          pip install --require-hashes --only-binary :all: -r requirements-ci-locked.txt
           pip install --only-binary :all: -r requirements-repo-runtime.txt
       # Resolve through the interpreter, not PATH, and assert what it resolved
       # before any gate runs — the same resolution `Repo.mk`'s `repo-check`
@@ -99,8 +99,8 @@ jobs:
       - name: Install test dependencies
         run: |
           set -euo pipefail
-          python -m pip install --upgrade --only-binary :all: pip
-          pip install --only-binary :all: -r requirements-ci.txt
+          python -m pip install --require-hashes --only-binary :all: -r requirements-pip-locked.txt
+          pip install --require-hashes --only-binary :all: -r requirements-ci-locked.txt
           pip install --only-binary :all: -r requirements-repo-runtime.txt
           pip install --require-hashes --only-binary :all: -r requirements-coverage.txt
       # Explicit census modules. An empty list must not fall through to

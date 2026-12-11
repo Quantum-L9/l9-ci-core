@@ -782,7 +782,9 @@ class AutomaticWorkflowTests(unittest.TestCase):
         self.assertEqual("3.12.14", setup["with"]["python-version"])
         install = self.step("Install Core-pinned contract reader")
         command = " ".join(str(install["run"]).split())
-        self.assertIn("--requirement requirements-ci.txt", command)
+        # The hash-locked closure of requirements-ci.txt (githubactions:S8544).
+        self.assertIn("--require-hashes", command)
+        self.assertIn("--requirement requirements-ci-locked.txt", command)
         self.assertIn("--only-binary :all:", command)
         self.assertNotRegex(command, r"\bPyYAML(?:==|\s|$)")
 

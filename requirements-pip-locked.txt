@@ -1,0 +1,14 @@
+# Hash-locked pip for Core's own workflows, replacing an unpinned
+# `pip install --upgrade pip` (SonarCloud githubactions:S8544). The version is
+# Core's pip pin (.github/actions/install-consumer-ci/requirements-consumer-ci.txt);
+# tests/workflows/test_self_ci_hash_locks.py asserts the two agree.
+#
+# Regenerate with Core's pinned uv (install-consumer-ci requirements: uv) from
+# a one-line input `pip==<pin>`:
+#   uvx --from uv==0.13.8 uv pip compile <input> --generate-hashes \
+#     --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+#     --only-binary :all: --no-header --no-annotate -o <tmp>
+# then prepend this header.
+pip==26.2.1 \
+    --hash=sha256:71138adf1f4ca900cdb7d289c21b7494329f2332b6d85f0e1c42108c0384ed3e \
+    --hash=sha256:f6ad667e89a1fe78046c8f13232b247200f5258d7828f3f7883d660878e0813f
