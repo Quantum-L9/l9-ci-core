@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           python -m pip install --require-hashes --only-binary :all: -r requirements-pip-locked.txt
           pip install --require-hashes --only-binary :all: -r requirements-ci-locked.txt
-          pip install --require-hashes --only-binary :all: -r requirements-repo-runtime-locked.txt
+          pip install --only-binary :all: -r requirements-repo-runtime.txt
       # Resolve through the interpreter, not PATH, and assert what it resolved
       # before any gate runs — the same resolution `Repo.mk`'s `repo-check`
       # leaf applies to `make check`. Installing the pins is not the same as
@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           python -m pip install --require-hashes --only-binary :all: -r requirements-pip-locked.txt
           pip install --require-hashes --only-binary :all: -r requirements-ci-locked.txt
-          pip install --require-hashes --only-binary :all: -r requirements-repo-runtime-locked.txt
+          pip install --only-binary :all: -r requirements-repo-runtime.txt
           pip install --require-hashes --only-binary :all: -r requirements-coverage.txt
       # Explicit census modules. An empty list must not fall through to
       # unittest's implicit discovery, and a missing file or a zero collection

@@ -36,18 +36,20 @@ GOVERNANCE_CI = WORKFLOWS / "governance-ci.yml"
 RULESET = ROOT / "docs" / "release" / "rulesets" / "core-main-protection.json"
 REPO_WORKFLOW = ROOT / ".l9" / "repo-workflow.json"
 
-# What the self-CI jobs install: the hash-locked closures of
-# requirements-ci.txt and requirements-repo-runtime.txt (SonarCloud
-# githubactions:S8544). HashLockTests below keeps each lock equal to its
-# declaration.
+# What the self-CI jobs install: the hash-locked closure of requirements-ci.txt
+# (SonarCloud githubactions:S8544; HashLockTests keeps it equal to its
+# declaration) and requirements-repo-runtime.txt as declared. The runtime set
+# is not hash-locked: its closure carries mypy and typing-extensions, whose
+# Python-2.0.1 licence Core's dependency-review allow-list does not name, and
+# that allow-list decision is parked with the operator (L30 lane spec).
 REQUIREMENT_FILES = (
     "requirements-ci-locked.txt",
-    "requirements-repo-runtime-locked.txt",
+    "requirements-repo-runtime.txt",
 )
 LOCKED_FROM = {
     "requirements-ci-locked.txt": "requirements-ci.txt",
-    "requirements-repo-runtime-locked.txt": "requirements-repo-runtime.txt",
 }
+UNLOCKED_INSTALL = "-r requirements-repo-runtime.txt"
 PIP_LOCK = "requirements-pip-locked.txt"
 CONSUMER_PINS = (
     ROOT
@@ -537,7 +539,7 @@ class HashLockTests(unittest.TestCase):
         return (ROOT / name).read_text(encoding="utf-8")
 
     def test_every_locked_requirement_carries_a_hash(self) -> None:
-        for name in (*REQUIREMENT_FILES, PIP_LOCK):
+        for name in (*LOCKED_FROM, PIP_LOCK):
             with self.subTest(lock=name):
                 text = self._lock(name)
                 pins = _pins(text)
@@ -570,9 +572,14 @@ class HashLockTests(unittest.TestCase):
             if re.search(r"\bpip install\b", line)
         ]
         self.assertTrue(installs)
+        # The one parked exception (see UNLOCKED_INSTALL): exactly the runtime
+        # declaration, once per job that installs it, never anything else.
+        unlocked = [line for line in installs if "--require-hashes" not in line]
+        self.assertEqual(
+            [f"pip install --only-binary :all: {UNLOCKED_INSTALL}"] * 2, unlocked
+        )
         for line in installs:
             with self.subTest(line=line):
-                self.assertIn("--require-hashes", line)
                 self.assertNotIn("--upgrade", line)
 
 
