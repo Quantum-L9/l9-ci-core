@@ -1255,29 +1255,34 @@ class CoupledContractModelTests(unittest.TestCase):
         }
         for keys, missing in cases.items():
             with self.subTest(omitted=keys):
+                declared = _coupled_without(*keys)
                 with self.assertRaises(model.BindingsInvalid) as caught:
-                    model.parse(_coupled_without(*keys))
+                    model.parse(declared)
                 self.assertIn(f"(missing {missing})", str(caught.exception))
                 self.assertIn("not a lock", str(caught.exception))
 
     def test_a_contract_refresh_must_name_the_package_it_moves(self) -> None:
+        declared = _coupled_document(refresh="python3 rebind.py {version}")
         with self.assertRaises(model.BindingsInvalid) as caught:
-            model.parse(_coupled_document(refresh="python3 rebind.py {version}"))
+            model.parse(declared)
         self.assertIn("refresh: must name {package}", str(caught.exception))
 
     def test_a_coupled_contract_still_refuses_a_target(self) -> None:
+        declared = _coupled_document(environment="production")
         with self.assertRaises(model.BindingsInvalid) as caught:
-            model.parse(_coupled_document(environment="production"))
+            model.parse(declared)
         self.assertIn("not a lock or target", str(caught.exception))
 
     def test_a_coupled_contract_is_still_never_auto_merged(self) -> None:
+        declared = _coupled_document(policy={"auto_merge": True})
         with self.assertRaises(model.BindingsInvalid) as caught:
-            model.parse(_coupled_document(policy={"auto_merge": True}))
+            model.parse(declared)
         self.assertIn("never auto-merged", str(caught.exception))
 
     def test_a_coupled_contract_still_requires_its_proof(self) -> None:
+        declared = _coupled_without("proof")
         with self.assertRaises(model.BindingsInvalid) as caught:
-            model.parse(_coupled_without("proof"))
+            model.parse(declared)
         self.assertIn("requires file, fields and proof", str(caught.exception))
 
 
@@ -1305,9 +1310,10 @@ class CoupledContractSchemaTests(unittest.TestCase):
     def test_a_partial_triple_fails_the_schema_and_the_loader(self) -> None:
         for keys in (("package", "refresh"), ("lock",), ("refresh",)):
             with self.subTest(omitted=keys):
-                self.assertNotEqual(self.errors(_coupled_without(*keys)), [])
+                declared = _coupled_without(*keys)
+                self.assertNotEqual(self.errors(declared), [])
                 with self.assertRaises(model.BindingsInvalid):
-                    model.parse(_coupled_without(*keys))
+                    model.parse(declared)
 
     def test_a_deployed_binding_still_may_not_declare_a_refresh(self) -> None:
         declared = {
