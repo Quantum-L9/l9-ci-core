@@ -22,6 +22,7 @@ CTO directive (refines the brief per master `M-ANS-CI-33`): define the `l9.deplo
 | Optional `environment` | Narrows event selection only | A staging deploy event must not select a binding that follows production readiness. |
 | Event schema location | `.l9/deployed-event.schema.json` | Core's `l9.*` contracts live in `.l9/*.schema.json` (no `schemas/` directory exists). |
 | Event entry point | `plan|converge --event <file>`, `converge(..., event=)` | Same resolver as the scheduled path; the webhook form (`action`) is accepted so `$GITHUB_EVENT_PATH` passes unchanged. |
+| Docs | `docs/CONVERGENCE.md` (the bindings doc `binding-converge.yml` already cites, absent until now); no `AGENTS.md` section | The brief asks for the bindings doc or the AGENTS.md section; an AGENTS.md tail append textually conflicts with open PR #551's append (publish overlap gate), and the doc is the single place bindings are documented. |
 | Tests | appended to `tests/bindings/test_converge_git.py` | Reuses its real-git fixtures and is already in the self-CI census. |
 
 Out of lane: the Cursor-Governance consumer declaration, the template trigger on Memory deploy, the l9-deploy sender, l9-graphiti-memory, l9-repo-template.

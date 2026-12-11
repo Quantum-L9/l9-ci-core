@@ -2837,26 +2837,3 @@ admitted. It is the second of the two promotion steps (§43, §57).
   second with the default's fields).
 - **Rollback:** set `default.revision` back to `7de738e9`, move its entry
   first, and run `tools/render_sdk_pins.py`, in one PR.
-
-## 71. Bindings may follow the deployed version (2026-12-11) — CIA-BIND-FOLLOW-DEPLOYED
-
-A consumer binding in `.l9/bindings.yaml` may declare
-`version_source: {kind: deployed-readiness, url, field[, environment]}`. Its
-target is then the version the producer's HTTPS readiness endpoint reports,
-resolved to exactly the published tag `v<version>` in the channel, instead of
-the channel's newest release. Everything after resolution is the existing
-library / contract path (refresh, coupled lock read-back, field rewrite,
-`l9/binding/<id>/<version>` pull request).
-
-- **Fail closed.** An unreachable endpoint, a missing or non-version field, or
-  no matching release is a `blocked` verdict and no pull request; there is no
-  fallback to the channel head.
-- **Not the `deployed` class.** That class dispatches a release to l9-deploy;
-  it refuses `version_source`.
-- **Event.** `l9.deployed.v1` (`.l9/deployed-event.schema.json`), sent by
-  l9-deploy after its post-deploy readiness check, is accepted by
-  `plan|converge --event <file>`: only the bindings following that repository
-  (and declared environment) run, and each must read the event's version from
-  its own endpoint. The scheduled run stays the fallback with the same
-  resolver.
-- **Docs:** `docs/CONVERGENCE.md`. **Tests:** `tests/bindings/test_converge_git.py`.
