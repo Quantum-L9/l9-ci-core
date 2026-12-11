@@ -805,5 +805,117 @@ class DeployedConvergeTests(unittest.TestCase):
         self.assertIn("HTTP 403", verdicts[0].detail)
 
 
+# A uv ``git`` source pins a commit, not a version (BIND-CONVERGE). SDK main at
+# 65bb58a4 already declared 2.1.0 before v2.1.0 was tagged at 2b5e8bd8; a
+# version comparison called the pre-release commit converged, so no pull
+# request ever moved l9-ci-debt-intelligence or l9-ci-debt-lsp to the release.
+PRE_RELEASE = "65bb58a4314fcf21314c5965bb13744c6ea740e0"
+RELEASE = "2b5e8bd81ca849080450f207ce465b5f2cfb3e7b"
+
+
+def _git_lock(commit: str, version: str = "2.1.0") -> str:
+    return (
+        "version = 1\n\n[[package]]\n"
+        'name = "l9-ci"\n'
+        f'version = "{version}"\n'
+        'source = { git = "https://github.com/Quantum-L9/l9-ci-sdk'
+        f'?rev={commit}#{commit}" }}\n'
+    )
+
+
+class UvGitSourceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = pathlib.Path(tempfile.mkdtemp())
+        self.head = remote.ChannelHead("v2", "v2.1.0", "2.1.0", RELEASE, "8" * 40)
+        self.identity = remote.ReleaseIdentity(
+            "Quantum-L9/l9-ci-sdk",
+            "v2",
+            "v2.1.0",
+            "2.1.0",
+            RELEASE,
+            {},
+            "tag-only",
+            None,
+        )
+        self.binding = model.parse(
+            {
+                "schema": "l9.bindings/v1",
+                "consumer": "Quantum-L9/l9-ci-debt-lsp",
+                "bindings": [
+                    {
+                        "id": "ci-sdk",
+                        "producer": "Quantum-L9/l9-ci-sdk",
+                        "channel": "v2",
+                        "class": "library",
+                        "lock": "uv.lock",
+                        "package": "l9-ci",
+                        "refresh": "uv lock --upgrade-package {package}",
+                    }
+                ],
+            }
+        ).bindings[0]
+
+    def _write(self, text: str) -> None:
+        (self.directory / "uv.lock").write_text(text, encoding="utf-8")
+
+    def _evaluate(self) -> converge.Verdict:
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.identity),
+        ):
+            return converge.evaluate(self.binding, self.directory, None)
+
+    def test_a_git_source_is_read_as_the_commit_it_resolved_to(self) -> None:
+        self._write(_git_lock(PRE_RELEASE))
+        self.assertEqual(locks.pinned(self.directory, "uv.lock", "l9_ci"), PRE_RELEASE)
+
+    def test_a_tag_following_git_source_is_read_as_its_commit(self) -> None:
+        self._write(
+            '[[package]]\nname = "constellation-node-sdk"\nversion = "1.3.4"\n'
+            'source = { git = "https://github.com/Quantum-L9/Gate_SDK.git'
+            '?tag=v1#5c1cfc2049b7d8d762d6a08289b465929d6f732e" }\n'
+        )
+        self.assertEqual(
+            locks.pinned(self.directory, "uv.lock", "constellation-node-sdk"),
+            "5c1cfc2049b7d8d762d6a08289b465929d6f732e",
+        )
+
+    def test_an_index_source_is_still_read_as_its_version(self) -> None:
+        self._write(
+            '[[package]]\nname = "l9-ci"\nversion = "2.1.0"\n'
+            'source = { registry = "https://pypi.org/simple" }\n'
+        )
+        self.assertEqual(locks.pinned(self.directory, "uv.lock", "l9-ci"), "2.1.0")
+
+    def test_a_git_source_without_a_resolved_commit_is_unreadable(self) -> None:
+        self._write(
+            '[[package]]\nname = "l9-ci"\nversion = "2.1.0"\n'
+            'source = { git = "https://github.com/Quantum-L9/l9-ci-sdk?rev=main" }\n'
+        )
+        with self.assertRaises(locks.LockUnreadable) as caught:
+            locks.pinned(self.directory, "uv.lock", "l9-ci")
+        self.assertIn("records no resolved commit", str(caught.exception))
+
+    def test_a_pre_release_commit_declaring_the_version_is_not_converged(self) -> None:
+        self._write(_git_lock(PRE_RELEASE))
+        verdict = self._evaluate()
+        self.assertEqual(verdict.state, converge.DRIFTED)
+        self.assertEqual(verdict.current, PRE_RELEASE)
+        self.assertEqual(verdict.target, "2.1.0")
+
+    def test_the_release_commit_is_converged(self) -> None:
+        self._write(_git_lock(RELEASE))
+        verdict = self._evaluate()
+        self.assertEqual(verdict.state, converge.CONVERGED)
+        self.assertEqual(verdict.current, RELEASE)
+
+    def test_satisfied_compares_a_commit_only_with_the_release_commit(self) -> None:
+        self.assertFalse(converge._satisfied(PRE_RELEASE, self.identity))
+        self.assertTrue(converge._satisfied(RELEASE, self.identity))
+        self.assertTrue(converge._satisfied("2.1.0", self.identity))
+        self.assertFalse(converge._satisfied("2.0.0", self.identity))
+        self.assertFalse(converge._satisfied(None, self.identity))
+
+
 if __name__ == "__main__":
     unittest.main()

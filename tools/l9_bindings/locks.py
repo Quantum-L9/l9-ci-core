@@ -24,6 +24,16 @@ _ARCHIVE = re.compile(
 )
 
 
+# The fragment uv appends to a git source: the full commit the ref resolved to.
+_GIT_COMMIT = re.compile(r"#(?P<commit>[0-9a-f]{40})$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+
+def is_commit(pin: str) -> bool:
+    """Whether a pin read from a lock is a resolved commit rather than a version."""
+    return bool(_COMMIT.match(pin))
+
+
 class LockUnreadable(Exception):
     """The lock exists but its pin cannot be established."""
 
@@ -70,8 +80,30 @@ def _uv(path: pathlib.Path, package: str) -> str | None:
         if isinstance(name, str) and normalise(name) == wanted:
             if not isinstance(version, str):
                 raise LockUnreadable(f"{path} pins {name} without a version")
-            return version
+            commit = _uv_git_commit(entry.get("source"))
+            return commit if commit is not None else version
     return None
+
+
+def _uv_git_commit(source: object) -> str | None:
+    """The commit a uv ``git`` source resolved to, or ``None`` for any other source.
+
+    uv records a git dependency as ``source = { git = "<url>?<ref>#<commit>" }``.
+    For such an entry the commit is the pin and the version is not: a branch or
+    an untagged commit can already declare the next release's version before
+    that release is tagged, so comparing versions would call a pre-release
+    commit converged. An index or path source has no commit, so its version
+    stays the pin.
+    """
+    if not isinstance(source, dict):
+        return None
+    url = source.get("git")
+    if not isinstance(url, str):
+        return None
+    match = _GIT_COMMIT.search(url)
+    if match is None:
+        raise LockUnreadable(f"git source {url!r} records no resolved commit")
+    return match.group("commit")
 
 
 def _npm(path: pathlib.Path, package: str) -> str | None:
