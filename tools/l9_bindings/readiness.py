@@ -167,7 +167,7 @@ def fetch(url: str, deadline: float = TIMEOUT_SECONDS) -> bytes:
             outcome["body"] = _fetch_once(url)
         except ReadinessError as error:
             outcome["error"] = error
-        except Exception as error:  # noqa: BLE001 - reported, never swallowed
+        except Exception as error:  # noqa: BLE001
             outcome["error"] = ReadinessError(f"GET {url} failed: {error}")
 
     started = time.monotonic()
