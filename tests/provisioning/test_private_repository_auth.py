@@ -411,7 +411,7 @@ class CommandLineDestinationTests(unittest.TestCase):
             ),
             unittest.mock.patch.dict(os.environ, {"L9_GITHUB_READ_TOKEN": TOKEN}),
         ):
-            self.assertEqual(0, self.module.main())
+            self.assertEqual(self.module.main(), 0)
             self.assertNotIn("L9_GITHUB_READ_TOKEN", os.environ)
 
     def test_uncontained_composer_prefetch_fails_closed(self) -> None:
@@ -424,7 +424,7 @@ class CommandLineDestinationTests(unittest.TestCase):
             ),
             unittest.mock.patch.dict(os.environ, {"L9_GITHUB_READ_TOKEN": TOKEN}),
         ):
-            self.assertEqual(1, self.module.main())
+            self.assertEqual(self.module.main(), 1)
             self.assertNotIn("L9_GITHUB_READ_TOKEN", os.environ)
 
     def test_contained_snapshot_reaches_the_writer_unchanged(self) -> None:
@@ -438,7 +438,7 @@ class CommandLineDestinationTests(unittest.TestCase):
                     self.module, "snapshot_registry", return_value=0
                 ) as writer,
             ):
-                self.assertEqual(0, self.module.main())
+                self.assertEqual(self.module.main(), 0)
             writer.assert_called_once_with(Path(os.path.realpath(target)))
 
 
@@ -458,10 +458,10 @@ class LockRuntimeOutputTests(unittest.TestCase):
             self.module, "build", side_effect=AssertionError("built")
         ):
             self.assertEqual(
-                2,
                 self.module.main(
                     ["--revision", "a" * 40, "--output", "/usr/l9-lock.txt"]
                 ),
+                2,
             )
 
     def test_output_in_the_temporary_directory_is_written(self) -> None:
@@ -471,10 +471,10 @@ class LockRuntimeOutputTests(unittest.TestCase):
                 self.module, "build", return_value=("0" * 64, "lock\n")
             ):
                 self.assertEqual(
-                    0,
                     self.module.main(["--revision", "a" * 40, "--output", str(output)]),
+                    0,
                 )
-            self.assertEqual("lock\n", output.read_text(encoding="utf-8"))
+            self.assertEqual(output.read_text(encoding="utf-8"), "lock\n")
 
     def test_default_output_is_the_locks_directory(self) -> None:
         locks = (ACTIONS / "provision-sdk" / "locks").resolve()
