@@ -55,8 +55,10 @@ class RunBiomeCheckTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
-        env = dict(os.environ)
+    def _run(
+        self, *args: str, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ, **(extra_env or {}))
         env["GITHUB_WORKSPACE"] = str(self.workspace)
         env["GITHUB_STEP_SUMMARY"] = str(self.summary)
         return subprocess.run(
@@ -186,6 +188,18 @@ class RunBiomeCheckTests(unittest.TestCase):
                 proc = self._run("--mode", "advisory", "--executable", executable)
                 self.assertEqual(3, proc.returncode)
                 self.assertIn("infrastructure failure", proc.stderr)
+
+    def test_executable_outside_the_install_roots_is_refused(self) -> None:
+        """SonarCloud pythonsecurity:S8701: the executable must resolve under
+        $RUNNER_TEMP or the system temporary directory, where install-biome
+        puts it; anything else is refused before it can run."""
+        self._configured()
+        env = {"RUNNER_TEMP": str(self.tmp / "runner-temp")}
+        outside = "/usr/bin/env"  # a real executable outside both roots
+        proc = self._run("--mode", "advisory", "--executable", outside, extra_env=env)
+        self.assertEqual(3, proc.returncode)
+        self.assertIn("infrastructure failure", proc.stderr)
+        self.assertFalse((self.tmp / "argv").exists())
 
     def test_corrupt_executable_is_an_infrastructure_failure(self) -> None:
         self._configured()

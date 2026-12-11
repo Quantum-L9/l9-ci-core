@@ -51,6 +51,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 from typing import NoReturn
 
 SCHEMA = "l9.biome-check/v1"
@@ -119,6 +120,20 @@ def _summary(record: dict[str, object]) -> None:
         stream.write("\n".join(lines) + "\n")
 
 
+def installed_executable(raw: str) -> pathlib.Path | None:
+    """The Biome executable, resolved, when it lies where install-biome puts
+    it: under ``$RUNNER_TEMP`` or the system temporary directory (install.sh's
+    ``mktemp -d`` fallback). The path comes from the command line, so it is
+    normalised (symlinks and ``..`` resolved) before the containment check."""
+
+    resolved = os.path.realpath(raw)
+    roots = [os.environ.get("RUNNER_TEMP", ""), tempfile.gettempdir()]
+    for root in (os.path.realpath(root) for root in roots if root):
+        if os.path.commonpath([root, resolved]) == root and resolved != root:
+            return pathlib.Path(resolved)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run Core's Biome check")
     parser.add_argument("--executable", default="")
@@ -164,13 +179,16 @@ def main(argv: list[str] | None = None) -> int:
         print("run-biome-check: no biome.json/biome.jsonc at the root; not applicable")
         return 0
 
-    executable = pathlib.Path(args.executable)
-    if (
-        not args.executable
-        or not executable.is_absolute()
-        or not executable.is_file()
-        or not os.access(executable, os.X_OK)
-    ):
+    candidate = pathlib.Path(args.executable)
+    executable = (
+        installed_executable(args.executable)
+        if args.executable
+        and candidate.is_absolute()
+        and candidate.is_file()
+        and os.access(candidate, os.X_OK)
+        else None
+    )
+    if executable is None:
         print(
             f"run-biome-check: Biome executable unavailable ({args.executable!r}); "
             "this is a Core infrastructure failure, not a consumer finding",

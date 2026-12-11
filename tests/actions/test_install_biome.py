@@ -196,6 +196,20 @@ class InstallerTests(unittest.TestCase):
             self.trace.read_text(encoding="utf-8"),
         )
 
+    def test_download_refuses_any_protocol_but_https(self) -> None:
+        """SonarCloud shell:S6506: ``-L`` follows redirects, so the download
+        restricts every hop to HTTPS (``--proto =https``) at TLS 1.2+."""
+        digest = self._fake_binary("1.0.0")
+        self._write_lock("1.0.0", digest)
+        (self.core / "toolchain-lock.json").write_text(
+            json.dumps({"biome": "1.0.0"}), encoding="utf-8"
+        )
+        proc = self._run("")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        (invocation,) = self.trace.read_text(encoding="utf-8").splitlines()
+        self.assertIn("--proto =https --tlsv1.2 ", invocation)
+        self.assertIn("https://github.com/biomejs/biome/releases/download/", invocation)
+
 
 class ActionContractTests(unittest.TestCase):
     def test_action_defaults_to_the_lock_and_runs_the_installer(self) -> None:

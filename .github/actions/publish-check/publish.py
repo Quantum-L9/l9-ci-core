@@ -280,11 +280,15 @@ def find_existing_check(
     identity: str,
 ) -> int | None:
     query_base = urllib.parse.urlencode({"filter": "all", "per_page": 100})
+    # head_sha comes from the publication document. It is validated as a full
+    # SHA there; quoting it as one path segment also keeps the request on
+    # this endpoint whatever the document holds (a no-op for a hex SHA).
+    commit = urllib.parse.quote(head_sha, safe="")
     for page in range(1, MAX_CHECK_PAGES + 1):
         result = api_request(
             token,
             "GET",
-            f"https://api.github.com/repos/{repository}/commits/{head_sha}/check-runs"
+            f"https://api.github.com/repos/{repository}/commits/{commit}/check-runs"
             f"?{query_base}&page={page}",
         )
         check_runs = result.get("check_runs")
