@@ -2667,7 +2667,13 @@ jobs:
     # Semgrep's locked toolchain moved with it to central-semgrep.yml
     # (docs/semgrep-runs-nightly.md).
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Measured, not guessed (docs/pr-test-scope.md, amendment 2026-12-11): an
+    # unscoped test phase has no phase budget (run.py run_test_phase), so this
+    # limit is its only bound. Cursor-Governance's full phase measured 24 to
+    # about 32 minutes of job time on identical inputs; 30 cancelled it at 98%.
+    # 45 is the worst observed plus margin.
+    # tests/workflows/test_analyze_timeout.py holds it to that bound.
+    timeout-minutes: 45
     permissions:
       contents: read
     outputs:

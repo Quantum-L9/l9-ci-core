@@ -165,6 +165,21 @@ class ScopeDecisionTests(unittest.TestCase):
         self.assertEqual("full", decision["mode"])
         self.assertIn("config/unread.yaml", decision["reason"])
 
+    def test_governed_non_code_files_no_test_names_run_the_full_suite(self) -> None:
+        # CI-SCOPE-TIMEOUT: the Cursor-Governance #2002 shape. Two skill
+        # manifests and a lane doc outside docs/, none named by a test. The
+        # selection stays the full suite (never fewer tests); the analyze job's
+        # limit is what must fit it (tests/workflows/test_analyze_timeout.py).
+        decision = self.repo.change(
+            {
+                "skills/l9-coding-agent/MANIFEST.md": "# Manifest\n",
+                "skills/l9-coding-agent/MANIFEST.yaml": "name: l9-coding-agent\n",
+                "governance/lanes/CODING-AGENT.md": "# Lane\n",
+            }
+        )
+        self.assertEqual("full", decision["mode"], decision["reason"])
+        self.assertIn("no test names the changed file", decision["reason"])
+
     def test_docs_only_change_affects_no_test(self) -> None:
         decision = self.repo.change({"docs/guide.md": "# Guide\n\nMore.\n"})
         self.assertEqual("none", decision["mode"], decision["reason"])

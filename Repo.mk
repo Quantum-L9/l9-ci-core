@@ -115,6 +115,7 @@ REPO_TEST_MODULES := \
 	tests/tools/test_tool_ownership.py \
 	tests/workflows/test_merge_queue_triggers.py \
 	tests/workflows/test_required_check_name.py \
+	tests/workflows/test_analyze_timeout.py \
 	tests/workflows/test_nightly_apply.py \
 	tests/tools/test_pr_test_scope.py \
 	tests/tools/test_pr_test_scope_collection.py \
