@@ -69,6 +69,12 @@ The whole suite runs (`full`) when any of these holds:
 - a changed `conftest.py`, `pyproject.toml`, `setup.cfg`, `setup.py`,
   `pytest.ini`, `tox.ini`, `uv.lock`, `poetry.lock`, `requirements*.txt`,
   `Makefile`, `Repo.mk`, any `*.mk` or `.python-version`, anywhere;
+- a changed CI workflow (`.github/workflows/**`), or an added test file or any
+  added path inside a `tests`/`test` directory, a rename's new side included:
+  either can change what CI collects. A repository's coverage guards check
+  exactly that, and no import or literal reaches them (L26-SEL-1:
+  Cursor-Governance #1959 added `tests/skills/l9_coding_agent/`, ran a scoped
+  selection without its guards, and failed them on `main`);
 - more than 300 changed paths;
 - a changed non-Python file no test names, other than a `docs/**/*.md`, which
   selects only the tests that name it and nothing by itself;

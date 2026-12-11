@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import sys
 import tarfile
 import unittest
@@ -20,6 +21,7 @@ from l9_release.config import (
     ADAPTER_VERSION_AUTHORITY,
     FIELDS,
     SCHEMA_PATH,
+    VersionPathRefused,
     parse_config,
     refuse_core_repository,
 )
@@ -332,6 +334,126 @@ class SumsTests(unittest.TestCase):
         ):
             with self.subTest(text=bad), self.assertRaises(ReleaseRefused):
                 parse_sums(bad)
+
+
+class VersionPathConfigTests(unittest.TestCase):
+    """Founder decision D1: the nested ``package_dir`` layout."""
+
+    def test_root_layout_is_unchanged(self) -> None:
+        config = parse_config(dict(VALID))
+        self.assertEqual(
+            ("pyproject.toml", "pyproject.toml", "."),
+            (config.version_path, config.version_file, config.package_dir),
+        )
+
+    def test_nested_version_path_is_the_single_authority(self) -> None:
+        config = parse_config(
+            {**VALID, "version_authority": "constellation-gate/pyproject.toml"}
+        )
+        self.assertEqual(
+            (
+                "constellation-gate/pyproject.toml",
+                "pyproject.toml",
+                "constellation-gate",
+            ),
+            (config.version_path, config.version_file, config.package_dir),
+        )
+        node = parse_config(
+            {**VALID, "adapter": "node-npm", "version_authority": "a/b/package.json"}
+        )
+        self.assertEqual("a/b", node.package_dir)
+
+    def test_escaping_paths_are_refused_with_a_typed_reason(self) -> None:
+        for value in (
+            "/pyproject.toml",
+            "../pyproject.toml",
+            "pkg/../pyproject.toml",
+            "pkg/../../outside/pyproject.toml",
+            "./pyproject.toml",
+            "pkg/./pyproject.toml",
+            "pkg//pyproject.toml",
+            "pkg\\pyproject.toml",
+            "pkg/",
+            "",
+            5,
+        ):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(VersionPathRefused) as caught,
+            ):
+                parse_config({**VALID, "version_authority": value})
+            self.assertEqual("not_contained", caught.exception.reason)
+
+    def test_nested_path_must_still_name_the_adapter_file(self) -> None:
+        for value in (
+            "pkg/package.json",
+            "pkg/pyproject.toml.bak",
+            "pkg/setup.cfg",
+            "pyproject.toml/pkg",
+        ):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ReleaseRefused, "reads its version from"),
+            ):
+                parse_config({**VALID, "version_authority": value})
+
+    def test_published_schema_admits_exactly_what_the_validator_admits(self) -> None:
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        field = schema["properties"]["version_authority"]
+        nested = {
+            rule["properties"]["adapter"]["const"]: rule["properties"][
+                "version_authority"
+            ]["pattern"]
+            for rule in schema["anyOf"]
+        }
+
+        def schema_admits(adapter: str, value: str) -> bool:
+            if not re.search(field["pattern"], value):
+                return False
+            if not re.search(nested[adapter], value):
+                return False
+            for rule in schema["allOf"]:
+                condition = rule["if"]["properties"]
+                if condition["adapter"]["const"] == adapter and re.search(
+                    condition["version_authority"]["pattern"], value
+                ):
+                    expected = rule["then"]["properties"]["version_authority"]
+                    if value != expected["const"]:
+                        return False
+            return True
+
+        def validator_admits(adapter: str, value: str) -> bool:
+            try:
+                parse_config({**VALID, "adapter": adapter, "version_authority": value})
+            except ReleaseRefused:
+                return False
+            return True
+
+        for adapter in ADAPTER_VERSION_AUTHORITY:
+            for value in (
+                "pyproject.toml",
+                "package.json",
+                "pkg/pyproject.toml",
+                "pkg/package.json",
+                "a/b/pyproject.toml",
+                "a/b/package.json",
+                "../pyproject.toml",
+                "pkg/../package.json",
+                "./package.json",
+                "pkg/./pyproject.toml",
+                "/pyproject.toml",
+                "pkg//pyproject.toml",
+                "pkg\\pyproject.toml",
+                "..pkg/pyproject.toml",
+                ".hidden/package.json",
+                "pkg/xpyproject.toml",
+                "setup.cfg",
+            ):
+                with self.subTest(adapter=adapter, value=value):
+                    self.assertEqual(
+                        validator_admits(adapter, value),
+                        schema_admits(adapter, value),
+                    )
 
 
 if __name__ == "__main__":

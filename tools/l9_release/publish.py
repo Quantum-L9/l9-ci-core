@@ -21,10 +21,10 @@ from dataclasses import dataclass
 
 from . import gitops
 from .build import BUILD_RECORD, BUILD_RECORD_SCHEMA, SUMS, sha256
-from .config import ReleaseConfig
+from .config import ReleaseConfig, read_release_version
 from .errors import ReleaseRefused
 from .github import GitHubReleases
-from .identity import changelog_section, parse_version, read_version, release_identity
+from .identity import changelog_section, parse_version, release_identity
 from .identity_document import NAME as IDENTITY_NAME
 from .identity_document import encode as encode_identity
 from .identity_document import identity_document
@@ -114,7 +114,7 @@ def release_notes(
         f"{body}\n\n---\n\n### Provenance\n\n"
         f"- Repository: `{repository}`\n"
         f"- Commit: `{commit}`\n"
-        f"- Version: `{version}` from `{config.version_authority}` "
+        f"- Version: `{version}` from `{config.version_path}` "
         f"(CHANGELOG dated {date})\n"
         f"- Build: `{config.adapter}`, two clean rounds byte-identical, "
         f"`SOURCE_DATE_EPOCH={build.record.get('source_date_epoch')}`\n"
@@ -222,10 +222,7 @@ def verify(
     require_identity: bool = False,
 ) -> None:
     commit = gitops.resolve_commit(workspace, commit)
-    version = read_version(
-        config.version_authority,
-        gitops.file_at(workspace, commit, config.version_authority),
-    )
+    version = read_release_version(workspace, config, commit)
     identity = release_identity(version)
     tags = gitops.remote_tags(workspace, remote)
     target = tags.get(identity.exact_tag)
@@ -289,10 +286,8 @@ def verify(
             raise ReleaseRefused(f"declared major tag {identity.major_tag} is absent")
         if major != commit:
             gitops.fetch_commit(workspace, remote, major)
-            at_major = read_version(
-                config.version_authority,
-                gitops.file_at(workspace, major, config.version_authority),
-            )
+            # Refuses (absent_at_ref) when the major predates version_path.
+            at_major = read_release_version(workspace, config, major)
             if parse_version(at_major) < identity.key:
                 raise ReleaseRefused(
                     f"{identity.major_tag} is at {at_major}, behind {version}"

@@ -9,7 +9,12 @@
   "properties": {
     "schema": { "const": "l9.release/v1" },
     "adapter": { "enum": ["python-uv", "node-npm"] },
-    "version_authority": { "enum": ["pyproject.toml", "package.json"] },
+    "version_authority": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:(?!\\.{1,2}/)[^/\\\\]+/)*(?:pyproject\\.toml|package\\.json)$",
+      "description": "The single version authority. The adapter's version file name for the root layout, or a contained repository-relative path ending in that file for a nested package layout (for example 'constellation-gate/pyproject.toml'); the adapter builds from that file's directory. No absolute path, '.', '..', empty component or backslash; a symlink on the path at the ref is refused by the engine."
+    },
     "changelog": {
       "type": "string",
       "minLength": 1,
@@ -22,12 +27,36 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "adapter": { "const": "python-uv" } } },
+      "if": {
+        "properties": {
+          "adapter": { "const": "python-uv" },
+          "version_authority": { "pattern": "^[^/]*$" }
+        }
+      },
       "then": { "properties": { "version_authority": { "const": "pyproject.toml" } } }
     },
     {
-      "if": { "properties": { "adapter": { "const": "node-npm" } } },
+      "if": {
+        "properties": {
+          "adapter": { "const": "node-npm" },
+          "version_authority": { "pattern": "^[^/]*$" }
+        }
+      },
       "then": { "properties": { "version_authority": { "const": "package.json" } } }
+    }
+  ],
+  "anyOf": [
+    {
+      "properties": {
+        "adapter": { "const": "python-uv" },
+        "version_authority": { "pattern": "(?:^|/)pyproject\\.toml$" }
+      }
+    },
+    {
+      "properties": {
+        "adapter": { "const": "node-npm" },
+        "version_authority": { "pattern": "(?:^|/)package\\.json$" }
+      }
     }
   ]
 }

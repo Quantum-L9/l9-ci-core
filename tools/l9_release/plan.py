@@ -18,7 +18,7 @@ import pathlib
 from dataclasses import asdict, dataclass
 
 from . import gitops
-from .config import ReleaseConfig
+from .config import ReleaseConfig, read_release_version
 from .errors import ReleaseRefused
 from .github import GitHubReleases
 from .identity import (
@@ -26,7 +26,6 @@ from .identity import (
     changelog_section,
     exact_tag_version,
     parse_version,
-    read_version,
     release_identity,
 )
 
@@ -187,20 +186,16 @@ def observe(
     remote: str,
     releases: GitHubReleases,
 ) -> Observed:
-    version = read_version(
-        config.version_authority,
-        gitops.file_at(workspace, commit, config.version_authority),
-    )
+    version = read_release_version(workspace, config, commit)
     identity = release_identity(version)
     tags = gitops.remote_tags(workspace, remote)
     major_version: str | None = None
     major_sha = tags.get(identity.major_tag) if config.major_tag else None
     if major_sha is not None and major_sha != commit:
         gitops.fetch_commit(workspace, remote, major_sha)
-        major_version = read_version(
-            config.version_authority,
-            gitops.file_at(workspace, major_sha, config.version_authority),
-        )
+        # Refuses (absent_at_ref) when the major tag predates version_path;
+        # the forward-only proof is never made from another file.
+        major_version = read_release_version(workspace, config, major_sha)
     exact = tags.get(identity.exact_tag)
     release = None
     if exact is None or exact == commit:
