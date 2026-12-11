@@ -334,16 +334,13 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         print(f"lock_semgrep: {error}", file=sys.stderr)
         return 2
-    locks = Path(__file__).resolve().parent / "locks"
-    output = contained_output(
-        arguments.output or str(locks / f"semgrep-{arguments.version}.txt"), locks
+    output = _load_lock_runtime().output_or_refuse(
+        "lock_semgrep",
+        arguments.output,
+        f"semgrep-{arguments.version}.txt",
+        Path(__file__).resolve().parent / "locks",
     )
     if output is None:
-        print(
-            f"lock_semgrep: --output must lie under {locks} or the system "
-            f"temporary directory: {arguments.output!r}",
-            file=sys.stderr,
-        )
         return 2
     context = ssl.create_default_context(cafile=arguments.ca_bundle)
     try:
@@ -363,16 +360,18 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def contained_output(raw: str, locks: Path) -> Path | None:
-    """``raw`` resolved, when it lies under ``locks`` or the system temporary
-    directory; else ``None``. The path comes from the command line, so it is
-    normalised (symlinks and ``..`` resolved) before the containment check."""
-
-    resolved = os.path.realpath(raw)
-    for root in (os.path.realpath(locks), os.path.realpath(tempfile.gettempdir())):
-        if os.path.commonpath([root, resolved]) == root and resolved != root:
-            return Path(resolved)
-    return None
+def _load_lock_runtime():
+    """``provision-sdk/lock_runtime.py``: the one --output containment rule
+    for both operator lock generators (loaded by path, as validate-governance
+    loads resolve-governance)."""
+    path = Path(__file__).resolve().parents[1] / "provision-sdk" / "lock_runtime.py"
+    spec = importlib.util.spec_from_file_location("provision_sdk_lock_runtime", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - shipped in Core
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 if __name__ == "__main__":
