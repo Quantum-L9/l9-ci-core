@@ -55,6 +55,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 import urllib.parse
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -474,11 +475,33 @@ def run(argv: Sequence[str] | None = None, transport: Transport | None = None) -
     return _discover_command(arguments, transport)
 
 
+def _confined(path: pathlib.Path) -> pathlib.Path:
+    """``path`` resolved, refused unless it lies under an allowed directory.
+
+    ``--registry-file`` is a CLI-named file (a test and operator override; the
+    workflow never passes it). It must resolve inside the working directory,
+    the runner's temp directory or the system temp directory; a path that
+    escapes them is refused, never read (the same rule as
+    ``tools/audit_core_toolchain.py`` ``confined``).
+    """
+
+    resolved = pathlib.Path(os.path.realpath(path))
+    roots = [pathlib.Path.cwd(), pathlib.Path(tempfile.gettempdir())]
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if runner_temp:
+        roots.append(pathlib.Path(runner_temp))
+    for root in roots:
+        base = pathlib.Path(os.path.realpath(root))
+        if resolved == base or resolved.is_relative_to(base):
+            return resolved
+    raise ReleaseRefused(f"{path} is outside the working and temp directories")
+
+
 def _read_registry(registry_file: pathlib.Path | None, reader: ModuleType) -> str:
     """The registry text: a given file, else Core's one registry reader."""
 
     if registry_file is not None:
-        return registry_file.read_text(encoding="utf-8")
+        return _confined(registry_file).read_text(encoding="utf-8")
     try:
         return reader.fetch_registry()
     except reader.RegistryError as error:

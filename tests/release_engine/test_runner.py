@@ -563,6 +563,24 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual("unlisted-new", lines["repositories"])
         self.assertEqual("1", lines["count"])
 
+    def test_registry_file_outside_working_and_temp_dirs_is_refused(self) -> None:
+        # Sonar pythonsecurity:S8707 on #544: the CLI-named registry file is
+        # confined, never followed outside the working and temp directories.
+        outside = pathlib.Path("/proc/self/status")
+        argv = ["members", "--owner", OWNER, "--registry-file", str(outside)]
+        with (
+            mock.patch.dict(os.environ, {"RUNNER_TEMP": ""}),
+            mock.patch(
+                "l9_release.runner.tempfile.gettempdir", return_value="/nonexistent-tmp"
+            ),
+            mock.patch(
+                "l9_release.runner.pathlib.Path.cwd",
+                return_value=pathlib.Path("/nonexistent-cwd"),
+            ),
+            self.assertRaisesRegex(ReleaseRefused, "outside the working and temp"),
+        ):
+            run(argv)
+
     def test_member_names_are_validated(self) -> None:
         with self.assertRaises(ReleaseRefused):
             run(
