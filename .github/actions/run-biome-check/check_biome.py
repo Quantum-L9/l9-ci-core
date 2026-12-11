@@ -179,14 +179,16 @@ def main(argv: list[str] | None = None) -> int:
         print("run-biome-check: no biome.json/biome.jsonc at the root; not applicable")
         return 0
 
-    executable = pathlib.Path(args.executable)
-    if (
-        not args.executable
-        or not executable.is_absolute()
-        or not executable.is_file()
-        or not os.access(executable, os.X_OK)
-        or (executable := installed_executable(args.executable)) is None
-    ):
+    candidate = pathlib.Path(args.executable)
+    executable = (
+        installed_executable(args.executable)
+        if args.executable
+        and candidate.is_absolute()
+        and candidate.is_file()
+        and os.access(candidate, os.X_OK)
+        else None
+    )
+    if executable is None:
         print(
             f"run-biome-check: Biome executable unavailable ({args.executable!r}); "
             "this is a Core infrastructure failure, not a consumer finding",
