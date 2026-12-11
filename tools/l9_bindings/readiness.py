@@ -30,7 +30,7 @@ from .model import VersionSource
 
 TIMEOUT_SECONDS = 10
 MAX_BYTES = 1 << 20
-VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+VERSION = re.compile(r"^\d+\.\d+\.\d+$", re.ASCII)
 
 
 class ReadinessError(Exception):
@@ -60,7 +60,7 @@ def fetch(url: str) -> bytes:
         raise ReadinessError(f"GET {url} failed with HTTP {error.code}") from error
     except urllib.error.URLError as error:
         raise ReadinessError(f"GET {url} failed: {error.reason}") from error
-    except (TimeoutError, OSError) as error:
+    except OSError as error:
         raise ReadinessError(f"GET {url} failed: {error}") from error
     if len(body) > MAX_BYTES:
         raise ReadinessError(f"GET {url} returned more than {MAX_BYTES} bytes")

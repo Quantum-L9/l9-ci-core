@@ -1629,11 +1629,10 @@ class ReadinessTests(unittest.TestCase):
             {"package_version": "3.4.7-rc1"},
             {"package_version": "latest"},
         ):
+            body = json.dumps(document).encode()
             with self.subTest(document=document):
                 with self.assertRaises(converge.readiness.ReadinessError):
-                    converge.readiness.version_from(
-                        json.dumps(document).encode(), self.source
-                    )
+                    converge.readiness.version_from(body, self.source)
 
     def test_a_body_that_is_not_json_is_refused(self) -> None:
         with self.assertRaisesRegex(
@@ -1918,8 +1917,21 @@ class DeployedEventTests(unittest.TestCase):
                     converge.events.parse(document)
 
     def test_a_tag_that_is_not_the_version_is_refused(self) -> None:
+        mismatched = self._payload(tag="v3.4.8")
         with self.assertRaisesRegex(converge.events.EventInvalid, "tag"):
-            converge.events.parse(self._payload(tag="v3.4.8"))
+            converge.events.parse(mismatched)
+
+    def test_the_event_is_read_from_a_bounded_stream(self) -> None:
+        self.assertEqual(
+            converge.events.read(io.StringIO(json.dumps(DEPLOYED_EVENT))).version,
+            "3.4.7",
+        )
+        oversized = io.StringIO(" " * (converge.events.MAX_EVENT_BYTES + 1))
+        with self.assertRaisesRegex(converge.events.EventInvalid, "larger than"):
+            converge.events.read(oversized)
+        garbage = io.StringIO("{not json")
+        with self.assertRaisesRegex(converge.events.EventInvalid, "not JSON"):
+            converge.events.read(garbage)
 
     def test_selection_honours_the_declared_environment(self) -> None:
         staging = converge.events.parse(self._payload(environment="c1-staging"))
@@ -1939,42 +1951,42 @@ class FollowDeployedCliTests(Fixture):
     binding = {**COUPLED_BINDING, "version_source": SOURCE}
     files = FollowDeployedConvergeTests.files
 
-    def _main(self, *arguments: str) -> tuple[int, str, str]:
+    def _main(self, *arguments: str, stdin: object = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
+        source = io.StringIO(json.dumps(stdin) if stdin is not None else "")
         with (
             _readyz({"package_version": "3.4.7"}),
             mock.patch.object(remote, "_git", _ls_remote()),
             mock.patch.object(converge, "fetch_identity", side_effect=_identity_of),
+            mock.patch.object(sys, "stdin", source),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
             code = converge.main(["--workspace", str(self.work), *arguments])
         return code, out.getvalue(), err.getvalue()
 
-    def _event_file(self, document: object) -> str:
-        path = self.base / "event.json"
-        path.write_text(json.dumps(document), encoding="utf-8")
-        return str(path)
-
     def test_plan_with_an_event_reports_drift_to_the_deployed_version(self) -> None:
-        code, out, _ = self._main(
-            "plan", "--json", "--event", self._event_file(DEPLOYED_EVENT)
-        )
+        code, out, _ = self._main("plan", "--json", "--event", stdin=DEPLOYED_EVENT)
         self.assertEqual(code, 3)
         [row] = json.loads(out)
         self.assertEqual(
             (row["state"], row["target"], row["tag"]), ("drifted", "3.4.7", "v3.4.7")
         )
 
-    def test_an_invalid_event_file_exits_one(self) -> None:
-        code, _, err = self._main("plan", "--event", self._event_file({"action": "x"}))
+    def test_the_event_flag_takes_no_path(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                converge._parser().parse_args(["plan", "--event", "/etc/passwd"])
+
+    def test_an_invalid_event_exits_one(self) -> None:
+        code, _, err = self._main("plan", "--event", stdin={"action": "x"})
         self.assertEqual(code, 1)
         self.assertIn("event type", err)
 
     def test_an_event_selecting_nothing_says_so_and_exits_zero(self) -> None:
         event = json.loads(json.dumps(DEPLOYED_EVENT))
         event["client_payload"]["repository"] = "Quantum-L9/Constellation.Gate"
-        code, out, _ = self._main("plan", "--event", self._event_file(event))
+        code, out, _ = self._main("plan", "--event", stdin=event)
         self.assertEqual(code, 0)
         self.assertIn("no binding of", out)
 

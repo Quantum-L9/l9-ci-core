@@ -19,19 +19,22 @@ Contract (``.l9/deployed-event.schema.json``)::
                      image_digest: sha256:<64 hex>, environment: <slug>}
 
 ``parse`` accepts the dispatch request body (``event_type``) and the webhook
-GitHub delivers to the receiver (``action``), so a workflow can pass
-``$GITHUB_EVENT_PATH`` unchanged.
+GitHub delivers to the receiver (``action``), so a workflow can pass the event
+unchanged: ``python3 -m tools.l9_bindings converge --event < "$GITHUB_EVENT_PATH"``.
+The CLI reads it from standard input, bounded, and never opens a path it was
+handed: the event is untrusted data, and a file name is not part of it.
 """
 
 from __future__ import annotations
 
 import json
-import pathlib
 import re
 from dataclasses import dataclass
+from typing import IO
 
 from .model import DEPLOYED_READINESS, Binding, Bindings
 
+MAX_EVENT_BYTES = 1 << 20
 EVENT_TYPE = "l9.deployed.v1"
 _PAYLOAD_KEYS = {
     "source_kind",
@@ -42,7 +45,7 @@ _PAYLOAD_KEYS = {
     "environment",
 }
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+_VERSION = re.compile(r"^\d+\.\d+\.\d+$", re.ASCII)
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _ENVIRONMENT = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -110,9 +113,16 @@ def parse(document: object) -> DeployedEvent:
     )
 
 
-def load(path: pathlib.Path) -> DeployedEvent:
+def read(stream: IO[str]) -> DeployedEvent:
+    """Parse one event from a stream (the CLI passes standard input)."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise EventInvalid(f"{path} is not readable JSON: {error}") from error
+        text = stream.read(MAX_EVENT_BYTES + 1)
+    except (OSError, UnicodeDecodeError) as error:
+        raise EventInvalid(f"the event could not be read: {error}") from error
+    if len(text) > MAX_EVENT_BYTES:
+        raise EventInvalid(f"the event is larger than {MAX_EVENT_BYTES} bytes")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise EventInvalid(f"the event is not JSON: {error}") from error
     return parse(document)

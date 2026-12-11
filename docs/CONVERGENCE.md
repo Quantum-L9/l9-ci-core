@@ -100,9 +100,11 @@ passes) with a `repository_dispatch` of type `l9.deployed.v1`. Contract:
 }
 ```
 
-`plan --event <file>` and `converge --event <file>` accept that body, or the
-webhook a receiver gets (`action` in place of `event_type`, so
-`$GITHUB_EVENT_PATH` works unchanged). The engine then acts on exactly the
+`plan --event` and `converge --event` read that body from standard input (at
+most 1 MiB), or the webhook a receiver gets (`action` in place of
+`event_type`), so a workflow runs
+`python3 -m tools.l9_bindings converge --event < "$GITHUB_EVENT_PATH"`. The CLI
+never opens a path it is handed. The engine then acts on exactly the
 bindings whose `deployed-readiness` source follows that repository (and, when
 declared, that environment), and each must find the event's version at its own
 readiness endpoint; a disagreement is `blocked`. An event that selects no
