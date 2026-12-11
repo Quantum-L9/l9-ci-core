@@ -38,17 +38,45 @@ Security Rating A on new code requires every one of them resolved in code.
 
 | PR | Family | Fix |
 |---|---|---|
-| 1 (this one) | shell:S6506 | `curl --proto '=https' --tlsv1.2` on both downloads: `-L` follows redirects, and `--proto` restricts every hop to HTTPS. |
-| 2 | S8707 / S8701 / S7044 | Contain each CLI- or file-derived path, executable and URL at its sink, with the same accepted inputs. |
-| 3 | githubactions:S8544 | Hash-locked installs (`--require-hashes`). Needs new lock files outside the listed paths: CTO-QUESTION. |
-| 4 | pythonsecurity:S2631 | The patterns are regexes by contract (`l9.format-exclude/v1`), so no taint-recognised fix keeps behaviour: CTO-QUESTION. |
+| #540 (this one) | shell:S6506 | `curl --proto '=https' --tlsv1.2` on both downloads: `-L` follows redirects, and `--proto` restricts every hop to HTTPS. |
+| #541 | S8707 / S8701 / S7044 | Command-line paths and the Biome executable are normalised (`os.path.realpath`) and contained in `$RUNNER_TEMP` / the system temporary directory, or in the lock tool's own `locks/`. publish-check quotes the document's `head_sha` as one URL path segment. Every real caller's inputs are still accepted. |
+| #542 | githubactions:S8544 | Core's own workflow installs use `--require-hashes` on hash-locked closures (`requirements-{ci,repo-runtime}-locked.txt`, generated with Core's pinned uv from the unchanged declarations, plus `requirements-pip-locked.txt` at Core's pip pin). The CTO approved widening the write paths to these lock files. |
+| — | pythonsecurity:S2631 | **Parked** (see below). |
 
 `@v2` consumers of `install-consumer-ci` receive the S6506 fix only once the
 stale `v2` tag (`ff4d6c9`) moves. Moving it is parked with the founder
 (RCMT-D6) and is not in this lane's scope.
 
+## Parked: pythonsecurity:S2631 (`tools/l9_repo/stamp.py:350`, CRITICAL)
+
+The CTO parked this for the morning decision packet on 2026-12-11.
+
+- **Flow.** `.l9/format-exclude.json` (`stamp.py:372`) is read into
+  `validate_format_exclude` (`:317`), the patterns are compiled into `combined`
+  (`:347`), and `combined.search(probe)` runs at `:350`.
+- **Why no code fix keeps behaviour.** Each entry is "a valid Python regular
+  expression" by contract (`l9.format-exclude/v1`, docstring `:300-307`;
+  pre-commit consumes it as `exclude`). The validator must execute the pattern
+  to enforce "cannot match every path". Sonar's recognised sanitiser,
+  `re.escape`, would turn every regex into a literal.
+- **Option A: narrow the contract** to a fixed grammar (anchored path
+  prefixes and suffixes, compiled via `re.escape`). This resolves the finding
+  in code, and an org code search on 2026-12-11 found no consumer declaring the
+  file outside Core's own tests. It is still a contract change.
+- **Option B: keep regex semantics** and add a structural ReDoS guard (refuse
+  nested quantifiers; length is already capped at 200). This protects in
+  practice, but the finding stays open and its disposition is the operator's.
+- **Constraints.** No NOSONAR, no Quality Gate change, no configuration change.
+
+## Expected end state
+
+Once #540, #541 and #542 merge, the S6506, S8707, S8701, S7044 and S8544
+families are fixed in code. **The main-branch Security Rating stays D** until
+S2631 is decided, because a single open CRITICAL vulnerability sets the rating
+to D. This lane does not claim Security Rating A.
+
 ## Acceptance
 
 - Sonar PR analysis shows 0 new vulnerabilities for each PR. After the merges,
-  the main analysis shows 0 open new-code vulnerabilities and Security Rating A.
+  the main analysis shows the 17 non-S2631 findings closed.
 - Behaviour is unchanged, as the tests prove; no test is skipped or weakened.
