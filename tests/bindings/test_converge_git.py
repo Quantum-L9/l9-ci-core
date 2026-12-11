@@ -28,13 +28,17 @@ other suite reaches.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import unittest.mock as mock
 import urllib.error
@@ -108,6 +112,7 @@ path.write_text("\\n".join(out) + "\\n")
 
 STALE = """\
 import pathlib
+import socket
 
 # A refresh that runs, exits 0, and leaves the lock on the wrong release.
 path = pathlib.Path("uv.lock")
@@ -1205,6 +1210,7 @@ lock.write_text("\\n".join(out) + "\\n")
 
 COUPLED_STALE = """\
 import pathlib
+import socket
 
 pathlib.Path("uv.lock").write_text(
     'version = 1\\n\\n[[package]]\\nname = "l9-graphite-memory"\\nversion = "1.0.0"\\n'
@@ -1497,6 +1503,7 @@ SOURCE = {"kind": "deployed-readiness", "url": READYZ, "field": "package_version
 COMMIT_347 = "7" * 40
 OBJECT_347 = "a" * 40
 COMMIT_348 = "8" * 40
+COMMIT_346 = "6" * 40
 LS_REMOTE = (
     f"{OBJECT_347}\trefs/tags/v3.4.7\n"
     f"{COMMIT_347}\trefs/tags/v3.4.7^{{}}\n"
@@ -1610,8 +1617,29 @@ class VersionSourceModelTests(unittest.TestCase):
                     model.parse(declared)
 
 
+PUBLIC_ADDRESS = "93.184.215.14"
+
+
+def _resolves_to(*addresses: str):
+    """Stub DNS for the readiness host: ``getaddrinfo`` answers these addresses."""
+
+    def fake(host, port, *args, **kwargs):  # type: ignore[no-untyped-def]
+        family = socket.AF_INET6 if ":" in addresses[0] else socket.AF_INET
+        return [
+            (family, socket.SOCK_STREAM, 6, "", (address, port))
+            for address in addresses
+        ]
+
+    return mock.patch.object(converge.readiness.socket, "getaddrinfo", fake)
+
+
 class ReadinessTests(unittest.TestCase):
     source = model.VersionSource("deployed-readiness", READYZ, "package_version")
+
+    def setUp(self) -> None:
+        patcher = _resolves_to(PUBLIC_ADDRESS)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_the_field_is_read_from_the_readiness_json(self) -> None:
         body = json.dumps({"status": "ready", "package_version": "3.4.7"}).encode()
@@ -1672,6 +1700,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_an_oversized_body_is_refused_and_no_token_is_sent(self) -> None:
         response = mock.MagicMock()
+        response.__enter__.return_value.status = 200
         response.__enter__.return_value.read.return_value = b"x" * (
             converge.readiness.MAX_BYTES + 1
         )
@@ -1685,6 +1714,125 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(
             opener.open.call_args.kwargs["timeout"], converge.readiness.TIMEOUT_SECONDS
         )
+
+
+def _answer(status: int, body: bytes = b'{"package_version": "3.4.7"}'):
+    """An opener whose single response has this final status and body."""
+    response = mock.MagicMock()
+    response.__enter__.return_value.status = status
+    response.__enter__.return_value.read.return_value = body
+    opener = mock.Mock()
+    opener.open.return_value = response
+    return mock.patch.object(converge.readiness, "_opener", return_value=opener)
+
+
+class ReadinessHardeningTests(unittest.TestCase):
+    """CIA-BIND-READINESS-HARDEN: what the readiness read refuses and bounds."""
+
+    source = model.VersionSource("deployed-readiness", READYZ, "package_version")
+
+    def test_hosts_resolving_to_non_public_addresses_are_refused(self) -> None:
+        cases = {
+            "loopback v4": ("127.0.0.1", "loopback"),
+            "private 10/8": ("10.1.2.3", "private"),
+            "link-local metadata": ("169.254.169.254", "link-local"),
+            "loopback v6": ("::1", "loopback"),
+            "unspecified": ("0.0.0.0", "unspecified"),
+            "v4-mapped loopback": ("::ffff:127.0.0.1", "loopback"),
+        }
+        for name, (address, reason) in cases.items():
+            with self.subTest(case=name):
+                opener = mock.Mock()
+                with (
+                    _resolves_to(address),
+                    mock.patch.object(
+                        converge.readiness, "_opener", return_value=opener
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        converge.readiness.ReadinessError, reason
+                    ):
+                        converge.readiness.fetch(READYZ)
+                opener.open.assert_not_called()
+
+    def test_one_non_public_answer_among_public_ones_is_refused(self) -> None:
+        with _resolves_to(PUBLIC_ADDRESS, "10.0.0.7"):
+            with self.assertRaisesRegex(converge.readiness.ReadinessError, "private"):
+                converge.readiness.check_host(READYZ)
+
+    def test_a_public_host_passes_the_check(self) -> None:
+        with _resolves_to(PUBLIC_ADDRESS):
+            converge.readiness.check_host(READYZ)
+
+    def test_a_redirect_to_a_non_public_host_is_refused(self) -> None:
+        handler = converge.readiness._HttpsOnlyRedirect()
+        request = urllib.request.Request(READYZ)
+        target = "https://internal.example/readyz"
+        with _resolves_to("10.0.0.5"):
+            with self.assertRaisesRegex(converge.readiness.ReadinessError, "private"):
+                handler.redirect_request(request, None, 302, "Found", {}, target)
+
+    def test_the_connected_peer_is_checked_again(self) -> None:
+        connection = converge.readiness._PublicHTTPSConnection("memory.example")
+        peer = mock.Mock()
+        peer.getpeername.return_value = ("127.0.0.1", 443)
+
+        def connected() -> None:
+            connection.sock = peer
+
+        with mock.patch.object(
+            http.client.HTTPSConnection, "connect", side_effect=connected
+        ):
+            with self.assertRaisesRegex(
+                converge.readiness.ReadinessError, "connected to 127.0.0.1"
+            ):
+                connection.connect()
+        peer.close.assert_called()
+
+    def test_a_non_200_final_status_is_refused(self) -> None:
+        for status in (201, 204, 206):
+            with self.subTest(status=status):
+                with _resolves_to(PUBLIC_ADDRESS), _answer(status):
+                    with self.assertRaisesRegex(
+                        converge.readiness.ReadinessError, f"HTTP {status}, not 200"
+                    ):
+                        converge.readiness.fetch(READYZ)
+
+    def test_a_200_is_read(self) -> None:
+        with _resolves_to(PUBLIC_ADDRESS), _answer(200):
+            body = converge.readiness.fetch(READYZ)
+        self.assertEqual(converge.readiness.version_from(body, self.source), "3.4.7")
+
+    def test_one_deadline_bounds_the_whole_request(self) -> None:
+        released = threading.Event()
+
+        def slow(_url: str) -> bytes:
+            released.wait(5)
+            return b"{}"
+
+        started = time.monotonic()
+        with mock.patch.object(converge.readiness, "_fetch_once", slow):
+            with self.assertRaisesRegex(
+                converge.readiness.ReadinessError, "did not complete within 0.2 s"
+            ):
+                converge.readiness.fetch(READYZ, deadline=0.2)
+        released.set()
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_errors_name_the_field_never_its_value_or_the_body(self) -> None:
+        secret = "<script>leak-7f3a</script>"
+        cases = (
+            json.dumps({"package_version": secret}).encode(),
+            json.dumps({"package_version": {"nested": secret}}).encode(),
+            json.dumps({"package_version": 7, "note": secret}).encode(),
+            f"not json {secret}".encode(),
+        )
+        for body in cases:
+            with self.subTest(body=body[:24]):
+                with self.assertRaises(converge.readiness.ReadinessError) as caught:
+                    converge.readiness.version_from(body, self.source)
+                self.assertNotIn("leak-7f3a", str(caught.exception))
+                self.assertNotIn("7", str(caught.exception).replace(READYZ, ""))
 
 
 class ReleaseAtTests(unittest.TestCase):
@@ -1816,6 +1964,51 @@ class FollowDeployedConvergeTests(Fixture):
         pull.assert_not_called()
         self.assertEqual(self.origin_refs(), {"refs/heads/main"})
 
+    def test_a_rollback_on_the_deployment_is_followed_down(self) -> None:
+        """Operator ruling 2026-12-11: what is deployed is what is used, down too."""
+        current = json.loads(json.dumps(MEMORY_DOCUMENT))
+        current["expected_package_version"] = "3.4.7"
+        current["release_evidence"]["package_version"] = "3.4.7"
+        current["source"]["ref"] = COMMIT_347
+        self.write("ops/config/memory-binding.json", json.dumps(current, indent=2))
+        self.write("uv.lock", _coupled_lock("3.4.7"))
+        self.commit("test: pinned to 3.4.7 before the deployment rolled back")
+        listing = LS_REMOTE + f"{COMMIT_346}\trefs/tags/v3.4.6\n"
+        verdicts, pull, _, _ = self._converge(
+            {"package_version": "3.4.6"}, listing=listing
+        )
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        self.assertEqual((verdicts[0].current, verdicts[0].target), ("3.4.7", "3.4.6"))
+        self.assertEqual(verdicts[0].identity.commit, COMMIT_346)
+        self.assertEqual(pull.call_args.args[4], "chore(binding): memory -> 3.4.6")
+        self.assertIn(
+            'version = "3.4.6"', self.show("l9/binding/memory/3.4.6", "uv.lock")
+        )
+
+    def test_a_blocked_verdict_never_echoes_the_readiness_value(self) -> None:
+        for readyz in (
+            {"package_version": "<b>leak-91c2</b>"},
+            {"package_version": "9.9.9"},
+        ):
+            with self.subTest(readyz=readyz):
+                verdicts, pull, _, _ = self._converge(readyz)
+                self.assertEqual(
+                    [verdict.state for verdict in verdicts], [converge.BLOCKED]
+                )
+                detail = json.dumps(verdicts[0].as_dict())
+                self.assertNotIn("leak-91c2", detail)
+                self.assertNotIn("9.9.9", detail)
+                self.assertIn("package_version", detail)
+                pull.assert_not_called()
+
+    def test_an_event_mismatch_does_not_echo_the_readiness_value(self) -> None:
+        event = json.loads(json.dumps(DEPLOYED_EVENT))
+        event["client_payload"].update(version="3.4.8", tag="v3.4.8")
+        verdicts, _, _, _ = self._converge({"package_version": "3.4.7"}, event=event)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn("reports a different version", verdicts[0].detail)
+        self.assertNotIn("3.4.7", verdicts[0].detail)
+
     def _assert_blocked(self, verdicts, pull, reason: str) -> None:  # type: ignore[no-untyped-def]
         self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
         self.assertIn(reason, verdicts[0].detail)
@@ -1841,7 +2034,7 @@ class FollowDeployedConvergeTests(Fixture):
 
     def test_a_deployed_version_with_no_published_release_blocks(self) -> None:
         verdicts, pull, _, head = self._converge({"package_version": "3.4.9"})
-        self._assert_blocked(verdicts, pull, "holds no release v3.4.9")
+        self._assert_blocked(verdicts, pull, "holds no release for the version")
         head.assert_not_called()
 
     def test_an_event_matching_readiness_converges_that_binding(self) -> None:
