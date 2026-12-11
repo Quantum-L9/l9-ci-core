@@ -9,8 +9,11 @@ when Core's ``.l9/pr-test-scope.json`` has the repository in ``shadow`` or
 ``full``
     Do not scope. Any doubt lands here: an unreadable base or diff, a change to
     a configuration, lock or Make file that can change how every test runs, a
-    conftest change, more than ``MAX_CHANGED`` changed paths, a non-Python
-    change no test names, no tracked test file at all, or any error.
+    conftest change, a CI workflow change, an added test file or any added
+    path inside a ``tests``/``test`` directory (it can change what CI
+    collects, which a repository's coverage guards check and no import
+    reaches), more than ``MAX_CHANGED`` changed paths, a non-Python change no
+    test names, no tracked test file at all, or any error.
 ``scoped``
     Run exactly the selected test files: this decision is the authoritative
     selection (CCVC L3). The argsfile names every selected file by its
@@ -107,6 +110,11 @@ FULL_BASENAMES = frozenset(
 )
 FULL_PATTERNS = ("requirements*.txt", "*.mk")
 
+#: Adding a path inside one of these directories can change what CI collects.
+TEST_DIRECTORIES = frozenset({"tests", "test"})
+#: A change here can change which tests a required check runs.
+WORKFLOW_PREFIX = ".github/workflows/"
+
 #: Where a repository's pytest-cov use is visible without running anything.
 COVERAGE_FILES = (
     "Makefile",
@@ -176,13 +184,9 @@ def _resolve_commit(workspace: Path, revision: str) -> str:
     return printed
 
 
-def changed_paths(workspace: Path, base: str, head: str) -> list[str]:
-    """Every path the change adds, modifies or deletes, renames as both sides.
-
-    ``base...head`` (the change since the merge base); two-dot when the two
-    share no merge base in this clone. Renames are split (``--no-renames``)
-    so a deleted module's importers are still found.
-    """
+def _diff_spec(workspace: Path, base: str, head: str) -> str:
+    """``base...head`` (the change since the merge base); two-dot when the
+    two share no merge base in this clone."""
 
     if not base or not head:
         raise ScopeError("the base or head revision is not known")
@@ -190,11 +194,32 @@ def changed_paths(workspace: Path, base: str, head: str) -> list[str]:
     head_sha = _resolve_commit(workspace, head)
     try:
         _git(workspace, "merge-base", base_sha, head_sha)
-        spec = f"{base_sha}...{head_sha}"
+        return f"{base_sha}...{head_sha}"
     except ScopeError:
-        spec = f"{base_sha}..{head_sha}"
-    listing = _git(workspace, "diff", "--name-only", "--no-renames", "-z", spec, "--")
+        return f"{base_sha}..{head_sha}"
+
+
+def _diff_names(workspace: Path, spec: str, *options: str) -> list[str]:
+    listing = _git(
+        workspace, "diff", "--name-only", "--no-renames", *options, "-z", spec, "--"
+    )
     return sorted({item for item in listing.split("\0") if item})
+
+
+def changed_paths(workspace: Path, base: str, head: str) -> list[str]:
+    """Every path the change adds, modifies or deletes, renames as both sides.
+
+    Renames are split (``--no-renames``) so a deleted module's importers are
+    still found.
+    """
+
+    return _diff_names(workspace, _diff_spec(workspace, base, head))
+
+
+def added_paths(workspace: Path, base: str, head: str) -> list[str]:
+    """Every path the change adds (a rename's new side included)."""
+
+    return _diff_names(workspace, _diff_spec(workspace, base, head), "--diff-filter=A")
 
 
 def tracked_files(workspace: Path) -> list[str]:
@@ -214,6 +239,26 @@ def forces_full(path: str) -> bool:
     return name in FULL_BASENAMES or any(
         fnmatch.fnmatchcase(name, pattern) for pattern in FULL_PATTERNS
     )
+
+
+def adds_to_collection(path: str) -> bool:
+    """True when adding ``path`` can change which tests CI collects.
+
+    A new test-shaped file, or any new file inside a ``tests`` or ``test``
+    directory (a new test package, its fixtures or data). A repository's
+    coverage guards, which glob the whole test tree, are reached by no import
+    and name no new file, so the import graph cannot select them
+    (L26-SEL-1: Cursor-Governance #1959).
+    """
+
+    parent_parts = PurePosixPath(path).parts[:-1]
+    return is_test_file(path) or any(part in TEST_DIRECTORIES for part in parent_parts)
+
+
+def changes_ci_collection(path: str) -> bool:
+    """True for a CI workflow: it decides which tests a required check runs."""
+
+    return path.startswith(WORKFLOW_PREFIX)
 
 
 def is_docs(path: str) -> bool:
@@ -586,6 +631,16 @@ def decide(workspace: Path, base: str, head: str) -> dict[str, object]:
     if forcing:
         shown = ", ".join(forcing[:3]) + (" ..." if len(forcing) > 3 else "")
         raise ScopeError(f"a change to {shown} can change every test")
+    workflows = [path for path in changed if changes_ci_collection(path)]
+    if workflows:
+        raise ScopeError(
+            f"a change to {workflows[0]} can change which tests CI collects"
+        )
+    added = [
+        path for path in added_paths(workspace, base, head) if adds_to_collection(path)
+    ]
+    if added:
+        raise ScopeError(f"adding {added[0]} can change which tests CI collects")
     tracked = tracked_files(workspace)
     discovery = read_discovery(workspace, _resolve_commit(workspace, head))
     tests: list[str] = []
