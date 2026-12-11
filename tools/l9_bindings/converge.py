@@ -98,13 +98,19 @@ class Verdict:
 def _satisfied(pinned: str | None, identity: ReleaseIdentity) -> bool:
     """Whether a lock's pin is the release the channel resolves to.
 
-    A lock names one or the other. An index or ``uv`` lock records the
-    version; a hash-locked requirements file that follows a git channel
-    records the commit it resolved to, because pip cannot hash-verify a ref.
-    Both are the same claim — "this is the release at the channel head" — so
-    both satisfy it, and nothing else does.
+    A lock names one or the other. An index lock records the version; a uv
+    ``git`` source and a hash-locked requirements file that follows a git
+    channel record the commit it resolved to. Both are the same claim — "this
+    is the release at the channel head" — but a recorded commit is compared
+    only with the release commit: a pre-release commit can already declare the
+    release's version, and calling it converged would freeze the consumer on a
+    commit the release does not name.
     """
-    return pinned is not None and pinned in {identity.version, identity.commit}
+    if pinned is None:
+        return False
+    if locks.is_commit(pinned):
+        return pinned == identity.commit
+    return pinned == identity.version
 
 
 def evaluate(binding: Binding, workspace: pathlib.Path, token: str | None) -> Verdict:
