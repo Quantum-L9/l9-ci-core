@@ -11,6 +11,12 @@
 # (.github/workflows/release-schedule.yml there). No credential is created for
 # releases and none lives in Core (operator decision 2026-11-15).
 #
+# Discovery has two modes (input `discovery`). `registry`, the default, is the
+# path above. `organization` (REL-REGISTRY-FREE) enrols any repository the
+# existing repo-birth App installation reads that declares a valid
+# .l9/release.json; the registry is read there only to exclude superseded or
+# retired repositories (tools/l9_release/runner.py).
+#
 # Credential resolution (GitHub docs, verified 2026-11-15):
 #   - reusable workflows: "the github context is always associated with the
 #     caller workflow"; "To use an environment secret in a reusable workflow,
@@ -57,6 +63,18 @@ on:
         type: string
         required: false
         default: repo-birth
+      discovery:
+        description: >-
+          How candidates are found. `registry` (default): current members of
+          the L9 repository registry, discovery token scoped to them.
+          `organization` (REL-REGISTRY-FREE): the repositories the repo-birth
+          App installation already reads, less archived, disabled, refused,
+          and registry-superseded or -retired ones; the read-only discovery
+          token covers the installation. Every declaration is validated
+          against l9.release/v1 at discovery in both modes.
+        type: string
+        required: false
+        default: registry
     secrets:
       BIRTH_APP_PRIVATE_KEY:
         description: >-
@@ -97,13 +115,27 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Refuse an unknown discovery mode
+        env:
+          DISCOVERY: ${{ inputs.discovery }}
+        run: |
+          set -euo pipefail
+          case "${DISCOVERY}" in
+            registry|organization) ;;
+            *)
+              echo "::error title=Release discovery mode::discovery must be registry or organization, got '${DISCOVERY}'"
+              exit 1
+              ;;
+          esac
       - id: members
+        if: inputs.discovery == 'registry'
         name: Read candidate repositories from the L9 repository registry
         env:
           OWNER: ${{ github.repository_owner }}
           DISPATCHED: ${{ inputs.repository }}
         run: python3 -m tools.l9_release.runner members --owner "${OWNER}" --repository "${DISPATCHED}"
       - id: app
+        if: inputs.discovery == 'registry'
         name: Mint a read-only token for exactly those repositories
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -113,12 +145,33 @@ jobs:
           repositories: ${{ steps.members.outputs.repositories }}
           permission-contents: read
           permission-metadata: read
+      # Organization mode: `owner` without `repositories` scopes the token to
+      # every repository of the existing installation, with only the
+      # permissions named here (no App or installation change).
+      - id: org_app
+        if: inputs.discovery == 'organization'
+        name: Mint a read-only token across the release App installation
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BIRTH_APP_ID }}
+          private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-metadata: read
+      - id: organization
+        if: inputs.discovery == 'organization'
+        name: List eligible repositories of the release App installation
+        env:
+          GH_TOKEN: ${{ steps.org_app.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          DISPATCHED: ${{ inputs.repository }}
+        run: python3 -m tools.l9_release.runner organization --owner "${OWNER}" --repository "${DISPATCHED}"
       - id: discover
         name: Discover repositories that declare .l9/release.json
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || steps.org_app.outputs.token }}
           OWNER: ${{ github.repository_owner }}
-          MEMBERS: ${{ steps.members.outputs.repositories }}
+          MEMBERS: ${{ steps.members.outputs.repositories || steps.organization.outputs.repositories }}
           # A one-repository release is strict: an undeclared or unreadable
           # target fails the run instead of being reported and skipped.
           STRICT: ${{ inputs.repository != '' }}

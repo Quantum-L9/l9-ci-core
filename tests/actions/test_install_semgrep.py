@@ -669,6 +669,15 @@ class GeneratorOverrideTests(unittest.TestCase):
         with mock.patch.object(self.module, "build", side_effect=error):
             self.assertEqual(1, self.module.main(argv))
 
+    def test_main_refuses_an_output_outside_the_allowed_roots(self) -> None:
+        """SonarCloud pythonsecurity:S8707: --output is contained in the locks
+        directory or the system temporary directory, checked before building."""
+        argv = ["--version", "1.0.0", "--output", "/usr/l9-semgrep-lock.txt"]
+        with mock.patch.object(
+            self.module, "build", side_effect=AssertionError("built")
+        ):
+            self.assertEqual(2, self.module.main(argv))
+
     def test_parse_overrides_canonicalises_names(self) -> None:
         self.assertEqual(
             {"ruamel-yaml": "0.19.1"},

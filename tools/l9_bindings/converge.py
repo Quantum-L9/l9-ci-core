@@ -9,7 +9,10 @@ answer, under the policy the binding declares:
   checks remain the gate.
 * ``contract`` — rewrite the declared fields, open a pull request, never
   auto-merge. The proof workflow the binding names is the gate, and it runs in
-  the consumer against the consumer's code.
+  the consumer against the consumer's code. A contract may also declare the
+  library triple (lock, package, refresh) when a manifest and lock carry the
+  same release: the refresh runs and is read back first, then the fields are
+  rewritten, on one branch in one commit, and a stale lock is drift.
 * ``deployed`` — no pull request exists to open. ``l9-deploy`` owns the
   environment, and pretending otherwise would make a rollback require a source
   change. The engine's whole job is to ask for the deployment: it proves the
@@ -95,13 +98,19 @@ class Verdict:
 def _satisfied(pinned: str | None, identity: ReleaseIdentity) -> bool:
     """Whether a lock's pin is the release the channel resolves to.
 
-    A lock names one or the other. An index or ``uv`` lock records the
-    version; a hash-locked requirements file that follows a git channel
-    records the commit it resolved to, because pip cannot hash-verify a ref.
-    Both are the same claim — "this is the release at the channel head" — so
-    both satisfy it, and nothing else does.
+    A lock names one or the other. An index lock records the version; a uv
+    ``git`` source and a hash-locked requirements file that follows a git
+    channel record the commit it resolved to. Both are the same claim — "this
+    is the release at the channel head" — but a recorded commit is compared
+    only with the release commit: a pre-release commit can already declare the
+    release's version, and calling it converged would freeze the consumer on a
+    commit the release does not name.
     """
-    return pinned is not None and pinned in {identity.version, identity.commit}
+    if pinned is None:
+        return False
+    if locks.is_commit(pinned):
+        return pinned == identity.commit
+    return pinned == identity.version
 
 
 def evaluate(binding: Binding, workspace: pathlib.Path, token: str | None) -> Verdict:
@@ -212,6 +221,22 @@ def evaluate(binding: Binding, workspace: pathlib.Path, token: str | None) -> Ve
                         head=head,
                         identity=identity,
                     )
+        if binding.lock is not None and binding.package is not None:
+            # A coupled contract: the document can name the release while the
+            # lock that installs it still pins the previous one. That is drift,
+            # never convergence.
+            locked = locks.pinned(workspace, binding.lock, binding.package)
+            if not _satisfied(locked, identity):
+                return Verdict(
+                    binding,
+                    DRIFTED,
+                    f"{binding.lock} pins {binding.package} {locked or 'nothing'}, "
+                    f"{head.tag} is {identity.version}",
+                    current=current_version,
+                    target=identity.version,
+                    head=head,
+                    identity=identity,
+                )
         return Verdict(
             binding,
             CONVERGED,
@@ -463,13 +488,25 @@ def converge(
         values = _values(verdict)
         try:
             _git(workspace, "switch", "-C", branch)
-            if binding.klass == "library":
+            before: dict[str, str] = {}
+            after: dict[str, str] = {}
+            details: list[str] = []
+            if binding.refresh is not None:
+                # A library binding, or a contract with coupled carriers. The
+                # lock moves first, so a refresh that fails or lands on the
+                # wrong release blocks before any document field claims it.
+                assert binding.lock is not None and binding.package is not None
+                if binding.klass == "library":
+                    locked_before = verdict.current
+                else:
+                    locked_before = locks.pinned(
+                        workspace, binding.lock, binding.package
+                    )
                 command = writer.refresh(workspace, binding, verdict.identity.version)
                 # The refresh is a declared command, not a guaranteed one. Read
                 # the lock back: a command that moved the wrong package, or
                 # followed a tag that has not moved, must not produce a pull
                 # request claiming a version the lock does not pin.
-                assert binding.lock is not None and binding.package is not None
                 pinned = locks.pinned(workspace, binding.lock, binding.package)
                 if not _satisfied(pinned, verdict.identity):
                     raise writer.ApplyError(
@@ -477,12 +514,15 @@ def converge(
                         f"pinning {pinned or 'nothing'}, not "
                         f"{verdict.identity.version}"
                     )
-                before = {"lock": verdict.current or ""}
-                after = {"lock": f"{binding.package}=={verdict.identity.version}"}
-                detail = f"`{command}`"
-            else:
-                before, after = writer.rewrite(workspace, binding, values)
-                detail = f"rewrote {binding.file}"
+                before["lock"] = locked_before or ""
+                after["lock"] = f"{binding.package}=={verdict.identity.version}"
+                details.append(f"`{command}`")
+            if binding.klass == "contract":
+                fields_before, fields_after = writer.rewrite(workspace, binding, values)
+                before.update(fields_before)
+                after.update(fields_after)
+                details.append(f"rewrote {binding.file}")
+            detail = "; ".join(details)
             if not _git(workspace, "status", "--porcelain"):
                 verdicts[position] = Verdict(
                     binding,

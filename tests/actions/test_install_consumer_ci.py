@@ -6,6 +6,7 @@ Pin strings must stay identical to Core's declared lock. Do not invent versions.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -215,6 +216,56 @@ class InstallConsumerCiTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2, proc.stderr)
             self.assertIn("missing pre-commit== pin", proc.stderr)
+
+
+class RemotePinFetchTests(unittest.TestCase):
+    def test_remote_pin_fetch_refuses_any_protocol_but_https(self) -> None:
+        """SonarCloud shell:S6506: without a co-located pin file the installer
+        fetches it with ``-L``; every hop is restricted to HTTPS at TLS 1.2+.
+        The fetched file is then validated exactly as a local one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            action = root / "install-consumer-ci"
+            action.mkdir()
+            (action / "install.sh").write_text(
+                INSTALL.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            trace = root / "curl-trace"
+            (bin_dir / "curl").write_text(
+                "#!/usr/bin/env bash\n"
+                f'echo "$@" >> "{trace}"\n'
+                'out=""\n'
+                "while [[ $# -gt 0 ]]; do\n"
+                '  if [[ "$1" == "-o" ]]; then out="$2"; shift; fi\n'
+                "  shift\n"
+                "done\n"
+                'printf "ruff\\n" > "$out"\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "curl").chmod(0o755)
+            proc = subprocess.run(
+                ["bash", str(action / "install.sh")],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "L9_CI_CORE_REF": "v2",
+                },
+            )
+            # The fetched (unpinned) file is refused by the same validation.
+            self.assertEqual(2, proc.returncode, proc.stderr)
+            self.assertIn("unpinned", proc.stderr)
+            (invocation,) = trace.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(invocation.startswith("-fsSL --proto =https --tlsv1.2 "))
+            self.assertIn(
+                "https://raw.githubusercontent.com/Quantum-L9/l9-ci-core/v2/"
+                ".github/actions/install-consumer-ci/requirements-consumer-ci.txt",
+                invocation,
+            )
 
 
 def _stage_installer(

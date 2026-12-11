@@ -82,7 +82,8 @@ EXECUTABLE="${DEST}/biome"
 rm -f "${DOWNLOAD}" "${EXECUTABLE}"
 
 URL="https://github.com/biomejs/biome/releases/download/%40biomejs%2Fbiome%40${VERSION}/${ASSET}"
-curl -fsSL --retry 3 -o "${DOWNLOAD}" "${URL}"
+# --proto '=https' refuses any non-HTTPS URL, redirects included (-L).
+curl -fsSL --retry 3 --proto '=https' --tlsv1.2 -o "${DOWNLOAD}" "${URL}"
 
 if ! printf '%s  %s\n' "${DIGEST}" "${DOWNLOAD}" | sha256sum --check --status; then
   rm -f "${DOWNLOAD}"

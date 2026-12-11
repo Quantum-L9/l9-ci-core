@@ -715,11 +715,41 @@ class DeclarationTests(unittest.TestCase):
             names,
         )
         private = {e["repository"] for e in entries if e["private"]}
-        self.assertEqual({"Quantum-L9/l9-ci-sdk"}, private)
+        self.assertEqual(
+            {"Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci-sdk"}, private
+        )
         # .github exposed the dirty-tree break (#278); the canary judges it,
         # the nightly sink does not write code scanning or an issue there.
         canary_only = {e["repository"] for e in entries if not e["nightly"]}
         self.assertEqual({"Quantum-L9/.github"}, canary_only)
+
+    # Repositories observed private (REST ``.private == true``), with the date
+    # and evidence of the observation. A private repository declared
+    # ``private: false`` is resolved and checked out with the job's own
+    # ``github.token``, which reads no other private repository: git answers
+    # "Repository not found" and the nightly sink's plan fails
+    # (docs/campaigns/cic-convergence-12-10/NIGHTLY-SINK-PRIVATE.md, run
+    # 48748686132). The reverse (``private: true`` on a public repository)
+    # still resolves, so only this direction is pinned. When a declared
+    # repository becomes private, add it here and flip its declaration.
+    KNOWN_PRIVATE = {
+        # 2026-12-11: REST .private == true; the 12-10 08:53Z plan still
+        # resolved it with github.token, the 12-11 08:51Z plan could not.
+        "Quantum-L9/Cursor-Governance",
+        # AGENTS.md §27: l9-ci-sdk is private.
+        "Quantum-L9/l9-ci-sdk",
+    }
+
+    def test_a_known_private_repository_is_declared_private(self) -> None:
+        entries = {e["repository"]: e for e in pc.load_declaration(ROOT)}
+        for repository in sorted(self.KNOWN_PRIVATE):
+            with self.subTest(repository=repository):
+                self.assertIn(repository, entries)
+                self.assertTrue(
+                    entries[repository]["private"],
+                    f"{repository} is private but declared private: false, so "
+                    "it would be read with github.token",
+                )
 
     def test_nightly_defaults_to_true(self) -> None:
         good = {"repository": "Quantum-L9/a", "branch": "main", "private": False}
@@ -909,6 +939,7 @@ class PlanTests(unittest.TestCase):
                 pc.resolve(entry, env)
         tokens = dict(seen)
         self.assertEqual("private", tokens["Quantum-L9/l9-ci-sdk"])
+        self.assertEqual("private", tokens["Quantum-L9/Cursor-Governance"])
         self.assertEqual("public", tokens["Quantum-L9/l9-ci-core"])
 
     def test_an_unreadable_change_set_is_invalid_not_skipped(self) -> None:

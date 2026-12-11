@@ -273,8 +273,25 @@ def _check_class(binding: Binding, where: str) -> None:
     elif binding.klass == "contract":
         if not binding.file or not binding.fields or not binding.proof:
             raise _fail(where, "a contract binding requires file, fields and proof")
-        if binding.lock or binding.environment:
+        if binding.environment:
             raise _fail(where, "a contract binding names a file, not a lock or target")
+        # A contract pin may have coupled carriers: the JSON document names the
+        # release, and a manifest plus lock install it. Splitting them across
+        # two pull requests leaves one contradicting the other, so a contract
+        # may also declare the library triple. It is all three or none: a lock
+        # with no refresh is a pin the engine sees drift on but cannot move.
+        coupled = {
+            name: getattr(binding, name) for name in ("lock", "package", "refresh")
+        }
+        missing = sorted(name for name, value in coupled.items() if value is None)
+        if missing and len(missing) < len(coupled):
+            raise _fail(
+                where,
+                "a contract binding names a file, not a lock or target, unless it "
+                f"declares lock, package and refresh together (missing {missing})",
+            )
+        if not missing and "{package}" not in (binding.refresh or ""):
+            raise _fail(f"{where}.refresh", "must name {package}")
     else:
         if not binding.environment:
             raise _fail(where, "a deployed binding requires an environment")

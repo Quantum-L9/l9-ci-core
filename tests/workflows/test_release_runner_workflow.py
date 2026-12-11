@@ -55,7 +55,10 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         # dispatch could only fail; the caller owns the schedule.
         self.assertEqual({"workflow_call"}, set(self.workflow["on"]))
         inputs = self.workflow["on"]["workflow_call"]["inputs"]
-        self.assertEqual({"repository", "core-ref", "environment"}, set(inputs))
+        self.assertEqual(
+            {"repository", "core-ref", "environment", "discovery"}, set(inputs)
+        )
+        self.assertIs(False, inputs["discovery"]["required"])
         self.assertIs(True, inputs["core-ref"]["required"])
         self.assertEqual("", inputs["repository"]["default"])
         self.assertEqual("repo-birth", inputs["environment"]["default"])
@@ -140,20 +143,69 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         )
         self.assertEqual({"vars.BIRTH_APP_ID"}, set(re.findall(r"vars\.[A-Z_]+", text)))
         self.assertNotIn("release-runner", yaml.safe_dump(self.jobs))
-        for name in ("discover", "release"):
-            (step,) = app_steps(self.jobs[name])
-            with self.subTest(job=name):
-                self.assertEqual("${{ vars.BIRTH_APP_ID }}", step["with"]["app-id"])
-                self.assertEqual(
-                    "${{ secrets.BIRTH_APP_PRIVATE_KEY }}", step["with"]["private-key"]
-                )
+        for name, count in (("discover", 2), ("release", 1)):
+            steps = app_steps(self.jobs[name])
+            self.assertEqual(count, len(steps), name)
+            for step in steps:
+                with self.subTest(job=name, step=step.get("id")):
+                    self.assertEqual("${{ vars.BIRTH_APP_ID }}", step["with"]["app-id"])
+                    self.assertEqual(
+                        "${{ secrets.BIRTH_APP_PRIVATE_KEY }}",
+                        step["with"]["private-key"],
+                    )
 
     def test_discovery_token_is_scoped_to_registry_members_read_only(self) -> None:
-        (step,) = app_steps(self.jobs["discover"])
+        steps = {s.get("id"): s for s in app_steps(self.jobs["discover"])}
+        self.assertEqual({"app", "org_app"}, set(steps))
+        step = steps["app"]
+        self.assertEqual("inputs.discovery == 'registry'", step["if"])
         self.assertEqual(
             "${{ steps.members.outputs.repositories }}", step["with"]["repositories"]
         )
         self.assertEqual("read", step["with"]["permission-contents"])
+        self.assertEqual("read", step["with"]["permission-metadata"])
+
+    def test_organization_token_is_installation_wide_read_only(self) -> None:
+        # REL-REGISTRY-FREE (CTO answer 2026-12-11): the existing installation,
+        # read-only, only in organization mode; no new credential.
+        steps = {s.get("id"): s for s in app_steps(self.jobs["discover"])}
+        step = steps["org_app"]
+        self.assertEqual("inputs.discovery == 'organization'", step["if"])
+        self.assertEqual(
+            {
+                "app-id",
+                "private-key",
+                "owner",
+                "permission-contents",
+                "permission-metadata",
+            },
+            set(step["with"]),
+        )
+        self.assertEqual("${{ github.repository_owner }}", step["with"]["owner"])
+        self.assertEqual("read", step["with"]["permission-contents"])
+        self.assertEqual("read", step["with"]["permission-metadata"])
+
+    def test_discovery_mode_defaults_to_registry_and_is_closed(self) -> None:
+        inputs = self.workflow["on"]["workflow_call"]["inputs"]
+        self.assertEqual("registry", inputs["discovery"]["default"])
+        steps = self.jobs["discover"]["steps"]
+        (guard,) = [
+            s for s in steps if s.get("name") == "Refuse an unknown discovery mode"
+        ]
+        self.assertIn("registry|organization) ;;", guard["run"])
+        self.assertIn("exit 1", guard["run"])
+        first_mode_step = next(i for i, s in enumerate(steps) if "if" in s)
+        self.assertLess(steps.index(guard), first_mode_step)
+        by_id = {s.get("id"): s for s in steps}
+        self.assertEqual("inputs.discovery == 'registry'", by_id["members"]["if"])
+        self.assertEqual(
+            "inputs.discovery == 'organization'", by_id["organization"]["if"]
+        )
+        self.assertNotIn("if", by_id["discover"])
+        self.assertEqual(
+            "${{ steps.app.outputs.token || steps.org_app.outputs.token }}",
+            by_id["discover"]["env"]["GH_TOKEN"],
+        )
 
     def test_release_token_is_one_repository_contents_write(self) -> None:
         (step,) = app_steps(self.jobs["release"])
