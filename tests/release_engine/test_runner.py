@@ -394,14 +394,16 @@ class InstallationListingTests(unittest.TestCase):
     def test_listing_failure_is_infrastructure(self) -> None:
         api = org_api()
         api.listing_status = 403
+        client = OrgClient(api, API)
         with self.assertRaisesRegex(ReleaseInfrastructureError, "HTTP 403"):
-            OrgClient(api, API).installation_repositories()
+            client.installation_repositories()
 
     def test_short_listing_is_refused(self) -> None:
         api = org_api()
         api.total_skew = 5
+        client = OrgClient(api, API)
         with self.assertRaisesRegex(ReleaseInfrastructureError, "returned"):
-            OrgClient(api, API).installation_repositories()
+            client.installation_repositories()
 
 
 class DeclarationValidationTests(unittest.TestCase):
@@ -435,6 +437,27 @@ class DeclarationValidationTests(unittest.TestCase):
         self.assertIn("not readable JSON", problems)
         self.assertNotIn("undeclared", problems)
 
+    def test_unhashable_field_values_are_isolated_not_fatal(self) -> None:
+        # Codex review on #544: `"adapter": []` once raised TypeError, which
+        # escaped discover() and aborted discovery for every repository.
+        for value in ([], {}, ["python-uv"]):
+            with self.subTest(adapter=value):
+                api = org_api()
+                api.declared_as["invalid-decl"] = {**DECLARATION, "adapter": value}
+                client = OrgClient(api, API)
+                found = discover(
+                    client, OWNER, ["invalid-decl", "l9-meta-injector"], strict=False
+                )
+                self.assertEqual(
+                    [f"{OWNER}/l9-meta-injector"],
+                    [target.repository for target in found.targets],
+                )
+                (problem,) = found.errors
+                self.assertIn("invalid-decl", problem)
+                self.assertIn("adapter must be one of", problem)
+                with self.assertRaisesRegex(ReleaseRefused, "adapter must be one of"):
+                    discover(client, OWNER, ["invalid-decl"], strict=True)
+
     def test_dispatch_is_strict_on_every_declaration_failure(self) -> None:
         for name, error in (
             ("invalid-decl", ReleaseRefused),
@@ -450,8 +473,9 @@ class DeclarationValidationTests(unittest.TestCase):
         api.declared_as["unlisted-new"] = json.dumps(
             [{"type": "file", "name": "x"}]
         ).encode()
+        client = OrgClient(api, API)
         with self.assertRaisesRegex(ReleaseRefused, "not a regular file"):
-            discover(OrgClient(api, API), OWNER, ["unlisted-new"], strict=True)
+            discover(client, OWNER, ["unlisted-new"], strict=True)
 
 
 class CommandLineTests(unittest.TestCase):
