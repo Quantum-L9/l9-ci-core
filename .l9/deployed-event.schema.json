@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Quantum-L9/l9-ci-core/.l9/deployed-event.schema.json",
+  "title": "l9.deployed.v1",
+  "description": "A repository_dispatch sent by l9-deploy after a release's post-deploy readiness check passes: this producer version is now running in this environment. Core's binding engine (tools/l9_bindings/event.py) converges exactly the consumer bindings whose version_source (kind deployed-readiness) follows that repository, and only where the binding's readiness endpoint reports the same version; a disagreement blocks. A notification, not an authority. Closed: unknown fields fail.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_type", "client_payload"],
+  "properties": {
+    "event_type": { "const": "l9.deployed.v1" },
+    "client_payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_kind",
+        "repository",
+        "version",
+        "tag",
+        "image_digest",
+        "environment"
+      ],
+      "properties": {
+        "source_kind": { "const": "deployed" },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "The deployed producer, owner/name."
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "description": "The version the readiness endpoint reported after the deploy."
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "description": "v<version>; the engine refuses a tag that differs."
+        },
+        "image_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "environment": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "The l9-deploy target, e.g. c1 or c1-staging."
+        }
+      }
+    }
+  }
+}

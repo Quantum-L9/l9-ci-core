@@ -164,6 +164,34 @@ def channel_head(
     )
 
 
+def release_at(
+    repository: str, channel: str, version: str, token: str | None = None
+) -> ChannelHead | None:
+    """The release ``v<version>`` in the channel, or ``None`` when it is absent.
+
+    The counterpart of ``channel_head`` for a binding whose target version is
+    named from outside (a deployed readiness version). It reads the same
+    channel listing, so the tag's peeled commit is resolved the same way, and
+    it never substitutes another release: a version the channel does not hold
+    is ``None``, and the caller blocks on it.
+    """
+    tag = f"v{version}"
+    if _VERSION.match(tag) is None or not tag.startswith(f"{channel}."):
+        return None
+    refs = _refs(repository, f"refs/tags/{channel}.*", token)
+    direct = refs.get(tag)
+    if direct is None:
+        return None
+    commit = refs.get(f"{tag}^{{}}") or direct
+    return ChannelHead(
+        channel=channel,
+        tag=tag,
+        version=version,
+        commit=commit,
+        object_sha=direct if direct != commit else None,
+    )
+
+
 def _request(
     url: str, token: str | None, accept: str = "application/vnd.github+json"
 ) -> tuple[int, bytes]:

@@ -39,10 +39,12 @@ import urllib.error
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from . import apply as writer
 from . import dispatch as broker
-from . import locks, model, remote
+from . import event as events
+from . import locks, model, readiness, remote
 from .model import Binding, Bindings
 from .remote import (
     API,
@@ -113,141 +115,201 @@ def _satisfied(pinned: str | None, identity: ReleaseIdentity) -> bool:
     return pinned == identity.version
 
 
-def evaluate(binding: Binding, workspace: pathlib.Path, token: str | None) -> Verdict:
-    try:
+def _target(
+    binding: Binding, token: str | None, expected_version: str | None
+) -> tuple[ChannelHead | None, str]:
+    """The release this binding must pin, and why when there is none.
+
+    Without a version source it is the channel head, as it always was. With a
+    ``deployed-readiness`` source it is exactly the release whose version the
+    readiness endpoint reports — never the channel head, even when that is
+    newer, and never anything when the endpoint, its field or the release
+    cannot be established. ``expected_version`` is the version an
+    ``l9.deployed.v1`` event claims; the endpoint must agree with it.
+    """
+    source = binding.version_source
+    if source is None:
         head = channel_head(binding.producer, binding.channel, token)
-        if head is None:
-            return Verdict(binding, BLOCKED, "the channel holds no release")
-        identity = fetch_identity(binding.producer, head, token)
-        if binding.klass == "deployed":
-            body = remote.release_asset(
-                binding.producer, head.tag, broker.REQUEST_ASSET, token
-            )
-            if body is None:
-                return Verdict(
-                    binding,
-                    DELEGATED,
-                    f"environment {binding.environment} is owned by l9-deploy; "
-                    f"{head.tag} publishes no {broker.REQUEST_ASSET}, so there is "
-                    "no request to dispatch",
-                    target=identity.version,
-                    head=head,
-                    identity=identity,
-                )
-            try:
-                document = json.loads(body)
-                broker.validate(
-                    document, producer=binding.producer, commit=identity.commit
-                )
-            except (json.JSONDecodeError, broker.DispatchError) as error:
-                return Verdict(
-                    binding,
-                    BLOCKED,
-                    f"{head.tag} {broker.REQUEST_ASSET} is not a request this "
-                    f"release can prove: {error}",
-                    target=identity.version,
-                    head=head,
-                    identity=identity,
-                )
-            return Verdict(
-                binding,
-                DELEGATED,
-                f"environment {binding.environment} is owned by l9-deploy; "
-                f"{head.tag} publishes a valid {broker.REQUEST_ASSET} "
-                "(dispatch is opt-in: converge --dispatch)",
-                target=identity.version,
-                head=head,
-                identity=identity,
-                request=document,
-            )
-        if binding.klass == "library":
-            if binding.lock is None or binding.package is None:
-                return Verdict(binding, BLOCKED, "the binding names no lock")
-            current = locks.pinned(workspace, binding.lock, binding.package)
-            if _satisfied(current, identity):
-                return Verdict(
-                    binding,
-                    CONVERGED,
-                    f"{binding.lock} pins {binding.package} {current}",
-                    current=current,
-                    target=identity.version,
-                    head=head,
-                    identity=identity,
-                )
-            return Verdict(
-                binding,
-                DRIFTED,
-                f"{binding.lock} pins {current or 'nothing'}, "
-                f"{head.tag} is {identity.version}",
-                current=current,
-                target=identity.version,
-                head=head,
-                identity=identity,
-            )
-        if binding.file is None:
-            return Verdict(binding, BLOCKED, "the binding names no file")
-        document = writer.read_document(workspace / binding.file)
-        version_field = binding.fields.get("version")
-        revision_field = binding.fields.get("revision")
-        current_version: str | None = None
-        if version_field is not None:
-            for path in version_field.paths:
-                pinned = str(writer.get_dotted(document, path))
-                current_version = current_version or pinned
-                if pinned != identity.version:
-                    return Verdict(
-                        binding,
-                        DRIFTED,
-                        f"{binding.file} {path} pins {pinned}, "
-                        f"{head.tag} is {identity.version}",
-                        current=pinned,
-                        target=identity.version,
-                        head=head,
-                        identity=identity,
-                    )
-        current_revision: str | None = None
-        if revision_field is not None:
-            for path in revision_field.paths:
-                pinned_revision = str(writer.get_dotted(document, path))
-                current_revision = current_revision or pinned_revision
-                if pinned_revision != identity.commit:
-                    return Verdict(
-                        binding,
-                        DRIFTED,
-                        f"{binding.file} {path} pins {pinned_revision[:8]}, "
-                        f"but {head.tag} peels to {identity.commit[:8]}",
-                        current=current_version,
-                        target=identity.version,
-                        head=head,
-                        identity=identity,
-                    )
-        if binding.lock is not None and binding.package is not None:
-            # A coupled contract: the document can name the release while the
-            # lock that installs it still pins the previous one. That is drift,
-            # never convergence.
-            locked = locks.pinned(workspace, binding.lock, binding.package)
-            if not _satisfied(locked, identity):
-                return Verdict(
-                    binding,
-                    DRIFTED,
-                    f"{binding.lock} pins {binding.package} {locked or 'nothing'}, "
-                    f"{head.tag} is {identity.version}",
-                    current=current_version,
-                    target=identity.version,
-                    head=head,
-                    identity=identity,
-                )
+        return head, "the channel holds no release"
+    deployed = readiness.deployed_version(source)
+    if expected_version is not None and deployed != expected_version:
+        raise readiness.ReadinessError(
+            f"the {events.EVENT_TYPE} event says {expected_version} is "
+            f"deployed, but {source.url} {source.field} reports {deployed}"
+        )
+    head = remote.release_at(binding.producer, binding.channel, deployed, token)
+    return head, (
+        f"{source.url} reports {deployed} deployed, but {binding.producer} "
+        f"channel {binding.channel} holds no release v{deployed}"
+    )
+
+
+def _evaluate_deployed(
+    binding: Binding, head: ChannelHead, identity: ReleaseIdentity, token: str | None
+) -> Verdict:
+    body = remote.release_asset(binding.producer, head.tag, broker.REQUEST_ASSET, token)
+    if body is None:
         return Verdict(
             binding,
-            CONVERGED,
-            f"{binding.file} pins {current_version} at {current_revision}",
-            current=current_version,
+            DELEGATED,
+            f"environment {binding.environment} is owned by l9-deploy; "
+            f"{head.tag} publishes no {broker.REQUEST_ASSET}, so there is "
+            "no request to dispatch",
             target=identity.version,
             head=head,
             identity=identity,
         )
+    try:
+        document = json.loads(body)
+        broker.validate(document, producer=binding.producer, commit=identity.commit)
+    except (json.JSONDecodeError, broker.DispatchError) as error:
+        return Verdict(
+            binding,
+            BLOCKED,
+            f"{head.tag} {broker.REQUEST_ASSET} is not a request this "
+            f"release can prove: {error}",
+            target=identity.version,
+            head=head,
+            identity=identity,
+        )
+    return Verdict(
+        binding,
+        DELEGATED,
+        f"environment {binding.environment} is owned by l9-deploy; "
+        f"{head.tag} publishes a valid {broker.REQUEST_ASSET} "
+        "(dispatch is opt-in: converge --dispatch)",
+        target=identity.version,
+        head=head,
+        identity=identity,
+        request=document,
+    )
+
+
+def _evaluate_library(
+    binding: Binding,
+    workspace: pathlib.Path,
+    head: ChannelHead,
+    identity: ReleaseIdentity,
+) -> Verdict:
+    if binding.lock is None or binding.package is None:
+        return Verdict(binding, BLOCKED, "the binding names no lock")
+    current = locks.pinned(workspace, binding.lock, binding.package)
+    if _satisfied(current, identity):
+        return Verdict(
+            binding,
+            CONVERGED,
+            f"{binding.lock} pins {binding.package} {current}",
+            current=current,
+            target=identity.version,
+            head=head,
+            identity=identity,
+        )
+    return Verdict(
+        binding,
+        DRIFTED,
+        f"{binding.lock} pins {current or 'nothing'}, {head.tag} is {identity.version}",
+        current=current,
+        target=identity.version,
+        head=head,
+        identity=identity,
+    )
+
+
+def _field_drift(
+    binding: Binding, document: dict[str, Any], name: str, expected: str
+) -> tuple[str | None, str | None]:
+    """The first pinned value of a field, and the drifting path when one differs."""
+    entry = binding.fields.get(name)
+    first: str | None = None
+    if entry is None:
+        return None, None
+    for path in entry.paths:
+        pinned = str(writer.get_dotted(document, path))
+        first = first or pinned
+        if pinned != expected:
+            return pinned, path
+    return first, None
+
+
+def _evaluate_contract(
+    binding: Binding,
+    workspace: pathlib.Path,
+    head: ChannelHead,
+    identity: ReleaseIdentity,
+) -> Verdict:
+    if binding.file is None:
+        return Verdict(binding, BLOCKED, "the binding names no file")
+    document = writer.read_document(workspace / binding.file)
+
+    def drifted(detail: str, current: str | None) -> Verdict:
+        return Verdict(
+            binding,
+            DRIFTED,
+            detail,
+            current=current,
+            target=identity.version,
+            head=head,
+            identity=identity,
+        )
+
+    current_version, path = _field_drift(binding, document, "version", identity.version)
+    if path is not None:
+        return drifted(
+            f"{binding.file} {path} pins {current_version}, "
+            f"{head.tag} is {identity.version}",
+            current_version,
+        )
+    current_revision, path = _field_drift(
+        binding, document, "revision", identity.commit
+    )
+    if path is not None:
+        return drifted(
+            f"{binding.file} {path} pins {(current_revision or '')[:8]}, "
+            f"but {head.tag} peels to {identity.commit[:8]}",
+            current_version,
+        )
+    if binding.lock is not None and binding.package is not None:
+        # A coupled contract: the document can name the release while the
+        # lock that installs it still pins the previous one. That is drift,
+        # never convergence.
+        locked = locks.pinned(workspace, binding.lock, binding.package)
+        if not _satisfied(locked, identity):
+            return drifted(
+                f"{binding.lock} pins {binding.package} {locked or 'nothing'}, "
+                f"{head.tag} is {identity.version}",
+                current_version,
+            )
+    return Verdict(
+        binding,
+        CONVERGED,
+        f"{binding.file} pins {current_version} at {current_revision}",
+        current=current_version,
+        target=identity.version,
+        head=head,
+        identity=identity,
+    )
+
+
+def evaluate(
+    binding: Binding,
+    workspace: pathlib.Path,
+    token: str | None,
+    *,
+    expected_version: str | None = None,
+) -> Verdict:
+    try:
+        head, absent = _target(binding, token, expected_version)
+        if head is None:
+            return Verdict(binding, BLOCKED, absent)
+        identity = fetch_identity(binding.producer, head, token)
+        if binding.klass == "deployed":
+            return _evaluate_deployed(binding, head, identity, token)
+        if binding.klass == "library":
+            return _evaluate_library(binding, workspace, head, identity)
+        return _evaluate_contract(binding, workspace, head, identity)
     except (
         RemoteError,
+        readiness.ReadinessError,
         broker.DispatchError,
         locks.LockUnreadable,
         writer.ApplyError,
@@ -433,10 +495,25 @@ def converge(
     dispatch: bool = False,
     dispatch_token: str | None = None,
     deploy_repository: str = broker.DEPLOY_REPOSITORY,
+    event: events.DeployedEvent | None = None,
 ) -> list[Verdict]:
-    verdicts: list[Verdict] = []
-    for binding in bindings.bindings:
-        verdicts.append(evaluate(binding, workspace, token))
+    """Act on every binding, or, given an event, on exactly the ones it selects.
+
+    An ``l9.deployed.v1`` event narrows the run to the bindings whose
+    deployed-readiness source follows the deployed producer, and each of them
+    must find the event's version at its readiness endpoint.
+    """
+    verdicts = [
+        evaluate(
+            binding,
+            workspace,
+            token,
+            expected_version=event.version if event is not None else None,
+        )
+        for binding in (
+            event.select(bindings) if event is not None else bindings.bindings
+        )
+    ]
     if dry_run:
         return verdicts
     if dispatch:
@@ -586,10 +663,18 @@ def _parser() -> argparse.ArgumentParser:
         "--token", default=None, help="GitHub token (default: $GITHUB_TOKEN)"
     )
     stages = parser.add_subparsers(dest="stage", required=True)
+    event_help = (
+        f"read an {events.EVENT_TYPE} event (dispatch body or webhook payload) "
+        "from standard input: act only on the deployed-readiness bindings that "
+        "follow its repository, and only where the readiness endpoint reports "
+        "its version"
+    )
     plan = stages.add_parser("plan", help="report drift; write nothing")
     plan.add_argument("--json", action="store_true")
+    plan.add_argument("--event", action="store_true", help=event_help)
     run = stages.add_parser("converge", help="open the pull requests drift requires")
     run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--event", action="store_true", help=event_help)
     run.add_argument(
         "--dispatch",
         action="store_true",
@@ -644,8 +729,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.stage == "validate":
         print(f"bindings: {len(bindings.bindings)} declared for {bindings.consumer}")
         return 0
+    event: events.DeployedEvent | None = None
+    if getattr(arguments, "event", False):
+        try:
+            event = events.read(sys.stdin)
+        except events.EventInvalid as error:
+            print(f"bindings: {error}", file=sys.stderr)
+            return 1
     if arguments.stage == "plan":
-        verdicts = [evaluate(b, arguments.workspace, token) for b in bindings.bindings]
+        selected = event.select(bindings) if event is not None else bindings.bindings
+        verdicts = [
+            evaluate(
+                b,
+                arguments.workspace,
+                token,
+                expected_version=event.version if event is not None else None,
+            )
+            for b in selected
+        ]
     else:
         if not token:
             print("bindings: converge needs a token", file=sys.stderr)
@@ -658,6 +759,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             dispatch=arguments.dispatch,
             dispatch_token=arguments.dispatch_token,
             deploy_repository=arguments.deploy_repository,
+            event=event,
+        )
+    if event is not None and not verdicts and not arguments.json:
+        print(
+            f"bindings: no binding of {bindings.consumer} follows the deployed "
+            f"version of {event.repository} ({event.environment})"
         )
     if arguments.json:
         print(json.dumps([verdict.as_dict() for verdict in verdicts], indent=2))

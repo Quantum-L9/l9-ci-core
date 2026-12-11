@@ -82,6 +82,29 @@
           "type": "string",
           "description": "The consumer's proof workflow that must be green before a contract pin may merge."
         },
+        "version_source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url", "field"],
+          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one.",
+          "properties": {
+            "kind": { "enum": ["deployed-readiness"] },
+            "url": {
+              "type": "string",
+              "pattern": "^https://[^/@]+(/.*)?$",
+              "description": "HTTPS readiness endpoint answering JSON without authentication."
+            },
+            "field": {
+              "$ref": "#/$defs/dotted",
+              "description": "Dotted path of the MAJOR.MINOR.PATCH version string in the readiness JSON."
+            },
+            "environment": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "description": "Deployment the endpoint reports; an l9.deployed.v1 event for another environment does not select this binding."
+            }
+          }
+        },
         "policy": {
           "type": "object",
           "additionalProperties": false,
@@ -109,6 +132,10 @@
         {
           "if": { "properties": { "class": { "const": "deployed" } } },
           "then": { "required": ["environment"] }
+        },
+        {
+          "if": { "properties": { "class": { "const": "deployed" } } },
+          "then": { "not": { "required": ["version_source"] } }
         },
         {
           "if": { "required": ["fields"] },

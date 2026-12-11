@@ -42,8 +42,21 @@ _BINDING_KEYS = {
     "environment",
     "proof",
     "policy",
+    "version_source",
 }
 _POLICY_KEYS = {"auto_pr", "auto_merge", "requires_proof"}
+
+# Where a binding's target version comes from. Absent, it is the newest release
+# in the producer's channel (the engine's original behaviour). ``deployed-
+# readiness`` follows what is actually deployed: the version a producer's
+# readiness endpoint reports. It is deliberately NOT named ``deployed``: that
+# word is already a binding *class* meaning the opposite direction (the
+# consumer asks l9-deploy to deploy a release, dispatch.py). A version source
+# follows a deployment; it never requests one.
+DEPLOYED_READINESS = "deployed-readiness"
+VERSION_SOURCE_KINDS = (DEPLOYED_READINESS,)
+_VERSION_SOURCE_KEYS = {"kind", "url", "field", "environment"}
+_ENVIRONMENT = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 _SLUG = re.compile(r"^[a-z][a-z0-9-]*$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -71,6 +84,23 @@ class Field:
 
 
 @dataclass(frozen=True)
+class VersionSource:
+    """Where the target version is read, when it is not the channel head.
+
+    ``url`` is an HTTPS readiness endpoint that answers JSON without
+    authentication; ``field`` is the dotted path of the version string in it.
+    ``environment``, when declared, names the deployment the endpoint reports,
+    so an ``l9.deployed.v1`` event for another environment does not select
+    this binding.
+    """
+
+    kind: str
+    url: str
+    field: str
+    environment: str | None = None
+
+
+@dataclass(frozen=True)
 class Policy:
     auto_pr: bool
     auto_merge: bool
@@ -93,6 +123,7 @@ class Binding:
     artifact: str | None = None
     environment: str | None = None
     proof: str | None = None
+    version_source: VersionSource | None = None
 
     @property
     def producer_url(self) -> str:
@@ -173,6 +204,29 @@ def _paths(raw: object, where: str) -> tuple[str, ...]:
     raise _fail(where, "must be a dotted path or a non-empty list of them")
 
 
+def _version_source(raw: object, where: str) -> VersionSource:
+    if not isinstance(raw, dict):
+        raise _fail(where, "must be a mapping")
+    unknown = sorted(set(raw) - _VERSION_SOURCE_KEYS)
+    if unknown:
+        raise _fail(where, f"names unknown key(s) {unknown}")
+    kind = _string(raw.get("kind"), f"{where}.kind")
+    if kind not in VERSION_SOURCE_KINDS:
+        raise _fail(f"{where}.kind", f"must be one of {list(VERSION_SOURCE_KINDS)}")
+    url = _string(raw.get("url"), f"{where}.url")
+    if not url.startswith("https://") or "@" in url.split("/")[2]:
+        raise _fail(f"{where}.url", "must be an https:// URL with no credentials")
+    field_path = _string(raw.get("field"), f"{where}.field")
+    if not _DOTTED.match(field_path):
+        raise _fail(f"{where}.field", f"{field_path!r} is not a dotted path")
+    environment = None
+    if "environment" in raw:
+        environment = _string(raw["environment"], f"{where}.environment")
+        if not _ENVIRONMENT.match(environment):
+            raise _fail(f"{where}.environment", "must match ^[a-z0-9][a-z0-9-]*$")
+    return VersionSource(kind=kind, url=url, field=field_path, environment=environment)
+
+
 def _policy(raw: object, klass: str, where: str) -> Policy:
     if raw is None:
         raw = {}
@@ -247,6 +301,9 @@ def _binding(raw: object, position: int) -> Binding:
         if "environment" in raw
         else None,
         proof=_string(raw["proof"], f"{where}.proof") if "proof" in raw else None,
+        version_source=_version_source(raw["version_source"], f"{where}.version_source")
+        if "version_source" in raw
+        else None,
     )
     _check_class(binding, where)
     return binding
@@ -293,6 +350,13 @@ def _check_class(binding: Binding, where: str) -> None:
         if not missing and "{package}" not in (binding.refresh or ""):
             raise _fail(f"{where}.refresh", "must name {package}")
     else:
+        if binding.version_source is not None:
+            raise _fail(
+                f"{where}.version_source",
+                "a deployed binding dispatches a release to its environment; it "
+                "cannot also follow what is deployed (version_source is for "
+                "library and contract bindings)",
+            )
         if not binding.environment:
             raise _fail(where, "a deployed binding requires an environment")
         if binding.file or binding.fields or binding.lock:

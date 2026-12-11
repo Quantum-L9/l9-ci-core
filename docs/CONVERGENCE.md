@@ -1,0 +1,120 @@
+# Binding convergence (`.l9/bindings.yaml`)
+
+A consumer declares each dependency on a released producer as a **binding** in
+`.l9/bindings.yaml` (`l9.bindings/v1`, schema
+[`.l9/bindings.schema.json`](../.l9/bindings.schema.json)). Core's engine
+([`tools/l9_bindings`](../tools/l9_bindings)) reads that file, resolves the
+release each binding must pin, and reports drift (`plan`) or opens the pull
+request drift requires (`converge`). The workflow
+[`binding-converge.yml`](../.github/workflows/binding-converge.yml) supplies the
+trigger and the credential; it holds no logic of its own.
+
+## Classes
+
+| Class | What moves | Gate |
+|---|---|---|
+| `library` | the lock, via the declared `refresh` (must name `{package}`); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; `auto_merge` only when declared |
+| `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; never auto-merged |
+| `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
+
+A drifted `library` or `contract` binding becomes one branch
+`l9/binding/<id>/<version>` and one pull request.
+
+## Target version: `version_source`
+
+By default a binding's target is the **newest release in its channel** (the
+highest `vMAJOR.MINOR.PATCH` tag whose major is the channel).
+
+`version_source` replaces that with the version the producer reports as
+**deployed**:
+
+```yaml
+schema: l9.bindings/v1
+consumer: Quantum-L9/Cursor-Governance
+bindings:
+  - id: memory
+    producer: Quantum-L9/l9-graphiti-memory
+    channel: v3
+    class: contract
+    file: ops/config/memory-binding.json
+    artifact: "*.whl"
+    fields:
+      version: [expected_package_version, release_evidence.package_version]
+      revision: source.ref
+      digest: release_evidence.artifact_sha256
+    lock: uv.lock
+    package: l9-graphite-memory
+    refresh: uv lock --upgrade-package {package}=={version}
+    proof: .github/workflows/memory-cross-repo.yml
+    version_source:
+      kind: deployed-readiness
+      url: https://memory.quantumaipartners.com/readyz
+      field: package_version
+      environment: c1        # optional
+```
+
+With Memory's readiness reporting `{"package_version": "3.4.7", ...}` while
+`v3.4.8` is already published, this binding targets **3.4.7**: the release that
+is running, not the newest one.
+
+| Key | Meaning |
+|---|---|
+| `kind` | `deployed-readiness` (the only kind). Deliberately not `deployed`: that is a binding *class* that requests a deployment; a version source *follows* one. |
+| `url` | HTTPS readiness endpoint answering JSON without authentication. No credentials in the URL; no token is ever sent to it. |
+| `field` | Dotted path of the `MAJOR.MINOR.PATCH` version string in that JSON. |
+| `environment` | Optional. The deployment the endpoint reports; an `l9.deployed.v1` event for another environment does not select the binding. |
+
+Resolution, in `tools/l9_bindings/converge.py` `_target`:
+
+1. Read the endpoint (`tools/l9_bindings/readiness.py`): HTTPS only, a redirect
+   off HTTPS is refused, 10 s timeout, 1 MiB body cap.
+2. Resolve the version to exactly the producer's tag `v<version>` in the
+   channel and its peeled commit (`remote.release_at`).
+3. Run the unchanged path: drift check against the fields and lock, refresh,
+   coupled lock read-back, field rewrite, pull request.
+
+It **fails closed**. An unreachable endpoint, a missing or non-version field,
+or a version the channel holds no release for is a `blocked` verdict with the
+reason, and no pull request. It never falls back to the channel head.
+
+`version_source` is allowed on `library` and `contract` bindings and refused on
+`deployed` ones.
+
+## Deployed event: `l9.deployed.v1`
+
+l9-deploy announces a completed deploy (after its post-deploy readiness check
+passes) with a `repository_dispatch` of type `l9.deployed.v1`. Contract:
+[`.l9/deployed-event.schema.json`](../.l9/deployed-event.schema.json).
+
+```json
+{
+  "event_type": "l9.deployed.v1",
+  "client_payload": {
+    "source_kind": "deployed",
+    "repository": "Quantum-L9/l9-graphiti-memory",
+    "version": "3.4.7",
+    "tag": "v3.4.7",
+    "image_digest": "sha256:<64 hex>",
+    "environment": "c1"
+  }
+}
+```
+
+`plan --event` and `converge --event` read that body from standard input (at
+most 1 MiB), or the webhook a receiver gets (`action` in place of
+`event_type`), so a workflow runs
+`python3 -m tools.l9_bindings converge --event < "$GITHUB_EVENT_PATH"`. The CLI
+never opens a path it is handed. The engine then acts on exactly the
+bindings whose `deployed-readiness` source follows that repository (and, when
+declared, that environment), and each must find the event's version at its own
+readiness endpoint; a disagreement is `blocked`. An event that selects no
+binding prints so and exits 0. An invalid event exits 1.
+
+The event is a notification, not an authority. The scheduled run is the
+fallback and uses the same resolver, so a lost event changes only when a
+consumer converges, not what it converges to.
+
+## Exit codes
+
+`0` converged or proposed, `3` drift remains, `2` blocked or remote failure,
+`1` invalid bindings or event.
