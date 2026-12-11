@@ -110,6 +110,40 @@ class PublishCheckTests(unittest.TestCase):
         self.assertEqual("POST", request.call_args_list[1].args[1])
         self.assertEqual(identity, request.call_args_list[1].args[3]["external_id"])
 
+    def test_lookup_url_for_a_full_sha_is_unchanged(self) -> None:
+        identity = module.external_identity("12345", "pr-semgrep")
+        with patch.object(
+            module, "api_request", return_value={"check_runs": []}
+        ) as request:
+            module.find_existing_check(
+                "token", "Quantum-L9/example", "a" * 40, identity
+            )
+        self.assertEqual(
+            "https://api.github.com/repos/Quantum-L9/example/commits/"
+            + "a" * 40
+            + "/check-runs?filter=all&per_page=100&page=1",
+            request.call_args_list[0].args[2],
+        )
+
+    def test_lookup_keeps_a_document_head_sha_inside_one_path_segment(self) -> None:
+        """SonarCloud pythonsecurity:S7044: the document's head_sha is quoted
+        as one path segment, so it cannot redirect the request elsewhere."""
+        identity = module.external_identity("12345", "pr-semgrep")
+        with patch.object(
+            module, "api_request", return_value={"check_runs": []}
+        ) as request:
+            module.find_existing_check(
+                "token", "Quantum-L9/example", "../../../orgs/x?y=1#", identity
+            )
+        url = request.call_args_list[0].args[2]
+        self.assertTrue(
+            url.startswith(
+                "https://api.github.com/repos/Quantum-L9/example/commits/"
+                "..%2F..%2F..%2Forgs%2Fx%3Fy%3D1%23/check-runs?"
+            ),
+            url,
+        )
+
     def test_retry_updates_check_with_same_external_identity(self) -> None:
         identity = module.external_identity("12345", "pr-semgrep")
         with patch.object(

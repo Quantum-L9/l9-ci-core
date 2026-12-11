@@ -1830,12 +1830,56 @@ def conflict_markers(workspace: Path) -> list[tuple[str, int]]:
     return found
 
 
+def _temporary_roots() -> tuple[str, ...]:
+    """The only directories a command-line destination may live under.
+
+    action.yml always passes a path under ``$RUNNER_TEMP``; outside Actions the
+    system temporary directory plays that role.
+    """
+
+    roots = [os.environ.get("RUNNER_TEMP", ""), tempfile.gettempdir()]
+    return tuple(os.path.realpath(root) for root in roots if root)
+
+
+def contained_destination(raw: str) -> Path | None:
+    """``raw`` resolved, when it lies inside a temporary root; else ``None``.
+
+    The destination comes from the command line, so it is normalised (symlinks
+    and ``..`` resolved) and must stay inside ``$RUNNER_TEMP`` or the system
+    temporary directory before anything is written or removed there.
+    """
+
+    resolved = os.path.realpath(raw)
+    for root in _temporary_roots():
+        if os.path.commonpath([root, resolved]) == root and resolved != root:
+            return Path(resolved)
+    return None
+
+
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--snapshot-registry":
-        return snapshot_registry(Path(sys.argv[2]))
+        snapshot = contained_destination(sys.argv[2])
+        if snapshot is None:
+            os.environ.pop(READ_TOKEN_ENV, None)
+            print(
+                "::warning::registry snapshot unavailable (destination outside "
+                f"the runner temporary directory: {sys.argv[2]!r})",
+                file=sys.stderr,
+            )
+            return 0
+        return snapshot_registry(snapshot)
     if len(sys.argv) == 3 and sys.argv[1] == "--prefetch-composer":
         workspace = Path(os.environ.get("L9_REPOSITORY_WORKSPACE", ".")).resolve()
-        return prefetch_composer(workspace, Path(sys.argv[2]))
+        composer = contained_destination(sys.argv[2])
+        if composer is None:
+            os.environ.pop(READ_TOKEN_ENV, None)
+            print(
+                "::error::composer prefetch: destination outside the runner "
+                f"temporary directory: {sys.argv[2]!r}",
+                file=sys.stderr,
+            )
+            return 1
+        return prefetch_composer(workspace, composer)
     os.environ.pop(READ_TOKEN_ENV, None)
     reset_analyze_report()
     workspace = Path(os.environ.get("L9_REPOSITORY_WORKSPACE", ".")).resolve()

@@ -242,13 +242,14 @@ def main(argv: list[str] | None = None) -> int:
     if not re.fullmatch(r"3\.[0-9]+\.[0-9]+", arguments.python):
         print("lock_runtime: --python must be an exact 3.N.P", file=sys.stderr)
         return 2
-    output = (
-        Path(arguments.output)
-        if arguments.output
-        else Path(__file__).resolve().parent
-        / "locks"
-        / f"cpython-{arguments.python}-linux-x86_64.txt"
+    output = output_or_refuse(
+        "lock_runtime",
+        arguments.output,
+        f"cpython-{arguments.python}-linux-x86_64.txt",
+        Path(__file__).resolve().parent / "locks",
     )
+    if output is None:
+        return 2
     context = ssl.create_default_context(cafile=arguments.ca_bundle)
     try:
         requirements_sha256, text = build(
@@ -265,6 +266,39 @@ def main(argv: list[str] | None = None) -> int:
     print(f"lock_runtime: requirements_sha256={requirements_sha256}")
     print(f"lock_runtime: wrote {output}")
     return 0
+
+
+def contained_output(raw: str, locks: Path) -> Path | None:
+    """``raw`` resolved, when it lies under ``locks`` or the system temporary
+    directory; else ``None``. The path comes from the command line, so it is
+    normalised (symlinks and ``..`` resolved) before the containment check."""
+
+    resolved = os.path.realpath(raw)
+    for root in (os.path.realpath(locks), os.path.realpath(tempfile.gettempdir())):
+        if os.path.commonpath([root, resolved]) == root and resolved != root:
+            return Path(resolved)
+    return None
+
+
+def output_or_refuse(
+    tool: str, requested: str | None, default_name: str, locks: Path
+) -> Path | None:
+    """The contained output path for an operator lock tool, or ``None`` after
+    printing the refusal. ``requested`` defaults to ``locks / default_name``.
+
+    Shared by ``install-semgrep/lock_semgrep.py`` (loaded by path, as
+    validate-governance loads resolve-governance), so one containment rule
+    governs both lock generators.
+    """
+
+    output = contained_output(requested or str(locks / default_name), locks)
+    if output is None:
+        print(
+            f"{tool}: --output must lie under {locks} or the system "
+            f"temporary directory: {requested!r}",
+            file=sys.stderr,
+        )
+    return output
 
 
 if __name__ == "__main__":
