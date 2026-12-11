@@ -24,6 +24,11 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "producer", "channel", "class"],
+      "dependentRequired": {
+        "lock": ["package", "refresh"],
+        "package": ["lock", "refresh"],
+        "refresh": ["lock", "package"]
+      },
       "properties": {
         "id": {
           "type": "string",
@@ -63,8 +68,8 @@
           "type": "string",
           "description": "Glob naming the one published file the digest field pins, e.g. '*.whl'. Required when fields.digest is declared."
         },
-        "lock": { "type": "string", "description": "Repository-relative lock path (library class)." },
-        "package": { "type": "string", "description": "Distribution name inside that lock (library class)." },
+        "lock": { "type": "string", "description": "Repository-relative lock path (library class; optional on a contract binding whose manifest and lock carry the same release, declared together with package and refresh)." },
+        "package": { "type": "string", "description": "Distribution name inside that lock (library class, or a coupled contract)." },
         "refresh": {
           "type": "string",
           "description": "The command that moves the lock. Must name {package}; may name {version} and {lock}. The engine re-reads the lock afterwards and blocks unless it pins the release version, so a command that cannot take the version (a moving tag) is still safe."
@@ -90,8 +95,11 @@
       "allOf": [
         {
           "if": { "properties": { "class": { "const": "library" } } },
-          "then": { "required": ["lock", "package", "refresh"] },
-          "else": { "not": { "required": ["refresh"] } }
+          "then": { "required": ["lock", "package", "refresh"] }
+        },
+        {
+          "if": { "properties": { "class": { "const": "deployed" } } },
+          "then": { "not": { "required": ["refresh"] } }
         },
         {
           "if": { "properties": { "class": { "const": "contract" } } },

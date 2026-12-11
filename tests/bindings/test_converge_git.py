@@ -1160,5 +1160,323 @@ class SchemaRefusalTests(unittest.TestCase):
         self.assertIn("not a library binding", str(caught.exception))
 
 
+# -- A contract binding with coupled carriers (BIND-CONVERGE) ---------------
+#
+# Cursor-Governance pins l9-graphiti-memory three times: the release identity in
+# ``ops/config/memory-binding.json`` (the contract), the exact specifier in
+# ``pyproject.toml`` and the resolved entry in ``uv.lock``. A field rewrite
+# alone moved only the first, so the engine's pull request contradicted the
+# lock and a person added a follow-up commit to the engine's branch. A contract
+# may therefore also declare ``lock``, ``package`` and ``refresh``, all three
+# or none: the refresh runs first and is read back, then the fields are
+# rewritten, on one branch in one commit, and a document at the head over a
+# stale lock is drift, never convergence.
+
+COUPLED_PACKAGE = "l9-graphite-memory"
+
+COUPLED_BINDING = {
+    **CONTRACT_BINDING,
+    "lock": "uv.lock",
+    "package": COUPLED_PACKAGE,
+    "refresh": "python3 rebind.py {package} {version}",
+}
+
+# Moves both coupled carriers the way a consumer's refresh script would: the
+# exact specifier in the manifest and the resolved entry in the lock.
+COUPLED_REBIND = """\
+import pathlib, re, sys
+
+package, version = sys.argv[1], sys.argv[2]
+manifest = pathlib.Path("pyproject.toml")
+manifest.write_text(
+    re.sub(rf'"{package}==[^"]+"', f'"{package}=={version}"', manifest.read_text())
+)
+lock = pathlib.Path("uv.lock")
+out, replace_next = [], False
+for line in lock.read_text().splitlines():
+    if replace_next and line.startswith("version = "):
+        line, replace_next = f'version = "{version}"', False
+    elif line == f'name = "{package}"':
+        replace_next = True
+    out.append(line)
+lock.write_text("\\n".join(out) + "\\n")
+"""
+
+COUPLED_STALE = """\
+import pathlib
+
+pathlib.Path("uv.lock").write_text(
+    'version = 1\\n\\n[[package]]\\nname = "l9-graphite-memory"\\nversion = "1.0.0"\\n'
+)
+"""
+
+
+def _coupled_lock(version: str) -> str:
+    return (
+        f'version = 1\n\n[[package]]\nname = "{COUPLED_PACKAGE}"\n'
+        f'version = "{version}"\n'
+    )
+
+
+def _coupled_document(**overrides: object) -> dict:
+    return {
+        "schema": "l9.bindings/v1",
+        "consumer": CONSUMER,
+        "bindings": [{**COUPLED_BINDING, **overrides}],
+    }
+
+
+def _coupled_without(*keys: str) -> dict:
+    declared = _coupled_document()
+    for key in keys:
+        declared["bindings"][0].pop(key)
+    return declared
+
+
+class CoupledContractModelTests(unittest.TestCase):
+    def test_a_contract_declaring_the_whole_triple_parses(self) -> None:
+        binding = model.parse(_coupled_document()).bindings[0]
+        self.assertEqual(binding.klass, "contract")
+        self.assertEqual(
+            (binding.lock, binding.package, binding.refresh),
+            ("uv.lock", COUPLED_PACKAGE, "python3 rebind.py {package} {version}"),
+        )
+        self.assertFalse(binding.policy.auto_merge)
+        self.assertTrue(binding.policy.requires_proof)
+
+    def test_a_partial_triple_is_refused_and_names_what_is_missing(self) -> None:
+        cases = {
+            ("package", "refresh"): "['package', 'refresh']",
+            ("lock", "refresh"): "['lock', 'refresh']",
+            ("lock", "package"): "['lock', 'package']",
+            ("refresh",): "['refresh']",
+            ("package",): "['package']",
+            ("lock",): "['lock']",
+        }
+        for keys, missing in cases.items():
+            with self.subTest(omitted=keys):
+                with self.assertRaises(model.BindingsInvalid) as caught:
+                    model.parse(_coupled_without(*keys))
+                self.assertIn(f"(missing {missing})", str(caught.exception))
+                self.assertIn("not a lock", str(caught.exception))
+
+    def test_a_contract_refresh_must_name_the_package_it_moves(self) -> None:
+        with self.assertRaises(model.BindingsInvalid) as caught:
+            model.parse(_coupled_document(refresh="python3 rebind.py {version}"))
+        self.assertIn("refresh: must name {package}", str(caught.exception))
+
+    def test_a_coupled_contract_still_refuses_a_target(self) -> None:
+        with self.assertRaises(model.BindingsInvalid) as caught:
+            model.parse(_coupled_document(environment="production"))
+        self.assertIn("not a lock or target", str(caught.exception))
+
+    def test_a_coupled_contract_is_still_never_auto_merged(self) -> None:
+        with self.assertRaises(model.BindingsInvalid) as caught:
+            model.parse(_coupled_document(policy={"auto_merge": True}))
+        self.assertIn("never auto-merged", str(caught.exception))
+
+    def test_a_coupled_contract_still_requires_its_proof(self) -> None:
+        with self.assertRaises(model.BindingsInvalid) as caught:
+            model.parse(_coupled_without("proof"))
+        self.assertIn("requires file, fields and proof", str(caught.exception))
+
+
+class CoupledContractSchemaTests(unittest.TestCase):
+    """``.l9/bindings.schema.json`` and the loader agree on the triple."""
+
+    SCHEMA = ROOT / ".l9" / "bindings.schema.json"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import jsonschema
+
+        schema = json.loads(cls.SCHEMA.read_text(encoding="utf-8"))
+        validator_class = jsonschema.validators.validator_for(schema)
+        validator_class.check_schema(schema)
+        cls.validator = validator_class(schema)
+
+    def errors(self, declared: object) -> list[str]:
+        return sorted(error.message for error in self.validator.iter_errors(declared))
+
+    def test_the_coupled_contract_passes_the_schema_and_the_loader(self) -> None:
+        self.assertEqual(self.errors(_coupled_document()), [])
+        model.parse(_coupled_document())
+
+    def test_a_partial_triple_fails_the_schema_and_the_loader(self) -> None:
+        for keys in (("package", "refresh"), ("lock",), ("refresh",)):
+            with self.subTest(omitted=keys):
+                self.assertNotEqual(self.errors(_coupled_without(*keys)), [])
+                with self.assertRaises(model.BindingsInvalid):
+                    model.parse(_coupled_without(*keys))
+
+    def test_a_deployed_binding_still_may_not_declare_a_refresh(self) -> None:
+        declared = {
+            "schema": "l9.bindings/v1",
+            "consumer": CONSUMER,
+            "bindings": [
+                {
+                    "id": "runtime",
+                    "producer": PRODUCER,
+                    "channel": "v3",
+                    "class": "deployed",
+                    "environment": "production",
+                    "lock": "uv.lock",
+                    "package": COUPLED_PACKAGE,
+                    "refresh": "uv lock --upgrade-package {package}",
+                }
+            ],
+        }
+        self.assertNotEqual(self.errors(declared), [])
+        with self.assertRaises(model.BindingsInvalid):
+            model.parse(declared)
+
+
+class CoupledContractConvergeTests(Fixture):
+    binding = COUPLED_BINDING
+    files = {
+        "ops/config/memory-binding.json": json.dumps(MEMORY_DOCUMENT, indent=2) + "\n",
+        "pyproject.toml": f'[project]\ndependencies = ["{COUPLED_PACKAGE}==3.0.1"]\n',
+        "uv.lock": _coupled_lock("3.0.1"),
+        "rebind.py": COUPLED_REBIND,
+        "stale.py": COUPLED_STALE,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head = remote.ChannelHead("v3", "v3.0.2", "3.0.2", "d" * 40, "c" * 40)
+        self.release = identity("3.0.2", "d" * 40, {WHEEL: DIGEST})
+
+    def _converge(
+        self, *, dry_run: bool = False
+    ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        pull = mock.Mock(return_value={"number": 43, "node_id": "PR_NODE"})
+        merge = mock.Mock()
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", merge),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=dry_run
+            )
+        return verdicts, pull, merge
+
+    def _redeclare(self, **overrides: object) -> None:
+        self.write(
+            ".l9/bindings.yaml",
+            yaml.safe_dump(_coupled_document(**overrides), sort_keys=False),
+        )
+        self.commit("test: redeclare the coupled binding")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+
+    def _document_at_head(self) -> None:
+        current = json.loads(json.dumps(MEMORY_DOCUMENT))
+        current["expected_package_version"] = "3.0.2"
+        current["release_evidence"]["package_version"] = "3.0.2"
+        current["source"]["ref"] = "d" * 40
+        self.write(
+            "ops/config/memory-binding.json", json.dumps(current, indent=2) + "\n"
+        )
+
+    def test_a_document_at_the_head_over_a_stale_lock_is_drift(self) -> None:
+        self._document_at_head()
+        self.commit("test: the document reached the head, the lock did not")
+        verdicts, pull, _ = self._converge(dry_run=True)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.DRIFTED])
+        self.assertEqual(
+            verdicts[0].detail,
+            f"uv.lock pins {COUPLED_PACKAGE} 3.0.1, v3.0.2 is 3.0.2",
+        )
+        pull.assert_not_called()
+
+    def test_a_stale_document_over_a_lock_at_the_head_is_drift(self) -> None:
+        self.write("uv.lock", _coupled_lock("3.0.2"))
+        self.commit("test: the lock reached the head, the document did not")
+        verdicts, _, _ = self._converge(dry_run=True)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.DRIFTED])
+        self.assertIn("expected_package_version pins 3.0.1", verdicts[0].detail)
+
+    def test_both_carriers_at_the_head_is_converged(self) -> None:
+        self._document_at_head()
+        self.write("uv.lock", _coupled_lock("3.0.2"))
+        self.commit("test: every carrier at the head")
+        verdicts, pull, _ = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.CONVERGED])
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+        pull.assert_not_called()
+
+    def test_an_absent_lock_blocks_rather_than_converging(self) -> None:
+        self._document_at_head()
+        git(self.work, "rm", "--quiet", "uv.lock")
+        self.commit("test: the declared lock is gone")
+        verdicts, _, _ = self._converge(dry_run=True)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn("uv.lock is declared but absent", verdicts[0].detail)
+
+    def test_one_pull_request_one_commit_moves_every_carrier(self) -> None:
+        verdicts, pull, merge = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        self.assertEqual(verdicts[0].detail, "opened #43 for 3.0.2")
+
+        branch = "l9/binding/memory/3.0.2"
+        self.assertEqual(
+            self.origin_ref(f"refs/heads/{branch}"),
+            git(self.work, "rev-parse", branch).strip(),
+        )
+        self.assertEqual(
+            git(self.work, "rev-list", "--count", f"main..{branch}").strip(), "1"
+        )
+        self.assertEqual(
+            sorted(git(self.work, "diff", "--name-only", f"main..{branch}").split()),
+            ["ops/config/memory-binding.json", "pyproject.toml", "uv.lock"],
+        )
+        self.assertIn(
+            f'"{COUPLED_PACKAGE}==3.0.2"', self.show(branch, "pyproject.toml")
+        )
+        self.assertIn(
+            f'name = "{COUPLED_PACKAGE}"\nversion = "3.0.2"',
+            self.show(branch, "uv.lock"),
+        )
+        written = json.loads(self.show(branch, "ops/config/memory-binding.json"))
+        self.assertEqual(written["expected_package_version"], "3.0.2")
+        self.assertEqual(written["release_evidence"]["artifact_sha256"], DIGEST)
+        self.assertEqual(written["source"]["ref"], "d" * 40)
+
+        body = git(self.work, "log", "-1", "--format=%b", branch).strip()
+        self.assertEqual(
+            body,
+            "`python3 rebind.py l9-graphite-memory 3.0.2`; "
+            "rewrote ops/config/memory-binding.json",
+        )
+        pull.assert_called_once()
+        text = pull.call_args.args[5]
+        self.assertIn(f"| `lock` | `3.0.1` | `{COUPLED_PACKAGE}==3.0.2` |", text)
+        self.assertIn("| `version` | `3.0.1` | `3.0.2` |", text)
+        self.assertIn("auto_merge=false, requires_proof=true", text)
+        merge.assert_not_called()
+
+    def test_a_refresh_that_leaves_the_wrong_version_rewrites_no_field(self) -> None:
+        self._redeclare(refresh="python3 stale.py {package} {version}")
+        verdicts, pull, _ = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn("pinning 1.0.0, not 3.0.2", verdicts[0].detail)
+        on_disk = json.loads(
+            (self.work / "ops/config/memory-binding.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(on_disk, MEMORY_DOCUMENT, "a field moved before the lock")
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+        pull.assert_not_called()
+
+    def test_a_coupled_refresh_that_fails_blocks_and_quotes_the_command(self) -> None:
+        self._redeclare(refresh="python3 missing.py {package} {version}")
+        verdicts, pull, _ = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn("missing.py", verdicts[0].detail)
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+        pull.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
