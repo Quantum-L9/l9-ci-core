@@ -2672,7 +2672,7 @@ jobs:
     # limit is its only bound. Cursor-Governance's full phase measured 24 to
     # about 32 minutes of job time on identical inputs; 30 cancelled it at 98%.
     # 45 is the worst observed plus margin.
-    # tests/workflows/test_analyze_timeout.py holds it to that bound.
+    # tests/tools/test_pr_test_scope.py AnalyzeTimeoutTests holds it there.
     timeout-minutes: 45
     permissions:
       contents: read

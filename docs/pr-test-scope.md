@@ -202,7 +202,7 @@ range, so a rerun could not reliably pass.
 
 **Change.** The `analyze` job is now `timeout-minutes: 45`: the worst
 observation plus margin, and the same limit as the CodeQL job.
-`tests/workflows/test_analyze_timeout.py` keeps it at or above the worst
+`AnalyzeTimeoutTests` in `tests/tools/test_pr_test_scope.py` keeps it at or above the worst
 measurement times the observed spread (43 minutes) and at or below 60.
 `tests/tools/test_pr_test_scope.py` records the #2002 shape as a `full`
 decision. Selection, the full-phase fail-safe and coverage are unchanged.

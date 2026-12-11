@@ -35,7 +35,7 @@ against about 32 minutes (jobs 149843338201 and 149859062990, cancelled at 98%).
 ## Decision (CTO-confirmed, option 1)
 
 Raise the `analyze` job's limit to 45 minutes, the worst observation plus
-margin. Pin it with `tests/workflows/test_analyze_timeout.py` and record the
+margin. Pin it with `AnalyzeTimeoutTests` in `tests/tools/test_pr_test_scope.py` and record the
 #2002 shape in `tests/tools/test_pr_test_scope.py`. Sharding is not justified
 while 45 covers the worst measurement.
 
