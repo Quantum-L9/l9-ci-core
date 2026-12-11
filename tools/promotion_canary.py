@@ -1482,7 +1482,8 @@ def load_declaration(root: Path) -> list[dict[str, Any]]:
         if (
             not isinstance(entry, dict)
             or not {"repository", "branch", "private"} <= set(entry)
-            or not set(entry) <= {"repository", "branch", "private", "nightly"}
+            or not set(entry)
+            <= {"repository", "branch", "private", "nightly", "canary"}
             or not isinstance(entry["repository"], str)
             or not REPOSITORY.match(entry["repository"])
             or not isinstance(entry["branch"], str)
@@ -1490,6 +1491,7 @@ def load_declaration(root: Path) -> list[dict[str, Any]]:
             or ".." in entry["branch"]
             or not isinstance(entry["private"], bool)
             or not isinstance(entry.get("nightly", True), bool)
+            or not isinstance(entry.get("canary", True), bool)
         ):
             raise CanaryError(f"{DECLARATION} has an invalid entry: {entry!r}")
         key = entry["repository"].lower()
@@ -1497,9 +1499,23 @@ def load_declaration(root: Path) -> list[dict[str, Any]]:
             raise CanaryError(f"{DECLARATION} lists {entry['repository']} twice")
         seen.add(key)
         # ``nightly`` (default true): whether tools/nightly_sink.py also scans
-        # the repository each night. The canary judges every entry.
-        out.append({**entry, "nightly": entry.get("nightly", True)})
+        # the repository each night. ``canary`` (default true): whether the
+        # promotion canary judges it on a Core pull request; ``false`` makes
+        # it nightly-only. An entry with neither would run nowhere.
+        nightly = entry.get("nightly", True)
+        canary = entry.get("canary", True)
+        if not nightly and not canary:
+            raise CanaryError(
+                f"{DECLARATION}: {entry['repository']} declares canary: false and "
+                "nightly: false, so nothing would run it; remove the entry instead"
+            )
+        out.append({**entry, "nightly": nightly, "canary": canary})
     return out
+
+
+def canary_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The declared entries the promotion canary judges (``canary`` true)."""
+    return [entry for entry in entries if entry["canary"]]
 
 
 BASE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
@@ -1740,7 +1756,9 @@ def _cmd_plan(args: argparse.Namespace) -> None:
             f"The tree admits SDK {admitted}, which org-ci.yml does not run yet: "
             "the admitted leg runs it."
         )
-    include = [resolve(entry, dict(os.environ)) for entry in entries]
+    # A nightly-only entry ("canary": false) is scanned by the nightly sink
+    # but not judged here.
+    include = [resolve(entry, dict(os.environ)) for entry in canary_entries(entries)]
     for leg in include:
         print(f"{leg['repository']}@{leg['revision']}")
     outputs["applies"] = "true"

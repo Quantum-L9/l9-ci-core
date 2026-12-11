@@ -70,6 +70,12 @@ on has a red night, naming the refused CodeQL categories, from (a) until (c);
 its other categories still publish. Doing (c) the same day as (a), or before
 (b), avoids that.
 
+With default setup off org-wide (2026-12-11), Core's nightly sink is the
+full-branch CodeQL source for every repository it plans. Repositories that
+need that scan but should not be legs of the promotion canary on every Core
+pull request are declared in `.l9/promotion-canary.json` with
+`"canary": false` (nightly-only; AGENTS.md §71).
+
 **(b) Files to delete** (one pull request per repository; each repository's
 own owners merge):
 
