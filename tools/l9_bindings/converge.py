@@ -42,7 +42,8 @@ from dataclasses import dataclass
 
 from . import apply as writer
 from . import dispatch as broker
-from . import locks, model, remote
+from . import event as events
+from . import locks, model, readiness, remote
 from .model import Binding, Bindings
 from .remote import (
     API,
@@ -113,11 +114,46 @@ def _satisfied(pinned: str | None, identity: ReleaseIdentity) -> bool:
     return pinned == identity.version
 
 
-def evaluate(binding: Binding, workspace: pathlib.Path, token: str | None) -> Verdict:
-    try:
+def _target(
+    binding: Binding, token: str | None, expected_version: str | None
+) -> tuple[ChannelHead | None, str]:
+    """The release this binding must pin, and why when there is none.
+
+    Without a version source it is the channel head, as it always was. With a
+    ``deployed-readiness`` source it is exactly the release whose version the
+    readiness endpoint reports — never the channel head, even when that is
+    newer, and never anything when the endpoint, its field or the release
+    cannot be established. ``expected_version`` is the version an
+    ``l9.deployed.v1`` event claims; the endpoint must agree with it.
+    """
+    source = binding.version_source
+    if source is None:
         head = channel_head(binding.producer, binding.channel, token)
+        return head, "the channel holds no release"
+    deployed = readiness.deployed_version(source)
+    if expected_version is not None and deployed != expected_version:
+        raise readiness.ReadinessError(
+            f"the {events.EVENT_TYPE} event says {expected_version} is "
+            f"deployed, but {source.url} {source.field} reports {deployed}"
+        )
+    head = remote.release_at(binding.producer, binding.channel, deployed, token)
+    return head, (
+        f"{source.url} reports {deployed} deployed, but {binding.producer} "
+        f"channel {binding.channel} holds no release v{deployed}"
+    )
+
+
+def evaluate(
+    binding: Binding,
+    workspace: pathlib.Path,
+    token: str | None,
+    *,
+    expected_version: str | None = None,
+) -> Verdict:
+    try:
+        head, absent = _target(binding, token, expected_version)
         if head is None:
-            return Verdict(binding, BLOCKED, "the channel holds no release")
+            return Verdict(binding, BLOCKED, absent)
         identity = fetch_identity(binding.producer, head, token)
         if binding.klass == "deployed":
             body = remote.release_asset(
@@ -248,6 +284,7 @@ def evaluate(binding: Binding, workspace: pathlib.Path, token: str | None) -> Ve
         )
     except (
         RemoteError,
+        readiness.ReadinessError,
         broker.DispatchError,
         locks.LockUnreadable,
         writer.ApplyError,
@@ -433,10 +470,25 @@ def converge(
     dispatch: bool = False,
     dispatch_token: str | None = None,
     deploy_repository: str = broker.DEPLOY_REPOSITORY,
+    event: events.DeployedEvent | None = None,
 ) -> list[Verdict]:
-    verdicts: list[Verdict] = []
-    for binding in bindings.bindings:
-        verdicts.append(evaluate(binding, workspace, token))
+    """Act on every binding, or, given an event, on exactly the ones it selects.
+
+    An ``l9.deployed.v1`` event narrows the run to the bindings whose
+    deployed-readiness source follows the deployed producer, and each of them
+    must find the event's version at its readiness endpoint.
+    """
+    verdicts = [
+        evaluate(
+            binding,
+            workspace,
+            token,
+            expected_version=event.version if event is not None else None,
+        )
+        for binding in (
+            event.select(bindings) if event is not None else bindings.bindings
+        )
+    ]
     if dry_run:
         return verdicts
     if dispatch:
@@ -586,10 +638,17 @@ def _parser() -> argparse.ArgumentParser:
         "--token", default=None, help="GitHub token (default: $GITHUB_TOKEN)"
     )
     stages = parser.add_subparsers(dest="stage", required=True)
+    event_help = (
+        f"an {events.EVENT_TYPE} event (dispatch body or webhook payload): act "
+        "only on the deployed-readiness bindings that follow its repository, "
+        "and only where the readiness endpoint reports its version"
+    )
     plan = stages.add_parser("plan", help="report drift; write nothing")
     plan.add_argument("--json", action="store_true")
+    plan.add_argument("--event", type=pathlib.Path, default=None, help=event_help)
     run = stages.add_parser("converge", help="open the pull requests drift requires")
     run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--event", type=pathlib.Path, default=None, help=event_help)
     run.add_argument(
         "--dispatch",
         action="store_true",
@@ -644,8 +703,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.stage == "validate":
         print(f"bindings: {len(bindings.bindings)} declared for {bindings.consumer}")
         return 0
+    event: events.DeployedEvent | None = None
+    if getattr(arguments, "event", None) is not None:
+        try:
+            event = events.load(arguments.event)
+        except events.EventInvalid as error:
+            print(f"bindings: {error}", file=sys.stderr)
+            return 1
     if arguments.stage == "plan":
-        verdicts = [evaluate(b, arguments.workspace, token) for b in bindings.bindings]
+        selected = event.select(bindings) if event is not None else bindings.bindings
+        verdicts = [
+            evaluate(
+                b,
+                arguments.workspace,
+                token,
+                expected_version=event.version if event is not None else None,
+            )
+            for b in selected
+        ]
     else:
         if not token:
             print("bindings: converge needs a token", file=sys.stderr)
@@ -658,6 +733,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             dispatch=arguments.dispatch,
             dispatch_token=arguments.dispatch_token,
             deploy_repository=arguments.deploy_repository,
+            event=event,
+        )
+    if event is not None and not verdicts and not arguments.json:
+        print(
+            f"bindings: no binding of {bindings.consumer} follows the deployed "
+            f"version of {event.repository} ({event.environment})"
         )
     if arguments.json:
         print(json.dumps([verdict.as_dict() for verdict in verdicts], indent=2))

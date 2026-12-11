@@ -38,6 +38,7 @@ import tempfile
 import unittest
 import unittest.mock as mock
 import urllib.error
+import urllib.request
 
 import yaml
 
@@ -1482,6 +1483,500 @@ class CoupledContractConvergeTests(Fixture):
         self.assertIn("missing.py", verdicts[0].detail)
         self.assertEqual(self.origin_refs(), {"refs/heads/main"})
         pull.assert_not_called()
+
+
+# --- CIA-BIND-FOLLOW-DEPLOYED: a binding that follows the deployed version ---
+#
+# ``version_source: {kind: deployed-readiness, url, field}`` makes the target
+# the version the producer's readiness endpoint reports, resolved to exactly
+# that release. The live case the lane was cut for: Memory's readiness says
+# 3.4.7 while v3.4.8 is already published, and the consumer must pin 3.4.7.
+
+READYZ = "https://memory.quantumaipartners.com/readyz"
+SOURCE = {"kind": "deployed-readiness", "url": READYZ, "field": "package_version"}
+COMMIT_347 = "7" * 40
+OBJECT_347 = "a" * 40
+COMMIT_348 = "8" * 40
+LS_REMOTE = (
+    f"{OBJECT_347}\trefs/tags/v3.4.7\n"
+    f"{COMMIT_347}\trefs/tags/v3.4.7^{{}}\n"
+    f"{COMMIT_348}\trefs/tags/v3.4.8\n"
+)
+DEPLOYED_EVENT = {
+    "event_type": "l9.deployed.v1",
+    "client_payload": {
+        "source_kind": "deployed",
+        "repository": PRODUCER,
+        "version": "3.4.7",
+        "tag": "v3.4.7",
+        "image_digest": "sha256:" + "e" * 64,
+        "environment": "c1",
+    },
+}
+
+
+def _ls_remote(listing: str = LS_REMOTE):
+    def fake(arguments, token, cwd=None):  # type: ignore[no-untyped-def]
+        return subprocess.CompletedProcess(arguments, 0, listing, "")
+
+    return fake
+
+
+def _readyz(body: object):
+    payload = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return mock.patch.object(converge.readiness, "fetch", return_value=payload)
+
+
+def _identity_of(_repository, head, _token=None):  # type: ignore[no-untyped-def]
+    return identity(head.version, head.commit, {WHEEL: DIGEST})
+
+
+class VersionSourceModelTests(unittest.TestCase):
+    """The loader and ``.l9/bindings.schema.json`` agree on ``version_source``."""
+
+    SCHEMA = ROOT / ".l9" / "bindings.schema.json"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import jsonschema
+
+        schema = json.loads(cls.SCHEMA.read_text(encoding="utf-8"))
+        validator_class = jsonschema.validators.validator_for(schema)
+        validator_class.check_schema(schema)
+        cls.validator = validator_class(schema)
+
+    def errors(self, declared: object) -> list[str]:
+        return sorted(error.message for error in self.validator.iter_errors(declared))
+
+    def test_absent_is_none_and_the_declaration_is_unchanged(self) -> None:
+        binding = model.parse(_coupled_document()).bindings[0]
+        self.assertIsNone(binding.version_source)
+
+    def test_library_and_contract_bindings_accept_a_deployed_readiness_source(
+        self,
+    ) -> None:
+        library = {
+            "schema": "l9.bindings/v1",
+            "consumer": CONSUMER,
+            "bindings": [{**LIBRARY_BINDING, "version_source": SOURCE}],
+        }
+        for declared in (_coupled_document(version_source=SOURCE), library):
+            with self.subTest(klass=declared["bindings"][0]["class"]):
+                self.assertEqual(self.errors(declared), [])
+                source = model.parse(declared).bindings[0].version_source
+                self.assertEqual(
+                    source,
+                    model.VersionSource(
+                        "deployed-readiness", READYZ, "package_version"
+                    ),
+                )
+
+    def test_a_deployed_binding_refuses_a_version_source(self) -> None:
+        declared = {
+            "schema": "l9.bindings/v1",
+            "consumer": CONSUMER,
+            "bindings": [
+                {
+                    "id": "runtime",
+                    "producer": PRODUCER,
+                    "channel": "v3",
+                    "class": "deployed",
+                    "environment": "c1",
+                    "version_source": SOURCE,
+                }
+            ],
+        }
+        self.assertNotEqual(self.errors(declared), [])
+        with self.assertRaisesRegex(
+            model.BindingsInvalid, "deployed binding dispatches a release"
+        ):
+            model.parse(declared)
+
+    def test_invalid_sources_fail_the_schema_and_the_loader(self) -> None:
+        cases = {
+            "plain http": {**SOURCE, "url": "http://memory.example/readyz"},
+            "credentials in url": {**SOURCE, "url": "https://u:p@memory.example/r"},
+            "unknown kind": {**SOURCE, "kind": "deployed"},
+            "unknown key": {**SOURCE, "token": "x"},
+            "missing field": {"kind": "deployed-readiness", "url": READYZ},
+            "field not dotted": {**SOURCE, "field": "package version"},
+            "bad environment": {**SOURCE, "environment": "C1 prod"},
+        }
+        for name, source in cases.items():
+            with self.subTest(case=name):
+                declared = _coupled_document(version_source=source)
+                self.assertNotEqual(self.errors(declared), [])
+                with self.assertRaises(model.BindingsInvalid):
+                    model.parse(declared)
+
+
+class ReadinessTests(unittest.TestCase):
+    source = model.VersionSource("deployed-readiness", READYZ, "package_version")
+
+    def test_the_field_is_read_from_the_readiness_json(self) -> None:
+        body = json.dumps({"status": "ready", "package_version": "3.4.7"}).encode()
+        self.assertEqual(converge.readiness.version_from(body, self.source), "3.4.7")
+
+    def test_a_nested_field_is_read_by_its_dotted_path(self) -> None:
+        source = model.VersionSource("deployed-readiness", READYZ, "build.version")
+        body = json.dumps({"build": {"version": "3.4.7"}}).encode()
+        self.assertEqual(converge.readiness.version_from(body, source), "3.4.7")
+
+    def test_missing_non_string_and_non_version_fields_are_refused(self) -> None:
+        for document in (
+            {"status": "ready"},
+            {"package_version": 347},
+            {"package_version": "3.4.7-rc1"},
+            {"package_version": "latest"},
+        ):
+            with self.subTest(document=document):
+                with self.assertRaises(converge.readiness.ReadinessError):
+                    converge.readiness.version_from(
+                        json.dumps(document).encode(), self.source
+                    )
+
+    def test_a_body_that_is_not_json_is_refused(self) -> None:
+        with self.assertRaisesRegex(
+            converge.readiness.ReadinessError, "not return JSON"
+        ):
+            converge.readiness.version_from(b"<html>", self.source)
+
+    def test_plain_http_is_refused_before_any_request(self) -> None:
+        with mock.patch.object(converge.readiness, "_opener") as opener:
+            with self.assertRaisesRegex(converge.readiness.ReadinessError, "https"):
+                converge.readiness.fetch("http://memory.example/readyz")
+        opener.assert_not_called()
+
+    def test_a_redirect_off_https_is_refused(self) -> None:
+        handler = converge.readiness._HttpsOnlyRedirect()
+        request = urllib.request.Request(READYZ)
+        with self.assertRaisesRegex(converge.readiness.ReadinessError, "off HTTPS"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://memory.example/readyz"
+            )
+
+    def test_transport_and_http_failures_are_readiness_errors(self) -> None:
+        failures = (
+            urllib.error.URLError("refused"),
+            urllib.error.HTTPError(READYZ, 503, "unavailable", None, None),  # type: ignore[arg-type]
+            TimeoutError("timed out"),
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                opener = mock.Mock()
+                opener.open.side_effect = failure
+                with mock.patch.object(
+                    converge.readiness, "_opener", return_value=opener
+                ):
+                    with self.assertRaises(converge.readiness.ReadinessError):
+                        converge.readiness.fetch(READYZ)
+
+    def test_an_oversized_body_is_refused_and_no_token_is_sent(self) -> None:
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b"x" * (
+            converge.readiness.MAX_BYTES + 1
+        )
+        opener = mock.Mock()
+        opener.open.return_value = response
+        with mock.patch.object(converge.readiness, "_opener", return_value=opener):
+            with self.assertRaisesRegex(converge.readiness.ReadinessError, "more than"):
+                converge.readiness.fetch(READYZ)
+        request = opener.open.call_args.args[0]
+        self.assertIsNone(request.get_header("Authorization"))
+        self.assertEqual(
+            opener.open.call_args.kwargs["timeout"], converge.readiness.TIMEOUT_SECONDS
+        )
+
+
+class ReleaseAtTests(unittest.TestCase):
+    def test_the_exact_release_resolves_to_its_peeled_commit(self) -> None:
+        with mock.patch.object(remote, "_git", _ls_remote()):
+            head = remote.release_at(PRODUCER, "v3", "3.4.7")
+        self.assertEqual(
+            head, remote.ChannelHead("v3", "v3.4.7", "3.4.7", COMMIT_347, OBJECT_347)
+        )
+
+    def test_a_lightweight_tag_has_no_separate_object(self) -> None:
+        with mock.patch.object(remote, "_git", _ls_remote()):
+            head = remote.release_at(PRODUCER, "v3", "3.4.8")
+        self.assertEqual(
+            head, remote.ChannelHead("v3", "v3.4.8", "3.4.8", COMMIT_348, None)
+        )
+
+    def test_an_absent_or_off_channel_version_is_none(self) -> None:
+        with mock.patch.object(remote, "_git", _ls_remote()) as git_call:
+            self.assertIsNone(remote.release_at(PRODUCER, "v3", "3.4.9"))
+        for version in ("4.0.0", "3.4", "3.4.7.1"):
+            with self.subTest(version=version):
+                self.assertIsNone(remote.release_at(PRODUCER, "v3", version))
+        del git_call
+
+
+class FollowDeployedConvergeTests(Fixture):
+    """The coupled Memory contract (JSON manifest fields + uv.lock), following
+    what is deployed instead of the channel head."""
+
+    binding = {**COUPLED_BINDING, "version_source": SOURCE}
+    files = {
+        "ops/config/memory-binding.json": json.dumps(MEMORY_DOCUMENT, indent=2) + "\n",
+        "pyproject.toml": f'[project]\ndependencies = ["{COUPLED_PACKAGE}==3.0.1"]\n',
+        "uv.lock": _coupled_lock("3.0.1"),
+        "rebind.py": COUPLED_REBIND,
+    }
+
+    def _converge(
+        self,
+        readyz: object = None,
+        *,
+        dry_run: bool = False,
+        listing: str = LS_REMOTE,
+        event: object = None,
+    ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock, mock.Mock]:
+        if readyz is None:
+            readyz = {"status": "ready", "package_version": "3.4.7"}
+        pull = mock.Mock(return_value={"number": 44, "node_id": "PR_NODE"})
+        merge = mock.Mock()
+        head = mock.Mock(side_effect=AssertionError("channel head consulted"))
+        fetch = (
+            mock.patch.object(
+                converge.readiness,
+                "fetch",
+                side_effect=converge.readiness.ReadinessError("GET readyz failed"),
+            )
+            if readyz == "unreachable"
+            else _readyz(readyz)
+        )
+        with (
+            fetch,
+            mock.patch.object(remote, "_git", _ls_remote(listing)),
+            mock.patch.object(converge, "channel_head", head),
+            mock.patch.object(converge, "fetch_identity", side_effect=_identity_of),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", merge),
+        ):
+            verdicts = converge.converge(
+                self.bindings,
+                self.work,
+                "token",
+                dry_run=dry_run,
+                event=converge.events.parse(event) if event is not None else None,
+            )
+        return verdicts, pull, merge, head
+
+    def test_the_target_is_the_deployed_version_not_the_newest_release(self) -> None:
+        verdicts, pull, _, head = self._converge(dry_run=True)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.DRIFTED])
+        self.assertEqual(verdicts[0].target, "3.4.7")
+        self.assertEqual(verdicts[0].head.tag, "v3.4.7")
+        self.assertEqual(verdicts[0].identity.commit, COMMIT_347)
+        head.assert_not_called()
+        pull.assert_not_called()
+
+    def test_the_existing_coupled_path_moves_every_carrier_to_the_deployed_release(
+        self,
+    ) -> None:
+        verdicts, pull, merge, _ = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        self.assertEqual(verdicts[0].detail, "opened #44 for 3.4.7")
+        branch = "l9/binding/memory/3.4.7"
+        self.assertEqual(
+            self.origin_ref(f"refs/heads/{branch}"),
+            git(self.work, "rev-parse", branch).strip(),
+        )
+        self.assertEqual(
+            sorted(git(self.work, "diff", "--name-only", f"main..{branch}").split()),
+            ["ops/config/memory-binding.json", "pyproject.toml", "uv.lock"],
+        )
+        self.assertIn(
+            f'"{COUPLED_PACKAGE}==3.4.7"', self.show(branch, "pyproject.toml")
+        )
+        self.assertIn('version = "3.4.7"', self.show(branch, "uv.lock"))
+        written = json.loads(self.show(branch, "ops/config/memory-binding.json"))
+        self.assertEqual(written["expected_package_version"], "3.4.7")
+        self.assertEqual(written["release_evidence"]["package_version"], "3.4.7")
+        self.assertEqual(written["source"]["ref"], COMMIT_347)
+        self.assertEqual(
+            written["source"]["ref_note"],
+            f"Annotated tag v3.4.7 (object {OBJECT_347}) peels to {COMMIT_347}.",
+        )
+        self.assertEqual(written["invariant"], MEMORY_DOCUMENT["invariant"])
+        pull.assert_called_once()
+        self.assertEqual(pull.call_args.args[4], "chore(binding): memory -> 3.4.7")
+        merge.assert_not_called()
+
+    def test_a_consumer_already_on_the_deployed_release_is_converged(self) -> None:
+        current = json.loads(json.dumps(MEMORY_DOCUMENT))
+        current["expected_package_version"] = "3.4.7"
+        current["release_evidence"]["package_version"] = "3.4.7"
+        current["source"]["ref"] = COMMIT_347
+        self.write("ops/config/memory-binding.json", json.dumps(current, indent=2))
+        self.write("uv.lock", _coupled_lock("3.4.7"))
+        self.commit("test: at the deployed release, behind the newest")
+        verdicts, pull, _, _ = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.CONVERGED])
+        pull.assert_not_called()
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+
+    def _assert_blocked(self, verdicts, pull, reason: str) -> None:  # type: ignore[no-untyped-def]
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn(reason, verdicts[0].detail)
+        pull.assert_not_called()
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+
+    def test_an_unreachable_readiness_endpoint_blocks_with_no_pull_request(
+        self,
+    ) -> None:
+        verdicts, pull, _, head = self._converge("unreachable")
+        self._assert_blocked(verdicts, pull, "GET readyz failed")
+        head.assert_not_called()
+
+    def test_a_missing_or_invalid_field_blocks_with_no_pull_request(self) -> None:
+        for readyz, reason in (
+            ({"status": "ready"}, "reports no package_version"),
+            ({"package_version": "unknown"}, "not a MAJOR.MINOR.PATCH version"),
+        ):
+            with self.subTest(readyz=readyz):
+                verdicts, pull, _, head = self._converge(readyz)
+                self._assert_blocked(verdicts, pull, reason)
+                head.assert_not_called()
+
+    def test_a_deployed_version_with_no_published_release_blocks(self) -> None:
+        verdicts, pull, _, head = self._converge({"package_version": "3.4.9"})
+        self._assert_blocked(verdicts, pull, "holds no release v3.4.9")
+        head.assert_not_called()
+
+    def test_an_event_matching_readiness_converges_that_binding(self) -> None:
+        verdicts, pull, _, _ = self._converge(event=DEPLOYED_EVENT)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        pull.assert_called_once()
+
+    def test_an_event_readiness_contradicts_blocks(self) -> None:
+        event = json.loads(json.dumps(DEPLOYED_EVENT))
+        event["client_payload"].update(version="3.4.8", tag="v3.4.8")
+        verdicts, pull, _, _ = self._converge(event=event)
+        self._assert_blocked(verdicts, pull, "event says 3.4.8 is deployed")
+
+    def test_an_event_for_another_repository_selects_nothing(self) -> None:
+        event = json.loads(json.dumps(DEPLOYED_EVENT))
+        event["client_payload"]["repository"] = "Quantum-L9/Constellation.Gate"
+        verdicts, pull, _, _ = self._converge(event=event)
+        self.assertEqual(verdicts, [])
+        pull.assert_not_called()
+
+
+class DeployedEventTests(unittest.TestCase):
+    SCHEMA = ROOT / ".l9" / "deployed-event.schema.json"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import jsonschema
+
+        schema = json.loads(cls.SCHEMA.read_text(encoding="utf-8"))
+        validator_class = jsonschema.validators.validator_for(schema)
+        validator_class.check_schema(schema)
+        cls.validator = validator_class(schema)
+
+    def errors(self, document: object) -> list[str]:
+        return sorted(error.message for error in self.validator.iter_errors(document))
+
+    def _payload(self, **changes: object) -> dict:
+        document = json.loads(json.dumps(DEPLOYED_EVENT))
+        document["client_payload"].update(changes)
+        return document
+
+    def test_the_contract_example_passes_the_schema_and_the_parser(self) -> None:
+        self.assertEqual(self.errors(DEPLOYED_EVENT), [])
+        event = converge.events.parse(DEPLOYED_EVENT)
+        self.assertEqual(
+            (event.repository, event.version, event.tag, event.environment),
+            (PRODUCER, "3.4.7", "v3.4.7", "c1"),
+        )
+
+    def test_the_webhook_form_is_accepted(self) -> None:
+        webhook = {
+            "action": "l9.deployed.v1",
+            "client_payload": DEPLOYED_EVENT["client_payload"],
+        }
+        self.assertEqual(converge.events.parse(webhook).version, "3.4.7")
+
+    def test_invalid_events_fail_the_schema_and_the_parser(self) -> None:
+        missing = json.loads(json.dumps(DEPLOYED_EVENT))
+        del missing["client_payload"]["image_digest"]
+        cases = {
+            "wrong type": {**DEPLOYED_EVENT, "event_type": "l9.release.requested.v2"},
+            "wrong source kind": self._payload(source_kind="released"),
+            "bad version": self._payload(version="3.4", tag="v3.4"),
+            "bad digest": self._payload(image_digest="sha256:abc"),
+            "bad environment": self._payload(environment="C1"),
+            "unknown key": self._payload(extra=1),
+            "missing key": missing,
+        }
+        for name, document in cases.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(self.errors(document), [])
+                with self.assertRaises(converge.events.EventInvalid):
+                    converge.events.parse(document)
+
+    def test_a_tag_that_is_not_the_version_is_refused(self) -> None:
+        with self.assertRaisesRegex(converge.events.EventInvalid, "tag"):
+            converge.events.parse(self._payload(tag="v3.4.8"))
+
+    def test_selection_honours_the_declared_environment(self) -> None:
+        staging = converge.events.parse(self._payload(environment="c1-staging"))
+        production = converge.events.parse(DEPLOYED_EVENT)
+        pinned = model.parse(
+            _coupled_document(version_source={**SOURCE, "environment": "c1"})
+        )
+        unpinned = model.parse(_coupled_document(version_source=SOURCE))
+        channel = model.parse(_coupled_document())
+        self.assertEqual(len(production.select(pinned)), 1)
+        self.assertEqual(staging.select(pinned), ())
+        self.assertEqual(len(staging.select(unpinned)), 1)
+        self.assertEqual(production.select(channel), ())
+
+
+class FollowDeployedCliTests(Fixture):
+    binding = {**COUPLED_BINDING, "version_source": SOURCE}
+    files = FollowDeployedConvergeTests.files
+
+    def _main(self, *arguments: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            _readyz({"package_version": "3.4.7"}),
+            mock.patch.object(remote, "_git", _ls_remote()),
+            mock.patch.object(converge, "fetch_identity", side_effect=_identity_of),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = converge.main(["--workspace", str(self.work), *arguments])
+        return code, out.getvalue(), err.getvalue()
+
+    def _event_file(self, document: object) -> str:
+        path = self.base / "event.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return str(path)
+
+    def test_plan_with_an_event_reports_drift_to_the_deployed_version(self) -> None:
+        code, out, _ = self._main(
+            "plan", "--json", "--event", self._event_file(DEPLOYED_EVENT)
+        )
+        self.assertEqual(code, 3)
+        [row] = json.loads(out)
+        self.assertEqual(
+            (row["state"], row["target"], row["tag"]), ("drifted", "3.4.7", "v3.4.7")
+        )
+
+    def test_an_invalid_event_file_exits_one(self) -> None:
+        code, _, err = self._main("plan", "--event", self._event_file({"action": "x"}))
+        self.assertEqual(code, 1)
+        self.assertIn("event type", err)
+
+    def test_an_event_selecting_nothing_says_so_and_exits_zero(self) -> None:
+        event = json.loads(json.dumps(DEPLOYED_EVENT))
+        event["client_payload"]["repository"] = "Quantum-L9/Constellation.Gate"
+        code, out, _ = self._main("plan", "--event", self._event_file(event))
+        self.assertEqual(code, 0)
+        self.assertIn("no binding of", out)
 
 
 if __name__ == "__main__":
