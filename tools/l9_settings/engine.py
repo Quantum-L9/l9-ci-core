@@ -6,10 +6,22 @@ declaration is never read, compared or written. Nothing is ever deleted except
 a custom deployment-branch name that the declaration removes from an
 environment's exact set; environments and rulesets that are not declared are
 reported and left alone.
+
+Drift guard: the declaration records when it was observed (``observed.at``).
+A planned write to a managed live object (the repository record, a ruleset,
+an environment) whose live ``updated_at`` is later than ``observed.at`` means
+the live state changed after the declaration was taken and differs from it.
+That is drift, not convergence: the repository is refused as a whole, its
+changes are reported and never written, and the declaration must be re-observed
+(``observed.at`` refreshed) before it may write there again. A missing or
+unparseable live ``updated_at`` is refused the same way (fail closed). Settings
+whose live object carries no change time (Actions permissions, immutable
+releases) cannot be drift-checked; their planned writes are named in a note.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import urllib.parse
@@ -46,6 +58,24 @@ def _known(value: Any) -> bool:
 
 def _q(segment: str) -> str:
     return urllib.parse.quote(segment, safe="")
+
+
+def _instant(value: Any) -> datetime.datetime | None:
+    """An ISO-8601 UTC timestamp as an aware datetime; ``None`` when absent or malformed."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed
+
+
+# Sentinel: the change has no live change time to guard against (a create, or a
+# setting GitHub exposes no updated_at for).
+_UNGUARDED = object()
 
 
 class Api:
@@ -128,12 +158,16 @@ class Plan:
     notes: list[str] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
     unappliable: list[str] = field(default_factory=list)
+    drift: list[str] = field(default_factory=list)
+    refused: list[Change] = field(default_factory=list)
 
     def extend(self, other: Plan) -> None:
         self.changes += other.changes
         self.notes += other.notes
         self.unreadable += other.unreadable
         self.unappliable += other.unappliable
+        self.drift += other.drift
+        self.refused += other.refused
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -141,6 +175,8 @@ class Plan:
             "notes": self.notes,
             "unreadable": self.unreadable,
             "unappliable": self.unappliable,
+            "drift": self.drift,
+            "refused": [c.as_dict() for c in self.refused],
         }
 
 
@@ -157,6 +193,13 @@ class _Repo:
         self.full = f"{owner}/{name}"
         self.base = f"/repos/{_q(owner)}/{_q(name)}"
         self.plan = Plan()
+        observed = declared.get("observed")
+        self.observed_at_text = (
+            observed.get("at") if isinstance(observed, dict) else None
+        )
+        self.observed_at = _instant(self.observed_at_text)
+        self.repo_updated_at: Any = None
+        self.unguarded: list[str] = []
 
     # -- helpers ---------------------------------------------------------
     def unreadable(self, what: str, status: int) -> None:
@@ -165,11 +208,58 @@ class _Repo:
         )
 
     def change(
-        self, setting: str, live: Any, desired: Any, method: str, path: str, body: Any
+        self,
+        setting: str,
+        live: Any,
+        desired: Any,
+        method: str,
+        path: str,
+        body: Any,
+        changed_at: Any = _UNGUARDED,
     ) -> None:
+        """Record a planned write; ``changed_at`` is the live object's ``updated_at``."""
         self.plan.changes.append(
             Change(self.full, setting, live, desired, method, path, body)
         )
+        if changed_at is _UNGUARDED:
+            self.unguarded.append(setting)
+        else:
+            self._guard(setting, changed_at)
+
+    def _guard(self, setting: str, changed_at: Any) -> None:
+        """Drift: the live object changed after the declaration was observed."""
+        when = _instant(changed_at)
+        if self.observed_at is None:
+            self.plan.drift.append(
+                f"{self.full} {setting}: declaration observed.at "
+                f"{self.observed_at_text!r} is missing or unparseable; "
+                "drift cannot be ruled out"
+            )
+        elif when is None:
+            self.plan.drift.append(
+                f"{self.full} {setting}: live updated_at {changed_at!r} is missing "
+                "or unparseable; drift cannot be ruled out"
+            )
+        elif when > self.observed_at:
+            self.plan.drift.append(
+                f"{self.full} {setting}: live changed at {changed_at} after the "
+                f"declaration was observed at {self.observed_at_text} and differs from it"
+            )
+
+    def _settle(self) -> None:
+        """Refuse the whole repository on drift; name writes that cannot be drift-checked."""
+        if self.plan.drift:
+            self.plan.refused = self.plan.changes
+            self.plan.changes = []
+            self.plan.notes.append(
+                f"{self.full}: refused on drift; nothing is written to this repository "
+                "until the declaration is re-observed (observed.at refreshed)"
+            )
+        elif self.unguarded:
+            self.plan.notes.append(
+                f"{self.full}: {', '.join(self.unguarded)} carry no live change time; "
+                "written without a drift check"
+            )
 
     # -- sections --------------------------------------------------------
     def run(self) -> Plan:
@@ -177,6 +267,7 @@ class _Repo:
         if status != 200 or not isinstance(repo, dict):
             self.unreadable("repository", status)
             return self.plan
+        self.repo_updated_at = repo.get("updated_at")
         live_visibility = repo.get("visibility")
         self.visibility(live_visibility)
         self.merge(repo)
@@ -188,6 +279,7 @@ class _Repo:
         self.environments()
         self.rulesets()
         self.releases()
+        self._settle()
         return self.plan
 
     def visibility(self, live: Any) -> None:
@@ -198,7 +290,13 @@ class _Repo:
             self.unreadable("visibility", 200)
         elif live != desired:
             self.change(
-                "visibility", live, desired, "PATCH", self.base, {"visibility": desired}
+                "visibility",
+                live,
+                desired,
+                "PATCH",
+                self.base,
+                {"visibility": desired},
+                self.repo_updated_at,
             )
 
     def merge(self, repo: dict[str, Any]) -> None:
@@ -222,6 +320,7 @@ class _Repo:
                     "PATCH",
                     self.base,
                     {key: desired},
+                    self.repo_updated_at,
                 )
 
     def actions(self, live_visibility: Any, effective_visibility: Any) -> None:
@@ -347,6 +446,7 @@ class _Repo:
             "reviewers": reviewers,
             "deployment_branch_policy": branch,
             "custom_ids": custom,
+            "updated_at": data.get("updated_at"),
         }
 
     @staticmethod
@@ -404,6 +504,7 @@ class _Repo:
                 "PUT",
                 env_path,
                 body,
+                _UNGUARDED if live is None else live["updated_at"],
             )
         self._custom_branches(name, env_path, wanted.get(BRANCH_POLICY), live)
         self._required_secrets(
@@ -514,6 +615,7 @@ class _Repo:
         if not isinstance(desired, dict) or "custom_branches" not in desired:
             return
         have = live["custom_ids"] if live is not None else {}
+        changed_at = _UNGUARDED if live is None else live["updated_at"]
         path = f"{env_path}/deployment-branch-policies"
         for branch in desired["custom_branches"]:
             if branch not in have:
@@ -524,6 +626,7 @@ class _Repo:
                     "POST",
                     path,
                     {"name": branch, "type": "branch"},
+                    changed_at,
                 )
         for branch, policy_id in sorted(have.items()):
             if branch not in desired["custom_branches"]:
@@ -534,6 +637,7 @@ class _Repo:
                     "DELETE",
                     f"{path}/{policy_id}",
                     None,
+                    changed_at,
                 )
 
     def _required_secrets(
@@ -677,6 +781,7 @@ class _Repo:
                     "PUT",
                     path,
                     body,
+                    detail.get("updated_at"),
                 )
 
 

@@ -10,8 +10,10 @@
 
 The plan is printed, written to ``--out`` as JSON, and appended to
 ``$GITHUB_STEP_SUMMARY`` when set. Exit codes: ``0`` clean (plan: nothing
-unreadable and no secret missing), ``1`` refused by the declaration or a
-declared secret is missing, ``2`` a declared setting is unreadable (nothing is
+unreadable and no secret missing), ``1`` refused by the declaration, a
+repository refused on drift (live changed after ``observed.at``; that
+repository is never written, others are), or a declared secret is missing,
+``2`` a declared setting is unreadable (nothing is
 applied) or a transport/write failure.
 """
 
@@ -58,6 +60,18 @@ def render(plan: Plan, stage: str) -> str:
         lines += ["```", *[c.line() for c in plan.changes], "```"]
     else:
         lines.append("No change: live state matches every declared setting.")
+    if plan.drift:
+        lines += [
+            "",
+            "### Drift (refused: live changed after the declaration was observed; "
+            "these repositories are not written)",
+            *[f"- {d}" for d in plan.drift],
+            "",
+            "Withheld:",
+            "```",
+            *[c.line() for c in plan.refused],
+            "```",
+        ]
     for title, items in (
         ("Unreadable (fail closed: nothing is applied)", plan.unreadable),
         ("Cannot be applied by settings", plan.unappliable),
@@ -113,6 +127,13 @@ def run(argv: Sequence[str] | None = None, api: Api | None = None) -> int:
             print(f"l9-settings: write failed: {failure}", file=sys.stderr)
         if failures:
             return 2
+    if plan.drift:
+        print(
+            "l9-settings: refused: live state drifted after the declaration was "
+            "observed; re-observe it before it may write there",
+            file=sys.stderr,
+        )
+        return 1
     if plan.unappliable:
         return 1
     return 0
