@@ -126,6 +126,10 @@ def _target(
     newer, and never anything when the endpoint, its field or the release
     cannot be established. ``expected_version`` is the version an
     ``l9.deployed.v1`` event claims; the endpoint must agree with it.
+
+    The text of a failure names the endpoint, the field and the reason, never
+    the field's value: it is the endpoint's output, and only a resolved release
+    (whose identity the producer's tag proves) is reported as a version.
     """
     source = binding.version_source
     if source is None:
@@ -135,12 +139,12 @@ def _target(
     if expected_version is not None and deployed != expected_version:
         raise readiness.ReadinessError(
             f"the {events.EVENT_TYPE} event says {expected_version} is "
-            f"deployed, but {source.url} {source.field} reports {deployed}"
+            f"deployed, but {source.url} {source.field} reports a different version"
         )
     head = remote.release_at(binding.producer, binding.channel, deployed, token)
     return head, (
-        f"{source.url} reports {deployed} deployed, but {binding.producer} "
-        f"channel {binding.channel} holds no release v{deployed}"
+        f"{binding.producer} channel {binding.channel} holds no release for the "
+        f"version {source.url} reports in {source.field}"
     )
 
 
