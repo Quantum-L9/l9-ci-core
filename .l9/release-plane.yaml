@@ -162,7 +162,11 @@ consumer_release_engine:
   engine_revision: the Core commit the caller pins in uses:, passed as core-ref and verified against the checkout
   declaration: .l9/release.json
   declaration_schema: l9.release/v1
-  writes_in: one consumer repository per job, the current registry member being released
+  writes_in: one consumer repository per job, the discovered target being released
+  discovery_modes:
+    registry: default; candidates are current members of the L9 repository registry; discovery token scoped to them
+    organization: REL-REGISTRY-FREE; candidates are the Quantum-L9 repositories the repo-birth App installation reads, less archived, disabled, refused and registry superseded or retired ones; read-only installation-wide discovery token; the registry only excludes
+  declaration_validated_at_discovery: true
   refused_repositories:
     - Quantum-L9/l9-ci-core
   exact_tags: create-only annotated vMAJOR.MINOR.PATCH at the released commit; never moved or deleted
