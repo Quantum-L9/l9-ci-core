@@ -66,7 +66,7 @@ Every reader of `entry["private"]` for Cursor-Governance:
 | Nightly sink, leg checkout | `nightly-sink.yml:162` (`matrix.private && secrets.L9_GITHUB_READ_TOKEN \|\| github.token`) | would check out with `github.token` |
 | Nightly sink, Biome scope | `nightly-sink.yml:876` (same expression) | same |
 | Nightly full suite, plan and legs | `nightly-full-suite.yml:46-54` (`nightly_sink.py plan`), `:94` | same plan path. The next schedule fails at plan too. |
-| Promotion canary, plan | `promotion-canary.yml:69` → `promotion_canary.py:1743` | latent. A Core pull request that changes `Analyze (central Core)` would fail its plan on this entry. Text-only pull requests skip the plan, so it has not fired yet (e.g. run 48747909850: plan `skipped`). |
+| Promotion canary, plan | `promotion-canary.yml:69` → `promotion_canary.py:1743` | latent. A Core pull request that changes the required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`) would fail its plan on this entry. Text-only pull requests skip the plan, so it has not fired yet (e.g. run 48747909850: plan `skipped`). |
 | Promotion canary, legs | `promotion-canary.yml:102,584,1015,1204,1452,1741,2157,2474,2495,3120,3970` | same expression as the sink legs |
 
 The sink's App token is unaffected by the flag: `nightly-sink.yml:2489-2500`
