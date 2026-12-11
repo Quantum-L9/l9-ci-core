@@ -23,8 +23,9 @@ from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 RELEASE_SHA = "2b5e8bd81ca849080450f207ce465b5f2cfb3e7b"
-# The release candidate it extends; the current default, it stays listed.
-RELEASE_CANDIDATE_SHA = "342f80b547eb228b394cb70464d34ac0897ec2bc"
+# The release candidate it extends is the current default, so it is read through
+# the rendered mirror rather than restated (PIN-1); it stays listed.
+RELEASE_CANDIDATE_SHA = EXPECTED_SHA
 
 
 class SdkAdmit2b5e8bdTests(unittest.TestCase):
