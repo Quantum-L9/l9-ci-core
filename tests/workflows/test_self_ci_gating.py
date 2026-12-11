@@ -36,7 +36,26 @@ GOVERNANCE_CI = WORKFLOWS / "governance-ci.yml"
 RULESET = ROOT / "docs" / "release" / "rulesets" / "core-main-protection.json"
 REPO_WORKFLOW = ROOT / ".l9" / "repo-workflow.json"
 
-REQUIREMENT_FILES = ("requirements-ci.txt", "requirements-repo-runtime.txt")
+# What the self-CI jobs install: the hash-locked closures of
+# requirements-ci.txt and requirements-repo-runtime.txt (SonarCloud
+# githubactions:S8544). HashLockTests below keeps each lock equal to its
+# declaration.
+REQUIREMENT_FILES = (
+    "requirements-ci-locked.txt",
+    "requirements-repo-runtime-locked.txt",
+)
+LOCKED_FROM = {
+    "requirements-ci-locked.txt": "requirements-ci.txt",
+    "requirements-repo-runtime-locked.txt": "requirements-repo-runtime.txt",
+}
+PIP_LOCK = "requirements-pip-locked.txt"
+CONSUMER_PINS = (
+    ROOT
+    / ".github"
+    / "actions"
+    / "install-consumer-ci"
+    / ("requirements-consumer-ci.txt")
+)
 
 # Frozen PR-fast census, Unit tests job. Exact and ordered.
 UNIT_TEST_MODULES = (
@@ -496,6 +515,65 @@ class NightlyDeepWorkflowTests(unittest.TestCase):
         self.assertNotIn("make test-deep", self_ci)
         self.assertNotIn("nightly-deep.yml", self_ci)
         self.assertNotIn("17 7 * * *", self_ci)
+
+
+def _pins(text: str) -> dict[str, str]:
+    """``name -> version`` of every ``name==version`` line (comments, hashes
+    and continuation lines ignored); names normalised as pip does."""
+
+    pins: dict[str, str] = {}
+    for line in text.splitlines():
+        match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+?)(?:\s|\\|$)", line)
+        if match:
+            pins[re.sub(r"[-_.]+", "-", match.group(1)).lower()] = match.group(2)
+    return pins
+
+
+class HashLockTests(unittest.TestCase):
+    """SonarCloud githubactions:S8544: Core's own workflow installs are
+    hash-locked, and each lock is exactly its declaration's closure."""
+
+    def _lock(self, name: str) -> str:
+        return (ROOT / name).read_text(encoding="utf-8")
+
+    def test_every_locked_requirement_carries_a_hash(self) -> None:
+        for name in (*REQUIREMENT_FILES, PIP_LOCK):
+            with self.subTest(lock=name):
+                text = self._lock(name)
+                pins = _pins(text)
+                self.assertTrue(pins)
+                blocks = re.split(r"(?m)^(?=[A-Za-z0-9])", text)
+                for block in blocks:
+                    if re.match(r"^[A-Za-z0-9]", block):
+                        self.assertRegex(block, r"--hash=sha256:[0-9a-f]{64}", block)
+
+    def test_each_lock_pins_its_declaration_identically(self) -> None:
+        for lock, declaration in LOCKED_FROM.items():
+            with self.subTest(lock=lock):
+                declared = _pins(self._lock(declaration))
+                locked = _pins(self._lock(lock))
+                self.assertTrue(declared)
+                for name, version in declared.items():
+                    self.assertEqual(version, locked.get(name), name)
+
+    def test_pip_lock_is_cores_pip_pin(self) -> None:
+        pip = _pins(CONSUMER_PINS.read_text(encoding="utf-8"))["pip"]
+        self.assertEqual({"pip": pip}, _pins(self._lock(PIP_LOCK)))
+
+    def test_every_self_ci_install_requires_hashes(self) -> None:
+        workflow = yaml.safe_load(SELF_CI.read_text(encoding="utf-8"))
+        installs = [
+            line.strip()
+            for job in workflow["jobs"].values()
+            for step in job.get("steps", [])
+            for line in str(step.get("run", "")).splitlines()
+            if re.search(r"\bpip install\b", line)
+        ]
+        self.assertTrue(installs)
+        for line in installs:
+            with self.subTest(line=line):
+                self.assertIn("--require-hashes", line)
+                self.assertNotIn("--upgrade", line)
 
 
 if __name__ == "__main__":
