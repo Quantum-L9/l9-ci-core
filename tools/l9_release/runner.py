@@ -16,9 +16,23 @@ decides its targets:
 ``one``       exactly the one named repository, which must be a current member
               and carry the declaration; anything else is refused.
 
-Reading candidates from the registry first lets the workflow mint its
-discovery token for exactly that list of repositories instead of the App's
-whole installation.
+That is the ``registry`` discovery mode, the default. The ``organization``
+mode is registry-free enrollment (REL-REGISTRY-FREE, after l9-deploy ADR-0008:
+the candidate's own committed contract enrolls it, and the platform holds no
+list of candidates). Its candidates are the owner's repositories the existing
+repo-birth App installation can already read (``GET /installation/repositories``),
+less every repository that is archived or disabled, refused
+(``REFUSED_REPOSITORIES``), or classified ``superseded`` or ``retired`` by the
+canonical registry. The registry is read there only to exclude: it remains the
+lifecycle authority and never enrolls, and an unlisted repository is eligible
+(ADR-040's completeness check owns that violation). An unreadable registry
+fails the run closed, because lifecycle cannot then be proven.
+
+In ``registry`` mode the workflow mints its discovery token for exactly the
+member list. In ``organization`` mode it mints the same read-only token
+(``contents:read``, ``metadata:read``) across the installation, and safety
+comes instead from the refusal list, the lifecycle exclusion and validating
+each declaration against ``l9.release/v1`` at discovery, in both modes.
 
 Discovery never fails as a whole because one repository's probe failed: that
 repository is reported in ``errors`` and the rest are released. The workflow's
@@ -27,12 +41,14 @@ Each target then gets its own job, its own one-repository installation token,
 and its own concurrency group.
 
     python3 -m tools.l9_release.runner members --owner ORG [--repository NAME]
+    python3 -m tools.l9_release.runner organization --owner ORG [--repository NAME]
     python3 -m tools.l9_release.runner discover --owner ORG --members a,b [--strict]
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import importlib.util
 import json
 import os
@@ -44,7 +60,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import ModuleType
 
-from .config import CONFIG_PATH, REFUSED_REPOSITORIES
+from .config import CONFIG_PATH, REFUSED_REPOSITORIES, parse_config
 from .errors import ReleaseInfrastructureError, ReleaseRefused
 from .github import Transport, default_transport
 
@@ -52,6 +68,10 @@ CORE_ROOT = pathlib.Path(__file__).resolve().parents[2]
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 PAGE_SIZE = 100
 MAX_PAGES = 50
+# Registry lifecycles that exclude a repository from organization discovery.
+EXCLUDED_LIFECYCLES = frozenset({"superseded", "retired"})
+# The one organization whose installation listing may enrol repositories.
+ORGANIZATION_OWNER = "Quantum-L9"
 
 
 @dataclass(frozen=True)
@@ -104,10 +124,72 @@ class OrgClient:
             raise ReleaseInfrastructureError(f"{full_name}: malformed repository")
         return document
 
-    def has_declaration(self, full_name: str, ref: str) -> bool:
+    def declaration(self, full_name: str, ref: str) -> bool:
+        """Whether ``.l9/release.json`` exists at ``ref``, validated as ``l9.release/v1``.
+
+        ``False`` when the file is absent. A file that is present but is not a
+        valid declaration raises ``ReleaseRefused``, so it is reported, never
+        silently treated as undeclared.
+        """
+
         query = urllib.parse.urlencode({"ref": ref})
-        status, _ = self._get(f"/repos/{full_name}/contents/{CONFIG_PATH}?{query}")
-        return status == 200
+        status, document = self._get(
+            f"/repos/{full_name}/contents/{CONFIG_PATH}?{query}"
+        )
+        if status == 404:
+            return False
+        if (
+            not isinstance(document, dict)
+            or document.get("type") != "file"
+            or document.get("encoding") != "base64"
+            or not isinstance(document.get("content"), str)
+        ):
+            raise ReleaseRefused(f"{full_name}: {CONFIG_PATH} is not a regular file")
+        try:
+            raw = base64.b64decode(document["content"], validate=False)
+            parsed = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as error:
+            raise ReleaseRefused(
+                f"{full_name}: {CONFIG_PATH} is not readable JSON: {error}"
+            ) from error
+        try:
+            parse_config(parsed)
+        except ReleaseRefused as error:
+            raise ReleaseRefused(f"{full_name}: {error}") from error
+        return True
+
+    def installation_repositories(self) -> list[dict[str, object]]:
+        """Every repository the discovery token's App installation can read."""
+
+        found: list[dict[str, object]] = []
+        for page in range(1, MAX_PAGES + 1):
+            query = urllib.parse.urlencode({"per_page": PAGE_SIZE, "page": page})
+            status, document = self._get(f"/installation/repositories?{query}")
+            if status != 200 or not isinstance(document, dict):
+                raise ReleaseInfrastructureError(
+                    "installation repository listing is unavailable"
+                )
+            items = document.get("repositories")
+            total = document.get("total_count")
+            if not isinstance(items, list) or not isinstance(total, int):
+                raise ReleaseInfrastructureError(
+                    "installation repository listing is malformed"
+                )
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ReleaseInfrastructureError(
+                        f"installation repository entry is malformed: {item!r}"
+                    )
+                found.append(item)
+            if len(items) < PAGE_SIZE or len(found) >= total:
+                if len(found) != total:
+                    raise ReleaseInfrastructureError(
+                        f"installation listing returned {len(found)} of {total}"
+                    )
+                return found
+        raise ReleaseInfrastructureError(
+            f"installation listing exceeds {MAX_PAGES * PAGE_SIZE} repositories"
+        )
 
 
 def _probe(item: dict[str, object], owner: str) -> Target | None:
@@ -184,14 +266,102 @@ def candidates(members: list[str], owner: str, dispatched: str | None) -> list[s
     return match
 
 
+def lifecycle_exclusions(registry_text: str, reader: ModuleType) -> dict[str, str]:
+    """``owner/name`` (lowercased) to lifecycle, for every registry entry that
+    the registry classifies ``superseded`` or ``retired``.
+
+    The registry is read only to exclude, never to enrol. An unreadable
+    registry raises: lifecycle cannot then be proven (L9-UNKNOWN-001).
+    """
+
+    try:
+        members = reader.parse_registry_members(registry_text)
+    except reader.RegistryError as error:
+        raise ReleaseInfrastructureError(f"registry unreadable: {error}") from error
+    return {
+        coordinate.lower(): lifecycle
+        for coordinate, lifecycle in members
+        if lifecycle in EXCLUDED_LIFECYCLES
+    }
+
+
+def organization_candidates(
+    items: list[dict[str, object]],
+    owner: str,
+    excluded: dict[str, str],
+    dispatched: str | None,
+) -> list[str]:
+    """Registry-free candidates: the owner's installation repositories that are
+    not archived, disabled, refused, superseded or retired.
+
+    A dispatched repository that fails any of those is refused with the reason;
+    the declaration itself is checked by ``discover``.
+    """
+
+    if owner != ORGANIZATION_OWNER:
+        raise ReleaseRefused(
+            f"organization discovery is constrained to {ORGANIZATION_OWNER}, "
+            f"not {owner!r}"
+        )
+    reasons: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for item in items:
+        full_name = item.get("full_name")
+        if not isinstance(full_name, str) or "/" not in full_name:
+            raise ReleaseInfrastructureError(f"repository entry is malformed: {item!r}")
+        item_owner, _, name = full_name.partition("/")
+        if item_owner.lower() != owner.lower():
+            continue
+        if not NAME.fullmatch(name):
+            raise ReleaseInfrastructureError(f"invalid repository name {full_name!r}")
+        key = full_name.lower()
+        names[name.lower()] = name
+        if key in REFUSED_REPOSITORIES:
+            reasons[name.lower()] = (
+                "releases only through docs/release/tag-and-release.sh"
+            )
+        elif item.get("archived"):
+            reasons[name.lower()] = "is archived"
+        elif item.get("disabled"):
+            reasons[name.lower()] = "is disabled"
+        elif key in excluded:
+            reasons[name.lower()] = f"is {excluded[key]} in the L9 repository registry"
+    if dispatched:
+        name = dispatched.strip()
+        if "/" in name:
+            given_owner, _, name = name.partition("/")
+            if given_owner.lower() != owner.lower():
+                raise ReleaseRefused(f"{dispatched!r} is not a repository of {owner}")
+        if not NAME.fullmatch(name):
+            raise ReleaseRefused(f"invalid repository name {dispatched!r}")
+        if f"{owner}/{name}".lower() in REFUSED_REPOSITORIES:
+            raise ReleaseRefused(
+                f"{owner}/{name} releases only through docs/release/tag-and-release.sh"
+            )
+        if name.lower() not in names:
+            raise ReleaseRefused(
+                f"{owner}/{name} is not readable by the release App installation"
+            )
+        if name.lower() in reasons:
+            raise ReleaseRefused(f"{owner}/{name} {reasons[name.lower()]}")
+        return [names[name.lower()]]
+    chosen = sorted((names[key] for key in names if key not in reasons), key=str.lower)
+    if not chosen:
+        raise ReleaseInfrastructureError(
+            f"the release App installation reads no eligible {owner} repository"
+        )
+    return chosen
+
+
 def discover(
     client: OrgClient, owner: str, names: list[str], strict: bool
 ) -> Discovery:
-    """Probe each candidate for ``.l9/release.json`` on its default branch.
+    """Probe each candidate for a valid ``.l9/release.json`` on its default branch.
 
     ``strict`` (a dispatched release) refuses a candidate that is missing,
-    archived, or undeclared and lets a probe error fail the run. Otherwise a
-    probe error is recorded against that repository and the rest continue.
+    archived, undeclared or invalidly declared and lets a probe error fail the
+    run. Otherwise a probe error or an invalid declaration is recorded against
+    that repository and the rest continue; an absent declaration is skipped.
     """
 
     result = Discovery()
@@ -206,7 +376,7 @@ def discover(
                         f"{full_name} is not visible, or is archived or disabled"
                     )
                 continue
-            if client.has_declaration(full_name, target.default_branch):
+            if client.declaration(full_name, target.default_branch):
                 result.targets.append(target)
             elif strict:
                 raise ReleaseRefused(
@@ -216,6 +386,10 @@ def discover(
             if strict:
                 raise
             result.errors.append(f"{full_name}: {error}")
+        except ReleaseRefused as error:
+            if strict:
+                raise
+            result.errors.append(f"invalid declaration: {error}")
     return result
 
 
@@ -235,13 +409,17 @@ def run(argv: Sequence[str] | None = None, transport: Transport | None = None) -
     members.add_argument("--owner", required=True)
     members.add_argument("--repository", default="")
     members.add_argument("--registry-file", type=pathlib.Path)
+    organization = commands.add_parser("organization")
+    organization.add_argument("--owner", required=True)
+    organization.add_argument("--repository", default="")
+    organization.add_argument("--registry-file", type=pathlib.Path)
     find = commands.add_parser("discover")
     find.add_argument("--owner", required=True)
     find.add_argument("--members", required=True)
     find.add_argument("--strict", action="store_true")
     arguments = parser.parse_args(argv)
 
-    if arguments.command == "members":
+    if arguments.command in ("members", "organization"):
         reader = registry_module()
         if arguments.registry_file is not None:
             text = arguments.registry_file.read_text(encoding="utf-8")
@@ -250,11 +428,21 @@ def run(argv: Sequence[str] | None = None, transport: Transport | None = None) -
                 text = reader.fetch_registry()
             except reader.RegistryError as error:
                 raise ReleaseInfrastructureError(str(error)) from error
-        chosen = candidates(
-            current_members(text, arguments.owner, reader),
-            arguments.owner,
-            arguments.repository or None,
-        )
+        if arguments.command == "members":
+            chosen = candidates(
+                current_members(text, arguments.owner, reader),
+                arguments.owner,
+                arguments.repository or None,
+            )
+        else:
+            excluded = lifecycle_exclusions(text, reader)
+            client = OrgClient(transport or default_transport())
+            chosen = organization_candidates(
+                client.installation_repositories(),
+                arguments.owner,
+                excluded,
+                arguments.repository or None,
+            )
         print("candidates: " + ", ".join(chosen))
         _write_outputs({"repositories": ",".join(chosen), "count": str(len(chosen))})
         return 0
