@@ -96,6 +96,52 @@ supported:
       - observation project-mandatory-findings
       - observation project-sdk-validation
       - observation project-repository-metadata
+  # 2b5e8bd8 (l9-ci-sdk v2.1.0, the released tag commit, 2026-12-11; #165,
+  # #169, #170, #173, #177, #178, #180-#182 and docs on 342f80b5, SDK main),
+  # admitted 2026-12-11 by CORE-SDK-PIN-2.1.0 step one: listed, not the
+  # default. #165 stops the Semgrep provider_rule_id embedding the absolute
+  # checkout path (l9-ci-sdk#156), #169 and #178 narrow AST-ROUTING-003 and
+  # broad-except, #170 reports coverage PARTIAL only on total identity loss,
+  # #173 clears gitleaks fixture false positives, #177 and #180 normalize and
+  # range the declared runtime dependencies in pyproject.toml, #181 and #182
+  # enroll the SDK in Core's release engine. No CLI path, integration-contract
+  # or artifact-protocol change (every required CLI path answers --help at
+  # the released commit; the contract stays l9.integration-contract/v1,
+  # metadata 2.1.0), and requirements.txt is byte-identical to 342f80b5
+  # (sha256 96cad347...), so requirements_sha256 and the runtime lock are
+  # unchanged. Listed after 7de738e9 so the tested rollback stays second.
+  # The default moves with step two, which advances the Core action pins to this
+  # admission's merge revision so the pinned provision-sdk admits it; until
+  # then this entry changes nothing for consumers.
+  - source: git
+    repository: https://github.com/Quantum-L9/l9-ci-sdk.git
+    revision: 2b5e8bd81ca849080450f207ce465b5f2cfb3e7b
+    integration_contract: l9.integration-contract/v1
+    requirements_sha256: 96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3
+    runtime_locks:
+      - cpython-3.12.14-linux-x86_64.txt
+    artifact_protocols:
+      - l9.finding-bundle/v1
+      - l9.agent-review-payload/v1
+      - l9.sarif-log/v1
+    required_cli_paths:
+      - providers detect
+      - providers inventory
+      - semgrep run
+      - semgrep normalize
+      - semgrep consumer-run
+      - gate evaluate
+      - bundle validate
+      - bundle project-agent-payload
+      - bundle project-sarif
+      - compatibility check
+      - baseline compare-tests
+      - baseline scan-packet-envelope
+      - baseline compare-scan
+      - baseline validate-ledger
+      - observation project-mandatory-findings
+      - observation project-sdk-validation
+      - observation project-repository-metadata
   # e9407b71 (l9-ci-sdk#150, #152, #153 on 7de738e9, SDK main), admitted
   # 2026-12-02 by ci-core-analyze-01 SDK-ADMIT: listed, not the default. #153
   # (SDK ROUTING-2) exempts a provable TestClient/ASGI receiver from
