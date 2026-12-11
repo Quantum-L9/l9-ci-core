@@ -99,6 +99,66 @@ while still selecting the PR's own module test. It also covers every fallback.
 On unmodified `main`, 9 of its 10 tests fail and the stale-base reproduction
 passes.
 
+## Qualification evidence: Cursor-Governance's local selector against Core's
+
+CTO routing (META-Q34 Q4-2). Cursor-Governance's local publication gate picks
+pytest targets with `ops/scripts/select_pr_pytest_paths.py`
+(`select_pr_pytest_paths`): an inferred `test_<name>.py`, tests that name a
+changed non-Python file, and, as a fallback, every `owned_paths` root of the
+`ops/config/python-contract.json` suite that owns the path. Core's
+`tools/pr_test_scope.py` `decide` is the authoritative selection and follows
+the static import graph. Each selector was run at the PR head on the PR's own
+changed files. Cursor-Governance directory targets were expanded to the
+collected test files beneath them, so the two sets compare file for file.
+
+| CG PR | Core | CG local | only CG | only Core |
+|---|---|---|---|---|
+| 1926, 1929, 1924, 1903 | none | none | 0 | 0 |
+| 1913, 1873 | full | none | 0 | whole suite |
+| 1911, 1916, 1859 | full | 20 / 48 / 20 | 0 (Core runs everything) | rest of the suite |
+| 1931 | 246 | 3 | 0 | 243 |
+| 1925 | 43 | 1 | 0 | 42 |
+| 1905 | 241 | 2 | 0 | 239 |
+| 1917 | 240 | 37 | 1 | 204 |
+| 1914 | 143 | 29 | 1 | 115 |
+| 1904 | 41 | 20 | 0 | 21 |
+| 1919 | 15 | 16 | 2 | 1 |
+| 1912 | 5 | 57 | 55 | 3 |
+| 1884 | 10 | 9 | 2 | 3 |
+| 1901 | 2 | 2 | 0 | 0 |
+| 1900 | 2 | 1 | 0 | 1 |
+
+Every test only the CG selector picks was checked by hand. None is a test Core
+misses; each one is CG over-selecting:
+
+- 1917 `tests/environment/program-execution/test_pec_velocity_audit.py`: the
+  docstring names `governance/lcto-pec-mode/MODE.yaml`, a different file from
+  the changed `governance/cto-mode/MODE.yaml`; CG matched the basename.
+- 1919 `tests/ops/scripts/test_ci_changed_file_selector.py`: it names
+  `ensure_uv_environment.sh` in a docstring and reads only the workflow file.
+  `ops/scripts/tests/test_user_scope_settings.py` names
+  `session_deps_cloud.sh` only in a comment.
+- 1914 `tests/ops/autonomy/test_l4_generated_heal_rebind.py`: it names
+  `.claude/settings.json` only in a comment.
+- 1884 `tests/ops/scripts/test_authority_order_emitters.py` (comment) and
+  `tests/ops/scripts/test_core_contract.py` (docstring) mention
+  `ops/config/root-file-protection.json` but do not read it.
+- 1912: no inferred test exists for `skills/l9-plan-simple/scripts/admit_plan.py`,
+  so CG fell back to the owning suite's root `skills`, which is the whole skills
+  tree (55 files). The two `tests/skills/l9_plan_simple/` files among them do
+  not reach `admit_plan.py`. `run_plan_pipeline.py` invokes it by subprocess,
+  and Core selects `test_plan_pipeline.py`, which exercises that path.
+
+Tests only Core selects are transitive importers of a changed module, which
+name matching cannot see. On 1925 only 4 of Core's 42 extra tests name
+`hosted_hook_transport` at all. Where Core falls back to the full suite (1913
+`rebind.patch`, 1873 a deleted `session_init.sh`), the CG selector selects
+nothing. The CG local gate therefore under-selects relative to Core on every
+code PR in the sample, and its extras are prose matches. Core's required check
+stays the authoritative selection. Aligning or retiring the CG selector is the
+CTO's decision, routed as a question; this lane does not write
+Cursor-Governance.
+
 ## Redundant validation (reported to the CTO, not retired here)
 
 On the same head, `ruff check .` and `ruff format --check .` run both in
