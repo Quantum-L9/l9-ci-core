@@ -7,7 +7,8 @@ of record, so no byte-identical copy exists to hash).
 
 ## Objective
 
-Cursor-Governance #2002 (head 3602b43c) had `Analyze (central Core)` cancelled
+Cursor-Governance #2002 (head 3602b43c) had the required check
+(`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`) cancelled
 twice at the 30-minute job limit, with tests at 98% and no failures. Make a PR
 whose changed files no test names finish inside the required job's limit,
 without weakening selection for code changes, skipping a test, or lowering
