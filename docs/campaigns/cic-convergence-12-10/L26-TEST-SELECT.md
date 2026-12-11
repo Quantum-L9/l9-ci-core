@@ -39,7 +39,8 @@ checks. Each redundant-validation candidate goes to the CTO as a question.
 
 ## Phase 1 evidence (20 merged Cursor-Governance PRs, 2026-12-10/11)
 
-Each row is the `Analyze (central Core)` job on the PR head, replayed locally
+Each row is Core's required check (`.l9/org-runtime-contract.yaml`
+`entrypoint.required_check.name`) on the PR head, replayed locally
 with `tools/pr_test_scope.py` using base = PR base and head = PR head.
 "Expected" is checked independently of the selector: tests named for a changed
 module, and tests that name a changed file literally.
@@ -101,7 +102,8 @@ passes.
 ## Redundant validation (reported to the CTO, not retired here)
 
 On the same head, `ruff check .` and `ruff format --check .` run both in
-Core's `make check` (`Analyze (central Core)`) and in Cursor-Governance's
+Core's `make check` (in the required check named by
+`entrypoint.required_check.name`) and in Cursor-Governance's
 `Lint and Type Check` (l9-lint-test.yml). Both use the same uv.lock-pinned ruff,
 root and configuration, and both report "2739 files already formatted" on
 #1931 (jobs 149647963449 and 149647962130). Retiring either is the
