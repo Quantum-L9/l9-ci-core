@@ -1974,9 +1974,11 @@ class FollowDeployedCliTests(Fixture):
         )
 
     def test_the_event_flag_takes_no_path(self) -> None:
+        parser = converge._parser()
+        arguments = ["plan", "--event", "/etc/passwd"]
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                converge._parser().parse_args(["plan", "--event", "/etc/passwd"])
+                parser.parse_args(arguments)
 
     def test_an_invalid_event_exits_one(self) -> None:
         code, _, err = self._main("plan", "--event", stdin={"action": "x"})
