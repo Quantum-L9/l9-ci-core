@@ -242,13 +242,18 @@ def main(argv: list[str] | None = None) -> int:
     if not re.fullmatch(r"3\.[0-9]+\.[0-9]+", arguments.python):
         print("lock_runtime: --python must be an exact 3.N.P", file=sys.stderr)
         return 2
-    output = (
-        Path(arguments.output)
-        if arguments.output
-        else Path(__file__).resolve().parent
-        / "locks"
-        / f"cpython-{arguments.python}-linux-x86_64.txt"
+    locks = Path(__file__).resolve().parent / "locks"
+    output = contained_output(
+        arguments.output or str(locks / f"cpython-{arguments.python}-linux-x86_64.txt"),
+        locks,
     )
+    if output is None:
+        print(
+            f"lock_runtime: --output must lie under {locks} or the system "
+            f"temporary directory: {arguments.output!r}",
+            file=sys.stderr,
+        )
+        return 2
     context = ssl.create_default_context(cafile=arguments.ca_bundle)
     try:
         requirements_sha256, text = build(
@@ -265,6 +270,18 @@ def main(argv: list[str] | None = None) -> int:
     print(f"lock_runtime: requirements_sha256={requirements_sha256}")
     print(f"lock_runtime: wrote {output}")
     return 0
+
+
+def contained_output(raw: str, locks: Path) -> Path | None:
+    """``raw`` resolved, when it lies under ``locks`` or the system temporary
+    directory; else ``None``. The path comes from the command line, so it is
+    normalised (symlinks and ``..`` resolved) before the containment check."""
+
+    resolved = os.path.realpath(raw)
+    for root in (os.path.realpath(locks), os.path.realpath(tempfile.gettempdir())):
+        if os.path.commonpath([root, resolved]) == root and resolved != root:
+            return Path(resolved)
+    return None
 
 
 if __name__ == "__main__":

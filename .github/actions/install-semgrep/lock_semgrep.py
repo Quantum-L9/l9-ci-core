@@ -334,13 +334,17 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         print(f"lock_semgrep: {error}", file=sys.stderr)
         return 2
-    output = (
-        Path(arguments.output)
-        if arguments.output
-        else Path(__file__).resolve().parent
-        / "locks"
-        / f"semgrep-{arguments.version}.txt"
+    locks = Path(__file__).resolve().parent / "locks"
+    output = contained_output(
+        arguments.output or str(locks / f"semgrep-{arguments.version}.txt"), locks
     )
+    if output is None:
+        print(
+            f"lock_semgrep: --output must lie under {locks} or the system "
+            f"temporary directory: {arguments.output!r}",
+            file=sys.stderr,
+        )
+        return 2
     context = ssl.create_default_context(cafile=arguments.ca_bundle)
     try:
         text = build(
@@ -357,6 +361,18 @@ def main(argv: list[str] | None = None) -> int:
     output.write_text(text, encoding="utf-8")
     print(f"lock_semgrep: wrote {output}")
     return 0
+
+
+def contained_output(raw: str, locks: Path) -> Path | None:
+    """``raw`` resolved, when it lies under ``locks`` or the system temporary
+    directory; else ``None``. The path comes from the command line, so it is
+    normalised (symlinks and ``..`` resolved) before the containment check."""
+
+    resolved = os.path.realpath(raw)
+    for root in (os.path.realpath(locks), os.path.realpath(tempfile.gettempdir())):
+        if os.path.commonpath([root, resolved]) == root and resolved != root:
+            return Path(resolved)
+    return None
 
 
 if __name__ == "__main__":

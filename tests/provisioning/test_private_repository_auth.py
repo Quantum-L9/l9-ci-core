@@ -19,6 +19,7 @@ import base64
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -369,6 +370,118 @@ class RepositoryVerificationAuthTests(unittest.TestCase):
             env = self.module.github_auth_env(TOKEN)
         self.assertNotIn(self.module.READ_TOKEN_ENV, env)
         self.assertTrue(_header(env))
+
+
+class CommandLineDestinationTests(unittest.TestCase):
+    """SonarCloud pythonsecurity:S8707: command-line destinations are
+    normalised and contained in the runner (or system) temporary directory
+    before anything is written or removed there."""
+
+    def setUp(self) -> None:
+        self.module = _load(
+            "repo_verify_destination",
+            ACTIONS / "run-repository-verification" / "run.py",
+        )
+
+    def test_destinations_inside_the_temporary_directory_are_admitted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            inside = Path(tmp) / "registry.yaml"
+            self.assertEqual(
+                Path(os.path.realpath(inside)),
+                self.module.contained_destination(str(inside)),
+            )
+
+    def test_destinations_outside_or_at_the_root_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for raw in (
+                "/usr/l9-registry.yaml",
+                f"{tmp}/../../../usr/l9-registry.yaml",
+                tempfile.gettempdir(),
+            ):
+                with self.subTest(raw=raw):
+                    self.assertIsNone(self.module.contained_destination(raw))
+
+    def test_uncontained_snapshot_writes_nothing_and_never_fails_the_job(self) -> None:
+        with (
+            unittest.mock.patch.object(
+                sys, "argv", ["run.py", "--snapshot-registry", "/usr/l9-registry.yaml"]
+            ),
+            unittest.mock.patch.object(
+                self.module, "snapshot_registry", side_effect=AssertionError("wrote")
+            ),
+            unittest.mock.patch.dict(os.environ, {"L9_GITHUB_READ_TOKEN": TOKEN}),
+        ):
+            self.assertEqual(0, self.module.main())
+            self.assertNotIn("L9_GITHUB_READ_TOKEN", os.environ)
+
+    def test_uncontained_composer_prefetch_fails_closed(self) -> None:
+        with (
+            unittest.mock.patch.object(
+                sys, "argv", ["run.py", "--prefetch-composer", "/usr/l9-composer"]
+            ),
+            unittest.mock.patch.object(
+                self.module, "prefetch_composer", side_effect=AssertionError("fetched")
+            ),
+            unittest.mock.patch.dict(os.environ, {"L9_GITHUB_READ_TOKEN": TOKEN}),
+        ):
+            self.assertEqual(1, self.module.main())
+            self.assertNotIn("L9_GITHUB_READ_TOKEN", os.environ)
+
+    def test_contained_snapshot_reaches_the_writer_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "registry.yaml"
+            with (
+                unittest.mock.patch.object(
+                    sys, "argv", ["run.py", "--snapshot-registry", str(target)]
+                ),
+                unittest.mock.patch.object(
+                    self.module, "snapshot_registry", return_value=0
+                ) as writer,
+            ):
+                self.assertEqual(0, self.module.main())
+            writer.assert_called_once_with(Path(os.path.realpath(target)))
+
+
+class LockRuntimeOutputTests(unittest.TestCase):
+    """SonarCloud pythonsecurity:S8707: lock_runtime's --output is contained in
+    its locks directory or the system temporary directory."""
+
+    def setUp(self) -> None:
+        self.module = _load(
+            "lock_runtime_output", ACTIONS / "provision-sdk" / "lock_runtime.py"
+        )
+
+    def test_output_outside_the_allowed_roots_is_refused_before_building(
+        self,
+    ) -> None:
+        with unittest.mock.patch.object(
+            self.module, "build", side_effect=AssertionError("built")
+        ):
+            self.assertEqual(
+                2,
+                self.module.main(
+                    ["--revision", "a" * 40, "--output", "/usr/l9-lock.txt"]
+                ),
+            )
+
+    def test_output_in_the_temporary_directory_is_written(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "lock.txt"
+            with unittest.mock.patch.object(
+                self.module, "build", return_value=("0" * 64, "lock\n")
+            ):
+                self.assertEqual(
+                    0,
+                    self.module.main(["--revision", "a" * 40, "--output", str(output)]),
+                )
+            self.assertEqual("lock\n", output.read_text(encoding="utf-8"))
+
+    def test_default_output_is_the_locks_directory(self) -> None:
+        locks = (ACTIONS / "provision-sdk" / "locks").resolve()
+        self.assertEqual(
+            Path(os.path.realpath(locks / "x.txt")),
+            self.module.contained_output(str(locks / "x.txt"), locks),
+        )
 
 
 if __name__ == "__main__":
