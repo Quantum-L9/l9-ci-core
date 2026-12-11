@@ -12,6 +12,7 @@ import io
 import json
 import pathlib
 import sys
+import tarfile
 import unittest
 import unittest.mock as mock
 
@@ -28,6 +29,7 @@ from support import (  # noqa: E402
 )
 
 from l9_release.__main__ import run  # noqa: E402
+from l9_release.config import VersionPathRefused  # noqa: E402
 from l9_release.errors import ReleaseInfrastructureError, ReleaseRefused  # noqa: E402
 from l9_release.gitops import create_exact_tag, write_major_tag  # noqa: E402
 
@@ -332,6 +334,242 @@ class NodeNpmReleaseTests(ReleaseCase):
         with self.assertRaisesRegex(ReleaseInfrastructureError, "git push"):
             write_major_tag(self.fixture.work, "origin", "v4", second, "0" * 40)
         self.assertEqual(first, self.fixture.remote_tag("v4"))
+
+
+#: Founder decision D1 (package_dir freeze exception): a nested package layout
+#: whose single version authority is ``<package_dir>/<version file>``.
+PACKAGE_DIR = "constellation-gate"
+
+
+def nested_release_json(adapter: str, major_tag: bool, package_dir: str) -> str:
+    authority = {"python-uv": "pyproject.toml", "node-npm": "package.json"}[adapter]
+    return (
+        json.dumps(
+            {
+                "schema": "l9.release/v1",
+                "adapter": adapter,
+                "version_authority": f"{package_dir}/{authority}",
+                "changelog": f"{package_dir}/CHANGELOG.md",
+                "major_tag": major_tag,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+def nested_python_project(
+    fixture: Fixture, version: str, package_dir: str = PACKAGE_DIR
+) -> None:
+    fixture.write(
+        ".l9/release.json", nested_release_json("python-uv", False, package_dir)
+    )
+    fixture.write("README.md", "Repository root: no build configuration here.\n")
+    fixture.write(
+        f"{package_dir}/pyproject.toml",
+        f'[project]\nname = "release-fixture"\nversion = "{version}"\n',
+    )
+    fixture.write(
+        f"{package_dir}/src/release_fixture/__init__.py", f'VERSION = "{version}"\n'
+    )
+    fixture.write(
+        f"{package_dir}/CHANGELOG.md",
+        f"# Changelog\n\n## {version} - 2026-11-14\n\n- Release {version}.\n",
+    )
+
+
+class NestedLayoutCase(ReleaseCase):
+    def refused_typed(self, *argv: str) -> VersionPathRefused:
+        with (
+            self.assertRaises(VersionPathRefused) as caught,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            run(
+                ["--workspace", str(self.fixture.work), "--repository", REPOSITORY]
+                + list(argv),
+                transport=self.github,
+            )
+        return caught.exception
+
+    def build_argv(self, name: str) -> tuple[str, ...]:
+        return (
+            "build",
+            "--out",
+            str(self.base / f"{name}-out"),
+            "--scratch",
+            str(self.base / f"{name}-scratch"),
+            "--phases",
+            "verified-upstream",
+        )
+
+
+class NestedPythonUvLayoutTests(NestedLayoutCase):
+    def test_isolated_nested_build_is_byte_identical_across_runs(self) -> None:
+        nested_python_project(self.fixture, "1.2.0")
+        self.fixture.commit("release 1.2.0")
+        first, second = self.build(), self.build()
+        names = sorted(path.name for path in first.iterdir())
+        self.assertEqual(names, sorted(path.name for path in second.iterdir()))
+        self.assertEqual(
+            [
+                "SHA256SUMS",
+                "build-record.json",
+                "release_fixture-1.2.0-py3-none-any.whl",
+                "release_fixture-1.2.0.tar.gz",
+            ],
+            names,
+        )
+        for name in names:
+            with self.subTest(file=name):
+                self.assertEqual(
+                    (first / name).read_bytes(), (second / name).read_bytes()
+                )
+        # The adapter ran in the package directory: the sdist holds the
+        # package's files at the package root and nothing from above it.
+        with tarfile.open(first / "release_fixture-1.2.0.tar.gz") as sdist:
+            members = sorted(sdist.getnames())
+        self.assertIn("release_fixture-1.2.0/pyproject.toml", members)
+        self.assertIn("release_fixture-1.2.0/src/release_fixture/__init__.py", members)
+        self.assertFalse(
+            [m for m in members if ".l9" in m or m.endswith("README.md")], members
+        )
+
+    def test_nested_release_reads_only_the_declared_version_path(self) -> None:
+        nested_python_project(self.fixture, "1.2.0")
+        head = self.fixture.commit("release 1.2.0")
+        planned = self.plan()
+        self.assertEqual(
+            ("1.2.0", "v1.2.0"), (planned["version"], planned["exact_tag"])
+        )
+        dist = self.release()
+        self.assertEqual(head, self.fixture.remote_tag("v1.2.0"))
+        body = self.github.releases["v1.2.0"]["body"]
+        self.assertIn(f"from `{PACKAGE_DIR}/pyproject.toml`", body)
+        self.assertIn("asset(s) verified", self.engine("verify", "--dist", str(dist)))
+
+    def test_ancestor_build_configuration_is_refused(self) -> None:
+        for leak in ("uv.toml", "pyproject.toml", ".python-version"):
+            with self.subTest(leak=leak):
+                nested_python_project(self.fixture, "1.2.0")
+                self.fixture.write(leak, "# would be discovered by uv\n")
+                self.fixture.commit(f"add root {leak}")
+                error = self.refused_typed(*self.build_argv(leak))
+                self.assertEqual("ancestor_config", error.reason)
+                self.assertIn(leak, str(error))
+                git(self.fixture.work, "rm", "--quiet", leak)
+                self.fixture.commit(f"remove root {leak}")
+
+    def test_symlink_on_the_version_path_is_refused(self) -> None:
+        nested_python_project(self.fixture, "1.2.0", package_dir="real")
+        (self.fixture.work / PACKAGE_DIR).symlink_to("real")
+        self.fixture.write(
+            ".l9/release.json", nested_release_json("python-uv", False, PACKAGE_DIR)
+        )
+        self.fixture.commit("version authority behind a symlink")
+        error = self.refused_typed("plan")
+        self.assertEqual("symlink", error.reason)
+        self.assertIn(f"{PACKAGE_DIR} is a symlink", str(error))
+
+    def test_declared_path_absent_at_head_is_refused(self) -> None:
+        nested_python_project(self.fixture, "1.2.0")
+        self.fixture.write(
+            ".l9/release.json", nested_release_json("python-uv", False, "elsewhere")
+        )
+        self.fixture.commit("declaration names a missing package")
+        self.assertEqual("absent_at_ref", self.refused_typed("plan").reason)
+
+
+class NestedPriorMajorTests(NestedLayoutCase):
+    """A prior major tag cut before ``version_path`` existed is refused with a
+    typed reason, never read from the root file or any other path."""
+
+    def test_prior_major_without_version_path_is_refused(self) -> None:
+        node_project(self.fixture, "4.0.0")  # root layout, major tag on
+        first = self.fixture.commit("release 4.0.0")
+        self.release()
+        self.assertEqual(first, self.fixture.remote_tag("v4"))
+
+        # Move to the nested layout at 4.1.0: v4 still points at a commit
+        # whose only version file is the root package.json.
+        git(self.fixture.work, "rm", "--quiet", "package.json", "index.js")
+        git(self.fixture.work, "rm", "--quiet", "CHANGELOG.md")
+        self.fixture.write(
+            ".l9/release.json", nested_release_json("node-npm", True, PACKAGE_DIR)
+        )
+        self.fixture.write(
+            f"{PACKAGE_DIR}/package.json",
+            json.dumps(
+                {
+                    "name": "release-fixture",
+                    "version": "4.1.0",
+                    "files": ["index.js"],
+                    "license": "UNLICENSED",
+                }
+            )
+            + "\n",
+        )
+        self.fixture.write(f"{PACKAGE_DIR}/index.js", 'module.exports = "4.1.0";\n')
+        self.fixture.write(
+            f"{PACKAGE_DIR}/CHANGELOG.md",
+            "# Changelog\n\n## 4.1.0 - 2026-11-14\n\n- 4.1.0\n",
+        )
+        self.fixture.commit("release 4.1.0, nested")
+        error = self.refused_typed("plan")
+        self.assertEqual("absent_at_ref", error.reason)
+        self.assertIn(
+            f"{PACKAGE_DIR}/package.json does not exist at {first}", str(error)
+        )
+        self.assertEqual(first, self.fixture.remote_tag("v4"))  # untouched
+
+
+#: Pinned so the root-layout build is a pure function of this test.
+PINNED_GIT = {
+    "GIT_AUTHOR_NAME": "l9-release-fixture",
+    "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+    "GIT_COMMITTER_NAME": "l9-release-fixture",
+    "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    "GIT_AUTHOR_DATE": "2026-11-14T00:00:00+00:00",
+    "GIT_COMMITTER_DATE": "2026-11-14T00:00:00+00:00",
+}
+
+#: Captured from the engine at l9-ci-core main c0e7cd53 (before the package_dir
+#: exception) building this exact fixture: the root layout must stay
+#: byte-identical to it.
+ROOT_LAYOUT_SUMS_AT_MAIN = (
+    "4e4cbe5d210cbf4727731404c7d156d0447a6e1713fd54b2b22b75e7a16efa6d  "
+    "release_fixture-1.0.0-py3-none-any.whl\n"
+    "f38332057d5cb8e22da2a68503e0c59acc528fad3bbdee1cbc5f877daa3c0a40  "
+    "release_fixture-1.0.0.tar.gz\n"
+)
+ROOT_LAYOUT_EPOCH_AT_MAIN = 1794614400
+
+
+class RootLayoutUnchangedTests(ReleaseCase):
+    def test_root_layout_build_is_byte_identical_to_main(self) -> None:
+        patcher = mock.patch.dict("os.environ", PINNED_GIT)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        python_project(self.fixture, "1.0.0")
+        head = self.fixture.commit("release 1.0.0")
+        dist = self.build()
+        self.assertEqual(ROOT_LAYOUT_SUMS_AT_MAIN, (dist / "SHA256SUMS").read_text())
+        record = json.loads((dist / "build-record.json").read_text())
+        self.assertEqual(
+            {
+                "schema": "l9.release-build/v1",
+                "adapter": "python-uv",
+                "version": "1.0.0",
+                "commit": head,
+                "source_date_epoch": ROOT_LAYOUT_EPOCH_AT_MAIN,
+                "rounds": 2,
+                "phases": "verified-upstream",
+                "artifacts": {
+                    line.split("  ")[1]: line.split("  ")[0]
+                    for line in ROOT_LAYOUT_SUMS_AT_MAIN.splitlines()
+                },
+            },
+            record,
+        )
 
 
 if __name__ == "__main__":

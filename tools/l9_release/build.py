@@ -38,9 +38,15 @@ import tarfile
 from dataclasses import dataclass
 
 from . import gitops
-from .config import ReleaseConfig
+from .config import (
+    ROOT_PACKAGE_DIR,
+    ReleaseConfig,
+    VersionPathRefused,
+    read_release_version,
+    refuse_leaking_ancestor_config,
+)
 from .errors import ReleaseInfrastructureError, ReleaseRefused
-from .identity import read_version, release_identity
+from .identity import release_identity
 
 SUMS = "SHA256SUMS"
 BUILD_RECORD = "build-record.json"
@@ -207,14 +213,25 @@ def build_round(
     commit: str,
     epoch: int,
     scratch: pathlib.Path,
+    package_dir: str = ROOT_PACKAGE_DIR,
 ) -> dict[str, bytes]:
     source = scratch / "src"
     out_dir = scratch / "out"
     gitops.clean_clone(workspace, source, commit)
     out_dir.mkdir(parents=True)
+    build_dir = source
+    if package_dir != ROOT_PACKAGE_DIR:
+        # The version read already proved every component is a real tree at
+        # the commit; this re-proves containment on the materialised clone.
+        build_dir = (source / package_dir).resolve()
+        if not build_dir.is_dir() or not build_dir.is_relative_to(source.resolve()):
+            raise VersionPathRefused(
+                "not_contained",
+                f"package directory {package_dir} is not inside the clone",
+            )
     _run(
         adapter_command(adapter, out_dir),
-        source,
+        build_dir,
         _environment(epoch),
         f"{adapter} build",
     )
@@ -277,19 +294,31 @@ def build(
     gitops.require_clean(workspace)
     commit = gitops.resolve_commit(workspace, commit)
     epoch = gitops.commit_epoch(workspace, commit)
-    version = read_version(
-        config.version_authority,
-        gitops.file_at(workspace, commit, config.version_authority),
-    )
+    version = read_release_version(workspace, config, commit)
     release_identity(version)
+    refuse_leaking_ancestor_config(workspace, config, commit)
     if out_dir.exists() and any(out_dir.iterdir()):
         raise ReleaseRefused(f"output directory {out_dir} is not empty")
     scratch.mkdir(parents=True, exist_ok=True)
     if phases == "run":
         run_phases(workspace, commit, epoch, scratch)
 
-    first = build_round(workspace, config.adapter, commit, epoch, scratch / "round-1")
-    second = build_round(workspace, config.adapter, commit, epoch, scratch / "round-2")
+    first = build_round(
+        workspace,
+        config.adapter,
+        commit,
+        epoch,
+        scratch / "round-1",
+        config.package_dir,
+    )
+    second = build_round(
+        workspace,
+        config.adapter,
+        commit,
+        epoch,
+        scratch / "round-2",
+        config.package_dir,
+    )
     if first != second:
         lines = [
             f"  {name}: {sha256(first[name]) if name in first else '-'} vs "
