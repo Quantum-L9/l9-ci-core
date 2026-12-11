@@ -62,3 +62,60 @@ enrolment. Registry-gated enrolment was Core's own choice. CTO confirmed
   no Core, template or Foundation change.
 - Current path: registry-mode tests unchanged in intent and green.
 - One PR per repository; template pin move after template#88.
+
+## Outcome
+
+- Core #544 merged as `56e9c493` (head `d0bc322`): `organization` discovery,
+  declaration validation at discovery, non-string `adapter` guard (Codex P2),
+  `--registry-file` confinement (Sonar S8707).
+- l9-repo-template #99 merged as `9d7d955a` (head `a439837`): `release-schedule.yml`
+  pins Core `56e9c493`; `discovery` dispatch input (`registry` default,
+  `organization` by dispatch until qualified).
+- Acceptance evidence (`tests/release_engine/test_runner.py` at `56e9c493`):
+  unauthorized → `test_dispatch_refusals` (not readable by the installation),
+  `test_other_owners_in_the_listing_never_enrol`; archived and disabled →
+  `test_dispatch_refusals`, `test_schedule_candidates_exclude_every_ineligible_repository`;
+  invalid declaration → `test_schedule_reports_invalid_and_skips_undeclared`,
+  `test_dispatch_is_strict_on_every_declaration_failure`,
+  `test_unhashable_field_values_are_isolated_not_fatal`; positive →
+  `test_an_unlisted_repository_enrols_without_any_registry_change`,
+  `test_organization_command_writes_candidates`. 15 passed.
+
+## Follow-up — stale `work_pending` from `plan` (cosmetic; not implemented)
+
+Report (State+SCE CTO, 2026-12-11): after l9-conformance v0.3.0 was published
+(run 48754038847; tag object `06ec400f` → `6478f850`), a read-only `l9 release`
+plan at `6478f850` through Core `c11817bc` reported the exact tag, Release and
+assets all outstanding.
+
+How `plan` observes (unchanged at `56e9c493`):
+
+- tag: `git ls-remote --tags <remote>`, peeled (`tools/l9_release/plan.py:189`,
+  `tools/l9_release/gitops.py:83-98`); local tags are never read, so a shallow
+  or tagless local clone cannot cause stale state;
+- Release: `GET /repos/{slug}/releases/tags/{tag}`, 404 → none
+  (`plan.py:201-202`, `github.py:174-181`);
+- assets: `SHA256SUMS` among the Release's asset names (`plan.py:121`);
+- remote defaults to `origin` (`__main__.py:40`); the Cursor-Governance
+  wrapper takes the slug from that workspace's `origin`.
+
+Evidence: `plan.decide()` at `c11817bc` on the live state (ls-remote peels
+`v0.3.0` to `6478f850`; Release published 09:32 with `l9-release.json`, wheel,
+sdist and `SHA256SUMS`) returns `work_pending: false`, "the release is already
+complete at this commit". Only a tagless ls-remote plus a 404 Release
+reproduces "tag, Release, assets outstanding": the plan observed a remote
+without `v0.3.0` (a workspace `origin` pointing at a fork or mirror, or a run
+before publication). Origin URL and timing requested from the State+SCE CTO.
+
+Severity: cosmetic plan output. No double publication is possible: `publish`
+re-plans from the live remote (`publish.py:136`), re-reads the Release before
+creating one (`:174`), never replaces an existing asset (`:193-195`), and exact
+tags are create-only pushes the remote rejects when the ref exists
+(`gitops.py:4-7`).
+
+Fix design (about 10 lines, not authorized yet): `plan` prints and emits what
+it observed (the listed remote URL, the exact-tag SHA seen or none, the
+Release lookup status), so a plan against the wrong repository or before
+publication is visible at once; optionally the Cursor-Governance wrapper
+passes `--remote https://github.com/<slug>` explicitly. Test: a fake remote
+with no tag and a 404 Release prints all three observations.
