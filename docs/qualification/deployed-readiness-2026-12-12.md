@@ -70,6 +70,8 @@ Deployed equals pinned, so the honest outcome is **converged, no PR**, and that 
 Fixture: CG `main` `01d67a5` with its three pin carriers from `5873b10` (the parent of CG #2017, pinned
 3.4.7). Run: `qualify.py --transport curl --identity pypi:l9-graphite-memory converge <fixture>`
 against a local bare `origin`. PRs are recorded, not opened. Readiness is live (3.4.8), the tag is live,
+the release identity comes from PyPI digests (live leg pending: REST GET of `Quantum-L9/l9-graphiti-memory`
+`releases/tags/v3.4.8` and its assets, refused to this session; the hosted witness §1.2 ran that read),
 and CG's real refresh `ops/scripts/memory_pin_refresh.py` runs `uv lock` against PyPI.
 
 | | Production engine `6d5e866` (B.7) | With D3 (#558) (B.8) |
@@ -102,11 +104,14 @@ fixed in #558**. The PR body lists before and after for every field, the release
   token) or Contents read-and-write on the target (fine-grained), per GitHub's REST docs. Nothing shows
   that `secrets.GH_TOKEN` (also used for GHCR pulls) has that on `l9-repo-template`, and the secrets API
   is not readable from here. Because a failure is only a warning, it would pass silently (R2).
+  **Live leg pending: `secrets.GH_TOKEN` in `Quantum-L9/l9-deploy` granted Contents read-and-write (or
+  classic `repo`) on `Quantum-L9/l9-repo-template`, then one real deploy to observe the dispatch.** The
+  consumer half was run against stdin events instead (below).
 * **Consumer side, exercised** (evidence/03): `plan --event` fed on stdin, unchanged from the first run:
 
 | Event | Verdict text | Exit |
 |---|---|---|
-| valid, `production`, 3.4.8 (= live) | selected, readiness agreed, then the sandbox's release-identity 403 (the hosted witness covers that step) | 2 |
+| valid, `production`, 3.4.8 (= live) | selected, readiness agreed, then the sandbox's release-identity 403 (the hosted witness covers that step). Live leg pending: REST GET of `Quantum-L9/l9-graphiti-memory` `releases/tags/v3.4.8` and its assets from this runner | 2 |
 | version 3.4.7 ≠ live | `the l9.deployed.v1 event says 3.4.7 is deployed, but https://memory.quantumaipartners.com/readyz package_version reports a different version` | 2 |
 | environment `c1` (CG declares `production`) | `[]`, nothing selected, silent | 0 |
 | tag ≠ v<version>, unknown key, wrong type, bad digest (webhook form) | `client_payload.tag is 'v3.4.7', not 'v3.4.8'` / `unknown key(s) ['signature']` / `event type is 'l9.release.requested.v2', not 'l9.deployed.v1'` / `client_payload.image_digest is 'sha256:abc'` | 1 |
@@ -131,7 +136,7 @@ the case was reachable.
 | 8 | event fails schema | engine, stdin | §1.4 table, exit 1 | ✅ |
 | 9 | event version ≠ live readiness | engine + live readiness | `… reports a different version` | ✅ |
 | 10 | deployed version not a published release | curl, live readyz, `schema_version` (2.2.0) | `Quantum-L9/l9-graphiti-memory channel v3 holds no release for the version https://memory.quantumaipartners.com/readyz reports in schema_version` | ✅ |
-| 11 | deployed OLDER than the pin (rollback) | unit `test_a_rollback_on_the_deployment_is_followed_down` (pin 3.4.7, readiness 3.4.6) | `proposed`, 3.4.7 → 3.4.6, PR `chore(binding): memory -> 3.4.6`, lock 3.4.6. Allowed and reported, as the operator ruled | ✅ |
+| 11 | deployed OLDER than the pin (rollback) | unit `test_a_rollback_on_the_deployment_is_followed_down` (pin 3.4.7, readiness 3.4.6) | `proposed`, 3.4.7 → 3.4.6, PR `chore(binding): memory -> 3.4.6`, lock 3.4.6. Allowed and reported, as the operator ruled. Live leg pending: a real older release on the live deploy plus REST GET of `Quantum-L9/l9-graphiti-memory` `releases/tags/v<version>` | ✅ (unit) |
 | 12 | SSRF first URL: 127.0.0.1, 10.0.0.1, 169.254.169.254, 100.64.0.1, [64:ff9b::a00:1], [::1], [fe80::1], [fc00::1], [fd12:3456::1], 224.0.0.1, [ff02::1], [::ffff:127.0.0.1], 0.0.0.0, `localhost` | engine | e.g. `https://169.254.169.254/readyz: 169.254.169.254 resolves to 169.254.169.254, which is a link-local address` (all 14 refused, evidence/02) | ✅ |
 | 13 | SSRF redirect target, each class + `localhost` | engine (`_HttpsOnlyRedirect`, real resolution) | e.g. `the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a NAT64 address`. Target never echoed (all 11 refused) | ✅ |
 | 14 | `http://` URL / redirect to `http://` | engine | `http://… is not an https:// URL` / `https://… redirected off HTTPS` | ✅ |
