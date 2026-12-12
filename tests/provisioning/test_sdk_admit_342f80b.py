@@ -25,9 +25,11 @@ from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
-# Step two: the release candidate is the default.
-RELEASE_CANDIDATE_SHA = EXPECTED_SHA
-# The default step two replaces; it stays listed as the tested rollback.
+# CIA-CORE-SDK-PIN-2.1.1 step two moved the default to 0ce94d7d (v2.1.1); the
+# release candidate is no longer the default, so it is named here, not read
+# through the rendered mirror, and it is the tested rollback.
+RELEASE_CANDIDATE_SHA = "342f80b547eb228b394cb70464d34ac0897ec2bc"
+# The rollback INT-SDK step two kept; it stays listed.
 ROLLBACK_SHA = "7de738e9d33193f2ca72bbd6f8de4d1b92f5011c"
 # The admitted entry the release candidate extends; it stays listed.
 PRIOR_ADMITTED_SHA = "e9407b71054eca7d2c1c2fdef9e63e6dbf268a02"
@@ -45,20 +47,27 @@ class SdkAdmit342f80bTests(unittest.TestCase):
     def test_release_candidate_is_listed_once(self) -> None:
         self._entry(self._load(), RELEASE_CANDIDATE_SHA)
 
-    def test_release_candidate_is_the_default_and_first(self) -> None:
+    def test_release_candidate_is_the_tested_rollback_second(self) -> None:
         data = self._load()
-        self.assertTrue(RELEASE_CANDIDATE_SHA.startswith("342f80b5"))
-        self.assertEqual(data["default"]["revision"], RELEASE_CANDIDATE_SHA)
-        self.assertEqual(data["supported"][0]["revision"], RELEASE_CANDIDATE_SHA)
+        self.assertNotEqual(data["default"]["revision"], RELEASE_CANDIDATE_SHA)
+        self.assertEqual(data["supported"][0]["revision"], EXPECTED_SHA)
+        self.assertEqual(data["supported"][1]["revision"], RELEASE_CANDIDATE_SHA)
 
-    def test_rollback_is_listed_with_the_same_fields_as_the_default(self) -> None:
+    def test_release_candidate_has_the_same_fields_as_the_default(self) -> None:
+        data = self._load()
+        candidate = dict(self._entry(data, RELEASE_CANDIDATE_SHA))
+        default = dict(self._entry(data, EXPECTED_SHA))
+        self.assertEqual(candidate.pop("revision"), RELEASE_CANDIDATE_SHA)
+        default.pop("revision")
+        self.assertEqual(candidate, default)
+
+    def test_prior_rollback_is_retained_with_the_same_fields(self) -> None:
         data = self._load()
         rollback = dict(self._entry(data, ROLLBACK_SHA))
-        default = dict(self._entry(data, RELEASE_CANDIDATE_SHA))
+        candidate = dict(self._entry(data, RELEASE_CANDIDATE_SHA))
         self.assertEqual(rollback.pop("revision"), ROLLBACK_SHA)
-        default.pop("revision")
-        self.assertEqual(rollback, default)
-        self.assertEqual(data["supported"][1]["revision"], ROLLBACK_SHA)
+        candidate.pop("revision")
+        self.assertEqual(rollback, candidate)
 
     def test_prior_admitted_entry_is_retained(self) -> None:
         self._entry(self._load(), PRIOR_ADMITTED_SHA)
@@ -72,6 +81,7 @@ class SdkAdmit342f80bTests(unittest.TestCase):
         self.assertIn("v2.1.0", comment)
         self.assertIn("l9-ci-sdk#171", comment)
         self.assertIn("7de738e9 below is", comment)
+        self.assertIn("the tested rollback", comment)
 
 
 if __name__ == "__main__":
