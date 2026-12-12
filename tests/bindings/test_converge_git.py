@@ -1836,6 +1836,37 @@ class ReadinessHardeningTests(unittest.TestCase):
                 connection.connect()
         peer.close.assert_called()
 
+    def test_a_read_through_a_proxy_names_the_proxy_not_the_host(self) -> None:
+        """Qualification 2026-12-12 (D1): a tunnelled read named the proxy as the host."""
+        connection = converge.readiness._PublicHTTPSConnection("127.0.0.1", 3128)
+        connection.set_tunnel("memory.example", 443)
+        peer = mock.Mock()
+        peer.getpeername.return_value = ("127.0.0.1", 3128)
+
+        def connected() -> None:
+            connection.sock = peer
+
+        with mock.patch.object(
+            http.client.HTTPSConnection, "connect", side_effect=connected
+        ):
+            with self.assertRaises(converge.readiness.ReadinessError) as caught:
+                connection.connect()
+        text = str(caught.exception)
+        self.assertIn("memory.example was reached through an HTTPS proxy", text)
+        self.assertIn("at 127.0.0.1, which is a loopback address", text)
+        self.assertIn("is refused", text)
+        self.assertNotIn("127.0.0.1 connected to", text)
+        peer.close.assert_called()
+
+    def test_reasons_read_as_english(self) -> None:
+        """Qualification 2026-12-12 (D2): "a unspecified address"."""
+        self.assertEqual(
+            converge.readiness._forbidden("0.0.0.0"), "is an unspecified address"
+        )
+        self.assertEqual(
+            converge.readiness._forbidden("127.0.0.1"), "is a loopback address"
+        )
+
     def test_a_non_200_final_status_is_refused(self) -> None:
         for status in (201, 204, 206):
             with self.subTest(status=status):
@@ -2122,6 +2153,49 @@ class DeployedEventTests(unittest.TestCase):
         document = json.loads(json.dumps(DEPLOYED_EVENT))
         document["client_payload"].update(changes)
         return document
+
+    def test_the_parser_and_the_schema_name_the_same_payload_fields(self) -> None:
+        """Qualification 2026-12-12: producer and consumer agree field for field."""
+        schema = json.loads(self.SCHEMA.read_text(encoding="utf-8"))
+        payload = schema["properties"]["client_payload"]
+        self.assertEqual(set(payload["properties"]), converge.events._PAYLOAD_KEYS)
+        self.assertEqual(set(payload["required"]), converge.events._PAYLOAD_KEYS)
+        self.assertIs(payload["additionalProperties"], False)
+        self.assertEqual(
+            {
+                name: spec["type"]
+                for name, spec in payload["properties"].items()
+                if "type" in spec
+            },
+            {
+                name: "string"
+                for name in converge.events._PAYLOAD_KEYS
+                if name != "source_kind"
+            },
+        )
+
+    def test_sample_producer_payloads_agree_with_the_parser(self) -> None:
+        """Every sample a sender could emit: schema and parser give one verdict."""
+        samples = {
+            "production deploy": self._payload(environment="production"),
+            "staging deploy": self._payload(environment="staging"),
+            "c1 label": self._payload(environment="c1"),
+            "other producer": self._payload(repository="Quantum-L9/Constellation.Gate"),
+            "major bump": self._payload(version="4.0.0", tag="v4.0.0"),
+            "uppercase digest": self._payload(image_digest="sha256:" + "E" * 64),
+            "prerelease version": self._payload(version="3.4.9-rc1", tag="v3.4.9-rc1"),
+            "numeric version": self._payload(version=348),
+            "empty environment": self._payload(environment=""),
+        }
+        for name, document in samples.items():
+            with self.subTest(sample=name):
+                schema_ok = self.errors(document) == []
+                try:
+                    converge.events.parse(document)
+                    parser_ok = True
+                except converge.events.EventInvalid:
+                    parser_ok = False
+                self.assertEqual(schema_ok, parser_ok)
 
     def test_the_contract_example_passes_the_schema_and_the_parser(self) -> None:
         self.assertEqual(self.errors(DEPLOYED_EVENT), [])
