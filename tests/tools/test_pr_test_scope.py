@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -164,6 +165,21 @@ class ScopeDecisionTests(unittest.TestCase):
         decision = self.repo.change({"config/unread.yaml": "b: 3\n"})
         self.assertEqual("full", decision["mode"])
         self.assertIn("config/unread.yaml", decision["reason"])
+
+    def test_governed_non_code_files_no_test_names_run_the_full_suite(self) -> None:
+        # CI-SCOPE-TIMEOUT: the Cursor-Governance #2002 shape. Two skill
+        # manifests and a lane doc outside docs/, none named by a test. The
+        # selection stays the full suite (never fewer tests); the analyze job's
+        # limit is what must fit it (AnalyzeTimeoutTests below).
+        decision = self.repo.change(
+            {
+                "skills/l9-coding-agent/MANIFEST.md": "# Manifest\n",
+                "skills/l9-coding-agent/MANIFEST.yaml": "name: l9-coding-agent\n",
+                "governance/lanes/CODING-AGENT.md": "# Lane\n",
+            }
+        )
+        self.assertEqual("full", decision["mode"], decision["reason"])
+        self.assertIn("no test names the changed file", decision["reason"])
 
     def test_docs_only_change_affects_no_test(self) -> None:
         decision = self.repo.change({"docs/guide.md": "# Guide\n\nMore.\n"})
@@ -512,6 +528,68 @@ class ExecutableScopeTests(unittest.TestCase):
         decision = self.repo.change(CORE_CHANGE)
         self.assertEqual("full", decision["mode"])
         self.assertIn("pytest configuration is unreadable", str(decision["reason"]))
+
+
+# --- the full phase fits the required Analyze job (CI-SCOPE-TIMEOUT) ----------
+#
+# An unscoped test phase runs without a phase budget (``run_test_phase``:
+# ``full_budget = None`` under ``budget_scoped_only``), so the ``analyze`` job's
+# ``timeout-minutes`` is its only bound. Cursor-Governance #2002 (the shape in
+# ``test_governed_non_code_files_no_test_names_run_the_full_suite``) fell back
+# to the full phase and was cancelled at the old 30-minute limit, twice, at 98%
+# with no failure (docs/pr-test-scope.md, amendment 2026-12-11).
+
+ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
+SCOPE_DOC = ROOT / "docs" / "pr-test-scope.md"
+#: Worst measured Analyze job time, in minutes, for a full test phase
+#: (Cursor-Governance run 48744112693, jobs 149843338201 and 149859062990:
+#: cancelled at 30:18 with pytest at 98%, extrapolated to ~32 minutes).
+MEASURED_WORST_MINUTES = 32
+#: Best measured, same shape (run 48740297183, job 149830757477: 24:17 job,
+#: pytest 1407 s).
+MEASURED_BEST_MINUTES = 24.3
+#: Headroom over the worst observation: the observed spread between the two.
+MARGIN = MEASURED_WORST_MINUTES / MEASURED_BEST_MINUTES
+#: A limit beyond this is not justified by the measurements.
+CEILING_MINUTES = 60
+
+
+def analyze_timeout() -> int:
+    import yaml  # noqa: PLC0415
+
+    workflow = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
+    return int(workflow["jobs"]["analyze"]["timeout-minutes"])
+
+
+class AnalyzeTimeoutTests(unittest.TestCase):
+    def test_limit_covers_the_worst_full_phase_with_margin(self) -> None:
+        floor = math.ceil(MEASURED_WORST_MINUTES * MARGIN)
+        self.assertGreaterEqual(
+            analyze_timeout(),
+            floor,
+            f"the analyze job must allow the measured full phase "
+            f"({MEASURED_WORST_MINUTES} min) plus margin ({floor} min)",
+        )
+
+    def test_the_old_limit_is_inside_the_measured_range(self) -> None:
+        # The defect: 30 lies between the best and worst measured full phase,
+        # so a rerun could not reliably pass.
+        self.assertLess(MEASURED_BEST_MINUTES, 30)
+        self.assertGreater(MEASURED_WORST_MINUTES, 30)
+
+    def test_limit_is_not_raised_beyond_the_measurements(self) -> None:
+        self.assertLessEqual(analyze_timeout(), CEILING_MINUTES)
+
+    def test_the_measurements_are_recorded_with_their_runs(self) -> None:
+        text = SCOPE_DOC.read_text(encoding="utf-8")
+        for evidence in (
+            "48744112693",
+            "149859062990",
+            "48740297183",
+            "149830757477",
+            f"timeout-minutes: {analyze_timeout()}",
+        ):
+            self.assertIn(evidence, text)
 
 
 if __name__ == "__main__":

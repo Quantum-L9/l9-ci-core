@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
+# worse. Head steps digest: 985e42372d5752dfe0c5f5b8cd739767a2ea6d25bd4d3088343d2629a5ff7a1a
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -3780,7 +3780,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
+          DIGEST: 985e42372d5752dfe0c5f5b8cd739767a2ea6d25bd4d3088343d2629a5ff7a1a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4775,7 +4775,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
+          DIGEST: 985e42372d5752dfe0c5f5b8cd739767a2ea6d25bd4d3088343d2629a5ff7a1a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5080,7 +5080,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
+          DIGEST: 985e42372d5752dfe0c5f5b8cd739767a2ea6d25bd4d3088343d2629a5ff7a1a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5843,7 +5843,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 5b32e763fd694f4c10e1aa2e0834a32c9e283baf6987c327937dd18622959332
+          DIGEST: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -6043,7 +6043,7 @@ jobs:
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-          sdk-revision: ${{ steps.runtime.outputs['sdk-revision'] || '7de738e9d33193f2ca72bbd6f8de4d1b92f5011c' }}
+          sdk-revision: ${{ steps.runtime.outputs['sdk-revision'] || '342f80b547eb228b394cb70464d34ac0897ec2bc' }}
           # AGENTS.md §27: l9-ci-sdk is private. Read-only org secret; the
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
@@ -6138,7 +6138,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 5b32e763fd694f4c10e1aa2e0834a32c9e283baf6987c327937dd18622959332
+          DIGEST: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

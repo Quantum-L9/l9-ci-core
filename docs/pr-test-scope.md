@@ -178,3 +178,39 @@ What changed (`docs/campaigns/ccvc/L3-AUTHORITATIVE-SELECTOR.md`):
 - **Superseded in this record:** "Run only the selected test files" was
   previously achieved only by subtraction. The section "A scope that misfires
   runs the whole phase" now means the whole suite (`test`) under make-v2.
+
+## Amendment 2026-12-11: the Analyze limit fits the full phase (CI-SCOPE-TIMEOUT)
+
+Lane: `docs/campaigns/cic-convergence-12-10/CI-SCOPE-TIMEOUT.md`.
+
+**Defect.** Cursor-Governance #2002 changed three governed non-code files that
+no test names: two skill manifests and one lane doc. `tools/pr_test_scope.py`
+decided `full` ("no test names the changed file …"), as this record requires.
+An unscoped phase has no phase budget (`run_test_phase`: `full_budget = None`
+under `budget_scoped_only`, so that a fallback is never cut short). The only
+bound left was the `analyze` job's `timeout-minutes: 30`, and the full suite no
+longer fits inside it.
+
+**Measured** (Cursor-Governance, `ubuntu-24.04`, pytest `-n auto` with
+coverage, 14,748 tests collected):
+
+| Run | Job | Outcome | Job time | pytest |
+|---|---|---|---|---|
+| 48740297183 | 149830757477 | success | 24:17 | 1407 s (23:27) |
+| 48744112693 (attempt 1) | 149843338201 | cancelled at the limit | 30:18 | 98% done, no failure |
+| 48744112693 (attempt 2) | 149859062990 | cancelled at the limit | 30:18 | 98% done, no failure |
+
+Setup, validate and check take about 1:20 before pytest starts. Identical
+inputs therefore take about 24 to 32 minutes. The old limit lay inside that
+range, so a rerun could not reliably pass.
+
+**Change.** The `analyze` job is now `timeout-minutes: 45`: the worst
+observation plus margin, and the same limit as the CodeQL job.
+`AnalyzeTimeoutTests` in `tests/tools/test_pr_test_scope.py` keeps it at or above the worst
+measurement times the observed spread (43 minutes) and at or below 60.
+`tests/tools/test_pr_test_scope.py` records the #2002 shape as a `full`
+decision. Selection, the full-phase fail-safe and coverage are unchanged.
+
+**Follow-up (not built here).** A consumer-declared ownership map would let a
+governed non-code path such as `skills/**/MANIFEST.*` select the tests that
+own it, instead of the whole suite.
