@@ -13,9 +13,9 @@ qualifies on every case that could be run here. The wiring around it is not live
 (§6) block a rollout. Once they are met it becomes READY-WITH-CONDITIONS C5–C8.
 
 Evidence: the transcripts are beside this file in `deployed-readiness-2026-12-12/evidence/00–05`
-(verbatim; `$QUAL` stands for the session scratch directory). The harness that produced them is test
-tooling, kept with the tests: `tests/bindings/qualification/qualify.py`, `negatives.sh` and
-`variants.sh`. Every claim below cites a transcript.
+(verbatim; `$QUAL` stands for the session scratch directory). The harness that produced them
+(`qualify.py`, `negatives.sh`, `variants.sh`, run as `tests/bindings/qualification/…`) is reproduced
+verbatim in Appendix A. Every claim below cites a transcript.
 
 ## 0. How it was run, and what this environment cannot do
 
@@ -78,7 +78,7 @@ release identity is unreadable (§0). The verdict therefore does not rest on it.
   and its siblings (evidence/05, all OK).
 * Run it live on any runner with GitHub API access (a GitHub-hosted runner has no proxy, so the
   native transport also works there):
-  `python3 tests/bindings/qualification/qualify.py converge <fixture>`.
+  `python3 tests/bindings/qualification/qualify.py converge <fixture>` (harness: Appendix A).
 
 ### 1.4 The `l9.deployed.v1` event path
 
@@ -200,3 +200,372 @@ Conditions that make it READY-WITH-CONDITIONS once C1–C4 hold:
 * **C8** A receiver warning for events that select nothing (F4).
 
 Downgrade-on-rollback is intended and qualified (row 11).
+
+## Appendix A. The harness, verbatim
+
+The commands above ran these three files from a Core checkout as `tests/bindings/qualification/` (run from the checkout root; `qualify.py` imports `tools.l9_bindings` from there). They are kept here rather than in the tree, because they are one-off qualification tooling, not product code or a recurring test. To re-run: save each block under that path in a Core checkout.
+
+### A.1 `qualify.py`
+
+```python
+"""Qualification harness for deployed-readiness bindings (CIA-DEPLOYED-READINESS-QUALIFICATION).
+
+Runs the real engine (``tools.l9_bindings``) against real inputs and prints what it
+decides. It changes nothing outside the directories it is given: it opens no pull
+request (``converge._pr`` and ``converge._auto_merge`` are replaced by recorders) and
+pushes only to a local bare ``origin`` it creates itself.
+
+Transport. The readiness read is the one thing the harness may replace, and only with
+``--transport curl``: the engine's HTTPS read verifies the *connected* address, and a
+sandbox that reaches the internet only through a local HTTPS proxy connects to that
+proxy (127.0.0.1), which the engine refuses (see the report, finding F3). The curl
+transport keeps the engine's own pre-connect address check (``readiness.check_host``,
+real DNS), its 200-only rule, its deadline and its body cap, and moves the bytes with
+curl through the sandbox proxy. Every other step (version parsing, release lookup by
+``git ls-remote``, release identity over the GitHub REST API, drift, refresh, lock
+read-back, field rewrite, branch, commit, push) is the engine's own code.
+
+Usage (from the Core checkout root):
+
+  python3 tests/bindings/qualification/qualify.py \
+      [--transport engine|curl] plan <consumer> [--event <file>]
+  python3 tests/bindings/qualification/qualify.py \
+      [--transport engine|curl] converge <consumer>
+  python3 tests/bindings/qualification/qualify.py \
+      readiness <url> [--deadline S]
+  python3 tests/bindings/qualification/qualify.py \
+      redirect <from-url> <to-url>
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+
+from tools.l9_bindings import converge, readiness  # noqa: E402
+
+
+def curl_fetch(url: str, deadline: float = readiness.TIMEOUT_SECONDS) -> bytes:
+    """The engine's read, with curl moving the bytes through the sandbox proxy."""
+    if not url.startswith("https://"):
+        raise readiness.ReadinessError(f"{url} is not an https:// URL")
+    readiness.check_host(url)
+    with tempfile.NamedTemporaryFile() as body:
+        result = subprocess.run(
+            [
+                "curl",
+                "-sS",
+                "--proto",
+                "=https",
+                "--max-time",
+                f"{deadline:g}",
+                "--max-filesize",
+                str(readiness.MAX_BYTES),
+                "-o",
+                body.name,
+                "-w",
+                "%{http_code}",
+                "-H",
+                "Accept: application/json",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise readiness.ReadinessError(
+                f"GET {url} failed: curl exit {result.returncode}"
+            )
+        status = result.stdout.strip()
+        if status != "200":
+            raise readiness.ReadinessError(
+                f"GET {url} ended with HTTP {status}, not 200"
+            )
+        return pathlib.Path(body.name).read_bytes()
+
+
+def _git(cwd: pathlib.Path, *arguments: str) -> str:
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=qualify",
+            "-c",
+            "user.email=qualify@invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *arguments,
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def _run_main(argv: list[str], stdin_text: str) -> int:
+    with mock.patch.object(sys, "stdin", io.StringIO(stdin_text)):
+        return converge.main(argv)
+
+
+def plan(consumer: pathlib.Path, event: pathlib.Path | None) -> int:
+    argv = ["--workspace", str(consumer), "--token", "placeholder", "plan", "--json"]
+    stdin_text = ""
+    if event is not None:
+        argv.append("--event")
+        stdin_text = event.read_text(encoding="utf-8")
+    code = _run_main(argv, stdin_text)
+    print(f"exit={code}")
+    return code
+
+
+def converge_fixture(consumer: pathlib.Path) -> int:
+    """Converge a consumer for real against a local bare origin; no PR is opened."""
+    origin = consumer.parent / f"{consumer.name}-origin.git"
+    _git(
+        consumer.parent,
+        "init",
+        "--quiet",
+        "--bare",
+        "--initial-branch=main",
+        str(origin),
+    )
+    _git(consumer, "remote", "remove", "origin")
+    _git(consumer, "remote", "add", "origin", str(origin))
+    _git(consumer, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    pulls: list[dict[str, object]] = []
+
+    def record_pr(repository, token, branch, base, title, body):  # type: ignore[no-untyped-def]
+        pulls.append(
+            {
+                "repository": repository,
+                "branch": branch,
+                "base": base,
+                "title": title,
+                "body": body,
+            }
+        )
+        return {"number": 0, "node_id": "RECORDED-NOT-OPENED"}
+
+    merges: list[str] = []
+    with (
+        mock.patch.object(converge, "_pr", record_pr),
+        mock.patch.object(converge, "_auto_merge", lambda *a: merges.append("called")),
+    ):
+        code = _run_main(
+            [
+                "--workspace",
+                str(consumer),
+                "--token",
+                "placeholder",
+                "converge",
+                "--json",
+            ],
+            "",
+        )
+    print(f"exit={code}")
+    print(
+        f"pull_requests_recorded={len(pulls)} (none opened) auto_merge_calls={len(merges)}"
+    )
+    for pull in pulls:
+        print(json.dumps({k: v for k, v in pull.items() if k != "body"}))
+        print("--- PR body ---")
+        print(pull["body"])
+    branches = _git(origin, "for-each-ref", "--format=%(refname)").split()
+    print(f"origin refs: {branches}")
+    for ref in branches:
+        if ref.startswith("refs/heads/l9/binding/"):
+            name = ref.removeprefix("refs/heads/")
+            print(f"--- diff main..{name} (stat) ---")
+            print(_git(consumer, "diff", "--stat", f"main..{name}"))
+            print(f"--- diff main..{name} (pins) ---")
+            print(
+                _git(
+                    consumer,
+                    "diff",
+                    "-U0",
+                    f"main..{name}",
+                    "--",
+                    "ops/config/memory-binding.json",
+                    "pyproject.toml",
+                )
+            )
+            lock = _git(consumer, "diff", "-U2", f"main..{name}", "--", "uv.lock")
+            print("--- uv.lock hunk for l9-graphite-memory ---")
+            keep = False
+            for line in lock.splitlines():
+                if 'name = "l9-graphite-memory"' in line:
+                    keep = True
+                if keep:
+                    print(line)
+                    if line.startswith(("+wheels", " wheels", "+sdist", " sdist")):
+                        keep = False
+    return code
+
+
+def read(url: str, deadline: float) -> int:
+    try:
+        body = readiness.fetch(url, deadline=deadline)
+    except readiness.ReadinessError as error:
+        print(f"REFUSED: {error}")
+        return 2
+    print(f"OK: {len(body)} bytes")
+    return 0
+
+
+def redirect(source: str, target: str) -> int:
+    handler = readiness._HttpsOnlyRedirect()
+    try:
+        handler.redirect_request(
+            readiness.urllib.request.Request(source), None, 302, "Found", {}, target
+        )
+    except readiness.ReadinessError as error:
+        print(f"REFUSED: {error}")
+        return 2
+    print("FOLLOWED")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--transport", choices=("engine", "curl"), default="engine")
+    stages = parser.add_subparsers(dest="stage", required=True)
+    p = stages.add_parser("plan")
+    p.add_argument("consumer", type=pathlib.Path)
+    p.add_argument("--event", type=pathlib.Path, default=None)
+    c = stages.add_parser("converge")
+    c.add_argument("consumer", type=pathlib.Path)
+    r = stages.add_parser("readiness")
+    r.add_argument("url")
+    r.add_argument("--deadline", type=float, default=readiness.TIMEOUT_SECONDS)
+    d = stages.add_parser("redirect")
+    d.add_argument("source")
+    d.add_argument("target")
+    arguments = parser.parse_args()
+    patch = (
+        mock.patch.object(readiness, "fetch", curl_fetch)
+        if arguments.transport == "curl"
+        else mock.patch.object(readiness, "fetch", readiness.fetch)
+    )
+    with patch:
+        if arguments.stage == "plan":
+            return plan(arguments.consumer, arguments.event)
+        if arguments.stage == "converge":
+            return converge_fixture(arguments.consumer)
+        if arguments.stage == "readiness":
+            return read(arguments.url, arguments.deadline)
+        return redirect(arguments.source, arguments.target)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+### A.2 `negatives.sh`
+
+```bash
+#!/usr/bin/env bash
+# Negative and SSRF cases, run for real against the engine (no mocks).
+# Usage: negatives.sh <core-checkout> <python>
+set -u
+CORE="$1"; PY="$2"; Q="$CORE/tests/bindings/qualification/qualify.py"
+run() { # label, args...
+  local label="$1"; shift
+  printf '### %s\n$ qualify.py %s\n' "$label" "$*"
+  ( cd "$CORE" && "$PY" "$Q" "$@" 2>&1 ); echo "exit=$?"; echo
+}
+echo "date: $(date -u +%FT%TZ)"; echo
+# Unreachable / deadline
+run "unreachable host (NXDOMAIN)" readiness https://readyz.does-not-exist.invalid/readyz
+run "overall deadline (0.001 s) on the live endpoint" readiness https://memory.quantumaipartners.com/readyz --deadline 0.001
+run "plain http URL" readiness http://memory.quantumaipartners.com/readyz
+# SSRF: first URL, real DNS / literal resolution through readiness.check_host
+for host in 127.0.0.1 10.0.0.1 169.254.169.254 100.64.0.1 "[64:ff9b::a00:1]" "[::1]" "[fe80::1]" "[fc00::1]" "[fd12:3456::1]" 224.0.0.1 "[ff02::1]" "[::ffff:127.0.0.1]" 0.0.0.0 localhost; do
+  run "SSRF first URL https://$host/readyz" readiness "https://$host/readyz"
+done
+# SSRF: redirect target (Location) for each class, plus a downgrade to http
+for host in 127.0.0.1 10.0.0.1 169.254.169.254 100.64.0.1 "[64:ff9b::a00:1]" "[::1]" "[fe80::1]" "[fc00::1]" 224.0.0.1 "[ff02::1]" localhost; do
+  run "SSRF redirect to https://$host/x" redirect https://memory.quantumaipartners.com/readyz "https://$host/x"
+done
+run "redirect downgrade to http" redirect https://memory.quantumaipartners.com/readyz http://memory.quantumaipartners.com/readyz
+run "redirect to a public https host (control: followed)" redirect https://memory.quantumaipartners.com/readyz https://memory.quantumaipartners.com/readyz
+```
+
+### A.3 `variants.sh`
+
+```bash
+#!/usr/bin/env bash
+# Readiness-stage and event cases: real `plan` runs of the engine on copies of
+# Cursor-Governance main whose version_source url/field point at real endpoints.
+# Usage: variants.sh <core-checkout> <python> <cg-main> <workdir>
+set -u
+CORE="$1"; PY="$2"; CG="$3"; W="$4"
+Q="$CORE/tests/bindings/qualification/qualify.py"
+mkdir -p "$W"
+variant() { # name url field
+  local d="$W/$1"; rm -rf "$d"; mkdir -p "$d/.l9" "$d/ops/config"
+  cp "$CG/ops/config/memory-binding.json" "$d/ops/config/"; cp "$CG/uv.lock" "$d/"
+  sed -e "s#url: https://memory.quantumaipartners.com/readyz#url: $2#" \
+      -e "s#field: package_version#field: $3#" "$CG/.l9/bindings.yaml" > "$d/.l9/bindings.yaml"
+  grep -E "^      (url|field):" "$d/.l9/bindings.yaml" | sed 's/^ */    /'
+}
+plan() { # label dir [event-file]
+  local label="$1" dir="$2"; shift 2
+  printf '### %s\n' "$label"
+  if [ $# -gt 0 ]; then
+    printf '$ qualify.py --transport curl plan %s --event %s\n' "$dir" "$1"
+    printf 'event: %s\n' "$(tr -d '\n' < "$1")"
+    ( cd "$CORE" && "$PY" "$Q" --transport curl plan "$dir" --event "$1" 2>&1 )
+  else
+    printf '$ qualify.py --transport curl plan %s\n' "$dir"
+    ( cd "$CORE" && "$PY" "$Q" --transport curl plan "$dir" 2>&1 )
+  fi
+  echo
+}
+echo "date: $(date -u +%FT%TZ)"; echo
+echo "live readyz: $(curl -sS -m 10 https://memory.quantumaipartners.com/readyz | head -c 120)"; echo
+variant non200 https://memory.quantumaipartners.com/does-not-exist package_version
+plan "non-200 final status (404 from the live host)" "$W/non200"
+variant notjson https://www.example.com/ package_version
+plan "malformed JSON (HTML page)" "$W/notjson"
+variant missing https://memory.quantumaipartners.com/readyz no_such_field
+plan "field missing from the live readyz" "$W/missing"
+variant notversion https://memory.quantumaipartners.com/readyz status
+plan "field present but not a version (live status=complete)" "$W/notversion"
+variant notstring https://memory.quantumaipartners.com/readyz store.healthy
+plan "field present but not a string (live store.healthy=true)" "$W/notstring"
+variant notag https://memory.quantumaipartners.com/readyz schema_version
+plan "a version with no published release in channel v3 (live schema_version=2.2.0)" "$W/notag"
+# Events, on CG main as declared (environment: production)
+E="$W/events"; mkdir -p "$E"
+ev() { # file version tag env [extra-json]
+  printf '{"event_type":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"%s","tag":"%s","image_digest":"sha256:%s","environment":"%s"%s}}\n' \
+    "$2" "$3" "$(printf 'e%.0s' $(seq 64))" "$4" "${5:-}" > "$E/$1"
+}
+ev valid.json 3.4.8 v3.4.8 production
+ev mismatch.json 3.4.7 v3.4.7 production
+ev replay-old.json 3.4.5 v3.4.5 production
+ev env-c1.json 3.4.8 v3.4.8 c1
+ev bad-tag.json 3.4.8 v3.4.7 production
+ev extra-key.json 3.4.8 v3.4.8 production ',"signature":"x"'
+printf '{"event_type":"l9.release.requested.v2","client_payload":{}}\n' > "$E/wrong-type.json"
+printf '{"action":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.8","tag":"v3.4.8","image_digest":"sha256:abc","environment":"production"}}\n' > "$E/bad-digest-webhook.json"
+plan "event: valid, matches live readiness (production)" "$CG" "$E/valid.json"
+plan "event: version != live readiness (mismatch)" "$CG" "$E/mismatch.json"
+plan "event: stale/replayed (an older deploy, 3.4.5)" "$CG" "$E/replay-old.json"
+plan "event: environment c1 (CG declares production)" "$CG" "$E/env-c1.json"
+plan "event: schema-invalid, tag != v<version>" "$CG" "$E/bad-tag.json"
+plan "event: schema-invalid, unknown key" "$CG" "$E/extra-key.json"
+plan "event: schema-invalid, wrong event type" "$CG" "$E/wrong-type.json"
+plan "event: schema-invalid digest, webhook form" "$CG" "$E/bad-digest-webhook.json"
+```
