@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -380,6 +381,32 @@ class ReportedPhaseTests(ReportedPhaseCase):
         self.assertEqual("pass", record["phase_status"])
         self.assertIn("could not load the report plugin", str(record["report"]))
         self.assertEqual([], recorded_sessions(self.report))
+
+    def test_a_runner_that_replaces_pythonpath_still_loads_the_plugin(self) -> None:
+        # The consumer's suite runner sets its own PYTHONPATH (replacing the
+        # action's) and runs the workspace .venv interpreter: the plugin must
+        # still import there, with no rerun, and the .pth is gone afterwards.
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "venv",
+                "--without-pip",
+                str(self.workspace / ".venv"),
+            ],
+            check=True,
+        )
+        venv_python = self.workspace / ".venv" / "bin" / "python"
+        *_, driver, spec = self.driver_argv([["t::a", "call", "passed"]])
+        argv = ["env", f"PYTHONPATH={self.workspace}", str(venv_python), driver, spec]
+        record, error = self.run_phase(argv)
+        self.assertIsNone(error)
+        self.assertEqual(("pass", "plugin"), (record["phase_status"], record["report"]))
+        [line] = recorded_sessions(self.report)
+        self.assertEqual(1, line["passed"])
+        self.assertEqual(
+            [], list((self.workspace / ".venv").rglob(runner.REPORT_PLUGIN_PTH))
+        )
 
     def test_the_rerun_without_the_plugin_decides_a_failure_too(self) -> None:
         argv = self.driver_argv(
