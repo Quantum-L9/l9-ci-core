@@ -1,0 +1,18 @@
+2026-12-12T02:19:30Z
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "GET https://api.github.com/repos/Quantum-L9/l9-graphiti-memory/releases/tags/v3.4.8 failed with HTTP 403"
+  }
+]
+exit=2

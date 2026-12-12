@@ -89,7 +89,8 @@ def _forbidden(address: str) -> str | None:
         ("reserved", ip.is_reserved),
     ):
         if flagged:
-            return f"is a {reason} address"
+            article = "an" if reason[0] in "aeiou" else "a"
+            return f"is {article} {reason} address"
     return None
 
 
@@ -129,9 +130,21 @@ class _PublicHTTPSConnection(http.client.HTTPSConnection):
         super().connect()
         peer = self.sock.getpeername()[0] if self.sock is not None else ""
         reason = _forbidden(str(peer))
-        if reason is not None:
-            self.close()
-            raise ReadinessError(f"{self.host} connected to {peer}, which {reason}")
+        if reason is None:
+            return
+        self.close()
+        tunnel = getattr(self, "_tunnel_host", None)
+        if tunnel:
+            # Through an HTTPS proxy the socket's peer is the proxy, not the
+            # readiness host, so the host's own address cannot be verified.
+            # Refused (fail closed), and said so: naming the proxy as if it
+            # were the readiness host sends whoever reads it the wrong way.
+            raise ReadinessError(
+                f"{tunnel} was reached through an HTTPS proxy at {peer}, which "
+                f"{reason}; a readiness read through a proxy cannot verify the "
+                "host's address and is refused"
+            )
+        raise ReadinessError(f"{self.host} connected to {peer}, which {reason}")
 
 
 class _PublicHTTPSHandler(urllib.request.HTTPSHandler):

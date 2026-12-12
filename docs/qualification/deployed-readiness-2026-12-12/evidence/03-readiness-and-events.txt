@@ -1,0 +1,228 @@
+date: 2026-12-12T02:20:48Z
+
+live readyz: {"status":"complete","package_version":"3.4.8","schema_version":"2.2.0","contract_version":"memory-control-plane/v1","st
+
+    url: https://memory.quantumaipartners.com/does-not-exist
+    field: package_version
+### non-200 final status (404 from the live host)
+$ qualify.py --transport curl plan $QUAL/variants/non200
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "GET https://memory.quantumaipartners.com/does-not-exist ended with HTTP 404, not 200"
+  }
+]
+exit=2
+
+    url: https://www.example.com/
+    field: package_version
+### malformed JSON (HTML page)
+$ qualify.py --transport curl plan $QUAL/variants/notjson
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "https://www.example.com/ did not return JSON"
+  }
+]
+exit=2
+
+    url: https://memory.quantumaipartners.com/readyz
+    field: no_such_field
+### field missing from the live readyz
+$ qualify.py --transport curl plan $QUAL/variants/missing
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "https://memory.quantumaipartners.com/readyz reports no no_such_field"
+  }
+]
+exit=2
+
+    url: https://memory.quantumaipartners.com/readyz
+    field: status
+### field present but not a version (live status=complete)
+$ qualify.py --transport curl plan $QUAL/variants/notversion
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "https://memory.quantumaipartners.com/readyz status is not a MAJOR.MINOR.PATCH version"
+  }
+]
+exit=2
+
+    url: https://memory.quantumaipartners.com/readyz
+    field: store.healthy
+### field present but not a string (live store.healthy=true)
+$ qualify.py --transport curl plan $QUAL/variants/notstring
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "https://memory.quantumaipartners.com/readyz store.healthy is not a string"
+  }
+]
+exit=2
+
+    url: https://memory.quantumaipartners.com/readyz
+    field: schema_version
+### a version with no published release in channel v3 (live schema_version=2.2.0)
+$ qualify.py --transport curl plan $QUAL/variants/notag
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "Quantum-L9/l9-graphiti-memory channel v3 holds no release for the version https://memory.quantumaipartners.com/readyz reports in schema_version"
+  }
+]
+exit=2
+
+### event: valid, matches live readiness (production)
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/valid.json
+event: {"event_type":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.8","tag":"v3.4.8","image_digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","environment":"production"}}
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "GET https://api.github.com/repos/Quantum-L9/l9-graphiti-memory/releases/tags/v3.4.8 failed with HTTP 403"
+  }
+]
+exit=2
+
+### event: version != live readiness (mismatch)
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/mismatch.json
+event: {"event_type":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.7","tag":"v3.4.7","image_digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","environment":"production"}}
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "the l9.deployed.v1 event says 3.4.7 is deployed, but https://memory.quantumaipartners.com/readyz package_version reports a different version"
+  }
+]
+exit=2
+
+### event: stale/replayed (an older deploy, 3.4.5)
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/replay-old.json
+event: {"event_type":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.5","tag":"v3.4.5","image_digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","environment":"production"}}
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "blocked",
+    "current": null,
+    "target": null,
+    "tag": null,
+    "commit": null,
+    "environment": null,
+    "request_id": null,
+    "detail": "the l9.deployed.v1 event says 3.4.5 is deployed, but https://memory.quantumaipartners.com/readyz package_version reports a different version"
+  }
+]
+exit=2
+
+### event: environment c1 (CG declares production)
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/env-c1.json
+event: {"event_type":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.8","tag":"v3.4.8","image_digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","environment":"c1"}}
+[]
+exit=0
+
+### event: schema-invalid, tag != v<version>
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/bad-tag.json
+event: {"event_type":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.8","tag":"v3.4.7","image_digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","environment":"production"}}
+bindings: client_payload.tag is 'v3.4.7', not 'v3.4.8'
+exit=1
+
+### event: schema-invalid, unknown key
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/extra-key.json
+event: {"event_type":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.8","tag":"v3.4.8","image_digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","environment":"production","signature":"x"}}
+bindings: client_payload has unknown key(s) ['signature'] / missing key(s) []
+exit=1
+
+### event: schema-invalid, wrong event type
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/wrong-type.json
+event: {"event_type":"l9.release.requested.v2","client_payload":{}}
+bindings: event type is 'l9.release.requested.v2', not 'l9.deployed.v1'
+exit=1
+
+### event: schema-invalid digest, webhook form
+$ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/bad-digest-webhook.json
+event: {"action":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.8","tag":"v3.4.8","image_digest":"sha256:abc","environment":"production"}}
+bindings: client_payload.image_digest is 'sha256:abc'
+exit=1
