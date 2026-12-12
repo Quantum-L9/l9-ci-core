@@ -70,11 +70,13 @@ on has a red night, naming the refused CodeQL categories, from (a) until (c);
 its other categories still publish. Doing (c) the same day as (a), or before
 (b), avoids that.
 
-With default setup off org-wide (2026-12-11), Core's nightly sink is the
-full-branch CodeQL source for every repository it plans. Repositories that
-need that scan but should not be legs of the promotion canary on every Core
-pull request are declared in `.l9/promotion-canary.json` with
-`"canary": false` (nightly-only; AGENTS.md §71).
+With default setup off org-wide (2026-12-12T03:43:53Z, UTC; see (c)), Core's
+nightly sink is the full-branch CodeQL source for every repository it plans.
+Repositories that need that scan but should not be legs of the promotion
+canary on every Core pull request are declared in `.l9/promotion-canary.json`
+with `"canary": false` (nightly-only; AGENTS.md §71). The nightly coverage set
+is an operator decision (2026-12-12), and `.l9/promotion-canary.json`
+`repositories[]` is its record.
 
 **(b) Files to delete** (one pull request per repository; each repository's
 own owners merge):
@@ -87,7 +89,18 @@ own owners merge):
 | `l9-graphiti-memory` | `.github/workflows/codeql.yml` |
 | `Cursor-Governance` | `.github/workflows/codeql.yml`, `.github/workflows/codeql-nightly.yml`, `.github/workflows/codeql-reusable.yml`, `.github/codeql/codeql-config.yml`, `.github/codeql/codeql-config-nightly.yml` |
 
-**(c) Default setup off.** Confirmed enabled: `Quantum-L9/l9-ci-core` and
+**(c) Default setup off — done 2026-12-12T03:43:53Z (UTC).** The operator set
+organization code security configuration 283447 to
+`code_scanning_default_setup: disabled`. The configuration stays enforced, and
+no other setting changed. Read-back: `l9-ci-core`, `l9-ci-sdk`,
+`l9-graphiti-memory` and `Cursor-Governance` report default setup
+`not-configured`. `Cursor-Governance` and `l9-graphiti-memory` were re-attached
+to configuration 283447 and report `enforced`. (CIR-L5 re-read `l9-ci-core` and
+`Cursor-Governance` over REST on 2026-12-12 and got the same answer.) The
+per-repository steps below are no longer needed.
+
+*Superseded by the entry above; kept as history (state before
+2026-12-12T03:43:53Z):* Confirmed enabled: `Quantum-L9/l9-ci-core` and
 `Quantum-L9/.github` (actions, python and, on `.github`, javascript /
 typescript; extended suite). Confirmed not enabled: `Quantum-L9/Cursor-Governance`.
 Every other repository was not readable from Core's session (HTTP 403) and
