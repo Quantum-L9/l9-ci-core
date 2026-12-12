@@ -129,6 +129,79 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           git remote set-url origin "https://github.com/${REPOSITORY}.git"
 
+      # Consumer phases run on Core's locked Python in an isolated venv, exactly
+      # as org-ci.yml's analyze job does (operator decision CI3=A, 2026-12-09;
+      # docs/campaigns/ci-fr01/VERIFY-VENV.md). CIR-L8: this leg had no such
+      # step, so the nightly full suite ran the consumer's `make setup` on the
+      # runner image's system python3 and Quantum-L9/l9-state failed `make
+      # test` with the image's pyOpenSSL (`module 'lib' has no attribute
+      # 'GEN_EMAIL'`, run 48962413843). The venv step's script is the same text
+      # as org-ci.yml's (tests/workflows/test_nightly_full_suite.py binds it),
+      # whose tests execute it; this leg has no lean gate, so neither step has
+      # an `if:`.
+      - id: verification_python
+        name: Set up Core's locked Python for repository verification
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.14"
+
+      - id: verification_venv
+        name: Isolate repository verification in a venv
+        shell: bash
+        env:
+          LOCKED_PYTHON: ${{ steps.verification_python.outputs.python-path }}
+          LOCKED_PYTHON_VERSION: ${{ steps.verification_python.outputs.python-version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LOCKED_PYTHON:-}" ] || [ -z "${LOCKED_PYTHON_VERSION:-}" ]; then
+            echo "::error title=Verification venv::setup-python reported no interpreter; consumer phases would run on the system python3" >&2
+            exit 1
+          fi
+          venv="${RUNNER_TEMP}/l9-verification-venv"
+          rm -rf -- "${venv}"
+          # Never --system-site-packages: isolation is the point.
+          "${LOCKED_PYTHON}" -m venv "${venv}"
+          # The proof runs without -I or -s, so it sees the configuration the
+          # consumer's phases will see; -E drops PYTHON* variables, which
+          # those phases do not inherit from this step either.
+          VENV="${venv}" env -u PYTHONPATH -u PYTHONHOME -u PYTHONUSERBASE -u PYTHONNOUSERSITE \
+            "${venv}/bin/python" -E - <<'PY'
+          import os
+          import platform
+          import site
+          import sys
+          import sysconfig
+
+          venv = os.path.realpath(os.environ["VENV"])
+          expected = os.environ["LOCKED_PYTHON_VERSION"]
+          problems = []
+          if os.path.realpath(sys.prefix) != venv or sys.prefix == sys.base_prefix:
+              problems.append(f"interpreter prefix {sys.prefix} is not the venv {venv}")
+          if platform.python_version() != expected:
+              problems.append(f"venv runs Python {platform.python_version()}, not the locked {expected}")
+          if site.ENABLE_USER_SITE:
+              problems.append("the user site-packages is enabled")
+          paths = sysconfig.get_paths()
+          allowed = {os.path.realpath(paths[key]) for key in ("stdlib", "platstdlib", "purelib", "platlib")}
+          # lib-dynload sits in the base installation's stdlib; its
+          # site-packages beside it stays excluded (exact matches only).
+          allowed.update(os.path.realpath(os.path.join(paths[key], "lib-dynload")) for key in ("stdlib", "platstdlib"))
+          for entry in sys.path:
+              # '' is this program's own stdin; a missing entry (the stdlib
+              # zip) imports nothing.
+              if not entry or not os.path.exists(entry):
+                  continue
+              if os.path.realpath(entry) not in allowed:
+                  problems.append(f"sys.path reaches outside the venv and the standard library: {entry}")
+          if problems:
+              for problem in problems:
+                  print(f"::error title=Verification venv::{problem}")
+              raise SystemExit(1)
+          print(f"verification venv: Python {expected} at {venv}; system and user site-packages excluded")
+          PY
+          echo "${venv}/bin" >> "${GITHUB_PATH}"
+          echo "VIRTUAL_ENV=${venv}" >> "${GITHUB_ENV}"
+
       - id: verify
         name: Run the whole suite (repository verification, schedule)
         uses: ./.github/actions/run-repository-verification

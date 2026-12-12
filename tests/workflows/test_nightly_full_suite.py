@@ -213,5 +213,94 @@ class EnforceTests(unittest.TestCase):
         self.assertIn("status unavailable", completed.stdout)
 
 
+ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
+LOCK = ROOT / ".github" / "actions" / "install-consumer-ci" / "toolchain-lock.json"
+
+
+def _suite_index(step_id: str) -> int:
+    for index, step in enumerate(workflow()["jobs"]["suite"]["steps"]):
+        if step.get("id") == step_id:
+            return index
+    raise AssertionError(f"nightly suite job has no step with id {step_id!r}")
+
+
+class VerificationVenvTests(unittest.TestCase):
+    """CIR-L8: each leg runs the consumer's phases on Core's locked Python in a venv.
+
+    Night Two (run 48962413843): the l9-state leg ran ``make setup`` on the
+    runner image's system python3 (pip's --user fallback) and ``make test``
+    failed collecting four MongoDB test modules on the image's pyOpenSSL
+    (``module 'lib' has no attribute 'GEN_EMAIL'``) -- the defect org-ci.yml's
+    analyze job closed at PR time (CI3=A, tests/workflows/
+    test_org_ci_verification_venv.py) and this leg never adopted.
+    """
+
+    def setUp(self) -> None:
+        self.steps = workflow()["jobs"]["suite"]["steps"]
+        self.python = _suite_index("verification_python")
+        self.venv = _suite_index("verification_venv")
+        self.verify = _suite_index("verify")
+
+    def test_locked_python_then_venv_precede_verification(self) -> None:
+        self.assertEqual(self.python + 1, self.venv)
+        self.assertEqual(self.venv + 1, self.verify)
+
+    def test_setup_python_is_sha_pinned_at_the_lock_version(self) -> None:
+        step = self.steps[self.python]
+        self.assertRegex(str(step["uses"]), r"^actions/setup-python@[0-9a-f]{40}$")
+        lock = json.loads(LOCK.read_text(encoding="utf-8"))
+        self.assertEqual(lock["python"], str(step["with"]["python-version"]))
+
+    def test_the_venv_step_is_org_ci_s_step_without_its_lean_gate(self) -> None:
+        org = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["analyze"][
+            "steps"
+        ]
+        [org_python] = [s for s in org if s.get("id") == "verification_python"]
+        [org_venv] = [s for s in org if s.get("id") == "verification_venv"]
+        python, venv = self.steps[self.python], self.steps[self.venv]
+        # The same interpreter pin and the same script, byte for byte: the proof
+        # org-ci's tests execute is the proof this leg runs.
+        self.assertEqual(org_python["uses"], python["uses"])
+        self.assertEqual(org_python["with"], python["with"])
+        self.assertEqual(org_venv["run"], venv["run"])
+        self.assertEqual(org_venv["env"], venv["env"])
+        # No lean gate here: every leg runs its whole suite, so every leg is isolated.
+        self.assertNotIn("if", python)
+        self.assertNotIn("if", venv)
+        self.assertNotRegex(str(venv["run"]), r"-m venv[^\n]*--system-site-packages")
+
+    def test_the_venv_step_builds_an_isolated_venv_when_executed(self) -> None:
+        import platform
+        import shutil
+        import sys
+
+        scratch = Path(tempfile.mkdtemp(prefix="l9-nightly-venv-"))
+        self.addCleanup(shutil.rmtree, scratch, True)
+        github_path, github_env = scratch / "github_path", scratch / "github_env"
+        github_path.write_text("", encoding="utf-8")
+        github_env.write_text("", encoding="utf-8")
+        completed = subprocess.run(
+            ["bash", "-c", str(self.steps[self.venv]["run"])],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": os.environ.get("HOME", str(scratch)),
+                "RUNNER_TEMP": str(scratch),
+                "GITHUB_PATH": str(github_path),
+                "GITHUB_ENV": str(github_env),
+                "LOCKED_PYTHON": sys.executable,
+                "LOCKED_PYTHON_VERSION": platform.python_version(),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        venv = scratch / "l9-verification-venv"
+        self.assertEqual(f"{venv}/bin\n", github_path.read_text(encoding="utf-8"))
+        config = (venv / "pyvenv.cfg").read_text(encoding="utf-8")
+        self.assertRegex(config, r"(?m)^include-system-site-packages = false$")
+
+
 if __name__ == "__main__":
     unittest.main()
