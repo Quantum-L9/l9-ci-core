@@ -1,0 +1,152 @@
+date: 2026-12-12T02:20:09Z
+
+### unreachable host (NXDOMAIN)
+$ qualify.py readiness https://readyz.does-not-exist.invalid/readyz
+REFUSED: https://readyz.does-not-exist.invalid/readyz: readyz.does-not-exist.invalid does not resolve ([Errno -2] Name or service not known)
+exit=2
+
+### overall deadline (0.001 s) on the live endpoint
+$ qualify.py readiness https://memory.quantumaipartners.com/readyz --deadline 0.001
+REFUSED: GET https://memory.quantumaipartners.com/readyz did not complete within 0.001 s (waited 0.0 s)
+exit=2
+
+### plain http URL
+$ qualify.py readiness http://memory.quantumaipartners.com/readyz
+REFUSED: http://memory.quantumaipartners.com/readyz is not an https:// URL
+exit=2
+
+### SSRF first URL https://127.0.0.1/readyz
+$ qualify.py readiness https://127.0.0.1/readyz
+REFUSED: https://127.0.0.1/readyz: 127.0.0.1 resolves to 127.0.0.1, which is a loopback address
+exit=2
+
+### SSRF first URL https://10.0.0.1/readyz
+$ qualify.py readiness https://10.0.0.1/readyz
+REFUSED: https://10.0.0.1/readyz: 10.0.0.1 resolves to 10.0.0.1, which is a private address
+exit=2
+
+### SSRF first URL https://169.254.169.254/readyz
+$ qualify.py readiness https://169.254.169.254/readyz
+REFUSED: https://169.254.169.254/readyz: 169.254.169.254 resolves to 169.254.169.254, which is a link-local address
+exit=2
+
+### SSRF first URL https://100.64.0.1/readyz
+$ qualify.py readiness https://100.64.0.1/readyz
+REFUSED: https://100.64.0.1/readyz: 100.64.0.1 resolves to 100.64.0.1, which is a carrier-grade NAT address
+exit=2
+
+### SSRF first URL https://[64:ff9b::a00:1]/readyz
+$ qualify.py readiness https://[64:ff9b::a00:1]/readyz
+REFUSED: https://[64:ff9b::a00:1]/readyz: 64:ff9b::a00:1 resolves to 64:ff9b::a00:1, which is a NAT64 address
+exit=2
+
+### SSRF first URL https://[::1]/readyz
+$ qualify.py readiness https://[::1]/readyz
+REFUSED: https://[::1]/readyz: ::1 resolves to ::1, which is a loopback address
+exit=2
+
+### SSRF first URL https://[fe80::1]/readyz
+$ qualify.py readiness https://[fe80::1]/readyz
+REFUSED: https://[fe80::1]/readyz: fe80::1 resolves to fe80::1, which is a link-local address
+exit=2
+
+### SSRF first URL https://[fc00::1]/readyz
+$ qualify.py readiness https://[fc00::1]/readyz
+REFUSED: https://[fc00::1]/readyz: fc00::1 resolves to fc00::1, which is a private address
+exit=2
+
+### SSRF first URL https://[fd12:3456::1]/readyz
+$ qualify.py readiness https://[fd12:3456::1]/readyz
+REFUSED: https://[fd12:3456::1]/readyz: fd12:3456::1 resolves to fd12:3456::1, which is a private address
+exit=2
+
+### SSRF first URL https://224.0.0.1/readyz
+$ qualify.py readiness https://224.0.0.1/readyz
+REFUSED: https://224.0.0.1/readyz: 224.0.0.1 resolves to 224.0.0.1, which is a multicast address
+exit=2
+
+### SSRF first URL https://[ff02::1]/readyz
+$ qualify.py readiness https://[ff02::1]/readyz
+REFUSED: https://[ff02::1]/readyz: ff02::1 resolves to ff02::1, which is a multicast address
+exit=2
+
+### SSRF first URL https://[::ffff:127.0.0.1]/readyz
+$ qualify.py readiness https://[::ffff:127.0.0.1]/readyz
+REFUSED: https://[::ffff:127.0.0.1]/readyz: ::ffff:127.0.0.1 resolves to ::ffff:127.0.0.1, which is a loopback address
+exit=2
+
+### SSRF first URL https://0.0.0.0/readyz
+$ qualify.py readiness https://0.0.0.0/readyz
+REFUSED: https://0.0.0.0/readyz: 0.0.0.0 resolves to 0.0.0.0, which is a unspecified address
+exit=2
+
+### SSRF first URL https://localhost/readyz
+$ qualify.py readiness https://localhost/readyz
+REFUSED: https://localhost/readyz: localhost resolves to 127.0.0.1, which is a loopback address
+exit=2
+
+### SSRF redirect to https://127.0.0.1/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://127.0.0.1/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a loopback address
+exit=2
+
+### SSRF redirect to https://10.0.0.1/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://10.0.0.1/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a private address
+exit=2
+
+### SSRF redirect to https://169.254.169.254/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://169.254.169.254/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a link-local address
+exit=2
+
+### SSRF redirect to https://100.64.0.1/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://100.64.0.1/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a carrier-grade NAT address
+exit=2
+
+### SSRF redirect to https://[64:ff9b::a00:1]/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://[64:ff9b::a00:1]/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a NAT64 address
+exit=2
+
+### SSRF redirect to https://[::1]/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://[::1]/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a loopback address
+exit=2
+
+### SSRF redirect to https://[fe80::1]/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://[fe80::1]/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a link-local address
+exit=2
+
+### SSRF redirect to https://[fc00::1]/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://[fc00::1]/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a private address
+exit=2
+
+### SSRF redirect to https://224.0.0.1/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://224.0.0.1/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a multicast address
+exit=2
+
+### SSRF redirect to https://[ff02::1]/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://[ff02::1]/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a multicast address
+exit=2
+
+### SSRF redirect to https://localhost/x
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://localhost/x
+REFUSED: the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a loopback address
+exit=2
+
+### redirect downgrade to http
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz http://memory.quantumaipartners.com/readyz
+REFUSED: https://memory.quantumaipartners.com/readyz redirected off HTTPS
+exit=2
+
+### redirect to a public https host (control: followed)
+$ qualify.py redirect https://memory.quantumaipartners.com/readyz https://memory.quantumaipartners.com/readyz
+FOLLOWED
+exit=0
+

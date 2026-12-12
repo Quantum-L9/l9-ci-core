@@ -1,0 +1,13 @@
+# Native engine transport (no curl) from this sandbox, whose only egress is an HTTPS proxy on 127.0.0.1.
+
+# after the D1 fix (this lane's working tree), 2026-12-12T02:21:44Z
+$ python3 docs/qualification/deployed-readiness-2026-12-12/qualify.py --transport engine plan <CG main>
+    "state": "blocked",
+    "detail": "memory.quantumaipartners.com was reached through an HTTPS proxy at 127.0.0.1, which is a loopback address; a readiness read through a proxy cannot verify the host's address and is refused"
+exit=2
+
+# before the D1 fix: Core main 39f4fd5, native transport, 2026-12-12T02:25:14Z
+$ (Core @39f4fd5) python3 -m tools.l9_bindings --workspace <CG main> --token placeholder plan --json
+    "state": "blocked",
+    "detail": "127.0.0.1 connected to 127.0.0.1, which is a loopback address"
+exit=2
