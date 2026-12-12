@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -218,6 +220,149 @@ class ContainerReleaseTests(unittest.TestCase):
             "${{ inputs.docker-context }}", build["env"]["L9_BUILD_CONTEXT"]
         )
         self.assertIn('args+=("$L9_BUILD_CONTEXT")', build["run"])
+
+
+ACTION = ROOT / ".github/actions/container-release/action.yml"
+SKIPPED_WHEN_BUILD_ONLY = "inputs.build-only != 'true'"
+# Every step that reads release inputs or writes outside the runner: the
+# analysis download, the attestation, release evidence and its upload, and the
+# l9-deploy dispatch. build-only must reach none of them.
+PUBLISHING_STEPS = (
+    "Download SDK-gated analysis artifact",
+    "Attest build provenance",
+    "Bind SDK gate evidence to immutable image",
+    "Upload immutable release evidence",
+    "Dispatch bounded deployment request",
+)
+# The publishing build command exactly as it was before build-only existed.
+RELEASE_BUILD = [
+    "buildx",
+    "build",
+    "--file",
+    "Dockerfile",
+    "--platform",
+    "linux/amd64",
+    "--label",
+    f"org.opencontainers.image.revision={COMMIT}",
+    "--label",
+    "org.opencontainers.image.source=https://github.com/Quantum-L9/l9-state",
+    "--provenance=mode=max",
+    "--sbom=true",
+    "--metadata-file",
+    ".l9/release/build-metadata.json",
+    "--tag",
+    f"ghcr.io/quantum-l9/l9-state:{COMMIT}",
+    "--push",
+    ".",
+]
+
+
+def _action() -> dict:  # type: ignore[type-arg]
+    return yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+
+
+def _step(name: str) -> dict:  # type: ignore[type-arg]
+    return next(
+        s
+        for s in _action()["runs"]["steps"]
+        if s.get("name") == name or s.get("id") == name
+    )
+
+
+def _run_build(workspace: Path, *, build_only: str) -> tuple[list[str], str, str]:
+    """Run the build step's own script with a docker stand-in; return its argv."""
+    bin_dir = workspace / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$@" > "$L9_TEST_ARGV"\n'
+        "mkdir -p .l9/release\n"
+        f'printf \'{{"containerimage.digest": "{IMAGE_DIGEST}"}}\' '
+        "> .l9/release/build-metadata.json\n",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    build = _step("build")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "L9_TEST_ARGV": str(workspace / "argv"),
+        "GITHUB_OUTPUT": str(workspace / "output"),
+        "GITHUB_STEP_SUMMARY": str(workspace / "summary"),
+        "GITHUB_SHA": COMMIT,
+        "GITHUB_REPOSITORY": "Quantum-L9/l9-state",
+        "IMAGE_REPOSITORY": "ghcr.io/quantum-l9/l9-state",
+        "L9_BUILD_CONTEXT": ".",
+        "DOCKERFILE": "Dockerfile",
+        "SOURCE_REVISION_ARG": "",
+        "L9_BUILD_ONLY": build_only,
+    }
+    subprocess.run(
+        ["bash", "-c", build["run"]], cwd=workspace, env=env, check=True, timeout=30
+    )
+    argv = (workspace / "argv").read_text(encoding="utf-8").splitlines()
+    summary_path = workspace / "summary"
+    summary = summary_path.read_text(encoding="utf-8") if summary_path.exists() else ""
+    return argv, (workspace / "output").read_text(encoding="utf-8"), summary
+
+
+class BuildOnlyTests(unittest.TestCase):
+    def test_build_only_defaults_to_the_publishing_path(self) -> None:
+        inputs = _action()["inputs"]
+        self.assertEqual("false", inputs["build-only"]["default"])
+        self.assertFalse(inputs["build-only"]["required"])
+        self.assertEqual("", inputs["smoke-module"]["default"])
+
+    def test_build_only_never_reaches_a_push_tag_attestation_or_dispatch(self) -> None:
+        for name in PUBLISHING_STEPS:
+            with self.subTest(step=name):
+                self.assertEqual(SKIPPED_WHEN_BUILD_ONLY, _step(name)["if"])
+        with tempfile.TemporaryDirectory() as directory:
+            argv, output, summary = _run_build(Path(directory), build_only="true")
+        self.assertIn("--load", argv)
+        for publishing in ("--push", "--provenance=mode=max", "--sbom=true"):
+            self.assertNotIn(publishing, argv)
+        self.assertFalse(any(arg.startswith("--output") for arg in argv))
+        self.assertEqual(f"image-digest={IMAGE_DIGEST}\n", output)
+        self.assertIn(IMAGE_DIGEST, summary)
+        self.assertIn("nothing published", summary)
+
+    def test_build_only_false_runs_todays_publishing_build_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            argv, output, summary = _run_build(Path(directory), build_only="false")
+        self.assertEqual(RELEASE_BUILD, argv)
+        self.assertEqual(
+            f"image-digest={IMAGE_DIGEST}\n"
+            f"image-ref=ghcr.io/quantum-l9/l9-state@{IMAGE_DIGEST}\n",
+            output,
+        )
+        self.assertEqual("", summary)
+
+    def test_a_misspelled_mode_fails_instead_of_publishing(self) -> None:
+        guard = _step("Validate build-only mode")
+        self.assertEqual(guard, _action()["runs"]["steps"][0])
+        for value, ok in (("true", True), ("false", False), ("True", None), ("", None)):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    ["bash", "-c", guard["run"]],
+                    env={**os.environ, "L9_BUILD_ONLY": value},
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(0 if ok is not None else 1, result.returncode)
+
+    def test_build_only_logs_in_only_with_a_token_and_smoke_imports(self) -> None:
+        login = _step("Authenticate to GHCR")
+        self.assertEqual(
+            "inputs.build-only != 'true' || inputs.github-token != ''", login["if"]
+        )
+        smoke = _step("Smoke-import the built image")
+        self.assertEqual(
+            "inputs.build-only == 'true' && inputs.smoke-module != ''", smoke["if"]
+        )
+        self.assertIn("--network none", smoke["run"])
+        self.assertIn('-c "import ${L9_SMOKE_MODULE}"', smoke["run"])
 
 
 if __name__ == "__main__":

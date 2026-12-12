@@ -1634,6 +1634,7 @@ jobs:
       contents: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      unresolved: ${{ steps.plan.outputs.unresolved }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
@@ -1648,9 +1649,34 @@ jobs:
           set -euo pipefail
           python3 -I tools/nightly_sink.py plan
 
+  # A repository whose head the plan could not resolve does not stop the
+  # others' legs, and never passes: this job fails the run naming each one.
+  unresolved:
+    name: Unresolved repositories
+    needs: plan
+    if: needs.plan.outputs.unresolved != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail on every repository the plan could not resolve
+        env:
+          UNRESOLVED: ${{ needs.plan.outputs.unresolved }}
+        run: |
+          set -euo pipefail
+          python3 -I -c '
+          import json, os, sys
+          misses = json.loads(os.environ["UNRESOLVED"])
+          for miss in misses:
+              print("::error::nightly plan: " + miss["repository"] + " was not run: " + miss["error"])
+          sys.exit(1)
+          '
+
   sink:
     name: Nightly ${{ matrix.repository }}
     needs: plan
+    if: needs.plan.outputs.matrix != ''
     runs-on: ubuntu-24.04
     timeout-minutes: @@TIMEOUT@@
     permissions:
@@ -2375,7 +2401,28 @@ def render_workflow(scan: str, org_ci: str) -> str:
 
 
 def plan_matrix(root: Path, only: str, env: Mapping[str, str]) -> dict[str, Any]:
-    """Each declared repository's main head; ``only`` narrows it to one."""
+    """Each declared repository's main head; ``only`` narrows it to one.
+
+    Strict: any repository whose head cannot be resolved is an error. The
+    ``plan`` command uses :func:`plan_nightly` instead, which plans every
+    resolvable repository and names the rest.
+    """
+    matrix, unresolved = plan_nightly(root, only, env)
+    if unresolved:
+        raise SinkError("; ".join(u["error"] for u in unresolved))
+    return matrix
+
+
+def plan_nightly(
+    root: Path, only: str, env: Mapping[str, str]
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """The matrix of every resolvable leg, and each leg that did not resolve.
+
+    One repository whose head cannot be read (a transient token or permission
+    state, 2026-12-11) must not take every other repository's nightly scan and
+    suite with it. It is never dropped silently either: each one is returned
+    by name with its error, and the workflow fails the run on it.
+    """
     pc = _canary()
     try:
         entries = pc.load_declaration(root)
@@ -2395,14 +2442,16 @@ def plan_matrix(root: Path, only: str, env: Mapping[str, str]) -> dict[str, Any]
             )
     entries = [e for e in entries if e["nightly"]]
     include = []
+    unresolved = []
     for entry in entries:
         try:
             leg = pc.resolve(entry, dict(env))
         except pc.CanaryError as error:
-            raise SinkError(str(error)) from error
+            unresolved.append({"repository": entry["repository"], "error": str(error)})
+            continue
         leg["name"] = leg["repository"].split("/", 1)[1]
         include.append(leg)
-    return {"include": include}
+    return {"include": include}, unresolved
 
 
 # --- command line ---------------------------------------------------------------
@@ -2559,19 +2608,34 @@ def _cmd_render(args: argparse.Namespace) -> int:
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
+    """Write ``matrix`` (empty when no leg resolved) and ``unresolved``.
+
+    ``unresolved`` is a JSON list of ``{repository, error}``, empty string when
+    every leg resolved. The step itself succeeds so the resolvable legs run;
+    the workflow's ``unresolved`` job fails the run naming each repository.
+    """
     del args
-    matrix = plan_matrix(
+    matrix, unresolved = plan_nightly(
         ROOT, os.environ.get("L9_NIGHTLY_REPOSITORY", "").strip(), os.environ
     )
     for leg in matrix["include"]:
         print(f"{leg['repository']}@{leg['revision']}")
-    line = "matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n"
+    for miss in unresolved:
+        print(f"::error::nightly sink: {miss['error']}", file=sys.stderr)
+    lines = (
+        "matrix="
+        + (json.dumps(matrix, separators=(",", ":")) if matrix["include"] else "")
+        + "\n"
+        + "unresolved="
+        + (json.dumps(unresolved, separators=(",", ":")) if unresolved else "")
+        + "\n"
+    )
     target = os.environ.get("GITHUB_OUTPUT", "")
     if target:
         with open(target, "a", encoding="utf-8") as stream:
-            stream.write(line)
+            stream.write(lines)
     else:
-        sys.stdout.write(line)
+        sys.stdout.write(lines)
     return 0
 
 
