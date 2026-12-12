@@ -29,8 +29,85 @@
     {
       "repository": "Quantum-L9/.github",
       "branch": "main",
+      "private": false
+    },
+    {
+      "repository": "Quantum-L9/l9-deploy",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-repo-template",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-meta-injector",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-constellation-topology",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-state",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-ci-debt-intelligence",
+      "branch": "main",
       "private": false,
-      "nightly": false
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-ci-debt-lsp",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-assurance",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-ci-debt-resolver",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-conformance",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-harness",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-node-template",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-semantic-compiler-engine",
+      "branch": "main",
+      "private": false,
+      "canary": false
     }
   ]
 }

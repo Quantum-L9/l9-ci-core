@@ -18,7 +18,8 @@ change.
 `.github/workflows/nightly-full-suite.yml` runs at 10:13 UTC and on dispatch
 (one repository, or every one). It plans the same matrix as the nightly sink
 (`tools/nightly_sink.py plan`: each repository declared in
-`.l9/promotion-canary.json` with `nightly` not false, at its main head). For
+`.l9/promotion-canary.json` with `nightly` not false, nightly-only
+`"canary": false` entries included, at its main head). For
 each repository it checks out Core at the run's own commit, checks out the
 repository's main head into `consumer/`, and runs Core's repository
 verification action on it as a `schedule` event.

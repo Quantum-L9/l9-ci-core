@@ -1541,12 +1541,56 @@ class PlanTests(unittest.TestCase):
         nightly = [e for e in sink._canary().load_declaration(ROOT) if e["nightly"]]
         self.assertEqual(len(names), len(nightly))
 
+    def _declared(self, tmp: str, repositories: list[dict[str, object]]) -> Path:
+        pc = sink._canary()
+        path = Path(tmp) / pc.DECLARATION
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps({"schema": pc.SCHEMA, "repositories": repositories}),
+            encoding="utf-8",
+        )
+        return Path(tmp)
+
     def test_a_canary_only_repository_is_not_scanned_nightly(self) -> None:
+        base = {"branch": "main", "private": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._declared(
+                tmp,
+                [
+                    {**base, "repository": "Quantum-L9/a"},
+                    {**base, "repository": "Quantum-L9/b", "nightly": False},
+                ],
+            )
+            with mock.patch.object(sink._canary(), "resolve", self.resolved):
+                matrix = sink.plan_matrix(root, "", {})
+            self.assertEqual(["a"], [leg["name"] for leg in matrix["include"]])
+            with self.assertRaises(sink.SinkError):
+                sink.plan_matrix(root, "Quantum-L9/b", {})
+
+    def test_a_nightly_only_repository_is_scanned_nightly(self) -> None:
+        # "canary": false leaves an entry out of the promotion canary only.
+        base = {"branch": "main", "private": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._declared(
+                tmp, [{**base, "repository": "Quantum-L9/a", "canary": False}]
+            )
+            with mock.patch.object(sink._canary(), "resolve", self.resolved):
+                self.assertEqual(
+                    ["a"],
+                    [leg["name"] for leg in sink.plan_matrix(root, "", {})["include"]],
+                )
+                narrowed = sink.plan_matrix(root, "quantum-l9/a", {})
+            self.assertEqual(["a"], [leg["name"] for leg in narrowed["include"]])
+
+    def test_the_shipped_declaration_plans_nineteen_nightly_legs(self) -> None:
         with mock.patch.object(sink._canary(), "resolve", self.resolved):
             matrix = sink.plan_matrix(ROOT, "", {})
-        self.assertNotIn(".github", [leg["name"] for leg in matrix["include"]])
-        with self.assertRaises(sink.SinkError):
-            sink.plan_matrix(ROOT, "Quantum-L9/.github", {})
+        names = [leg["name"] for leg in matrix["include"]]
+        self.assertEqual(19, len(names))
+        # .github keeps its canary leg and is now scanned nightly as well.
+        self.assertIn(".github", names)
+        for name in ("l9-deploy", "l9-state", "l9-semantic-compiler-engine"):
+            self.assertIn(name, names)
 
     def test_one_repository_narrows_the_plan(self) -> None:
         with mock.patch.object(sink._canary(), "resolve", self.resolved):

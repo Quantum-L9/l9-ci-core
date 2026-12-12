@@ -2383,6 +2383,8 @@ def plan_matrix(root: Path, only: str, env: Mapping[str, str]) -> dict[str, Any]
         raise SinkError(str(error)) from error
     # A canary-only entry ("nightly": false) is judged on Core pull requests
     # but not scanned nightly: the sink writes code scanning and an issue there.
+    # A nightly-only entry ("canary": false) is scanned here like any other:
+    # only the promotion canary leaves it out.
     if only:
         entries = [e for e in entries if e["repository"].lower() == only.lower()]
         if not entries:

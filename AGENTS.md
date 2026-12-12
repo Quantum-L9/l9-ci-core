@@ -2837,3 +2837,32 @@ admitted. It is the second of the two promotion steps (§43, §57).
   second with the default's fields).
 - **Rollback:** set `default.revision` back to `7de738e9`, move its entry
   first, and run `tools/render_sdk_pins.py`, in one PR.
+
+## 71. Nightly-only repositories: the declaration's `canary` field (2026-12-11) — amends §40 and §48
+
+CodeQL default setup is being turned off org-wide, so Core's nightly sink
+becomes the full-branch CodeQL source (SARIF to code scanning) for every
+repository it plans. Adding a repository to the nightly sink must not add it
+to the promotion canary, which runs a leg per declared repository on every
+qualifying Core pull request.
+
+- **Field:** each `.l9/promotion-canary.json` entry may carry an optional
+  boolean `canary` (default `true`, so every earlier entry is unchanged).
+  `"canary": false` makes the entry nightly-only: `tools/nightly_sink.py plan`
+  (the nightly sink and the nightly full suite) still plans it, and
+  `tools/promotion_canary.py plan` leaves it out of the canary matrix
+  (`canary_entries`). An entry declaring both `"canary": false` and
+  `"nightly": false` would run nowhere and is refused by the loader, as is a
+  non-boolean `canary`.
+- **Data:** 13 nightly-only entries, all branch `main`. Private (read with
+  `L9_GITHUB_READ_TOKEN`): l9-deploy, l9-repo-template, l9-meta-injector,
+  l9-constellation-topology, l9-state. Public: l9-ci-debt-intelligence,
+  l9-ci-debt-lsp, l9-assurance, l9-ci-debt-resolver, l9-conformance,
+  l9-harness, l9-node-template, l9-semantic-compiler-engine. `Quantum-L9/.github`
+  loses `"nightly": false`: it keeps its canary leg and is now scanned nightly
+  too.
+- **Result:** the shipped declaration plans 6 canary legs and 19 nightly legs.
+- **Tests:** `tests/workflows/test_promotion_canary.py` (`DeclarationTests`,
+  `PlanTests`) and `tests/tools/test_nightly_sink.py`.
+- **Rollback:** remove the 13 entries and restore `"nightly": false` on
+  `.github`; the field itself is inert while no entry sets it.

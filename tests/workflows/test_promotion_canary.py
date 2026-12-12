@@ -702,26 +702,50 @@ class ReusableJobTests(unittest.TestCase):
 class DeclarationTests(unittest.TestCase):
     def test_the_committed_declaration(self) -> None:
         entries = pc.load_declaration(ROOT)
-        names = [e["repository"] for e in entries]
+        canary = [
+            "Quantum-L9/Cursor-Governance",
+            "Quantum-L9/Cognitive.Engine.Graphs",
+            "Quantum-L9/Enrichment.Inference.Engine",
+            "Quantum-L9/l9-ci-sdk",
+            "Quantum-L9/l9-ci-core",
+            "Quantum-L9/.github",
+        ]
+        # Nightly-only (CIA-NIGHTLY-CODEQL, 2026-12-11): CodeQL default setup
+        # is off org-wide, so Core's nightly sink is their full-branch CodeQL
+        # source; they are not legs of the canary on every Core PR.
+        nightly_only_private = [
+            "Quantum-L9/l9-deploy",
+            "Quantum-L9/l9-repo-template",
+            "Quantum-L9/l9-meta-injector",
+            "Quantum-L9/l9-constellation-topology",
+            "Quantum-L9/l9-state",
+        ]
+        nightly_only_public = [
+            "Quantum-L9/l9-ci-debt-intelligence",
+            "Quantum-L9/l9-ci-debt-lsp",
+            "Quantum-L9/l9-assurance",
+            "Quantum-L9/l9-ci-debt-resolver",
+            "Quantum-L9/l9-conformance",
+            "Quantum-L9/l9-harness",
+            "Quantum-L9/l9-node-template",
+            "Quantum-L9/l9-semantic-compiler-engine",
+        ]
         self.assertEqual(
-            [
-                "Quantum-L9/Cursor-Governance",
-                "Quantum-L9/Cognitive.Engine.Graphs",
-                "Quantum-L9/Enrichment.Inference.Engine",
-                "Quantum-L9/l9-ci-sdk",
-                "Quantum-L9/l9-ci-core",
-                "Quantum-L9/.github",
-            ],
-            names,
+            canary + nightly_only_private + nightly_only_public,
+            [e["repository"] for e in entries],
         )
         private = {e["repository"] for e in entries if e["private"]}
         self.assertEqual(
-            {"Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci-sdk"}, private
+            {"Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci-sdk"}
+            | set(nightly_only_private),
+            private,
         )
-        # .github exposed the dirty-tree break (#278); the canary judges it,
-        # the nightly sink does not write code scanning or an issue there.
-        canary_only = {e["repository"] for e in entries if not e["nightly"]}
-        self.assertEqual({"Quantum-L9/.github"}, canary_only)
+        self.assertEqual(canary, [e["repository"] for e in entries if e["canary"]])
+        # .github exposed the dirty-tree break (#278) and is judged by the
+        # canary; since 2026-12-11 it is also scanned nightly (CodeQL).
+        self.assertEqual([], [e["repository"] for e in entries if not e["nightly"]])
+        self.assertEqual(6, len(pc.canary_entries(entries)))
+        self.assertEqual(19, len([e for e in entries if e["nightly"]]))
 
     # Repositories observed private (REST ``.private == true``), with the date
     # and evidence of the observation. A private repository declared
@@ -761,8 +785,48 @@ class DeclarationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(
-                [{**good, "nightly": True}], pc.load_declaration(Path(tmp))
+                [{**good, "nightly": True, "canary": True}],
+                pc.load_declaration(Path(tmp)),
             )
+
+    def _declare(self, tmp: str, repositories: list[dict[str, object]]) -> Path:
+        path = Path(tmp) / pc.DECLARATION
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps({"schema": pc.SCHEMA, "repositories": repositories}),
+            encoding="utf-8",
+        )
+        return Path(tmp)
+
+    def test_a_nightly_only_entry_is_left_out_of_the_canary(self) -> None:
+        both = {"repository": "Quantum-L9/a", "branch": "main", "private": False}
+        nightly_only = {**both, "repository": "Quantum-L9/b", "canary": False}
+        canary_only = {**both, "repository": "Quantum-L9/c", "nightly": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = pc.load_declaration(
+                self._declare(tmp, [both, nightly_only, canary_only])
+            )
+        self.assertEqual(
+            ["Quantum-L9/a", "Quantum-L9/c"],
+            [e["repository"] for e in pc.canary_entries(entries)],
+        )
+        self.assertEqual(
+            ["Quantum-L9/a", "Quantum-L9/b"],
+            [e["repository"] for e in entries if e["nightly"]],
+        )
+
+    def test_an_entry_run_nowhere_is_refused(self) -> None:
+        nowhere = {
+            "repository": "Quantum-L9/a",
+            "branch": "main",
+            "private": False,
+            "canary": False,
+            "nightly": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._declare(tmp, [nowhere])
+            with self.assertRaisesRegex(pc.CanaryError, "nothing would run it"):
+                pc.load_declaration(root)
 
     def test_invalid_declarations_are_refused(self) -> None:
         good = {"repository": "Quantum-L9/a", "branch": "main", "private": False}
@@ -773,6 +837,8 @@ class DeclarationTests(unittest.TestCase):
             [{**good, "branch": "../x"}],
             [{**good, "private": "no"}],
             [{**good, "nightly": "no"}],
+            [{**good, "canary": "no"}],
+            [{**good, "canary": 0}],
             [{"repository": "Quantum-L9/a", "branch": "main"}],
             [{**good, "extra": 1}],
             [{**good, "known_red": {"reason": "retired"}}],
@@ -906,7 +972,29 @@ class PlanTests(unittest.TestCase):
             pc.steps_digest(self.changed, SCAN_TEXT), values["head-digest"]
         )
         legs = json.loads(values["matrix"])["include"]
-        self.assertEqual(len(pc.load_declaration(ROOT)), len(legs))
+        canary = [e for e in pc.load_declaration(ROOT) if e["canary"]]
+        self.assertEqual(
+            [e["repository"] for e in canary], [leg["repository"] for leg in legs]
+        )
+
+    def test_the_shipped_declaration_plans_six_canary_legs(self) -> None:
+        # A nightly-only entry ("canary": false) is scanned by the nightly
+        # sink but is not a leg of the canary that runs on every Core PR.
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.changed, self.org_ci)
+            values = self.plan(tmp)
+        legs = json.loads(values["matrix"])["include"]
+        self.assertEqual(
+            [
+                "Quantum-L9/Cursor-Governance",
+                "Quantum-L9/Cognitive.Engine.Graphs",
+                "Quantum-L9/Enrichment.Inference.Engine",
+                "Quantum-L9/l9-ci-sdk",
+                "Quantum-L9/l9-ci-core",
+                "Quantum-L9/.github",
+            ],
+            [leg["repository"] for leg in legs],
+        )
 
     def test_a_stale_embedded_base_is_reported_not_run(self) -> None:
         stale = self.org_ci + "      # main moved since the render\n"
