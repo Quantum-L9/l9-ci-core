@@ -11,7 +11,7 @@ MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 LOCKS = ROOT / ".github" / "actions" / "provision-sdk" / "locks"
 # l9-ci-sdk at the promoted revision: 7de738e9, the L8a merge (l9-ci-sdk#149),
 # promoted by ci-core-analyze-01 L9a (2026-12-01).
-EXPECTED_SHA = "342f80b547eb228b394cb70464d34ac0897ec2bc"
+EXPECTED_SHA = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
 # Retained as a tested rollback (the prior default).
 ROLLBACK_SHA = "4a887396990a59ffb4a7108790b2fa1005c7865d"
 # Removed: two generations behind the released contract; lacks the

@@ -106,6 +106,15 @@ MIRRORS: tuple[Mirror, ...] = (
         _line(r'          test "\$\{SDK_REVISION\}" =\s+"', r'"'),
     ),
     Mirror(SCAN, FALLBACK),
+    # The reusable release scan's fallback (callers such as a consumer's
+    # l9-release.yml pass no sdk-revision): CIA-CORE-SDK-PIN-2.1.1.
+    Mirror(
+        Path(".github/workflows/analyze-semgrep.yml"),
+        _line(
+            r"          sdk-revision: \$\{\{ inputs\.sdk-revision \|\| '",
+            r"' \}\}",
+        ),
+    ),
     Mirror(
         Path("tests/provisioning/test_compatibility_manifest.py"),
         _line(r'EXPECTED_SHA = "', r'"'),

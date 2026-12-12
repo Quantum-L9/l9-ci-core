@@ -237,11 +237,11 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN — 44d85a6 adds github-read-token (AGENTS.md §27)
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@44d85a66149b0d22d1b298af9b0ee14f1ee24473
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@6d5e866f089486830fe02807b999adb3737e8a03
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-          sdk-revision: ${{ inputs.sdk-revision || 'bc678190582694f6efee08b6b7ea39be7e09bd5c' }}
+          sdk-revision: ${{ inputs.sdk-revision || '0ce94d7dff969cc0dc2c5474875ed33774ef796a' }}
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
       - id: language
         name: Detect repository language (SDK)
@@ -292,7 +292,7 @@ jobs:
         # source revision changing. The action ships a hash-locked closure and
         # fails closed on a version it has no lock for. org-ci.yml already
         # installs Semgrep this way; this is the same mechanism, not a second.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@ca586f31d535bacc0ab57d0a429af532f253780c
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@6d5e866f089486830fe02807b999adb3737e8a03
         with:
           semgrep-version: ${{ inputs.semgrep-version }}
       - name: Run + normalize semgrep (SDK)
