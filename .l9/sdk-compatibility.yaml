@@ -6,8 +6,52 @@ metadata:
 default:
   source: git
   repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-  revision: 342f80b547eb228b394cb70464d34ac0897ec2bc
+  revision: 0ce94d7dff969cc0dc2c5474875ed33774ef796a
 supported:
+  # 0ce94d7d (l9-ci-sdk v2.1.1, the released tag commit, 2026-12-12; the
+  # annotated tag object is 94a9eec6; #183, #185, #186 on 2b5e8bd8, SDK main),
+  # admitted 2026-12-12 by CIA-CORE-SDK-PIN-2.1.1 step one (#555, merge
+  # 6d5e866f). #185 adds AST-ROUTING-004 (gateclient-bypass-execute)
+  # regression fixtures for route declarations (rule text unchanged since
+  # 2.1.0), #186 bumps the version to 2.1.1, #183 validates the release
+  # engine's l9-release.json in the publish workflow. No CLI path,
+  # integration-contract or artifact-protocol change (every required CLI path
+  # answers --help at the released commit; the contract stays
+  # l9.integration-contract/v1, metadata 2.1.1), and requirements.txt is
+  # byte-identical to 2b5e8bd8 (sha256 96cad347...), so requirements_sha256
+  # and the runtime lock are unchanged. The default from
+  # CIA-CORE-SDK-PIN-2.1.1 step two (2026-12-12): the same pull request
+  # advances the Core action pins to 6d5e866f, which lists this entry, so the
+  # pinned provision-sdk admits it. 342f80b5 below is the tested rollback.
+  - source: git
+    repository: https://github.com/Quantum-L9/l9-ci-sdk.git
+    revision: 0ce94d7dff969cc0dc2c5474875ed33774ef796a
+    integration_contract: l9.integration-contract/v1
+    requirements_sha256: 96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3
+    runtime_locks:
+      - cpython-3.12.14-linux-x86_64.txt
+    artifact_protocols:
+      - l9.finding-bundle/v1
+      - l9.agent-review-payload/v1
+      - l9.sarif-log/v1
+    required_cli_paths:
+      - providers detect
+      - providers inventory
+      - semgrep run
+      - semgrep normalize
+      - semgrep consumer-run
+      - gate evaluate
+      - bundle validate
+      - bundle project-agent-payload
+      - bundle project-sarif
+      - compatibility check
+      - baseline compare-tests
+      - baseline scan-packet-envelope
+      - baseline compare-scan
+      - baseline validate-ledger
+      - observation project-mandatory-findings
+      - observation project-sdk-validation
+      - observation project-repository-metadata
   # 342f80b5 (l9-ci-sdk v2.1.0 release candidate; #154, #159-#163 on
   # e9407b71, SDK main), admitted 2026-12-09 by CI-FR01 INT-SDK step one. It
   # is the SHA SDK-REL-2 (l9-ci-sdk#171) qualified and pinned for the v2.1.0
@@ -18,10 +62,9 @@ supported:
   # integration contract stays l9.integration-contract/v1 (metadata 2.1.0, one
   # additive coverage note), and requirements.txt is byte-identical to
   # 7de738e9 (sha256 96cad347...), so requirements_sha256 and the runtime lock
-  # are unchanged. The default from INT-SDK step two (2026-12-10): the Core
-  # action pins (ca586f3, §68) already descend from this admission's merge
-  # (2aa99691, #499), so the pinned provision-sdk admits it. 7de738e9 below is
-  # the tested rollback.
+  # are unchanged. The default from INT-SDK step two (2026-12-10) until
+  # CIA-CORE-SDK-PIN-2.1.1 step two moved it to 0ce94d7d; the tested rollback.
+  # 7de738e9 below is the rollback it replaced.
   - source: git
     repository: https://github.com/Quantum-L9/l9-ci-sdk.git
     revision: 342f80b547eb228b394cb70464d34ac0897ec2bc
@@ -116,50 +159,6 @@ supported:
   - source: git
     repository: https://github.com/Quantum-L9/l9-ci-sdk.git
     revision: 2b5e8bd81ca849080450f207ce465b5f2cfb3e7b
-    integration_contract: l9.integration-contract/v1
-    requirements_sha256: 96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3
-    runtime_locks:
-      - cpython-3.12.14-linux-x86_64.txt
-    artifact_protocols:
-      - l9.finding-bundle/v1
-      - l9.agent-review-payload/v1
-      - l9.sarif-log/v1
-    required_cli_paths:
-      - providers detect
-      - providers inventory
-      - semgrep run
-      - semgrep normalize
-      - semgrep consumer-run
-      - gate evaluate
-      - bundle validate
-      - bundle project-agent-payload
-      - bundle project-sarif
-      - compatibility check
-      - baseline compare-tests
-      - baseline scan-packet-envelope
-      - baseline compare-scan
-      - baseline validate-ledger
-      - observation project-mandatory-findings
-      - observation project-sdk-validation
-      - observation project-repository-metadata
-  # 0ce94d7d (l9-ci-sdk v2.1.1, the released tag commit, 2026-12-12; the
-  # annotated tag object is 94a9eec6; #183, #185, #186 on 2b5e8bd8, SDK main),
-  # admitted 2026-12-12 by CIA-CORE-SDK-PIN-2.1.1 step one: listed, not the
-  # default. #185 adds AST-ROUTING-004 (gateclient-bypass-execute) regression
-  # fixtures for route declarations (rule text unchanged since 2.1.0), #186
-  # bumps the version to 2.1.1, #183 validates the release engine's
-  # l9-release.json in the publish workflow. No CLI path, integration-contract
-  # or artifact-protocol change (every required CLI path answers --help at the
-  # released commit; the contract stays l9.integration-contract/v1, metadata
-  # 2.1.1), and requirements.txt is byte-identical to 2b5e8bd8 (sha256
-  # 96cad347...), so requirements_sha256 and the runtime lock are unchanged.
-  # Listed after 2b5e8bd8 so the tested rollback stays second. The default
-  # moves with step two, which advances the Core action pins to this
-  # admission's merge revision so the pinned provision-sdk admits it; until
-  # then this entry changes nothing for consumers.
-  - source: git
-    repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-    revision: 0ce94d7dff969cc0dc2c5474875ed33774ef796a
     integration_contract: l9.integration-contract/v1
     requirements_sha256: 96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3
     runtime_locks:

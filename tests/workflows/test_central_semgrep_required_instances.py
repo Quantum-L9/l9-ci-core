@@ -393,7 +393,7 @@ class WiringTests(unittest.TestCase):
     def test_the_sdk_fallback_is_the_promoted_revision(self) -> None:
         provision = next(s for s in steps() if s.get("id") == "sdk")
         self.assertIn(
-            "342f80b547eb228b394cb70464d34ac0897ec2bc",
+            "0ce94d7dff969cc0dc2c5474875ed33774ef796a",
             str(provision["with"]["sdk-revision"]),
         )
 
