@@ -973,6 +973,7 @@ PHASES_RECORD_FILE = "phases.json"
 SCOPE_RECORD_FILE = "test-scope.json"
 REPORT_PLUGIN = "l9_analyze_report"
 REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
+REPORT_PLUGIN_PTH = "l9-analyze-report.pth"
 REPORT_ENV = "L9_ANALYZE_REPORT"
 PLUGINS_ENV = "PYTEST_PLUGINS"
 _REPORT_PLUGIN_UNLOADABLE = re.compile(
@@ -1047,8 +1048,57 @@ class PhaseLedger:
         _write_record(PHASES_RECORD_FILE, self.records)
 
 
+def _workspace_site_packages(workspace: Path) -> list[Path]:
+    """The site-packages directories of the workspace's own ``.venv``.
+
+    A symlinked ``.venv`` is left alone: it may be shared beyond this job.
+    """
+
+    venv = workspace / ".venv"
+    if venv.is_symlink() or not (venv / "pyvenv.cfg").is_file():
+        return []
+    candidates = [
+        *venv.glob("lib/python*/site-packages"),
+        venv / "Lib" / "site-packages",
+    ]
+    return sorted(
+        path for path in candidates if path.is_dir() and not path.is_symlink()
+    )
+
+
 @contextlib.contextmanager
-def _report_environment(phase: str) -> Iterator[bool]:
+def _report_plugin_path(workspace: Path | None) -> Iterator[None]:
+    """Put the plugin's directory on the workspace interpreter's ``sys.path``.
+
+    A consumer whose test runner gives each suite its own ``PYTHONPATH``
+    (replacing, not extending, the one this action exports) still inherits
+    ``PYTEST_PLUGINS``, so its pytest failed at start-up on ``Error importing
+    plugin`` and every run paid a second attempt with no counts. A ``.pth``
+    file in the workspace ``.venv``, present only while the phase runs, is the
+    one path entry such a runner keeps. Every error is swallowed: without it
+    the ``PYTHONPATH`` entry and the rerun without the plugin still apply.
+    """
+
+    written: list[Path] = []
+    entry = str(REPORT_PLUGIN_DIR)
+    if workspace is not None and "\n" not in entry and "\r" not in entry:
+        for site_packages in _workspace_site_packages(workspace):
+            path = site_packages / REPORT_PLUGIN_PTH
+            if path.exists():
+                continue
+            with contextlib.suppress(OSError):
+                path.write_text(f"{entry}\n", encoding="utf-8")
+                written.append(path)
+    try:
+        yield
+    finally:
+        for path in written:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _report_environment(phase: str, workspace: Path | None = None) -> Iterator[bool]:
     """The phase's environment with the report plugin, when a runner has one."""
 
     directory = analyze_report_dir()
@@ -1068,6 +1118,7 @@ def _report_environment(phase: str) -> Iterator[bool]:
         _phase_environment(
             PLUGINS_ENV, ",".join(p for p in (plugins, REPORT_PLUGIN) if p)
         ),
+        _report_plugin_path(workspace),
     ):
         yield True
 
@@ -1081,19 +1132,23 @@ def report_plugin_unloadable(error: PhaseError) -> bool:
 
 
 def run_reported_phase(
-    phase: str, run: Callable[[], None], record: dict[str, object]
+    phase: str,
+    run: Callable[[], None],
+    record: dict[str, object],
+    workspace: Path | None = None,
 ) -> None:
     """Run one phase (``run``) with the receipt's report, never changing it.
 
-    The phase runs with the report plugin. When the consumer's pytest cannot
-    import it (its environment drops ``PYTHONPATH``), the phase runs again
+    The phase runs with the report plugin, importable through ``PYTHONPATH``
+    and the workspace ``.venv`` (:func:`_report_plugin_path`). When the
+    consumer's pytest still cannot import it, the phase runs again
     exactly as it would without this report, that run decides, and the record
     says the report is unavailable.
     """
 
     record.update({"phase": phase, "report": "plugin", "phase_status": "running"})
     try:
-        with _report_environment(phase) as enabled:
+        with _report_environment(phase, workspace) as enabled:
             if not enabled:
                 record["report"] = "unavailable: no runner report directory"
             run()
@@ -1145,7 +1200,7 @@ def run_reported_test_phase(
         )
 
     try:
-        run_reported_phase(phase, run, record)
+        run_reported_phase(phase, run, record, workspace)
     finally:
         write_scope_record(record)
 
@@ -1632,6 +1687,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                     run_phase, phase, argv, workspace, budget=phase_budget
                 ),
                 record,
+                workspace,
             )
             ledger.write()
     finally:
