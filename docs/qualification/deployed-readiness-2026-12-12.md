@@ -1,209 +1,212 @@
 # Qualification: deployed-readiness bindings and `l9.deployed.v1` (2026-12-12)
 
-Lane `CIA-DEPLOYED-READINESS-QUALIFICATION` (campaign `ci-autonomy-12-11`, master M-ASN-CI-179).
-Operator: "Fully test: Consumer bindings can now follow what is actually deployed. Core #552
-introduces deployed-readiness version resolution and an l9.deployed.v1 event contract. Before I
-authorize org wide rollout."
+Lane `CIA-DEPLOYED-READINESS-QUALIFICATION` (campaign `ci-autonomy-12-11`, master M-ASN-CI-179;
+re-run under P0-C, M-ASN-CI-211). Operator: "Fully test: Consumer bindings can now follow what is
+actually deployed. Core #552 introduces deployed-readiness version resolution and an l9.deployed.v1
+event contract. Before I authorize org wide rollout."
 
-This is a qualification report, not a rollout: no consumer's `.l9/bindings.yaml` was changed, nothing
-was pushed to any consumer, and no pull request was opened outside this one.
+This is a qualification report, not a rollout. No consumer's `.l9/bindings.yaml` was changed and
+nothing was pushed to any consumer. The only GitHub actions taken outside Core were one **dry-run**
+(plan-only) dispatch of the production binding scheduler for Cursor-Governance (§1.2).
 
-**Verdict: NOT READY** for org-wide rollout today. The engine (Core `main` at `39f4fd5`, #552–#554)
-qualifies on every case that could be run here. The wiring around it is not live: conditions C1–C4
-(§6) block a rollout. Once they are met it becomes READY-WITH-CONDITIONS C5–C8.
+**Verdict: READY-WITH-CONDITIONS.** Poll-based rollout is ready once **R1** holds (#558 merged and
+the scheduler pin moved past it). Event-driven convergence additionally needs **R2–R4**. The
+conditions are listed in §6. The first run of this report (02:27Z) said NOT READY. The scheduler pin
+(F1) and the missing producer and receiver (F2, G2) have since been fixed; this re-run found and fixed
+D3.
 
-Evidence: the transcripts are beside this file in `deployed-readiness-2026-12-12/evidence/00–05`
-(verbatim; `$QUAL` stands for the session scratch directory). The harness that produced them
-(`qualify.py`, `negatives.sh`, `variants.sh`, run as `tests/bindings/qualification/…`) is reproduced
-verbatim in Appendix A. Every claim below cites a transcript.
+Evidence: verbatim transcripts beside this file in `deployed-readiness-2026-12-12/evidence/00–05`
+and, for the P0-C re-run, Appendix B (B.6–B.8). `$QUAL` stands for the session scratch directory.
+The harness that produced them (`qualify.py`, `negatives.sh`, `variants.sh`, run as
+`tests/bindings/qualification/…`) is reproduced verbatim in Appendix A. Every claim cites a transcript
+or a run id.
 
-## 0. How it was run, and what this environment cannot do
+## 0. How it was run
 
-* Engine: Core `39f4fd5` (main, includes #552, #553, #554) plus this lane's two fixes (§4).
-* Consumer: a fresh clone of `Quantum-L9/Cursor-Governance` `main` `b04578e`, read-only.
-* `qualify.py` runs the engine's own code (`tools.l9_bindings`). It replaces only `converge._pr` and
-  `converge._auto_merge` with recorders, so it never opens a PR. With `--transport curl` it also
-  replaces the readiness *byte transfer*, for the reason below.
-* **This sandbox reaches the internet only through an HTTPS proxy on `127.0.0.1`.** The engine's
-  readiness read checks the *connected* peer address (rebinding defence, #553). Through a proxy that
-  peer is the proxy, so the native read is refused here (evidence/04, and finding F3).
-  `--transport curl` keeps the engine's pre-connect address check (`readiness.check_host`, real DNS),
-  its HTTPS-only rule, its 200-only rule, its deadline and its body cap, and moves the bytes with curl
-  through the proxy. Everything after the bytes is the engine's own code.
-* **This session's GitHub gateway refuses REST for repositories not attached to it**, and attaching
-  `l9-graphiti-memory` for REST needs push credentials. That was raised to the CTO and not granted
-  before this report closed. `fetch_identity` (the release-identity read over
-  `api.github.com/.../releases/tags/v<version>`) therefore returns HTTP 403 here (evidence/00, last
-  block). Every step **before** release identity ran live. The live steps **from** release identity on
-  (drift against the pin, refresh, PR path) are **NOT RUN** live (§1.3). The same code path is
-  exercised end to end against a fixture by `FollowDeployedConvergeTests` (evidence/05).
+* **Engines.** Core `6d5e866`, the production scheduler's pin (contains #552 `5158319`, #553
+  `2b1cc51` and #554 `39f4fd5`), for the witness and for the before-D3 converge. This lane's tree
+  (D1, D2 here; D3 in #558) for the after-D3 converge and the negative cases.
+* **Consumer.** `Quantum-L9/Cursor-Governance` `main` `01d67a5` (fresh clones, read-only).
+* **Sandbox limits, and how they were handled.**
+  1. Egress is only through an HTTPS proxy on `127.0.0.1`. The engine verifies the connected peer, so
+     its native readiness read is refused here (evidence/04; F3, D1). `qualify.py --transport curl`
+     keeps the engine's pre-connect address check (real DNS), its HTTPS-only and 200-only rules, its
+     deadline and its body cap, and moves the bytes with curl.
+  2. The session gateway refuses GitHub REST for `l9-graphiti-memory` without push credentials, and
+     push access to Memory is not granted (CTO answer: read-only only). The engine's release-identity
+     read therefore returns 403 here (evidence/00). Two things answer that:
+     * a **GitHub-hosted witness** with the engine's own transport and identity read (§1.2, B.6);
+     * for the local PR path, `qualify.py --identity pypi:l9-graphite-memory`. It keeps the live tag and
+       peeled commit (`git ls-remote`) and takes the artifact digests from PyPI's live JSON for exactly
+       that version. That is the only stand-in, and it is disclosed in every transcript that uses it.
 
-## 1. Live end to end on one existing consumer (Cursor-Governance)
+## 1. Live end to end on Cursor-Governance
 
-### 1.1 Facts, verified rather than assumed (evidence/00-facts.txt)
+### 1.1 Facts, verified rather than assumed (evidence/00)
 
-| Claim in the brief | Verified | Evidence |
+| Claim in the brief | Verified |
+|---|---|
+| CG #2020 declared a deployed-readiness binding for Memory | Yes. Merged (`5fd26a14d`). Binding `memory`: `version_source: {kind: deployed-readiness, url: https://memory.quantumaipartners.com/readyz, field: package_version, environment: production}` |
+| Memory's C1 `/readyz` returns `package_version` | Yes. `{"package_version":"3.4.8","status":"complete",…}` (02:16Z and 02:23Z) |
+| CG pins 3.4.8 | Yes. `memory-binding.json` 3.4.8 at `493cd290…`; `uv.lock` `==3.4.8` (both pins) |
+| v3.4.8 is a published release | Tag `v3.4.8` peels to `493cd2903fc1567eb93fe136523cde82ffd19245` = CG's `source.ref`. PyPI publishes the wheel `139069…`, which equals CG's `artifact_sha256` (B.8) |
+
+### 1.2 Live witness on the production engine: converged, no PR (B.6)
+
+`l9-repo-template` `binding-schedule.yml`, `workflow_dispatch`, `consumer=Quantum-L9/Cursor-Governance`,
+`dry_run=true`, on a GitHub-hosted runner:
+[run 48920916582](https://github.com/Quantum-L9/l9-repo-template/actions/runs/48920916582)
+(success). It ran Core `core-ref: 6d5e866…` with the engine's own transport and release-identity read,
+and reported:
+
+```text
+memory       converged  3.4.8        -> 3.4.8        ops/config/memory-binding.json pins 3.4.8 at 493cd2903fc1567eb93fe136523cde82ffd19245
+```
+
+Deployed equals pinned, so the honest outcome is **converged, no PR**, and that is what it reported.
+
+### 1.3 The PR path: a fixture one version behind the live deploy (B.7, B.8)
+
+Fixture: CG `main` `01d67a5` with its three pin carriers from `5873b10` (the parent of CG #2017, pinned
+3.4.7). Run: `qualify.py --transport curl --identity pypi:l9-graphite-memory converge <fixture>`
+against a local bare `origin`. PRs are recorded, not opened. Readiness is live (3.4.8), the tag is live,
+and CG's real refresh `ops/scripts/memory_pin_refresh.py` runs `uv lock` against PyPI.
+
+| | Production engine `6d5e866` (B.7) | With D3 (#558) (B.8) |
 |---|---|---|
-| CG #2020 (MEM-FOLLOW-DEPLOYED) declared a deployed-readiness binding for Memory | Yes. Merged (`5fd26a14d`). CG main's `.l9/bindings.yaml` binding `memory` carries `version_source: {kind: deployed-readiness, url: https://memory.quantumaipartners.com/readyz, field: package_version, environment: production}` | 00 |
-| Memory's C1 `/readyz` returns `package_version` | Yes. `{"package_version":"3.4.8","status":"complete","checked_at":"2026-12-12T02:23:20Z"}` | 00 |
-| CG pins 3.4.8 | Yes. `memory-binding.json` `expected_package_version` 3.4.8, `source.ref` `493cd290…`, `memory_tag` v3.4.8; `uv.lock` specifier `==3.4.8` (both pins) | 00 |
-| v3.4.8 is a published release | Tag yes: `refs/tags/v3.4.8` peels to `493cd2903fc1567eb93fe136523cde82ffd19245`, which equals CG's `source.ref`. Release object: not readable here (403, §0) | 00 |
+| plan | `drifted`, current 3.4.7 → target 3.4.8 (`v3.4.8`, `493cd290…`), exit 3 | same |
+| converge | `proposed`, branch `l9/binding/memory/3.4.8`, PR `chore(binding): memory -> 3.4.8`, `auto_merge` calls 0 | same |
+| `memory-binding.json` diff | 52 changed lines: the pins **plus a whole-file re-serialization** (compact arrays expanded, `—` turned into `—`) | **6 changed lines**: `expected_package_version`, `source.ref`, `memory_sha`, `memory_tag`, `package_version`, `artifact_sha256` |
+| `pyproject.toml` | `==3.4.7` → `==3.4.8` (both pins) | same |
+| `uv.lock` | `version 3.4.8`, sdist and wheel `hash = sha256:139069…` (= the JSON digest) | same |
+| CG's Biome 2.5.8 on the rewritten JSON | `× Formatter would have printed the following content`, exit 1 (original: exit 0) | `No fixes applied`, exit 0 |
 
-### 1.2 The engine's plan, run for real (evidence/01, 03, 04)
-
-`qualify.py --transport curl plan <CG main>` (02:19:30Z):
-
-* readiness read live → `3.4.8` (the field parsed and validated by the engine);
-* resolved to tag `v3.4.8` in channel `v3` by `git ls-remote` (live);
-* then `blocked: GET https://api.github.com/repos/Quantum-L9/l9-graphiti-memory/releases/tags/v3.4.8 failed with HTTP 403`
-  (the session gateway, §0), exit 2.
-
-So the live resolved version is **3.4.8 = CG's pin**. Deployed equals pinned, so the expected verdict on
-a runner that can read the release is **converged, no PR**. That last step is the NOT RUN part
-(§1.3). With the native transport the same run stops one step earlier, at the proxy (evidence/04;
-F3 and D1).
-
-### 1.3 The PR path against live readiness: NOT RUN live
-
-The brief asks for a controlled real converge of a consumer one version behind while it reads the live
-readiness. The fixture is ready. CG main with its three pin carriers taken from `5873b10` (the parent of
-CG #2017, which pinned 3.4.7: `memory-binding.json` 3.4.7 / `f7e3df4f…`, `pyproject.toml`
-`==3.4.7`, `uv.lock` 3.4.7 from PyPI). The harness runs it with `qualify.py --transport curl converge
-<fixture>`, against a local bare `origin` with recorded PRs. It could not complete here because
-release identity is unreadable (§0). The verdict therefore does not rest on it. Instead:
-
-* The code path (drift → refresh → lock read-back → field rewrite → branch → commit → push → PR
-  body, `auto_merge` not called) is exercised end to end against a git fixture by
-  `FollowDeployedConvergeTests.test_the_existing_coupled_path_moves_every_carrier_to_the_deployed_release`
-  and its siblings (evidence/05, all OK).
-* Run it live on any runner with GitHub API access (a GitHub-hosted runner has no proxy, so the
-  native transport also works there):
-  `python3 tests/bindings/qualification/qualify.py converge <fixture>` (harness: Appendix A).
+Before D3, every real converge PR to Cursor-Governance would have failed its own format check: **D3,
+fixed in #558**. The PR body lists before and after for every field, the release, the policy
+(`auto_merge=false, requires_proof=true`) and the proof workflow.
 
 ### 1.4 The `l9.deployed.v1` event path
 
-* **Producer.** `l9-deploy` `main` (`a172518`) contains no `l9.deployed` anywhere (`matches=0`,
-  evidence/00). Lane L-D is open as **l9-deploy #119** (`1d6ac80f`, not merged). It vendors Core's schema
-  byte for byte, sends after the post-deploy readiness check, takes `environment` from the deploy
-  receipt (`production` / `staging`), and dispatches to `Quantum-L9/l9-repo-template`. **Producer half
-  pending L-D (#119).**
-* **Receiver.** Nothing receives it today. `l9-repo-template` `binding-schedule.yml` triggers only on
-  `schedule` and `workflow_dispatch` (no `repository_dispatch`), and Core's reusable
-  `binding-converge.yml` has no event input (`grep -c event` → 0). The engine's `--event` exists only
-  on the CLI (gap G2, condition C3).
-* **Consumer side, exercised** (evidence/03): `plan --event` fed on stdin:
+* **Producer, merged:** l9-deploy #119 (`5ff37cd`, 02:34Z). After the post-deploy readyz passes,
+  `scripts/emit-deployed-event.sh` dispatches to `Quantum-L9/l9-repo-template` with `secrets.GH_TOKEN`.
+  `environment` comes from the deploy receipt (`production` / `staging`). A failed dispatch is a
+  warning, never a failed deploy. It has **not run yet**: no deploy since it merged (last
+  `deploy-dispatch` run 2026-12-11T21:28Z).
+* **Receiver, merged:** l9-repo-template #107 (`13ad0e4`). `binding-schedule.yml` adds
+  `repository_dispatch: types: [l9.deployed.v1]` and pins Core `6d5e866`. On the event it converges
+  **every consumer, non-dry-run**, and does **not** pass the payload to the engine. Its own comment says
+  "Core's reusable workflow takes no event input yet". So the event's schema, version, repository and
+  environment are not checked, and the event works as a trigger only. The live readiness read still
+  decides every target, so what moves is unchanged; only *when* changes (G2, R4).
+* **Sender credential, unverified:** `POST /repos/{owner}/{repo}/dispatches` needs `repo` scope (classic
+  token) or Contents read-and-write on the target (fine-grained), per GitHub's REST docs. Nothing shows
+  that `secrets.GH_TOKEN` (also used for GHCR pulls) has that on `l9-repo-template`, and the secrets API
+  is not readable from here. Because a failure is only a warning, it would pass silently (R2).
+* **Consumer side, exercised** (evidence/03): `plan --event` fed on stdin, unchanged from the first run:
 
 | Event | Verdict text | Exit |
 |---|---|---|
-| valid, `production`, 3.4.8 (= live) | selected, readiness agreed, then the §0 release-identity 403 | 2 |
+| valid, `production`, 3.4.8 (= live) | selected, readiness agreed, then the sandbox's release-identity 403 (the hosted witness covers that step) | 2 |
 | version 3.4.7 ≠ live | `the l9.deployed.v1 event says 3.4.7 is deployed, but https://memory.quantumaipartners.com/readyz package_version reports a different version` | 2 |
 | environment `c1` (CG declares `production`) | `[]`, nothing selected, silent | 0 |
 | tag ≠ v<version>, unknown key, wrong type, bad digest (webhook form) | `client_payload.tag is 'v3.4.7', not 'v3.4.8'` / `unknown key(s) ['signature']` / `event type is 'l9.release.requested.v2', not 'l9.deployed.v1'` / `client_payload.image_digest is 'sha256:abc'` | 1 |
 
 ## 2. Negative and edge cases, run for real
 
-Transport column: *engine* = the engine's own code with real DNS (no mocks); *curl* = §0 transport
-against a real endpoint; *unit* = the engine with a stubbed socket (evidence/05). The stub is used only
-where a real endpoint for the case could not be reached from here.
+*engine* = the engine's own code with real DNS (no mocks); *curl* = §0 transport against a real
+endpoint; *unit* = the engine with a stubbed socket (evidence/05), used only where no real endpoint for
+the case was reachable.
 
 | # | Case | How | Observed verdict text | Pass |
 |---|---|---|---|---|
 | 1 | readiness unreachable (NXDOMAIN) | engine | `https://readyz.does-not-exist.invalid/readyz: readyz.does-not-exist.invalid does not resolve ([Errno -2] Name or service not known)` | ✅ |
 | 2 | overall deadline | engine, live host, `--deadline 0.001` | `GET https://memory.quantumaipartners.com/readyz did not complete within 0.001 s` | ✅ |
-| 2b | overall deadline vs a body that trickles | unit `test_one_deadline_bounds_the_whole_request` | `did not complete within 0.2 s`, returns < 2 s | ✅ |
+| 2b | deadline vs a trickling body | unit `test_one_deadline_bounds_the_whole_request` | `did not complete within 0.2 s`, returns < 2 s | ✅ |
 | 3 | non-200 | curl, live host `/does-not-exist` | `GET … ended with HTTP 404, not 200` | ✅ |
-| 3b | 2xx other than 200 | unit `test_a_non_200_final_status_is_refused` (201/204/206) | `HTTP 204, not 200` | ✅ |
-| 4 | malformed JSON | curl, `https://www.example.com/` (HTML) | `https://www.example.com/ did not return JSON` | ✅ |
-| 5 | field missing | curl, live readyz, field `no_such_field` | `… reports no no_such_field` | ✅ |
-| 6 | field not a version | curl, live readyz, field `status` (`complete`) | `… status is not a MAJOR.MINOR.PATCH version` | ✅ |
-| 7 | field not a string | curl, live readyz, field `store.healthy` (`true`) | `… store.healthy is not a string` | ✅ |
-| 8 | event fails schema | engine, stdin | see §1.4 table, exit 1 | ✅ |
+| 3b | 2xx other than 200 | unit (201/204/206) | `HTTP 204, not 200` | ✅ |
+| 4 | malformed JSON | curl, `https://www.example.com/` | `https://www.example.com/ did not return JSON` | ✅ |
+| 5 | field missing | curl, live readyz, `no_such_field` | `… reports no no_such_field` | ✅ |
+| 6 | field not a version | curl, live readyz, `status` | `… status is not a MAJOR.MINOR.PATCH version` | ✅ |
+| 7 | field not a string | curl, live readyz, `store.healthy` | `… store.healthy is not a string` | ✅ |
+| 8 | event fails schema | engine, stdin | §1.4 table, exit 1 | ✅ |
 | 9 | event version ≠ live readiness | engine + live readiness | `… reports a different version` | ✅ |
-| 10 | deployed version not a published release | curl, live readyz, field `schema_version` (`2.2.0`) | `Quantum-L9/l9-graphiti-memory channel v3 holds no release for the version https://memory.quantumaipartners.com/readyz reports in schema_version` | ✅ |
-| 11 | deployed OLDER than the pin (rollback) | unit `test_a_rollback_on_the_deployment_is_followed_down` (fixture: pin 3.4.7, readiness 3.4.6) | `proposed`, current 3.4.7 → target 3.4.6, PR `chore(binding): memory -> 3.4.6`, lock 3.4.6. Allowed and reported, as the operator ruled | ✅ (live: NOT RUN, §0) |
-| 12 | SSRF first URL: 127.0.0.1, 10.0.0.1, 169.254.169.254, 100.64.0.1, [64:ff9b::a00:1], [::1], [fe80::1], [fc00::1], [fd12:3456::1], 224.0.0.1, [ff02::1], [::ffff:127.0.0.1], 0.0.0.0, `localhost` | engine | e.g. `https://169.254.169.254/readyz: 169.254.169.254 resolves to 169.254.169.254, which is a link-local address`; `localhost resolves to 127.0.0.1, which is a loopback address` (all 14 refused, evidence/02) | ✅ |
-| 13 | SSRF redirect target, each class above + `localhost` | engine (`_HttpsOnlyRedirect`, real resolution) | e.g. `the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a NAT64 address`. Target never echoed (all 11 refused) | ✅ |
+| 10 | deployed version not a published release | curl, live readyz, `schema_version` (2.2.0) | `Quantum-L9/l9-graphiti-memory channel v3 holds no release for the version https://memory.quantumaipartners.com/readyz reports in schema_version` | ✅ |
+| 11 | deployed OLDER than the pin (rollback) | unit `test_a_rollback_on_the_deployment_is_followed_down` (pin 3.4.7, readiness 3.4.6) | `proposed`, 3.4.7 → 3.4.6, PR `chore(binding): memory -> 3.4.6`, lock 3.4.6. Allowed and reported, as the operator ruled | ✅ |
+| 12 | SSRF first URL: 127.0.0.1, 10.0.0.1, 169.254.169.254, 100.64.0.1, [64:ff9b::a00:1], [::1], [fe80::1], [fc00::1], [fd12:3456::1], 224.0.0.1, [ff02::1], [::ffff:127.0.0.1], 0.0.0.0, `localhost` | engine | e.g. `https://169.254.169.254/readyz: 169.254.169.254 resolves to 169.254.169.254, which is a link-local address` (all 14 refused, evidence/02) | ✅ |
+| 13 | SSRF redirect target, each class + `localhost` | engine (`_HttpsOnlyRedirect`, real resolution) | e.g. `the redirect target of https://memory.quantumaipartners.com/readyz resolves to an address that is a NAT64 address`. Target never echoed (all 11 refused) | ✅ |
 | 14 | `http://` URL / redirect to `http://` | engine | `http://… is not an https:// URL` / `https://… redirected off HTTPS` | ✅ |
 | 14b | control: redirect to a public https host | engine | `FOLLOWED` | ✅ |
-| 15 | readiness value or body echoed in verdicts | unit `test_errors_name_the_field_never_its_value_or_the_body`, `test_a_blocked_verdict_never_echoes_the_readiness_value` | neither echoed | ✅ |
-| 16 | stale or replayed event | engine: a replayed 3.4.5 event | blocked by the live-readiness cross-check (`reports a different version`). **No staleness check exists**: finding F5 | finding |
-| 17 | unsigned event | analysis | finding F6 | finding |
+| 15 | readiness value or body echoed | unit | neither echoed | ✅ |
+| 16 | stale or replayed event | engine: replayed 3.4.5 event | blocked by the live-readiness cross-check. **No staleness check exists**: F5 | finding |
+| 17 | unsigned event | analysis | F6 | finding |
 
 ## 3. Contract: `l9.deployed.v1`
 
-The exact contract the sender (L-D, l9-deploy #119) must meet. The consumer reads nothing else.
-
 | Item | Value |
 |---|---|
-| Transport | `POST /repos/{receiver}/dispatches` (`repository_dispatch`) |
-| Receiver | `Quantum-L9/l9-repo-template`, the repository that runs binding convergence with the repo-birth App. It does not yet receive (C3) |
+| Transport | `POST /repos/Quantum-L9/l9-repo-template/dispatches` (`repository_dispatch`) |
+| Receiver | `Quantum-L9/l9-repo-template` `binding-schedule.yml` (#107) |
 | `event_type` | `l9.deployed.v1` (exact) |
-| `client_payload` | exactly these six keys, no others: `source_kind` = `"deployed"`; `repository` = `owner/name` of the deployed producer; `version` = `MAJOR.MINOR.PATCH` that **the producer's readiness endpoint reported** after the deploy; `tag` = `"v" + version`; `image_digest` = `sha256:<64 lowercase hex>`; `environment` = the l9-deploy target name exactly as consumers declare it in `version_source.environment` (today `production` or `staging`) |
-| Schema | `.l9/deployed-event.schema.json` (closed; `additionalProperties: false` at both levels) |
-| Consumer | `tools/l9_bindings/event.py` `parse` also accepts the delivered webhook form (`action` instead of `event_type`, and other top-level webhook keys ignored), so a receiver passes `< "$GITHUB_EVENT_PATH"` unchanged |
+| `client_payload` | exactly six keys: `source_kind` = `"deployed"`; `repository` = deployed producer `owner/name`; `version` = `MAJOR.MINOR.PATCH` that the producer's readiness endpoint reported after the deploy; `tag` = `"v" + version`; `image_digest` = `sha256:<64 lowercase hex>`; `environment` = the l9-deploy target exactly as consumers declare it in `version_source.environment` (`production` / `staging`) |
+| Schema | `.l9/deployed-event.schema.json` (closed at both levels); l9-deploy vendors it byte for byte with a pin (#119) |
+| Consumer | `tools/l9_bindings/event.py` `parse` (dispatch body or webhook form, stdin) |
 
-Verified (evidence/05, `DeployedEventTests`): the schema validates the contract sample; the parser's
-key set equals the schema's `properties` and `required` sets; `additionalProperties` is false; and on
-nine sender-shaped samples (production, staging, `c1` label, another producer, major bump, uppercase
-digest, prerelease, numeric version, empty environment) schema and parser give the same verdict.
+Verified (evidence/05): the parser's key set equals the schema's `properties` and `required`;
+`additionalProperties` is false; on nine sender-shaped samples, schema and parser give the same verdict.
+G4: the schema's `environment` description says "e.g. c1 or c1-staging", which neither the sender nor CG
+uses. A `c1` event is silently ignored (§1.4). Fix it together with l9-deploy's vendored copy and pin (R3).
 
-Contract defect (G4): the schema's `environment` description says "e.g. c1 or c1-staging". l9-deploy's
-targets are `production` and `staging`, and CG declares `production`. A sender that followed the
-description would be silently ignored (§1.4, row `c1`). It should be corrected together with #119's
-vendored copy and pin (C4). It is not changed in this lane because #119 pins those bytes.
+## 4. Defects fixed (with tests)
 
-## 4. Defects fixed in this lane (with tests)
-
-| | Defect | Fix | Test |
+| | Defect | Fix | Where |
 |---|---|---|---|
-| D1 | Through an HTTPS proxy the refusal named the proxy as the readiness host: `127.0.0.1 connected to 127.0.0.1, which is a loopback address` (evidence/04, first run) | `_PublicHTTPSConnection.connect` detects the tunnel and says so: `memory.quantumaipartners.com was reached through an HTTPS proxy at 127.0.0.1, which is a loopback address; a readiness read through a proxy cannot verify the host's address and is refused`. Still fail-closed | `test_a_read_through_a_proxy_names_the_proxy_not_the_host` |
-| D2 | `is a unspecified address` | article chosen by the reason | `test_reasons_read_as_english` |
+| D1 | Through an HTTPS proxy the refusal named the proxy as the readiness host (`127.0.0.1 connected to 127.0.0.1…`, evidence/04) | Names the host and the proxy; still refused | this PR, `readiness.py`; `test_a_read_through_a_proxy_names_the_proxy_not_the_host` |
+| D2 | `is a unspecified address` | Article chosen by the reason | this PR; `test_reasons_read_as_english` |
+| D3 | A contract rewrite re-serialized the whole JSON document, so CG's Biome refused every converge PR (§1.3, B.7) | Only the changed values' bytes are replaced, and the edit must parse back to the intended document or it is refused | **#558** (`apply.py`, five `ApplyTests`); the same converge then passes Biome (B.8) |
 
-Plus two contract tests (§3): `test_the_parser_and_the_schema_name_the_same_payload_fields` and
-`test_sample_producer_payloads_agree_with_the_parser`.
+Plus contract tests `test_the_parser_and_the_schema_name_the_same_payload_fields` and
+`test_sample_producer_payloads_agree_with_the_parser` (this PR).
 
-## 5. Findings (design gaps; recommendations, not code)
+## 5. Findings
 
-| | Finding | Severity | Recommendation |
+| | Finding | Status / severity | Recommendation |
 |---|---|---|---|
-| F1 | **The production scheduler cannot read CG's binding.** `l9-repo-template` `binding-schedule.yml` pins Core `00762ed` (#547), which predates #552. Run against CG main, that engine exits 1: `bindings[0]: names unknown key(s) ['version_source']` (evidence/00). No scheduled or dispatched run has happened since #552 merged (last run 2026-12-11T19:48Z), so this has not fired yet. It will at the next 06:41Z run, and CG's memory binding will stop converging entirely | **blocking** | Advance the template's `uses:`/`core-ref` pin to a Core commit containing #552–#554 (today `39f4fd5` or this PR's merge). That is the template's lane |
-| F2 | No producer emits `l9.deployed.v1` on `main` | blocking for the event path only | Land L-D (l9-deploy #119) |
-| F3 | The engine refuses every readiness read made through an HTTPS proxy (the connected peer is the proxy) | condition | GitHub-hosted runners have no proxy, so production convergence is unaffected. If a self-hosted or proxied runner must converge, decide explicitly: keep fail-closed (D1 now says why), or trust the pre-connect DNS check alone when tunnelling. Do not weaken it silently |
-| F4 | An event that selects no binding (wrong environment label, a producer nobody follows) exits 0 with `[]` (or one stdout line) | low | Have the receiver log a warning naming the event's repository and environment, so a sender mislabel is visible |
-| F5 | **No staleness or replay check.** The event carries no timestamp or nonce, and the engine checks no age | condition | Impact is bounded today: every event is re-verified against live readiness, so a replayed event can only re-run a converge toward the version that is deployed *now* (an older replay is blocked: row 16). Proposed fix: add `deployed_at` (RFC 3339) to the payload; the engine refuses an event older than N minutes, or older than the readiness `checked_at` minus a skew bound; plus an idempotency key (`deploy run id`) the receiver dedupes |
-| F6 | **Unsigned event.** Nothing in the payload authenticates the sender. Today authenticity is only that `repository_dispatch` needs a token with `contents: write` on the receiver | condition | Adequate for *integrity of the outcome*: the event can only select bindings and ask "re-check now". The version comes from live readiness, and the release from the producer's tag and release identity, so a forged event cannot move a pin to an undeployed or unpublished version. Not adequate for *who may trigger*: anyone holding such a token can trigger converge runs. Proposed fix: the receiver accepts the dispatch only when `github.event.sender` is the l9-deploy App identity, or an HMAC over the payload with a shared secret verified in the receiver before the engine runs |
-| F7 | The live run needs release-identity REST access the qualifying session did not have | process | Re-run §1.3 on a GitHub-hosted runner as part of C1 sign-off |
+| F1 | The scheduler pinned Core `00762ed` (pre-#552), which rejects CG's `version_source` (exit 1) | **resolved** by l9-repo-template #107 (pin `6d5e866`, validates CG main, exit 0; witnessed B.6) | — |
+| F2 | No `l9.deployed.v1` producer | **resolved** by l9-deploy #119; not yet exercised by a real deploy | Record the first real producer → receiver run |
+| G2 | The receiver converges every consumer on any event and ignores the payload | condition | Give Core's `binding-converge.yml` an event input and run `converge --event`, so the event is schema-checked, cross-checked against readiness, and narrowed to the bindings that follow that producer |
+| F3 | Reads through an HTTPS proxy are refused (peer = proxy) | condition | Hosted runners are unaffected. Decide the policy explicitly before any proxied runner converges |
+| F4 | An event that selects nothing is silent (exit 0) | low | Receiver warning naming repository and environment |
+| F5 | No staleness or replay check | condition | Bounded: readiness decides every target. Add `deployed_at` plus a deploy run id; refuse events older than a bound and dedupe on the id |
+| F6 | Unsigned event; authenticity is only the dispatch token. With G2, any holder of a token with Contents write on `l9-repo-template` can trigger an org-wide, non-dry-run converge | condition (raised by G2) | Accept the dispatch only from the l9-deploy App identity (`github.event.sender`), or verify an HMAC before converging |
+| F7 | Release-identity REST unreachable from this session | **resolved** for the witness (hosted run B.6) | — |
 
 ## 6. Verdict
 
-**NOT READY** for org-wide rollout. The engine is ready; the rollout path is not.
+**READY-WITH-CONDITIONS.** The engine qualifies on every case. The production scheduler runs it today
+(witness B.6, converged 3.4.8). The producer and the receiver exist.
 
-Blocking conditions (all must hold before rollout):
+Before any rollout:
 
-* **C1** The binding scheduler runs a Core commit with #552–#554 (F1); verified by a `binding-schedule`
-  run whose CG plan reports `memory converged 3.4.8 -> 3.4.8`.
-* **C2** §1.3 run live on a GitHub-hosted runner: the CG fixture one version behind produces a branch
-  `l9/binding/memory/3.4.8` whose diff moves `memory-binding.json`, `pyproject.toml` and `uv.lock`
-  together, with `auto_merge` off (F7).
-* **C3** A receiver exists: `l9-repo-template` accepts `repository_dispatch: [l9.deployed.v1]`, and
-  Core's `binding-converge.yml` passes the event to `converge --event` (G2). Until then the scheduled
-  poll is the only path, which is acceptable for a poll-only rollout.
-* **C4** The schema's `environment` description names l9-deploy's real targets (G4), changed together
-  with l9-deploy #119's vendored copy and pin.
+* **R1** #558 (D3) merged, and the scheduler pin in `l9-repo-template` moved to a Core commit that
+  contains it. Without it the first real drift PR to Cursor-Governance fails CG's own format check.
+  That fails closed (red PR, never merged), but it does not converge.
 
-Conditions that make it READY-WITH-CONDITIONS once C1–C4 hold:
+Before relying on event-driven convergence (poll-based convergence does not need these):
 
-* **C5** L-D (l9-deploy #119) merged and one real producer → receiver → consumer run recorded (F2).
-* **C6** A sender-authentication decision (F6) and a staleness/idempotency decision (F5) recorded.
-  Both are bounded today by the live-readiness cross-check; neither may be skipped silently.
-* **C7** The proxy policy decided (F3).
-* **C8** A receiver warning for events that select nothing (F4).
+* **R2** Confirm that l9-deploy's `secrets.GH_TOKEN` can create a `repository_dispatch` on
+  `Quantum-L9/l9-repo-template`, or replace it with an App installation token scoped to that
+  repository. This is a human action; no token was minted.
+* **R3** Correct the schema's `environment` description (G4) together with l9-deploy's vendored copy and
+  pin.
+* **R4** The receiver passes the event to `converge --event` (G2), and a sender-authentication decision
+  (F6) is recorded.
 
+Recorded but not blocking: F3 (proxy policy), F4 (no-match warning), F5 (staleness and dedupe).
 Downgrade-on-rollback is intended and qualified (row 11).
 
 ## Appendix A. The harness, verbatim
 
-The commands above ran these three files from a Core checkout as `tests/bindings/qualification/` (run from the checkout root; `qualify.py` imports `tools.l9_bindings` from there). They are kept here rather than in the tree, because they are one-off qualification tooling, not product code or a recurring test. To re-run: save each block under that path in a Core checkout.
+One-off qualification tooling, kept here rather than in the tree. Run from a Core checkout root (`qualify.py` imports `tools.l9_bindings` from the current directory); the shell scripts expect it at `tests/bindings/qualification/qualify.py` in that checkout. `--identity pypi:<package>` was added for the P0-C re-run (§0).
 
 ### A.1 `qualify.py`
 
@@ -248,10 +251,40 @@ import sys
 import tempfile
 from unittest import mock
 
-ROOT = pathlib.Path(__file__).resolve().parents[3]
+ROOT = pathlib.Path.cwd()  # run from a Core checkout root
 sys.path.insert(0, str(ROOT))
 
-from tools.l9_bindings import converge, readiness  # noqa: E402
+from tools.l9_bindings import converge, readiness, remote  # noqa: E402
+
+
+def pypi_identity(package: str):  # type: ignore[no-untyped-def]
+    """Release identity from the live tag plus the live PyPI digests of that version.
+
+    Replaces only the GitHub release-document read (``remote.fetch_identity``), which a
+    session without REST access to the producer cannot make. The tag and its peeled
+    commit are the engine's own (``git ls-remote``); the artifact digests are read live
+    from PyPI's JSON API for exactly that version.
+    """
+
+    def fetch(repository, head, token=None):  # type: ignore[no-untyped-def]
+        result = subprocess.run(
+            ["curl", "-sS", "--fail", "--max-time", "30",
+             f"https://pypi.org/pypi/{package}/{head.version}/json"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode != 0:
+            raise remote.RemoteError(f"PyPI has no {package} {head.version}")
+        urls = json.loads(result.stdout).get("urls") or []
+        files = {u["filename"]: u["digests"]["sha256"] for u in urls}
+        if not files:
+            raise remote.RemoteError(f"PyPI {package} {head.version} names no file")
+        return remote.ReleaseIdentity(
+            repository=repository, channel=head.channel, tag=head.tag,
+            version=head.version, commit=head.commit, files=files,
+            source=f"pypi:{package} (qualification stand-in)", release_url=None,
+        )
+
+    return fetch
 
 
 def curl_fetch(url: str, deadline: float = readiness.TIMEOUT_SECONDS) -> bytes:
@@ -439,6 +472,10 @@ def redirect(source: str, target: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--transport", choices=("engine", "curl"), default="engine")
+    parser.add_argument(
+        "--identity", default="github",
+        help="github (the engine's own read) or pypi:<package> (stand-in, disclosed)",
+    )
     stages = parser.add_subparsers(dest="stage", required=True)
     p = stages.add_parser("plan")
     p.add_argument("consumer", type=pathlib.Path)
@@ -457,7 +494,15 @@ def main() -> int:
         if arguments.transport == "curl"
         else mock.patch.object(readiness, "fetch", readiness.fetch)
     )
-    with patch:
+    identity = (
+        mock.patch.object(
+            converge, "fetch_identity",
+            pypi_identity(arguments.identity.removeprefix("pypi:")),
+        )
+        if arguments.identity.startswith("pypi:")
+        else mock.patch.object(converge, "fetch_identity", converge.fetch_identity)
+    )
+    with patch, identity:
         if arguments.stage == "plan":
             return plan(arguments.consumer, arguments.event)
         if arguments.stage == "converge":
@@ -568,4 +613,288 @@ plan "event: schema-invalid, tag != v<version>" "$CG" "$E/bad-tag.json"
 plan "event: schema-invalid, unknown key" "$CG" "$E/extra-key.json"
 plan "event: schema-invalid, wrong event type" "$CG" "$E/wrong-type.json"
 plan "event: schema-invalid digest, webhook form" "$CG" "$E/bad-digest-webhook.json"
+```
+
+## Appendix B. P0-C re-run transcripts (verbatim)
+
+### B.6 GitHub-hosted witness (production engine, dry-run)
+
+```text
+# GitHub-hosted witness: Quantum-L9/l9-repo-template binding-schedule.yml, workflow_dispatch consumer=Quantum-L9/Cursor-Governance dry_run=true
+# run https://github.com/Quantum-L9/l9-repo-template/actions/runs/48920916582 (success), job 150459700976 'converge / converge (Quantum-L9/Cursor-Governance)'
+# Core core-ref and CG checkout as below; lines excerpted verbatim from the job log (timestamps kept)
+37:2026-12-12T02:44:00.2993775Z   core-ref: 6d5e866f089486830fe02807b999adb3737e8a03
+340:2026-12-12T02:44:17.0754355Z ##[group]Run args=(--workspace "$WORKSPACE" --token "$TOKEN" converge)
+374:2026-12-12T02:44:17.0797681Z   WORKSPACE: /home/runner/work/l9-repo-template/l9-repo-template/consumer
+378:2026-12-12T02:44:17.0798917Z   DRY_RUN: true
+380:2026-12-12T02:44:19.1100152Z memory       converged  3.4.8        -> 3.4.8        ops/config/memory-binding.json pins 3.4.8 at 493cd2903fc1567eb93fe136523cde82ffd19245
+66:2026-12-12T02:44:01.3024277Z   repository: Quantum-L9/Cursor-Governance
+81:2026-12-12T02:44:01.3837438Z Syncing repository: Quantum-L9/Cursor-Governance
+133:2026-12-12T02:44:03.4767234Z ##[group]Checking out the ref
+206:2026-12-12T02:44:04.9881807Z ##[group]Checking out the ref
+225:2026-12-12T02:44:05.0518146Z HEAD is now at 6d5e866 chore(sdk): admit SDK v2.1.1 (0ce94d7d), default unchanged (CIA-CORE-SDK-PIN-2.1.1 step one) (#555)
+
+```
+
+### B.7 Fixture converge on the production engine 6d5e866 (before D3)
+
+```text
+engine: Core 6d5e866 (the scheduler pin), before D3
+$ qualify.py --transport curl --identity pypi:l9-graphite-memory converge <fixture: CG main 01d67a5 with the 3.4.7 pin carriers of 5873b10>
+2026-12-12T02:46:16Z
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "proposed",
+    "current": "3.4.7",
+    "target": "3.4.8",
+    "tag": "v3.4.8",
+    "commit": "493cd2903fc1567eb93fe136523cde82ffd19245",
+    "environment": null,
+    "request_id": null,
+    "detail": "opened #0 for 3.4.8"
+  }
+]
+exit=0
+pull_requests_recorded=1 (none opened) auto_merge_calls=0
+{"repository": "Quantum-L9/Cursor-Governance", "branch": "l9/binding/memory/3.4.8", "base": "main", "title": "chore(binding): memory -> 3.4.8"}
+--- PR body ---
+`memory` is declared in `.l9/bindings.yaml` as a **contract** binding on `Quantum-L9/l9-graphiti-memory` channel `v3`.
+
+| | before | after |
+|---|---|---|
+| `digest` | `411a7769a22c269817d04cbe0c47e602f17d4a9019d7cb00b0029fa5bc22c5b1` | `139069165c0f0065f9e4a9dac74e78c1e111d576110865838ba03d6b209c5c1d` |
+| `lock` | `3.4.7` | `l9-graphite-memory==3.4.8` |
+| `revision` | `f7e3df4fdf0b1b02b550d07cfec3fa0eac9b0347` | `493cd2903fc1567eb93fe136523cde82ffd19245` |
+| `revision_note` | `v3.4.7` | `v3.4.8` |
+| `version` | `3.4.7` | `3.4.8` |
+
+- Release: `v3.4.8` at `493cd2903fc1567eb93fe136523cde82ffd19245` (pypi:l9-graphite-memory (qualification stand-in) identity)
+- Release URL: not published as a release
+- Policy: auto_merge=false, requires_proof=true
+- Proof: `.github/workflows/memory-cross-repo.yml` must be green before merge
+
+```text
+139069165c0f0065f9e4a9dac74e78c1e111d576110865838ba03d6b209c5c1d  l9_graphite_memory-3.4.8-py3-none-any.whl
+47fa81f9387d3ebe41f8ee55293fe91a20ebada4a7fbf7f5bd76be8259ff9c3d  l9_graphite_memory-3.4.8.tar.gz
+```
+
+_Opened by `tools/l9_bindings` (binding-converge). Every field above is derived from the release, not typed._
+origin refs: ['refs/heads/l9/binding/memory/3.4.8', 'refs/heads/main']
+--- diff main..l9/binding/memory/3.4.8 (stat) ---
+ ops/config/memory-binding.json |  52 ++++++++++++++++++++++++++++-------------
+ pyproject.toml                 |   4 ++--
+ uv.lock                        | Bin 451959 -> 451959 bytes
+ 3 files changed, 38 insertions(+), 18 deletions(-)
+
+--- diff main..l9/binding/memory/3.4.8 (pins) ---
+diff --git a/ops/config/memory-binding.json b/ops/config/memory-binding.json
+index 5e3820f..7609c23 100644
+--- a/ops/config/memory-binding.json
++++ b/ops/config/memory-binding.json
+@@ -7 +7 @@
+-  "expected_package_version": "3.4.7",
++  "expected_package_version": "3.4.8",
+@@ -27,2 +27,8 @@
+-      "positional": ["path"],
+-      "options": ["--group-id", "--repository", "--dry-run"],
++      "positional": [
++        "path"
++      ],
++      "options": [
++        "--group-id",
++        "--repository",
++        "--dry-run"
++      ],
+@@ -36 +42 @@
+-    "ref": "f7e3df4fdf0b1b02b550d07cfec3fa0eac9b0347",
++    "ref": "493cd2903fc1567eb93fe136523cde82ffd19245",
+@@ -68,2 +74,2 @@
+-    "memory_sha": "f7e3df4fdf0b1b02b550d07cfec3fa0eac9b0347",
+-    "memory_tag": "v3.4.7",
++    "memory_sha": "493cd2903fc1567eb93fe136523cde82ffd19245",
++    "memory_tag": "v3.4.8",
+@@ -71 +77 @@
+-    "package_version": "3.4.7",
++    "package_version": "3.4.8",
+@@ -73 +79 @@
+-    "artifact_sha256": "411a7769a22c269817d04cbe0c47e602f17d4a9019d7cb00b0029fa5bc22c5b1",
++    "artifact_sha256": "139069165c0f0065f9e4a9dac74e78c1e111d576110865838ba03d6b209c5c1d",
+@@ -88 +94 @@
+-    "installed_record_digest_note": "RETRACTED as an exactness proof, on evidence. FOUR installs of the byte-identical wheel (artifact_sha256 re-verified by rebuild each time) produced four different installed-RECORD digests: fbe247ae..., 7c875776..., be59801c... on GitHub runners and 52b6df58... in a Claude Code container \u2014 the last three under identical normalisation. The installed RECORD is therefore not a deterministic function of the wheel, and a pin would flap the binding between exact and unbound on an unchanged release. runtime_binding still verifies a RECORD digest when one is pinned; nothing pins one until it is shown stable across machines."
++    "installed_record_digest_note": "RETRACTED as an exactness proof, on evidence. FOUR installs of the byte-identical wheel (artifact_sha256 re-verified by rebuild each time) produced four different installed-RECORD digests: fbe247ae..., 7c875776..., be59801c... on GitHub runners and 52b6df58... in a Claude Code container — the last three under identical normalisation. The installed RECORD is therefore not a deterministic function of the wheel, and a pin would flap the binding between exact and unbound on an unchanged release. runtime_binding still verifies a RECORD digest when one is pinned; nothing pins one until it is shown stable across machines."
+@@ -92,7 +98,21 @@
+-    "HealthReceipt": ["HealthReport"],
+-    "HydrationReceipt": ["HydrationResult"],
+-    "CapabilitiesReceipt": ["ControlPlaneCapabilities"],
+-    "ConflictsReceipt": ["ConflictReport"],
+-    "CandidateReceipt": ["MemoryCandidateIngestionResult"],
+-    "PhaseLockVerificationReceipt": ["PhaseLockVerification"],
+-    "ResolveReceipt": ["GroupResolution"],
++    "HealthReceipt": [
++      "HealthReport"
++    ],
++    "HydrationReceipt": [
++      "HydrationResult"
++    ],
++    "CapabilitiesReceipt": [
++      "ControlPlaneCapabilities"
++    ],
++    "ConflictsReceipt": [
++      "ConflictReport"
++    ],
++    "CandidateReceipt": [
++      "MemoryCandidateIngestionResult"
++    ],
++    "PhaseLockVerificationReceipt": [
++      "PhaseLockVerification"
++    ],
++    "ResolveReceipt": [
++      "GroupResolution"
++    ],
+diff --git a/pyproject.toml b/pyproject.toml
+index 5d86dd4..024b863 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -32 +32 @@ dependencies = [
+-    "l9-graphite-memory==3.4.7",
++    "l9-graphite-memory==3.4.8",
+@@ -36 +36 @@ dependencies = [
+-    "l9-graphite-memory[postgres]==3.4.7",
++    "l9-graphite-memory[postgres]==3.4.8",
+
+--- uv.lock hunk for l9-graphite-memory ---
+
+--- CG Biome 2.5.8 on this rewrite ---
+$ npx @biomejs/biome@2.5.8 format ops/config/memory-binding.json   (in a copy of CG main biome.json + .gitignore)
+  × Formatter would have printed the following content:
+Checked 1 file in 3ms. No fixes applied.
+Found 1 error.
+exit=1
+(same command on CG original file: exit 0 — Checked 1 file in 3ms. No fixes applied.)
+
+```
+
+### B.8 Fixture converge with D3 (#558)
+
+```text
+date: 2026-12-12T02:48:21Z  engine: Core 6d5e866 + this lane's working tree (D1-D3)
+$ qualify.py --transport curl --identity pypi:l9-graphite-memory converge <fixture: CG main 01d67a5 with the 3.4.7 pin carriers of 5873b10>
+[
+  {
+    "id": "memory",
+    "producer": "Quantum-L9/l9-graphiti-memory",
+    "channel": "v3",
+    "class": "contract",
+    "state": "proposed",
+    "current": "3.4.7",
+    "target": "3.4.8",
+    "tag": "v3.4.8",
+    "commit": "493cd2903fc1567eb93fe136523cde82ffd19245",
+    "environment": null,
+    "request_id": null,
+    "detail": "opened #0 for 3.4.8"
+  }
+]
+exit=0
+pull_requests_recorded=1 (none opened) auto_merge_calls=0
+{"repository": "Quantum-L9/Cursor-Governance", "branch": "l9/binding/memory/3.4.8", "base": "main", "title": "chore(binding): memory -> 3.4.8"}
+--- PR body ---
+`memory` is declared in `.l9/bindings.yaml` as a **contract** binding on `Quantum-L9/l9-graphiti-memory` channel `v3`.
+
+| | before | after |
+|---|---|---|
+| `digest` | `411a7769a22c269817d04cbe0c47e602f17d4a9019d7cb00b0029fa5bc22c5b1` | `139069165c0f0065f9e4a9dac74e78c1e111d576110865838ba03d6b209c5c1d` |
+| `lock` | `3.4.7` | `l9-graphite-memory==3.4.8` |
+| `revision` | `f7e3df4fdf0b1b02b550d07cfec3fa0eac9b0347` | `493cd2903fc1567eb93fe136523cde82ffd19245` |
+| `revision_note` | `v3.4.7` | `v3.4.8` |
+| `version` | `3.4.7` | `3.4.8` |
+
+- Release: `v3.4.8` at `493cd2903fc1567eb93fe136523cde82ffd19245` (pypi:l9-graphite-memory (qualification stand-in) identity)
+- Release URL: not published as a release
+- Policy: auto_merge=false, requires_proof=true
+- Proof: `.github/workflows/memory-cross-repo.yml` must be green before merge
+
+```text
+139069165c0f0065f9e4a9dac74e78c1e111d576110865838ba03d6b209c5c1d  l9_graphite_memory-3.4.8-py3-none-any.whl
+47fa81f9387d3ebe41f8ee55293fe91a20ebada4a7fbf7f5bd76be8259ff9c3d  l9_graphite_memory-3.4.8.tar.gz
+```
+
+_Opened by `tools/l9_bindings` (binding-converge). Every field above is derived from the release, not typed._
+origin refs: ['refs/heads/l9/binding/memory/3.4.8', 'refs/heads/main']
+--- diff main..l9/binding/memory/3.4.8 (stat) ---
+ ops/config/memory-binding.json |  12 ++++++------
+ pyproject.toml                 |   4 ++--
+ uv.lock                        | Bin 451959 -> 451959 bytes
+ 3 files changed, 8 insertions(+), 8 deletions(-)
+
+--- diff main..l9/binding/memory/3.4.8 (pins) ---
+diff --git a/ops/config/memory-binding.json b/ops/config/memory-binding.json
+index 5e3820f..8f7acb1 100644
+--- a/ops/config/memory-binding.json
++++ b/ops/config/memory-binding.json
+@@ -7 +7 @@
+-  "expected_package_version": "3.4.7",
++  "expected_package_version": "3.4.8",
+@@ -36 +36 @@
+-    "ref": "f7e3df4fdf0b1b02b550d07cfec3fa0eac9b0347",
++    "ref": "493cd2903fc1567eb93fe136523cde82ffd19245",
+@@ -68,2 +68,2 @@
+-    "memory_sha": "f7e3df4fdf0b1b02b550d07cfec3fa0eac9b0347",
+-    "memory_tag": "v3.4.7",
++    "memory_sha": "493cd2903fc1567eb93fe136523cde82ffd19245",
++    "memory_tag": "v3.4.8",
+@@ -71 +71 @@
+-    "package_version": "3.4.7",
++    "package_version": "3.4.8",
+@@ -73 +73 @@
+-    "artifact_sha256": "411a7769a22c269817d04cbe0c47e602f17d4a9019d7cb00b0029fa5bc22c5b1",
++    "artifact_sha256": "139069165c0f0065f9e4a9dac74e78c1e111d576110865838ba03d6b209c5c1d",
+diff --git a/pyproject.toml b/pyproject.toml
+index 5d86dd4..024b863 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -32 +32 @@ dependencies = [
+-    "l9-graphite-memory==3.4.7",
++    "l9-graphite-memory==3.4.8",
+@@ -36 +36 @@ dependencies = [
+-    "l9-graphite-memory[postgres]==3.4.7",
++    "l9-graphite-memory[postgres]==3.4.8",
+
+--- uv.lock hunk for l9-graphite-memory ---
+
+--- uv.lock (git diff --text) l9-graphite-memory package entry ---
+1:diff --git a/uv.lock b/uv.lock
+2:index a9c27f4..4655072 100644
+3:--- a/uv.lock
+4:+++ b/uv.lock
+5:@@ -537,4 +537,4 @@ requires-dist = [
+6:     { name = "jsonschema", specifier = ">=4.22,<5" },
+7:-    { name = "l9-graphite-memory", specifier = "==3.4.7" },
+8:-    { name = "l9-graphite-memory", extras = ["postgres"], specifier = "==3.4.7" },
+9:+    { name = "l9-graphite-memory", specifier = "==3.4.8" },
+10:+    { name = "l9-graphite-memory", extras = ["postgres"], specifier = "==3.4.8" },
+11:     { name = "langgraph", specifier = ">=0.2" },
+12:@@ -847,3 +847,3 @@ wheels = [
+13: name = "l9-graphite-memory"
+14:-version = "3.4.7"
+15:+version = "3.4.8"
+16: source = { registry = "https://pypi.org/simple" }
+17:@@ -853,5 +853,5 @@ dependencies = [
+18: ]
+19:-sdist = { url = "https://files.pythonhosted.org/packages/39/49/f92857e24eb03804169a2e7cbf5e46bac80d0068d8223111aebf920bab37/l9_graphite_memory-3.4.7.tar.gz", hash = "sha256:823baae28f93d1787be58221e1a2dd285306e0a81e9b74ecb95ccf856161000b", size = 2043136, upload-time = "2026-12-10T15:18:15.839Z" }
+20:+sdist = { url = "https://files.pythonhosted.org/packages/fd/a7/20cc85bc064a0ba8d9cd70d0fce303d96a9931353feae9599dcda4cce240/l9_graphite_memory-3.4.8.tar.gz", hash = "sha256:47fa81f9387d3ebe41f8ee55293fe91a20ebada4a7fbf7f5bd76be8259ff9c3d", size = 2075381, upload-time = "2026-12-11T20:16:50.309Z" }
+21: wheels = [
+22:-    { url = "https://files.pythonhosted.org/packages/32/29/dd29f5f7b298c5a187967ca25cd8d72753d92e901c9dbe13293b88d525c2/l9_graphite_memory-3.4.7-py3-none-any.whl", hash = "sha256:411a7769a22c269817d04cbe0c47e602f17d4a9019d7cb00b0029fa5bc22c5b1", size = 577056, upload-time = "2026-12-10T15:18:14.126Z" },
+23:+    { url = "https://files.pythonhosted.org/packages/ec/92/d99496408c25dbf0632bf5818fb2e50733ed84071a8f12f72bfc03ded86f/l9_graphite_memory-3.4.8-py3-none-any.whl", hash = "sha256:139069165c0f0065f9e4a9dac74e78c1e111d576110865838ba03d6b209c5c1d", size = 577954, upload-time = "2026-12-11T20:16:48.714Z" },
+24: ]
+
+--- CG Biome 2.5.8 (CG main biome.json) on the rewritten memory-binding.json ---
+$ npx @biomejs/biome@2.5.8 format ops/config/memory-binding.json
+Checked 1 file in 2ms. No fixes applied.
+(before D3, the same command on the json.dumps(indent=2) rewrite: '× Formatter would have printed the following content', exit 1; on CG's original file: exit 0)
+
 ```

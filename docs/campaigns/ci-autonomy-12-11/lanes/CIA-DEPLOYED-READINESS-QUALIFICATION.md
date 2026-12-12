@@ -24,5 +24,9 @@ command plus output or a run id.
 
 ## Outcome
 
-Verdict: **NOT READY** (blocking C1–C4; READY-WITH-CONDITIONS C5–C8 once met). See the report.
-Defects fixed: D1 (proxy refusal named the proxy as the readiness host), D2 (article in the reason text).
+First run (02:27Z): **NOT READY** (scheduler pin predated #552; no producer or receiver).
+P0-C re-run (M-ASN-CI-211, after l9-repo-template #107 and l9-deploy #119 merged): **READY-WITH-CONDITIONS**.
+R1 (D3 #558 merged and the scheduler pin moved past it) gates any rollout; R2–R4 gate event-driven convergence.
+Live witness: l9-repo-template run 48920916582, `memory converged 3.4.8 -> 3.4.8` on Core 6d5e866.
+Defects fixed: D1 and D2 (this PR), D3 (#558, the contract writer re-serialized whole documents, which
+Cursor-Governance's Biome refused).
