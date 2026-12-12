@@ -2,7 +2,7 @@
 # Negative and SSRF cases, run for real against the engine (no mocks).
 # Usage: negatives.sh <core-checkout> <python>
 set -u
-CORE="$1"; PY="$2"; Q="$CORE/docs/qualification/deployed-readiness-2026-12-12/qualify.py"
+CORE="$1"; PY="$2"; Q="$CORE/tests/bindings/qualification/qualify.py"
 run() { # label, args...
   local label="$1"; shift
   printf '### %s\n$ qualify.py %s\n' "$label" "$*"

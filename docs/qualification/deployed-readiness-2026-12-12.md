@@ -12,9 +12,10 @@ was pushed to any consumer, and no pull request was opened outside this one.
 qualifies on every case that could be run here. The wiring around it is not live: conditions C1–C4
 (§6) block a rollout. Once they are met it becomes READY-WITH-CONDITIONS C5–C8.
 
-Evidence lives beside this file, in `deployed-readiness-2026-12-12/`: `qualify.py` (the harness),
-`negatives.sh`, `variants.sh`, and `evidence/00–05` (verbatim transcripts; `$QUAL` stands for the
-session scratch directory). Every claim below cites a transcript.
+Evidence: the transcripts are beside this file in `deployed-readiness-2026-12-12/evidence/00–05`
+(verbatim; `$QUAL` stands for the session scratch directory). The harness that produced them is test
+tooling, kept with the tests: `tests/bindings/qualification/qualify.py`, `negatives.sh` and
+`variants.sh`. Every claim below cites a transcript.
 
 ## 0. How it was run, and what this environment cannot do
 
@@ -77,7 +78,7 @@ release identity is unreadable (§0). The verdict therefore does not rest on it.
   and its siblings (evidence/05, all OK).
 * Run it live on any runner with GitHub API access (a GitHub-hosted runner has no proxy, so the
   native transport also works there):
-  `python3 docs/qualification/deployed-readiness-2026-12-12/qualify.py converge <fixture>`.
+  `python3 tests/bindings/qualification/qualify.py converge <fixture>`.
 
 ### 1.4 The `l9.deployed.v1` event path
 

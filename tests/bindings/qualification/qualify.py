@@ -17,13 +17,13 @@ read-back, field rewrite, branch, commit, push) is the engine's own code.
 
 Usage (from the Core checkout root):
 
-  python3 docs/qualification/deployed-readiness-2026-12-12/qualify.py \
+  python3 tests/bindings/qualification/qualify.py \
       [--transport engine|curl] plan <consumer> [--event <file>]
-  python3 docs/qualification/deployed-readiness-2026-12-12/qualify.py \
+  python3 tests/bindings/qualification/qualify.py \
       [--transport engine|curl] converge <consumer>
-  python3 docs/qualification/deployed-readiness-2026-12-12/qualify.py \
+  python3 tests/bindings/qualification/qualify.py \
       readiness <url> [--deadline S]
-  python3 docs/qualification/deployed-readiness-2026-12-12/qualify.py \
+  python3 tests/bindings/qualification/qualify.py \
       redirect <from-url> <to-url>
 """
 
@@ -52,11 +52,25 @@ def curl_fetch(url: str, deadline: float = readiness.TIMEOUT_SECONDS) -> bytes:
     with tempfile.NamedTemporaryFile() as body:
         result = subprocess.run(
             [
-                "curl", "-sS", "--proto", "=https", "--max-time", f"{deadline:g}",
-                "--max-filesize", str(readiness.MAX_BYTES), "-o", body.name,
-                "-w", "%{http_code}", "-H", "Accept: application/json", url,
+                "curl",
+                "-sS",
+                "--proto",
+                "=https",
+                "--max-time",
+                f"{deadline:g}",
+                "--max-filesize",
+                str(readiness.MAX_BYTES),
+                "-o",
+                body.name,
+                "-w",
+                "%{http_code}",
+                "-H",
+                "Accept: application/json",
+                url,
             ],
-            capture_output=True, text=True, check=False,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         if result.returncode != 0:
             raise readiness.ReadinessError(
@@ -64,15 +78,28 @@ def curl_fetch(url: str, deadline: float = readiness.TIMEOUT_SECONDS) -> bytes:
             )
         status = result.stdout.strip()
         if status != "200":
-            raise readiness.ReadinessError(f"GET {url} ended with HTTP {status}, not 200")
+            raise readiness.ReadinessError(
+                f"GET {url} ended with HTTP {status}, not 200"
+            )
         return pathlib.Path(body.name).read_bytes()
 
 
 def _git(cwd: pathlib.Path, *arguments: str) -> str:
     return subprocess.run(
-        ["git", "-c", "user.name=qualify", "-c", "user.email=qualify@invalid",
-         "-c", "commit.gpgsign=false", *arguments],
-        cwd=cwd, capture_output=True, text=True, check=True,
+        [
+            "git",
+            "-c",
+            "user.name=qualify",
+            "-c",
+            "user.email=qualify@invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *arguments,
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
 
 
@@ -95,15 +122,29 @@ def plan(consumer: pathlib.Path, event: pathlib.Path | None) -> int:
 def converge_fixture(consumer: pathlib.Path) -> int:
     """Converge a consumer for real against a local bare origin; no PR is opened."""
     origin = consumer.parent / f"{consumer.name}-origin.git"
-    _git(consumer.parent, "init", "--quiet", "--bare", "--initial-branch=main", str(origin))
+    _git(
+        consumer.parent,
+        "init",
+        "--quiet",
+        "--bare",
+        "--initial-branch=main",
+        str(origin),
+    )
     _git(consumer, "remote", "remove", "origin")
     _git(consumer, "remote", "add", "origin", str(origin))
     _git(consumer, "push", "--quiet", "origin", "HEAD:refs/heads/main")
     pulls: list[dict[str, object]] = []
 
     def record_pr(repository, token, branch, base, title, body):  # type: ignore[no-untyped-def]
-        pulls.append({"repository": repository, "branch": branch, "base": base,
-                      "title": title, "body": body})
+        pulls.append(
+            {
+                "repository": repository,
+                "branch": branch,
+                "base": base,
+                "title": title,
+                "body": body,
+            }
+        )
         return {"number": 0, "node_id": "RECORDED-NOT-OPENED"}
 
     merges: list[str] = []
@@ -112,11 +153,20 @@ def converge_fixture(consumer: pathlib.Path) -> int:
         mock.patch.object(converge, "_auto_merge", lambda *a: merges.append("called")),
     ):
         code = _run_main(
-            ["--workspace", str(consumer), "--token", "placeholder", "converge", "--json"],
+            [
+                "--workspace",
+                str(consumer),
+                "--token",
+                "placeholder",
+                "converge",
+                "--json",
+            ],
             "",
         )
     print(f"exit={code}")
-    print(f"pull_requests_recorded={len(pulls)} (none opened) auto_merge_calls={len(merges)}")
+    print(
+        f"pull_requests_recorded={len(pulls)} (none opened) auto_merge_calls={len(merges)}"
+    )
     for pull in pulls:
         print(json.dumps({k: v for k, v in pull.items() if k != "body"}))
         print("--- PR body ---")
@@ -129,8 +179,17 @@ def converge_fixture(consumer: pathlib.Path) -> int:
             print(f"--- diff main..{name} (stat) ---")
             print(_git(consumer, "diff", "--stat", f"main..{name}"))
             print(f"--- diff main..{name} (pins) ---")
-            print(_git(consumer, "diff", "-U0", f"main..{name}", "--",
-                       "ops/config/memory-binding.json", "pyproject.toml"))
+            print(
+                _git(
+                    consumer,
+                    "diff",
+                    "-U0",
+                    f"main..{name}",
+                    "--",
+                    "ops/config/memory-binding.json",
+                    "pyproject.toml",
+                )
+            )
             lock = _git(consumer, "diff", "-U2", f"main..{name}", "--", "uv.lock")
             print("--- uv.lock hunk for l9-graphite-memory ---")
             keep = False

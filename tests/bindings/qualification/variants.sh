@@ -4,7 +4,7 @@
 # Usage: variants.sh <core-checkout> <python> <cg-main> <workdir>
 set -u
 CORE="$1"; PY="$2"; CG="$3"; W="$4"
-Q="$CORE/docs/qualification/deployed-readiness-2026-12-12/qualify.py"
+Q="$CORE/tests/bindings/qualification/qualify.py"
 mkdir -p "$W"
 variant() { # name url field
   local d="$W/$1"; rm -rf "$d"; mkdir -p "$d/.l9" "$d/ops/config"
