@@ -1442,7 +1442,7 @@ def run(
 
     reads = 0
     pending = 0
-    unread: list[dict[str, Any]] = []
+    unread: list[Mapping[str, Any]] = []
     # Every repository is listed before any run is read, and the runs are read
     # oldest first across repositories (``_oldest_first``). The scan point is
     # global, so a budget spent on one repository's backlog while a later one
