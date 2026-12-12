@@ -67,16 +67,61 @@ make validate                                                           -> valid
 make change-policy                                                      -> rc=0
 ```
 
-### Tests: fix-first finding for the CTO
+### Tests: pin constants track the advance (CTO ANSWER CIR-A9)
 
-The pin tests pass on #560's head: 194 passed in a clean worktree at `0cce9ea2`.
-On this stack, 6 tests fail (192 passed):
+**R choice (CTO ANSWER CIR-A9):** R = `7662a65` is accepted. It contains #564 and
+is an ancestor of main, so it satisfies "7662a65 ⊆ R ⊆ main". It is also still
+the origin/main tip when this lane was published (re-fetched 2026-12-12).
+
+**Constants changed.** Each one asserts the pinned revision and moves only to R.
+No test logic, assertion shape or selection changed.
+
+| File:line | Old | New |
+|---|---|---|
+| `tests/workflows/test_analyze_semgrep_event_class.py:12` `GOVERNANCE_RESOLVER_PIN` | `6d5e866f089486830fe02807b999adb3737e8a03` | `7662a65c101f2ce43834e53ddc83e16c1f4bb658` |
+| `tests/workflows/test_org_repository_verification.py:20` `PIN` | `6d5e866f089486830fe02807b999adb3737e8a03` | `7662a65c101f2ce43834e53ddc83e16c1f4bb658` |
+| `tests/workflows/test_workflow_toolchain_pins.py:36` `LOCKED_SEMGREP_ACTION` | `6d5e866f089486830fe02807b999adb3737e8a03` | `7662a65c101f2ce43834e53ddc83e16c1f4bb658` |
+| `tests/workflows/test_phase_3_workflows.py:29` (`resolve-governance@` literal) | `def55c54ff4ba654c2ebea088dde71db0b5f7135` | `7662a65c101f2ce43834e53ddc83e16c1f4bb658` |
+| `tests/workflows/test_phase_4_workflows.py:108` (`retrieve-artifacts@` literal) | `c6f256a1c06dcb837b377d58b0247e2892a3ef0f` | `7662a65c101f2ce43834e53ddc83e16c1f4bb658` |
+
+**Two constants beyond the original three.**
+
+- **How they were found.** The first three were found by the targeted pin
+  tests. The last two surfaced only when the nearest test groups
+  (`tests/workflows`, `tests/tools`) ran.
+- **What they assert.** Each is a `uses: …/actions/<name>@<sha>` literal for a pin
+  this lane advanced. That is the same class CIR-A9 granted: "constants whose job
+  is to assert the pinned revision".
+- **Why they are in this PR.** They fail for no reason other than the pin
+  constant, so CIR-A9's blocker clause does not apply. They are flagged here for
+  the CTO's review.
+- **A pin off main.** The phase-3 literal asserted `def55c54`, which is not an
+  ancestor of main (see R above).
+
+**Before the constants changed** (stacked tree, pins advanced): 6 targeted
+failures (192 passed), then 3 more in the groups (1833 passed). On #560's head
+the same tests all pass: 194 targeted, and 11 for phase 3/4.
 
 ```text
 FAILED tests/workflows/test_analyze_semgrep_event_class.py::...::test_governance_resolver_pin_exports_the_identity_map_output
 FAILED tests/workflows/test_org_repository_verification.py::...::test_org_workflow_uses_immutable_core_action_pin
 SUBFAILED(workflow=analyze-semgrep.yml|central-semgrep.yml|nightly-sink.yml|promotion-canary.yml) tests/workflows/test_workflow_toolchain_pins.py::SemgrepInstallPathTests::test_every_semgrep_installing_workflow_uses_the_locked_action
 ```
+
+**After the constants changed:**
+
+```text
+targeted pin tests (5 files)            -> 194 passed, 259 subtests passed
+tests/workflows tests/tools (-n 4)      -> 1834 passed, 3 skipped, 1968 subtests passed
+advance_core_action_pins.py R --check   -> all Core action pins at R (each of the 9 workflows)
+promotion_canary.py render --check      -> matches org-ci.yml
+render_sdk_pins.py --check              -> every SDK revision mirror renders the default
+make validate                           -> PASS
+make change-policy                      -> rc=0
+full suite                              -> NOT RUN (gate)
+```
+
+Original finding (kept as history):
 
 - **Classification: test constants that encode the pin.** Each test hardcodes
   the revision it expects the workflows to pin:

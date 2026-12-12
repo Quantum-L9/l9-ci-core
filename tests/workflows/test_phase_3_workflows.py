@@ -26,7 +26,7 @@ class Phase3WorkflowTests(unittest.TestCase):
         )
         self.assertIn(
             "uses: Quantum-L9/l9-ci-core/.github/actions/"
-            "resolve-governance@def55c54ff4ba654c2ebea088dde71db0b5f7135",
+            "resolve-governance@7662a65c101f2ce43834e53ddc83e16c1f4bb658",
             text,
         )
         self.assertIn(
