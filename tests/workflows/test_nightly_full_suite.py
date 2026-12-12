@@ -252,7 +252,9 @@ class VerificationVenvTests(unittest.TestCase):
         self.assertEqual(lock["python"], str(step["with"]["python-version"]))
 
     def test_the_venv_step_is_org_ci_s_step_without_its_lean_gate(self) -> None:
-        org = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["analyze"]["steps"]
+        org = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["analyze"][
+            "steps"
+        ]
         [org_python] = [s for s in org if s.get("id") == "verification_python"]
         [org_venv] = [s for s in org if s.get("id") == "verification_venv"]
         python, venv = self.steps[self.python], self.steps[self.venv]
