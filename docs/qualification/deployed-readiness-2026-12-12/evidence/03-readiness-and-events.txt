@@ -226,4 +226,3 @@ $ qualify.py --transport curl plan $QUAL/cg-main --event $QUAL/variants/events/b
 event: {"action":"l9.deployed.v1","client_payload":{"source_kind":"deployed","repository":"Quantum-L9/l9-graphiti-memory","version":"3.4.8","tag":"v3.4.8","image_digest":"sha256:abc","environment":"production"}}
 bindings: client_payload.image_digest is 'sha256:abc'
 exit=1
-
