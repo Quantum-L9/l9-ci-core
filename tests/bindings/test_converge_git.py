@@ -112,7 +112,6 @@ path.write_text("\\n".join(out) + "\\n")
 
 STALE = """\
 import pathlib
-import socket
 
 # A refresh that runs, exits 0, and leaves the lock on the wrong release.
 path = pathlib.Path("uv.lock")
@@ -1210,7 +1209,6 @@ lock.write_text("\\n".join(out) + "\\n")
 
 COUPLED_STALE = """\
 import pathlib
-import socket
 
 pathlib.Path("uv.lock").write_text(
     'version = 1\\n\\n[[package]]\\nname = "l9-graphite-memory"\\nversion = "1.0.0"\\n'
@@ -1739,6 +1737,15 @@ class ReadinessHardeningTests(unittest.TestCase):
             "loopback v6": ("::1", "loopback"),
             "unspecified": ("0.0.0.0", "unspecified"),
             "v4-mapped loopback": ("::ffff:127.0.0.1", "loopback"),
+            "CGNAT low": ("100.64.0.1", "carrier-grade NAT"),
+            "CGNAT high": ("100.127.255.254", "carrier-grade NAT"),
+            "NAT64 well-known": ("64:ff9b::7f00:1", "NAT64"),
+            "NAT64 local-use": ("64:ff9b:1::a00:1", "NAT64"),
+            "link-local v6": ("fe80::1", "link-local"),
+            "unique-local fc00": ("fc00::1", "private"),
+            "unique-local fd00": ("fd12:3456::1", "private"),
+            "multicast v4": ("224.0.0.1", "multicast"),
+            "multicast v6": ("ff02::1", "multicast"),
         }
         for name, (address, reason) in cases.items():
             with self.subTest(case=name):
@@ -1763,6 +1770,46 @@ class ReadinessHardeningTests(unittest.TestCase):
     def test_a_public_host_passes_the_check(self) -> None:
         with _resolves_to(PUBLIC_ADDRESS):
             converge.readiness.check_host(READYZ)
+
+    def test_addresses_just_outside_the_translated_ranges_are_public(self) -> None:
+        for address in ("100.63.255.254", "100.128.0.1", "2606:4700::1111"):
+            with self.subTest(address=address):
+                with _resolves_to(address):
+                    converge.readiness.check_host(READYZ)
+
+    def test_a_redirect_never_echoes_its_location(self) -> None:
+        handler = converge.readiness._HttpsOnlyRedirect()
+        request = urllib.request.Request(READYZ)
+        cases = (
+            ("http://leak-4d2e.example/readyz", PUBLIC_ADDRESS, "off HTTPS"),
+            ("https://leak-4d2e.example/readyz", "10.0.0.5", "private"),
+            ("https://leak-4d2e.example/readyz", "100.64.0.9", "carrier-grade"),
+        )
+        for target, address, reason in cases:
+            with self.subTest(target=target, address=address):
+                with _resolves_to(address):
+                    with self.assertRaises(converge.readiness.ReadinessError) as caught:
+                        handler.redirect_request(
+                            request, None, 302, "Found", {}, target
+                        )
+                text = str(caught.exception)
+                self.assertIn(reason, text)
+                self.assertNotIn("leak-4d2e", text)
+                self.assertNotIn(address, text)
+
+    def test_an_unresolvable_redirect_target_is_not_echoed(self) -> None:
+        handler = converge.readiness._HttpsOnlyRedirect()
+        request = urllib.request.Request(READYZ)
+        target = "https://leak-91aa.example/readyz"
+        with mock.patch.object(
+            converge.readiness.socket,
+            "getaddrinfo",
+            side_effect=socket.gaierror("leak-91aa: unknown"),
+        ):
+            with self.assertRaises(converge.readiness.ReadinessError) as caught:
+                handler.redirect_request(request, None, 302, "Found", {}, target)
+        self.assertIn("does not resolve", str(caught.exception))
+        self.assertNotIn("leak-91aa", str(caught.exception))
 
     def test_a_redirect_to_a_non_public_host_is_refused(self) -> None:
         handler = converge.readiness._HttpsOnlyRedirect()

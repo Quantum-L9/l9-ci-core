@@ -9,8 +9,9 @@ directly:
 * HTTPS only, before and after any redirect — a downgrade is refused, not
   followed;
 * public addresses only: a host that resolves to a private, loopback,
-  link-local, unspecified, multicast or reserved address is refused, for the
-  first URL and every redirect target, and the address actually connected to
+  link-local, unspecified, multicast, reserved, carrier-grade NAT or NAT64
+  address is refused, for the first URL and every redirect target (whose
+  ``Location`` value is never echoed), and the address actually connected to
   is checked again, so a name that re-resolves between the check and the
   connect cannot reach an internal service;
 * bounded: one deadline covers resolution, connect, every redirect and the
@@ -57,6 +58,17 @@ class ReadinessError(Exception):
     """The deployed version could not be established, so nothing may move."""
 
 
+_TRANSLATED_NETWORKS = (
+    # Carrier-grade NAT shared space (RFC 6598): not global, yet Python does
+    # not flag it private.
+    ("carrier-grade NAT", ipaddress.ip_network("100.64.0.0/10")),
+    # NAT64 prefixes (RFC 6052, RFC 8215): an IPv6 address here is a
+    # translated IPv4 address, possibly an internal one.
+    ("NAT64", ipaddress.ip_network("64:ff9b::/96")),
+    ("NAT64", ipaddress.ip_network("64:ff9b:1::/48")),
+)
+
+
 def _forbidden(address: str) -> str | None:
     """Why an address may not be contacted, or ``None`` when it is public."""
     try:
@@ -65,6 +77,9 @@ def _forbidden(address: str) -> str | None:
         return "is not an IP address"
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    for reason, network in _TRANSLATED_NETWORKS:
+        if ip.version == network.version and ip in network:
+            return f"is a {reason} address"
     for reason, flagged in (
         ("loopback", ip.is_loopback),
         ("link-local", ip.is_link_local),
@@ -78,22 +93,33 @@ def _forbidden(address: str) -> str | None:
     return None
 
 
-def check_host(url: str) -> None:
-    """Refuse a URL whose host is, or resolves to, a non-public address."""
+def check_host(url: str, shown: str | None = None) -> None:
+    """Refuse a URL whose host is, or resolves to, a non-public address.
+
+    ``shown`` replaces the URL, its host and the resolved address in error
+    text. A redirect target comes from the endpoint's ``Location`` header, so
+    the redirect check passes it and the error never repeats the endpoint's
+    output.
+    """
     host = urllib.parse.urlsplit(url).hostname
     if not host:
-        raise ReadinessError(f"{url} names no host")
+        raise ReadinessError(f"{shown or url} names no host")
     try:
         infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as error:
+        if shown is not None:
+            raise ReadinessError(f"{shown} does not resolve") from error
         raise ReadinessError(f"{url}: {host} does not resolve ({error})") from error
     if not infos:
-        raise ReadinessError(f"{url}: {host} does not resolve")
+        raise ReadinessError(f"{shown or url} does not resolve")
     for info in infos:
         address = str(info[4][0])
         reason = _forbidden(address)
-        if reason is not None:
-            raise ReadinessError(f"{url}: {host} resolves to {address}, which {reason}")
+        if reason is None:
+            continue
+        if shown is not None:
+            raise ReadinessError(f"{shown} resolves to an address that {reason}")
+        raise ReadinessError(f"{url}: {host} resolves to {address}, which {reason}")
 
 
 class _PublicHTTPSConnection(http.client.HTTPSConnection):
@@ -115,9 +141,11 @@ class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
 
 class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # The target is the endpoint's Location value: checked, never echoed.
+        shown = f"the redirect target of {req.full_url}"
         if not newurl.startswith("https://"):
-            raise ReadinessError(f"{req.full_url} redirected off HTTPS to {newurl}")
-        check_host(newurl)
+            raise ReadinessError(f"{req.full_url} redirected off HTTPS")
+        check_host(newurl, shown=shown)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
