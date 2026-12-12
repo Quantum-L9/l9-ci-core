@@ -150,6 +150,27 @@ The "Analyze steps digest" in `nightly-sink.yml` is derived from the analyze
 steps, which hold the advanced pins. Running `tools/render_sdk_pins.py`
 regenerated it, and that test now passes.
 
+### CI repair: canary base leg (Promotion canary, run 48944823792)
+
+The first push failed `Promotion canary (Core)`:
+
+```text
+FAIL the pull request changes the analyze steps, but its embedded base leg is not the base tip's:
+... run `python3 tools/promotion_canary.py render --base origin/<base>`
+```
+
+- **Cause.** The canary embeds a base leg rendered from the pull request's
+  base. This PR's base is #560's branch, not main. It had been rendered from
+  `origin/main`.
+- **Fix.** Re-rendered with
+  `render --base origin/agent/claude-code/CIA-CORE-SDK-PIN-2.1.1-step2`
+  (`0cce9ea2`). The head legs pin R (17 pins) and the base legs pin #560's
+  `6d5e866` (17 pins). `render --check` passes against that base.
+- **After the fix.** `tests/workflows` and `tests/tools`: 1834 passed.
+  `make validate`: PASS.
+- **When #560 merges, re-render.** Once #560 merges and this PR's base becomes
+  main, the base leg must be re-rendered from `origin/main`.
+
 ## Lessons (recorded here, not in memory, per operator directive 2026-12-12)
 
 - A "pin lines only" advance still has generated consequences:
