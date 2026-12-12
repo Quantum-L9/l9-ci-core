@@ -108,6 +108,66 @@
       "branch": "main",
       "private": false,
       "canary": false
+    },
+    {
+      "repository": "Quantum-L9/Quantum-Website-Cursor",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/SEO-Bot",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/Website-Bot",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-cognitive-runtime",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-constellation-ingest",
+      "branch": "main",
+      "private": true,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-graphiti-memory",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-observability-core",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/l9-pr-repair",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/Gate_SDK",
+      "branch": "main",
+      "private": false,
+      "canary": false
+    },
+    {
+      "repository": "Quantum-L9/Constellation.Gate",
+      "branch": "main",
+      "private": true,
+      "canary": false
     }
   ]
 }
