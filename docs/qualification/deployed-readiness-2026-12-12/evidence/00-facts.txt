@@ -1,0 +1,68 @@
+date: 2026-12-12T02:23:19Z
+$ gh api repos/Quantum-L9/Cursor-Governance/contents/.l9/bindings.yaml (version_source block)
+    version_source:
+      kind: deployed-readiness
+      url: https://memory.quantumaipartners.com/readyz
+      field: package_version
+      environment: production
+    proof: .github/workflows/memory-cross-repo.yml
+
+$ CG main memory pin (ops/config/memory-binding.json, uv.lock)
+CG main b04578ee160d246aade8a3e4157fa23c3e55affd
+{"expected_package_version":"3.4.8","source_ref":"493cd2903fc1567eb93fe136523cde82ffd19245","memory_tag":"v3.4.8"}
+538:    { name = "l9-graphite-memory", specifier = "==3.4.8" },
+539:    { name = "l9-graphite-memory", extras = ["postgres"], specifier = "==3.4.8" },
+
+$ curl -sS https://memory.quantumaipartners.com/readyz | jq .package_version
+{"package_version":"3.4.8","status":"complete","checked_at":"2026-12-12T02:23:20.492028+00:00"}
+
+$ git ls-remote --tags https://github.com/Quantum-L9/l9-graphiti-memory.git "refs/tags/v3.4.*"
+ad20e71ae73939526841d6f8f0d821138424bbe7	refs/tags/v3.4.0
+22935d08cb1a242092d0a2d91abf766e9db786dd	refs/tags/v3.4.0^{}
+5a7d080abba7f41e977a9a205bb1f3e5a473a843	refs/tags/v3.4.1
+87480b103d0250eec583d3f4e258ea9027e4a4ca	refs/tags/v3.4.1^{}
+ea94f73d5859c4eac2bab0a9b8bad0c4a6e3d406	refs/tags/v3.4.2
+5261444cba0ece290af3c4fcec2c2988cb782694	refs/tags/v3.4.2^{}
+641fb067b9153ce6092954d18cd4eb9d497610f3	refs/tags/v3.4.3
+98536f3055aa8801671b41d37ce990124517685d	refs/tags/v3.4.3^{}
+988e86b23e15741b4f77bed3c0d8c3bbd6f7062c	refs/tags/v3.4.4
+a22418a38c956f6cbdf1cfe3f088b676d3a67a55	refs/tags/v3.4.4^{}
+b53e0137e3e637233409714e033dcf1c2e21d19e	refs/tags/v3.4.5
+e2784039bdd65c998af249dea46c3f91cd7ee08f	refs/tags/v3.4.5^{}
+2125a8b7ea7d80811ec3b58695cef64183368c08	refs/tags/v3.4.6
+69862f2c40b4a29877d805a634173545bec38ea0	refs/tags/v3.4.6^{}
+158415b42f8737a9691b76e677228dc0ebe786fa	refs/tags/v3.4.7
+f7e3df4fdf0b1b02b550d07cfec3fa0eac9b0347	refs/tags/v3.4.7^{}
+3c4f30633c81c5ef97ffa0301db180c55d7d48ac	refs/tags/v3.4.8
+493cd2903fc1567eb93fe136523cde82ffd19245	refs/tags/v3.4.8^{}
+
+$ grep binding-converge pin in Quantum-L9/l9-repo-template .github/workflows/binding-schedule.yml
+l9-repo-template 6d24b21d60cc7ced90fc6775ecb400ab53a91048
+26:    - cron: "41 6 * * *"
+52:    uses: Quantum-L9/l9-ci-core/.github/workflows/binding-converge.yml@00762ed378ba24fbf9f20a97b2c8d3d2049320db
+54:      core-ref: 00762ed378ba24fbf9f20a97b2c8d3d2049320db
+
+$ git merge-base --is-ancestor 5158319 (#552) 00762ed (scheduler pin)
+no: the pinned Core predates #552
+
+$ (Core @00762ed) python3 -m tools.l9_bindings --workspace <CG main> validate
+bindings: bindings[0]: names unknown key(s) ['version_source']
+exit=1
+
+$ gh api repos/Quantum-L9/l9-repo-template/actions/workflows/binding-schedule.yml/runs?per_page=3
+48862070616 workflow_dispatch success 2026-12-11T19:48:22Z
+48860699490 workflow_dispatch success 2026-12-11T19:40:31Z
+48859364465 workflow_dispatch failure 2026-12-11T19:33:01Z
+
+$ grep -rIn "l9.deployed" Quantum-L9/l9-deploy@main
+l9-deploy main a172518f955b6013778077c0eacef51269e54e19
+matches=0
+
+$ l9-deploy PR #119 (L-D producer)
+#119 open merged=false head=1d6ac80fbafe3c7409ffd239c2b69f532889e61d feat(deploy): announce verified deploys as l9.deployed.v1 (CIA-DEPLOY-DEPLOYED-EVENT)
+
+$ grep binding-converge.yml for an event input
+0
+
+$ curl https://api.github.com/repos/Quantum-L9/l9-graphiti-memory/releases/tags/v3.4.8 (this sandbox)
+HTTP 403

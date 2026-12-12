@@ -1,0 +1,70 @@
+date: 2026-12-12T02:23:49Z  base: 39f4fd5 + this lane's working tree
+$ python -m unittest -v (deployed-readiness test classes)
+test_a_200_is_read (tests.bindings.test_converge_git.ReadinessHardeningTests.test_a_200_is_read) ... ok
+test_a_non_200_final_status_is_refused (tests.bindings.test_converge_git.ReadinessHardeningTests.test_a_non_200_final_status_is_refused) ... ok
+test_a_public_host_passes_the_check (tests.bindings.test_converge_git.ReadinessHardeningTests.test_a_public_host_passes_the_check) ... ok
+test_a_read_through_a_proxy_names_the_proxy_not_the_host (tests.bindings.test_converge_git.ReadinessHardeningTests.test_a_read_through_a_proxy_names_the_proxy_not_the_host)
+Qualification 2026-12-12 (D1): a tunnelled read named the proxy as the host. ... ok
+test_a_redirect_never_echoes_its_location (tests.bindings.test_converge_git.ReadinessHardeningTests.test_a_redirect_never_echoes_its_location) ... ok
+test_a_redirect_to_a_non_public_host_is_refused (tests.bindings.test_converge_git.ReadinessHardeningTests.test_a_redirect_to_a_non_public_host_is_refused) ... ok
+test_addresses_just_outside_the_translated_ranges_are_public (tests.bindings.test_converge_git.ReadinessHardeningTests.test_addresses_just_outside_the_translated_ranges_are_public) ... ok
+test_an_unresolvable_redirect_target_is_not_echoed (tests.bindings.test_converge_git.ReadinessHardeningTests.test_an_unresolvable_redirect_target_is_not_echoed) ... ok
+test_errors_name_the_field_never_its_value_or_the_body (tests.bindings.test_converge_git.ReadinessHardeningTests.test_errors_name_the_field_never_its_value_or_the_body) ... ok
+test_hosts_resolving_to_non_public_addresses_are_refused (tests.bindings.test_converge_git.ReadinessHardeningTests.test_hosts_resolving_to_non_public_addresses_are_refused) ... ok
+test_one_deadline_bounds_the_whole_request (tests.bindings.test_converge_git.ReadinessHardeningTests.test_one_deadline_bounds_the_whole_request) ... ok
+test_one_non_public_answer_among_public_ones_is_refused (tests.bindings.test_converge_git.ReadinessHardeningTests.test_one_non_public_answer_among_public_ones_is_refused) ... ok
+test_reasons_read_as_english (tests.bindings.test_converge_git.ReadinessHardeningTests.test_reasons_read_as_english)
+Qualification 2026-12-12 (D2): "a unspecified address". ... ok
+test_the_connected_peer_is_checked_again (tests.bindings.test_converge_git.ReadinessHardeningTests.test_the_connected_peer_is_checked_again) ... ok
+test_a_body_that_is_not_json_is_refused (tests.bindings.test_converge_git.ReadinessTests.test_a_body_that_is_not_json_is_refused) ... ok
+test_a_nested_field_is_read_by_its_dotted_path (tests.bindings.test_converge_git.ReadinessTests.test_a_nested_field_is_read_by_its_dotted_path) ... ok
+test_a_redirect_off_https_is_refused (tests.bindings.test_converge_git.ReadinessTests.test_a_redirect_off_https_is_refused) ... ok
+test_an_oversized_body_is_refused_and_no_token_is_sent (tests.bindings.test_converge_git.ReadinessTests.test_an_oversized_body_is_refused_and_no_token_is_sent) ... ok
+test_missing_non_string_and_non_version_fields_are_refused (tests.bindings.test_converge_git.ReadinessTests.test_missing_non_string_and_non_version_fields_are_refused) ... ok
+test_plain_http_is_refused_before_any_request (tests.bindings.test_converge_git.ReadinessTests.test_plain_http_is_refused_before_any_request) ... ok
+test_the_field_is_read_from_the_readiness_json (tests.bindings.test_converge_git.ReadinessTests.test_the_field_is_read_from_the_readiness_json) ... ok
+test_transport_and_http_failures_are_readiness_errors (tests.bindings.test_converge_git.ReadinessTests.test_transport_and_http_failures_are_readiness_errors) ... ok
+test_a_tag_that_is_not_the_version_is_refused (tests.bindings.test_converge_git.DeployedEventTests.test_a_tag_that_is_not_the_version_is_refused) ... ok
+test_invalid_events_fail_the_schema_and_the_parser (tests.bindings.test_converge_git.DeployedEventTests.test_invalid_events_fail_the_schema_and_the_parser) ... ok
+test_sample_producer_payloads_agree_with_the_parser (tests.bindings.test_converge_git.DeployedEventTests.test_sample_producer_payloads_agree_with_the_parser)
+Every sample a sender could emit: schema and parser give one verdict. ... ok
+test_selection_honours_the_declared_environment (tests.bindings.test_converge_git.DeployedEventTests.test_selection_honours_the_declared_environment) ... ok
+test_the_contract_example_passes_the_schema_and_the_parser (tests.bindings.test_converge_git.DeployedEventTests.test_the_contract_example_passes_the_schema_and_the_parser) ... ok
+test_the_event_is_read_from_a_bounded_stream (tests.bindings.test_converge_git.DeployedEventTests.test_the_event_is_read_from_a_bounded_stream) ... ok
+test_the_parser_and_the_schema_name_the_same_payload_fields (tests.bindings.test_converge_git.DeployedEventTests.test_the_parser_and_the_schema_name_the_same_payload_fields)
+Qualification 2026-12-12: producer and consumer agree field for field. ... ok
+test_the_webhook_form_is_accepted (tests.bindings.test_converge_git.DeployedEventTests.test_the_webhook_form_is_accepted) ... ok
+test_a_blocked_verdict_never_echoes_the_readiness_value (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_a_blocked_verdict_never_echoes_the_readiness_value) ... ok
+test_a_consumer_already_on_the_deployed_release_is_converged (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_a_consumer_already_on_the_deployed_release_is_converged) ... ok
+test_a_deployed_version_with_no_published_release_blocks (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_a_deployed_version_with_no_published_release_blocks) ... ok
+test_a_missing_or_invalid_field_blocks_with_no_pull_request (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_a_missing_or_invalid_field_blocks_with_no_pull_request) ... ok
+test_a_rollback_on_the_deployment_is_followed_down (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_a_rollback_on_the_deployment_is_followed_down)
+Operator ruling 2026-12-11: what is deployed is what is used, down too. ... ok
+test_an_event_for_another_repository_selects_nothing (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_an_event_for_another_repository_selects_nothing) ... ok
+test_an_event_matching_readiness_converges_that_binding (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_an_event_matching_readiness_converges_that_binding) ... ok
+test_an_event_mismatch_does_not_echo_the_readiness_value (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_an_event_mismatch_does_not_echo_the_readiness_value) ... ok
+test_an_event_readiness_contradicts_blocks (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_an_event_readiness_contradicts_blocks) ... ok
+test_an_unreachable_readiness_endpoint_blocks_with_no_pull_request (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_an_unreachable_readiness_endpoint_blocks_with_no_pull_request) ... ok
+test_the_existing_coupled_path_moves_every_carrier_to_the_deployed_release (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_the_existing_coupled_path_moves_every_carrier_to_the_deployed_release) ... ok
+test_the_target_is_the_deployed_version_not_the_newest_release (tests.bindings.test_converge_git.FollowDeployedConvergeTests.test_the_target_is_the_deployed_version_not_the_newest_release) ... ok
+test_an_event_selecting_nothing_says_so_and_exits_zero (tests.bindings.test_converge_git.FollowDeployedCliTests.test_an_event_selecting_nothing_says_so_and_exits_zero) ... ok
+test_an_invalid_event_exits_one (tests.bindings.test_converge_git.FollowDeployedCliTests.test_an_invalid_event_exits_one) ... ok
+test_plan_with_an_event_reports_drift_to_the_deployed_version (tests.bindings.test_converge_git.FollowDeployedCliTests.test_plan_with_an_event_reports_drift_to_the_deployed_version) ... ok
+test_the_event_flag_takes_no_path (tests.bindings.test_converge_git.FollowDeployedCliTests.test_the_event_flag_takes_no_path) ... ok
+test_a_deployed_binding_refuses_a_version_source (tests.bindings.test_converge_git.VersionSourceModelTests.test_a_deployed_binding_refuses_a_version_source) ... ok
+test_absent_is_none_and_the_declaration_is_unchanged (tests.bindings.test_converge_git.VersionSourceModelTests.test_absent_is_none_and_the_declaration_is_unchanged) ... ok
+test_invalid_sources_fail_the_schema_and_the_loader (tests.bindings.test_converge_git.VersionSourceModelTests.test_invalid_sources_fail_the_schema_and_the_loader) ... ok
+test_library_and_contract_bindings_accept_a_deployed_readiness_source (tests.bindings.test_converge_git.VersionSourceModelTests.test_library_and_contract_bindings_accept_a_deployed_readiness_source) ... ok
+test_a_lightweight_tag_has_no_separate_object (tests.bindings.test_converge_git.ReleaseAtTests.test_a_lightweight_tag_has_no_separate_object) ... ok
+test_an_absent_or_off_channel_version_is_none (tests.bindings.test_converge_git.ReleaseAtTests.test_an_absent_or_off_channel_version_is_none) ... ok
+test_the_exact_release_resolves_to_its_peeled_commit (tests.bindings.test_converge_git.ReleaseAtTests.test_the_exact_release_resolves_to_its_peeled_commit) ... ok
+
+----------------------------------------------------------------------
+Ran 53 tests in 1.743s
+
+OK
+
+$ python -m unittest tests.bindings.test_converge_git tests.bindings.test_units tests.workflows.test_binding_converge_cli_args
+Ran 180 tests in 4.240s
+
+OK
