@@ -40,11 +40,15 @@ restored after the phase.
 
 Standard library only, run as `python3 -I`, importing nothing from Core (like
 `tools/pr_expense_guard.py`). The change is `git diff --name-only
---no-renames base...HEAD`: the base is the event payload's
-`pull_request.base.sha`, HEAD is the checked-out revision (GitHub's merge
-commit, whose first parent is the base, so the three-dot diff is exactly the
-change even in org-ci's two-commit checkout). Renames are split so a deleted
-module's importers are still found.
+--no-renames base...HEAD`: HEAD is the checked-out revision (GitHub's merge
+commit), and the base is that merge commit's first parent when HEAD has exactly
+two parents and the second is the payload's `pull_request.head.sha`, so the
+three-dot diff is exactly the change even in org-ci's two-commit checkout.
+Otherwise the base is the event payload's `pull_request.base.sha`, which can be
+behind the merge commit's first parent; its diff is then a superset that
+includes the base branch's own newer commits (L26-TEST-SELECT D1). A payload
+with no base is still the full phase. Renames are split so a deleted module's
+importers are still found.
 
 A tracked `test_*.py` / `*_test.py` is selected when:
 

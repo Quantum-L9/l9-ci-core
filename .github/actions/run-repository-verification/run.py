@@ -1225,12 +1225,74 @@ def merge_group_base(environ: MutableMapping[str, str]) -> str:
     return sha
 
 
-def scope_base(event: str, environ: MutableMapping[str, str]) -> str:
-    """The base revision the scope diffs against, for a scoped event."""
+def pull_request_head(environ: MutableMapping[str, str]) -> str:
+    """The pull request's head revision from the event payload, or ``""``."""
+
+    try:
+        payload = json.loads(
+            Path(environ.get("GITHUB_EVENT_PATH", "")).read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return ""
+    request = payload.get("pull_request") if isinstance(payload, dict) else None
+    head = (request or {}).get("head") if isinstance(request, dict) else None
+    sha = head.get("sha") if isinstance(head, dict) else None
+    return sha if isinstance(sha, str) and _FULL_SHA.match(sha) else ""
+
+
+def merge_commit_base(workspace: Path, head: str) -> str:
+    """The first parent of the checked-out merge commit, or ``""``.
+
+    On a ``pull_request`` the workspace HEAD is GitHub's merge commit of the
+    pull request's head into the base branch tip as it stood when the merge
+    was built. That tip is HEAD's first parent, and it can be ahead of the
+    payload's ``pull_request.base.sha`` (L26-TEST-SELECT D1: Cursor-Governance
+    #1926 diffed from a base 22 commits behind and ran the whole suite for two
+    documentation files). The first parent is returned only when HEAD has
+    exactly two parents and the second is ``head``; anything else is ``""``
+    and the caller keeps the payload base, whose diff is a superset.
+    """
+
+    if not _FULL_SHA.match(head):
+        return ""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(workspace), "rev-list", "--parents", "-n", "1", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if completed.returncode != 0:
+        return ""
+    shas = completed.stdout.split()
+    if len(shas) != 3 or not all(_FULL_SHA.match(sha) for sha in shas):
+        return ""
+    _commit, first, second = shas
+    return first if second == head else ""
+
+
+def scope_base(
+    event: str, environ: MutableMapping[str, str], workspace: Path | None = None
+) -> str:
+    """The base revision the scope diffs against, for a scoped event.
+
+    A pull request diffs from its merge commit's first parent when the
+    checkout is that merge commit (:func:`merge_commit_base`), otherwise from
+    the payload's base. The payload base is read first either way, so a
+    payload without one is still the full phase.
+    """
 
     if event == "merge_group":
         return merge_group_base(environ)
-    return pull_request_base(environ)
+    base = pull_request_base(environ)
+    if workspace is not None:
+        merged = merge_commit_base(workspace, pull_request_head(environ))
+        if merged:
+            return merged
+    return base
 
 
 #: Where org-ci's "Judge pull-request test expense" step, earlier in the same
@@ -1373,7 +1435,7 @@ def plan_test_scope(
         if mode == "off":
             record["reason"] = "scope off for this repository"
             return "full", ""
-        decision = compute_test_scope(workspace, scope_base(event, environ))
+        decision = compute_test_scope(workspace, scope_base(event, environ, workspace))
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
         record["reason"] = f"scope unavailable: {error}"

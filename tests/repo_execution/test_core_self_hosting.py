@@ -81,6 +81,7 @@ REPO_TEST_MODULES = (
     "tests/tools/test_pr_test_scope.py",
     "tests/tools/test_pr_test_scope_collection.py",
     "tests/actions/test_repository_verification_test_scope.py",
+    "tests/actions/test_repository_verification_pr_merge_base.py",
     "tests/actions/test_f001_selection_catalog_omission.py",
     "tests/actions/test_repository_verification_receipt_report.py",
     "tests/actions/test_repository_verification_unittest_report.py",
