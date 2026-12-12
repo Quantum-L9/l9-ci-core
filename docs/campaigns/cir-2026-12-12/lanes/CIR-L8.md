@@ -122,6 +122,21 @@ version and missing setup-python output.
   in `Makefile`, which is outside this brief's write paths (`.l9/repo-workflow.json`
   only). That is raised as a CTO-QUESTION. No change is made to l9-node-template
   in this PR.
+- **CTO ruling (CIR-A19): no widening.** CIR-L8 does not touch
+  l9-node-template. The CTO opens that work as a separate lane once CIR-L8 is
+  published.
+- **File evidence at `l9-node-template@5c2d93a`:**
+  - `ls -a` shows no `.l9/` directory.
+  - `Makefile:26` `setup:` (`uv sync --locked` plus `pre-commit install`) and
+    `Makefile:54` `test:` are the only make-v2 phase targets present.
+  - `.PHONY` (L10-16) lists no `validate`, `check` or `test-fast`.
+- **Was required mode the right selection?** Yes. The verification action
+  derives the mode from `contract-policy.json` `required_repositories`
+  (registry projection, AGENTS.md §17), and `:41` lists the repository. Run as
+  required, the action correctly reports "required mode and
+  .l9/repo-workflow.json absent". The planner did not mis-select. Turning the
+  failure into an "unresolved" report would relax required mode for a
+  registry-required repository.
 
 ## Runs
 
@@ -132,6 +147,35 @@ make validate                                           -> validate: PASS, core-
 l9-state collection in an isolated venv                 -> 56 tests collected, 0 errors
 full suite                                              -> NOT RUN (gate)
 ```
+
+## Publication incident: a false STOP LOOPING latch
+
+1. **What happened.** The first `PR_REMEDIATE=1 make pr` was piped into
+   `grep | head -12`. Once `head` exited, `make pr` was killed by SIGPIPE
+   partway through Core's `make test` phase.
+2. **The receipt it left.** The gate's exit handler wrote
+   `.l9/pr/gate-failure.json` (head `bd99ae64`, `failure_class: pytest`). Its
+   `failed_nodes` were fixture strings that passing Core tests print on
+   purpose: `tests/test_x.py::test_y`, `tests/slow/test_slow.py::test_value_is_one`,
+   `test_suite.py::test_fails`, `(errors=1)`, `(failures=1)`, `(failures=3,`.
+3. **The tree was green.** Core's PR unittest set passed when run directly
+   (1907 tests, OK), and so did every test directory under pytest (3,322).
+4. **The latch.** The next `make pr` refused: "FAIL receipt matches unchanged
+   state" (`ops/scripts/pr_gate_failure.py:291-296`).
+5. **Deletion approved, then denied.** The CTO approved deleting exactly that
+   receipt (CIR-A19). The session's permission classifier denied the
+   deletion, and it was not worked around. The receipt still exists. Whether
+   the gate may be rerun past it is the operator's decision.
+6. **The deviation.** The first publish ran `make pr` through `head`. That
+   should not have happened, and `make pr` must never be piped into `head` or
+   `tail` again.
+
+**Gate finding (for the governance owners, not fixed here):**
+`ops/scripts/run_pr_gate.sh` writes a STOP LOOPING receipt for a run that a
+signal killed, as if it were a red tree. `ops/scripts/pr_gate_failure.py`'s
+node parser also counts printed fixture node ids (unittest `FAIL:` lines and
+`FAILED path::name` text inside a passing test's output) as failed nodes. The
+gate's `recheck_command` is therefore not runnable.
 
 ## Lessons (recorded here, not in memory, per operator directive 2026-12-12)
 
