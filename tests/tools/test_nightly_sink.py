@@ -1617,11 +1617,133 @@ class PlanTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(0, sink.main(["plan"]))
-            line = output.read_text(encoding="utf-8")
+            line, unresolved = output.read_text(encoding="utf-8").splitlines()
         self.assertTrue(line.startswith("matrix="))
+        self.assertEqual("unresolved=", unresolved)
         self.assertEqual(
             "Cursor-Governance", json.loads(line[7:])["include"][0]["name"]
         )
+
+    def _plan_two(self, failing: set[str]) -> tuple[int, dict[str, str], str]:
+        """Run ``plan`` over two declared repositories, ``failing`` unresolvable."""
+        pc = sink._canary()
+
+        def resolve(entry: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+            if entry["repository"] in failing:
+                raise pc.CanaryError(
+                    f"cannot resolve {entry['repository']}@main: git ls-remote "
+                    "exited 128: remote: Repository not found."
+                )
+            return self.resolved(entry, env)
+
+        base = {"branch": "main", "private": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._declared(
+                tmp,
+                [
+                    {**base, "repository": "Quantum-L9/a"},
+                    {**base, "repository": "Quantum-L9/b"},
+                ],
+            )
+            output = Path(tmp) / "out"
+            err = io.StringIO()
+            with (
+                mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}),
+                mock.patch.object(sink, "ROOT", root),
+                mock.patch.object(pc, "resolve", resolve),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(err),
+            ):
+                code = sink.main(["plan"])
+            outputs = {}
+            if output.exists():
+                for line in output.read_text(encoding="utf-8").splitlines():
+                    key, _, value = line.partition("=")
+                    outputs[key] = value
+        return code, outputs, err.getvalue()
+
+    def test_one_unresolvable_repository_does_not_stop_the_others(self) -> None:
+        # 2026-12-11: one private head the read token could not see aborted
+        # the whole plan, and no repository was scanned or tested that night.
+        code, outputs, err = self._plan_two({"Quantum-L9/b"})
+        self.assertEqual(0, code, err)
+        self.assertEqual(
+            ["a"], [leg["name"] for leg in json.loads(outputs["matrix"])["include"]]
+        )
+        [miss] = json.loads(outputs["unresolved"])
+        self.assertEqual("Quantum-L9/b", miss["repository"])
+        self.assertIn("Repository not found", miss["error"])
+        self.assertIn("::error::nightly sink: cannot resolve Quantum-L9/b@main", err)
+
+    def test_the_strict_plan_matrix_still_refuses_an_unresolved_head(self) -> None:
+        pc = sink._canary()
+
+        def resolve(entry: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+            raise pc.CanaryError(f"cannot resolve {entry['repository']}@main")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._declared(
+                tmp, [{"branch": "main", "private": True, "repository": "Quantum-L9/a"}]
+            )
+            with (
+                mock.patch.object(pc, "resolve", resolve),
+                self.assertRaisesRegex(sink.SinkError, "Quantum-L9/a"),
+            ):
+                sink.plan_matrix(root, "", {})
+
+    def test_every_repository_unresolvable_plans_no_leg_and_names_each(self) -> None:
+        code, outputs, err = self._plan_two({"Quantum-L9/a", "Quantum-L9/b"})
+        self.assertEqual(0, code, err)
+        self.assertEqual("", outputs["matrix"])
+        self.assertEqual(
+            ["Quantum-L9/a", "Quantum-L9/b"],
+            [m["repository"] for m in json.loads(outputs["unresolved"])],
+        )
+
+    def test_every_repository_resolved_leaves_unresolved_empty(self) -> None:
+        code, outputs, err = self._plan_two(set())
+        self.assertEqual(0, code, err)
+        self.assertEqual("", outputs["unresolved"])
+        self.assertEqual(2, len(json.loads(outputs["matrix"])["include"]))
+
+    def test_an_unresolved_repository_fails_the_run_by_name(self) -> None:
+        """Both nightly workflows run the resolvable legs and fail the run on
+        each unresolved repository, never green (rules: no false green)."""
+        for name, legs in (
+            ("nightly-sink.yml", "sink"),
+            ("nightly-full-suite.yml", "suite"),
+        ):
+            with self.subTest(workflow=name):
+                jobs = yaml.safe_load(
+                    (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+                )["jobs"]
+                self.assertEqual(
+                    "${{ steps.plan.outputs.unresolved }}",
+                    jobs["plan"]["outputs"]["unresolved"],
+                )
+                self.assertEqual("needs.plan.outputs.matrix != ''", jobs[legs]["if"])
+                job = jobs["unresolved"]
+                self.assertEqual("plan", job["needs"])
+                self.assertEqual("needs.plan.outputs.unresolved != ''", job["if"])
+                self.assertNotIn("continue-on-error", job)
+                [step] = job["steps"]
+                misses = [
+                    {"repository": "Quantum-L9/Cursor-Governance", "error": "gone"},
+                    {"repository": "Quantum-L9/l9-state", "error": "gone"},
+                ]
+                completed = subprocess.run(
+                    ["bash", "-c", step["run"]],
+                    env={"PATH": os.environ["PATH"], "UNRESOLVED": json.dumps(misses)},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(1, completed.returncode, completed.stderr)
+                for miss in misses:
+                    self.assertIn(
+                        f"::error::nightly plan: {miss['repository']} was not run",
+                        completed.stdout,
+                    )
 
     def test_the_ratchet_reads_the_ledger_the_scan_was_given(self) -> None:
         workflow = WorkflowTests.committed
