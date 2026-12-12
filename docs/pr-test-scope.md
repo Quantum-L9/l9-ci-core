@@ -214,3 +214,27 @@ decision. Selection, the full-phase fail-safe and coverage are unchanged.
 **Follow-up (not built here).** A consumer-declared ownership map would let a
 governed non-code path such as `skills/**/MANIFEST.*` select the tests that
 own it, instead of the whole suite.
+
+## Amendment 2026-12-12: semantic compiler engine in shadow (P1-E, advisory)
+
+Master M-ASN-CI-211, lane P1-E IMPACT-SCOPED-TESTS: roll the existing selector
+out one consumer at a time (semantic compiler engine, CI SDK, CEG, EIE), each
+first in advisory mode. `.l9/pr-test-scope.json` lists
+`Quantum-L9/l9-semantic-compiler-engine` as `shadow`. Its pull-request test
+phase still runs whole. The step summary only reports what `on` would run.
+`merge_group` and the nightly full suite are unchanged.
+
+Offline proof, before this change: `tools/pr_test_scope.py` at Core
+`6d5e866`, replayed over the consumer's seven latest first-parent commits on
+`main` (`0f3e789` back to `5226b02`).
+
+| Commit | Decision | Why |
+|---|---|---|
+| `3d94c71` | scoped, 5 of 145 test files | 2 changed paths reach 5 test files; those files ran 79 tests, all passed |
+| `1b416f3` | scoped, 1 of 144 | 3 changed paths reach 1 test file |
+| `0f3e789`, `2b315b9`, `ef04920`, `5226b02` | full | a change to `pyproject.toml` or `Repo.mk` can change every test (fail-safe) |
+| `eb102b9` | full | no test names the changed `.gitignore` (fail-safe) |
+
+Like every policy entry, this one reaches the fleet only when the Core action
+pins in `org-ci.yml` advance past it (AGENTS.md §16). `on` follows only after
+the consumer's shadow lines agree with what its changes should run.

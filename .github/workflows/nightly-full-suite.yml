@@ -39,6 +39,7 @@ jobs:
       contents: read
     outputs:
       matrix: ${{ steps.scope.outputs.matrix }}
+      unresolved: ${{ steps.plan.outputs.unresolved }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
@@ -62,11 +63,35 @@ jobs:
           set -euo pipefail
           python3 -I -c '
           import json, os
-          matrix = json.loads(os.environ["MATRIX"])
+          matrix = json.loads(os.environ["MATRIX"] or "{\"include\": []}")
           keep = [leg for leg in matrix["include"] if leg["repository"].lower() != "quantum-l9/l9-ci-core"]
           print("legs:", [leg["repository"] for leg in keep])
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write("matrix=" + (json.dumps({"include": keep}) if keep else "") + "\n")
+          '
+
+  # A repository whose head the plan could not resolve does not stop the
+  # others' suites, and never passes: this job fails the run naming each one.
+  unresolved:
+    name: Unresolved repositories
+    needs: plan
+    if: needs.plan.outputs.unresolved != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail on every repository the plan could not resolve
+        env:
+          UNRESOLVED: ${{ needs.plan.outputs.unresolved }}
+        run: |
+          set -euo pipefail
+          python3 -I -c '
+          import json, os, sys
+          misses = json.loads(os.environ["UNRESOLVED"])
+          for miss in misses:
+              print("::error::nightly plan: " + miss["repository"] + " was not run: " + miss["error"])
+          sys.exit(1)
           '
 
   suite:

@@ -6,8 +6,10 @@ Two destinations, two mechanisms:
   never guesses how a repository builds its lock; the command is in the
   binding, so it is reviewable and identical in every repository.
 * **contract** — a JSON document with named fields. Only the declared fields
-  are written, a missing path is a hard error (never invented), and the file
-  is re-serialized with a stable key order so the diff is exactly the change.
+  are written, a missing path is a hard error (never invented), and only the
+  bytes of the values that change are replaced: the document's own layout,
+  escapes and key order survive, so the diff is exactly the change and the
+  consumer's formatter (Biome, Prettier) sees the file it already accepted.
 
 Nothing here decides *whether* to write. That is ``converge``'s job, and the
 policy it enforces lives in the binding.
@@ -72,6 +74,119 @@ def set_dotted(document: dict[str, Any], path: str, value: Any) -> bool:
     return True
 
 
+_WHITESPACE = re.compile(r"[ \t\n\r]*")
+
+
+def value_spans(text: str) -> dict[tuple[str, ...], tuple[int, int]]:
+    """The ``[start, end)`` text span of every value reachable through objects.
+
+    Keys are the object-key path to the value. A duplicated key keeps its last
+    span, which is the value ``json.loads`` keeps. Arrays are walked (so their
+    contents are skipped correctly) but their elements are not addressable by a
+    dotted path and get no entry.
+    """
+    scanner = _SpanScanner(text)
+    scanner.value(0, ())
+    return scanner.spans
+
+
+class _SpanScanner:
+    """A JSON scanner that records where each object member's value sits."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.decoder = json.JSONDecoder()
+        self.spans: dict[tuple[str, ...], tuple[int, int]] = {}
+
+    def skip(self, index: int) -> int:
+        match = _WHITESPACE.match(self.text, index)
+        return match.end() if match else index
+
+    def decode(self, index: int, what: str) -> tuple[Any, int]:
+        try:
+            return self.decoder.raw_decode(self.text, index)
+        except json.JSONDecodeError as error:
+            raise ApplyError(f"unreadable JSON {what}: {error}") from error
+
+    def value(self, index: int, path: tuple[str, ...] | None) -> int:
+        start = self.skip(index)
+        if start >= len(self.text):
+            raise ApplyError("unexpected end of the JSON document")
+        opener = self.text[start]
+        if opener == "{":
+            end = self.members(start + 1, path)
+        elif opener == "[":
+            end = self.elements(start + 1)
+        else:
+            _, end = self.decode(start, "value")
+        if path is not None:
+            self.spans[path] = (start, end)
+        return end
+
+    def separator(self, index: int, closer: str, what: str) -> tuple[int, bool]:
+        """After an item: ``(next index, True)`` on ``,``, ``(past closer, False)``."""
+        if self.text.startswith(",", index):
+            return index + 1, True
+        if self.text.startswith(closer, index):
+            return index + 1, False
+        raise ApplyError(f"a JSON {what} is not closed")
+
+    def member(self, index: int, path: tuple[str, ...] | None) -> int:
+        key, index = self.decode(self.skip(index), "key")
+        if not isinstance(key, str):
+            raise ApplyError("a JSON object key is not a string")
+        index = self.skip(index)
+        if not self.text.startswith(":", index):
+            raise ApplyError("a JSON object member has no ':'")
+        child = None if path is None else (*path, key)
+        return self.skip(self.value(index + 1, child))
+
+    def members(self, index: int, path: tuple[str, ...] | None) -> int:
+        index = self.skip(index)
+        if self.text.startswith("}", index):
+            return index + 1
+        more = True
+        while more:
+            index, more = self.separator(self.member(index, path), "}", "object")
+        return index
+
+    def elements(self, index: int) -> int:
+        index = self.skip(index)
+        if self.text.startswith("]", index):
+            return index + 1
+        more = True
+        while more:
+            index, more = self.separator(
+                self.skip(self.value(index, None)), "]", "array"
+            )
+        return index
+
+
+def splice(text: str, changes: dict[str, Any], expected: dict[str, Any]) -> str:
+    """Replace only the bytes of the changed values; prove the result parses back.
+
+    The result must decode to exactly ``expected`` (the document with the
+    changes applied); anything else is a refusal, never a silently different
+    file.
+    """
+    spans = value_spans(text)
+    located: list[tuple[int, int, str]] = []
+    for dotted, new_value in changes.items():
+        span = spans.get(tuple(dotted.split(".")))
+        if span is None:
+            raise ApplyError(f"{dotted} has no located value in the document text")
+        located.append((*span, json.dumps(new_value, ensure_ascii=False)))
+    edited = text
+    for start, end, rendered in sorted(located, reverse=True):
+        edited = edited[:start] + rendered + edited[end:]
+    try:
+        if json.loads(edited) != expected:
+            raise ApplyError("the minimal edit did not produce the expected document")
+    except json.JSONDecodeError as error:
+        raise ApplyError(f"the minimal edit is not valid JSON: {error}") from error
+    return edited
+
+
 def digest_for(binding: Binding, files: dict[str, str]) -> str:
     if not files:
         raise ApplyError(
@@ -117,7 +232,7 @@ def rewrite(
     document = read_document(path)
     before: dict[str, str] = {}
     after: dict[str, str] = {}
-    changed = False
+    changes: dict[str, Any] = {}
     for name, field in binding.fields.items():
         previous: list[str] = []
         for destination in field.paths:
@@ -136,13 +251,12 @@ def rewrite(
                 )
             value = values[name]
         for destination in field.paths:
-            changed = set_dotted(document, destination, value) or changed
+            if set_dotted(document, destination, value):
+                changes[destination] = value
         after[name] = value
-    if changed:
-        path.write_text(
-            json.dumps(document, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+    if changes:
+        text = path.read_text(encoding="utf-8")
+        path.write_text(splice(text, changes, document), encoding="utf-8")
     return before, after
 
 

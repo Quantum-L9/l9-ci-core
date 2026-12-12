@@ -321,6 +321,94 @@ class ApplyTests(unittest.TestCase):
             f"Annotated tag v3.0.2 (object {'c' * 40}) peels to {'a' * 40}.",
         )
 
+    VALUES = {
+        "version": "3.0.2",
+        "revision": "a" * 40,
+        "digest": "b" * 64,
+        "tag": "v3.0.2",
+        "object": "c" * 40,
+        "commit": "a" * 40,
+        "channel": "v3",
+    }
+
+    def test_rewrite_keeps_the_documents_own_layout_byte_for_byte(self) -> None:
+        """Qualification 2026-12-12 (D3): a Biome-formatted document stays formatted.
+
+        Compact arrays, a ``\\u`` escape, odd spacing and key order are the
+        consumer's own; only the declared values' bytes may change.
+        """
+        original = (
+            "{\n"
+            '  "expected_package_version": "3.0.1",\n'
+            '  "cli": { "positional": ["path"], "options": ["--a", "--b"] },\n'
+            '  "note": "dash \\u2014 kept",\n'
+            '  "source": {"ref": "96ed99eb", "ref_note": "old"},\n'
+            '  "release_evidence": {\n'
+            '    "artifact_sha256": "4822",\n'
+            '    "package_version":   "3.0.1"\n'
+            "  },\n"
+            '  "receipts": { "Health": ["HealthReport"] }\n'
+            "}\n"
+        )
+        self.path.write_text(original, encoding="utf-8")
+        binding = model.parse(CONTRACT).bindings[0]
+        writer.rewrite(self.directory, binding, self.VALUES)
+        expected = (
+            original.replace(
+                '"expected_package_version": "3.0.1"',
+                '"expected_package_version": "3.0.2"',
+            )
+            .replace('"ref": "96ed99eb"', f'"ref": "{"a" * 40}"')
+            .replace(
+                '"ref_note": "old"',
+                '"ref_note": "Annotated tag v3.0.2 (object '
+                f'{"c" * 40}) peels to {"a" * 40}."',
+            )
+            .replace('"artifact_sha256": "4822"', f'"artifact_sha256": "{"b" * 64}"')
+            .replace('"package_version":   "3.0.1"', '"package_version":   "3.0.2"')
+        )
+        self.assertEqual(self.path.read_text(encoding="utf-8"), expected)
+
+    def test_an_unchanged_document_is_not_rewritten(self) -> None:
+        compact = '{"expected_package_version":"3.0.2","source":{"ref":"%s",' % (
+            "a" * 40
+        )
+        compact += '"ref_note":"Annotated tag v3.0.2 (object %s) peels to %s."},' % (
+            "c" * 40,
+            "a" * 40,
+        )
+        compact += (
+            '"release_evidence":{"artifact_sha256":"%s","package_version":"3.0.2"}}'
+            % ("b" * 64)
+        )
+        self.path.write_text(compact, encoding="utf-8")
+        binding = model.parse(CONTRACT).bindings[0]
+        writer.rewrite(self.directory, binding, self.VALUES)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), compact)
+
+    def test_value_spans_walk_nested_values_and_awkward_strings(self) -> None:
+        text = '{ "a" : [1, {"x": "]}"}, [2]] , "b": {"c": "q\\"uote", "d": null} }'
+        spans = writer.value_spans(text)
+        self.assertEqual(text[slice(*spans[("b", "c")])], '"q\\"uote"')
+        self.assertEqual(text[slice(*spans[("b", "d")])], "null")
+        self.assertEqual(text[slice(*spans[("a",)])], '[1, {"x": "]}"}, [2]]')
+        self.assertNotIn(("a", "x"), spans)
+
+    def test_a_duplicated_key_edits_the_value_json_keeps(self) -> None:
+        text = '{"v": "1.0.0", "v": "2.0.0"}'
+        edited = writer.splice(text, {"v": "3.0.0"}, {"v": "3.0.0"})
+        self.assertEqual(edited, '{"v": "1.0.0", "v": "3.0.0"}')
+
+    def test_splice_refuses_rather_than_writing_a_different_document(self) -> None:
+        with self.assertRaisesRegex(writer.ApplyError, "no located value"):
+            writer.splice('{"a": 1}', {"b": 2}, {"a": 1, "b": 2})
+        with self.assertRaisesRegex(writer.ApplyError, "expected document"):
+            writer.splice('{"a": 1}', {"a": 2}, {"a": 3})
+        for broken in ('{"a": 1', '{"a" 1}', '{"a": [1, 2}', "{1: 2}", ""):
+            with self.subTest(text=broken):
+                with self.assertRaises(writer.ApplyError):
+                    writer.value_spans(broken)
+
     def test_missing_path_is_a_hard_error_not_a_new_field(self) -> None:
         binding = model.parse(CONTRACT).bindings[0]
         document = json.loads(self.path.read_text(encoding="utf-8"))

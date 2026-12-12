@@ -170,6 +170,54 @@ class ScanBudgetTests(unittest.TestCase):
         body = github.issues[0]["body"]
         self.assertIn("Partial scan", body, "the body says the scan is partial")
 
+    def test_the_scan_point_advances_while_a_first_repository_is_backlogged(
+        self,
+    ) -> None:
+        # Issue #421 (2026-12-11): the scan spent its whole budget on the first
+        # repository's backlog, never listed the second, and so posted its
+        # starting scan point again on every partial scan; the snapshot could
+        # never become fresh (pr_class_promotion ``evidence_fresh``).
+        runs = {
+            REPO: backlog(REPO, 30, 46_000_000_000),
+            OTHER: backlog(OTHER, 10, 47_000_000_000),
+        }
+        github = DatedGitHub(runs, base.recorded_jobs())
+        points = []
+        for n in range(3):
+            result = self.scan(github, n, [REPO, OTHER], run_budget=10)
+            self.assertFalse(result["complete"])
+            snapshot = counter.snapshot_of(github.issues[0]["body"])
+            self.assertEqual(result["scan_point"], snapshot["scanned"])
+            points.append(result["scan_point"])
+            header = [
+                line
+                for line in github.issues[0]["body"].splitlines()
+                if line.startswith("- Scanned: ")
+            ]
+            self.assertEqual(1, len(header))
+            self.assertTrue(
+                header[0].startswith(f"- Scanned: {result['scan_point']} "),
+                f"the header claims a scan point the scan did not reach: {header}",
+            )
+        self.assertEqual(sorted(set(points)), points, "the scan point advances")
+        self.assertEqual(30, len(github.read_runs), "each run read once")
+        self.assertEqual(len(set(github.read_runs)), len(github.read_runs))
+        other = {r["id"] for r in runs[OTHER]}
+        self.assertTrue(
+            other & set(github.read_runs),
+            "the second repository is read while the first is backlogged",
+        )
+        # Nothing is dropped: the backlog still finishes, every run counted.
+        for n in range(3, 10):
+            result = self.scan(github, n, [REPO, OTHER], run_budget=10)
+            if result["complete"]:
+                break
+        self.assertTrue(result["complete"])
+        self.assertEqual(40, len(set(github.read_runs)))
+        self.assertEqual(40, len(github.read_runs))
+        self.assertEqual(30, result["counts"][REPO]["mismatch"])
+        self.assertEqual(10, result["counts"][OTHER]["mismatch"])
+
     def test_the_time_budget_stops_reading(self) -> None:
         runs = {REPO: backlog(REPO, 20, 46_000_000_000)}
         github = DatedGitHub(runs, base.recorded_jobs())
