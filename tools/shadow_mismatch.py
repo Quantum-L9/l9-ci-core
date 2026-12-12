@@ -51,6 +51,7 @@ issue (``/repos/Quantum-L9/l9-ci-core/issues``).
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import os
 import re
@@ -1140,7 +1141,14 @@ def render(
         "run logs. This counter changes no class and no mode: moving a repository "
         "to `on` is the master's ruling on this evidence.",
         "",
-        f"- Scanned: {scanned}, run {run_url or 'n/a'}",
+        # The header names the snapshot's scan point (what ``evidence_fresh``
+        # judges), never the later time a partial scan ran at.
+        (
+            f"- Scanned: {scanned}, run {run_url or 'n/a'}"
+            if point == scanned
+            else f"- Scanned: {point} (scan point; this partial scan ran at "
+            f"{scanned}), run {run_url or 'n/a'}"
+        ),
         f"- Exit criterion: at least {EXIT_HOURS} h and at least {EXIT_DOCS} "
         "clean docs-classed pull requests (distinct; re-runs and merge-group "
         "runs count once), with zero mismatches and zero unknowns.",
@@ -1344,6 +1352,29 @@ def _scan_point(
     return min(now, point)
 
 
+def _oldest_first(
+    listings: Sequence[tuple[str, Sequence[Mapping[str, Any]]]],
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """Every listed run, oldest first across repositories: (repository, run).
+
+    Each repository's runs keep their run-id order (a repository's runs are
+    read as a prefix of its listing, which the folded ``through`` watermark
+    relies on); between repositories, the run created earliest is read first,
+    ties going to the repository listed first.
+    """
+
+    return [
+        (repository, run)
+        for _, _, repository, run in heapq.merge(
+            *(
+                [(str(run["created_at"]), index, repository, run) for run in listing]
+                for index, (repository, listing) in enumerate(listings)
+            ),
+            key=lambda item: (item[0], item[1]),
+        )
+    ]
+
+
 def run(
     read: Transport,
     read_log: ReadLog,
@@ -1412,30 +1443,36 @@ def run(
     reads = 0
     pending = 0
     unread: list[dict[str, Any]] = []
-    unlisted = False
-    for index, repository in enumerate(repositories):
+    # Every repository is listed before any run is read, and the runs are read
+    # oldest first across repositories (``_oldest_first``). The scan point is
+    # global, so a budget spent on one repository's backlog while a later one
+    # was never listed pinned it at ``start`` scan after scan: it never
+    # advanced, and the snapshot never became fresh. Read oldest first, the
+    # earliest unread run moves forward with every run read.
+    listings = []
+    for repository in repositories:
         aggregate = folded.get(repository) or {}
         through = int(aggregate.get("through", 0))
         recent = aggregate.get("recent", [])
-        listing = unread_runs(read, repository, start, known, through, recent)
-        for position, listed_run in enumerate(listing):
-            if reads >= run_budget or clock() - started >= seconds_budget:
-                unread = listing[position:]
-                break
-            record = read_run(read, read_log, repository, listed_run)
-            reads += 1
-            pending += 1
-            if record is not None:
-                kept.append(record)
-                held.append(dict(record))
-            if pending >= checkpoint_every:
-                later = index + 1 < len(repositories)
-                checkpoint(_scan_point(now, start, listing[position + 1 :], later))
-                pending = 0
-        if unread:
-            unlisted = index + 1 < len(repositories)
+        listings.append(
+            (repository, unread_runs(read, repository, start, known, through, recent))
+        )
+    order = _oldest_first(listings)
+    for position, (repository, listed_run) in enumerate(order):
+        if reads >= run_budget or clock() - started >= seconds_budget:
+            unread = [run for _, run in order[position:]]
             break
-    point = _scan_point(now, start, unread, unlisted)
+        record = read_run(read, read_log, repository, listed_run)
+        reads += 1
+        pending += 1
+        if record is not None:
+            kept.append(record)
+            held.append(dict(record))
+        if pending >= checkpoint_every:
+            left = [run for _, run in order[position + 1 :]]
+            checkpoint(_scan_point(now, start, left, False))
+            pending = 0
+    point = _scan_point(now, start, unread, False)
     number, body, detail = checkpoint(point)
     publish(write, {"number": number}, body)
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
@@ -1444,7 +1481,7 @@ def run(
         "counts": tally(kept, folded),
         "runs": len(kept) + folded_runs,
         "detail": detail,
-        "complete": not unread and not unlisted,
+        "complete": not unread,
         "scan_point": point,
         "read": reads,
     }
