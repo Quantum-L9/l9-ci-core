@@ -85,70 +85,81 @@ def value_spans(text: str) -> dict[tuple[str, ...], tuple[int, int]]:
     contents are skipped correctly) but their elements are not addressable by a
     dotted path and get no entry.
     """
-    decoder = json.JSONDecoder()
-    spans: dict[tuple[str, ...], tuple[int, int]] = {}
+    scanner = _SpanScanner(text)
+    scanner.value(0, ())
+    return scanner.spans
 
-    def skip(index: int) -> int:
-        match = _WHITESPACE.match(text, index)
+
+class _SpanScanner:
+    """A JSON scanner that records where each object member's value sits."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.decoder = json.JSONDecoder()
+        self.spans: dict[tuple[str, ...], tuple[int, int]] = {}
+
+    def skip(self, index: int) -> int:
+        match = _WHITESPACE.match(self.text, index)
         return match.end() if match else index
 
-    def value(index: int, path: tuple[str, ...] | None) -> int:
-        start = skip(index)
-        if start >= len(text):
+    def decode(self, index: int, what: str) -> tuple[Any, int]:
+        try:
+            return self.decoder.raw_decode(self.text, index)
+        except json.JSONDecodeError as error:
+            raise ApplyError(f"unreadable JSON {what}: {error}") from error
+
+    def value(self, index: int, path: tuple[str, ...] | None) -> int:
+        start = self.skip(index)
+        if start >= len(self.text):
             raise ApplyError("unexpected end of the JSON document")
-        opener = text[start]
+        opener = self.text[start]
         if opener == "{":
-            end = members(start + 1, path)
+            end = self.members(start + 1, path)
         elif opener == "[":
-            end = elements(start + 1)
+            end = self.elements(start + 1)
         else:
-            try:
-                _, end = decoder.raw_decode(text, start)
-            except json.JSONDecodeError as error:
-                raise ApplyError(f"unreadable JSON value: {error}") from error
+            _, end = self.decode(start, "value")
         if path is not None:
-            spans[path] = (start, end)
+            self.spans[path] = (start, end)
         return end
 
-    def members(index: int, path: tuple[str, ...] | None) -> int:
-        index = skip(index)
-        if text.startswith("}", index):
-            return index + 1
-        while True:
-            index = skip(index)
-            try:
-                key, index = decoder.raw_decode(text, index)
-            except json.JSONDecodeError as error:
-                raise ApplyError(f"unreadable JSON key: {error}") from error
-            if not isinstance(key, str):
-                raise ApplyError("a JSON object key is not a string")
-            index = skip(index)
-            if not text.startswith(":", index):
-                raise ApplyError("a JSON object member has no ':'")
-            child = None if path is None else (*path, key)
-            index = skip(value(index + 1, child))
-            if text.startswith(",", index):
-                index += 1
-                continue
-            if text.startswith("}", index):
-                return index + 1
-            raise ApplyError("a JSON object is not closed")
+    def separator(self, index: int, closer: str, what: str) -> tuple[int, bool]:
+        """After an item: ``(next index, True)`` on ``,``, ``(past closer, False)``."""
+        if self.text.startswith(",", index):
+            return index + 1, True
+        if self.text.startswith(closer, index):
+            return index + 1, False
+        raise ApplyError(f"a JSON {what} is not closed")
 
-    def elements(index: int) -> int:
-        index = skip(index)
-        if text.startswith("]", index):
-            return index + 1
-        while True:
-            index = skip(value(index, None))
-            if text.startswith(",", index):
-                index += 1
-                continue
-            if text.startswith("]", index):
-                return index + 1
-            raise ApplyError("a JSON array is not closed")
+    def member(self, index: int, path: tuple[str, ...] | None) -> int:
+        key, index = self.decode(self.skip(index), "key")
+        if not isinstance(key, str):
+            raise ApplyError("a JSON object key is not a string")
+        index = self.skip(index)
+        if not self.text.startswith(":", index):
+            raise ApplyError("a JSON object member has no ':'")
+        child = None if path is None else (*path, key)
+        return self.skip(self.value(index + 1, child))
 
-    value(0, ())
-    return spans
+    def members(self, index: int, path: tuple[str, ...] | None) -> int:
+        index = self.skip(index)
+        if self.text.startswith("}", index):
+            return index + 1
+        more = True
+        while more:
+            index, more = self.separator(self.member(index, path), "}", "object")
+        return index
+
+    def elements(self, index: int) -> int:
+        index = self.skip(index)
+        if self.text.startswith("]", index):
+            return index + 1
+        more = True
+        while more:
+            index, more = self.separator(
+                self.skip(self.value(index, None)), "]", "array"
+            )
+        return index
 
 
 def splice(text: str, changes: dict[str, Any], expected: dict[str, Any]) -> str:
