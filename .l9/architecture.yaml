@@ -42,7 +42,7 @@ production_channel:
 
 sdk:
   repository: Quantum-L9/l9-ci-sdk
-  revision: 342f80b547eb228b394cb70464d34ac0897ec2bc
+  revision: 0ce94d7dff969cc0dc2c5474875ed33774ef796a
   integration_contract: l9.integration-contract/v1
 
 owned_by_core:
