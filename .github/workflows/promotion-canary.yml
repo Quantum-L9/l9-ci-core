@@ -5885,7 +5885,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
+          DIGEST: 985e42372d5752dfe0c5f5b8cd739767a2ea6d25bd4d3088343d2629a5ff7a1a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -6305,7 +6305,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: c72bd2dd8330cca139ba858320ff324bf4a8338bb9e9f5f89753a44002e1be2a
+          DIGEST: 985e42372d5752dfe0c5f5b8cd739767a2ea6d25bd4d3088343d2629a5ff7a1a
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

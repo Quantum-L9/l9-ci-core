@@ -2881,12 +2881,12 @@ revisions its own manifest lists).
   `org-ci.yml` (5) and `central-semgrep.yml` (14) by
   `python3 tools/advance_core_action_pins.py --workflow <file> 6d5e866f…`;
   `--check` passes on `nightly-sink.yml` (15). In `analyze-semgrep.yml`, the
-  `install-semgrep` pin (`ca586f3`), the `provision-sdk` pin (`44d85a6`)
-  and, unlike §56/§63, its nine `a0c7178` pins (`resolve-governance`,
-  `detect-language`, `invoke-sdk` x3, `validate-bundle`, `route-artifacts`,
-  `build-artifact-manifest`, `create-artifact-handoff`) advance too, by
-  `advance_core_action_pins.py --workflow .github/workflows/analyze-semgrep.yml`.
-  The nine are byte-identical at `ca586f3` and `6d5e866`, so they run what
+  `install-semgrep` pin (`ca586f3`) and the `provision-sdk` pin
+  (`44d85a6`) advance too. Its nine former `a0c7178` pins
+  (`resolve-governance`, `detect-language`, `invoke-sdk` x3,
+  `validate-bundle`, `route-artifacts`, `build-artifact-manifest`,
+  `create-artifact-handoff`) moved to `6d5e866` in the prerequisite #565
+  (merge `156c8ed`), which this branch merged. The nine are byte-identical at `ca586f3` and `6d5e866`, so they run what
   `org-ci.yml` and `central-semgrep.yml` already run. They had to move:
   `resolve-governance@a0c7178` stages semgrep-policy version 2, which keys
   broad-except only by the checkout-path id. SDK v2.1.1 reports the
@@ -2903,9 +2903,10 @@ revisions its own manifest lists).
 - **Publication path:** `self-analysis.yml` forwards the analyzed SDK
   revision (now the default) to `publish-analysis.yml`, whose
   `provision-sdk@44d85a6` does not list `0ce94d7d` and whose
-  `render-publication@75c74f1` reads gate-result 1.0.0 only (the §-recorded
-  F11 reader limit). Its `provision-sdk`, `validate-bundle`,
-  `render-publication` and both `publish-check` pins therefore advance to
+  `render-publication@75c74f1` read gate-result 1.0.0 only (the §-recorded
+  F11 reader limit). The prerequisite #565 therefore advanced its
+  `provision-sdk`, `validate-bundle`, `render-publication` and both
+  `publish-check` pins to
   `6d5e866` (`render-publication` accepts 1.0.0 and 1.1.0 since #397);
   `retrieve-artifacts` stays at `c6f256a`, the pin it shares with
   `publish-sarif.yml`. #560's first head failed `Publish terminal analysis
@@ -2947,8 +2948,8 @@ revisions its own manifest lists).
   `analyze-semgrep.yml` at an older Core revision (Constellation.Gate pins
   `89c9bc4e`) keeps that revision's fallback until it re-pins to this merge.
 - **Tests:** `tests/provisioning/test_sdk_admit_0ce94d7.py` asserts step two;
-  `GOVERNANCE_RESOLVER_PIN` (`test_analyze_semgrep_event_class.py`) follows
-  the `resolve-governance` pin;
+  `GOVERNANCE_RESOLVER_PIN` (`test_analyze_semgrep_event_class.py`) moved in
+  #565 with the `resolve-governance` pin;
   `test_sdk_admit_342f80b.py` asserts `342f80b5` is the tested rollback;
   `PIN` (`test_org_repository_verification.py`), `LOCKED_SEMGREP_ACTION`
   (`test_workflow_toolchain_pins.py`) and the canary mirror line (4017) in
