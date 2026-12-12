@@ -2866,3 +2866,102 @@ qualifying Core pull request.
   `PlanTests`) and `tests/tools/test_nightly_sink.py`.
 - **Rollback:** remove the 13 entries and restore `"nightly": false` on
   `.github`; the field itself is inert while no entry sets it.
+
+## 72. SDK `0ce94d7d` (l9-ci 2.1.1) is the default, with the §16 pin advance to 6d5e866 (2026-12-12) — CIA-CORE-SDK-PIN-2.1.1 step two
+
+`.l9/sdk-compatibility.yaml` `default.revision` moves from `342f80b5` to
+`0ce94d7dff969cc0dc2c5474875ed33774ef796a` (l9-ci-sdk v2.1.1; the annotated
+tag object is `94a9eec6`), the entry step one (#555, merge `6d5e866f`)
+admitted. Unlike §70, the Core action pins did not already list it, so the
+same pull request advances them (§43: the pinned `provision-sdk` admits only
+revisions its own manifest lists).
+
+- **Pins, §63 procedure:** every current Core composite-action pin at
+  `ca586f3` advances to `6d5e866f089486830fe02807b999adb3737e8a03`:
+  `org-ci.yml` (5) and `central-semgrep.yml` (14) by
+  `python3 tools/advance_core_action_pins.py --workflow <file> 6d5e866f…`;
+  `--check` passes on `nightly-sink.yml` (15). In `analyze-semgrep.yml`, the
+  `install-semgrep` pin (`ca586f3`) and the `provision-sdk` pin
+  (`44d85a6`) advance too. Its nine former `a0c7178` pins
+  (`resolve-governance`, `detect-language`, `invoke-sdk` x3,
+  `validate-bundle`, `route-artifacts`, `build-artifact-manifest`,
+  `create-artifact-handoff`) moved to `6d5e866` in the prerequisite #565
+  (merge `156c8ed`), which this branch merged. The nine are byte-identical at `ca586f3` and `6d5e866`, so they run what
+  `org-ci.yml` and `central-semgrep.yml` already run. They had to move:
+  `resolve-governance@a0c7178` stages semgrep-policy version 2, which keys
+  broad-except only by the checkout-path id. SDK v2.1.1 reports the
+  location-independent `l9_ci.rulesets.semgrep.python.l9.baseline.python.broad-except`
+  (l9-ci-sdk #165), so under version 2 that finding is unclassified and
+  blocking; version 4 (#491) keys both ids as advisory. #560's first head
+  failed `Analyze (semgrep -> SDK)` on exactly this (8 broad-except findings,
+  6 of them bound forms that #178 newly reports).
+- **Scan scope:** at v2.1.1 the semgrep run scans every git-tracked file
+  (`l9.semgrep-scan-scope/v1`, `consumer_semgrepignore.honored: false`):
+  298 paths on #560 against 100 on main's last self analysis, which scanned no
+  `tests/` path. Findings in tests are therefore reported from this default
+  on, for Core and for every consumer that runs it.
+- **Publication path:** `self-analysis.yml` forwards the analyzed SDK
+  revision (now the default) to `publish-analysis.yml`, whose
+  `provision-sdk@44d85a6` does not list `0ce94d7d` and whose
+  `render-publication@75c74f1` read gate-result 1.0.0 only (the §-recorded
+  F11 reader limit). The prerequisite #565 therefore advanced its
+  `provision-sdk`, `validate-bundle`, `render-publication` and both
+  `publish-check` pins to
+  `6d5e866` (`render-publication` accepts 1.0.0 and 1.1.0 since #397);
+  `retrieve-artifacts` stays at `c6f256a`, the pin it shares with
+  `publish-sarif.yml`. #560's first head failed `Publish terminal analysis
+  check` at `sdk.provision` on exactly this (Codex review, P1).
+- **Release fallback:** `analyze-semgrep.yml`'s `sdk-revision` fallback moves
+  from `bc678190` to the default and becomes a rendered mirror
+  (`tools/render_sdk_pins.py` `MIRRORS`, and `PIN1_REQUIRED_MIRRORS`), so a
+  caller that passes no `sdk-revision` (a consumer's `l9-release.yml`) runs
+  the default from now on. Before this, that path ran `bc678190`, which
+  predates l9-ci-sdk#107 and reported AST-ROUTING-004 on Constellation.Gate
+  1.2.1's own `@app.post("/v1/execute")` route.
+- **Rendered:** `python3 tools/render_sdk_pins.py` rewrote every mirror of the
+  default (now including the release fallback), `nightly-sink.yml` and the
+  canary's head leg; `--check` passes. The canary's base leg keeps `main`'s
+  `ca586f3` by design.
+- **Manifest order:** `0ce94d7d` first, `342f80b5` second as the tested
+  rollback, `7de738e9` third.
+- **Unchanged:** `requirements.txt` is byte-identical at `0ce94d7d`,
+  `2b5e8bd8` and `342f80b5` (sha256 `96cad347…`), so `requirements_sha256`
+  and the runtime lock are unchanged; every required CLI path answers
+  `--help` at `0ce94d7d`.
+- **Activated** (`git log ca586f3..6d5e866 -- .github/actions`):
+  - SDK default `342f80b5` → `0ce94d7d` (l9-ci-sdk #165, #169, #170, #173,
+    #177, #178, #180-#183, #185, #186: see the manifest comments).
+  - #521 (§69), `run-repository-verification`: the authoritative PR test
+    selector and Analyze receipt v4. This is the §16 pin advance §69 names:
+    an `omitted` completeness now fails the job for a scope record marked
+    `selection: authoritative`.
+  - #537, `run-repository-verification`: a pull request is diffed from its
+    merge commit's first parent.
+  - #541, `publish-check`, `run-biome-check`, `run-repository-verification`:
+    Sonar-driven path containment and quoting.
+  - #540, `install-biome`, `install-consumer-ci`: installer downloads are
+    restricted to HTTPS.
+  - `provision-sdk` from `44d85a6` (`analyze-semgrep.yml` only): the runtime
+    lock refinement and the `setup-python` v7.1.0 bump (#500, #525, #541);
+    inputs and outputs unchanged.
+- **Not activated for an existing consumer release:** a consumer that pins
+  `analyze-semgrep.yml` at an older Core revision (Constellation.Gate pins
+  `89c9bc4e`) keeps that revision's fallback until it re-pins to this merge.
+- **Tests:** `tests/provisioning/test_sdk_admit_0ce94d7.py` asserts step two;
+  `GOVERNANCE_RESOLVER_PIN` (`test_analyze_semgrep_event_class.py`) moved in
+  #565 with the `resolve-governance` pin;
+  `test_sdk_admit_342f80b.py` asserts `342f80b5` is the tested rollback;
+  `PIN` (`test_org_repository_verification.py`), `LOCKED_SEMGREP_ACTION`
+  (`test_workflow_toolchain_pins.py`) and the canary mirror line (4017) in
+  `test_advance_core_action_pins.py` follow the new pin.
+- **Rollback:** in one PR, set `default.revision` back to `342f80b5`, move its
+  entry first, run `tools/render_sdk_pins.py`, and run
+  `tools/advance_core_action_pins.py` back to `ca586f3`, with every
+  `analyze-semgrep.yml` pin at `ca586f3` too (not `44d85a6` for
+  `provision-sdk`: the rendered release fallback becomes `342f80b5`, which
+  `44d85a6`'s `provision-sdk` does not list, while `ca586f3`'s does; and not
+  `a0c7178` for `resolve-governance`, whose policy version 2 would not
+  classify the location-independent broad-except id); `publish-analysis.yml`'s
+  five advanced pins go to `ca586f3` too, not back to `44d85a6`/`75c74f1`:
+  the forwarded `342f80b5` is not in `44d85a6`'s manifest, and `ca586f3`
+  carries #397's 1.1.0 reader.
