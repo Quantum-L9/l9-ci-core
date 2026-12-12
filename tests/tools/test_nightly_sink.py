@@ -1582,15 +1582,30 @@ class PlanTests(unittest.TestCase):
                 narrowed = sink.plan_matrix(root, "quantum-l9/a", {})
             self.assertEqual(["a"], [leg["name"] for leg in narrowed["include"]])
 
-    def test_the_shipped_declaration_plans_nineteen_nightly_legs(self) -> None:
+    def test_the_shipped_declaration_plans_twenty_nine_nightly_legs(self) -> None:
         with mock.patch.object(sink._canary(), "resolve", self.resolved):
             matrix = sink.plan_matrix(ROOT, "", {})
         names = [leg["name"] for leg in matrix["include"]]
-        self.assertEqual(19, len(names))
+        self.assertEqual(29, len(names))
         # .github keeps its canary leg and is now scanned nightly as well.
         self.assertIn(".github", names)
         for name in ("l9-deploy", "l9-state", "l9-semantic-compiler-engine"):
             self.assertIn(name, names)
+        # CIA-NIGHTLY-CODEQL-ADMIT-10: the operator's ten, each a nightly leg.
+        planned = {leg["repository"] for leg in matrix["include"]}
+        for repository in (
+            "Quantum-L9/Quantum-Website-Cursor",
+            "Quantum-L9/SEO-Bot",
+            "Quantum-L9/Website-Bot",
+            "Quantum-L9/l9-cognitive-runtime",
+            "Quantum-L9/l9-constellation-ingest",
+            "Quantum-L9/l9-graphiti-memory",
+            "Quantum-L9/l9-observability-core",
+            "Quantum-L9/l9-pr-repair",
+            "Quantum-L9/Gate_SDK",
+            "Quantum-L9/Constellation.Gate",
+        ):
+            self.assertIn(repository, planned)
 
     def test_one_repository_narrows_the_plan(self) -> None:
         with mock.patch.object(sink._canary(), "resolve", self.resolved):

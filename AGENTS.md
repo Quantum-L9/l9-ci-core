@@ -2866,3 +2866,32 @@ qualifying Core pull request.
   `PlanTests`) and `tests/tools/test_nightly_sink.py`.
 - **Rollback:** remove the 13 entries and restore `"nightly": false` on
   `.github`; the field itself is inert while no entry sets it.
+
+## 72. Ten more nightly-only repositories: operator-admitted CodeQL population (2026-12-12) — amends §71
+
+Master M-ASN-CI-240, lane CIA-NIGHTLY-CODEQL-ADMIT-10. With CodeQL default
+setup off org-wide, the operator ruled that of the repositories left without
+full-branch CodeQL, exactly these ten get it through Core's nightly sink, by
+the §71 mechanism (nightly-only `"canary": false` entries, branch `main`).
+No cadence, scheduler or canary-leg change.
+
+- **TypeScript:** Quantum-Website-Cursor (private), SEO-Bot, Website-Bot.
+- **Python:** l9-cognitive-runtime (private), l9-constellation-ingest
+  (private), l9-graphiti-memory, l9-observability-core, l9-pr-repair,
+  Gate_SDK, Constellation.Gate (private).
+- **Languages:** org-ci.yml's `codeql_scope` step detects them from tracked
+  files at run time; the entry carries none. Checked against each `main` head
+  on 2026-12-12: the three TypeScript repositories resolve `javascript`, and
+  the seven Python repositories `python` (with `actions` where they have
+  workflows, and `javascript` too in l9-graphiti-memory and l9-pr-repair,
+  which also track JS/TS files).
+- **Enrollment:** the sink plans from this declaration alone and reads no
+  consumer `.l9/ci.json`, so no consumer change is needed; five of the ten
+  (Quantum-Website-Cursor, l9-constellation-ingest, l9-graphiti-memory,
+  l9-observability-core, l9-pr-repair) declare none today.
+- **Result:** 6 canary legs, unchanged; 29 nightly legs (was 19).
+- **Tests:** `tests/workflows/test_promotion_canary.py`
+  (`DeclarationTests.test_the_committed_declaration` and
+  `test_the_operator_admitted_codeql_population`) and
+  `tests/tools/test_nightly_sink.py` (`PlanTests`).
+- **Rollback:** remove the ten entries.

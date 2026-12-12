@@ -25,6 +25,21 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "promotion_canary.py"
+# CIA-NIGHTLY-CODEQL-ADMIT-10 (operator ruling 2026-12-12): the ten repositories
+# admitted to the nightly CodeQL population, in declaration order, with the
+# language the ruling names for each and whether the repository is private.
+CODEQL_ADMITTED: dict[str, tuple[str, bool]] = {
+    "Quantum-L9/Quantum-Website-Cursor": ("typescript", True),
+    "Quantum-L9/SEO-Bot": ("typescript", False),
+    "Quantum-L9/Website-Bot": ("typescript", False),
+    "Quantum-L9/l9-cognitive-runtime": ("python", True),
+    "Quantum-L9/l9-constellation-ingest": ("python", True),
+    "Quantum-L9/l9-graphiti-memory": ("python", False),
+    "Quantum-L9/l9-observability-core": ("python", False),
+    "Quantum-L9/l9-pr-repair": ("python", False),
+    "Quantum-L9/Gate_SDK": ("python", False),
+    "Quantum-L9/Constellation.Gate": ("python", True),
+}
 
 
 def _load():
@@ -731,13 +746,14 @@ class DeclarationTests(unittest.TestCase):
             "Quantum-L9/l9-semantic-compiler-engine",
         ]
         self.assertEqual(
-            canary + nightly_only_private + nightly_only_public,
+            canary + nightly_only_private + nightly_only_public + list(CODEQL_ADMITTED),
             [e["repository"] for e in entries],
         )
         private = {e["repository"] for e in entries if e["private"]}
         self.assertEqual(
             {"Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci-sdk"}
-            | set(nightly_only_private),
+            | set(nightly_only_private)
+            | {name for name, (_, is_private) in CODEQL_ADMITTED.items() if is_private},
             private,
         )
         self.assertEqual(canary, [e["repository"] for e in entries if e["canary"]])
@@ -745,7 +761,39 @@ class DeclarationTests(unittest.TestCase):
         # canary; since 2026-12-11 it is also scanned nightly (CodeQL).
         self.assertEqual([], [e["repository"] for e in entries if not e["nightly"]])
         self.assertEqual(6, len(pc.canary_entries(entries)))
-        self.assertEqual(19, len([e for e in entries if e["nightly"]]))
+        self.assertEqual(29, len([e for e in entries if e["nightly"]]))
+
+    def test_the_operator_admitted_codeql_population(self) -> None:
+        # CIA-NIGHTLY-CODEQL-ADMIT-10 (master M-ASN-CI-240), operator ruling
+        # 2026-12-12: of the repositories left without full-branch CodeQL when
+        # default setup went off, exactly these ten join the nightly sink.
+        # Their CodeQL languages are detected from tracked files by
+        # org-ci.yml's codeql_scope step; the ruling names the language each
+        # must be analysed in.
+        entries = {e["repository"]: e for e in pc.load_declaration(ROOT)}
+        self.assertEqual(10, len(CODEQL_ADMITTED))
+        self.assertEqual(
+            {"typescript": 3, "python": 7},
+            {
+                language: sum(
+                    1 for lang, _ in CODEQL_ADMITTED.values() if lang == language
+                )
+                for language in ("typescript", "python")
+            },
+        )
+        for name, (_, is_private) in CODEQL_ADMITTED.items():
+            with self.subTest(repository=name):
+                entry = entries[name]
+                self.assertEqual("main", entry["branch"])
+                self.assertIs(is_private, entry["private"])
+                # Nightly-only: no leg in the canary run on every Core PR.
+                self.assertIs(False, entry["canary"])
+                self.assertIs(True, entry["nightly"])
+        self.assertTrue(
+            set(CODEQL_ADMITTED).isdisjoint(
+                e["repository"] for e in pc.canary_entries(list(entries.values()))
+            )
+        )
 
     # Repositories observed private (REST ``.private == true``), with the date
     # and evidence of the observation. A private repository declared
