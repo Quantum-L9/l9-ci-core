@@ -2900,6 +2900,16 @@ revisions its own manifest lists).
   298 paths on #560 against 100 on main's last self analysis, which scanned no
   `tests/` path. Findings in tests are therefore reported from this default
   on, for Core and for every consumer that runs it.
+- **Publication path:** `self-analysis.yml` forwards the analyzed SDK
+  revision (now the default) to `publish-analysis.yml`, whose
+  `provision-sdk@44d85a6` does not list `0ce94d7d` and whose
+  `render-publication@75c74f1` reads gate-result 1.0.0 only (the §-recorded
+  F11 reader limit). Its `provision-sdk`, `validate-bundle`,
+  `render-publication` and both `publish-check` pins therefore advance to
+  `6d5e866` (`render-publication` accepts 1.0.0 and 1.1.0 since #397);
+  `retrieve-artifacts` stays at `c6f256a`, the pin it shares with
+  `publish-sarif.yml`. #560's first head failed `Publish terminal analysis
+  check` at `sdk.provision` on exactly this (Codex review, P1).
 - **Release fallback:** `analyze-semgrep.yml`'s `sdk-revision` fallback moves
   from `bc678190` to the default and becomes a rendered mirror
   (`tools/render_sdk_pins.py` `MIRRORS`, and `PIN1_REQUIRED_MIRRORS`), so a
@@ -2950,4 +2960,7 @@ revisions its own manifest lists).
   `provision-sdk`: the rendered release fallback becomes `342f80b5`, which
   `44d85a6`'s `provision-sdk` does not list, while `ca586f3`'s does; and not
   `a0c7178` for `resolve-governance`, whose policy version 2 would not
-  classify the location-independent broad-except id).
+  classify the location-independent broad-except id); `publish-analysis.yml`'s
+  five advanced pins go to `ca586f3` too, not back to `44d85a6`/`75c74f1`:
+  the forwarded `342f80b5` is not in `44d85a6`'s manifest, and `ca586f3`
+  carries #397's 1.1.0 reader.
