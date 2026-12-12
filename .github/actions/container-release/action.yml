@@ -3,6 +3,8 @@ description: >
   Consumes one SDK-gated Core analysis artifact, publishes one immutable OCI
   image, emits canonical release evidence, and dispatches a bounded request to
   Quantum-L9/l9-deploy. The caller owns all write permissions and secrets.
+  With build-only "true" it only builds the image locally, optionally
+  smoke-imports a module, and reports the local digest: nothing is published.
 inputs:
   deployment-profile:
     description: >
@@ -40,6 +42,25 @@ inputs:
   deployment-broker-token:
     description: Token authorized to dispatch l9.release.requested.v2 to l9-deploy.
     required: true
+  build-only:
+    description: >-
+      "true" builds the image locally (--load), runs the optional import
+      smoke check and reports the local image digest, and nothing else: no
+      registry push, tag, attestation, release evidence, artifact upload or
+      l9-deploy dispatch runs, and no SDK analysis artifact or deployment
+      token is read. Release callers leave the default "false", which is the
+      publishing path unchanged. Lets a repository prove its image builds and
+      imports at any ref, without a release tag and with read-only
+      permissions (github-token may be empty; pass a packages:read token only
+      when a base image must be pulled from GHCR).
+    required: false
+    default: "false"
+  smoke-module:
+    description: >-
+      build-only: a Python module the built image must import
+      (`python -c "import <module>"`, no network). Empty skips the check.
+    required: false
+    default: ""
 outputs:
   image-digest:
     value: ${{ steps.build.outputs.image-digest }}
@@ -59,7 +80,18 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Validate build-only mode
+      shell: bash
+      env:
+        L9_BUILD_ONLY: ${{ inputs.build-only }}
+      run: |
+        set -euo pipefail
+        # Exactly "true" or "false": any other spelling must fail, never fall
+        # through to the publishing path.
+        [[ "$L9_BUILD_ONLY" == true || "$L9_BUILD_ONLY" == false ]]
+
     - name: Download SDK-gated analysis artifact
+      if: inputs.build-only != 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         name: ${{ inputs.analysis-artifact }}
@@ -69,6 +101,8 @@ runs:
       uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
 
     - name: Authenticate to GHCR
+      # build-only reads at most a base image, and only when a token is given.
+      if: inputs.build-only != 'true' || inputs.github-token != ''
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -88,21 +122,34 @@ runs:
         L9_BUILD_CONTEXT: ${{ inputs.docker-context }}
         DOCKERFILE: ${{ inputs.dockerfile }}
         SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
+        L9_BUILD_ONLY: ${{ inputs.build-only }}
       run: |
         set -euo pipefail
         [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
+        mkdir -p .l9/release
         args=(
           docker buildx build
           --file "$DOCKERFILE"
           --platform linux/amd64
           --label "org.opencontainers.image.revision=${GITHUB_SHA}"
           --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
-          --provenance=mode=max
-          --sbom=true
-          --metadata-file .l9/release/build-metadata.json
-          --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}"
-          --push
         )
+        if [ "$L9_BUILD_ONLY" = true ]; then
+          # Load into the runner's Docker for the smoke check; never a registry.
+          args+=(
+            --metadata-file .l9/release/build-metadata.json
+            --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}"
+            --load
+          )
+        else
+          args+=(
+            --provenance=mode=max
+            --sbom=true
+            --metadata-file .l9/release/build-metadata.json
+            --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}"
+            --push
+          )
+        fi
         if [ -n "$SOURCE_REVISION_ARG" ]; then
           [[ "$SOURCE_REVISION_ARG" =~ ^[A-Z][A-Z0-9_]*$ ]]
           args+=(--build-arg "${SOURCE_REVISION_ARG}=${GITHUB_SHA}")
@@ -111,12 +158,36 @@ runs:
         "${args[@]}"
         digest=$(jq -er '."containerimage.digest"' .l9/release/build-metadata.json)
         [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-        {
-          echo "image-digest=$digest"
-          echo "image-ref=${IMAGE_REPOSITORY}@${digest}"
-        } >> "$GITHUB_OUTPUT"
+        if [ "$L9_BUILD_ONLY" = true ]; then
+          # A local build: there is no registry reference to report.
+          echo "image-digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Container build only (nothing published)"
+            echo "- image digest: \`$digest\`"
+            echo "- local tag: \`${IMAGE_REPOSITORY}:${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+        else
+          {
+            echo "image-digest=$digest"
+            echo "image-ref=${IMAGE_REPOSITORY}@${digest}"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Smoke-import the built image
+      if: inputs.build-only == 'true' && inputs.smoke-module != ''
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image-repository }}
+        L9_SMOKE_MODULE: ${{ inputs.smoke-module }}
+      run: |
+        set -euo pipefail
+        [[ "$L9_SMOKE_MODULE" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$ ]]
+        docker run --rm --network none --entrypoint python "${IMAGE}:${GITHUB_SHA}" \
+          -c "import ${L9_SMOKE_MODULE}"
+        echo "- smoke import \`${L9_SMOKE_MODULE}\`: pass" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Attest build provenance
+      if: inputs.build-only != 'true'
       uses: actions/attest-build-provenance@619dbb2e03e0189af0c55118e7d3c5e129e99726 # v2
       with:
         subject-name: ${{ inputs.image-repository }}
@@ -124,6 +195,7 @@ runs:
         push-to-registry: true
 
     - id: evidence
+      if: inputs.build-only != 'true'
       name: Bind SDK gate evidence to immutable image
       shell: bash
       env:
@@ -138,6 +210,7 @@ runs:
       run: python3 "${{ github.action_path }}/release.py"
 
     - name: Upload immutable release evidence
+      if: inputs.build-only != 'true'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: ${{ steps.evidence.outputs.artifact-name }}
@@ -146,6 +219,7 @@ runs:
         retention-days: 90
 
     - name: Dispatch bounded deployment request
+      if: inputs.build-only != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.deployment-broker-token }}

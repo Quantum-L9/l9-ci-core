@@ -421,7 +421,9 @@ class RedactionMarkerTests(unittest.TestCase):
         self.assertFalse(self.allowlisted(UNREDACTED_SAMPLE))
         # The marker text inside a real value is not the marker.
         self.assertFalse(
-            self.allowlisted("NEO4J_" + "PASSWORD = 'REDACTED-BY-L9-" + "x9Zq8wPx2Lk9'")
+            self.allowlisted(
+                "NEO4J_" + "PASSWORD" + " = 'REDACTED-BY-L9-" + "x9Zq8wPx2Lk9'"
+            )
         )
 
     def test_only_the_neo4j_password_rule_carries_an_allowlist(self) -> None:

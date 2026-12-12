@@ -69,6 +69,7 @@ REPO_TEST_MODULES = (
     "tests/tools/test_render_sdk_pins.py",
     "tests/provisioning/test_sdk_admit_342f80b.py",
     "tests/provisioning/test_sdk_admit_2b5e8bd.py",
+    "tests/provisioning/test_sdk_admit_0ce94d7.py",
     "tests/tools/test_check_workflow_integrity.py",
     "tests/tools/test_manifest_integrity.py",
     "tests/tools/test_nightly_sink.py",

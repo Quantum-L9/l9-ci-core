@@ -4,6 +4,9 @@
 	"repositories": {
 		"Quantum-L9/Cursor-Governance": {
 			"mode": "on"
+		},
+		"Quantum-L9/l9-semantic-compiler-engine": {
+			"mode": "shadow"
 		}
 	}
 }
