@@ -767,20 +767,22 @@ def run_phase(
     """
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     failure: subprocess.CalledProcessError | None = None
+    started = time.monotonic()
     if budget is None:
         with _tee_output(tail):
             try:
                 subprocess.run(argv, cwd=workspace, check=True)
             except subprocess.CalledProcessError as exc:
                 failure = exc
+        record_invoked_phase_duration(phase, argv, time.monotonic() - started)
         if failure is not None:
             raise PhaseError(phase, argv, failure.returncode, list(tail)) from failure
         return
-    started = time.monotonic()
     with _tee_output(tail):
         exceeded, code = _run_within(argv, workspace, budget)
     elapsed = time.monotonic() - started
     record_phase_duration(phase, argv, budget, elapsed, exceeded=exceeded)
+    record_invoked_phase_duration(phase, argv, elapsed)
     if exceeded:
         error = PhaseBudgetExceeded(phase, argv, budget, elapsed, [])
         tail.append(f"{error}\n")
@@ -827,6 +829,25 @@ def record_phase_duration(
                 f"- phase {phase}: `{command}` took {elapsed:.1f} s of "
                 f"{TEST_BUDGET_KEY}={budget}{outcome}\n"
             )
+
+
+def record_invoked_phase_duration(phase: str, argv: list[str], elapsed: float) -> None:
+    """Print an invoked phase's measured duration and add it to the summary.
+
+    This records timing visibility for setup, validate, check, and the
+    required test phase, including failed and timed-out phases. It does not
+    change ``pr_test_budget_seconds`` and it is not a latency saving.
+    """
+
+    command = " ".join(argv)
+    print(f"phase {phase} took {elapsed:.1f} s", flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    # Append to the summary when that file is already the step's log path.
+    # Creating it here would change an unbudgeted run that previously left
+    # the path untouched.
+    if summary and Path(summary).exists():
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(f"- phase {phase}: `{command}` took {elapsed:.1f} s\n")
 
 
 def clear_failure_sidecar() -> None:
@@ -1201,6 +1222,9 @@ def run_reported_test_phase(
 
     try:
         run_reported_phase(phase, run, record, workspace)
+        if scope[0] == "none" and record.get("phase_status") == "pass":
+            # A skipped phase did not run. It stays not_run and is never pass.
+            record["phase_status"] = "not_run"
     finally:
         write_scope_record(record)
 

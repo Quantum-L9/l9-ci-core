@@ -662,3 +662,80 @@ class EveryPhaseTests(ReportedPhaseCase):
     def test_a_phase_name_is_never_a_path(self) -> None:
         with self.assertRaises(ValueError):
             runner.phase_report_file("../escape")
+
+
+class InvokedPhaseDurationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Path(directory.name)
+        self.summary = self.workspace / "summary.md"
+        self.summary.write_text("", encoding="utf-8")
+        patcher = unittest.mock.patch.dict(
+            os.environ, {"GITHUB_STEP_SUMMARY": str(self.summary)}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_an_unbudgeted_phase_records_its_duration(self) -> None:
+        runner.run_phase("setup", [sys.executable, "-c", "pass"], self.workspace)
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertRegex(text, r"phase setup: `.*` took \d+\.\d s")
+        self.assertNotIn("pr_test_budget_seconds", text)
+
+    def test_a_failed_unbudgeted_phase_records_its_duration(self) -> None:
+        with self.assertRaises(runner.PhaseError):
+            runner.run_phase(
+                "validate",
+                [sys.executable, "-c", "raise SystemExit(2)"],
+                self.workspace,
+            )
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertRegex(text, r"phase validate: `.*` took \d+\.\d s")
+
+    def test_a_budgeted_phase_keeps_its_budget_timing(self) -> None:
+        runner.run_phase(
+            "test", [sys.executable, "-c", "pass"], self.workspace, budget=30
+        )
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertRegex(
+            text, r"phase test: `.*` took \d+\.\d s of pr_test_budget_seconds=30"
+        )
+        self.assertRegex(text, r"phase test: `.*` took \d+\.\d s\n")
+
+    def test_a_timed_out_phase_records_its_duration(self) -> None:
+        with self.assertRaises(runner.PhaseBudgetExceeded):
+            runner.run_phase(
+                "test",
+                [sys.executable, "-c", "import time; time.sleep(5)"],
+                self.workspace,
+                budget=1,
+            )
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertRegex(
+            text,
+            r"phase test: `.*` took \d+\.\d s of pr_test_budget_seconds=1 \(exceeded\)",
+        )
+        self.assertRegex(text, r"phase test: `.*` took \d+\.\d s\n")
+
+    def test_a_skipped_phase_stays_not_run(self) -> None:
+        runner_temp = self.workspace / "runner"
+        runner_temp.mkdir()
+        with unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": str(runner_temp)}):
+            record: dict[str, object] = {"action": "none", "scope_mode": "on"}
+            runner.run_reported_test_phase(
+                "test",
+                [sys.executable, "-c", "raise SystemExit(9)"],
+                self.workspace,
+                None,
+                ("none", ""),
+                record,
+            )
+            self.assertEqual("not_run", record["phase_status"])
+            self.assertNotEqual("pass", record["phase_status"])
+            scope = json.loads(
+                (
+                    runner_temp / runner.ANALYZE_REPORT_DIR / runner.SCOPE_RECORD_FILE
+                ).read_text()
+            )
+            self.assertEqual("not_run", scope["phase_status"])

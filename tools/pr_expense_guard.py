@@ -2909,10 +2909,74 @@ def budget_waives(repository: str) -> bool:
     return scope_mode(repository) in {"off", "shadow"}
 
 
+_EXPENSE_PHASES = ("setup", "validate", "check")
+_PHASE_TEST_CODES = frozenset(
+    {
+        "FULL_PYTEST",
+        "REPO_TEST_FULL",
+        "BOUNDED",
+        "ZERO_TESTS",
+        "COLLECT_ONLY",
+        "PRE_COMMIT_PYTEST",
+        "SONAR_PYTEST",
+    }
+)
+# Bounded work in setup, validate, or check is detected and attributed. It
+# must not become the required phase's passing selection, and it must not
+# waive a zero-test required phase.
+_PHASE_TEST_WORK = "PHASE_TEST_WORK"
+
+
+def _is_phase_test_work(hit: _Hit) -> bool:
+    """Whether a finding is pytest or unittest work, not structural validation."""
+
+    if hit.code in _PHASE_TEST_CODES:
+        return True
+    if hit.code != "UNKNOWN_SCRIPT":
+        return False
+    text = hit.detail.lower()
+    return "pytest" in text or "unittest" in text or "discover" in text
+
+
+def _walk_expense_phases(root: Path, hits: list[_Hit]) -> None:
+    """Detect pytest and unittest work in setup, validate, and check.
+
+    Findings are attributed to the phase that runs them. This walk does not
+    apply ``pr_test_budget_seconds`` and does not add a phase timeout.
+    Structural validation that runs no pytest or unittest stays unclassified
+    and accepted. A missing phase target is left alone: those phases are not
+    the required test phase.
+    """
+
+    makefile = root / "Makefile"
+    if not makefile.is_file():
+        return
+    try:
+        targets, _variables = _parse_make_tree(makefile)
+    except GuardParseError:
+        return
+    for phase in _EXPENSE_PHASES:
+        if phase not in targets:
+            continue
+        found: list[_Hit] = []
+        _walk_make_target(root, phase, found, "", set())
+        for hit in found:
+            if not _is_phase_test_work(hit):
+                continue
+            detail = f"phase {phase}: {hit.detail}"
+            if hit.code in {"BOUNDED", "COLLECT_ONLY"}:
+                hits.append(
+                    replace(hit, code=_PHASE_TEST_WORK, detail=f"{hit.code} {detail}")
+                )
+            else:
+                hits.append(replace(hit, detail=detail))
+
+
 def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
     makefile = root / "Makefile"
     if not makefile.is_file():
         return
+    _walk_expense_phases(root, hits)
     phase = required_test_phase(root)
     budget, invalid = required_test_budget(root)
     if budget is not None and not budget_waives(
