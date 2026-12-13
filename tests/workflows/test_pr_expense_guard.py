@@ -3436,3 +3436,97 @@ class CiFr01AuditBacktickPrefixTableTests(unittest.TestCase):
                     _consumer(root, _repo_mk("bash ops/fetch.sh"), budget=60)
                     write(root, "ops/fetch.sh", f"#!/usr/bin/env bash\n{shell_line}\n")
                     self.assert_refused(judge(root))
+
+
+def _repo_mk_phases(
+    *,
+    setup: str = "@true",
+    validate: str = "@true",
+    check: str = "@true",
+    test: str = "@true",
+) -> str:
+    lines = [".PHONY: repo-setup repo-validate repo-check repo-test", ""]
+    for leaf, recipe in (
+        ("repo-setup", setup),
+        ("repo-validate", validate),
+        ("repo-check", check),
+        ("repo-test", test),
+    ):
+        lines += [f"{leaf}:", f"\t{recipe}", ""]
+    return "\n".join(lines)
+
+
+class PhaseExpenseAttributionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_known_bad_unittest_in_validate_is_detected_and_attributed(self) -> None:
+        _consumer(
+            self.root,
+            _repo_mk_phases(
+                validate="python -m unittest discover",
+                test="python -m pytest tests/unit/test_a.py",
+            ),
+        )
+        bounded_test(self.root)
+        decision = judge(self.root)
+        self.assertEqual("REPO_TEST_FULL", decision.status, decision.findings)
+        self.assertTrue(
+            any(
+                "phase validate:" in finding and "unittest" in finding
+                for finding in decision.findings
+            ),
+            decision.findings,
+        )
+
+    def test_known_bad_pytest_in_setup_and_check_is_attributed(self) -> None:
+        _consumer(
+            self.root,
+            _repo_mk_phases(
+                setup="python -m pytest",
+                check="python -m pytest tests/",
+                test="python -m pytest tests/unit/test_a.py",
+            ),
+        )
+        bounded_test(self.root)
+        decision = judge(self.root)
+        self.assertEqual("REPO_TEST_FULL", decision.status, decision.findings)
+        joined = "\n".join(decision.findings)
+        self.assertIn("phase setup:", joined)
+        self.assertIn("phase check:", joined)
+
+    def test_known_good_structural_validation_stays_accepted(self) -> None:
+        _consumer(
+            self.root,
+            _repo_mk_phases(test="python -m pytest tests/unit/test_a.py"),
+        )
+        bounded_test(self.root)
+        decision = judge(self.root)
+        self.assertEqual("BOUNDED_FAST", decision.status, decision.findings)
+        self.assertFalse(
+            any(
+                finding.startswith("phase ") or "phase validate:" in finding
+                for finding in decision.findings
+            )
+        )
+
+    def test_a_budget_does_not_waive_expensive_work_in_validate(self) -> None:
+        _consumer(
+            self.root,
+            _repo_mk_phases(
+                validate="python -m unittest discover",
+                test="python -m pytest",
+            ),
+            budget=37,
+        )
+        bounded_test(self.root)
+        decision = judge(self.root)
+        self.assertNotEqual("BUDGETED_FULL", decision.status, decision.findings)
+        self.assertTrue(
+            any("phase validate:" in finding for finding in decision.findings),
+            decision.findings,
+        )

@@ -868,3 +868,25 @@ class PhaseTests(WriterCase):
         self.assertIn("unreadable", receipt["phases_reason"])
         self.write_phases([{"phase": "Not A Phase"}, "x"])
         self.assertIn("names no phase", self.build()["phases_reason"])
+
+    def test_a_skipped_phase_reported_as_not_run_is_never_pass(self) -> None:
+        self.write_phases(
+            [
+                {"phase": "setup", "phase_status": "pass", "report": "plugin"},
+                {"phase": "validate", "phase_status": "pass", "report": "plugin"},
+                {"phase": "check", "phase_status": "pass", "report": "plugin"},
+                {"phase": "test", "phase_status": "not_run", "report": None},
+            ]
+        )
+        receipt = self.build()
+        status = {entry["phase"]: entry["status"] for entry in receipt["phases"]}
+        self.assertEqual("not_run", status["test"])
+        self.assertNotEqual("pass", status["test"])
+
+    def test_a_malformed_contract_phase_status_is_not_a_pass(self) -> None:
+        self.write_phases(
+            [{"phase": "validate", "phase_status": "green", "report": "plugin"}]
+        )
+        receipt = self.build()
+        self.assertEqual("unknown", receipt["phases"][0]["status"])
+        self.assertNotEqual("pass", receipt["phases"][0]["status"])
