@@ -313,7 +313,7 @@ class VerificationVenvTests(unittest.TestCase):
 class ReceiptTests(unittest.TestCase):
     """CICV-A1: each leg publishes the CORE-RECEIPT Analyze receipt for the
     suite it ran, bound to the planned consumer revision, without running any
-    test again (tests/tools/test_nightly_suite_receipt.py covers the writer)."""
+    test again (the NightlyLeg cases below cover the writer)."""
 
     RECEIPT_STEPS = ("receipt_id", "receipt", "receipt_upload")
 
