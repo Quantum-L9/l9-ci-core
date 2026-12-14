@@ -52,7 +52,9 @@ class FakeTools:
         self.calls: list[tuple[str, tuple[str, ...]]] = []
         self.evaluations = 0
 
-    def __call__(self, executable: str, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    def __call__(
+        self, executable: str, args: Sequence[str]
+    ) -> subprocess.CompletedProcess[str]:
         self.calls.append((executable, tuple(args)))
         value = dict(zip(args[::1], list(args[1:]) + [""]))
 
@@ -70,32 +72,51 @@ class FakeTools:
                 return done(self.faults.get("replay", 0))
             if command == "package":
                 body = b"zip"
-                if self.faults.get("package_nondeterministic") and Path(value["--output"]).name.endswith("2.zip"):
+                if self.faults.get("package_nondeterministic") and Path(
+                    value["--output"]
+                ).name.endswith("2.zip"):
                     body = b"zip-other"
                 Path(value["--output"]).write_bytes(body)
                 return done(0)
-        if args[:2] == ["evidence", "admit"] or tuple(args[:2]) == ("evidence", "admit"):
+        if args[:2] == ["evidence", "admit"] or tuple(args[:2]) == (
+            "evidence",
+            "admit",
+        ):
             out = Path(value["--output"])
             (out / "accepted").mkdir(parents=True, exist_ok=True)
             rejected = self.faults.get("rejected", 0)
-            (out / "admission-report.json").write_text(json.dumps(
-                {"accepted": ["a"], "rejectedCount": rejected, "quarantinedCount": 0}))
+            (out / "admission-report.json").write_text(
+                json.dumps(
+                    {
+                        "accepted": ["a"],
+                        "rejectedCount": rejected,
+                        "quarantinedCount": 0,
+                    }
+                )
+            )
             return done(self.faults.get("admit", 0))
         if args[0] == "evaluate":
             self.evaluations += 1
             verdict = self.faults.get("verdict", "fail")
-            exit_code = self.faults.get("evaluate", {"pass": 0, "fail": 20, "indeterminate": 30}[verdict])
+            exit_code = self.faults.get(
+                "evaluate", {"pass": 0, "fail": 20, "indeterminate": 30}[verdict]
+            )
             out = Path(value["--output"])
             out.mkdir(parents=True, exist_ok=True)
-            decision = {"verdict": verdict, "decisionId": "d",
-                        "controlResults": [{"controlId": "SDK_VALIDATION", "status": "pass"}]}
+            decision = {
+                "verdict": verdict,
+                "decisionId": "d",
+                "controlResults": [{"controlId": "SDK_VALIDATION", "status": "pass"}],
+            }
             if self.faults.get("nondeterministic") and self.evaluations % 2 == 0:
                 decision["decisionId"] = "other"
             (out / "decision.json").write_text(json.dumps(decision, sort_keys=True))
             return done(exit_code)
         if args[0] == "verify":
             valid = not self.faults.get("unverified")
-            return done(0 if valid else 1, json.dumps({"valid": valid, "digest": "sha256:dd"}))
+            return done(
+                0 if valid else 1, json.dumps({"valid": valid, "digest": "sha256:dd"})
+            )
         raise AssertionError(f"unexpected call {executable} {args}")
 
 
@@ -104,7 +125,9 @@ class ShadowCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="l9-shadow-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.artifacts = self.tmp / "artifacts"
-        shutil.copytree(RUN, self.artifacts, ignore=shutil.ignore_patterns("SOURCE.json"))
+        shutil.copytree(
+            RUN, self.artifacts, ignore=shutil.ignore_patterns("SOURCE.json")
+        )
         self.matrix = json.loads(PLAN.read_text(encoding="utf-8"))
 
     def evaluate(self, tools: FakeTools | None = None) -> dict[str, Any]:
@@ -122,7 +145,9 @@ class GenuineFixtureTests(ShadowCase):
         for name, entry in source["artifacts"].items():
             for member, digest in entry["files"].items():
                 data = (RUN / name / member).read_bytes()
-                self.assertEqual(digest, "sha256:" + hashlib.sha256(data).hexdigest(), member)
+                self.assertEqual(
+                    digest, "sha256:" + hashlib.sha256(data).hexdigest(), member
+                )
 
     def test_each_subject_is_bound_from_the_plan_and_evaluated_twice(self) -> None:
         tools = FakeTools()
@@ -130,23 +155,35 @@ class GenuineFixtureTests(ShadowCase):
         records = self.by_repo(result)
         self.assertEqual(3, len(records))
         harness = records["Quantum-L9/l9-harness"]
-        self.assertEqual("c0d16f4312df646f10a95c915574401e5f776af3", harness["revision"])
-        self.assertEqual("2026-12-13T08:52:26Z", harness["evaluationTime"])  # the latest completedAt
+        self.assertEqual(
+            "c0d16f4312df646f10a95c915574401e5f776af3", harness["revision"]
+        )
+        self.assertEqual(
+            "2026-12-13T08:52:26Z", harness["evaluationTime"]
+        )  # the latest completedAt
         self.assertEqual(3, len(harness["observations"]))
         self.assertTrue(harness["replayByteIdentical"])
-        subject = json.loads((self.tmp / "out/subjects/quantum-l9-l9-harness/subject.json").read_text())
-        self.assertEqual("c0d16f4312df646f10a95c915574401e5f776af3", subject["revision"]["commit"])
+        subject = json.loads(
+            (self.tmp / "out/subjects/quantum-l9-l9-harness/subject.json").read_text()
+        )
+        self.assertEqual(
+            "c0d16f4312df646f10a95c915574401e5f776af3", subject["revision"]["commit"]
+        )
         evaluations = [c for c in tools.calls if c[1][0] == "evaluate"]
         self.assertEqual(6, len(evaluations))
         self.assertTrue(all("--evaluation-time" in c[1] for c in evaluations))
 
-    def test_a_determinate_decision_is_never_an_agreement_without_a_leg_verdict(self) -> None:
+    def test_a_determinate_decision_is_never_an_agreement_without_a_leg_verdict(
+        self,
+    ) -> None:
         result = self.evaluate(FakeTools(verdict="pass"))
         for record in result["subjects"]:
             self.assertEqual("missing-evidence", record["category"])
             self.assertEqual("not_comparable", record["comparison"]["status"])
             self.assertEqual("pass", record["verdict"])
-        self.assertEqual(0, result["counts"]["agreement"] + result["counts"]["disagreement"])
+        self.assertEqual(
+            0, result["counts"]["agreement"] + result["counts"]["disagreement"]
+        )
 
     def test_indeterminate_is_missing_evidence(self) -> None:
         result = self.evaluate(FakeTools(verdict="indeterminate"))
@@ -163,13 +200,20 @@ class GenuineFixtureTests(ShadowCase):
 
 
 class NegativeControlTests(ShadowCase):
-    def category(self, result: dict[str, Any], repo: str = "Quantum-L9/l9-harness") -> str:
+    def category(
+        self, result: dict[str, Any], repo: str = "Quantum-L9/l9-harness"
+    ) -> str:
         return self.by_repo(result)[repo]["category"]
 
     def test_a_planned_subject_without_an_artifact_is_missing_evidence(self) -> None:
-        shutil.rmtree(self.artifacts / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1")
+        shutil.rmtree(
+            self.artifacts
+            / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1"
+        )
         record = self.by_repo(self.evaluate())["Quantum-L9/l9-harness"]
-        self.assertEqual(("missing-evidence", None), (record["category"], record["artifact"]))
+        self.assertEqual(
+            ("missing-evidence", None), (record["category"], record["artifact"])
+        )
 
     def test_an_unplanned_artifact_is_invalid(self) -> None:
         self.matrix["include"] = [
@@ -180,12 +224,21 @@ class NegativeControlTests(ShadowCase):
         self.assertEqual("invalid-evidence", stray["category"])
 
     def test_another_attempts_artifact_is_not_this_attempts(self) -> None:
-        source = self.artifacts / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1"
-        source.rename(self.artifacts / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-2")
+        source = (
+            self.artifacts
+            / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1"
+        )
+        source.rename(
+            self.artifacts
+            / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-2"
+        )
         self.assertEqual("missing-evidence", self.category(self.evaluate()))
 
     def test_a_non_json_member_or_nested_directory_is_refused(self) -> None:
-        directory = self.artifacts / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1"
+        directory = (
+            self.artifacts
+            / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1"
+        )
         (directory / "notes.txt").write_text("x")
         self.assertEqual("invalid-evidence", self.category(self.evaluate()))
         (directory / "notes.txt").unlink()
@@ -193,15 +246,22 @@ class NegativeControlTests(ShadowCase):
         self.assertEqual("invalid-evidence", self.category(self.evaluate()))
 
     def test_a_symlinked_member_is_refused(self) -> None:
-        directory = self.artifacts / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1"
+        directory = (
+            self.artifacts
+            / "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1"
+        )
         (directory / "link.json").symlink_to(directory / "sdk-validation.json")
         self.assertEqual("invalid-evidence", self.category(self.evaluate()))
 
     def test_harness_partial_collection_is_invalid_evidence(self) -> None:
-        self.assertEqual("invalid-evidence", self.category(self.evaluate(FakeTools(collect=10))))
+        self.assertEqual(
+            "invalid-evidence", self.category(self.evaluate(FakeTools(collect=10)))
+        )
 
     def test_assurance_rejection_is_invalid_evidence(self) -> None:
-        self.assertEqual("invalid-evidence", self.category(self.evaluate(FakeTools(rejected=1))))
+        self.assertEqual(
+            "invalid-evidence", self.category(self.evaluate(FakeTools(rejected=1)))
+        )
 
     def test_tool_contract_violations_are_malfunctions(self) -> None:
         for fault in ({"collect": 40}, {"replay": 10}, {"package_nondeterministic": True},
@@ -209,7 +269,9 @@ class NegativeControlTests(ShadowCase):
                       {"unverified": True}, {"verdict": "pass", "evaluate": 20}):  # fmt: skip
             with self.subTest(fault=fault):
                 result = self.evaluate(FakeTools(**fault))
-                self.assertEqual(3, result["counts"]["malfunction"], result["subjects"][0]["detail"])
+                self.assertEqual(
+                    3, result["counts"]["malfunction"], result["subjects"][0]["detail"]
+                )
 
 
 class CommandLineTests(ShadowCase):
@@ -221,7 +283,9 @@ class CommandLineTests(ShadowCase):
 
     def test_an_unreadable_plan_exits_2(self) -> None:
         bad = self.tmp / "plan.json"
-        bad.write_text('{"include": [{"repository": "x", "revision": "y", "slug": "z"}]}')
+        bad.write_text(
+            '{"include": [{"repository": "x", "revision": "y", "slug": "z"}]}'
+        )
         self.assertEqual(2, self.run_main(plan=bad))
 
     def test_an_empty_plan_is_nothing_to_evaluate(self) -> None:
@@ -251,7 +315,9 @@ class WorkflowTests(unittest.TestCase):
         # No other job depends on it, so it never reaches the sink's verdict.
         for name, job in self.jobs.items():
             needs = job.get("needs") or []
-            self.assertNotIn("shadow", needs if isinstance(needs, list) else [needs], name)
+            self.assertNotIn(
+                "shadow", needs if isinstance(needs, list) else [needs], name
+            )
 
     def test_the_tools_are_pinned_by_full_sha(self) -> None:
         self.assertEqual(shadow_pins(), (self.job["env"]["L9_ASSURANCE_RELEASE"],
@@ -261,7 +327,9 @@ class WorkflowTests(unittest.TestCase):
                 self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
 
     def test_it_downloads_this_attempts_observations(self) -> None:
-        [download] = [s for s in self.job["steps"] if "download-artifact" in s.get("uses", "")]
+        [download] = [
+            s for s in self.job["steps"] if "download-artifact" in s.get("uses", "")
+        ]
         self.assertEqual(
             "l9-assurance-observations-shadow-nightly-*-${{ github.run_attempt }}",
             download["with"]["pattern"],

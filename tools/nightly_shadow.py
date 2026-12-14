@@ -102,7 +102,11 @@ def run_tool(executable: str, args: Sequence[str]) -> subprocess.CompletedProces
     """Run one tool; a tool that cannot start or does not finish exits 127."""
     try:
         return subprocess.run(
-            [executable, *args], capture_output=True, text=True, check=False, timeout=600
+            [executable, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=600,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return subprocess.CompletedProcess([executable, *args], 127, "", str(error))
@@ -173,7 +177,9 @@ def evaluate_subject(
         return record
 
     if artifact is None:
-        return outcome("missing-evidence", "the plan names the subject; no artifact exists")
+        return outcome(
+            "missing-evidence", "the plan names the subject; no artifact exists"
+        )
     try:
         files = observation_files(artifact)
     except (OSError, ValueError) as error:
@@ -181,7 +187,9 @@ def evaluate_subject(
     record["observations"] = {path.name: sha256(path.read_bytes()) for path in files}
     when = evaluation_time(files)
     if when is None:
-        return outcome("invalid-evidence", "no observation carries execution.completedAt")
+        return outcome(
+            "invalid-evidence", "no observation carries execution.completedAt"
+        )
     record["evaluationTime"] = when
     owner, name = repository.split("/", 1)
     subject = {
@@ -206,7 +214,9 @@ def evaluate_subject(
         if done.returncode == HARNESS_PARTIAL:
             return outcome("invalid-evidence", "Harness found invalid observations")
         if done.returncode != HARNESS_PASS or not index.is_file():
-            return outcome("malfunction", f"l9-harness collect exited {done.returncode}")
+            return outcome(
+                "malfunction", f"l9-harness collect exited {done.returncode}"
+            )
         indexes.append(index)
     replay = run(harness, ["--json", "replay", "--expected", str(indexes[0]),
                            "--actual", str(indexes[1])])  # fmt: skip
@@ -218,7 +228,9 @@ def evaluate_subject(
         done = run(harness, ["--json", "package", "--source", str(artifact),
                              "--output", str(package)])  # fmt: skip
         if done.returncode != HARNESS_PASS or not package.is_file():
-            return outcome("malfunction", f"l9-harness package exited {done.returncode}")
+            return outcome(
+                "malfunction", f"l9-harness package exited {done.returncode}"
+            )
         packages.append(package.read_bytes())
     if packages[0] != packages[1]:
         return outcome("malfunction", "Harness packaging is not byte-identical")
@@ -234,7 +246,9 @@ def evaluate_subject(
                             "--output", str(admitted)])  # fmt: skip
     report_path = admitted / "admission-report.json"
     if admit.returncode != 0 or not report_path.is_file():
-        return outcome("malfunction", f"l9-assurance evidence admit exited {admit.returncode}")
+        return outcome(
+            "malfunction", f"l9-assurance evidence admit exited {admit.returncode}"
+        )
     try:
         report = json.loads(report_path.read_bytes())
     except ValueError:
@@ -246,7 +260,9 @@ def evaluate_subject(
         "report": sha256(report_path.read_bytes()),
     }
     if report.get("rejectedCount") or report.get("quarantinedCount"):
-        return outcome("invalid-evidence", "Assurance rejected or quarantined an observation")
+        return outcome(
+            "invalid-evidence", "Assurance rejected or quarantined an observation"
+        )
     decisions = []
     for attempt in (1, 2):
         out = directory / f"evaluation-{attempt}"
@@ -256,16 +272,25 @@ def evaluate_subject(
                                "--output", str(out)])  # fmt: skip
         decision = out / "decision.json"
         if done.returncode not in DETERMINATE_EXITS or not decision.is_file():
-            return outcome("malfunction", f"l9-assurance evaluate exited {done.returncode}")
+            return outcome(
+                "malfunction", f"l9-assurance evaluate exited {done.returncode}"
+            )
         decisions.append((done.returncode, decision.read_bytes()))
     if decisions[0][1] != decisions[1][1]:
         return outcome("malfunction", "the two evaluations are not byte-identical")
-    verify = run(assurance, ["verify", "--decision", str(directory / "evaluation-1" / "decision.json")])
+    verify = run(
+        assurance,
+        ["verify", "--decision", str(directory / "evaluation-1" / "decision.json")],
+    )
     try:
         verified = json.loads(verify.stdout)
     except ValueError:
         verified = {}
-    if verify.returncode != 0 or not isinstance(verified, dict) or verified.get("valid") is not True:
+    if (
+        verify.returncode != 0
+        or not isinstance(verified, dict)
+        or verified.get("valid") is not True
+    ):
         return outcome("malfunction", "the decision did not verify")
     try:
         decision = json.loads(decisions[0][1])
@@ -273,7 +298,9 @@ def evaluate_subject(
     except (ValueError, KeyError, TypeError):
         return outcome("malfunction", "the decision carries no verdict")
     if DETERMINATE_EXITS[decisions[0][0]] != verdict:
-        return outcome("malfunction", f"exit {decisions[0][0]} disagrees with verdict {verdict}")
+        return outcome(
+            "malfunction", f"exit {decisions[0][0]} disagrees with verdict {verdict}"
+        )
     record.update({
         "verdict": verdict,
         "decision": sha256(decisions[0][1]),
@@ -286,7 +313,9 @@ def evaluate_subject(
         },
     })  # fmt: skip
     if verdict == "indeterminate":
-        return outcome("missing-evidence", "a mandatory control has no admissible evidence")
+        return outcome(
+            "missing-evidence", "a mandatory control has no admissible evidence"
+        )
     return outcome("missing-evidence", f"Assurance {verdict}; " + NOT_COMPARABLE)
 
 
@@ -299,7 +328,11 @@ def artifacts_by_slug(root: Path, attempt: str) -> tuple[dict[str, Path], set[st
     suffix = f"-{attempt}"
     for path in sorted(root.iterdir()):
         name = path.name
-        if not path.is_dir() or not name.startswith(ARTIFACT_PREFIX) or not name.endswith(suffix):
+        if (
+            not path.is_dir()
+            or not name.startswith(ARTIFACT_PREFIX)
+            or not name.endswith(suffix)
+        ):
             continue
         slug = name[len(ARTIFACT_PREFIX) : -len(suffix)]
         if slug in found:
@@ -329,8 +362,16 @@ def evaluate(
                             "comparison": {"status": "not_comparable", "reason": NOT_COMPARABLE}})  # fmt: skip
             continue
         records.append(
-            evaluate_subject(slug, repository, revision, found.get(slug), work,
-                             assurance, harness, run)  # fmt: skip
+            evaluate_subject(
+                slug,
+                repository,
+                revision,
+                found.get(slug),
+                work,
+                assurance,
+                harness,
+                run,
+            )  # fmt: skip
         )
     for slug in sorted(set(found) - set(subjects)):
         records.append({"slug": slug, "repository": None, "revision": None,
@@ -340,7 +381,12 @@ def evaluate(
     counts = {category: 0 for category in CATEGORIES}
     for record in records:
         counts[record["category"]] += 1
-    result = {"schema": SCHEMA, "attempt": attempt, "counts": counts, "subjects": records}
+    result = {
+        "schema": SCHEMA,
+        "attempt": attempt,
+        "counts": counts,
+        "subjects": records,
+    }
     output.mkdir(parents=True, exist_ok=True)
     (output / "shadow.json").write_text(canonical(result), encoding="utf-8")
     return result
@@ -368,8 +414,12 @@ def summary(result: Mapping[str, Any], sink_result: str) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--plan", required=True, help="file holding needs.plan.outputs.matrix")
-    parser.add_argument("--artifacts", required=True, help="download-artifact directory")
+    parser.add_argument(
+        "--plan", required=True, help="file holding needs.plan.outputs.matrix"
+    )
+    parser.add_argument(
+        "--artifacts", required=True, help="download-artifact directory"
+    )
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--assurance", required=True)
     parser.add_argument("--harness", required=True)
@@ -396,7 +446,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         with open(args.summary, "a", encoding="utf-8") as stream:
             stream.write(text)
     if result["counts"]["malfunction"]:
-        print(f"::error title=Shadow evaluation::{result['counts']['malfunction']} subject(s) malfunctioned")
+        print(
+            f"::error title=Shadow evaluation::{result['counts']['malfunction']} subject(s) malfunctioned"
+        )
         return 3
     return 0
 
