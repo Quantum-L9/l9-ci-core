@@ -371,13 +371,26 @@ class UnknownCompletenessTests(CompletenessCase):
         receipt = self.run_with(eight_modules(), passing_ids(), rootdir=self.temp)
         self.assertUnknown(receipt, "outside the workspace")
 
-    def test_sessions_with_different_rootdirs_are_unknown(self) -> None:
+    def test_a_session_rootdir_outside_the_workspace_among_several_is_unknown(
+        self,
+    ) -> None:
+        # Several rootdirs are measured (MultiRootdirTests); one outside the
+        # workspace still is not.
         self.head = commit(self.workspace, eight_modules())
-        self.write_report([session(items=[], rootdir=str(self.workspace)),
-                           session(items=[], rootdir=str(self.workspace / "tests"))])  # fmt: skip
+        self.write_report([session(items=passing_ids(), rootdir=str(self.workspace)),
+                           session(items=[], rootdir=str(self.temp))])  # fmt: skip
         self.assertUnknown(
             self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head),
-            "one pytest rootdir",
+            "outside the workspace",
+        )
+
+    def test_a_session_that_names_no_rootdir_is_unknown(self) -> None:
+        self.head = commit(self.workspace, eight_modules())
+        self.write_report([session(items=passing_ids(), rootdir=str(self.workspace)),
+                           session(items=[], rootdir=None)])  # fmt: skip
+        self.assertUnknown(
+            self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head),
+            "names no pytest rootdir",
         )
 
     def test_a_test_file_that_does_not_parse_is_unknown(self) -> None:
@@ -897,3 +910,161 @@ class DeclaredTestPhaseTests(CompletenessCase):
         self.assertEqual("test", receipt["completeness"]["phase"])
         self.assertNotEqual("complete", receipt["completeness"]["status"])
         self.assertNotEqual("pass", receipt["verdict"]["result"])
+
+
+class MultiRootdirTests(CompletenessCase):
+    """A test phase whose pytest sessions run from several rootdirs (a nested
+    project, as Cursor-Governance's `peer_execution`; CICV-M34 A-b). Each
+    session's node ids are relative to its own rootdir; the receipt measures
+    them, and the tests each rootdir's own configuration expects, in one
+    workspace-relative id space."""
+
+    TEST = "def test_x():\n    assert True\n"
+    #: The outer project and a nested one, each with a same-named test file.
+    FILES = {
+        "tests/test_a.py": TEST,
+        "sub/pytest.ini": "[pytest]\n",
+        "sub/tests/test_a.py": TEST,
+    }
+
+    def run_sessions(
+        self, files: dict[str, str], sessions: list[tuple[str, list[str]]]
+    ) -> dict[str, Any]:
+        """``sessions`` is ``(rootdir relative to the workspace, ids)``."""
+        self.head = commit(self.workspace, files)
+        lines = [
+            session(selected=len(ids), passed=len(ids), items=ids,
+                    rootdir=str(self.workspace / root) if root else str(self.workspace))
+            for root, ids in sessions
+        ]  # fmt: skip
+        self.write_report(lines)
+        return self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head)
+
+    def attached(self) -> dict[str, Any]:
+        return json.loads((self.out / "expected-tests.json").read_text())
+
+    def completeness(self, receipt: dict[str, Any]) -> tuple[Any, ...]:
+        c = receipt["completeness"]
+        return c["status"], c["complete"], c["expected"], c["collected"], c["missing"]
+
+    def test_two_rootdirs_are_measured_in_workspace_relative_ids(self) -> None:
+        receipt = self.run_sessions(
+            self.FILES,
+            [("", ["tests/test_a.py::test_x"]), ("sub", ["tests/test_a.py::test_x"])],
+        )
+        self.assertEqual(("unscoped", True, 2, 2, 0), self.completeness(receipt))
+        self.assertEqual("pass", receipt["verdict"]["result"])
+        attached = self.attached()
+        self.assertEqual("", attached["root"])
+        self.assertEqual(
+            ["sub/tests/test_a.py::test_x", "tests/test_a.py::test_x"],
+            attached["tests"],
+        )
+        self.assertEqual(
+            ["", "sub"], [entry["root"] for entry in attached["session_roots"]]
+        )
+
+    def test_a_nested_rootdirs_tests_are_expected_of_its_own_session_only(
+        self,
+    ) -> None:
+        # The outer session does not collect the nested project's test, and is
+        # not expected to: only the nested session is, so its absence there is
+        # the one test missing.
+        receipt = self.run_sessions(
+            self.FILES, [("", ["tests/test_a.py::test_x"]), ("sub", [])]
+        )
+        self.assertEqual(("unscoped", False, 2, 1, 1), self.completeness(receipt))
+        self.assertEqual(
+            ["sub/tests/test_a.py::test_x"], receipt["completeness"]["missing_sample"]
+        )
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
+
+    def test_same_named_files_in_different_rootdirs_stay_distinct(self) -> None:
+        # The outer session's id for its own file must not satisfy the nested
+        # file's expectation, though both read `tests/test_a.py::test_x`.
+        receipt = self.run_sessions(
+            self.FILES, [("", []), ("sub", ["tests/test_a.py::test_x"])]
+        )
+        self.assertEqual(
+            ["tests/test_a.py::test_x"], receipt["completeness"]["missing_sample"]
+        )
+
+    def test_duplicate_sessions_of_one_rootdir_are_merged(self) -> None:
+        # Two sessions from one rootdir (as a phase with two pytest runs) are
+        # one session root: their collections are united, never compared apart.
+        files = {"tests/test_a.py": self.TEST, "tests/test_b.py": self.TEST}
+        receipt = self.run_sessions(
+            files,
+            [("", ["tests/test_a.py::test_x"]), ("", ["tests/test_b.py::test_x"])],
+        )
+        self.assertEqual(("unscoped", True, 2, 2, 0), self.completeness(receipt))
+        self.assertNotIn("session_roots", self.attached())
+
+    def test_parametrized_ids_in_a_nested_rootdir_name_their_test(self) -> None:
+        files = {
+            **self.FILES,
+            "sub/tests/test_p.py": (
+                "import pytest\n\n\n@pytest.mark.parametrize('v', [1, 2])\n"
+                "def test_p(v):\n    assert v\n"
+            ),
+        }
+        receipt = self.run_sessions(
+            files,
+            [
+                ("", ["tests/test_a.py::test_x"]),
+                ("sub", ["tests/test_a.py::test_x", "tests/test_p.py::test_p[1]",
+                         "tests/test_p.py::test_p[2]"]),
+            ],
+        )  # fmt: skip
+        self.assertEqual(("unscoped", True, 3, 3, 0), self.completeness(receipt))
+
+    def test_each_rootdir_reads_its_own_collection_rules(self) -> None:
+        # The nested project's pytest.ini adds a file pattern the outer one
+        # does not have: its `check_*.py` tests are expected there only.
+        files = {
+            **self.FILES,
+            "sub/pytest.ini": "[pytest]\npython_files = test_*.py check_*.py\n",
+            "sub/tests/check_c.py": self.TEST,
+            "tests/check_c.py": self.TEST,
+        }
+        receipt = self.run_sessions(
+            files,
+            [
+                ("", ["tests/test_a.py::test_x"]),
+                ("sub", ["tests/test_a.py::test_x", "tests/check_c.py::test_x"]),
+            ],
+        )
+        self.assertEqual(("unscoped", True, 3, 3, 0), self.completeness(receipt))
+        rules = {e["root"]: e["rules"] for e in self.attached()["session_roots"]}
+        self.assertIn("check_*.py", rules["sub"]["python_files"])
+        self.assertNotIn("check_*.py", rules[""]["python_files"])
+
+    def test_sibling_rootdirs_expect_nothing_outside_them(self) -> None:
+        # Without a session at the workspace root, a test file under neither
+        # rootdir was never collectable by this phase; a single session never
+        # expects a file outside its rootdir either.
+        files = {
+            "a/pytest.ini": "[pytest]\n",
+            "a/tests/test_a.py": self.TEST,
+            "b/pytest.ini": "[pytest]\n",
+            "b/tests/test_a.py": self.TEST,
+            "c/tests/test_a.py": self.TEST,
+        }
+        receipt = self.run_sessions(
+            files,
+            [("a", ["tests/test_a.py::test_x"]), ("b", ["tests/test_a.py::test_x"])],
+        )
+        self.assertEqual(("unscoped", True, 2, 2, 0), self.completeness(receipt))
+        self.assertEqual(
+            ["a/tests/test_a.py::test_x", "b/tests/test_a.py::test_x"],
+            self.attached()["tests"],
+        )
+
+    def test_one_rootdir_keeps_its_own_relative_ids(self) -> None:
+        # The single-rootdir record is unchanged: ids relative to that rootdir.
+        receipt = self.run_sessions(self.FILES, [("sub", ["tests/test_a.py::test_x"])])
+        self.assertEqual(("unscoped", True, 1, 1, 0), self.completeness(receipt))
+        attached = self.attached()
+        self.assertEqual("sub", attached["root"])
+        self.assertEqual(["tests/test_a.py::test_x"], attached["tests"])
+        self.assertNotIn("session_roots", attached)

@@ -139,6 +139,18 @@ compares what the test phase collected with a set the run cannot narrow.
   skipped (`none`) selected nothing and expects nothing.
 - **Collected:** the test phase's `items`, with a parametrized item counted as
   its test.
+- **Several session rootdirs (CICV-M34 A-b):** a phase may run pytest
+  sessions from more than one rootdir (a nested project with its own
+  configuration). Sessions sharing a rootdir are merged. With several
+  rootdirs, every rootdir is measured under its own configuration, and a test
+  file is expected only of the deepest session rootdir holding it (an outer
+  session never collects a nested project's tests). Collected and expected ids
+  are then made relative to the workspace (`<rootdir>/<path>::<test>`), so
+  same-named files under different rootdirs stay distinct; a file under no
+  session's rootdir is expected of none, as with one session. The attached
+  `expected-tests.json` then has `root: ""` and a `session_roots` list naming
+  each rootdir and the collection rules read there (`rules` is the first's).
+  A single rootdir keeps ids relative to it, unchanged.
 - **Fields:** `missing = expected − collected`; `uncovered_roots` are the
   declared roots that hold expected tests but contributed no collected one;
   `empty_roots` hold no test at the revision (for example `**/conftest.py`);
@@ -168,8 +180,8 @@ compares what the test phase collected with a set the run cannot narrow.
 Completeness is `unknown` whenever it cannot be established: no tested
 revision, no phase or scope record, no declared roots, a scoped run without
 its file list, no report for the test phase or unknown counts, a session line
-without `items` (before v2), sessions with different rootdirs or a rootdir
-outside the workspace, an unreadable configuration or test file, or a
+without `items` (before v2), a session that names no rootdir or one outside
+the workspace, an unreadable configuration or test file, or a
 revision that defines no test under the declared roots.
 
 **A declared test phase** (FND-EVIDENCE, 2026-12-09). By default the final
