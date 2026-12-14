@@ -979,8 +979,18 @@ def _judge_first_night(tonight: Mapping[str, list[int]]) -> Judged:
     return False, categories, [], {k: list(v) for k, v in tonight.items()}
 
 
-def _judge_held(tonight: Mapping[str, list[int]], held: dict[str, list[int]]) -> Judged:
-    """Per category against a per-category snapshot."""
+def _judge_held(
+    tonight: Mapping[str, list[int]],
+    held: dict[str, list[int]],
+    advisory: Set[int] = frozenset(),
+) -> Judged:
+    """Per category against a per-category snapshot.
+
+    An alert advisory tonight leaves the held baseline too: it is not counted
+    tonight, so leaving it in the bar would let a new blocking alert in the
+    same category hide behind it (CICV-A3).
+    """
+    held = {name: [n for n in numbers if n not in advisory] for name, numbers in held.items()}
     categories: dict[str, dict[str, Any]] = {}
     baseline: list[str] = []
     accepted: dict[str, list[int]] = {}
@@ -1090,7 +1100,7 @@ def judge(
     else:
         held = _previous_categories(previous)
         if held is not None:
-            judged = _judge_held(tonight, held)
+            judged = _judge_held(tonight, held, advisory)
         else:
             judged = _judge_migration(
                 tonight, before, current, previous_categories or {}, advisory

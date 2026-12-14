@@ -3025,6 +3025,17 @@ class PolicyClassificationTests(unittest.TestCase):
         )
         self.assertIn("### Advisory (not counted)", rendered)
 
+    def test_a_new_blocking_alert_cannot_hide_behind_a_newly_advisory_one(self) -> None:
+        """The held baseline drops alerts now advisory (Codex review, #577)."""
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [1, 2],
+                    "categories": {"python": [1, 2]}}  # fmt: skip
+        bundles = self.bundle((1, self.BROAD, "advisory"), (2, "b", "blocking"),
+                              (3, "c", "blocking"))  # fmt: skip
+        alerts = self.alerts((1, self.BROAD), (2, "b"), (3, "c"))
+        verdict = sink.judge(previous, alerts, {}, sink.advisory_alerts(alerts, bundles))
+        self.assertEqual(("fail", [2, 3]), (verdict["ratchet"], verdict["open"]))
+        self.assertEqual([2], verdict["accepted_categories"]["python"])
+
     def test_unknown_or_unresolved_classification_is_counted(self) -> None:
         bundles = self.bundle(
             (1, self.BROAD, None), (2, "x", "unresolved"), (3, "y", "bogus")
