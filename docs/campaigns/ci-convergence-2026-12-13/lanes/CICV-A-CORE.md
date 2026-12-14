@@ -64,6 +64,53 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
 | A5 | CICV-A | VERIFIED_SATISFIED | b47e057d0dca321792eadc397729e09854246f16 | no change | — | feedback: failed sink 49089340838 → core-nightly-feedback run 49090148910, 20 events published, 0 failed (handed to B3); pin propagation is manual by design (`tools/advance_core_action_pins.py`) | — | run 49090148910 | n/a | — | CORE_ACTIONS_PIN advance (next post-witness change) |
 | F4 (CodeQL changed-line attribution) | CICV-A | VERIFIED_SATISFIED (option b, CTO ANSWER CICV-M4) | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | no change | — | org-ci.yml `codeql_verdict` region-overlap rule kept | — | — | — | — | known false positive (Assurance #73: cache-poisoning at cross-repo-sdk.yml L138 vs change [142,221]); option (c), start line or overlap absent at base, needs base analysis |
 
+## A-a derived test roots (CICV-M34)
+
+Each root is derived independently from the repository's own tree at the main
+head named (read-only checkout, 2026-12-14), never from a run's observed
+collection: the pytest `testpaths` of the configuration pytest reads at the
+rootdir the `test` phase runs from, prefixed by that rootdir, cross-checked
+against the make `repo-test` recipe and where test files are tracked. Each new
+entry is `mode: off` (classification stays full) and carries l9-state's
+`docs_allowlist` and advisory `audit_intensity` verbatim, because every shipped
+entry declares them (`tests/workflows/test_pr_class.py` AuditIntensity tests,
+which also prove the key inert for every reader).
+
+| Repository | Main SHA | Root | Configuration (file:line) | Test recipe (file:line) | Notes |
+|---|---|---|---|---|---|
+| Cognitive.Engine.Graphs | bd6c2b379c5f40a0a6d0d88e0555bebfbca6d740 | `tests/**` | `pytest.ini:8` `testpaths = tests` | `Repo.mk:119-120` `pytest tests/ -m unit` | The recipe selects `-m unit`; tests under the root it does not select show as missing (a marker never narrows the expected set). `tools/auditors/` holds a test file outside `testpaths`, so outside the root. |
+| Constellation.Gate | 1f96144df8fc7ead9bd758b1116f623c6b0a2574 | `constellation-gate/tests/**` | `constellation-gate/pyproject.toml:70` `testpaths = ["tests"]` | `Repo.mk:36-37` `cd $(GATE_DIR) && pytest -q` | The rootdir is `constellation-gate/`; no pytest configuration at the repository root. |
+| Enrichment.Inference.Engine | bf904a5a840f2cf6eb3963a9ad7e84796b35b1ff | `tests/**` | `pytest.ini:3` `testpaths = tests` (pytest.ini is read first; `pyproject.toml:160` agrees) | `Repo.mk:225` | — |
+| Gate_SDK | 398e3f094beff2ba565cea49a87aec8b5f7711ef | `tests/**` | `pyproject.toml:58` | `Repo.mk:92-93` `pytest -q --tb=short` | — |
+| l9-assurance | a4b5555199d91ea35f1403cb861ec3bb6759b294 | `tests/**` | `pyproject.toml:41` | `Repo.mk:50-51` | — |
+| l9-ci-debt-intelligence | adffdabf9394775e71f6ddd040c6ef15cb4ed481 | `tests/**` | `pyproject.toml:33` | `Repo.mk:46-47` | — |
+| l9-ci-debt-lsp | 270353a58fd1dfa4548535dd82ff1fb0fea18bb6 | `tests/**` | `pyproject.toml:62` | `Repo.mk:38-39` | `docs/qualification/` holds a test file outside `testpaths`. |
+| l9-ci-debt-resolver | fb7cf9b26e136c2b54d5d67049e986c4436cdf64 | `tests/**` | `pyproject.toml:35` | `Repo.mk:37-38` | — |
+| l9-ci-sdk | 03f4e6482ac08fbc384620fd0c7fa84406917c83 | `tests/**` | `pyproject.toml:36` | `Repo.mk:93-94` | `memory-bank/WIP-L9-SDK/` holds test files outside `testpaths`. |
+| l9-conformance | 58215d23bd9f1fcfba8cdd0a445e8709d809b2aa | `tests/**` | `pyproject.toml:40` | `Repo.mk:14`, `:61` `pytest tests` | `testdata/compiled-closures/` test files are fixtures, outside `testpaths`. |
+| l9-constellation-ingest | a150effa0030421b1a8ed23ca429e2b3d75c9ff6 | `tests/**` | `pyproject.toml:45` | `Repo.mk:39-40` `pytest -q tests/` | — |
+| l9-constellation-topology | 8042e7db4ae2cc34d47a30a957a447f1e648799f | `tests/**` | `pyproject.toml:53` | `Repo.mk:239` → `:38` | — |
+| l9-deploy | ffff24128d244856de6754cbb2d144d272b81ca5 | `tests/**` | `pyproject.toml:65` | `Repo.mk:61-62` | — |
+| l9-graphiti-memory | ca7cf168b3f8b8ba3ad0c3b2fae10cb20971bb69 | `tests/**` | `pyproject.toml:148` | `Repo.mk:132-133` | `skill/` and `tools/phase6/` hold test files outside `testpaths`. |
+| l9-harness | e818eed6012e08068a8735cdcdbad012524c59b6 | `tests/**` | `pyproject.toml:33` | `Repo.mk:41-42` | — |
+| l9-node-template | 3a03fb1315d8323405fa43937b35fe088297cc6a | `tests/**` | `pyproject.toml:67` | `Repo.mk:56` → `:51` `pytest tests/` | — |
+| l9-observability-core | 06b660622e7cb3942a2b68d799a4525f8449412a | `tests/**` | `pyproject.toml:61` | `Repo.mk:54-55` | — |
+| l9-pr-repair | 980089095e4b1fb2856279777e077f46ff25f0a8 | `tests/**` | `pyproject.toml:40` | `Repo.mk:81-83` | — |
+| l9-repo-template | 13ad0e40e240367a238e824fca743bbd13c5fde8 | `tests/**` | `pyproject.toml:53` | `Repo.mk:70-71` | — |
+| l9-semantic-compiler-engine | 4909a67c60849a25d9184a1c18e26a2ae084f103 | `tests/**` | `pyproject.toml:26` | `Repo.mk:242-243` `pytest -q tests` | — |
+
+Not declared:
+
+- **l9-meta-injector** (3d12f3550528e0aff1013dbc16b8f1db0fc555d9): no pytest
+  configuration and no Python test file is tracked; `Repo.mk:105-106`
+  `repo-test` runs `npm run validate` (Vitest). The receipt's completeness is
+  pytest-based, so no root is derivable. Recorded for the master; no root is
+  guessed.
+- **Out of scope (M34):** l9-cognitive-runtime, Website-Bot, SEO-Bot.
+- **Quantum-Website-Cursor:** no `.l9/repo-workflow.json` and no test suite;
+  its receipt fails on the contract, not on roots (decision packet
+  CICV-D2-QWC-1).
+
 ## Residuals
 
 - **Declared test roots (Core-owned data gap).** Completeness compares the
@@ -71,7 +118,13 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
   Core's `.l9/pr-classes.json`. At b47e057 only Quantum-L9/.github,
   Quantum-L9/Cursor-Governance, Quantum-L9/l9-ci-core and Quantum-L9/l9-state
   declare roots, and l9-ci-core runs no full-suite leg. So 23 of 28 nightly
-  receipts are `incomplete` for want of declared roots.
+  receipts are `incomplete` for want of declared roots. CICV-M34 A-a declares
+  20 of them (table above); l9-meta-injector has no derivable pytest root, and
+  three are out of scope.
+- **Cross-run join (CICV-M33).** Option (a), joining a receipt and an
+  observation from different runs by exact repository, revision and attempt,
+  is parked. Revisit only if the same-run join (#584) leaves a comparison gap
+  that it would close; first witness 2026-12-15 10:13 UTC.
 - **Cursor-Governance multi-rootdir completeness.** Its roots are declared,
   but its receipt is `incomplete` for a different reason: its test phase runs
   pytest sessions from two rootdirs (`consumer` and
