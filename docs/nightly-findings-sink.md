@@ -120,11 +120,18 @@ with `contents: read` and no token, scan or schedule of its own.
      evidence-derived evaluation time (the latest `execution.completedAt`),
      and verifies the decision; the two decisions must be byte-identical.
 - **Categories.** Each subject is one of `agreement`, `disagreement`,
-  `missing-evidence`, `invalid-evidence` or `malfunction`. A sink leg
-  publishes no receipt, and a workflow job conclusion is corroboration only,
-  so no authoritative leg verdict exists to compare a decision with. A
-  determinate decision is therefore recorded with its verdict as
-  `missing-evidence` (`comparison: not_comparable`), never as an agreement.
+  `not-comparable`, `missing-evidence`, `inconclusive-evidence`,
+  `invalid-evidence` or `malfunction` (CICV-M24).
+  - A sink leg publishes no receipt, and a workflow job conclusion is
+    corroboration only, so no authoritative leg verdict exists to compare a
+    decision with. A determinate decision is therefore recorded, with its
+    verdict, as `not-comparable`: never an agreement, and never missing
+    evidence.
+  - An `indeterminate` decision is `missing-evidence` only when every
+    undecided control's `unknownCategory` is `missing-evidence`. Otherwise it
+    is `inconclusive-evidence`: an observation reported an error, a skip, or a
+    status the control does not admit. The detail names each undecided control
+    with its reason codes.
 - **Advisory.** The job is never part of the sink's verdict, and no other job
   depends on it. It is red only on an unreadable input or a tool malfunction.
   It writes a step summary and uploads `l9-nightly-shadow-<run_id>-<attempt>`.
