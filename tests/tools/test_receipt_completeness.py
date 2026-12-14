@@ -851,8 +851,9 @@ class EmptySelectionTests(CompletenessCase):
     def test_a_test_phase_never_reached_is_never_an_empty_selection(self) -> None:
         # An earlier phase failed: the runner stops, the test phase stays the
         # ledger's not_run with no scope decision, and the job fails.
+        scope = self.authoritative_none()
         with self.assertRaises(runner.PhaseError):
-            self.verify(self.authoritative_none(), earlier_fails=True)
+            self.verify(scope, earlier_fails=True)
         receipt = self.receipt(
             RECEIPT_JOB_STATUS="failure", RECEIPT_VERIFY_STATUS="fail"
         )
