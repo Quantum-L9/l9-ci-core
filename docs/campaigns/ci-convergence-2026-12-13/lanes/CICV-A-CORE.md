@@ -111,6 +111,31 @@ Not declared:
   its receipt fails on the contract, not on roots (decision packet
   CICV-D2-QWC-1).
 
+### C1 gap table: repositories #585 did not declare (CICV-M42)
+
+Count: in run 49263986485, 24 of 28 receipts named no declared roots (28
+legs, less .github, Cursor-Governance and l9-state, which declare roots, and
+Quantum-Website-Cursor, which fails on its contract). #585 declared 20; these
+four are the rest. The residual below said 23; 24 is the count of receipts
+whose completeness reads "no declared test roots".
+
+Evidence is Core's own Analyze receipt of each leg, run 49263986485 attempt 1
+(artifact id given). l9-meta-injector's tree was also read at its head; the
+three repositories M34 places out of scope were not read, only their receipts.
+Each receipt keeps its own outcome: `fail`, `incomplete`, `cancelled` and
+`unknown` are not merged.
+
+| Repository | Main SHA (receipt) | Receipt (artifact) | Verdict | Test phase as the receipt records it | Exact gap | What would close it |
+|---|---|---|---|---|---|---|
+| l9-meta-injector | 3d12f3550528e0aff1013dbc16b8f1db0fc555d9 | 16738673444 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **Non-Python runner.** `repo-test` runs `npm run validate` (Vitest, `Repo.mk:105-106`); no pytest configuration or Python test file is tracked. The receipt measures completeness and counts only from pytest/unittest sessions, so no declared root could be honoured. | A receipt runner contract for a non-pytest suite (a Vitest report the receipt can read), a contract change for the master. Not a test root. |
+| l9-cognitive-runtime | 47ff4312a7c442c658c0fbc6e5419be2cdf7b1d0 | 16739302121 | `incomplete` (job success; `tests_passed` satisfied) | `test` passed; counts known: 495 collected, 495 executed, 0 failed | **No declared root only.** It runs pytest and the receipt read its sessions; completeness is `unknown` solely because Core declares no `test_roots` for it. | A derived root in `.l9/pr-classes.json`, once the repository is in scope (M34 excludes it). |
+| SEO-Bot | bce953fbdfc752577be5d82c5750139dd6de6443 | 16739817372 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **No pytest session recorded.** Its `test` phase passes but ran no session the report plugin saw (another runner, or no tests). Which one is not established: the repository was not read (M34 out of scope). | Unknown until the repository is in scope: either a non-pytest runner contract (as l9-meta-injector) or the execution contract's missing "no test suite" declaration (as Quantum-Website-Cursor, CICV-D2-QWC-1). |
+| Website-Bot | 6bfb141be5869069d8d8dc231d7e0ce51c4d363f | 16739563009 | `fail` (job failure, `failure_kind: command`; `tests_passed` unsatisfied) | `test` failed; counts `unknown`: no pytest or unittest session seen | **A failing test command, and no pytest session recorded.** The `fail` is the leg's own command failure, independent of roots; completeness is additionally `unknown` (no roots, no session). | The command failure first (consumer-owned); then the same open question as SEO-Bot. Its `fail` stays `fail`, never merged into `incomplete`. |
+
+No Python test root is invented for any of the four, and none is required to
+reach a pass: l9-meta-injector, SEO-Bot and Website-Bot have no pytest session
+for a root to measure.
+
 ## Residuals
 
 - **Declared test roots (Core-owned data gap).** Completeness compares the
@@ -118,9 +143,10 @@ Not declared:
   Core's `.l9/pr-classes.json`. At b47e057 only Quantum-L9/.github,
   Quantum-L9/Cursor-Governance, Quantum-L9/l9-ci-core and Quantum-L9/l9-state
   declare roots, and l9-ci-core runs no full-suite leg. So 23 of 28 nightly
-  receipts are `incomplete` for want of declared roots. CICV-M34 A-a declares
-  20 of them (table above); l9-meta-injector has no derivable pytest root, and
-  three are out of scope.
+  receipts are `incomplete` for want of declared roots (corrected: 24 receipts
+  name no declared roots, one of them, Website-Bot, a `fail`; see the C1 gap
+  table). CICV-M34 A-a declares 20 of them (table above); l9-meta-injector has
+  no derivable pytest root, and three are out of scope.
 - **Cross-run join (CICV-M33).** Option (a), joining a receipt and an
   observation from different runs by exact repository, revision and attempt,
   is parked. Revisit only if the same-run join (#584) leaves a comparison gap
