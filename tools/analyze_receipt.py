@@ -962,18 +962,31 @@ def obligations_for(
     job_status: str | None,
     phases: Sequence[dict[str, Any]],
     declared: str | None = None,
+    requested: str | None = None,
 ) -> list[dict[str, Any]]:
     """Each obligation a passing receipt has to hold, with its status.
-    ``declared`` is the repository's declared test phase, if any."""
+    ``declared`` is the repository's declared test phase, if any.
+    ``requested`` is the revision the job asked for (``RECEIPT_REVISION``):
+    when it is set and the workspace has another revision checked out, the run
+    tested a different subject than the one it is bound to, and
+    ``revision_bound`` is unsatisfied (CICV-A1)."""
 
     if completeness["status"] == "unknown":
         collection = "unknown"
     else:
         collection = "satisfied" if completeness["complete"] is True else "unsatisfied"
     passed, passed_detail = _tests_passed(job_status, phases, declared)
+    if not tested:
+        bound, bound_detail = "unsatisfied", "no tested revision"
+    elif requested and requested != tested:
+        bound, bound_detail = (
+            "unsatisfied",
+            f"tested {tested} is not the requested revision {requested}",
+        )
+    else:
+        bound, bound_detail = "satisfied", tested
     rows = [
-        ("revision_bound", "satisfied" if tested else "unsatisfied",
-         tested or "no tested revision"),
+        ("revision_bound", bound, bound_detail),
         ("scope_recorded",
          "satisfied" if suite["action"] in ("full", "scoped", "none") else "unknown",
          f"selected suite {suite['action']}"),
@@ -1097,8 +1110,10 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
         )
     )  # fmt: skip
     verdict = verdict_for(env)
+    requested = _sha(env.get("RECEIPT_REVISION"))
     obligations = obligations_for(
-        tested, suite, completeness, verdict["job_status"], phases, test_phase
+        tested, suite, completeness, verdict["job_status"], phases, test_phase,
+        requested,
     )
     verdict["omission_gate"] = omission_gate(suite, completeness)
     verdict["result"] = final_result(
@@ -1113,7 +1128,7 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
         "matrix_id": env.get("RECEIPT_MATRIX_ID", "").strip(),
         "event": env.get("GITHUB_EVENT_NAME", "").strip(),
         "tested_revision": tested,
-        "requested_revision": _sha(env.get("RECEIPT_REVISION")),
+        "requested_revision": requested,
         "base": resolve_base(env, tested),
         "core_sha": core_sha,
         "workflow_path": workflow_path,

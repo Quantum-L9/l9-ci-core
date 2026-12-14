@@ -55,7 +55,9 @@ cannot be written or uploaded, or that ends without its artifact, is red.
 
 - **Name:** `l9-core-analyze-receipt-<run_id>-<run_attempt>-<matrix_id>`. The
   `matrix_id` is `org-semgrep` on an ordinary run. Promotion-canary legs use
-  `canary-<side>-<slug>`, because they share one run.
+  `canary-<side>-<slug>`, because they share one run. Nightly full-suite legs
+  (`nightly-full-suite.yml`, CICV-A1) use `nightly-full-suite-<owner>-<name>`,
+  lowercased.
 - **Files:**
   - `l9-core-analyze-receipt.json`: the receipt;
   - `phases.json`, `test-scope.json` and each `pytest-sessions-<phase>.jsonl`,
@@ -87,7 +89,7 @@ cannot be written or uploaded, or that ends without its artifact, is red.
 | `phases` | One entry per planned phase, in order: `phase`, `status`, `report`, `raw_report`, and `counts` summed over that phase's session lines (`collected`, `executed`, `passed`, `failed`, `errored` with collection errors included, `skipped`, `deselected`, `sessions`, `partial`) |
 | `phases_reason` | Why `phases` is empty (no phase record: an action pinned before v2, a V1 contract, or skipped verification); `null` otherwise |
 | `completeness` | `status` (`complete_scoped`, `omitted`, `unscoped`, `unknown`), `complete` (`true`, `false`, `"unknown"`), `reason`, `phase`, `scope`, `partial`, `expected`, `collected`, `missing`, `missing_sample` (at most 50 ids), `declared_roots`, `uncovered_roots` and `empty_roots`. See "Collection completeness". |
-| `obligations` | In order: `revision_bound`, `scope_recorded`, `expected_derived`, `collection_complete`, `tests_passed`, each `satisfied`, `unsatisfied` or `unknown` with a detail |
+| `obligations` | In order: `revision_bound`, `scope_recorded`, `expected_derived`, `collection_complete`, `tests_passed`, each `satisfied`, `unsatisfied` or `unknown` with a detail. `revision_bound` is unsatisfied when there is no tested revision, or when `requested_revision` is set and differs from `tested_revision` (the run tested another subject than it is bound to; CICV-A1). |
 | `verdict` | `result` is `pass` only when every obligation is satisfied; `fail` when the job or its test phase failed, or the omission gate fails; `cancelled`; `incomplete` for a green job whose receipt cannot prove the run whole; `unknown` otherwise. `job_status` is `${{ job.status }}` at the receipt step, with the verification step's typed outputs. `omission_gate` is `fails`, `reported` or `null` (see "Collection completeness"). |
 | `raw_report` | The attached report files and their sha256 |
 | `errors` | Anything the writer could not resolve |

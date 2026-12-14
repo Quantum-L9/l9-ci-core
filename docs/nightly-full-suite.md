@@ -43,6 +43,17 @@ Core decides only that it runs every night.
 - **Enforcement.** `pass` passes; `not_applicable` (no repository contract) is
   a warning; anything else fails that repository's job, naming the phase,
   command, exit code and output tail the action recorded.
+- **Receipt (CICV-A1, 2026-12-14).** After enforcement, with `if: always()`,
+  each leg writes and uploads the CORE-RECEIPT Analyze receipt
+  ([`analyze-receipt.md`](analyze-receipt.md), `l9.core-analyze-receipt/v4`)
+  from the report the verify step already wrote: no consumer command or test
+  runs again. Its subject is the planned consumer revision
+  (`matrix.revision`, checked out in `consumer/`), never Core's SHA; a
+  checkout of any other revision leaves `revision_bound` unsatisfied. A
+  failed, skipped, cancelled or incomplete leg gets its receipt too, never a
+  `pass`. Artifact: `l9-core-analyze-receipt-<run_id>-<run_attempt>-nightly-full-suite-<owner>-<name>`.
+  The write, upload and confirmation steps are org-ci.yml's; a receipt that
+  cannot be written or uploaded fails the leg.
 - **Read-only.** Every job holds `contents: read`. The organization read token
   reaches private checkouts and the action's registry and composer steps,
   which run before and apart from the consumer's make (AGENTS.md §27).

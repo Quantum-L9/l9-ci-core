@@ -302,5 +302,102 @@ class VerificationVenvTests(unittest.TestCase):
         self.assertRegex(config, r"(?m)^include-system-site-packages = false$")
 
 
+class ReceiptTests(unittest.TestCase):
+    """CICV-A1: each leg publishes the CORE-RECEIPT Analyze receipt for the
+    suite it ran, bound to the planned consumer revision, without running any
+    test again (tests/tools/test_nightly_suite_receipt.py covers the writer)."""
+
+    RECEIPT_STEPS = ("receipt_id", "receipt", "receipt_upload")
+
+    def setUp(self) -> None:
+        self.steps = workflow()["jobs"]["suite"]["steps"]
+        org = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["analyze"]
+        self.org = {s.get("id"): s for s in org["steps"] if s.get("id")}
+        self.org_named = {s.get("name"): s for s in org["steps"]}
+
+    def test_the_receipt_steps_follow_enforcement_and_always_run(self) -> None:
+        enforce = next(
+            i for i, s in enumerate(self.steps) if s.get("name") == "Enforce the full suite"
+        )
+        indices = [_suite_index(ident) for ident in self.RECEIPT_STEPS]
+        self.assertEqual([enforce + 1, enforce + 2, enforce + 3], indices)
+        confirm = self.steps[enforce + 4]
+        self.assertEqual("Confirm the Analyze receipt artifact", confirm["name"])
+        self.assertEqual(len(self.steps), enforce + 5)
+        for step in self.steps[enforce + 1 :]:
+            with self.subTest(step=step.get("name")):
+                self.assertEqual("always()", step["if"])
+
+    def test_the_write_step_is_org_ci_s_script(self) -> None:
+        mine = self.steps[_suite_index("receipt")]
+        self.assertEqual(self.org["receipt"]["run"], mine["run"])
+        self.assertEqual(self.org["receipt"]["name"], mine["name"])
+
+    def test_the_subject_is_the_planned_consumer_revision(self) -> None:
+        env = self.steps[_suite_index("receipt")]["env"]
+        self.assertEqual("${{ github.workflow_sha }}", env["CORE_SHA"])
+        self.assertEqual("${{ matrix.repository }}", env["RECEIPT_REPOSITORY"])
+        self.assertEqual("${{ matrix.revision }}", env["RECEIPT_REVISION"])
+        self.assertEqual("${{ github.workspace }}/consumer", env["RECEIPT_WORKSPACE"])
+        self.assertEqual("${{ job.status }}", env["RECEIPT_JOB_STATUS"])
+        for key, output in (("RECEIPT_VERIFY_STATUS", "outputs.status"),
+                            ("RECEIPT_VERIFY_OUTCOME", "outcome"),
+                            ("RECEIPT_VERIFY_MODE", "outputs.contract-mode"),
+                            ("RECEIPT_VERIFY_FAILURE", "outputs.failure-kind")):  # fmt: skip
+            self.assertEqual("${{ steps.verify." + output + " }}", env[key])
+        # The checkout step this binds to puts matrix.revision in ./consumer.
+        checkout = suite_step("Check out the repository's main head")
+        self.assertIn("mkdir consumer", checkout["run"])
+        self.assertEqual("${{ matrix.revision }}", checkout["env"]["REVISION"])
+
+    def test_the_upload_and_confirmation_are_org_ci_s(self) -> None:
+        mine = self.steps[_suite_index("receipt_upload")]
+        self.assertEqual(self.org["receipt_upload"]["uses"], mine["uses"])
+        self.assertEqual(
+            "l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-"
+            "${{ steps.receipt_id.outputs.matrix-id }}",
+            mine["with"]["name"],
+        )
+        for key in ("path", "if-no-files-found", "retention-days"):
+            self.assertEqual(self.org["receipt_upload"]["with"][key], mine["with"][key])
+        confirm = suite_step("Confirm the Analyze receipt artifact")
+        org_confirm = self.org_named["Confirm the Analyze receipt artifact"]
+        self.assertEqual(org_confirm["run"], confirm["run"])
+        self.assertEqual(org_confirm["env"], confirm["env"])
+
+    def test_no_receipt_step_runs_a_consumer_command_again(self) -> None:
+        start = _suite_index("receipt_id")
+        text = yaml.safe_dump(self.steps[start:])
+        for command in ("make ", "pytest", "unittest", "run-repository-verification"):
+            with self.subTest(command=command):
+                self.assertNotIn(command, text)
+        # The verify step still runs once, as before.
+        uses = [s.get("uses") for s in self.steps]
+        self.assertEqual(1, uses.count("./.github/actions/run-repository-verification"))
+
+    def name_leg(self, repository: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            output.touch()
+            completed = subprocess.run(
+                ["bash", "-c", self.steps[_suite_index("receipt_id")]["run"]],
+                env={"PATH": os.environ["PATH"], "REPOSITORY": repository,
+                     "GITHUB_OUTPUT": str(output)},  # fmt: skip
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            return completed, output.read_text(encoding="utf-8")
+
+    def test_each_leg_gets_its_own_artifact_name(self) -> None:
+        completed, output = self.name_leg("Quantum-L9/Website-Bot")
+        self.assertEqual(0, completed.returncode, completed.stdout)
+        self.assertEqual("matrix-id=nightly-full-suite-quantum-l9-website-bot\n", output)
+
+    def test_a_repository_that_is_not_owner_name_fails(self) -> None:
+        completed, output = self.name_leg("Quantum-L9/a/../b")
+        self.assertEqual(1, completed.returncode)
+        self.assertIn("::error title=Analyze receipt::", completed.stdout)
+        self.assertEqual("", output)
+
+
 if __name__ == "__main__":
     unittest.main()
