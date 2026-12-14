@@ -964,12 +964,11 @@ class MultiRootdirTests(CompletenessCase):
             ["", "sub"], [entry["root"] for entry in attached["session_roots"]]
         )
 
-    def test_a_nested_rootdirs_tests_are_expected_of_its_own_session_only(
+    def test_a_nested_test_is_one_expected_test_whichever_session_collects_it(
         self,
     ) -> None:
-        # The outer session does not collect the nested project's test, and is
-        # not expected to: only the nested session is, so its absence there is
-        # the one test missing.
+        # Both configurations expect the nested file's test; in workspace ids it
+        # is one test. No session collected it, so it is the one missing.
         receipt = self.run_sessions(
             self.FILES, [("", ["tests/test_a.py::test_x"]), ("sub", [])]
         )
@@ -1038,6 +1037,31 @@ class MultiRootdirTests(CompletenessCase):
         rules = {e["root"]: e["rules"] for e in self.attached()["session_roots"]}
         self.assertIn("check_*.py", rules["sub"]["python_files"])
         self.assertNotIn("check_*.py", rules[""]["python_files"])
+
+    def test_an_outer_configuration_still_widens_a_nested_projects_files(
+        self,
+    ) -> None:
+        # Codex P1 on #586: the outer rootdir collects `check_*.py`, the nested
+        # one does not. A nested project must never narrow the expected set: the
+        # outer rules still expect `sub/tests/check_regression.py`'s test, so a
+        # run that collects neither it nor anything else there is not complete.
+        files = {
+            "pytest.ini": "[pytest]\npython_files = test_*.py check_*.py\n",
+            "tests/test_a.py": self.TEST,
+            "sub/pytest.ini": "[pytest]\n",
+            "sub/tests/test_a.py": self.TEST,
+            "sub/tests/check_regression.py": "def test_regression():\n    assert True\n",
+        }
+        receipt = self.run_sessions(
+            files,
+            [("", ["tests/test_a.py::test_x"]), ("sub", ["tests/test_a.py::test_x"])],
+        )
+        self.assertEqual(("unscoped", False, 3, 2, 1), self.completeness(receipt))
+        self.assertEqual(
+            ["sub/tests/check_regression.py::test_regression"],
+            receipt["completeness"]["missing_sample"],
+        )
+        self.assertNotEqual("pass", receipt["verdict"]["result"])
 
     def test_sibling_rootdirs_expect_nothing_outside_them(self) -> None:
         # Without a session at the workspace root, a test file under neither

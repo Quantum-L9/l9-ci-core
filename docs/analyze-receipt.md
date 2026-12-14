@@ -142,12 +142,13 @@ compares what the test phase collected with a set the run cannot narrow.
 - **Several session rootdirs (CICV-M34 A-b):** a phase may run pytest
   sessions from more than one rootdir (a nested project with its own
   configuration). Sessions sharing a rootdir are merged. With several
-  rootdirs, every rootdir is measured under its own configuration, and a test
-  file is expected only of the deepest session rootdir holding it (an outer
-  session never collects a nested project's tests). Collected and expected ids
-  are then made relative to the workspace (`<rootdir>/<path>::<test>`), so
-  same-named files under different rootdirs stay distinct; a file under no
-  session's rootdir is expected of none, as with one session. The attached
+  rootdirs, each rootdir's configuration is applied to its whole subtree and
+  the expected set is the union, so a configuration still only widens it: an
+  outer rootdir's rules apply to a nested project's files too. Collected and
+  expected ids are made relative to the workspace (`<rootdir>/<path>::<test>`),
+  so a test is one id whichever session collects it, and same-named files
+  under different rootdirs stay distinct; a file under no session's rootdir is
+  expected of none, as with one session. The attached
   `expected-tests.json` then has `root: ""` and a `session_roots` list naming
   each rootdir and the collection rules read there (`rules` is the first's).
   A single rootdir keeps ids relative to it, unchanged.

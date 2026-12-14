@@ -686,21 +686,6 @@ def _collected_by_root(
     return by_root
 
 
-def _owner(path: str, session_roots: Iterable[str]) -> str | None:
-    """The deepest session rootdir holding the repository path ``path``: the
-    session that collects it (an outer rootdir never collects a nested
-    project's tests; that project's own session does). ``None`` when no
-    session's rootdir holds it, as a single session never expects a file
-    outside its rootdir."""
-
-    holding = [
-        root for root in session_roots if not root or path.startswith(f"{root}/")
-    ]
-    if not holding:
-        return None
-    return max(holding, key=lambda root: root.count("/") + 1 if root else 0)
-
-
 def _scope_filter(
     action: str, scope: dict[str, Any] | None, root: str
 ) -> Callable[[str], bool] | None:
@@ -819,30 +804,28 @@ class Measured:
     session_roots: tuple[dict[str, Any], ...] = ()
 
 
-def _derive_for_root(
-    given: CompletenessInput, action: str, root: str, session_roots: Sequence[str]
-) -> Any:
-    """The tests expected of the session at ``root``: under the declared roots,
-    in the selected scope, and owned by this session rather than a deeper one."""
+def _derive_for_root(given: CompletenessInput, action: str, root: str) -> Any:
+    """The tests the configuration at ``root`` expects under the declared roots
+    in the selected scope, relative to ``root``."""
 
     assert given.roots is not None and given.tested is not None
-    scoped = _scope_filter(action, given.scope, root)
-
-    def keep(path: str) -> bool:
-        owned = _owner(_repository_path(root, path), session_roots) == root
-        return owned and (scoped is None or scoped(path))
-
     return expected_tests.derive(
-        given.workspace, given.tested, roots=given.roots, root=root, only=keep
+        given.workspace,
+        given.tested,
+        roots=given.roots,
+        root=root,
+        only=_scope_filter(action, given.scope, root),
     )
 
 
 def _measure(given: CompletenessInput, phase: str, action: str) -> Measured:
     """Collected and expected tests of the measured phase. With one session
     rootdir, ids are relative to it, exactly as before. With several (CICV-M34
-    A-b), each rootdir's expected tests are derived under its own pytest
-    configuration, and every id on both sides is made relative to the
-    workspace, so same-named files under different rootdirs stay distinct."""
+    A-b), each rootdir's configuration is applied to its whole subtree and the
+    expected set is the union of all of them, every id on both sides made
+    relative to the workspace: a configuration only ever widens what is
+    expected (an outer rootdir's rules still apply to a nested project's
+    files), and same-named files under different rootdirs stay distinct."""
 
     by_root = _collected_by_root(
         session_files(given.report).get(phase), given.workspace
@@ -850,18 +833,16 @@ def _measure(given: CompletenessInput, phase: str, action: str) -> Measured:
     roots = sorted(by_root)
     if len(roots) == 1:
         [root] = roots
-        return Measured(
-            by_root[root], root, _derive_for_root(given, action, root, roots)
-        )
+        return Measured(by_root[root], root, _derive_for_root(given, action, root))
     tests: set[str] = set()
-    files: list[str] = []
+    files: set[str] = set()
     per_root: list[dict[str, Any]] = []
     first: Any = None
     for root in roots:
-        part = _derive_for_root(given, action, root, roots)
+        part = _derive_for_root(given, action, root)
         first = first or part.rules
         tests.update(_repository_path(root, ident) for ident in part.tests)
-        files.extend(_repository_path(root, path) for path in part.files)
+        files.update(_repository_path(root, path) for path in part.files)
         per_root.append({"root": root, "rules": part.rules.as_dict()})
     collected = {
         _repository_path(root, ident)
