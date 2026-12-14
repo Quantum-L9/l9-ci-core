@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "nightly-sink.yml"
 
 def _load():
     spec = importlib.util.spec_from_file_location("l9_nightly_shadow", TOOL)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["l9_nightly_shadow"] = module
     spec.loader.exec_module(module)
@@ -275,6 +277,34 @@ class NegativeControlTests(ShadowCase):
 
 
 class CommandLineTests(ShadowCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = unittest.mock.patch.dict("os.environ", {"RUNNER_TEMP": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_an_output_or_summary_outside_runner_temp_is_refused(self) -> None:
+        outside = Path(tempfile.mkdtemp(prefix="l9-shadow-outside-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        marker = outside / "keep"
+        marker.write_text("x")
+        self.assertEqual(2, shadow.main(["--plan", str(PLAN), "--artifacts", str(self.artifacts),
+                                         "--attempt", "1", "--assurance", "a", "--harness", "h",
+                                         "--output", str(outside)]))  # fmt: skip
+        self.assertTrue(marker.exists())
+        self.assertEqual(2, self.run_main("--summary", str(outside / "summary.md")))
+        self.assertEqual(2, self.run_main_output(str(self.tmp / ".." / "escape")))
+
+    def run_main_output(self, output: str) -> int:
+        return shadow.main(["--plan", str(PLAN), "--artifacts", str(self.artifacts),
+                            "--attempt", "1", "--assurance", "a", "--harness", "h",
+                            "--output", output])  # fmt: skip
+
+    def test_a_slug_that_is_not_a_plain_name_is_refused(self) -> None:
+        self.matrix["include"][0]["slug"] = "../escape"
+        with self.assertRaises(shadow.InputError):
+            self.evaluate()
+
     def run_main(self, *extra: str, plan: Path | None = None) -> int:
         return shadow.main(["--plan", str(plan or PLAN), "--artifacts", str(self.artifacts),
                             "--attempt", "1", "--assurance", "/nonexistent/assurance",
@@ -320,8 +350,8 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_the_tools_are_pinned_by_full_sha(self) -> None:
-        self.assertEqual(shadow_pins(), (self.job["env"]["L9_ASSURANCE_RELEASE"],
-                                         self.job["env"]["L9_HARNESS_PIN"]))  # fmt: skip
+        pins = (self.job["env"]["L9_ASSURANCE_RELEASE"], self.job["env"]["L9_HARNESS_PIN"])
+        self.assertEqual(pins, shadow_pins())
         for step in self.job["steps"]:
             if "uses" in step:
                 self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")

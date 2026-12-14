@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -66,6 +67,10 @@ ARTIFACT_PREFIX = "l9-assurance-observations-shadow-nightly-"
 PROFILE = "l9.pull-request"
 POLICY = "l9.organization-default"
 MAX_MEMBERS = 32
+SUBJECT_FILE = "subject.json"
+HARNESS_SUBJECT_FILE = "harness-subject.json"
+#: A plan slug names a directory, so it may hold nothing but these.
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 #: l9-assurance exit codes (``src/l9_assurance/constants.py`` EXIT_CODES).
 DETERMINATE_EXITS = {0: "pass", 10: "conditional", 20: "fail", 30: "indeterminate"}
@@ -123,7 +128,7 @@ def plan_subjects(matrix: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
             raise InputError(f"plan leg repository is not owner/name: {repository!r}")
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise InputError(f"plan leg {repository} revision is not a full SHA")
-        if not slug or slug in subjects:
+        if not SLUG.fullmatch(slug) or slug in subjects:
             raise InputError(f"plan leg {repository} has no unique slug")
         subjects[slug] = (repository, revision)
     return subjects
@@ -154,6 +159,122 @@ def evaluation_time(files: Sequence[Path]) -> str | None:
     return max(completed) if completed else None
 
 
+class Outcome(Exception):
+    """A subject's category, raised from the step that decides it."""
+
+    def __init__(self, category: str, detail: str) -> None:
+        super().__init__(detail)
+        self.category = category
+        self.detail = detail
+
+
+def _harness_steps(directory: Path, artifact: Path, harness: str, run: Runner) -> dict[str, str]:
+    """Collect twice and replay, package twice; byte-identical or a malfunction."""
+    indexes = []
+    for attempt in (1, 2):
+        index = directory / f"harness-index-{attempt}.json"
+        done = run(harness, ["--json", "collect", "--subject", str(directory / HARNESS_SUBJECT_FILE),
+                             "--observations", str(artifact), "--output", str(index)])  # fmt: skip
+        if done.returncode == HARNESS_PARTIAL:
+            raise Outcome("invalid-evidence", "Harness found invalid observations")
+        if done.returncode != HARNESS_PASS or not index.is_file():
+            raise Outcome("malfunction", f"l9-harness collect exited {done.returncode}")
+        indexes.append(index)
+    replay = run(harness, ["--json", "replay", "--expected", str(indexes[0]),
+                           "--actual", str(indexes[1])])  # fmt: skip
+    if replay.returncode != HARNESS_PASS:
+        raise Outcome("malfunction", f"l9-harness replay exited {replay.returncode}")
+    packages = []
+    for attempt in (1, 2):
+        package = directory / f"harness-package-{attempt}.zip"
+        done = run(harness, ["--json", "package", "--source", str(artifact),
+                             "--output", str(package)])  # fmt: skip
+        if done.returncode != HARNESS_PASS or not package.is_file():
+            raise Outcome("malfunction", f"l9-harness package exited {done.returncode}")
+        packages.append(package.read_bytes())
+    if packages[0] != packages[1]:
+        raise Outcome("malfunction", "Harness packaging is not byte-identical")
+    return {"index": sha256(indexes[0].read_bytes()), "package": sha256(packages[0])}
+
+
+def _admit(directory: Path, artifact: Path, when: str, assurance: str, run: Runner) -> dict[str, Any]:
+    """Admit the original bytes; a rejection is invalid evidence."""
+    admitted = directory / "admitted"
+    admit = run(assurance, ["evidence", "admit", "--subject", str(directory / SUBJECT_FILE),
+                            "--input", str(artifact), "--received-at", when,
+                            "--output", str(admitted)])  # fmt: skip
+    report_path = admitted / "admission-report.json"
+    if admit.returncode != 0 or not report_path.is_file():
+        raise Outcome("malfunction", f"l9-assurance evidence admit exited {admit.returncode}")
+    try:
+        report = json.loads(report_path.read_bytes())
+    except ValueError:
+        raise Outcome("malfunction", "the admission report is not JSON") from None
+    admission = {
+        "accepted": len(report.get("accepted", [])),
+        "rejected": report.get("rejectedCount"),
+        "quarantined": report.get("quarantinedCount"),
+        "report": sha256(report_path.read_bytes()),
+    }
+    if report.get("rejectedCount") or report.get("quarantinedCount"):
+        raise Outcome("invalid-evidence", "Assurance rejected or quarantined an observation")
+    return admission
+
+
+def _decide(directory: Path, when: str, assurance: str, run: Runner) -> dict[str, Any]:
+    """Evaluate twice at one time, require identical bytes, verify the decision."""
+    decisions = []
+    for attempt in (1, 2):
+        out = directory / f"evaluation-{attempt}"
+        done = run(assurance, ["evaluate", "--subject", str(directory / SUBJECT_FILE),
+                               "--evidence", str(directory / "admitted" / "accepted"),
+                               "--profile", PROFILE, "--policy", POLICY,
+                               "--evaluation-time", when, "--output", str(out)])  # fmt: skip
+        decision = out / "decision.json"
+        if done.returncode not in DETERMINATE_EXITS or not decision.is_file():
+            raise Outcome("malfunction", f"l9-assurance evaluate exited {done.returncode}")
+        decisions.append((done.returncode, decision.read_bytes()))
+    if decisions[0][1] != decisions[1][1]:
+        raise Outcome("malfunction", "the two evaluations are not byte-identical")
+    verify = run(assurance, ["verify", "--decision", str(directory / "evaluation-1" / "decision.json")])
+    try:
+        verified = json.loads(verify.stdout)
+    except ValueError:
+        verified = {}
+    if verify.returncode != 0 or not isinstance(verified, dict) or verified.get("valid") is not True:
+        raise Outcome("malfunction", "the decision did not verify")
+    try:
+        decision = json.loads(decisions[0][1])
+        verdict = decision["verdict"]
+    except (ValueError, KeyError, TypeError):
+        raise Outcome("malfunction", "the decision carries no verdict") from None
+    if DETERMINATE_EXITS[decisions[0][0]] != verdict:
+        raise Outcome("malfunction", f"exit {decisions[0][0]} disagrees with verdict {verdict}")
+    return {
+        "verdict": verdict,
+        "decision": sha256(decisions[0][1]),
+        "decisionDigest": verified.get("digest"),
+        "replayByteIdentical": True,
+        "controls": {
+            str(item.get("controlId")): str(item.get("status"))
+            for item in decision.get("controlResults") or []
+            if isinstance(item, dict)
+        },
+    }
+
+
+def _subject_files(directory: Path, repository: str, revision: str) -> None:
+    owner, name = repository.split("/", 1)
+    subject = {
+        "kind": "git-revision",
+        "repository": {"host": "github.com", "owner": owner, "name": name},
+        "revision": {"commit": revision},
+    }
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / SUBJECT_FILE).write_text(canonical(subject), encoding="utf-8")
+    (directory / HARNESS_SUBJECT_FILE).write_text(canonical({"subject": subject}), encoding="utf-8")
+
+
 def evaluate_subject(
     slug: str,
     repository: str,
@@ -171,152 +292,29 @@ def evaluate_subject(
         "artifact": artifact.name if artifact else None,
         "comparison": {"status": "not_comparable", "reason": NOT_COMPARABLE},
     }
-
-    def outcome(category: str, detail: str) -> dict[str, Any]:
-        record.update({"category": category, "detail": detail})
-        return record
-
-    if artifact is None:
-        return outcome(
-            "missing-evidence", "the plan names the subject; no artifact exists"
-        )
     try:
-        files = observation_files(artifact)
-    except (OSError, ValueError) as error:
-        return outcome("invalid-evidence", f"artifact refused: {error}")
-    record["observations"] = {path.name: sha256(path.read_bytes()) for path in files}
-    when = evaluation_time(files)
-    if when is None:
-        return outcome(
-            "invalid-evidence", "no observation carries execution.completedAt"
-        )
-    record["evaluationTime"] = when
-    owner, name = repository.split("/", 1)
-    subject = {
-        "kind": "git-revision",
-        "repository": {"host": "github.com", "owner": owner, "name": name},
-        "revision": {"commit": revision},
-    }
-    directory = work / slug
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "subject.json").write_text(canonical(subject), encoding="utf-8")
-    (directory / "harness-subject.json").write_text(
-        canonical({"subject": subject}), encoding="utf-8"
-    )
-
-    # Harness: collect twice, replay, package twice.
-    indexes = []
-    for attempt in (1, 2):
-        index = directory / f"harness-index-{attempt}.json"
-        done = run(harness, ["--json", "collect", "--subject",
-                             str(directory / "harness-subject.json"),
-                             "--observations", str(artifact), "--output", str(index)])  # fmt: skip
-        if done.returncode == HARNESS_PARTIAL:
-            return outcome("invalid-evidence", "Harness found invalid observations")
-        if done.returncode != HARNESS_PASS or not index.is_file():
-            return outcome(
-                "malfunction", f"l9-harness collect exited {done.returncode}"
-            )
-        indexes.append(index)
-    replay = run(harness, ["--json", "replay", "--expected", str(indexes[0]),
-                           "--actual", str(indexes[1])])  # fmt: skip
-    if replay.returncode != HARNESS_PASS:
-        return outcome("malfunction", f"l9-harness replay exited {replay.returncode}")
-    packages = []
-    for attempt in (1, 2):
-        package = directory / f"harness-package-{attempt}.zip"
-        done = run(harness, ["--json", "package", "--source", str(artifact),
-                             "--output", str(package)])  # fmt: skip
-        if done.returncode != HARNESS_PASS or not package.is_file():
-            return outcome(
-                "malfunction", f"l9-harness package exited {done.returncode}"
-            )
-        packages.append(package.read_bytes())
-    if packages[0] != packages[1]:
-        return outcome("malfunction", "Harness packaging is not byte-identical")
-    record["harness"] = {
-        "index": sha256(indexes[0].read_bytes()),
-        "package": sha256(packages[0]),
-    }
-
-    # Assurance: admit the original bytes, evaluate twice, verify.
-    admitted = directory / "admitted"
-    admit = run(assurance, ["evidence", "admit", "--subject", str(directory / "subject.json"),
-                            "--input", str(artifact), "--received-at", when,
-                            "--output", str(admitted)])  # fmt: skip
-    report_path = admitted / "admission-report.json"
-    if admit.returncode != 0 or not report_path.is_file():
-        return outcome(
-            "malfunction", f"l9-assurance evidence admit exited {admit.returncode}"
-        )
-    try:
-        report = json.loads(report_path.read_bytes())
-    except ValueError:
-        return outcome("malfunction", "the admission report is not JSON")
-    record["admission"] = {
-        "accepted": len(report.get("accepted", [])),
-        "rejected": report.get("rejectedCount"),
-        "quarantined": report.get("quarantinedCount"),
-        "report": sha256(report_path.read_bytes()),
-    }
-    if report.get("rejectedCount") or report.get("quarantinedCount"):
-        return outcome(
-            "invalid-evidence", "Assurance rejected or quarantined an observation"
-        )
-    decisions = []
-    for attempt in (1, 2):
-        out = directory / f"evaluation-{attempt}"
-        done = run(assurance, ["evaluate", "--subject", str(directory / "subject.json"),
-                               "--evidence", str(admitted / "accepted"), "--profile", PROFILE,
-                               "--policy", POLICY, "--evaluation-time", when,
-                               "--output", str(out)])  # fmt: skip
-        decision = out / "decision.json"
-        if done.returncode not in DETERMINATE_EXITS or not decision.is_file():
-            return outcome(
-                "malfunction", f"l9-assurance evaluate exited {done.returncode}"
-            )
-        decisions.append((done.returncode, decision.read_bytes()))
-    if decisions[0][1] != decisions[1][1]:
-        return outcome("malfunction", "the two evaluations are not byte-identical")
-    verify = run(
-        assurance,
-        ["verify", "--decision", str(directory / "evaluation-1" / "decision.json")],
-    )
-    try:
-        verified = json.loads(verify.stdout)
-    except ValueError:
-        verified = {}
-    if (
-        verify.returncode != 0
-        or not isinstance(verified, dict)
-        or verified.get("valid") is not True
-    ):
-        return outcome("malfunction", "the decision did not verify")
-    try:
-        decision = json.loads(decisions[0][1])
-        verdict = decision["verdict"]
-    except (ValueError, KeyError, TypeError):
-        return outcome("malfunction", "the decision carries no verdict")
-    if DETERMINATE_EXITS[decisions[0][0]] != verdict:
-        return outcome(
-            "malfunction", f"exit {decisions[0][0]} disagrees with verdict {verdict}"
-        )
-    record.update({
-        "verdict": verdict,
-        "decision": sha256(decisions[0][1]),
-        "decisionDigest": verified.get("digest"),
-        "replayByteIdentical": True,
-        "controls": {
-            str(item.get("controlId")): str(item.get("status"))
-            for item in decision.get("controlResults") or []
-            if isinstance(item, dict)
-        },
-    })  # fmt: skip
-    if verdict == "indeterminate":
-        return outcome(
-            "missing-evidence", "a mandatory control has no admissible evidence"
-        )
-    return outcome("missing-evidence", f"Assurance {verdict}; " + NOT_COMPARABLE)
+        if artifact is None:
+            raise Outcome("missing-evidence", "the plan names the subject; no artifact exists")
+        try:
+            files = observation_files(artifact)
+        except (OSError, ValueError) as error:
+            raise Outcome("invalid-evidence", f"artifact refused: {error}") from None
+        record["observations"] = {path.name: sha256(path.read_bytes()) for path in files}
+        when = evaluation_time(files)
+        if when is None:
+            raise Outcome("invalid-evidence", "no observation carries execution.completedAt")
+        record["evaluationTime"] = when
+        directory = work / slug
+        _subject_files(directory, repository, revision)
+        record["harness"] = _harness_steps(directory, artifact, harness, run)
+        record["admission"] = _admit(directory, artifact, when, assurance, run)
+        record.update(_decide(directory, when, assurance, run))
+        if record["verdict"] == "indeterminate":
+            raise Outcome("missing-evidence", "a mandatory control has no admissible evidence")
+        raise Outcome("missing-evidence", f"Assurance {record['verdict']}; " + NOT_COMPARABLE)
+    except Outcome as outcome:
+        record.update({"category": outcome.category, "detail": outcome.detail})
+    return record
 
 
 def artifacts_by_slug(root: Path, attempt: str) -> tuple[dict[str, Path], set[str]]:
@@ -378,7 +376,7 @@ def evaluate(
                         "artifact": found[slug].name, "category": "invalid-evidence",
                         "detail": "no planned subject matches the artifact",
                         "comparison": {"status": "not_comparable", "reason": NOT_COMPARABLE}})  # fmt: skip
-    counts = {category: 0 for category in CATEGORIES}
+    counts = dict.fromkeys(CATEGORIES, 0)
     for record in records:
         counts[record["category"]] += 1
     result = {
@@ -412,6 +410,20 @@ def summary(result: Mapping[str, Any], sink_result: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def confined(path: str, roots: Sequence[Path]) -> Path:
+    """``path`` resolved, refused unless it lies inside one of ``roots``.
+
+    The output directory is replaced and the summary appended to, so neither
+    may resolve outside the runner's temporary directory (or the working
+    directory when there is none).
+    """
+    resolved = Path(path).resolve()
+    for root in roots:
+        if resolved.is_relative_to(root.resolve()):
+            return resolved
+    raise InputError(f"{path} lies outside {', '.join(str(r) for r in roots)}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -432,7 +444,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         matrix = json.loads(text) if text else {"include": []}
         if not isinstance(matrix, dict):
             raise InputError("the plan matrix is not an object")
-        output = Path(args.output)
+        temp = os.environ.get("RUNNER_TEMP", "").strip()
+        roots = [Path(temp)] if temp else [Path.cwd()]
+        output = confined(args.output, roots)
+        summary_path = confined(args.summary, roots) if args.summary else None
         if output.exists():
             shutil.rmtree(output)
         result = evaluate(matrix, Path(args.artifacts), args.attempt, args.assurance,
@@ -442,8 +457,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     text = summary(result, args.sink_result)
     print(text)
-    if args.summary:
-        with open(args.summary, "a", encoding="utf-8") as stream:
+    if summary_path is not None:
+        with summary_path.open("a", encoding="utf-8") as stream:
             stream.write(text)
     if result["counts"]["malfunction"]:
         print(
