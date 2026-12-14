@@ -140,6 +140,23 @@ for a root to measure. SEO-Bot and Website-Bot are excluded from scope
 (CICV-M51), so their two rows close nothing; they record what the receipts
 show and why it is not pursued.
 
+## WP4a-1 finding dispositions (CICV-M46, M56)
+
+The four review findings DF-1..DF-4 and their reviewed dispositions. A
+disposition is one of `resolved`, `accepted` or `not-applicable`, each with
+its evidence; a finding with no disposition stays open, and no finding is
+recorded as suppressed. The machine ledger,
+`.github/actions/resolve-governance/finding-waivers.yaml` (the SDK #198 shape,
+l9-ci-sdk cfc696be), cannot hold non-scanner findings without a contract
+change, so this table is the faithful record until such a change is admitted.
+
+| Finding | Repository | Defect | Disposition | Evidence (PR, merge SHA) | Open residual |
+|---|---|---|---|---|---|
+| DF-1 | Quantum-L9/l9-ci-core | `validate-bundle/validate.py` passed `L9_MINIMUM_SDK_VERSION` to the SDK command line unvalidated. | `resolved` | #590, merge 8ceffd9601135e80dde518c02b8c36c612883928: strict SemVer check before argv is built; malformed values exit 2 (`tests/invocation/test_validate_bundle.py`). | none |
+| DF-2 | Quantum-L9/l9-ci-core | `run-repository-verification/run.py` matched the base SHA with `match`, so `<sha>\n` passed as a full SHA. | `resolved` | #589, merge 4c40e4094c4545775efb8f29db2c07f249f7d73a: every full-SHA check uses `fullmatch`; `<sha>\n` is in the malformed-base matrix (`tests/actions/test_repository_verification_test_scope.py`). | none |
+| DF-3 | Quantum-L9/Cognitive.Engine.Graphs | Review finding closed by an allow-list (see CEG #642). | `resolved` | CEG #642's fullmatch allow-list, cited at bd6c2b379c5f40a0a6d0d88e0555bebfbca6d740. | ggshield obfuscation: UNKNOWN (not established either way; not accepted). |
+| DF-4 | Quantum-L9/l9-graphiti-memory | Injection base, plus two residuals. | `resolved` (injection base only) | The existing allow-lists in l9-graphiti-memory. | OPEN, owned by Memory, no disposition: the trailing-newline `.match`, and the raw `docker ps --no-trunc` in the artifact. Neither is accepted or suppressed. |
+
 ## Residuals
 
 - **Declared test roots (Core-owned data gap).** Completeness compares the
