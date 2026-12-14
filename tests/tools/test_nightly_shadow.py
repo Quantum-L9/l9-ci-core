@@ -282,13 +282,15 @@ class CommandLineTests(ShadowCase):
         patcher = unittest.mock.patch.dict("os.environ", {"RUNNER_TEMP": str(self.tmp)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.plan = self.tmp / "plan.json"
+        shutil.copyfile(PLAN, self.plan)
 
     def test_an_output_or_summary_outside_runner_temp_is_refused(self) -> None:
         outside = Path(tempfile.mkdtemp(prefix="l9-shadow-outside-"))
         self.addCleanup(shutil.rmtree, outside, True)
         marker = outside / "keep"
         marker.write_text("x")
-        self.assertEqual(2, shadow.main(["--plan", str(PLAN), "--artifacts", str(self.artifacts),
+        self.assertEqual(2, shadow.main(["--plan", str(self.plan), "--artifacts", str(self.artifacts),
                                          "--attempt", "1", "--assurance", "a", "--harness", "h",
                                          "--output", str(outside)]))  # fmt: skip
         self.assertTrue(marker.exists())
@@ -296,9 +298,12 @@ class CommandLineTests(ShadowCase):
         self.assertEqual(2, self.run_main_output(str(self.tmp / ".." / "escape")))
 
     def run_main_output(self, output: str) -> int:
-        return shadow.main(["--plan", str(PLAN), "--artifacts", str(self.artifacts),
+        return shadow.main(["--plan", str(self.plan), "--artifacts", str(self.artifacts),
                             "--attempt", "1", "--assurance", "a", "--harness", "h",
                             "--output", output])  # fmt: skip
+
+    def test_a_plan_outside_runner_temp_is_refused(self) -> None:
+        self.assertEqual(2, self.run_main(plan=PLAN))
 
     def test_a_slug_that_is_not_a_plain_name_is_refused(self) -> None:
         self.matrix["include"][0]["slug"] = "../escape"
@@ -306,7 +311,7 @@ class CommandLineTests(ShadowCase):
             self.evaluate()
 
     def run_main(self, *extra: str, plan: Path | None = None) -> int:
-        return shadow.main(["--plan", str(plan or PLAN), "--artifacts", str(self.artifacts),
+        return shadow.main(["--plan", str(plan or self.plan), "--artifacts", str(self.artifacts),
                             "--attempt", "1", "--assurance", "/nonexistent/assurance",
                             "--harness", "/nonexistent/harness",
                             "--output", str(self.tmp / "out"), *extra])  # fmt: skip

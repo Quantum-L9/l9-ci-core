@@ -444,9 +444,9 @@ def summary(result: Mapping[str, Any], sink_result: str) -> str:
 def confined(path: str, roots: Sequence[Path]) -> Path:
     """``path`` resolved, refused unless it lies inside one of ``roots``.
 
-    The output directory is replaced and the summary appended to, so neither
-    may resolve outside the runner's temporary directory (or the working
-    directory when there is none).
+    The plan is read, the output directory replaced and the summary appended
+    to, so none may resolve outside the runner's temporary directory (or the
+    working directory when there is none).
     """
     resolved = Path(path).resolve()
     for root in roots:
@@ -471,12 +471,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--summary", default="")
     args = parser.parse_args(argv)
     try:
-        text = Path(args.plan).read_text(encoding="utf-8").strip()
+        temp = os.environ.get("RUNNER_TEMP", "").strip()
+        roots = [Path(temp)] if temp else [Path.cwd()]
+        text = confined(args.plan, roots).read_text(encoding="utf-8").strip()
         matrix = json.loads(text) if text else {"include": []}
         if not isinstance(matrix, dict):
             raise InputError("the plan matrix is not an object")
-        temp = os.environ.get("RUNNER_TEMP", "").strip()
-        roots = [Path(temp)] if temp else [Path.cwd()]
         output = confined(args.output, roots)
         summary_path = confined(args.summary, roots) if args.summary else None
         if output.exists():
