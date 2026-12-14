@@ -175,7 +175,7 @@ EVENT_PUSH = "push"
 EVENT_SCHEDULE = "schedule"
 VERIFICATION_EVENTS = (EVENT_PUSH, EVENT_SCHEDULE)
 _BRANCH_REF = re.compile(r"^refs/heads/[A-Za-z0-9._/-]+$")
-_FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 ZERO_SHA = "0" * 40
 
 
@@ -552,7 +552,7 @@ def _rev(workspace: Path, revision: str) -> str:
         check=False,
     )
     value = completed.stdout.strip()
-    return value if completed.returncode == 0 and _FULL_SHA.match(value) else ""
+    return value if completed.returncode == 0 and _FULL_SHA.fullmatch(value) else ""
 
 
 def apply_event_context(
@@ -1279,7 +1279,7 @@ def pull_request_base(environ: MutableMapping[str, str]) -> str:
     request = payload.get("pull_request") if isinstance(payload, dict) else None
     base = (request or {}).get("base") if isinstance(request, dict) else None
     sha = base.get("sha") if isinstance(base, dict) else None
-    if not isinstance(sha, str) or not _FULL_SHA.match(sha):
+    if not isinstance(sha, str) or not _FULL_SHA.fullmatch(sha):
         raise ScopeUnavailable("the event payload carries no pull request base")
     return sha
 
@@ -1299,7 +1299,7 @@ def merge_group_base(environ: MutableMapping[str, str]) -> str:
         raise ScopeUnavailable(f"the event payload is unreadable: {error}") from error
     group = payload.get("merge_group") if isinstance(payload, dict) else None
     sha = group.get("base_sha") if isinstance(group, dict) else None
-    if not isinstance(sha, str) or not _FULL_SHA.match(sha):
+    if not isinstance(sha, str) or not _FULL_SHA.fullmatch(sha):
         raise ScopeUnavailable("the event payload carries no merge group base")
     return sha
 
@@ -1316,7 +1316,7 @@ def pull_request_head(environ: MutableMapping[str, str]) -> str:
     request = payload.get("pull_request") if isinstance(payload, dict) else None
     head = (request or {}).get("head") if isinstance(request, dict) else None
     sha = head.get("sha") if isinstance(head, dict) else None
-    return sha if isinstance(sha, str) and _FULL_SHA.match(sha) else ""
+    return sha if isinstance(sha, str) and _FULL_SHA.fullmatch(sha) else ""
 
 
 def merge_commit_base(workspace: Path, head: str) -> str:
@@ -1332,7 +1332,7 @@ def merge_commit_base(workspace: Path, head: str) -> str:
     and the caller keeps the payload base, whose diff is a superset.
     """
 
-    if not _FULL_SHA.match(head):
+    if not _FULL_SHA.fullmatch(head):
         return ""
     try:
         completed = subprocess.run(
@@ -1347,7 +1347,7 @@ def merge_commit_base(workspace: Path, head: str) -> str:
     if completed.returncode != 0:
         return ""
     shas = completed.stdout.split()
-    if len(shas) != 3 or not all(_FULL_SHA.match(sha) for sha in shas):
+    if len(shas) != 3 or not all(_FULL_SHA.fullmatch(sha) for sha in shas):
         return ""
     _commit, first, second = shas
     return first if second == head else ""
