@@ -107,6 +107,8 @@ Not declared:
   pytest-based, so no root is derivable. Recorded for the master; no root is
   guessed.
 - **Out of scope (M34):** l9-cognitive-runtime, Website-Bot, SEO-Bot.
+  Website-Bot and SEO-Bot are further a scope exclusion by operator ruling
+  (CICV-M51): neither repository is read or written, read-only included.
 - **Quantum-Website-Cursor:** no `.l9/repo-workflow.json` and no test suite;
   its receipt fails on the contract, not on roots (decision packet
   CICV-D2-QWC-1).
@@ -129,12 +131,14 @@ Each receipt keeps its own outcome: `fail`, `incomplete`, `cancelled` and
 |---|---|---|---|---|---|---|
 | l9-meta-injector | 3d12f3550528e0aff1013dbc16b8f1db0fc555d9 | 16738673444 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **Non-Python runner.** `repo-test` runs `npm run validate` (Vitest, `Repo.mk:105-106`); no pytest configuration or Python test file is tracked. The receipt measures completeness and counts only from pytest/unittest sessions, so no declared root could be honoured. | A receipt runner contract for a non-pytest suite (a Vitest report the receipt can read), a contract change for the master. Not a test root. |
 | l9-cognitive-runtime | 47ff4312a7c442c658c0fbc6e5419be2cdf7b1d0 | 16739302121 | `incomplete` (job success; `tests_passed` satisfied) | `test` passed; counts known: 495 collected, 495 executed, 0 failed | **No declared root only.** It runs pytest and the receipt read its sessions; completeness is `unknown` solely because Core declares no `test_roots` for it. | A derived root in `.l9/pr-classes.json`, once the repository is in scope (M34 excludes it). |
-| SEO-Bot | bce953fbdfc752577be5d82c5750139dd6de6443 | 16739817372 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **No pytest session recorded.** Its `test` phase passes but ran no session the report plugin saw (another runner, or no tests). Which one is not established: the repository was not read (M34 out of scope). | Unknown until the repository is in scope: either a non-pytest runner contract (as l9-meta-injector) or the execution contract's missing "no test suite" declaration (as Quantum-Website-Cursor, CICV-D2-QWC-1). |
-| Website-Bot | 6bfb141be5869069d8d8dc231d7e0ce51c4d363f | 16739563009 | `fail` (job failure, `failure_kind: command`; `tests_passed` unsatisfied) | `test` failed; counts `unknown`: no pytest or unittest session seen | **A failing test command, and no pytest session recorded.** The `fail` is the leg's own command failure, independent of roots; completeness is additionally `unknown` (no roots, no session). | The command failure first (consumer-owned); then the same open question as SEO-Bot. Its `fail` stays `fail`, never merged into `incomplete`. |
+| SEO-Bot | bce953fbdfc752577be5d82c5750139dd6de6443 | 16739817372 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **No pytest session recorded.** Its `test` phase passes but ran no session the report plugin saw (another runner, or no tests). Which one is not established: the repository was not read (M34 out of scope). | **Scope exclusion (operator ruling, CICV-M51).** The repository is not read or written, read-only included, so its gap is recorded as excluded, not closed, and its receipt stays `incomplete`. Were it brought into scope, the closing change would be either a non-pytest runner contract (as l9-meta-injector) or the execution contract's missing "no test suite" declaration (as Quantum-Website-Cursor, CICV-D2-QWC-1). |
+| Website-Bot | 6bfb141be5869069d8d8dc231d7e0ce51c4d363f | 16739563009 | `fail` (job failure, `failure_kind: command`; `tests_passed` unsatisfied) | `test` failed; counts `unknown`: no pytest or unittest session seen | **A failing test command, and no pytest session recorded.** The `fail` is the leg's own command failure, independent of roots; completeness is additionally `unknown` (no roots, no session). | **Scope exclusion (operator ruling, CICV-M51).** The repository is not read or written, read-only included, so neither its command failure (consumer-owned) nor its missing session is pursued here; the gap is recorded as excluded, not closed. Its `fail` stays `fail`, never merged into `incomplete`. |
 
 No Python test root is invented for any of the four, and none is required to
 reach a pass: l9-meta-injector, SEO-Bot and Website-Bot have no pytest session
-for a root to measure.
+for a root to measure. SEO-Bot and Website-Bot are excluded from scope
+(CICV-M51), so their two rows close nothing; they record what the receipts
+show and why it is not pursued.
 
 ## Residuals
 
