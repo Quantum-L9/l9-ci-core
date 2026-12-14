@@ -350,7 +350,10 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_the_tools_are_pinned_by_full_sha(self) -> None:
-        pins = (self.job["env"]["L9_ASSURANCE_RELEASE"], self.job["env"]["L9_HARNESS_PIN"])
+        pins = (
+            self.job["env"]["L9_ASSURANCE_RELEASE"],
+            self.job["env"]["L9_HARNESS_PIN"],
+        )
         self.assertEqual(pins, shadow_pins())
         for step in self.job["steps"]:
             if "uses" in step:

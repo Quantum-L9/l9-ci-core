@@ -168,7 +168,9 @@ class Outcome(Exception):
         self.detail = detail
 
 
-def _harness_steps(directory: Path, artifact: Path, harness: str, run: Runner) -> dict[str, str]:
+def _harness_steps(
+    directory: Path, artifact: Path, harness: str, run: Runner
+) -> dict[str, str]:
     """Collect twice and replay, package twice; byte-identical or a malfunction."""
     indexes = []
     for attempt in (1, 2):
@@ -197,7 +199,9 @@ def _harness_steps(directory: Path, artifact: Path, harness: str, run: Runner) -
     return {"index": sha256(indexes[0].read_bytes()), "package": sha256(packages[0])}
 
 
-def _admit(directory: Path, artifact: Path, when: str, assurance: str, run: Runner) -> dict[str, Any]:
+def _admit(
+    directory: Path, artifact: Path, when: str, assurance: str, run: Runner
+) -> dict[str, Any]:
     """Admit the original bytes; a rejection is invalid evidence."""
     admitted = directory / "admitted"
     admit = run(assurance, ["evidence", "admit", "--subject", str(directory / SUBJECT_FILE),
@@ -205,7 +209,9 @@ def _admit(directory: Path, artifact: Path, when: str, assurance: str, run: Runn
                             "--output", str(admitted)])  # fmt: skip
     report_path = admitted / "admission-report.json"
     if admit.returncode != 0 or not report_path.is_file():
-        raise Outcome("malfunction", f"l9-assurance evidence admit exited {admit.returncode}")
+        raise Outcome(
+            "malfunction", f"l9-assurance evidence admit exited {admit.returncode}"
+        )
     try:
         report = json.loads(report_path.read_bytes())
     except ValueError:
@@ -217,7 +223,9 @@ def _admit(directory: Path, artifact: Path, when: str, assurance: str, run: Runn
         "report": sha256(report_path.read_bytes()),
     }
     if report.get("rejectedCount") or report.get("quarantinedCount"):
-        raise Outcome("invalid-evidence", "Assurance rejected or quarantined an observation")
+        raise Outcome(
+            "invalid-evidence", "Assurance rejected or quarantined an observation"
+        )
     return admission
 
 
@@ -232,16 +240,25 @@ def _decide(directory: Path, when: str, assurance: str, run: Runner) -> dict[str
                                "--evaluation-time", when, "--output", str(out)])  # fmt: skip
         decision = out / "decision.json"
         if done.returncode not in DETERMINATE_EXITS or not decision.is_file():
-            raise Outcome("malfunction", f"l9-assurance evaluate exited {done.returncode}")
+            raise Outcome(
+                "malfunction", f"l9-assurance evaluate exited {done.returncode}"
+            )
         decisions.append((done.returncode, decision.read_bytes()))
     if decisions[0][1] != decisions[1][1]:
         raise Outcome("malfunction", "the two evaluations are not byte-identical")
-    verify = run(assurance, ["verify", "--decision", str(directory / "evaluation-1" / "decision.json")])
+    verify = run(
+        assurance,
+        ["verify", "--decision", str(directory / "evaluation-1" / "decision.json")],
+    )
     try:
         verified = json.loads(verify.stdout)
     except ValueError:
         verified = {}
-    if verify.returncode != 0 or not isinstance(verified, dict) or verified.get("valid") is not True:
+    if (
+        verify.returncode != 0
+        or not isinstance(verified, dict)
+        or verified.get("valid") is not True
+    ):
         raise Outcome("malfunction", "the decision did not verify")
     try:
         decision = json.loads(decisions[0][1])
@@ -249,7 +266,9 @@ def _decide(directory: Path, when: str, assurance: str, run: Runner) -> dict[str
     except (ValueError, KeyError, TypeError):
         raise Outcome("malfunction", "the decision carries no verdict") from None
     if DETERMINATE_EXITS[decisions[0][0]] != verdict:
-        raise Outcome("malfunction", f"exit {decisions[0][0]} disagrees with verdict {verdict}")
+        raise Outcome(
+            "malfunction", f"exit {decisions[0][0]} disagrees with verdict {verdict}"
+        )
     return {
         "verdict": verdict,
         "decision": sha256(decisions[0][1]),
@@ -272,7 +291,9 @@ def _subject_files(directory: Path, repository: str, revision: str) -> None:
     }
     directory.mkdir(parents=True, exist_ok=True)
     (directory / SUBJECT_FILE).write_text(canonical(subject), encoding="utf-8")
-    (directory / HARNESS_SUBJECT_FILE).write_text(canonical({"subject": subject}), encoding="utf-8")
+    (directory / HARNESS_SUBJECT_FILE).write_text(
+        canonical({"subject": subject}), encoding="utf-8"
+    )
 
 
 def evaluate_subject(
@@ -294,15 +315,21 @@ def evaluate_subject(
     }
     try:
         if artifact is None:
-            raise Outcome("missing-evidence", "the plan names the subject; no artifact exists")
+            raise Outcome(
+                "missing-evidence", "the plan names the subject; no artifact exists"
+            )
         try:
             files = observation_files(artifact)
         except (OSError, ValueError) as error:
             raise Outcome("invalid-evidence", f"artifact refused: {error}") from None
-        record["observations"] = {path.name: sha256(path.read_bytes()) for path in files}
+        record["observations"] = {
+            path.name: sha256(path.read_bytes()) for path in files
+        }
         when = evaluation_time(files)
         if when is None:
-            raise Outcome("invalid-evidence", "no observation carries execution.completedAt")
+            raise Outcome(
+                "invalid-evidence", "no observation carries execution.completedAt"
+            )
         record["evaluationTime"] = when
         directory = work / slug
         _subject_files(directory, repository, revision)
@@ -310,8 +337,12 @@ def evaluate_subject(
         record["admission"] = _admit(directory, artifact, when, assurance, run)
         record.update(_decide(directory, when, assurance, run))
         if record["verdict"] == "indeterminate":
-            raise Outcome("missing-evidence", "a mandatory control has no admissible evidence")
-        raise Outcome("missing-evidence", f"Assurance {record['verdict']}; " + NOT_COMPARABLE)
+            raise Outcome(
+                "missing-evidence", "a mandatory control has no admissible evidence"
+            )
+        raise Outcome(
+            "missing-evidence", f"Assurance {record['verdict']}; " + NOT_COMPARABLE
+        )
     except Outcome as outcome:
         record.update({"category": outcome.category, "detail": outcome.detail})
     return record
