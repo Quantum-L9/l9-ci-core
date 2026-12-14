@@ -29,7 +29,7 @@ class SdkAdmit02f6c83Tests(unittest.TestCase):
 
     def _entry(self, data: dict, revision: str) -> dict:
         matches = [e for e in data["supported"] if e["revision"] == revision]
-        self.assertEqual(len(matches), 1, f"{revision} listed {len(matches)} times")
+        self.assertEqual(1, len(matches), f"{revision} listed {len(matches)} times")
         return matches[0]
 
     def test_release_is_listed_once_and_not_the_default(self) -> None:
