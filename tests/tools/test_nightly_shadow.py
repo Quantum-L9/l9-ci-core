@@ -675,10 +675,11 @@ class FullSuiteNegativeControlTests(FullSuiteJoinCase):
             ("nightly", {"receipts": receipts}),
             ("nightly", {"projector": self.projector}),
         ):
+            tools = FakeTools()
             with self.subTest(source=source, extra=sorted(extra)):
                 with self.assertRaises(shadow.InputError):
                     shadow.evaluate(self.matrix, self.tmp, "1", "a", "h",
-                                    self.tmp / "o", FakeTools(), source=source,
+                                    self.tmp / "o", tools, source=source,
                                     **extra)  # fmt: skip
 
 

@@ -406,6 +406,34 @@ def _subject_files(directory: Path, repository: str, revision: str) -> None:
     )
 
 
+def _read_receipt(
+    path: Path, run_id: str, attempt: str
+) -> tuple[tuple[str, str], Receipt] | None:
+    """``path`` as this run's receipt, keyed by its subject, or ``None``."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    if path.stat().st_size > MAX_RECEIPT_BYTES:
+        return None
+    try:
+        receipt = json.loads(path.read_bytes())
+    except ValueError:
+        return None
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("schema") != RECEIPT_SCHEMA
+        or str(receipt.get("run_id")) != run_id
+        or str(receipt.get("run_attempt")) != attempt
+    ):
+        return None
+    requested = str(receipt.get("requested_revision") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", requested):
+        return None
+    verdict = receipt.get("verdict")
+    result = verdict.get("result") if isinstance(verdict, dict) else None
+    key = (str(receipt.get("repository") or ""), requested)
+    return key, Receipt(path, str(result) if result else None)
+
+
 def receipts_by_subject(
     root: Path, run_id: str, attempt: str
 ) -> dict[tuple[str, str], Receipt | None]:
@@ -420,31 +448,10 @@ def receipts_by_subject(
     if not root.is_dir():
         return found
     for directory in sorted(root.iterdir()):
-        path = directory / RECEIPT_FILE
-        if path.is_symlink() or not path.is_file():
-            continue
-        if path.stat().st_size > MAX_RECEIPT_BYTES:
-            continue
-        try:
-            receipt = json.loads(path.read_bytes())
-        except ValueError:
-            continue
-        if (
-            not isinstance(receipt, dict)
-            or receipt.get("schema") != RECEIPT_SCHEMA
-            or str(receipt.get("run_id")) != run_id
-            or str(receipt.get("run_attempt")) != attempt
-        ):
-            continue
-        requested = str(receipt.get("requested_revision") or "")
-        if not re.fullmatch(r"[0-9a-f]{40}", requested):
-            continue
-        key = (str(receipt.get("repository") or ""), requested)
-        verdict = receipt.get("verdict")
-        result = verdict.get("result") if isinstance(verdict, dict) else None
-        found[key] = (
-            None if key in found else Receipt(path, str(result) if result else None)
-        )
+        read = _read_receipt(directory / RECEIPT_FILE, run_id, attempt)
+        if read is not None:
+            key, receipt = read
+            found[key] = None if key in found else receipt
     return found
 
 
@@ -777,7 +784,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if (
                 not all(full_only)
                 or args.artifacts
-                or not re.fullmatch(r"[1-9][0-9]*", args.run_id)
+                or not re.fullmatch(r"[1-9]\d*", args.run_id)
                 or not re.fullmatch(r"[0-9a-f]{64}", args.configuration_digest)
             ):
                 raise InputError(
