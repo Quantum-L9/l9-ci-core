@@ -108,7 +108,16 @@ class FakeTools:
             decision = {
                 "verdict": verdict,
                 "decisionId": "d",
-                "controlResults": [{"controlId": "SDK_VALIDATION", "status": "pass"}],
+                "controlResults": self.faults.get(
+                    "controls",
+                    [
+                        {
+                            "controlId": "SDK_VALIDATION",
+                            "status": "pass",
+                            "reasons": [{"code": "CONTROL_REQUIREMENT_SATISFIED"}],
+                        }
+                    ],
+                ),
             }
             if self.faults.get("nondeterministic") and self.evaluations % 2 == 0:
                 decision["decisionId"] = "other"
@@ -180,17 +189,52 @@ class GenuineFixtureTests(ShadowCase):
     ) -> None:
         result = self.evaluate(FakeTools(verdict="pass"))
         for record in result["subjects"]:
-            self.assertEqual("missing-evidence", record["category"])
+            # Not missing evidence either: Assurance decided (CICV-M24).
+            self.assertEqual("not-comparable", record["category"])
             self.assertEqual("not_comparable", record["comparison"]["status"])
             self.assertEqual("pass", record["verdict"])
         self.assertEqual(
             0, result["counts"]["agreement"] + result["counts"]["disagreement"]
         )
 
-    def test_indeterminate_is_missing_evidence(self) -> None:
-        result = self.evaluate(FakeTools(verdict="indeterminate"))
+    MISSING = {
+        "controlId": "TESTS",
+        "status": "indeterminate",
+        "unknownCategory": "missing-evidence",
+        "reasons": [{"code": "CONTROL_EVIDENCE_MISSING"}],
+    }
+    ERRORED = {
+        "controlId": "LINT",
+        "status": "indeterminate",
+        "unknownCategory": "environment-uncertainty",
+        "reasons": [{"code": "CONTROL_EVIDENCE_ERROR"}],
+    }
+
+    def test_indeterminate_with_only_missing_controls_is_missing_evidence(self) -> None:
+        result = self.evaluate(
+            FakeTools(verdict="indeterminate", controls=[self.MISSING])
+        )
         self.assertEqual(3, result["counts"]["missing-evidence"])
-        self.assertIn("no admissible evidence", result["subjects"][0]["detail"])
+        detail = result["subjects"][0]["detail"]
+        self.assertIn("TESTS (missing-evidence: CONTROL_EVIDENCE_MISSING)", detail)
+
+    def test_an_evidence_error_is_inconclusive_not_missing(self) -> None:
+        result = self.evaluate(
+            FakeTools(verdict="indeterminate", controls=[self.MISSING, self.ERRORED])
+        )
+        counts = result["counts"]
+        self.assertEqual(3, counts["inconclusive-evidence"])
+        self.assertEqual(0, counts["missing-evidence"])
+        detail = result["subjects"][0]["detail"]
+        self.assertIn("LINT (environment-uncertainty: CONTROL_EVIDENCE_ERROR)", detail)
+        self.assertIn("TESTS (missing-evidence", detail)
+        controls = result["subjects"][0]["controls"]
+        self.assertEqual(["CONTROL_EVIDENCE_ERROR"], controls["LINT"]["reasons"])
+
+    def test_indeterminate_naming_no_undecided_control_is_inconclusive(self) -> None:
+        result = self.evaluate(FakeTools(verdict="indeterminate"))
+        self.assertEqual(3, result["counts"]["inconclusive-evidence"])
+        self.assertIn("names no undecided control", result["subjects"][0]["detail"])
 
     def test_the_output_is_written_and_deterministic(self) -> None:
         first = self.evaluate()
