@@ -1,0 +1,19 @@
+{
+  "include": [
+    {
+      "repository": "Quantum-L9/l9-ci-core",
+      "revision": "afbaa1aab457683d71fa75f3dd9543b7eafaebed",
+      "slug": "quantum-l9-l9-ci-core"
+    },
+    {
+      "repository": "Quantum-L9/l9-harness",
+      "revision": "c0d16f4312df646f10a95c915574401e5f776af3",
+      "slug": "quantum-l9-l9-harness"
+    },
+    {
+      "repository": "Quantum-L9/l9-observability-core",
+      "revision": "c99b1d10593333f529b18a1b1036739bd1396e7b",
+      "slug": "quantum-l9-l9-observability-core"
+    }
+  ]
+}

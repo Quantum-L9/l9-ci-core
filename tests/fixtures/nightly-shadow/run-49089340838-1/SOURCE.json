@@ -1,0 +1,30 @@
+{
+  "artifacts": {
+    "l9-assurance-observations-shadow-nightly-quantum-l9-l9-ci-core-1": {
+      "files": {
+        "mandatory-findings.json": "sha256:5a42a265be41179c3fca1da49a2669f931dac869ca852e5dd1481130304a378c",
+        "sdk-validation.json": "sha256:73179f296a8093d162dc34a99c77c9d24e020ad5c375a4623cd4532967dbc684"
+      },
+      "github_artifact_digest": "sha256:12f1822e63ab0713c18953deb123d48b4e96a4a8ca11c01e769eeff73ffe868e"
+    },
+    "l9-assurance-observations-shadow-nightly-quantum-l9-l9-harness-1": {
+      "files": {
+        "mandatory-findings.json": "sha256:2cff788b680510132e7a54be731580612d520d1d66f0151460a9e456a41b270c",
+        "repository-metadata.json": "sha256:6c6047866fe02d4e010cc08f8c2ed834c7d3ba98931a97de78d6173ae749a03a",
+        "sdk-validation.json": "sha256:99e6fd4eb429270fa474f217f88da9d0a48dff3c54d1cd2c8febdd0e2c34ebea"
+      },
+      "github_artifact_digest": "sha256:538559dd42b98e0fcbd1685eaecbe039f642be175e3f4ee7a67f0ee440024859"
+    },
+    "l9-assurance-observations-shadow-nightly-quantum-l9-l9-observability-core-1": {
+      "files": {
+        "mandatory-findings.json": "sha256:e010292b77b2f47dc882c1f674e89a6b8958d00c0bac5f2da8631046a453aaf5",
+        "sdk-validation.json": "sha256:2dce8c51a5c54bc243adb49de045156c7d03a63427e0ade47cebcf5aac9b4083"
+      },
+      "github_artifact_digest": "sha256:07d238bfd7aadac6b24c9ead9922daeb91eae0057090613f1f2489b95f540355"
+    }
+  },
+  "core_revision": "afbaa1aab457683d71fa75f3dd9543b7eafaebed",
+  "run_attempt": 1,
+  "run_id": 49089340838,
+  "workflow": ".github/workflows/nightly-sink.yml"
+}

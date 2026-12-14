@@ -111,6 +111,7 @@ REPO_TEST_MODULES := \
 	tests/tools/test_check_workflow_integrity.py \
 	tests/tools/test_manifest_integrity.py \
 	tests/tools/test_nightly_sink.py \
+	tests/tools/test_nightly_shadow.py \
 	tests/tools/test_shadow_mismatch.py \
 	tests/tools/test_shadow_mismatch_budget.py \
 	tests/tools/test_project_required_repositories.py \
