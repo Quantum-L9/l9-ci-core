@@ -261,3 +261,103 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
           echo "::error title=Nightly full suite::${subject} (step outcome ${OUTCOME})"
           exit 1
+
+      # CICV-A1 (docs/campaigns/ci-convergence-2026-12-13/lanes/CICV-A-CORE.md):
+      # each leg publishes the CORE-RECEIPT Analyze receipt
+      # (l9.core-analyze-receipt/v4, docs/analyze-receipt.md) for the suite it
+      # just ran. The steps only read what the verify step already wrote in
+      # RUNNER_TEMP/l9-analyze-report: no consumer command or test runs again.
+      # They run after enforcement, so `job.status` is the leg's own verdict,
+      # and with `if: always()`, so a failed, skipped or cancelled leg still
+      # gets its receipt. The subject is the planned consumer revision
+      # (matrix.revision) checked out in ./consumer, never Core's SHA. The
+      # write step's script is org-ci.yml's, byte for byte
+      # (tests/workflows/test_nightly_full_suite.py binds it); a receipt that
+      # cannot be written or uploaded fails the leg, as it does there, and
+      # never turns a failed suite green.
+      - id: receipt_id
+        name: Name the leg's receipt
+        if: always()
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+        run: |
+          set -euo pipefail
+          python3 -I -c '
+          import os, re, sys
+          repository = os.environ["REPOSITORY"]
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+              print("::error title=Analyze receipt::matrix repository is not owner/name: %r" % repository)
+              sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("matrix-id=nightly-full-suite-" + repository.replace("/", "-").lower() + "\n")
+          '
+
+      - id: receipt
+        name: Write the Analyze receipt
+        if: always()
+        env:
+          CORE_SHA: ${{ github.workflow_sha }}
+          RECEIPT_REPOSITORY: ${{ matrix.repository }}
+          RECEIPT_REVISION: ${{ matrix.revision }}
+          RECEIPT_WORKSPACE: ${{ github.workspace }}/consumer
+          RECEIPT_MATRIX_ID: ${{ steps.receipt_id.outputs.matrix-id }}
+          # No CI-CLASS step runs in a nightly leg: class and mode are null.
+          RECEIPT_CLASS: ""
+          RECEIPT_CLASS_MODE: ""
+          RECEIPT_JOB_STATUS: ${{ job.status }}
+          RECEIPT_VERIFY_STATUS: ${{ steps.verify.outputs.status }}
+          RECEIPT_VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          RECEIPT_VERIFY_MODE: ${{ steps.verify.outputs.contract-mode }}
+          RECEIPT_VERIFY_FAILURE: ${{ steps.verify.outputs.failure-kind }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/l9-analyze-receipt"
+          rm -rf "${out}"
+          case "${CORE_SHA}" in
+            *[!0-9a-f]* | "")
+              echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
+              exit 1
+              ;;
+            *) ;;
+          esac
+          if [ "${#CORE_SHA}" -ne 40 ]; then
+            echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
+            exit 1
+          fi
+          # The writer is Core's, at the revision of the workflow that ran, as
+          # the expense judge fetches its own module.
+          core="${RUNNER_TEMP}/l9-ci-core-receipt"
+          rm -rf "${core}"
+          git init -q "${core}"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          if ! git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}"; then
+            echo "::error title=Analyze receipt::Core ${CORE_SHA} could not be fetched; no receipt" >&2
+            exit 1
+          fi
+          git -C "${core}" checkout -q --detach FETCH_HEAD
+          python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
+
+      - id: receipt_upload
+        name: Upload the Analyze receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # One per leg and attempt: l9-core-analyze-receipt-<run_id>-
+          # <run_attempt>-nightly-full-suite-<owner>-<name>.
+          name: l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.receipt_id.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-analyze-receipt/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Confirm the Analyze receipt artifact
+        if: always()
+        env:
+          RECEIPT_ARTIFACT_ID: ${{ steps.receipt_upload.outputs.artifact-id }}
+          RECEIPT_ARTIFACT_DIGEST: ${{ steps.receipt_upload.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RECEIPT_ARTIFACT_ID}" ]; then
+            echo "::error title=Analyze receipt::no receipt artifact was uploaded; this run is not bound to what it tested" >&2
+            exit 1
+          fi
+          echo "Analyze receipt artifact ${RECEIPT_ARTIFACT_ID} sha256:${RECEIPT_ARTIFACT_DIGEST}"
