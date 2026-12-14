@@ -353,7 +353,7 @@ def evaluate(
     subjects = plan_subjects(matrix)
     found, duplicates = artifacts_by_slug(artifacts, attempt)
     work = output / "subjects"
-    records = []
+    records: list[dict[str, Any]] = []
     for slug, (repository, revision) in sorted(subjects.items()):
         if slug in duplicates:
             records.append({"slug": slug, "repository": repository, "revision": revision,
