@@ -57,14 +57,39 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
 
 | work_id | owner | status | exact_input_revision | exact_output_revision_or_artifact_digest | merge_PR_and_checks | evidence_scope | negative_control_results_or_NOT_RUN | hosted_run_attempt_and_subject | measured_outcome | blocker_owner_and_wake_trigger | residual_obligations |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | CICV-A | MERGED_PENDING_HOSTED | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | #576 head 990e300d6477595f56f67db1de326bc56ebd81fd, merge ae948280e16b6bb39a30611308ab49150efc4e49 | #576: 49 checks green at head (Repository contract fixed at root: receipt tests moved into the registered module) | writer + nightly workflow wiring; local and PR CI | executed: failing test, incomplete collection, phase not run, cancelled, wrong subject (fails on the unmodified writer), missing report, no contract; none reads pass | pending: natural nightly-full-suite 10:13 UTC 2026-12-14 (record run id, per-leg artifact names and digests here) | n/a | — | hosted witness; B1 handed a genuine PR-path receipt (artifact 16715775333, sha256:10352e0f…) |
-| A3 | CICV-A | MERGED_PENDING_HOSTED | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | #577 head 33949d62b082df2e48698dd39200d601cc246875, merge ceb699036bdfea0f9c5691f4df6c66416d4f7571 | #577: green at head; Codex P2 (held baseline kept advisory alerts) fixed and resolved | sink classification by the SDK's per-finding policy classification; waiver category spelling | 11 of 13 new tests fail on the unmodified sink; held-baseline regression fails before its fix; incomplete audit still fails (existing test) | pending: natural nightly-sink 08:47 UTC 2026-12-14 | n/a | — | hosted witness; the env-sourced subprocess Core-advisory vs Assurance conflict stays with B2/C2 |
-| A2 | CICV-A | MERGED_PENDING_HOSTED | ceb699036bdfea0f9c5691f4df6c66416d4f7571 | #578 head dc33af68ea809f57c0f8d4afd889539fccf8b0d4, merge d8fae30cfa4c40bea3b9b9cfffdf2a6c4469628b | #578: green at head (mypy, Sonar S8707 path confinement fixed; one provisioning failure, a truncated PyPI index response, passed its single re-run) | shadow job wiring; tools/nightly_shadow.py; REHEARSAL tests over genuine artifacts of run 49089340838 with a contract-faithful fake runner | every category and malfunction path executed; real tools NOT_RUN locally (session permission; CTO ANSWER CICV-M4) | pending: natural nightly-sink 08:47 UTC 2026-12-14 (first real-tool run) | n/a | — | agreement/disagreement need an authoritative leg verdict; sink legs publish none, so determinate decisions are missing-evidence/not_comparable; SDK project-tests join is rehearsal only until a released SDK pin is handed over (lane B) |
-| A4 | CICV-A | BLOCKED | — | — | — | — | NOT_RUN | — | unmeasured | data: org-ci's pinned verification action predates #574, so phase durations first appear in the natural nightly-full-suite 10:13 UTC | baseline from that run, then one comparable removal |
-| A5 | CICV-A | open (conditional) | — | — | — | — | NOT_RUN | — | — | — | — |
+| A1 | CICV-A | HOSTED_PROVEN | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | #576 merge ae948280e16b6bb39a30611308ab49150efc4e49 | #576 green at head 990e300 | nightly-full-suite natural run 49263986485 (schedule, attempt 1, Core b47e057d0dca321792eadc397729e09854246f16): 28 receipt artifacts `l9-core-analyze-receipt-49263986485-1-nightly-full-suite-<owner>-<name>` (e.g. cursor-governance id 16742206703 sha256:eedfad50…) | all 28 bind their subject (`revision_bound` satisfied, tested == requested); verdicts 2 pass (l9-state, .github), 2 fail (Website-Bot command, Quantum-Website-Cursor contract), 24 incomplete (completeness unknown: 23 with no declared test roots; Cursor-Governance, which declares roots, because its pytest sessions run from two rootdirs: `consumer` and `consumer/environment/program-execution/peer_execution`) | run 49263986485 | n/a | — | test-roots declarations (see residuals) |
+| A3 | CICV-A | HOSTED_PROVEN | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | #577 merge ceb699036bdfea0f9c5691f4df6c66416d4f7571 | #577 green at head 33949d6 | nightly-sink natural run 49248398464 (schedule, attempt 1, Core b47e057): 28 legs ratchet pass, 0 waived; 488 counted, 4008 advisory; Core issue #570: Semgrep python 10 advisory, 0 counted, category still recorded | 11 of 13 unit negative controls fail on the old sink; incomplete audit still fails | run 49248398464 conclusion success (the two previous natural runs failed) | n/a | — | env-sourced subprocess Core-advisory vs Assurance conflict with B2/C2 |
+| A2 | CICV-A | HOSTED_PROVEN (shadow) | ceb699036bdfea0f9c5691f4df6c66416d4f7571 | #578 merge d8fae30cfa4c40bea3b9b9cfffdf2a6c4469628b; reporter fix #580 (CICV-M24) | #578 green at head dc33af6 | run 49248398464 shadow job success; artifact `l9-nightly-shadow-49248398464-1` id 16733057819 sha256:d8835eee281eca93d1ed0c840a7debf5833c8b02b366a040966b87f93cb900cb: 29 subjects, 67 admitted / 0 rejected / 0 quarantined, evaluations byte-identical 29/29 | categories reported: 0 agreement, 0 disagreement, 0 invalid, 0 malfunction, 29 missing-evidence (lane C review: 11 were determinate fails, now `not-comparable` in #580; indeterminate details now from controls) | run 49248398464 | n/a | — | receipt join by exact repo+revision with SDK v2.2.0 `project-tests` (next increment) |
+| A4 | CICV-A | MEASURED_OUTCOME (baseline; no Core-owned removal) | b47e057d0dca321792eadc397729e09854246f16 | — | — | #574 per-phase durations, natural run 49263986485 (wall s, ubuntu-24.04); timestamp baseline 49097500048 agrees | removal NOT_RUN (consumer-owned) | run 49263986485 | l9-deploy validate 60.5 s (coverage-gated full suite, then test 52.7 s again); l9-graphiti-memory validate 192.8 s; l9-meta-injector setup 107.6 s; .github validate 1657 s (declared test phase); Cursor-Governance test 1664 s | consumer owners via CTO lease | before/after on the owner's change |
+| A5 | CICV-A | VERIFIED_SATISFIED | b47e057d0dca321792eadc397729e09854246f16 | no change | — | feedback: failed sink 49089340838 → core-nightly-feedback run 49090148910, 20 events published, 0 failed (handed to B3); pin propagation is manual by design (`tools/advance_core_action_pins.py`) | — | run 49090148910 | n/a | — | CORE_ACTIONS_PIN advance (next post-witness change) |
 | F4 (CodeQL changed-line attribution) | CICV-A | VERIFIED_SATISFIED (option b, CTO ANSWER CICV-M4) | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | no change | — | org-ci.yml `codeql_verdict` region-overlap rule kept | — | — | — | — | known false positive (Assurance #73: cache-poisoning at cross-repo-sdk.yml L138 vs change [142,221]); option (c), start line or overlap absent at base, needs base analysis |
 
 ## Residuals
+
+- **Declared test roots (Core-owned data gap).** Completeness compares the
+  tests a run collected with those under the repository's `test_roots` in
+  Core's `.l9/pr-classes.json`. At b47e057 only Quantum-L9/.github,
+  Quantum-L9/Cursor-Governance, Quantum-L9/l9-ci-core and Quantum-L9/l9-state
+  declare roots, and l9-ci-core runs no full-suite leg. So 23 of 28 nightly
+  receipts are `incomplete` for want of declared roots.
+- **Cursor-Governance multi-rootdir completeness.** Its roots are declared,
+  but its receipt is `incomplete` for a different reason: its test phase runs
+  pytest sessions from two rootdirs (`consumer` and
+  `consumer/environment/program-execution/peer_execution`), and the receipt
+  cannot compare collected ids across rootdirs (docs/analyze-receipt.md,
+  "sessions with different rootdirs"). Adding roots does not fix this. It
+  needs either the consumer to run one rootdir or Core's writer to normalize
+  ids per rootdir, a contract question for a later lane. The declarations are Core's
+  (PEC-CORE-5: an independent declaration, not the consumer's own config).
+  Each needs a verified value per repository, and a correct declaration can
+  turn an `incomplete` receipt into a `fail` that names missing tests.
+- **CORE_ACTIONS_PIN advance.** Deferred until after tonight's witnesses
+  (CTO ANSWER CICV-M15). It is the next post-witness Core change: org-ci PR
+  runs carry #574's phase durations only after the pin advances.
+- **Quantum-Website-Cursor.** Fails as `contract` (no
+  `.l9/repo-workflow.json`); lane D adopts the v2 contract. The execution
+  contract has no "no test suite" declaration; decision packet filed
+  (CICV-D2-QWC-1).
 
 - **A1 timeout case.** If the job-level `timeout-minutes: 120` is hit, GitHub
   cancels the job. Whether the `always()` receipt steps get to run after that

@@ -28,10 +28,20 @@ Each subject lands in exactly one category:
     this job has nothing authoritative to compare with, and produces neither
     category today. The comparison is reported as ``not_comparable`` with the
     reason.
+``not-comparable``
+    The decision is determinate (its verdict is recorded) but nothing
+    authoritative exists to compare it with. Never counted as missing evidence:
+    the evidence was there and Assurance decided (CICV-M24).
 ``missing-evidence``
-    The plan names the subject but no artifact exists; the decision is
-    ``indeterminate`` (a mandatory control has no evidence); or the decision is
-    determinate with nothing authoritative to compare it with.
+    The plan names the subject but no artifact exists, or the decision is
+    ``indeterminate`` and every undecided control's ``unknownCategory`` is
+    ``missing-evidence`` (no admissible evidence).
+``inconclusive-evidence``
+    The decision is ``indeterminate`` and some undecided control's
+    ``unknownCategory`` is not ``missing-evidence``: its evidence was present
+    but reported an error, a skip, or a status the control does not admit
+    (``CONTROL_EVIDENCE_ERROR``, ``CONTROL_EVIDENCE_SKIPPED``). The detail names
+    each undecided control with its reason codes.
 ``invalid-evidence``
     The artifact is not a flat set of bounded JSON observations, Harness found
     invalid observations, Assurance rejected or quarantined one, an artifact
@@ -79,7 +89,9 @@ HARNESS_PASS, HARNESS_PARTIAL = 0, 10
 CATEGORIES = (
     "agreement",
     "disagreement",
+    "not-comparable",
     "missing-evidence",
+    "inconclusive-evidence",
     "invalid-evidence",
     "malfunction",
 )
@@ -275,11 +287,51 @@ def _decide(directory: Path, when: str, assurance: str, run: Runner) -> dict[str
         "decisionDigest": verified.get("digest"),
         "replayByteIdentical": True,
         "controls": {
-            str(item.get("controlId")): str(item.get("status"))
+            str(item.get("controlId")): _control(item)
             for item in decision.get("controlResults") or []
             if isinstance(item, dict)
         },
     }
+
+
+def _control(item: Mapping[str, Any]) -> dict[str, Any]:
+    """One control's status, reason codes and, when undecided, why."""
+    control: dict[str, Any] = {
+        "status": str(item.get("status")),
+        "reasons": [
+            str(reason.get("code"))
+            for reason in item.get("reasons") or []
+            if isinstance(reason, dict)
+        ],
+    }
+    if item.get("unknownCategory") is not None:
+        control["unknownCategory"] = str(item.get("unknownCategory"))
+    return control
+
+
+def indeterminate_outcome(controls: Mapping[str, Mapping[str, Any]]) -> "Outcome":
+    """The category and detail of an ``indeterminate`` decision, from its
+    undecided controls' ``unknownCategory`` and reason codes, never from the
+    verdict alone (CICV-M24)."""
+    undecided = {
+        ident: control
+        for ident, control in sorted(controls.items())
+        if control.get("status") == "indeterminate"
+    }
+    named = "; ".join(
+        f"{ident} ({control.get('unknownCategory', 'unknown')}: "
+        f"{', '.join(control.get('reasons') or []) or 'no reason code'})"
+        for ident, control in undecided.items()
+    )
+    if undecided and all(
+        control.get("unknownCategory") == "missing-evidence"
+        for control in undecided.values()
+    ):
+        return Outcome("missing-evidence", "no admissible evidence: " + named)
+    return Outcome(
+        "inconclusive-evidence",
+        "undecided: " + (named or "the decision names no undecided control"),
+    )
 
 
 def _subject_files(directory: Path, repository: str, revision: str) -> None:
@@ -337,11 +389,9 @@ def evaluate_subject(
         record["admission"] = _admit(directory, artifact, when, assurance, run)
         record.update(_decide(directory, when, assurance, run))
         if record["verdict"] == "indeterminate":
-            raise Outcome(
-                "missing-evidence", "a mandatory control has no admissible evidence"
-            )
+            raise indeterminate_outcome(record["controls"])
         raise Outcome(
-            "missing-evidence", f"Assurance {record['verdict']}; " + NOT_COMPARABLE
+            "not-comparable", f"Assurance {record['verdict']}; " + NOT_COMPARABLE
         )
     except Outcome as outcome:
         record.update({"category": outcome.category, "detail": outcome.detail})
