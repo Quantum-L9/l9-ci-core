@@ -465,11 +465,19 @@ def counts_for_phase(
     entry: dict[str, Any],
     action: str,
     errors: list[str],
+    *,
+    empty_selection: bool = False,
 ) -> dict[str, Any]:
-    """One phase's counts, from its own session file and nothing else."""
+    """One phase's counts, from its own session file and nothing else.
+    ``empty_selection``: this is the final phase of an authoritative empty
+    selection (:func:`is_empty_selection`)."""
 
     status = entry.get("phase_status")
     if status == "not_run":
+        if empty_selection:
+            # #575: an authoritative empty selection ran nothing and selected
+            # nothing: zero is known. The phase stays `not_run`.
+            return summarise([], "none")
         return _unknown(
             "the phase did not run (an earlier phase failed or the job stopped)"
         )
@@ -521,6 +529,7 @@ def read_phases(
         return [], "the phase record names no phase"
     final = entries[-1]["phase"]
     action = str((scope or {}).get("action") or "full")
+    empty = is_empty_selection(scope)
     files = session_files(report)
     phases = [
         _phase_entry(
@@ -529,10 +538,23 @@ def read_phases(
             action if entry["phase"] == final else "full",
             out,
             errors,
+            empty_selection=empty and entry["phase"] == final,
         )
         for entry in entries
     ]
     return phases, None
+
+
+def is_empty_selection(scope: Mapping[str, Any] | None) -> bool:
+    """#575: the scope tool authoritatively selected no test (``action: none``,
+    ``selection: authoritative``, CCVC L3), so the test phase rightly ran
+    nothing. A ``none`` the selector did not decide is not this."""
+
+    return bool(
+        scope
+        and scope.get("action") == "none"
+        and scope.get("selection") == SELECTION_AUTHORITATIVE
+    )
 
 
 def _phase_entry(
@@ -541,6 +563,8 @@ def _phase_entry(
     action: str,
     out: Path,
     errors: list[str],
+    *,
+    empty_selection: bool = False,
 ) -> dict[str, Any]:
     """One phase of the receipt, from its record entry and its session file."""
 
@@ -550,7 +574,9 @@ def _phase_entry(
         "phase": entry["phase"],
         "status": status if status in PHASE_STATUSES else "unknown",
         "report": report_state if isinstance(report_state, str) else None,
-        "counts": counts_for_phase(sessions_file, entry, action, errors),
+        "counts": counts_for_phase(
+            sessions_file, entry, action, errors, empty_selection=empty_selection
+        ),
         "raw_report": None if sessions_file is None else _attach(sessions_file, out),
     }
 
@@ -937,7 +963,13 @@ def _tests_passed(
     job_status: str | None,
     phases: Sequence[dict[str, Any]],
     declared: str | None = None,
+    empty_selection: bool = False,
 ) -> tuple[str, str]:
+    """``empty_selection``: the scope tool authoritatively selected no test
+    (#575). Its final phase is truthfully ``not_run``; on a successful job
+    with no failure anywhere that is the selection's result, not an omission,
+    and the phase ran no test that could fail."""
+
     final = phases[-1] if phases else None
     measured = measured_phase(phases, declared) if declared else final
     if declared and measured is None:
@@ -947,11 +979,24 @@ def _tests_passed(
     failed = any(p and p["status"] == "fail" for p in (final, measured))
     if job_status == "failure" or failed or failures:
         return "unsatisfied", "the job or its test phase failed"
-    passed = all(p and p["status"] == "pass" for p in (final, measured))
+
+    def ran_or_selected_none(phase: dict[str, Any] | None) -> bool:
+        if phase is None:
+            return False
+        if phase["status"] == "pass":
+            return True
+        return empty_selection and phase is final and phase["status"] == "not_run"
+
+    passed = all(ran_or_selected_none(p) for p in (final, measured))
     if job_status == "success" and passed:
-        if counts.get("status") == "known":
-            return "satisfied", "the test phase passed with no failure or error"
-        return "unknown", "the test phase passed but its counts are unknown"
+        if counts.get("status") != "known":
+            return "unknown", "the test phase passed but its counts are unknown"
+        if final is not None and final["status"] == "not_run":
+            return (
+                "satisfied",
+                "authoritative empty selection: no test was selected and none ran",
+            )
+        return "satisfied", "the test phase passed with no failure or error"
     return "unknown", f"job {job_status or 'unknown'}"
 
 
@@ -975,7 +1020,13 @@ def obligations_for(
         collection = "unknown"
     else:
         collection = "satisfied" if completeness["complete"] is True else "unsatisfied"
-    passed, passed_detail = _tests_passed(job_status, phases, declared)
+    passed, passed_detail = _tests_passed(
+        job_status,
+        phases,
+        declared,
+        empty_selection=suite.get("action") == "none"
+        and suite.get("selection") == SELECTION_AUTHORITATIVE,
+    )
     if not tested:
         bound, bound_detail = "unsatisfied", "no tested revision"
     elif requested and requested != tested:

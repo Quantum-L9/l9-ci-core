@@ -897,3 +897,144 @@ class DeclaredTestPhaseTests(CompletenessCase):
         self.assertEqual("test", receipt["completeness"]["phase"])
         self.assertNotEqual("complete", receipt["completeness"]["status"])
         self.assertNotEqual("pass", receipt["verdict"]["result"])
+
+
+def _load_runner() -> Any:
+    path = ROOT / ".github/actions/run-repository-verification/run.py"
+    spec = importlib.util.spec_from_file_location("l9_verify_for_empty_selection", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+runner = _load_runner()
+
+
+class EmptySelectionTests(CompletenessCase):
+    """#575 (CICV-M34 A-d, CTO HANDOFF CICV-M38): runner to receipt.
+
+    The repository verification runner itself plans the phases, records the
+    scope decision and skips the test phase; the receipt is built from exactly
+    what it wrote. An authoritative empty selection (the scope tool selected
+    no test) must be receipt v4's `pass` with scope `none`, `executed: 0` and
+    every obligation satisfied, the test phase truthfully `not_run`. An
+    omitted, interrupted or failed verification must never be that."""
+
+    FAIL_IF_RUN = [sys.executable, "-c", "raise SystemExit(3)"]
+
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = unittest.mock.patch.dict(
+            os.environ,
+            {"RUNNER_TEMP": str(self.runner_temp),
+             "GITHUB_STEP_SUMMARY": str(self.temp / "summary.md")},
+        )  # fmt: skip
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        runner.reset_analyze_report()
+        self.head = commit(self.workspace, eight_modules())
+
+    def verify(self, scope: dict[str, Any], *, earlier_fails: bool = False) -> None:
+        """The runner's ledger and test phase, as run_v2 drives them."""
+        ledger = runner.PhaseLedger(["setup", "validate", "check", "test"])
+        try:
+            for phase in ("setup", "validate", "check"):
+                record = ledger.record(phase)
+                command = (
+                    self.FAIL_IF_RUN
+                    if earlier_fails
+                    else [sys.executable, "-c", "pass"]
+                )
+                runner.run_reported_phase(
+                    phase,
+                    lambda p=phase, c=command: runner.run_phase(p, c, self.workspace),
+                    record,
+                    self.workspace,
+                )
+                ledger.write()
+            record = ledger.record("test")
+            record.update(scope)
+            runner.run_reported_test_phase(
+                "test", self.FAIL_IF_RUN, self.workspace, None,
+                (str(scope["action"]), ""), record,
+            )  # fmt: skip
+        finally:
+            ledger.write()
+
+    def authoritative_none(self) -> dict[str, Any]:
+        return {"action": "none", "scope_mode": "on", "selection": "authoritative",
+                "reason": "no affected tests", "selected_files": 0, "total_files": 8,
+                "selected_paths": []}  # fmt: skip
+
+    def receipt(self, **overrides: str) -> dict[str, Any]:
+        return self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head, **overrides)
+
+    def test_an_authoritative_empty_selection_is_v4_pass_with_nothing_run(self) -> None:
+        self.verify(self.authoritative_none())
+        receipt = self.receipt()
+        final = receipt["phases"][-1]
+        self.assertEqual(("test", "not_run"), (final["phase"], final["status"]))
+        counts = final["counts"]
+        self.assertEqual("known", counts["status"])
+        self.assertEqual(
+            (0, 0, 0, 0, 0),
+            tuple(counts[k] for k in ("collected", "executed", "passed", "failed", "errored")),
+        )  # fmt: skip
+        self.assertEqual(
+            ("none", "authoritative"),
+            (receipt["selected_suite"]["action"], receipt["selected_suite"]["selection"]),
+        )  # fmt: skip
+        completeness = receipt["completeness"]
+        self.assertEqual(
+            ("complete_scoped", True, "none", 0, 0, 0),
+            tuple(completeness[k] for k in ("status", "complete", "scope", "expected", "collected", "missing")),
+        )  # fmt: skip
+        obligations = {row["id"]: row for row in receipt["obligations"]}
+        self.assertEqual({"satisfied"}, {row["status"] for row in obligations.values()})
+        self.assertIn(
+            "authoritative empty selection", obligations["tests_passed"]["detail"]
+        )
+        self.assertEqual(("pass", None), (receipt["verdict"]["result"], receipt["verdict"]["omission_gate"]))  # fmt: skip
+
+    def test_a_none_the_selector_did_not_decide_is_never_pass(self) -> None:
+        # Omitted: a `none` with no authoritative selection (an older selector)
+        # ran nothing nobody proved should run nothing.
+        scope = {**self.authoritative_none()}
+        del scope["selection"]
+        self.verify(scope)
+        receipt = self.receipt()
+        self.assertEqual("unknown", receipt["phases"][-1]["counts"]["status"])
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+
+    def test_an_interrupted_verification_is_never_an_empty_selection(self) -> None:
+        self.verify(self.authoritative_none())
+        receipt = self.receipt(RECEIPT_JOB_STATUS="cancelled")
+        self.assertEqual("cancelled", receipt["verdict"]["result"])
+        tests_passed = {r["id"]: r["status"] for r in receipt["obligations"]}[
+            "tests_passed"
+        ]
+        self.assertNotEqual("satisfied", tests_passed)
+
+    def test_a_failed_verification_is_never_an_empty_selection(self) -> None:
+        # The job failed, though the selection was empty: fail, never pass.
+        self.verify(self.authoritative_none())
+        receipt = self.receipt(
+            RECEIPT_JOB_STATUS="failure", RECEIPT_VERIFY_STATUS="fail"
+        )
+        self.assertEqual("fail", receipt["verdict"]["result"])
+
+    def test_a_test_phase_never_reached_is_never_an_empty_selection(self) -> None:
+        # An earlier phase failed: the runner stops, the test phase stays the
+        # ledger's not_run with no scope decision, and the job fails.
+        with self.assertRaises(runner.PhaseError):
+            self.verify(self.authoritative_none(), earlier_fails=True)
+        receipt = self.receipt(
+            RECEIPT_JOB_STATUS="failure", RECEIPT_VERIFY_STATUS="fail"
+        )
+        final = receipt["phases"][-1]
+        self.assertEqual("not_run", final["status"])
+        self.assertEqual("unknown", final["counts"]["status"])
+        self.assertEqual("fail", receipt["verdict"]["result"])
