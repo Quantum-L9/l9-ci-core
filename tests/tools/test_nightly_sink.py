@@ -2997,9 +2997,15 @@ class PolicyClassificationTests(unittest.TestCase):
         previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [2],
                     "categories": {"python": [2]}}  # fmt: skip
         rows = [(n, self.BROAD, "advisory") for n in range(10, 30)]
-        bundles = self.bundle((2, "blocker", "blocking"), (3, "blocker", "blocking"), *rows)
-        alerts = self.alerts((2, "blocker"), (3, "blocker"), *[(n, self.BROAD) for n in range(10, 30)])
-        verdict = sink.judge(previous, alerts, {}, sink.advisory_alerts(alerts, bundles))
+        bundles = self.bundle(
+            (2, "blocker", "blocking"), (3, "blocker", "blocking"), *rows
+        )
+        alerts = self.alerts(
+            (2, "blocker"), (3, "blocker"), *[(n, self.BROAD) for n in range(10, 30)]
+        )
+        verdict = sink.judge(
+            previous, alerts, {}, sink.advisory_alerts(alerts, bundles)
+        )
         self.assertEqual(("fail", [2, 3]), (verdict["ratchet"], verdict["open"]))
         self.assertEqual(list(range(10, 30)), verdict["advisory"])
 
@@ -3009,15 +3015,23 @@ class PolicyClassificationTests(unittest.TestCase):
         rows = [(n, self.BROAD, "advisory") for n in range(10, 30)]
         bundles = self.bundle((2, "blocker", "blocking"), *rows)
         alerts = self.alerts((2, "blocker"), *[(n, self.BROAD) for n in range(10, 30)])
-        verdict = sink.judge(previous, alerts, {}, sink.advisory_alerts(alerts, bundles))
+        verdict = sink.judge(
+            previous, alerts, {}, sink.advisory_alerts(alerts, bundles)
+        )
         self.assertEqual(("pass", [2]), (verdict["ratchet"], verdict["open"]))
         rendered = sink.render(REPO, SHA, [], alerts, verdict, "2026-12-14", "")
-        self.assertIn("- Advisory tools (reported, never counted): 20 (python 20)", rendered)
+        self.assertIn(
+            "- Advisory tools (reported, never counted): 20 (python 20)", rendered
+        )
         self.assertIn("### Advisory (not counted)", rendered)
 
     def test_unknown_or_unresolved_classification_is_counted(self) -> None:
-        bundles = self.bundle((1, self.BROAD, None), (2, "x", "unresolved"), (3, "y", "bogus"))
-        alerts = self.alerts((1, self.BROAD), (2, "x"), (3, "y"), (4, "not-in-any-bundle"))
+        bundles = self.bundle(
+            (1, self.BROAD, None), (2, "x", "unresolved"), (3, "y", "bogus")
+        )
+        alerts = self.alerts(
+            (1, self.BROAD), (2, "x"), (3, "y"), (4, "not-in-any-bundle")
+        )
         self.assertEqual(set(), sink.advisory_alerts(alerts, bundles))
 
     def test_a_location_with_any_blocking_finding_is_counted(self) -> None:
@@ -3051,7 +3065,10 @@ class PolicyClassificationTests(unittest.TestCase):
 
     def test_report_reads_the_bundles_classifications(self) -> None:
         github = FakeGitHub()
-        github.alerts = [alert(1, "l9-central/python", self.BROAD), alert(2, "l9-central/python", "b")]
+        github.alerts = [
+            alert(1, "l9-central/python", self.BROAD),
+            alert(2, "l9-central/python", "b"),
+        ]
         bundles = self.bundle((1, self.BROAD, "advisory"), (2, "b", "blocking"))
         result = sink.report(github, REPO, SHA, "refs/heads/main", CREATOR, [], bundles,
                              "2026-12-14", "https://example.invalid/run")  # fmt: skip
