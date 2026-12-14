@@ -99,3 +99,36 @@ when the installation lacks a permission or the repository. No PAT.
 
 Scheduled daily at 08:47 UTC. `workflow_dispatch` with `repository` set to one
 declared `owner/name` runs that repository alone.
+
+## Shadow evaluation (CICV-A2, 2026-12-14)
+
+The `shadow` job runs after every leg (`needs: [plan, sink]`, `if: always()`),
+with `contents: read` and no token, scan or schedule of its own.
+
+- **Inputs.** It downloads this attempt's
+  `l9-assurance-observations-shadow-nightly-*` artifacts from the same run.
+  It binds each subject (repository and revision) from the run's own plan,
+  never from the observations.
+- **Tools.** It installs the released evaluator (`l9-assurance` v2.1.1,
+  `3ed26035…`, from its own `uv.lock`, no source builds) and Harness
+  (`0fc568a5…`, the l9-harness#45 merge, no dependencies), both pinned by
+  full SHA in `tools/nightly_sink.py`.
+- **Per subject** (`tools/nightly_shadow.py`):
+  1. Harness collects twice, replays and packages twice; the packages must be
+     byte-identical.
+  2. Assurance admits the original bytes, evaluates twice at one
+     evidence-derived evaluation time (the latest `execution.completedAt`),
+     and verifies the decision; the two decisions must be byte-identical.
+- **Categories.** Each subject is one of `agreement`, `disagreement`,
+  `missing-evidence`, `invalid-evidence` or `malfunction`. A sink leg
+  publishes no receipt, and a workflow job conclusion is corroboration only,
+  so no authoritative leg verdict exists to compare a decision with. A
+  determinate decision is therefore recorded with its verdict as
+  `missing-evidence` (`comparison: not_comparable`), never as an agreement.
+- **Advisory.** The job is never part of the sink's verdict, and no other job
+  depends on it. It is red only on an unreadable input or a tool malfunction.
+  It writes a step summary and uploads `l9-nightly-shadow-<run_id>-<attempt>`.
+
+Its tests are a rehearsal: the genuine artifacts of three legs of run
+49089340838, plus a runner that keeps the tools' contracts. Real-tool
+operation is witnessed by a natural scheduled run.
