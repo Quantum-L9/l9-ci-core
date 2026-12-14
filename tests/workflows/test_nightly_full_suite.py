@@ -20,7 +20,11 @@ from typing import Any
 import yaml
 
 from tests.tools.test_analyze_receipt import TOOL, git, receipt_tool, session
-from tests.tools.test_receipt_completeness import CompletenessCase, commit, declare_roots
+from tests.tools.test_receipt_completeness import (
+    CompletenessCase,
+    commit,
+    declare_roots,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "nightly-full-suite.yml"
