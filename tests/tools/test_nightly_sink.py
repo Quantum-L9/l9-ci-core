@@ -2952,5 +2952,149 @@ class AuditCodeqlCategoriesAreNeverRetiredTests(unittest.TestCase):
                 self.assertIn("rust", retire)  # the fix itself still works
 
 
+class PolicyClassificationTests(unittest.TestCase):
+    """CICV-A3: a Semgrep alert is advisory by its own finding's classification.
+
+    Core's finding policy (resolve-governance ``semgrep-policy.yaml``, v4)
+    classifies by provider rule: the SDK baseline broad-except rule is
+    advisory, every unlisted rule blocking. The SDK writes that classification
+    into each instance bundle (``classifications``). The sink judged only by
+    category, so the advisory broad-except findings of a widened detector
+    (l9-ci-sdk#178) counted as a blocking rise (CIR-L14). GitHub reads an
+    uploaded ``l9-central/<name>/`` back without the slash; fixtures use both.
+    """
+
+    BROAD = "l9_ci.rulesets.semgrep.python.l9.baseline.python.broad-except"
+
+    def bundle(self, *rows: tuple[int, str, str | None]) -> dict[str, Any]:
+        """One python bundle: (line, provider rule, mode or None) per finding."""
+        findings, classifications = [], []
+        for index, (line, rule, mode) in enumerate(rows):
+            ident = f"f{index}"
+            findings.append({**finding(line, rule=rule), "finding_id": ident})
+            if mode is not None:
+                classifications.append({"finding_id": ident, "mode": mode})
+        return {"python": {"findings": findings, "classifications": classifications}}
+
+    def alerts(self, *rows: tuple[int, str]) -> dict[int, dict[str, str]]:
+        return {
+            line: sink._alert_record(alert(line, "l9-central/python", rule))
+            for line, rule in rows
+        }
+
+    def test_an_advisory_rule_is_listed_and_never_counted(self) -> None:
+        bundles = self.bundle((1, self.BROAD, "advisory"), (2, "blocker", "blocking"))
+        alerts = self.alerts((1, self.BROAD), (2, "blocker"))
+        self.assertEqual({1}, sink.advisory_alerts(alerts, bundles))
+
+    def test_a_category_is_never_advisory_as_a_whole(self) -> None:
+        bundles = self.bundle((1, self.BROAD, "advisory"))
+        alerts = self.alerts((1, self.BROAD), (2, "blocker"))
+        self.assertEqual({1}, sink.advisory_alerts(alerts, bundles))
+        self.assertEqual(set(), sink.advisory_alerts(alerts))
+
+    def test_a_mandatory_finding_still_blocks_beside_advisory_ones(self) -> None:
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [2],
+                    "categories": {"python": [2]}}  # fmt: skip
+        rows = [(n, self.BROAD, "advisory") for n in range(10, 30)]
+        bundles = self.bundle(
+            (2, "blocker", "blocking"), (3, "blocker", "blocking"), *rows
+        )
+        alerts = self.alerts(
+            (2, "blocker"), (3, "blocker"), *[(n, self.BROAD) for n in range(10, 30)]
+        )
+        verdict = sink.judge(
+            previous, alerts, {}, sink.advisory_alerts(alerts, bundles)
+        )
+        self.assertEqual(("fail", [2, 3]), (verdict["ratchet"], verdict["open"]))
+        self.assertEqual(list(range(10, 30)), verdict["advisory"])
+
+    def test_advisory_findings_alone_never_raise_the_ratchet(self) -> None:
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [2],
+                    "categories": {"python": [2]}}  # fmt: skip
+        rows = [(n, self.BROAD, "advisory") for n in range(10, 30)]
+        bundles = self.bundle((2, "blocker", "blocking"), *rows)
+        alerts = self.alerts((2, "blocker"), *[(n, self.BROAD) for n in range(10, 30)])
+        verdict = sink.judge(
+            previous, alerts, {}, sink.advisory_alerts(alerts, bundles)
+        )
+        self.assertEqual(("pass", [2]), (verdict["ratchet"], verdict["open"]))
+        rendered = sink.render(REPO, SHA, [], alerts, verdict, "2026-12-14", "")
+        self.assertIn(
+            "- Advisory tools (reported, never counted): 20 (python 20)", rendered
+        )
+        self.assertIn("### Advisory (not counted)", rendered)
+
+    def test_a_new_blocking_alert_cannot_hide_behind_a_newly_advisory_one(self) -> None:
+        """The held baseline drops alerts now advisory (Codex review, #577)."""
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [1, 2],
+                    "categories": {"python": [1, 2]}}  # fmt: skip
+        bundles = self.bundle((1, self.BROAD, "advisory"), (2, "b", "blocking"),
+                              (3, "c", "blocking"))  # fmt: skip
+        alerts = self.alerts((1, self.BROAD), (2, "b"), (3, "c"))
+        verdict = sink.judge(
+            previous, alerts, {}, sink.advisory_alerts(alerts, bundles)
+        )
+        self.assertEqual(("fail", [2, 3]), (verdict["ratchet"], verdict["open"]))
+        self.assertEqual([2], verdict["accepted_categories"]["python"])
+
+    def test_unknown_or_unresolved_classification_is_counted(self) -> None:
+        bundles = self.bundle(
+            (1, self.BROAD, None), (2, "x", "unresolved"), (3, "y", "bogus")
+        )
+        alerts = self.alerts(
+            (1, self.BROAD), (2, "x"), (3, "y"), (4, "not-in-any-bundle")
+        )
+        self.assertEqual(set(), sink.advisory_alerts(alerts, bundles))
+
+    def test_a_location_with_any_blocking_finding_is_counted(self) -> None:
+        bundles = self.bundle((1, "r", "advisory"), (1, "r", "blocking"))
+        self.assertEqual(set(), sink.advisory_alerts(self.alerts((1, "r")), bundles))
+
+    def test_both_category_spellings_classify_alike(self) -> None:
+        bundles = self.bundle((1, self.BROAD, "advisory"))
+        for category in ("l9-central/python", "l9-central/python/"):
+            with self.subTest(category=category):
+                alerts = {1: sink._alert_record(alert(1, category, self.BROAD))}
+                self.assertEqual({1}, sink.advisory_alerts(alerts, bundles))
+
+    def test_old_and_new_broad_except_ids_share_one_policy_mode(self) -> None:
+        policy = yaml.safe_load(
+            (ROOT / ".github/actions/resolve-governance/semgrep-policy.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        old = "l9.runtime.sdk.source." + self.BROAD
+        self.assertEqual(policy["rules"][old], policy["rules"][self.BROAD])
+        self.assertEqual("advisory", policy["rules"][self.BROAD]["mode"])
+        self.assertEqual("blocking", policy["defaults"]["mode"])
+
+    def test_a_clean_category_with_advisory_alerts_is_still_recorded(self) -> None:
+        bundles = self.bundle((1, self.BROAD, "advisory"))
+        alerts = self.alerts((1, self.BROAD))
+        verdict = sink.judge(None, alerts, {}, sink.advisory_alerts(alerts, bundles),
+                             uploaded=frozenset({"python"}))  # fmt: skip
+        self.assertEqual({"python": []}, verdict["accepted_categories"])
+
+    def test_report_reads_the_bundles_classifications(self) -> None:
+        github = FakeGitHub()
+        github.alerts = [
+            alert(1, "l9-central/python", self.BROAD),
+            alert(2, "l9-central/python", "b"),
+        ]
+        bundles = self.bundle((1, self.BROAD, "advisory"), (2, "b", "blocking"))
+        result = sink.report(github, REPO, SHA, "refs/heads/main", CREATOR, [], bundles,
+                             "2026-12-14", "https://example.invalid/run")  # fmt: skip
+        self.assertEqual(([2], [1]), (result["open"], result["advisory"]))
+
+    def test_a_waiver_matches_the_slashless_category(self) -> None:
+        github = FakeGitHub()
+        github.alerts = [alert(2, "l9-central/python")]
+        bundles = {"python": {"findings": [finding(2)]}}
+        result = sink.report(github, REPO, SHA, "refs/heads/main", CREATOR, [waiver()],
+                             bundles, "2026-11-21", "https://example.invalid/run")  # fmt: skip
+        self.assertEqual(({2: "w-1"}, []), (result["waived"], result["open"]))
+
+
 if __name__ == "__main__":
     unittest.main()

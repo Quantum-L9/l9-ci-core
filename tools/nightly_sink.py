@@ -683,6 +683,18 @@ def alert_key(alert: Mapping[str, str]) -> tuple[str, str, str, str]:
     return (alert["category"], alert["rule"], alert["path"], alert["line"])
 
 
+def instance_key(key: tuple[str, str, str, str]) -> tuple[str, str, str, str]:
+    """``key`` with its category as the instance name (``category_name``).
+
+    The sink keys a finding by the category it uploads
+    (``l9-central/<name>/``); code scanning reads the alert back without the
+    trailing slash. Both sides are compared in this form, so a waiver matches
+    either spelling (CICV-A3).
+    """
+    category, rule, path, line = key
+    return (category_name(category), rule, path, line)
+
+
 # --- dependency audit (pip-audit) ---------------------------------------------
 
 DEPENDENCY_PROVIDER = "pip-audit"
@@ -831,18 +843,79 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
 ADVISORY_CATEGORIES = frozenset({"biome", "bandit"})
 
 
-def advisory_alerts(alerts: Mapping[int, Mapping[str, str]]) -> set[int]:
-    """Alert numbers whose category belongs to an advisory tool.
+#: The SDK classification modes (``l9_ci.contracts.RuleMode``) that do not
+#: block: such a finding is listed as advisory, never counted. ``blocking``
+#: and ``unresolved`` are counted, and so is a finding whose classification
+#: cannot be found: an unknown is never advisory.
+NON_BLOCKING_MODES = frozenset({"advisory", "shadow", "disabled"})
+
+
+def policy_advisory_keys(
+    bundles: Mapping[str, Mapping[str, Any]],
+) -> set[tuple[str, str, str, str]]:
+    """Alert keys whose every finding the finding policy classifies as non-blocking.
+
+    Each instance bundle carries the SDK's own classification of each finding
+    (``classifications``, ``l9.finding-classification``), made with the policy
+    resolve-governance supplies (``semgrep-policy.yaml``): the same policy, and
+    the same rule-level decision, as the required check. The key is the
+    alert's instance name (``category_name``), SARIF rule, path and start
+    line, as :func:`waived_findings` keys it. A key with any finding that is
+    blocking, unresolved, or has no classification is not advisory, so a mixed
+    location keeps its blocking finding counted (CICV-A3).
+    """
+    modes: dict[tuple[str, str, str, str], set[str]] = {}
+    for name, bundle in bundles.items():
+        classified = {
+            str(c.get("finding_id")): str(c.get("mode") or "")
+            for c in bundle.get("classifications") or []
+            if isinstance(c, Mapping)
+        }
+        for finding in bundle.get("findings") or []:
+            locations = finding.get("locations") or []
+            if not locations:
+                continue
+            rule = finding.get("canonical_rule_id") or finding.get("provider_rule_id")
+            key = (
+                name,
+                str(rule),
+                str(locations[0].get("normalized_path") or ""),
+                str(locations[0].get("start_line") or ""),
+            )
+            mode = classified.get(str(finding.get("finding_id")), "")
+            modes.setdefault(key, set()).add(mode)
+    return {key for key, found in modes.items() if found <= NON_BLOCKING_MODES}
+
+
+def advisory_alerts(
+    alerts: Mapping[int, Mapping[str, str]],
+    bundles: Mapping[str, Mapping[str, Any]] | None = None,
+) -> set[int]:
+    """Alert numbers that are advisory: an advisory tool's, or a finding the
+    finding policy classifies as non-blocking.
 
     Compared by instance name (``category_name``), so the category GitHub
     reads back without its trailing slash still matches: comparing the
     uploaded spelling exactly matched no alert, and every bandit and Biome
     alert was counted as blocking (nightly-sink run 46845785547).
+
+    A Semgrep alert is advisory only by its own finding's classification
+    (:func:`policy_advisory_keys`), never by its category: an advisory rule
+    such as the SDK baseline broad-except stays listed, while a blocking rule
+    in the same category stays counted (CICV-A3).
     """
+    by_policy = policy_advisory_keys(bundles or {})
     return {
         n
         for n, alert in alerts.items()
         if category_name(str(alert.get("category") or "")) in ADVISORY_CATEGORIES
+        or (
+            category_name(str(alert.get("category") or "")),
+            str(alert.get("rule") or ""),
+            str(alert.get("path") or ""),
+            str(alert.get("line") or ""),
+        )
+        in by_policy
     }
 
 
@@ -888,9 +961,11 @@ def _tonight_by_category(
     tonight: dict[str, list[int]] = {}
     for number in sorted(now):
         tonight.setdefault(_name_of(current, number), []).append(number)
-    advisory_names = {_name_of(current, n) for n in advisory if n in current}
+    # A category is left out only when its whole tool is advisory: one whose
+    # advisory alerts are some of its rules (CICV-A3) still records a clean
+    # night, so its next blocking alert is a rise.
     for name in uploaded:
-        if name not in ADVISORY_CATEGORIES and name not in advisory_names:
+        if name not in ADVISORY_CATEGORIES:
             tonight.setdefault(name, [])
     return tonight
 
@@ -904,8 +979,21 @@ def _judge_first_night(tonight: Mapping[str, list[int]]) -> Judged:
     return False, categories, [], {k: list(v) for k, v in tonight.items()}
 
 
-def _judge_held(tonight: Mapping[str, list[int]], held: dict[str, list[int]]) -> Judged:
-    """Per category against a per-category snapshot."""
+def _judge_held(
+    tonight: Mapping[str, list[int]],
+    held: dict[str, list[int]],
+    advisory: Set[int] = frozenset(),
+) -> Judged:
+    """Per category against a per-category snapshot.
+
+    An alert advisory tonight leaves the held baseline too: it is not counted
+    tonight, so leaving it in the bar would let a new blocking alert in the
+    same category hide behind it (CICV-A3).
+    """
+    held = {
+        name: [n for n in numbers if n not in advisory]
+        for name, numbers in held.items()
+    }
     categories: dict[str, dict[str, Any]] = {}
     baseline: list[str] = []
     accepted: dict[str, list[int]] = {}
@@ -934,6 +1022,7 @@ def _judge_migration(
     before: Set[int],
     current: Mapping[int, Mapping[str, str]],
     previous_categories: Mapping[int, str],
+    advisory: Set[int] = frozenset(),
 ) -> Judged:
     """Once, from a snapshot without per-category baselines."""
     lookup = dict(previous_categories)
@@ -946,6 +1035,7 @@ def _judge_migration(
         n
         for n in before
         if category_name(str(lookup.get(n, ""))) not in ADVISORY_CATEGORIES
+        and n not in advisory
     }
     # Semgrep was the snapshot's own subject: a Semgrep category is held
     # whether or not one of its alerts was in it, so no Semgrep instance gets
@@ -1013,10 +1103,10 @@ def judge(
     else:
         held = _previous_categories(previous)
         if held is not None:
-            judged = _judge_held(tonight, held)
+            judged = _judge_held(tonight, held, advisory)
         else:
             judged = _judge_migration(
-                tonight, before, current, previous_categories or {}
+                tonight, before, current, previous_categories or {}, advisory
             )
     rose, categories, baseline, accepted_by_category = judged
 
@@ -1355,11 +1445,14 @@ def report(
     dropped: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     alerts = open_alerts(transport, repository)
-    by_key = waived_findings(bundles, ledger)
+    by_key = {
+        instance_key(key): waiver
+        for key, waiver in waived_findings(bundles, ledger).items()
+    }
     waived = {
-        number: by_key[alert_key(alert)]
+        number: by_key[instance_key(alert_key(alert))]
         for number, alert in alerts.items()
-        if alert_key(alert) in by_key
+        if instance_key(alert_key(alert)) in by_key
     }
     owners = codeowners(transport, repository, ref)
     issue = find_issue(transport, repository, creator)
@@ -1368,7 +1461,7 @@ def report(
         previous,
         alerts,
         waived,
-        advisory_alerts(alerts),
+        advisory_alerts(alerts, bundles),
         uploaded=frozenset(dropped or {}),
         previous_categories=_migrated_categories(
             transport, repository, previous, alerts

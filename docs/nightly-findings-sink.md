@@ -62,6 +62,18 @@ and where every Semgrep finding a repository carries goes.
 6. **Ratchet.** Per tool, the open count may not rise night over night:
    Semgrep alerts in code scanning, and known vulnerabilities from pip-audit.
    Advisory tools (Biome, bandit) are listed in the issue and never counted.
+   A Semgrep alert is advisory only by its own finding's classification
+   (CICV-A3, 2026-12-14). That classification is the one the SDK writes into
+   each instance bundle (`classifications`), made with resolve-governance's
+   finding policy (`semgrep-policy.yaml`), the same rule-level decision as
+   the required check. So the advisory SDK baseline broad-except rule is
+   listed and not counted, while every other rule in the same category stays
+   counted. A finding that is blocking, unresolved, or has no classification
+   is counted: an unknown is never advisory. A location carrying any such
+   finding is counted too. A category that is not a whole advisory tool
+   still records a clean night. Bundle findings and waivers match an alert
+   whether code scanning reads its category back with or without the
+   trailing slash.
    An incomplete audit (no lock, an export that fails, no report) also fails
    the night; an unknown set is not an empty one. Findings that a live entry
    of the central finding-waiver ledger matches are listed as waived and not
