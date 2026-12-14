@@ -361,3 +361,124 @@ jobs:
             exit 1
           fi
           echo "Analyze receipt artifact ${RECEIPT_ARTIFACT_ID} sha256:${RECEIPT_ARTIFACT_DIGEST}"
+
+
+  # CICV-A2 full-suite join (docs/nightly-full-suite.md § Shadow join): each
+  # leg's Analyze receipt, this run's own artifact, is projected by the
+  # admitted SDK (l9-ci 2.2.0) into one `l9.tests` observation, evaluated by the
+  # released Assurance and Harness (the nightly sink's pins,
+  # tools/nightly_sink.py), and Assurance's L9.CI.TESTS result is compared with
+  # the receipt's verdict, the authoritative leg verdict (CICV-M4). The legs
+  # are untouched. No other run, no new schedule; the organization read token
+  # this workflow already holds reaches only the private SDK checkout. Advisory
+  # only: no job needs it, it is never a required check, and it is red only
+  # when an input is unreadable or a tool malfunctions.
+  shadow:
+    name: Shadow evaluation (advisory)
+    needs: [plan, suite]
+    if: always() && needs.plan.outputs.matrix != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      L9_ASSURANCE_RELEASE: 3ed260355a13c8bd40886fc833bf2bb1fef8cc4d
+      L9_HARNESS_PIN: 0fc568a559f8b309a29f85d6539287fa192af639
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Check out the released evaluator
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          repository: Quantum-L9/l9-assurance
+          ref: ${{ env.L9_ASSURANCE_RELEASE }}
+          path: .l9-shadow/assurance
+          persist-credentials: false
+      - name: Check out Harness
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          repository: Quantum-L9/l9-harness
+          ref: ${{ env.L9_HARNESS_PIN }}
+          path: .l9-shadow/harness
+          persist-credentials: false
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.14"
+      - id: tools
+        name: Install the pinned evaluator and Harness
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          for pin in "assurance:${L9_ASSURANCE_RELEASE}" "harness:${L9_HARNESS_PIN}"; do
+            dir=".l9-shadow/${pin%%:*}"
+            test "$(git -C "${dir}" rev-parse HEAD)" = "${pin#*:}"
+          done
+          "${PYTHON}" -m pip install --quiet --disable-pip-version-check --only-binary :all: "uv==0.13.8"
+          "${PYTHON}" -m uv sync --locked --no-build --no-dev --no-install-project \
+            --python "${PYTHON}" --project .l9-shadow/assurance
+          bin="${RUNNER_TEMP}/l9-shadow-bin"
+          mkdir -p "${bin}"
+          root="${GITHUB_WORKSPACE}/.l9-shadow"
+          printf '#!/bin/sh\nPYTHONPATH=%s/assurance/src exec %s/assurance/.venv/bin/python -m l9_assurance "$@"\n' "${root}" "${root}" > "${bin}/l9-assurance"
+          # Harness declares no dependencies.
+          printf '#!/bin/sh\nPYTHONPATH=%s/harness/src exec %s -m l9_harness "$@"\n' "${root}" "${PYTHON}" > "${bin}/l9-harness"
+          chmod +x "${bin}/l9-assurance" "${bin}/l9-harness"
+          echo "bin=${bin}" >> "${GITHUB_OUTPUT}"
+          echo "- Shadow tools: l9-assurance \`${L9_ASSURANCE_RELEASE}\`, l9-harness \`${L9_HARNESS_PIN}\`" >> "${GITHUB_STEP_SUMMARY}"
+      - id: sdk
+        name: Provision the admitted SDK (l9-ci 2.2.0)
+        # This run's own Core revision, as the suite's verification action: the
+        # compatibility manifest that admits the revision ships with it.
+        uses: ./.github/actions/provision-sdk
+        with:
+          sdk-source: git
+          sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
+          # The first release with `observation project-tests` (a supported
+          # entry in .l9/sdk-compatibility.yaml; not the default).
+          sdk-revision: 02f6c832fa99ea652bdf7292f24a3f946a339405
+          # AGENTS.md §27: l9-ci-sdk is private. Read-only org secret; the
+          # action passes it to git only as a per-command header.
+          github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
+      - name: Download this run's Analyze receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*
+          path: ${{ runner.temp }}/l9-shadow-receipts
+      - name: Evaluate in shadow (never the suite verdict)
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+          SUITE_RESULT: ${{ needs.suite.result }}
+          BIN: ${{ steps.tools.outputs.bin }}
+          L9_CI: ${{ steps.sdk.outputs.executable }}
+          # The configuration that selected and ran the suite: this workflow
+          # file, at this run's Core revision (the checkout above).
+          CONFIGURATION: .github/workflows/nightly-full-suite.yml
+        run: |
+          set -euo pipefail
+          printf '%s' "${MATRIX}" > "${RUNNER_TEMP}/l9-shadow-plan.json"
+          mkdir -p "${RUNNER_TEMP}/l9-shadow-receipts"
+          digest="$(sha256sum -- "${CONFIGURATION}" | cut -d ' ' -f 1)"
+          python3 -I tools/nightly_shadow.py \
+            --source full-suite \
+            --plan "${RUNNER_TEMP}/l9-shadow-plan.json" \
+            --receipts "${RUNNER_TEMP}/l9-shadow-receipts" \
+            --project-with "${L9_CI}" \
+            --configuration-digest "${digest}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --attempt "${GITHUB_RUN_ATTEMPT}" \
+            --assurance "${BIN}/l9-assurance" \
+            --harness "${BIN}/l9-harness" \
+            --output "${RUNNER_TEMP}/l9-shadow" \
+            --sink-result "${SUITE_RESULT}" \
+            --summary "${GITHUB_STEP_SUMMARY}"
+      - name: Upload the shadow evaluation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-full-suite-shadow-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/l9-shadow/
+          if-no-files-found: ignore
+          retention-days: 30

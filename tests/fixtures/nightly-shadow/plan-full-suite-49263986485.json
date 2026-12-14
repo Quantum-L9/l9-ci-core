@@ -1,0 +1,19 @@
+{
+  "include": [
+    {
+      "repository": "Quantum-L9/.github",
+      "revision": "56e0bb2570e32f45c9df3828348212e1e48f4dcd",
+      "slug": "quantum-l9-github"
+    },
+    {
+      "repository": "Quantum-L9/Website-Bot",
+      "revision": "6bfb141be5869069d8d8dc231d7e0ce51c4d363f",
+      "slug": "quantum-l9-website-bot"
+    },
+    {
+      "repository": "Quantum-L9/l9-harness",
+      "revision": "e818eed6012e08068a8735cdcdbad012524c59b6",
+      "slug": "quantum-l9-l9-harness"
+    }
+  ]
+}
