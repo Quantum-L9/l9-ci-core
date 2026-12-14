@@ -317,7 +317,9 @@ class ReceiptTests(unittest.TestCase):
 
     def test_the_receipt_steps_follow_enforcement_and_always_run(self) -> None:
         enforce = next(
-            i for i, s in enumerate(self.steps) if s.get("name") == "Enforce the full suite"
+            i
+            for i, s in enumerate(self.steps)
+            if s.get("name") == "Enforce the full suite"
         )
         indices = [_suite_index(ident) for ident in self.RECEIPT_STEPS]
         self.assertEqual([enforce + 1, enforce + 2, enforce + 3], indices)
@@ -390,7 +392,9 @@ class ReceiptTests(unittest.TestCase):
     def test_each_leg_gets_its_own_artifact_name(self) -> None:
         completed, output = self.name_leg("Quantum-L9/Website-Bot")
         self.assertEqual(0, completed.returncode, completed.stdout)
-        self.assertEqual("matrix-id=nightly-full-suite-quantum-l9-website-bot\n", output)
+        self.assertEqual(
+            "matrix-id=nightly-full-suite-quantum-l9-website-bot\n", output
+        )
 
     def test_a_repository_that_is_not_owner_name_fails(self) -> None:
         completed, output = self.name_leg("Quantum-L9/a/../b")

@@ -1112,7 +1112,12 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
     verdict = verdict_for(env)
     requested = _sha(env.get("RECEIPT_REVISION"))
     obligations = obligations_for(
-        tested, suite, completeness, verdict["job_status"], phases, test_phase,
+        tested,
+        suite,
+        completeness,
+        verdict["job_status"],
+        phases,
+        test_phase,
         requested,
     )
     verdict["omission_gate"] = omission_gate(suite, completeness)

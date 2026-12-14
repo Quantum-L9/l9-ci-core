@@ -23,7 +23,11 @@ from pathlib import Path
 from typing import Any
 
 from tests.tools.test_analyze_receipt import TOOL, git, receipt_tool, session
-from tests.tools.test_receipt_completeness import CompletenessCase, commit, declare_roots
+from tests.tools.test_receipt_completeness import (
+    CompletenessCase,
+    commit,
+    declare_roots,
+)
 
 NIGHTLY_WORKFLOW = ".github/workflows/nightly-full-suite.yml"
 FILES = {
@@ -99,8 +103,16 @@ class NightlyLegReceiptTests(NightlyLegCase):
 
     def test_a_failing_test_fails_the_receipt(self) -> None:
         receipt = self.leg(
-            [session(selected=2, passed=1, failed=1, exitstatus=1, items=ITEMS,
-                     rootdir=str(self.workspace))],  # fmt: skip
+            [
+                session(
+                    selected=2,
+                    passed=1,
+                    failed=1,
+                    exitstatus=1,
+                    items=ITEMS,
+                    rootdir=str(self.workspace),
+                )
+            ],  # fmt: skip
             RECEIPT_JOB_STATUS="failure",
             RECEIPT_VERIFY_STATUS="fail",
             RECEIPT_VERIFY_FAILURE="command",
@@ -111,13 +123,20 @@ class NightlyLegReceiptTests(NightlyLegCase):
 
     def test_an_incomplete_collection_is_never_pass(self) -> None:
         receipt = self.leg(
-            [session(selected=1, passed=1, items=ITEMS[:1], rootdir=str(self.workspace))]
+            [
+                session(
+                    selected=1, passed=1, items=ITEMS[:1], rootdir=str(self.workspace)
+                )
+            ]
         )
         self.assertEqual("incomplete", receipt["verdict"]["result"])
         self.assertEqual(
-            (False, 1), (receipt["completeness"]["complete"], receipt["completeness"]["missing"])
+            (False, 1),
+            (receipt["completeness"]["complete"], receipt["completeness"]["missing"]),
         )
-        self.assertEqual(["tests/test_a.py::test_two"], receipt["completeness"]["missing_sample"])
+        self.assertEqual(
+            ["tests/test_a.py::test_two"], receipt["completeness"]["missing_sample"]
+        )
 
     def test_a_phase_that_did_not_run_is_listed_not_run(self) -> None:
         self.head = commit(self.workspace, FILES)
@@ -173,7 +192,9 @@ class NightlyLegReceiptTests(NightlyLegCase):
             None, RECEIPT_VERIFY_STATUS="not_applicable", RECEIPT_VERIFY_MODE="",
             RECEIPT_VERIFY_FAILURE="",
         )  # fmt: skip
-        self.assertEqual("not_applicable", receipt["verdict"]["repository_verification"])
+        self.assertEqual(
+            "not_applicable", receipt["verdict"]["repository_verification"]
+        )
         self.assertNotEqual("pass", receipt["verdict"]["result"])
 
 
@@ -181,7 +202,9 @@ class NightlyLegWriteCommandTests(NightlyLegCase):
     """``write`` as the step runs it: it exits 0 for an incomplete or failed
     leg (the leg's own enforcement decides), and the receipt validates."""
 
-    def write(self, **overrides: str) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    def write(
+        self, **overrides: str
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
         env = {**self.env(), **self.leg_env(RECEIPT_REVISION=self.head, **overrides)}
         env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
         env.pop("GITHUB_STEP_SUMMARY", None)
@@ -190,7 +213,9 @@ class NightlyLegWriteCommandTests(NightlyLegCase):
              "--core", str(self.core)],
             env=env, capture_output=True, text=True, check=False, timeout=120,
         )  # fmt: skip
-        receipt = json.loads((self.out / receipt_tool.RECEIPT_FILE).read_text(encoding="utf-8"))
+        receipt = json.loads(
+            (self.out / receipt_tool.RECEIPT_FILE).read_text(encoding="utf-8")
+        )
         self.assertEqual([], receipt_tool.validate(receipt))
         return completed, receipt
 
