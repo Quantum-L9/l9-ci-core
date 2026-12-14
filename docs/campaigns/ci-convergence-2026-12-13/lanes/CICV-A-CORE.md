@@ -57,7 +57,7 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
 
 | work_id | owner | status | exact_input_revision | exact_output_revision_or_artifact_digest | merge_PR_and_checks | evidence_scope | negative_control_results_or_NOT_RUN | hosted_run_attempt_and_subject | measured_outcome | blocker_owner_and_wake_trigger | residual_obligations |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | CICV-A | HOSTED_PROVEN | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | #576 merge ae948280e16b6bb39a30611308ab49150efc4e49 | #576 green at head 990e300 | nightly-full-suite natural run 49263986485 (schedule, attempt 1, Core b47e057d0dca321792eadc397729e09854246f16): 28 receipt artifacts `l9-core-analyze-receipt-49263986485-1-nightly-full-suite-<owner>-<name>` (e.g. cursor-governance id 16742206703 sha256:eedfad50…) | all 28 bind their subject (`revision_bound` satisfied, tested == requested); verdicts 2 pass (l9-state, .github), 2 fail (Website-Bot command, Quantum-Website-Cursor contract), 24 incomplete (completeness unknown: no declared test roots) | run 49263986485 | n/a | — | test-roots declarations (see residuals) |
+| A1 | CICV-A | HOSTED_PROVEN | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | #576 merge ae948280e16b6bb39a30611308ab49150efc4e49 | #576 green at head 990e300 | nightly-full-suite natural run 49263986485 (schedule, attempt 1, Core b47e057d0dca321792eadc397729e09854246f16): 28 receipt artifacts `l9-core-analyze-receipt-49263986485-1-nightly-full-suite-<owner>-<name>` (e.g. cursor-governance id 16742206703 sha256:eedfad50…) | all 28 bind their subject (`revision_bound` satisfied, tested == requested); verdicts 2 pass (l9-state, .github), 2 fail (Website-Bot command, Quantum-Website-Cursor contract), 24 incomplete (completeness unknown: 23 with no declared test roots; Cursor-Governance, which declares roots, because its pytest sessions run from two rootdirs: `consumer` and `consumer/environment/program-execution/peer_execution`) | run 49263986485 | n/a | — | test-roots declarations (see residuals) |
 | A3 | CICV-A | HOSTED_PROVEN | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | #577 merge ceb699036bdfea0f9c5691f4df6c66416d4f7571 | #577 green at head 33949d6 | nightly-sink natural run 49248398464 (schedule, attempt 1, Core b47e057): 28 legs ratchet pass, 0 waived; 488 counted, 4008 advisory; Core issue #570: Semgrep python 10 advisory, 0 counted, category still recorded | 11 of 13 unit negative controls fail on the old sink; incomplete audit still fails | run 49248398464 conclusion success (the two previous natural runs failed) | n/a | — | env-sourced subprocess Core-advisory vs Assurance conflict with B2/C2 |
 | A2 | CICV-A | HOSTED_PROVEN (shadow) | ceb699036bdfea0f9c5691f4df6c66416d4f7571 | #578 merge d8fae30cfa4c40bea3b9b9cfffdf2a6c4469628b; reporter fix #580 (CICV-M24) | #578 green at head dc33af6 | run 49248398464 shadow job success; artifact `l9-nightly-shadow-49248398464-1` id 16733057819 sha256:d8835eee281eca93d1ed0c840a7debf5833c8b02b366a040966b87f93cb900cb: 29 subjects, 67 admitted / 0 rejected / 0 quarantined, evaluations byte-identical 29/29 | categories reported: 0 agreement, 0 disagreement, 0 invalid, 0 malfunction, 29 missing-evidence (lane C review: 11 were determinate fails, now `not-comparable` in #580; indeterminate details now from controls) | run 49248398464 | n/a | — | receipt join by exact repo+revision with SDK v2.2.0 `project-tests` (next increment) |
 | A4 | CICV-A | MEASURED_OUTCOME (baseline; no Core-owned removal) | b47e057d0dca321792eadc397729e09854246f16 | — | — | #574 per-phase durations, natural run 49263986485 (wall s, ubuntu-24.04); timestamp baseline 49097500048 agrees | removal NOT_RUN (consumer-owned) | run 49263986485 | l9-deploy validate 60.5 s (coverage-gated full suite, then test 52.7 s again); l9-graphiti-memory validate 192.8 s; l9-meta-injector setup 107.6 s; .github validate 1657 s (declared test phase); Cursor-Governance test 1664 s | consumer owners via CTO lease | before/after on the owner's change |
@@ -68,9 +68,18 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
 
 - **Declared test roots (Core-owned data gap).** Completeness compares the
   tests a run collected with those under the repository's `test_roots` in
-  Core's `.l9/pr-classes.json`. Only Quantum-L9/l9-state and
-  Quantum-L9/.github declare roots, so 24 of 28 nightly receipts are
-  `incomplete` with completeness `unknown`. The declarations are Core's
+  Core's `.l9/pr-classes.json`. At b47e057 only Quantum-L9/.github,
+  Quantum-L9/Cursor-Governance, Quantum-L9/l9-ci-core and Quantum-L9/l9-state
+  declare roots, and l9-ci-core runs no full-suite leg. So 23 of 28 nightly
+  receipts are `incomplete` for want of declared roots.
+- **Cursor-Governance multi-rootdir completeness.** Its roots are declared,
+  but its receipt is `incomplete` for a different reason: its test phase runs
+  pytest sessions from two rootdirs (`consumer` and
+  `consumer/environment/program-execution/peer_execution`), and the receipt
+  cannot compare collected ids across rootdirs (docs/analyze-receipt.md,
+  "sessions with different rootdirs"). Adding roots does not fix this. It
+  needs either the consumer to run one rootdir or Core's writer to normalize
+  ids per rootdir, a contract question for a later lane. The declarations are Core's
   (PEC-CORE-5: an independent declaration, not the consumer's own config).
   Each needs a verified value per repository, and a correct declaration can
   turn an `incomplete` receipt into a `fail` that names missing tests.
