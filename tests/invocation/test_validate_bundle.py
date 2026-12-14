@@ -115,6 +115,52 @@ class ValidateBundleTests(unittest.TestCase):
             self.assertEqual(7, module.main())
         run.assert_called_once()
 
+    # --- D-f DF-1 (CICV-M41): the minimum SDK version's grammar -----------------
+
+    def test_a_valid_minimum_version_is_accepted(self) -> None:
+        for value in ("2.0.0", "0.0.0", "10.20.30", "2.2.0-rc.1", "2.2.0+build.5",
+                      "2.2.0-rc.1+build.5", "1.0.0-alpha-beta"):  # fmt: skip
+            with self.subTest(value=value):
+                self.assertEqual(value, module.validate_minimum(value))
+
+    def test_a_malformed_minimum_version_is_refused(self) -> None:
+        for value in ("2.0", "2", "v2.0.0", "2.0.0.0", "02.0.0", "2.0.0-", "2.0.0+",
+                      "2.0.0\n", "2.0.0 ", " 2.0.0", "2.0.0 --x", "--help", "-1.0.0",
+                      "+1.0.0", "2.0.0;id", "2.0.0-rc..1", "２.0.0", "1_0.0.0"):  # fmt: skip
+            with self.subTest(value=value):
+                with self.assertRaises(module.ValidationError):
+                    module.validate_minimum(value)
+
+    def test_a_malformed_minimum_never_reaches_argv(self) -> None:
+        with (
+            patch.dict(
+                os.environ,
+                self.environment(L9_MINIMUM_SDK_VERSION="2.0.0 --bundle /etc/passwd"),
+                clear=True,
+            ),
+            patch.object(module.subprocess, "run") as run,
+        ):
+            self.assertEqual(2, module.main())
+        run.assert_not_called()
+
+    def test_an_unset_or_empty_minimum_is_unchanged(self) -> None:
+        completed = type("Completed", (), {"returncode": 0})()
+        for environ in (
+            {k: v for k, v in self.environment().items() if k != "L9_MINIMUM_SDK_VERSION"},
+            self.environment(L9_MINIMUM_SDK_VERSION=""),
+            self.environment(L9_MINIMUM_SDK_VERSION="   "),
+        ):  # fmt: skip
+            with self.subTest(minimum=environ.get("L9_MINIMUM_SDK_VERSION")):
+                with (
+                    patch.dict(os.environ, environ, clear=True),
+                    patch.object(
+                        module.subprocess, "run", return_value=completed
+                    ) as run,
+                ):
+                    self.assertEqual(0, module.main())
+                compatibility = run.call_args_list[1].args[0]
+                self.assertNotIn("--minimum-SDK-version", compatibility)
+
     def test_success_runs_both_sdk_checks(self) -> None:
         completed = type("Completed", (), {"returncode": 0})()
         with (
