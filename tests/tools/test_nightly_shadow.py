@@ -633,15 +633,69 @@ class FullSuiteNegativeControlTests(FullSuiteJoinCase):
         self.assertEqual(("missing-evidence", shadow.NO_RECEIPT),
                          (record["category"], record["detail"]))  # fmt: skip
 
-    def test_a_receipt_for_another_revision_is_not_this_subjects(self) -> None:
+    def drift(self, **revisions: str) -> tuple[Path, dict[str, Any]]:
+        """Rewrite the .github receipt's revisions; return it and the plan's."""
         path = self.receipt_path(GITHUB_DOT)
         receipt = json.loads(path.read_text())
-        receipt["requested_revision"] = "f" * 40
+        receipt.update(revisions)
         path.write_text(json.dumps(receipt))
+        [leg] = [
+            entry
+            for entry in self.matrix["include"]
+            if entry["repository"] == GITHUB_DOT
+        ]
+        return path, leg
+
+    def test_a_receipt_for_another_revision_is_drift_naming_both(self) -> None:
+        # CICV-M34 A-c: the leg tested a head the plan did not name. That is
+        # not-comparable, never missing or invalid, and names both SHAs.
+        other = "f" * 40
+        path, leg = self.drift(requested_revision=other, tested_revision=other)
         tools = self.tools("pass")
         record = self.record(self.evaluate(tools), GITHUB_DOT)
-        self.assertEqual("missing-evidence", record["category"])
+        self.assertEqual("not-comparable", record["category"])
+        self.assertIn(leg["revision"], record["detail"])
+        self.assertIn(other, record["detail"])
+        self.assertEqual(
+            {"status": "not_comparable", "reason": "revision drift",
+             "plannedRevision": leg["revision"],
+             "receiptRevisions": [{"requested": other, "tested": other}]},
+            record["comparison"],
+        )  # fmt: skip
         self.assertNotIn(str(path), tools.projections)
+
+    def test_a_receipt_that_tested_another_revision_is_drift(self) -> None:
+        # Asked for the planned revision but tested another: the SDK would
+        # refuse it; the shadow names the drift before projecting anything.
+        other = "e" * 40
+        path, leg = self.drift(tested_revision=other)
+        tools = self.tools("pass")
+        record = self.record(self.evaluate(tools), GITHUB_DOT)
+        self.assertEqual("not-comparable", record["category"])
+        self.assertEqual(
+            [{"requested": leg["revision"], "tested": other}],
+            record["comparison"]["receiptRevisions"],
+        )
+        self.assertNotIn(str(path), tools.projections)
+
+    def test_a_receipt_with_no_tested_revision_is_drift(self) -> None:
+        path, leg = self.drift(tested_revision=None)
+        record = self.record(self.evaluate(self.tools("pass")), GITHUB_DOT)
+        self.assertEqual("not-comparable", record["category"])
+        self.assertEqual(
+            [{"requested": leg["revision"], "tested": None}],
+            record["comparison"]["receiptRevisions"],
+        )
+
+    def test_drift_never_reaches_another_subject(self) -> None:
+        self.drift(requested_revision="f" * 40, tested_revision="f" * 40)
+        result = self.evaluate(self.tools("pass"))
+        for repository in (WEBSITE_BOT, HARNESS):
+            with self.subTest(repository=repository):
+                record = self.record(result, repository)
+                self.assertEqual("projected", record["projection"]["status"])
+                self.assertEqual("disagreement", record["category"])
+        self.assertEqual(1, result["counts"]["not-comparable"])
 
     def test_another_runs_or_attempts_receipt_is_ignored(self) -> None:
         self.assertEqual({}, shadow.receipts_by_subject(self.receipts, "1", "1"))

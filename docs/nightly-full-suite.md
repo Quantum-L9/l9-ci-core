@@ -83,7 +83,8 @@ full-suite`. For every planned leg the tool:
 | `L9.CI.TESTS` `pass`/`fail` and the receipt says otherwise | `disagreement` |
 | `L9.CI.TESTS` undecided | `missing-evidence` or `inconclusive-evidence`, from its `unknownCategory` |
 | `L9.CI.TESTS` any other status | `not-comparable` |
-| no receipt, or two, for the planned revision | `missing-evidence` |
+| no receipt, or two, for the planned repository | `missing-evidence` |
+| revision drift: this run's receipt for the planned repository was requested or tested at another revision (CICV-M34 A-c) | `not-comparable`, naming the planned revision and the receipt's (`comparison.plannedRevision`, `comparison.receiptRevisions`); nothing is projected |
 | the SDK refuses the receipt (exit 5 or 6) | `invalid-evidence` |
 | any other projector or tool behaviour outside its contract | `malfunction` |
 
