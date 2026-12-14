@@ -3032,7 +3032,9 @@ class PolicyClassificationTests(unittest.TestCase):
         bundles = self.bundle((1, self.BROAD, "advisory"), (2, "b", "blocking"),
                               (3, "c", "blocking"))  # fmt: skip
         alerts = self.alerts((1, self.BROAD), (2, "b"), (3, "c"))
-        verdict = sink.judge(previous, alerts, {}, sink.advisory_alerts(alerts, bundles))
+        verdict = sink.judge(
+            previous, alerts, {}, sink.advisory_alerts(alerts, bundles)
+        )
         self.assertEqual(("fail", [2, 3]), (verdict["ratchet"], verdict["open"]))
         self.assertEqual([2], verdict["accepted_categories"]["python"])
 

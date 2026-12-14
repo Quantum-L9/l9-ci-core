@@ -990,7 +990,10 @@ def _judge_held(
     tonight, so leaving it in the bar would let a new blocking alert in the
     same category hide behind it (CICV-A3).
     """
-    held = {name: [n for n in numbers if n not in advisory] for name, numbers in held.items()}
+    held = {
+        name: [n for n in numbers if n not in advisory]
+        for name, numbers in held.items()
+    }
     categories: dict[str, dict[str, Any]] = {}
     baseline: list[str] = []
     accepted: dict[str, list[int]] = {}
