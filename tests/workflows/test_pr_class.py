@@ -678,19 +678,25 @@ class KillSwitchTests(ClassifierCase):
         shadow; no repository is `on`, and the kill switch is off. Foundation
         (Quantum-L9/.github) is listed `off`: classification stays full there;
         its entry only declares the test_roots the Analyze receipt reads.
-        Quantum-L9/l9-state is listed `off` for the same reason."""
+        Quantum-L9/l9-state is listed `off` for the same reason, and so is every
+        repository whose roots CICV M34 A-a derived: an `off` entry never
+        changes classification."""
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
         self.assertEqual("l9.pr-classes/v1", config["schema"])
         self.assertIs(False, config["kill_switch"])
+        modes = {name: entry["mode"] for name, entry in config["repositories"].items()}
         self.assertEqual(
-            {
-                "Quantum-L9/.github": "off",
-                "Quantum-L9/Cursor-Governance": "shadow",
-                "Quantum-L9/l9-ci-core": "shadow",
-                "Quantum-L9/l9-state": "off",
-            },
-            {name: entry["mode"] for name, entry in config["repositories"].items()},
+            {"Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci-core"},
+            {name for name, mode in modes.items() if mode == "shadow"},
         )
+        self.assertEqual({"off", "shadow"}, set(modes.values()))
+        for name, mode in modes.items():
+            if mode == "off":
+                with self.subTest(repository=name):
+                    roots = config["repositories"][name].get("test_roots")
+                    self.assertTrue(roots, f"{name} is listed off without test_roots")
+        self.assertIn("Quantum-L9/.github", modes)
+        self.assertIn("Quantum-L9/l9-state", modes)
         pr_class.load_config(CONFIG)
 
     def test_the_shipped_configuration_classes_every_change_code(self) -> None:
