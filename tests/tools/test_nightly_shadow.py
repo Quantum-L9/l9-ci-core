@@ -53,6 +53,7 @@ class FakeTools:
         self.faults = faults
         self.calls: list[tuple[str, tuple[str, ...]]] = []
         self.evaluations = 0
+        self.projections: list[str] = []
 
     def __call__(
         self, executable: str, args: Sequence[str]
@@ -63,6 +64,13 @@ class FakeTools:
         def done(code: int, stdout: str = "") -> subprocess.CompletedProcess[str]:
             return subprocess.CompletedProcess([executable, *args], code, stdout, "")
 
+        if executable == "l9-ci":
+            self.projections.append(value["--input"])
+            code = self.faults.get("project", 0)
+            if code == 0:
+                Path(value["--output"]).write_text(json.dumps(
+                    {"execution": {"completedAt": value["--completed-at"]}}))  # fmt: skip
+            return done(code)
         if executable == "harness":
             command = args[1]
             if command == "collect":
@@ -418,6 +426,311 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertNotIn("github-token", download["with"])
         self.assertNotIn("run-id", download["with"])
+
+
+FULL_RUN = FIXTURES / "full-suite-49263986485-1"
+FULL_PLAN = FIXTURES / "plan-full-suite-49263986485.json"
+FULL_RUN_ID = "49263986485"
+GITHUB_DOT = "Quantum-L9/.github"  # receipt verdict pass
+WEBSITE_BOT = "Quantum-L9/Website-Bot"  # receipt verdict fail
+HARNESS = "Quantum-L9/l9-harness"  # receipt verdict incomplete
+
+
+def decision_controls(status: str, unknown: str | None = None) -> list[dict[str, Any]]:
+    control: dict[str, Any] = {
+        "controlId": "L9.CI.TESTS",
+        "status": status,
+        "reasons": [{"code": f"CONTROL_{status.upper()}"}],
+    }
+    if unknown:
+        control["unknownCategory"] = unknown
+    return [
+        control,
+        {"controlId": "L9.CI.SDK_VALIDATION", "status": "indeterminate",
+         "unknownCategory": "missing-evidence", "reasons": [{"code": "CONTROL_EVIDENCE_MISSING"}]},
+    ]  # fmt: skip
+
+
+class FullSuiteJoinCase(unittest.TestCase):
+    """CICV-A2 full-suite join. REHEARSAL: the receipts under
+    tests/fixtures/nightly-shadow/full-suite-49263986485-1 are the genuine
+    Analyze receipts of the natural full-suite run 49263986485 (digests in
+    SOURCE.json). The SDK projector, Harness and Assurance are replaced by
+    runners that keep their documented contracts (exit codes, output files);
+    real-tool operation is witnessed only by a natural hosted run (CICV-M4)."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="l9-shadow-join-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.receipts = self.tmp / "receipts"
+        shutil.copytree(
+            FULL_RUN, self.receipts, ignore=shutil.ignore_patterns("SOURCE.json")
+        )
+        self.matrix = json.loads(FULL_PLAN.read_text(encoding="utf-8"))
+        self.projector = shadow.Projector("l9-ci", "c" * 64, FULL_RUN_ID)
+
+    def receipt_path(self, repository: str) -> Path:
+        for path in self.receipts.glob("*/l9-core-analyze-receipt.json"):
+            if json.loads(path.read_text())["repository"] == repository:
+                return path
+        raise AssertionError(repository)
+
+    def evaluate(self, tools: FakeTools, run_id: str = FULL_RUN_ID) -> dict[str, Any]:
+        receipts = shadow.receipts_by_subject(self.receipts, run_id, "1")
+        return shadow.evaluate(self.matrix, Path("/nonexistent"), "1", "assurance",
+                               "harness", self.tmp / "out", tools, source="full-suite",
+                               receipts=receipts, projector=self.projector)  # fmt: skip
+
+    def record(self, result: dict[str, Any], repository: str) -> dict[str, Any]:
+        [found] = [r for r in result["subjects"] if r.get("repository") == repository]
+        return found
+
+    def tools(
+        self, status: str, unknown: str | None = None, **faults: Any
+    ) -> FakeTools:
+        return FakeTools(verdict="indeterminate",
+                         controls=decision_controls(status, unknown), **faults)  # fmt: skip
+
+
+class FullSuiteFixtureTests(FullSuiteJoinCase):
+    def test_the_receipts_are_the_ones_github_served(self) -> None:
+        source = json.loads((FULL_RUN / "SOURCE.json").read_text(encoding="utf-8"))
+        self.assertEqual((49263986485, 1), (source["run_id"], source["run_attempt"]))
+        verdicts = {}
+        for name, entry in source["artifacts"].items():
+            for member, digest in entry["files"].items():
+                data = (FULL_RUN / name / member).read_bytes()
+                self.assertEqual(
+                    digest, "sha256:" + hashlib.sha256(data).hexdigest(), member
+                )
+                receipt = json.loads(data)
+                verdicts[receipt["repository"]] = receipt["verdict"]["result"]
+        self.assertEqual(
+            {GITHUB_DOT: "pass", WEBSITE_BOT: "fail", HARNESS: "incomplete"}, verdicts
+        )
+
+    def test_the_plan_is_the_receipts_subjects(self) -> None:
+        receipts = shadow.receipts_by_subject(self.receipts, FULL_RUN_ID, "1")
+        planned = {
+            (leg["repository"], leg["revision"]) for leg in self.matrix["include"]
+        }
+        self.assertEqual(planned, set(receipts))
+        self.assertEqual(
+            {GITHUB_DOT: "pass", WEBSITE_BOT: "fail", HARNESS: "incomplete"},
+            {key[0]: receipt.verdict for key, receipt in receipts.items()},
+        )
+
+
+class FullSuiteProjectionTests(FullSuiteJoinCase):
+    def test_each_planned_receipt_is_projected_in_shadow_mode(self) -> None:
+        tools = self.tools("pass")
+        result = self.evaluate(tools)
+        self.assertEqual(3, len(tools.projections))
+        calls = [args for exe, args in tools.calls if exe == "l9-ci"]
+        for args in calls:
+            value = dict(zip(args, list(args[1:]) + [""]))
+            self.assertEqual(("observation", "project-tests"), args[:2])
+            self.assertEqual("shadow", value["--mode"])
+            self.assertEqual(FULL_RUN_ID, value["--run-id"])
+            self.assertEqual("1", value["--attempt"])
+            self.assertEqual("c" * 64, value["--configuration-digest"])
+            self.assertNotIn("--status", args)
+        for record in result["subjects"]:
+            self.assertEqual("projected", record["projection"]["status"])
+        observations = self.tmp / "out" / "observations"
+        self.assertEqual(
+            sorted(f"l9-assurance-observations-shadow-fullsuite-{leg['slug']}-1"
+                   for leg in self.matrix["include"]),
+            sorted(path.name for path in observations.iterdir()),
+        )  # fmt: skip
+
+    def test_a_refused_receipt_is_invalid_evidence(self) -> None:
+        for code in (5, 6):
+            with self.subTest(exit=code):
+                result = self.evaluate(self.tools("pass", project=code))
+                record = self.record(result, GITHUB_DOT)
+                self.assertEqual("invalid-evidence", record["category"])
+                self.assertEqual("refused", record["projection"]["status"])
+                self.assertFalse(
+                    (self.tmp / "out" / "observations"
+                     / "l9-assurance-observations-shadow-fullsuite-quantum-l9-github-1").exists()
+                )  # fmt: skip
+
+    def test_any_other_projector_exit_is_a_malfunction(self) -> None:
+        for code in (1, 2, 7, 127):
+            with self.subTest(exit=code):
+                result = self.evaluate(self.tools("pass", project=code))
+                self.assertEqual(3, result["counts"]["malfunction"])
+
+
+class FullSuiteComparisonTests(FullSuiteJoinCase):
+    def test_a_control_pass_over_a_pass_receipt_is_agreement(self) -> None:
+        record = self.record(self.evaluate(self.tools("pass")), GITHUB_DOT)
+        self.assertEqual("agreement", record["category"])
+        self.assertEqual(
+            {"control": "L9.CI.TESTS", "controlStatus": "pass",
+             "receiptVerdict": "pass", "status": "agreement"},
+            record["comparison"],
+        )  # fmt: skip
+
+    def test_a_control_fail_over_a_fail_receipt_is_agreement(self) -> None:
+        record = self.record(self.evaluate(self.tools("fail")), WEBSITE_BOT)
+        self.assertEqual("agreement", record["category"])
+
+    def test_a_control_pass_over_a_receipt_that_is_not_pass_is_disagreement(
+        self,
+    ) -> None:
+        result = self.evaluate(self.tools("pass"))
+        for repository in (WEBSITE_BOT, HARNESS):
+            with self.subTest(repository=repository):
+                record = self.record(result, repository)
+                self.assertEqual("disagreement", record["category"])
+                self.assertEqual("disagreement", record["comparison"]["status"])
+
+    def test_a_control_fail_over_a_pass_receipt_is_disagreement(self) -> None:
+        record = self.record(self.evaluate(self.tools("fail")), GITHUB_DOT)
+        self.assertEqual("disagreement", record["category"])
+
+    def test_the_whole_profile_verdict_is_not_what_is_compared(self) -> None:
+        # The profile is indeterminate (no SDK-validation evidence in this run);
+        # the comparison is made at L9.CI.TESTS alone.
+        record = self.record(self.evaluate(self.tools("pass")), GITHUB_DOT)
+        self.assertEqual("indeterminate", record["verdict"])
+        self.assertEqual("agreement", record["category"])
+
+    def test_an_undecided_control_keeps_its_evidence_category(self) -> None:
+        cases = {
+            "inconclusive-evidence": "environment-uncertainty",
+            "missing-evidence": "missing-evidence",
+        }
+        for category, unknown in cases.items():
+            with self.subTest(unknown=unknown):
+                record = self.record(
+                    self.evaluate(self.tools("indeterminate", unknown)), HARNESS
+                )
+                self.assertEqual(category, record["category"])
+                self.assertEqual("not_comparable", record["comparison"]["status"])
+                self.assertEqual("incomplete", record["comparison"]["receiptVerdict"])
+                self.assertIn("L9.CI.TESTS", record["detail"])
+                self.assertNotIn("L9.CI.SDK_VALIDATION", record["detail"])
+
+    def test_a_status_with_no_receipt_counterpart_is_not_comparable(self) -> None:
+        record = self.record(self.evaluate(self.tools("conditional")), GITHUB_DOT)
+        self.assertEqual("not-comparable", record["category"])
+
+    def test_a_decision_without_the_tests_control_is_a_malfunction(self) -> None:
+        tools = FakeTools(
+            verdict="indeterminate", controls=decision_controls("pass")[1:]
+        )
+        result = self.evaluate(tools)
+        self.assertEqual(3, result["counts"]["malfunction"])
+
+
+class FullSuiteNegativeControlTests(FullSuiteJoinCase):
+    def test_no_receipt_for_the_subject_is_missing_evidence(self) -> None:
+        shutil.rmtree(self.receipt_path(GITHUB_DOT).parent)
+        record = self.record(self.evaluate(self.tools("pass")), GITHUB_DOT)
+        self.assertEqual(("missing-evidence", shadow.NO_RECEIPT),
+                         (record["category"], record["detail"]))  # fmt: skip
+
+    def test_a_receipt_for_another_revision_is_not_this_subjects(self) -> None:
+        path = self.receipt_path(GITHUB_DOT)
+        receipt = json.loads(path.read_text())
+        receipt["requested_revision"] = "f" * 40
+        path.write_text(json.dumps(receipt))
+        tools = self.tools("pass")
+        record = self.record(self.evaluate(tools), GITHUB_DOT)
+        self.assertEqual("missing-evidence", record["category"])
+        self.assertNotIn(str(path), tools.projections)
+
+    def test_another_runs_or_attempts_receipt_is_ignored(self) -> None:
+        self.assertEqual({}, shadow.receipts_by_subject(self.receipts, "1", "1"))
+        self.assertEqual(
+            {}, shadow.receipts_by_subject(self.receipts, FULL_RUN_ID, "2")
+        )
+
+    def test_two_receipts_for_one_subject_are_neither_authoritative(self) -> None:
+        source = self.receipt_path(GITHUB_DOT)
+        twin = self.receipts / "twin"
+        twin.mkdir()
+        shutil.copyfile(source, twin / source.name)
+        record = self.record(self.evaluate(self.tools("pass")), GITHUB_DOT)
+        self.assertEqual(("missing-evidence", shadow.TWO_RECEIPTS),
+                         (record["category"], record["detail"]))  # fmt: skip
+
+    def test_an_unreadable_or_foreign_receipt_is_not_a_receipt(self) -> None:
+        path, other = self.receipt_path(GITHUB_DOT), self.receipt_path(HARNESS)
+        path.write_text("{not json")
+        foreign = json.loads(other.read_text())
+        foreign["schema"] = "l9.core-analyze-receipt/v3"
+        other.write_text(json.dumps(foreign))
+        receipts = shadow.receipts_by_subject(self.receipts, FULL_RUN_ID, "1")
+        self.assertEqual({WEBSITE_BOT}, {repository for repository, _ in receipts})
+
+    def test_receipts_and_the_sdk_are_for_and_only_for_the_full_suite(self) -> None:
+        receipts = shadow.receipts_by_subject(self.receipts, FULL_RUN_ID, "1")
+        for source, extra in (
+            ("full-suite", {"receipts": receipts}),
+            ("full-suite", {"projector": self.projector}),
+            ("nightly", {"receipts": receipts}),
+            ("nightly", {"projector": self.projector}),
+        ):
+            tools = FakeTools()
+            with self.subTest(source=source, extra=sorted(extra)):
+                with self.assertRaises(shadow.InputError):
+                    shadow.evaluate(self.matrix, self.tmp, "1", "a", "h",
+                                    self.tmp / "o", tools, source=source,
+                                    **extra)  # fmt: skip
+
+
+class FullSuiteCommandLineTests(FullSuiteJoinCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = unittest.mock.patch.dict("os.environ", {"RUNNER_TEMP": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.plan = self.tmp / "plan.json"
+        shutil.copyfile(FULL_PLAN, self.plan)
+        self.full = ["--source", "full-suite", "--receipts", str(self.receipts),
+                     "--run-id", FULL_RUN_ID, "--project-with", "/nonexistent/l9-ci",
+                     "--configuration-digest", "c" * 64]  # fmt: skip
+
+    def main(self, *extra: str) -> int:
+        return shadow.main(["--plan", str(self.plan), "--attempt", "1",
+                            "--assurance", "/nonexistent/a", "--harness", "/nonexistent/h",
+                            "--output", str(self.tmp / "out"), *extra])  # fmt: skip
+
+    def test_the_full_suite_needs_every_binding(self) -> None:
+        for index in range(2, len(self.full), 2):
+            with self.subTest(missing=self.full[index]):
+                partial = self.full[:index] + self.full[index + 2 :]
+                self.assertEqual(2, self.main(*partial))
+        for name, bad in (("--run-id", "0x1"), ("--configuration-digest", "C" * 64)):
+            with self.subTest(bad=name):
+                args = list(self.full)
+                args[args.index(name) + 1] = bad
+                self.assertEqual(2, self.main(*args))
+        self.assertEqual(2, self.main(*self.full, "--artifacts", str(self.tmp)))
+
+    def test_the_sink_refuses_the_full_suites_arguments(self) -> None:
+        artifacts = ["--artifacts", str(self.tmp)]
+        for index in range(2, len(self.full), 2):
+            with self.subTest(argument=self.full[index]):
+                self.assertEqual(
+                    2, self.main(*artifacts, *self.full[index : index + 2])
+                )
+        self.assertEqual(2, self.main())  # the sink needs --artifacts
+
+    def test_a_projector_that_cannot_run_is_a_malfunction(self) -> None:
+        self.assertEqual(3, self.main(*self.full))
+        result = json.loads((self.tmp / "out" / "shadow.json").read_text())
+        self.assertEqual("full-suite", result["source"])
+        self.assertEqual(3, result["counts"]["malfunction"])
+        for record in result["subjects"]:
+            self.assertEqual(
+                ("malfunction", 127),
+                (record["projection"]["status"], record["projection"]["exit"]),
+            )
 
 
 def shadow_pins() -> tuple[str, str]:

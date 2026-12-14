@@ -1,0 +1,29 @@
+{
+  "artifacts": {
+    "l9-core-analyze-receipt-49263986485-1-nightly-full-suite-quantum-l9-.github": {
+      "files": {
+        "l9-core-analyze-receipt.json": "sha256:f619e64f2c8cfa7242aae5ba8280136a21ab21fdd75c87fb6ce64ffa028593cf"
+      },
+      "id": 16741352055,
+      "zip_digest": "sha256:61f3b2472fc5091094ac5f3f599285100b4fa388af2dc5572a55de43622abff6"
+    },
+    "l9-core-analyze-receipt-49263986485-1-nightly-full-suite-quantum-l9-l9-harness": {
+      "files": {
+        "l9-core-analyze-receipt.json": "sha256:009b2931ca79ee2cb630c8c3b42d5ea7f6bf015559662d8e3d39393627d188c3"
+      },
+      "id": 16740255400,
+      "zip_digest": "sha256:fa030db031a7d026346abae072c84c15034f42d8a4892b16024866109b71d126"
+    },
+    "l9-core-analyze-receipt-49263986485-1-nightly-full-suite-quantum-l9-website-bot": {
+      "files": {
+        "l9-core-analyze-receipt.json": "sha256:6aa999fe0025c62faf9b85bcc93eebb69122844e7173fd9c755f56f34ad02807"
+      },
+      "id": 16739563009,
+      "zip_digest": "sha256:43965c023bd7a6c538a549cd4bac597873ccd16f296b513bd76feec3c5a7a87c"
+    }
+  },
+  "note": "Genuine Analyze receipts of the natural nightly full-suite run; only the receipt member is kept.",
+  "run_attempt": 1,
+  "run_id": 49263986485,
+  "workflow": ".github/workflows/nightly-full-suite.yml"
+}

@@ -34,6 +34,10 @@ def workflow() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
+JOIN_SDK = "02f6c832fa99ea652bdf7292f24a3f946a339405"
+SDK_MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
+
+
 def suite_step(name: str) -> dict[str, Any]:
     [found] = [s for s in workflow()["jobs"]["suite"]["steps"] if s.get("name") == name]
     return found
@@ -416,6 +420,109 @@ class ReceiptTests(unittest.TestCase):
 # `schedule` run: GITHUB_SHA is Core's revision, the subject is the planned
 # consumer revision (RECEIPT_REVISION = matrix.revision). Every case but the
 # first is a negative control that must stay visible and never read pass.
+
+
+class ShadowJoinTests(unittest.TestCase):
+    """CICV-A2 full-suite join: a same-run advisory job projects each leg's
+    Analyze receipt into one `l9.tests` observation with the admitted SDK and
+    compares Assurance's L9.CI.TESTS result with the receipt verdict. The legs
+    are untouched, and nothing here reaches a leg's result or the run's."""
+
+    def setUp(self) -> None:
+        self.jobs = workflow()["jobs"]
+        self.shadow = self.jobs["shadow"]
+        self.steps = self.shadow["steps"]
+
+    def step(self, needle: str) -> dict[str, Any]:
+        [found] = [s for s in self.steps if needle in yaml.safe_dump(s)]
+        return found
+
+    def test_the_shadow_job_reads_this_run_only_and_is_advisory(self) -> None:
+        self.assertEqual(["plan", "suite"], self.shadow["needs"])
+        self.assertEqual(
+            "always() && needs.plan.outputs.matrix != ''", self.shadow["if"]
+        )
+        self.assertEqual({"contents": "read"}, self.shadow["permissions"])
+        text = yaml.safe_dump(self.shadow)
+        for forbidden in ("github.token", "schedule", "pytest", "continue-on-error"):
+            self.assertNotIn(forbidden, text)
+        # The organization read token this workflow already holds reaches only
+        # the private SDK checkout.
+        self.assertEqual(1, text.count("secrets."))
+        self.assertIn(
+            "${{ secrets.L9_GITHUB_READ_TOKEN }}",
+            self.step("provision-sdk")["with"]["github-read-token"],
+        )
+        for name, job in self.jobs.items():
+            needs = job.get("needs") or []
+            self.assertNotIn(
+                "shadow", needs if isinstance(needs, list) else [needs], name
+            )
+
+    def test_the_legs_are_untouched(self) -> None:
+        legs = yaml.safe_dump(self.jobs["suite"])
+        for needle in ("project-tests", "provision-sdk", "l9-assurance-observations"):
+            self.assertNotIn(needle, legs)
+
+    def test_it_downloads_only_this_runs_receipts(self) -> None:
+        [download] = [s for s in self.steps if "download-artifact" in s.get("uses", "")]
+        self.assertEqual(
+            "l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*",
+            download["with"]["pattern"],
+        )
+        self.assertNotIn("github-token", download["with"])
+        self.assertNotIn("run-id", download["with"])
+
+    def test_the_sdk_is_the_admitted_2_2_0_revision_and_not_the_default(self) -> None:
+        provision = self.step("provision-sdk")
+        self.assertEqual("./.github/actions/provision-sdk", provision["uses"])
+        self.assertEqual(JOIN_SDK, provision["with"]["sdk-revision"])
+        manifest = yaml.safe_load(SDK_MANIFEST.read_text(encoding="utf-8"))
+        self.assertNotEqual(JOIN_SDK, manifest["default"]["revision"])
+        [entry] = [e for e in manifest["supported"] if e["revision"] == JOIN_SDK]
+        self.assertIn("observation project-tests", entry["required_cli_paths"])
+
+    def test_the_tools_are_the_sinks_pins(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools"))
+        import nightly_sink
+
+        env = self.shadow["env"]
+        self.assertEqual(
+            (nightly_sink.SHADOW_ASSURANCE, nightly_sink.SHADOW_HARNESS),
+            (env["L9_ASSURANCE_RELEASE"], env["L9_HARNESS_PIN"]),
+        )
+        for step in self.steps:
+            uses = step.get("uses", "")
+            if uses and not uses.startswith("./"):
+                self.assertRegex(uses, r"@[0-9a-f]{40}$")
+
+    def test_the_evaluation_projects_and_compares_this_runs_receipts(self) -> None:
+        evaluate = self.step("nightly_shadow.py")
+        self.assertEqual(
+            "${{ steps.sdk.outputs.executable }}", evaluate["env"]["L9_CI"]
+        )
+        self.assertEqual(NIGHTLY_WORKFLOW, evaluate["env"]["CONFIGURATION"])
+        script = evaluate["run"]
+        for argument in (
+            "--source full-suite",
+            '--receipts "${RUNNER_TEMP}/l9-shadow-receipts"',
+            '--project-with "${L9_CI}"',
+            '--configuration-digest "${digest}"',
+            '--run-id "${GITHUB_RUN_ID}"',
+            '--attempt "${GITHUB_RUN_ATTEMPT}"',
+        ):
+            self.assertIn(argument, script)
+        self.assertNotIn("--artifacts", script)
+        self.assertIn('sha256sum -- "${CONFIGURATION}"', script)
+
+    def test_the_evaluation_is_uploaded_whatever_happened(self) -> None:
+        upload = self.steps[-1]
+        self.assertEqual("always()", upload["if"])
+        self.assertEqual(
+            "l9-full-suite-shadow-${{ github.run_id }}-${{ github.run_attempt }}",
+            upload["with"]["name"],
+        )
+
 
 NIGHTLY_WORKFLOW = ".github/workflows/nightly-full-suite.yml"
 FILES = {

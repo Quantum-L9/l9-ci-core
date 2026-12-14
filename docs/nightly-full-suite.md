@@ -58,6 +58,44 @@ Core decides only that it runs every night.
   reaches private checkouts and the action's registry and composer steps,
   which run before and apart from the consumer's make (AGENTS.md §27).
 
+### Shadow join (CICV-A2, advisory)
+
+A same-run `shadow` job (`needs: [plan, suite]`, `contents: read`) compares
+an independent evaluation of each leg with that leg's receipt. It downloads
+this run's receipts, provisions the admitted SDK (l9-ci 2.2.0, `02f6c832`, a
+supported entry in `.l9/sdk-compatibility.yaml`, not the default) with the
+local `provision-sdk` action, and runs `tools/nightly_shadow.py --source
+full-suite`. For every planned leg the tool:
+
+1. projects the leg's receipt with `l9-ci observation project-tests --mode
+   shadow` into one `l9.tests` observation (the SDK derives the status from
+   the receipt and refuses one that does not bind the planned subject);
+2. evaluates it with the released l9-assurance and l9-harness at the nightly
+   sink's pins (`tools/nightly_sink.py` `SHADOW_ASSURANCE`, `SHADOW_HARNESS`),
+   twice, byte-identically;
+3. compares Assurance's `L9.CI.TESTS` control, never the whole profile (whose
+   other controls have no evidence here), with the receipt's
+   `verdict.result`, the authoritative leg verdict (CICV-M4).
+
+| Outcome | Category |
+|---|---|
+| `L9.CI.TESTS` `pass`/`fail` equal to the receipt verdict | `agreement` |
+| `L9.CI.TESTS` `pass`/`fail` and the receipt says otherwise | `disagreement` |
+| `L9.CI.TESTS` undecided | `missing-evidence` or `inconclusive-evidence`, from its `unknownCategory` |
+| `L9.CI.TESTS` any other status | `not-comparable` |
+| no receipt, or two, for the planned revision | `missing-evidence` |
+| the SDK refuses the receipt (exit 5 or 6) | `invalid-evidence` |
+| any other projector or tool behaviour outside its contract | `malfunction` |
+
+The configuration digest of each observation is the sha256 of this workflow
+file at the run's Core revision. The job uploads
+`l9-full-suite-shadow-<run_id>-<run_attempt>` (the observations, each
+subject's evaluation and `shadow.json`). It is advisory only: no job needs
+it, it is never a required check, it never changes a leg, and it is red only
+when an input is unreadable or a tool malfunctions. Its one secret is the
+organization read token this workflow already holds, passed only to the SDK
+checkout.
+
 ## Consequences
 
 - A repository's whole suite runs once a night instead of on every pull

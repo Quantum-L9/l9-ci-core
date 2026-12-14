@@ -1,0 +1,174 @@
+{
+  "base": {
+    "reason": "the event does not describe the tested revision (a canary or nightly leg checks out another repository's head)",
+    "sha": null,
+    "source": null
+  },
+  "class": null,
+  "completeness": {
+    "collected": null,
+    "complete": "unknown",
+    "declared_roots": null,
+    "empty_roots": [],
+    "expected": null,
+    "missing": null,
+    "missing_sample": [],
+    "partial": null,
+    "phase": "test",
+    "reason": "no declared test roots for Quantum-L9/Website-Bot in Core's .l9/pr-classes.json, so nothing independent says which tests must run",
+    "scope": "full",
+    "status": "unknown",
+    "uncovered_roots": []
+  },
+  "core_sha": "b47e057d0dca321792eadc397729e09854246f16",
+  "errors": [],
+  "event": "schedule",
+  "job": "suite",
+  "matrix_id": "nightly-full-suite-quantum-l9-website-bot",
+  "mode": null,
+  "obligations": [
+    {
+      "detail": "6bfb141be5869069d8d8dc231d7e0ce51c4d363f",
+      "id": "revision_bound",
+      "status": "satisfied"
+    },
+    {
+      "detail": "selected suite full",
+      "id": "scope_recorded",
+      "status": "satisfied"
+    },
+    {
+      "detail": "no declared test roots for Quantum-L9/Website-Bot in Core's .l9/pr-classes.json, so nothing independent says which tests must run",
+      "id": "expected_derived",
+      "status": "unknown"
+    },
+    {
+      "detail": "no declared test roots for Quantum-L9/Website-Bot in Core's .l9/pr-classes.json, so nothing independent says which tests must run",
+      "id": "collection_complete",
+      "status": "unknown"
+    },
+    {
+      "detail": "the job or its test phase failed",
+      "id": "tests_passed",
+      "status": "unsatisfied"
+    }
+  ],
+  "phases": [
+    {
+      "counts": {
+        "collected": null,
+        "deselected": null,
+        "errored": null,
+        "executed": null,
+        "failed": null,
+        "partial": null,
+        "passed": null,
+        "reason": "no structured report: the phase ran no pytest or unittest session the report saw (it ran no tests, or ran them with another runner, such as node, a container or a custom unittest runner)",
+        "sessions": null,
+        "skipped": null,
+        "status": "unknown"
+      },
+      "phase": "setup",
+      "raw_report": null,
+      "report": "plugin",
+      "status": "pass"
+    },
+    {
+      "counts": {
+        "collected": null,
+        "deselected": null,
+        "errored": null,
+        "executed": null,
+        "failed": null,
+        "partial": null,
+        "passed": null,
+        "reason": "no structured report: the phase ran no pytest or unittest session the report saw (it ran no tests, or ran them with another runner, such as node, a container or a custom unittest runner)",
+        "sessions": null,
+        "skipped": null,
+        "status": "unknown"
+      },
+      "phase": "validate",
+      "raw_report": null,
+      "report": "plugin",
+      "status": "pass"
+    },
+    {
+      "counts": {
+        "collected": null,
+        "deselected": null,
+        "errored": null,
+        "executed": null,
+        "failed": null,
+        "partial": null,
+        "passed": null,
+        "reason": "no structured report: the phase ran no pytest or unittest session the report saw (it ran no tests, or ran them with another runner, such as node, a container or a custom unittest runner)",
+        "sessions": null,
+        "skipped": null,
+        "status": "unknown"
+      },
+      "phase": "check",
+      "raw_report": null,
+      "report": "plugin",
+      "status": "pass"
+    },
+    {
+      "counts": {
+        "collected": null,
+        "deselected": null,
+        "errored": null,
+        "executed": null,
+        "failed": null,
+        "partial": null,
+        "passed": null,
+        "reason": "no structured report: the phase ran no pytest or unittest session the report saw (it ran no tests, or ran them with another runner, such as node, a container or a custom unittest runner)",
+        "sessions": null,
+        "skipped": null,
+        "status": "unknown"
+      },
+      "phase": "test",
+      "raw_report": null,
+      "report": "plugin",
+      "status": "fail"
+    }
+  ],
+  "phases_reason": null,
+  "raw_report": {
+    "expected_tests": null,
+    "phases": {
+      "bytes": 411,
+      "file": "phases.json",
+      "sha256": "5deb4e998a2b760dcb938881f8906655c552a435459508eac6b05e797df8ba64"
+    },
+    "test_scope": {
+      "bytes": 214,
+      "file": "test-scope.json",
+      "sha256": "1c8143bd5bc592c6b16272ec862c16aadec0b4bc1da663ffede47e17e7a2db4e"
+    }
+  },
+  "repository": "Quantum-L9/Website-Bot",
+  "requested_revision": "6bfb141be5869069d8d8dc231d7e0ce51c4d363f",
+  "run_attempt": 1,
+  "run_id": 49263986485,
+  "schema": "l9.core-analyze-receipt/v4",
+  "selected_suite": {
+    "action": "full",
+    "phase": "test",
+    "reason": "event schedule is never scoped",
+    "scope_mode": "off",
+    "selected_files": null,
+    "selection": null,
+    "total_files": null
+  },
+  "tested_revision": "6bfb141be5869069d8d8dc231d7e0ce51c4d363f",
+  "verdict": {
+    "contract_mode": "required",
+    "failure_kind": "command",
+    "job_status": "failure",
+    "omission_gate": null,
+    "repository_verification": "fail",
+    "result": "fail",
+    "verification_outcome": "success"
+  },
+  "workflow_blob": "de7daa047159f88ff2efd684ddbb8b409a171452",
+  "workflow_path": ".github/workflows/nightly-full-suite.yml"
+}

@@ -51,8 +51,32 @@ Each subject lands in exactly one category:
     unverifiable decision, a replay that is not identical, or a package that is
     not byte-identical.
 
+Full-suite join (``--source full-suite``)
+    ``nightly-full-suite.yml`` legs upload their Analyze receipt
+    (``l9.core-analyze-receipt/v4``). Its ``shadow`` job downloads this run's
+    receipts and this tool projects each planned subject's receipt with the
+    admitted SDK (``l9-ci observation project-tests``, ``--mode shadow``) into
+    one ``l9.tests`` observation,
+    ``<output>/observations/l9-assurance-observations-shadow-fullsuite-<slug>-<attempt>``,
+    before evaluating it as above. No receipt (or two) for a planned subject is
+    ``missing-evidence``; a receipt the SDK refuses (exit 5 or 6: it binds no
+    single subject) is ``invalid-evidence``; any other projector exit is a
+    ``malfunction``. The receipt's ``verdict.result`` IS the authoritative leg
+    verdict (CICV-M4), so the comparison is made at the one control the
+    observation feeds, ``L9.CI.TESTS``, never at the whole profile (whose
+    other controls have no evidence in that run):
+
+    * control ``pass`` or ``fail`` with a receipt for the planned subject:
+      ``agreement`` when the receipt's verdict is the same word, otherwise
+      ``disagreement`` (an Assurance ``pass`` over a receipt that is not
+      ``pass`` is a disagreement, never an agreement by default);
+    * control ``indeterminate``: ``missing-evidence`` or
+      ``inconclusive-evidence`` from that control's ``unknownCategory``;
+    * any other control status: ``not-comparable``, with the status named;
+    * no ``L9.CI.TESTS`` result in the decision: ``malfunction``.
+
 Shadow only. Nothing here is a required check, and no result reaches the
-sink's verdict. The exit status is 0 unless an input cannot be read (2) or any
+sink's or the suite's verdict. The exit status is 0 unless an input cannot be read (2) or any
 subject is a malfunction (3); only the shadow job itself turns red then.
 
 Stdlib only; run with ``python3 -I``.
@@ -70,10 +94,26 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, NamedTuple
 
 SCHEMA = "l9.core-nightly-shadow/v1"
 ARTIFACT_PREFIX = "l9-assurance-observations-shadow-nightly-"
+#: Each source's observation artifact prefix; nothing else is accepted.
+SOURCES = {
+    "nightly": ARTIFACT_PREFIX,
+    "full-suite": "l9-assurance-observations-shadow-fullsuite-",
+}
+RECEIPT_SCHEMA = "l9.core-analyze-receipt/v4"
+RECEIPT_FILE = "l9-core-analyze-receipt.json"
+TESTS_CONTROL = "L9.CI.TESTS"
+MAX_RECEIPT_BYTES = 4 * 1024 * 1024
+OBSERVATIONS_DIR = "observations"
+TESTS_FILE = "tests.json"
+#: l9-ci exits for a receipt the projector refused (ARTIFACT_VALIDATION_FAILURE,
+#: UNRESOLVED_STRICT_CONTRACT, ``l9_ci/cli/exit_codes.py``): it binds no single
+#: subject. Any other non-zero exit is outside the projector's contract.
+SDK_REFUSED = {5, 6}
 PROFILE = "l9.pull-request"
 POLICY = "l9.organization-default"
 MAX_MEMBERS = 32
@@ -99,6 +139,24 @@ NOT_COMPARABLE = (
     "no authoritative leg verdict: the sink's legs publish no receipt, and a "
     "workflow job conclusion is corroboration only"
 )
+NO_RECEIPT = "no Analyze receipt of this run is bound to the planned revision"
+TWO_RECEIPTS = "two Analyze receipts of this run name the planned subject"
+
+
+class Receipt(NamedTuple):
+    """One leg's Analyze receipt: where it is and the verdict it records."""
+
+    path: Path
+    verdict: str | None
+
+
+class Projector(NamedTuple):
+    """The admitted SDK, and what every projection is bound to."""
+
+    executable: str
+    configuration_digest: str
+    run_id: str
+
 
 Runner = Callable[[str, Sequence[str]], "subprocess.CompletedProcess[str]"]
 
@@ -348,6 +406,155 @@ def _subject_files(directory: Path, repository: str, revision: str) -> None:
     )
 
 
+def _read_receipt(
+    path: Path, run_id: str, attempt: str
+) -> tuple[tuple[str, str], Receipt] | None:
+    """``path`` as this run's receipt, keyed by its subject, or ``None``."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    if path.stat().st_size > MAX_RECEIPT_BYTES:
+        return None
+    try:
+        receipt = json.loads(path.read_bytes())
+    except ValueError:
+        return None
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("schema") != RECEIPT_SCHEMA
+        or str(receipt.get("run_id")) != run_id
+        or str(receipt.get("run_attempt")) != attempt
+    ):
+        return None
+    requested = str(receipt.get("requested_revision") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", requested):
+        return None
+    verdict = receipt.get("verdict")
+    result = verdict.get("result") if isinstance(verdict, dict) else None
+    key = (str(receipt.get("repository") or ""), requested)
+    return key, Receipt(path, str(result) if result else None)
+
+
+def receipts_by_subject(
+    root: Path, run_id: str, attempt: str
+) -> dict[tuple[str, str], Receipt | None]:
+    """This run's Analyze receipts by ``(repository, requested_revision)``.
+
+    Each downloaded receipt artifact is a directory holding
+    ``l9-core-analyze-receipt.json``. Only a v4 receipt of this run and
+    attempt whose requested revision is a full SHA counts. Two receipts for one
+    subject map to ``None``: neither is authoritative.
+    """
+    found: dict[tuple[str, str], Receipt | None] = {}
+    if not root.is_dir():
+        return found
+    for directory in sorted(root.iterdir()):
+        read = _read_receipt(directory / RECEIPT_FILE, run_id, attempt)
+        if read is not None:
+            key, receipt = read
+            found[key] = None if key in found else receipt
+    return found
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def project_receipts(
+    subjects: Mapping[str, tuple[str, str]],
+    receipts: Mapping[tuple[str, str], Receipt | None],
+    observations: Path,
+    attempt: str,
+    projector: Projector,
+    run: Runner,
+    now: Callable[[], str] = utc_now,
+) -> dict[str, dict[str, Any]]:
+    """Each planned subject's receipt, projected into one ``l9.tests``
+    observation artifact under ``observations``; the outcome per slug."""
+    outcomes: dict[str, dict[str, Any]] = {}
+    for slug, (repository, revision) in sorted(subjects.items()):
+        key = (repository, revision)
+        if key not in receipts:
+            outcomes[slug] = {"status": "absent", "detail": NO_RECEIPT}
+            continue
+        receipt = receipts[key]
+        if receipt is None:
+            outcomes[slug] = {"status": "absent", "detail": TWO_RECEIPTS}
+            continue
+        directory = observations / f"{SOURCES['full-suite']}{slug}-{attempt}"
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / TESTS_FILE
+        when = now()
+        done = run(projector.executable, ["observation", "project-tests",
+                   "--input", str(receipt.path), "--repository", repository,
+                   "--revision", revision,
+                   "--configuration-digest", projector.configuration_digest,
+                   "--run-id", projector.run_id, "--attempt", attempt,
+                   "--started-at", when, "--completed-at", when, "--mode", "shadow",
+                   "--output", str(target), "--format", "json"])  # fmt: skip
+        outcome: dict[str, Any] = {
+            "receipt": sha256(receipt.path.read_bytes()),
+            "exit": done.returncode,
+        }
+        if done.returncode == 0 and target.is_file():
+            outcome["status"] = "projected"
+        else:
+            shutil.rmtree(directory)
+            outcome["status"] = (
+                "refused" if done.returncode in SDK_REFUSED else "malfunction"
+            )
+        outcomes[slug] = outcome
+    return outcomes
+
+
+def projection_outcome(projection: Mapping[str, Any]) -> "Outcome":
+    """The category of a subject whose receipt yielded no observation."""
+    status = projection.get("status")
+    if status == "refused":
+        return Outcome(
+            "invalid-evidence",
+            f"the SDK refused the Analyze receipt (exit {projection['exit']}): "
+            "it binds no single planned subject",
+        )
+    if status == "malfunction":
+        return Outcome(
+            "malfunction",
+            f"l9-ci observation project-tests exited {projection.get('exit')}",
+        )
+    return Outcome("missing-evidence", str(projection.get("detail") or NO_RECEIPT))
+
+
+def tests_comparison(record: dict[str, Any], verdict: str | None) -> "Outcome":
+    """The full-suite category: L9.CI.TESTS against the receipt's verdict."""
+    control = record.get("controls", {}).get(TESTS_CONTROL)
+    if control is None:
+        return Outcome("malfunction", f"the decision carries no {TESTS_CONTROL} result")
+    status = control.get("status")
+    comparison: dict[str, Any] = {
+        "control": TESTS_CONTROL,
+        "controlStatus": status,
+        "receiptVerdict": verdict,
+    }
+    record["comparison"] = comparison
+    if status == "indeterminate":
+        comparison.update(
+            status="not_comparable", reason=f"{TESTS_CONTROL} is undecided"
+        )
+        return indeterminate_outcome({TESTS_CONTROL: control})
+    if status not in ("pass", "fail"):
+        reason = f"{TESTS_CONTROL} status {status!r} has no receipt counterpart"
+        comparison.update(status="not_comparable", reason=reason)
+        return Outcome("not-comparable", reason)
+    if verdict is None:
+        comparison.update(status="not_comparable", reason=NO_RECEIPT)
+        return Outcome("not-comparable", f"{TESTS_CONTROL} {status}; {NO_RECEIPT}")
+    detail = f"{TESTS_CONTROL} {status}; Analyze receipt verdict {verdict}"
+    if verdict == status:
+        comparison["status"] = "agreement"
+        return Outcome("agreement", detail)
+    comparison["status"] = "disagreement"
+    return Outcome("disagreement", detail)
+
+
 def evaluate_subject(
     slug: str,
     repository: str,
@@ -357,7 +564,11 @@ def evaluate_subject(
     assurance: str,
     harness: str,
     run: Runner,
+    receipts: Mapping[tuple[str, str], Receipt | None] | None = None,
+    projection: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """One subject's record. ``receipts`` and ``projection`` are given only
+    for the full suite."""
     record: dict[str, Any] = {
         "slug": slug,
         "repository": repository,
@@ -366,6 +577,10 @@ def evaluate_subject(
         "comparison": {"status": "not_comparable", "reason": NOT_COMPARABLE},
     }
     try:
+        if projection is not None:
+            record["projection"] = dict(projection)
+        if artifact is None and projection is not None:
+            raise projection_outcome(projection)
         if artifact is None:
             raise Outcome(
                 "missing-evidence", "the plan names the subject; no artifact exists"
@@ -388,6 +603,9 @@ def evaluate_subject(
         record["harness"] = _harness_steps(directory, artifact, harness, run)
         record["admission"] = _admit(directory, artifact, when, assurance, run)
         record.update(_decide(directory, when, assurance, run))
+        if receipts is not None:
+            receipt = receipts.get((repository, revision))
+            raise tests_comparison(record, receipt.verdict if receipt else None)
         if record["verdict"] == "indeterminate":
             raise indeterminate_outcome(record["controls"])
         raise Outcome(
@@ -398,7 +616,9 @@ def evaluate_subject(
     return record
 
 
-def artifacts_by_slug(root: Path, attempt: str) -> tuple[dict[str, Path], set[str]]:
+def artifacts_by_slug(
+    root: Path, attempt: str, prefix: str = ARTIFACT_PREFIX
+) -> tuple[dict[str, Path], set[str]]:
     """This attempt's observation artifacts by slug, and slugs named twice."""
     found: dict[str, Path] = {}
     duplicates: set[str] = set()
@@ -409,11 +629,11 @@ def artifacts_by_slug(root: Path, attempt: str) -> tuple[dict[str, Path], set[st
         name = path.name
         if (
             not path.is_dir()
-            or not name.startswith(ARTIFACT_PREFIX)
+            or not name.startswith(prefix)
             or not name.endswith(suffix)
         ):
             continue
-        slug = name[len(ARTIFACT_PREFIX) : -len(suffix)]
+        slug = name[len(prefix) : -len(suffix)]
         if slug in found:
             duplicates.add(slug)
         found[slug] = path
@@ -428,9 +648,26 @@ def evaluate(
     harness: str,
     output: Path,
     run: Runner = run_tool,
+    source: str = "nightly",
+    receipts: Mapping[tuple[str, str], Receipt | None] | None = None,
+    projector: Projector | None = None,
 ) -> dict[str, Any]:
+    """Evaluate every planned subject. For the full suite, ``artifacts`` is
+    ignored: the observations are projected from ``receipts`` by
+    ``projector`` into ``output/observations`` first."""
+    full = source == "full-suite"
+    if full != (receipts is not None) or full != (projector is not None):
+        raise InputError(
+            "receipts and the SDK are read for, and only for, the full suite"
+        )
     subjects = plan_subjects(matrix)
-    found, duplicates = artifacts_by_slug(artifacts, attempt)
+    projections: dict[str, dict[str, Any]] = {}
+    if receipts is not None and projector is not None:
+        artifacts = output / OBSERVATIONS_DIR
+        projections = project_receipts(
+            subjects, receipts, artifacts, attempt, projector, run
+        )
+    found, duplicates = artifacts_by_slug(artifacts, attempt, SOURCES[source])
     work = output / "subjects"
     records: list[dict[str, Any]] = []
     for slug, (repository, revision) in sorted(subjects.items()):
@@ -450,6 +687,8 @@ def evaluate(
                 assurance,
                 harness,
                 run,
+                receipts,
+                projections.get(slug),
             )  # fmt: skip
         )
     for slug in sorted(set(found) - set(subjects)):
@@ -462,6 +701,7 @@ def evaluate(
         counts[record["category"]] += 1
     result = {
         "schema": SCHEMA,
+        "source": source,
         "attempt": attempt,
         "counts": counts,
         "subjects": records,
@@ -473,11 +713,12 @@ def evaluate(
 
 def summary(result: Mapping[str, Any], sink_result: str) -> str:
     counts = result["counts"]
+    whose = "suite" if result.get("source") == "full-suite" else "sink"
     lines = [
-        "### Shadow evaluation (advisory; never the sink's verdict)",
+        f"### Shadow evaluation (advisory; never the {whose}'s verdict)",
         "",
         "- " + ", ".join(f"{name} {counts[name]}" for name in CATEGORIES),
-        f"- Sink job conclusion (corroboration only, not compared): `{sink_result or 'unknown'}`",
+        f"- {whose.capitalize()} job conclusion (corroboration only, not compared): `{sink_result or 'unknown'}`",
         "",
         "| Subject | Revision | Category | Verdict | Detail |",
         "|---|---|---|---|---|",
@@ -511,7 +752,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--plan", required=True, help="file holding needs.plan.outputs.matrix"
     )
     parser.add_argument(
-        "--artifacts", required=True, help="download-artifact directory"
+        "--artifacts", default="", help="download-artifact directory (sink only)"
     )
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--assurance", required=True)
@@ -519,8 +760,48 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument("--sink-result", default="")
     parser.add_argument("--summary", default="")
+    parser.add_argument("--source", choices=sorted(SOURCES), default="nightly")
+    parser.add_argument(
+        "--receipts", default="", help="this run's Analyze receipts (full suite only)"
+    )
+    parser.add_argument("--run-id", default="", help="this run's id (full suite only)")
+    parser.add_argument(
+        "--project-with", default="", help="the admitted l9-ci (full suite only)"
+    )
+    parser.add_argument(
+        "--configuration-digest", default="", help="sha256 hex (full suite only)"
+    )
     args = parser.parse_args(argv)
     try:
+        receipts = projector = None
+        full_only = (
+            args.receipts,
+            args.run_id,
+            args.project_with,
+            args.configuration_digest,
+        )
+        if args.source == "full-suite":
+            if (
+                not all(full_only)
+                or args.artifacts
+                or not re.fullmatch(r"[1-9]\d*", args.run_id)
+                or not re.fullmatch(r"[0-9a-f]{64}", args.configuration_digest)
+            ):
+                raise InputError(
+                    "the full suite needs --receipts, a numeric --run-id, "
+                    "--project-with and a sha256 --configuration-digest, "
+                    "and reads no --artifacts"
+                )
+            receipts = receipts_by_subject(
+                Path(args.receipts), args.run_id, args.attempt
+            )
+            projector = Projector(
+                args.project_with, args.configuration_digest, args.run_id
+            )
+        elif any(full_only) or not args.artifacts:
+            raise InputError(
+                "the sink reads --artifacts and none of the full suite's arguments"
+            )
         temp = os.environ.get("RUNNER_TEMP", "").strip()
         roots = [Path(temp)] if temp else [Path.cwd()]
         text = confined(args.plan, roots).read_text(encoding="utf-8").strip()
@@ -532,7 +813,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if output.exists():
             shutil.rmtree(output)
         result = evaluate(matrix, Path(args.artifacts), args.attempt, args.assurance,
-                          args.harness, output)  # fmt: skip
+                          args.harness, output, source=args.source,
+                          receipts=receipts, projector=projector)  # fmt: skip
     except (OSError, ValueError, InputError) as error:
         print(f"::error title=Shadow evaluation::input unreadable: {error}")
         return 2
