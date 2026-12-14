@@ -19,7 +19,8 @@ from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 RELEASE_SHA = "02f6c832fa99ea652bdf7292f24a3f946a339405"
-DEFAULT_SHA = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
+# The default, read through the rendered mirror (PIN-1: no other copy).
+DEFAULT_SHA = EXPECTED_SHA
 
 
 class SdkAdmit02f6c83Tests(unittest.TestCase):
@@ -35,7 +36,7 @@ class SdkAdmit02f6c83Tests(unittest.TestCase):
         data = self._load()
         self._entry(data, RELEASE_SHA)
         self.assertEqual(DEFAULT_SHA, data["default"]["revision"])
-        self.assertEqual(DEFAULT_SHA, EXPECTED_SHA)
+        self.assertNotEqual(RELEASE_SHA, DEFAULT_SHA)
 
     def test_release_has_the_default_fields_plus_project_tests(self) -> None:
         data = self._load()
