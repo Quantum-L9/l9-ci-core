@@ -124,6 +124,8 @@ SUBJECT_FILE = "subject.json"
 HARNESS_SUBJECT_FILE = "harness-subject.json"
 #: A plan slug names a directory, so it may hold nothing but these.
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
+#: A full lowercase commit SHA (a plan revision, a receipt's revisions).
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 #: l9-assurance exit codes (``src/l9_assurance/constants.py`` EXIT_CODES).
 DETERMINATE_EXITS = {0: "pass", 10: "conditional", 20: "fail", 30: "indeterminate"}
@@ -202,7 +204,7 @@ def plan_subjects(matrix: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
         slug = str(leg.get("slug") or "")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
             raise InputError(f"plan leg repository is not owner/name: {repository!r}")
-        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        if not FULL_SHA.fullmatch(revision):
             raise InputError(f"plan leg {repository} revision is not a full SHA")
         if not SLUG.fullmatch(slug) or slug in subjects:
             raise InputError(f"plan leg {repository} has no unique slug")
@@ -432,7 +434,7 @@ def _read_receipt(
     ):
         return None
     requested = str(receipt.get("requested_revision") or "")
-    if not re.fullmatch(r"[0-9a-f]{40}", requested):
+    if not FULL_SHA.fullmatch(requested):
         return None
     verdict = receipt.get("verdict")
     result = verdict.get("result") if isinstance(verdict, dict) else None
@@ -442,7 +444,7 @@ def _read_receipt(
         path,
         str(result) if result else None,
         requested,
-        tested if re.fullmatch(r"[0-9a-f]{40}", tested) else None,
+        tested if FULL_SHA.fullmatch(tested) else None,
     )
 
 
