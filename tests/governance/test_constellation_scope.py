@@ -22,6 +22,28 @@ DEFAULTS_ROOT = ACTION_ROOT / "defaults"
 SCOPE_PATH = ACTION_ROOT / "constellation-node-rules.json"
 BASE_POLICY_PATH = ACTION_ROOT / "semgrep-policy.yaml"
 ROUTING_PREFIX = "l9.runtime.sdk.source.l9_ci.rulesets.semgrep.python.l9.routing."
+#: l9-ci-sdk l9_ci/providers/semgrep/provider.py _PACKAGED_RULESET_ID_MARKER:
+#: from l9-ci 2.1.0 the SDK reports a packaged rule's provider_rule_id from
+#: this marker on, whatever checkout path Semgrep prefixed it with.
+PACKAGED_MARKER = "l9_ci.rulesets.semgrep."
+#: The four rules of l9-ci-sdk l9_ci/rulesets/semgrep/python/l9-routing.yml.
+ROUTING_RULES = (
+    "requests-direct-node-dispatch",
+    "httpx-direct-node-dispatch",
+    "hardcoded-peer-node-url",
+    "gateclient-bypass-execute",
+)
+
+
+def reported_id(check_id: str) -> str:
+    """The id l9-ci >= 2.1.0 reports for ``check_id`` (provider.py, mirrored).
+
+    Mirrors ``_normalize_provider_rule_id`` exactly: keep everything from the
+    last packaged-ruleset marker; an id without one is returned unchanged.
+    """
+    index = check_id.rfind(PACKAGED_MARKER)
+    return check_id if index == -1 else check_id[index:]
+
 
 spec = importlib.util.spec_from_file_location("resolve_governance_scope", MODULE_PATH)
 assert spec and spec.loader
@@ -61,9 +83,14 @@ class ConstellationScopeTests(unittest.TestCase):
         assert self.bundled is not None
 
     def test_scope_document_names_exactly_the_sdk_routing_rules(self) -> None:
-        self.assertEqual(4, len(self.rules["rules"]))
-        for rule_id in self.rules["rules"]:
-            self.assertTrue(rule_id.startswith(ROUTING_PREFIX), rule_id)
+        # Each of the four rules under both ids an admitted SDK reports: the
+        # checkout-path check_id (before l9-ci 2.1.0) and the
+        # location-independent provider_rule_id (2.1.0 and later).
+        expected = {ROUTING_PREFIX + name for name in ROUTING_RULES} | {
+            reported_id(ROUTING_PREFIX + name) for name in ROUTING_RULES
+        }
+        self.assertEqual(8, len(expected))
+        self.assertEqual(expected, set(self.rules["rules"]))
         self.assertEqual("node", self.rules["gate_bound"])
         self.assertEqual({"node", "dependency"}, set(self.rules["admitted"]))
         self.assertEqual("disabled", self.rules["mode"])
@@ -121,6 +148,52 @@ class ConstellationScopeTests(unittest.TestCase):
                 {"policy_key": "routing.constellation-node-only", "mode": "disabled"},
                 derived["rules"][rule_id],
             )
+
+    def test_every_packaged_rule_key_carries_the_id_the_sdk_reports(self) -> None:
+        """No Core key for an L9-owned SDK rule may drift from what is reported.
+
+        Regression for l9-ci-sdk#207: the routing rules were keyed only by the
+        checkout-path id, which SDK 2.1.0 stopped reporting, so a non-node's
+        routing findings matched no disabled entry and blocked. Every key in
+        either Core document that names a packaged rule must have its reported
+        form keyed too, with the same classification.
+        """
+        base = json.loads(BASE_POLICY_PATH.read_text(encoding="utf-8"))["rules"]
+        scope = set(self.rules["rules"])
+        for rule_id in sorted(scope):
+            with self.subTest(document="constellation-node-rules", rule=rule_id):
+                self.assertIn(reported_id(rule_id), scope)
+        for rule_id, entry in sorted(base.items()):
+            if PACKAGED_MARKER not in rule_id:
+                continue
+            with self.subTest(document="semgrep-policy", rule=rule_id):
+                self.assertEqual(entry, base.get(reported_id(rule_id)))
+
+    def test_non_node_routing_findings_never_fall_to_the_blocking_default(
+        self,
+    ) -> None:
+        # The SDK classifier matches provider_rule_id exactly
+        # (l9_ci/policy/classifier.py); resolve each id an admitted SDK reports
+        # against the staged non-node policy as it would.
+        scoped = module.scope_policy(self.bundled, "non-node", self.rules)
+        assert scoped is not None
+        derived = json.loads(scoped[1])
+        for name in ROUTING_RULES:
+            for reported in (ROUTING_PREFIX + name, reported_id(ROUTING_PREFIX + name)):
+                with self.subTest(reported=reported):
+                    entry = derived["rules"].get(reported)
+                    mode = entry["mode"] if entry else derived["defaults"]["mode"]
+                    self.assertEqual("disabled", mode)
+
+    def test_a_node_still_blocks_every_routing_rule_under_either_id(self) -> None:
+        node = module.scope_policy(self.bundled, "node", self.rules)
+        assert node is not None
+        policy = json.loads(node[1])
+        for name in ROUTING_RULES:
+            for reported in (ROUTING_PREFIX + name, reported_id(ROUTING_PREFIX + name)):
+                with self.subTest(reported=reported):
+                    self.assertNotIn(reported, policy["rules"])
+                    self.assertEqual("blocking", policy["defaults"]["mode"])
 
     def test_no_policy_stays_no_policy(self) -> None:
         self.assertIsNone(module.scope_policy(None, "non-node", self.rules))
