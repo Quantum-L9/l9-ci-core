@@ -2143,7 +2143,7 @@ def sink_steps(scan: str) -> str:
 #: steps, opened by a ``# --- scanner: <name> ---`` line.
 SCANNERS_JOB = "scanners"
 SCANNER_MARKER = re.compile(
-    r"(?m)^ {6}# --- scanner(?:: (?P<name>[a-z-]+))?[^\n]*---\n"
+    r"(?m)^ {6}# --- scanner(?:: (?P<name>[a-z-]+)| verdicts) ---\n"
 )
 #: The consolidation's guards, in the one form org-ci.yml writes them: a
 #: scanner step runs whatever an earlier scanner concluded. A night runs each
@@ -2152,7 +2152,7 @@ SCANNER_MARKER = re.compile(
 _GUARD_ALONE = "        if: ${{ !cancelled() }}\n"
 _GUARD_FOLDED = "          !cancelled() &&\n"
 _GUARD_WRAPPED = re.compile(
-    r"(?m)^        if: \$\{\{ !cancelled\(\) && \((?P<expr>.+)\) \}\}$"
+    r"(?m)^ {8}if: \$\{\{ !cancelled\(\) && \((?P<expr>.+)\) \}\}$"
 )
 
 
@@ -2357,7 +2357,7 @@ def gitleaks_steps(org_ci: str) -> str:
     head = f"      - name: {GITLEAKS_STEP}\n"
     if not text.startswith(head) or "        id: gitleaks\n" not in text:
         raise SinkError("the gitleaks step no longer starts with its name and id")
-    text = text.replace(head, head + "        if: ${{ !cancelled() }}\n", 1)
+    text = text.replace(head, head + _GUARD_ALONE, 1)
     return (
         "      # --- org-ci.yml's gitleaks check, whole tree, reported (generated) ---\n"
         + text
@@ -2404,11 +2404,7 @@ def hygiene_steps(org_ci: str) -> str:
         head = re.match(r"      - name: [^\n]+\n", text)
         if head is None or "${{ github." in text or "${{ inputs." in text:
             raise SinkError(f"the {job} step cannot be run nightly as written")
-        text = (
-            text[: head.end()]
-            + "        if: ${{ !cancelled() }}\n"
-            + text[head.end() :]
-        )
+        text = text[: head.end()] + _GUARD_ALONE + text[head.end() :]
         out.append(
             f"      # --- org-ci.yml's {job} check, every file (generated) ---\n" + text
         )
@@ -2530,7 +2526,7 @@ def actionlint_steps(org_ci: str) -> str:
         "        if: ${{ !cancelled() && steps.actionlint_scope.outputs.applies == 'true' }}\n",
     )
     scope = "        id: actionlint_scope\n"
-    text = text.replace(scope, "        if: ${{ !cancelled() }}\n" + scope, 1)
+    text = text.replace(scope, _GUARD_ALONE + scope, 1)
     for old, new in ACTIONLINT_NIGHTLY:
         if text.count(old) != 1:
             raise SinkError(f"the actionlint step no longer sets {old.strip()!r} once")
