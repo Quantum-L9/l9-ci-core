@@ -50,6 +50,9 @@ QUALIFIED = "56575065666b833890b1a0930e910fd9cc36ab20"
 OLD = "89c9bc4e5ceafab932c92a2fdca2d3739fccf95f"
 MAIN = "26eefb366afb5391f254a967f65c99c68ade215f"
 
+TEMPLATE = "Quantum-L9/l9-repo-template"
+CALLER = (TEMPLATE, ".github/workflows/binding-schedule.yml")
+
 BINDING = {
     "id": "core",
     "description": "Core release surfaces pinned in the release workflow.",
@@ -389,6 +392,89 @@ class QualifiedRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(core_ref.CoreRefError, "go backward"):
             core_ref.qualified_revision(self.core.as_uri(), current=("e" * 40,))
 
+    def enroll(self, *workflows: str) -> None:
+        """Core's release plane at the next commit lists these template callers."""
+        path = self.core / ".l9" / "release-plane.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.safe_dump(
+                {
+                    "consumer_release_engine": {
+                        "engine_callers": [
+                            {
+                                "repository": TEMPLATE,
+                                "workflow": workflow,
+                                "permitted_surfaces": [
+                                    ".github/workflows/binding-converge.yml"
+                                ],
+                            }
+                            for workflow in workflows
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_an_engine_caller_moves_to_a_revision_that_enrolls_it(self) -> None:
+        self.enroll(CALLER[1])
+        enrolled = self.commit("enroll the caller")
+        self.org_ci(enrolled, enrolled)
+        main = self.commit("pin")
+        self.assertEqual(
+            core_ref.Qualified(enrolled, main),
+            core_ref.qualified_revision(
+                self.core.as_uri(), current=(self.first,), caller=CALLER
+            ),
+        )
+
+    def test_a_revision_that_predates_the_enrollment_is_refused(self) -> None:
+        # MC-A321 downgrade trap: Core qualified 2a461f9a while the change
+        # enrolling the template's callers (#625) landed after it.
+        self.org_ci(self.first, self.first)
+        self.commit("pin the pre-enrollment revision")
+        self.enroll(CALLER[1])
+        self.commit("enroll the caller after the qualified revision")
+        with self.assertRaisesRegex(
+            core_ref.CoreRefError, "engine-caller capability missing.*absent"
+        ):
+            core_ref.qualified_revision(
+                self.core.as_uri(), current=(self.first,), caller=CALLER
+            )
+
+    def test_a_revision_that_enrolls_only_another_caller_is_refused(self) -> None:
+        self.enroll(".github/workflows/release-schedule.yml")
+        enrolled = self.commit("enroll another caller")
+        self.org_ci(enrolled, enrolled)
+        self.commit("pin")
+        with self.assertRaisesRegex(
+            core_ref.CoreRefError, "engine-caller capability missing"
+        ):
+            core_ref.qualified_revision(
+                self.core.as_uri(), current=(self.first,), caller=CALLER
+            )
+
+    def test_an_engine_caller_never_moves_to_a_non_descendant(self) -> None:
+        self.enroll(CALLER[1])
+        enrolled = self.commit("enroll the caller")
+        self.org_ci(enrolled, enrolled)
+        self.commit("pin")
+        (self.core / "LATER").write_text("later\n", encoding="utf-8")
+        ahead = self.commit("the caller already sits past the qualified revision")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "go backward"):
+            core_ref.qualified_revision(
+                self.core.as_uri(), current=(ahead,), caller=CALLER
+            )
+
+    def test_a_consumer_needs_no_enrollment(self) -> None:
+        # The integration channel's consumers (Gate, ...) carry no caller.
+        self.org_ci(self.first, self.first)
+        main = self.commit("pin")
+        self.assertEqual(
+            core_ref.Qualified(self.first, main),
+            core_ref.qualified_revision(self.core.as_uri(), current=(self.first,)),
+        )
+
     def test_a_revision_off_main_qualifies_nothing(self) -> None:
         git(self.core, "switch", "--quiet", "-c", "side")
         (self.core / "SIDE").write_text("side\n", encoding="utf-8")
@@ -582,7 +668,6 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(converge.BLOCKED, verdict.state)
 
 
-TEMPLATE = "Quantum-L9/l9-repo-template"
 #: l9-repo-template's two engine callers at d32f0bde, byte for byte (blobs
 #: 8f809448 and 00d7418a): each pins a Core engine in `uses:` and passes the
 #: same commit as the `core-ref:` input the engine verifies its checkout against.
@@ -637,6 +722,36 @@ class EngineCallerTests(unittest.TestCase):
                 self.assertEqual(
                     (surface,), core_ref.narrowing(TEMPLATE, self.binding(workflow))
                 )
+
+    def test_only_engine_callers_are_classed_as_callers(self) -> None:
+        for workflow in ENGINE_CALLERS:
+            with self.subTest(workflow=workflow):
+                self.assertTrue(
+                    core_ref.engine_caller(TEMPLATE, self.binding(workflow))
+                )
+        self.assertFalse(core_ref.engine_caller(GATE, parse(BINDING).bindings[0]))
+
+    def test_the_engine_asks_for_the_caller_capability_and_consumers_do_not(
+        self,
+    ) -> None:
+        cases = {
+            CALLER[1]: (TEMPLATE, ENGINE_CALLERS[CALLER[1]][0], CALLER),
+            WORKFLOW: (GATE, GATE_BEFORE, None),
+        }
+        for workflow, (consumer, fixture, caller) in cases.items():
+            with self.subTest(workflow=workflow):
+                path = self.work / workflow
+                path.write_bytes(fixture.read_bytes())
+                binding = parse({**BINDING, "file": workflow}, consumer).bindings[0]
+                refusal = core_ref.CoreRefError("engine-caller capability missing")
+                answer = mock.Mock(side_effect=refusal)
+                with mock.patch.object(core_ref, "qualified_revision", answer):
+                    verdict = converge.evaluate(
+                        binding, self.work, None, consumer=consumer
+                    )
+                self.assertEqual(converge.BLOCKED, verdict.state, verdict.detail)
+                self.assertIn("engine-caller capability missing", verdict.detail)
+                self.assertEqual(caller, answer.call_args.kwargs["caller"])
 
     def test_another_template_workflow_is_refused(self) -> None:
         binding = self.binding(".github/workflows/ci.yml")

@@ -47,7 +47,10 @@ from . import remote
 from .model import CORE_REPOSITORY, Binding
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-RELEASE_PLANE = ROOT / ".l9" / "release-plane.yaml"
+#: The release plane's path inside Core: this checkout's, and the one read at a
+#: candidate revision to prove that revision can drive an engine caller.
+RELEASE_PLANE_PATH = ".l9/release-plane.yaml"
+RELEASE_PLANE = ROOT / RELEASE_PLANE_PATH
 QUALIFIED_WORKFLOW = ".github/workflows/org-ci.yml"
 CORE_URL = f"https://github.com/{CORE_REPOSITORY}.git"
 QUALIFIED_BRANCH = "main"
@@ -146,6 +149,77 @@ def narrowing(
     )
 
 
+def _engine_callers(document: Any) -> list[Any]:
+    callers = document["consumer_release_engine"].get("engine_callers", [])
+    if not isinstance(callers, list):
+        raise TypeError("consumer_release_engine.engine_callers is not a list")
+    return callers
+
+
+def _lists_caller(callers: list[Any], consumer: str, workflow: str | None) -> bool:
+    return any(
+        isinstance(entry, dict)
+        and entry.get("repository") == consumer
+        and entry.get("workflow") == workflow
+        for entry in callers
+    )
+
+
+def engine_caller(
+    consumer: str, binding: Binding, plane: pathlib.Path = RELEASE_PLANE
+) -> bool:
+    """Whether ``binding`` is one of Core's own engine callers (not a consumer).
+
+    Called after ``narrowing`` admitted the binding, so the plane is readable.
+    """
+    try:
+        document: Any = yaml.safe_load(plane.read_text(encoding="utf-8"))
+        callers = _engine_callers(document)
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
+        raise CoreRefError(
+            f"{plane} names no readable engine_callers: {error}"
+        ) from error
+    return _lists_caller(callers, consumer, binding.file)
+
+
+def _require_caller_capability(
+    clone: str, revision: str, caller: tuple[str, str]
+) -> None:
+    """Refuse a revision that cannot drive the engine caller it would be pinned to.
+
+    The capability marker is the revision's own release plane: an engine caller
+    moves only to a Core revision whose ``.l9/release-plane.yaml`` already lists
+    it in ``consumer_release_engine.engine_callers``. A revision older than that
+    enrollment (2a461f9a predates it) would pin the factory to an engine that
+    does not know its caller, a downgrade, so it is refused by name. Nothing is
+    hard-coded: the marker is read at the candidate revision every run.
+    """
+    consumer, workflow = caller
+    reason = (
+        f"engine-caller capability missing: Core {revision[:12]} "
+        f"{RELEASE_PLANE_PATH} does not list {consumer} {workflow} in "
+        "consumer_release_engine.engine_callers, so pinning the caller there "
+        "would downgrade it below the engine that enrolled it; nothing is "
+        "proposed until Core qualifies a revision that carries the enrollment"
+    )
+    shown = remote._git(["show", f"{revision}:{RELEASE_PLANE_PATH}"], None, cwd=clone)
+    if shown.returncode != 0:
+        raise CoreRefError(f"{reason} (the file is absent there)")
+    try:
+        callers = _engine_callers(yaml.safe_load(shown.stdout))
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as error:
+        raise CoreRefError(f"{reason} (unreadable there: {error})") from error
+    if not _lists_caller(callers, consumer, workflow):
+        raise CoreRefError(reason)
+
+
 def _git(arguments: list[str], cwd: str | None = None) -> str:
     result = remote._git(arguments, None, cwd=cwd)
     if result.returncode != 0:
@@ -157,7 +231,9 @@ def _git(arguments: list[str], cwd: str | None = None) -> str:
 
 
 def qualified_revision(
-    core_url: str = CORE_URL, current: tuple[str, ...] = ()
+    core_url: str = CORE_URL,
+    current: tuple[str, ...] = (),
+    caller: tuple[str, str] | None = None,
 ) -> Qualified:
     """The single full SHA every Core pin in Core main's org-ci.yml names.
 
@@ -171,6 +247,12 @@ def qualified_revision(
     binding-converge.yml at d9f453bc while Core qualified 56575065, which
     lacks the `event` input the caller passes), and moving it back would break
     the interface it already uses, so that blocks.
+
+    ``caller`` is (repository, workflow) when the binding is one of Core's own
+    engine callers. The revision must then also carry the engine-caller
+    capability (``_require_caller_capability``): being a descendant of the
+    caller's pin is necessary but not enough, because the qualified revision
+    can trail the engine change that enrolled the caller.
     """
     scratch = tempfile.mkdtemp(prefix="l9-core-qualified-")
     try:
@@ -236,6 +318,8 @@ def qualified_revision(
                     "would go backward (or the pin is unknown), so nothing is "
                     "proposed until Core qualifies a revision at or past it"
                 )
+        if caller is not None:
+            _require_caller_capability(clone, revision, caller)
         return Qualified(revision=revision, main=main)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

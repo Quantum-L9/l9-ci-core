@@ -141,6 +141,16 @@ bindings:
   or an unreachable Core block the binding. The engine never falls back to a
   channel head or to `main` itself. Consumers still select nothing
   (`production.consumer.core_revision_selection_allowed: false`).
+- **Never a downgrade.** Every pin a workflow carries must be the qualified
+  revision or an ancestor of it (`git merge-base --is-ancestor current
+  target`); a pin that sits ahead of it, or is unknown, blocks ("would go
+  backward"). An engine caller also needs the engine-caller capability: the
+  qualified revision's own `.l9/release-plane.yaml` must list that (repository,
+  workflow) in `consumer_release_engine.engine_callers`. The marker is read at
+  the candidate revision on every run, never hard-coded, so a qualified
+  revision that predates the enrollment (2a461f9a predates #625) blocks
+  ("engine-caller capability missing") until Core qualifies one that carries it
+  (MC-A321).
 - **One SHA per file, one file per proposal.** Every Core pin in the workflow
   moves to that SHA (`tools/advance_core_action_pins.py` `rewrite`, which
   matches Core actions and Core reusable workflows). Every other byte stays as
