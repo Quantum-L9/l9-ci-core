@@ -561,6 +561,145 @@ class ExecutableScopeTests(unittest.TestCase):
         self.assertIn("pytest configuration is unreadable", str(decision["reason"]))
 
 
+#: Cursor-Governance's shape (CG #2136, run 49613242805): the root conftest
+#: evicts Program Execution with a literal ``collect_ignore``, and a test there
+#: imports a package (``autonomy``) that shadows another under root collection.
+#: Core selected it anyway, and pytest reported "1 selected test(s) not
+#: collected" after an ImportError. pytest joins each entry to the conftest's
+#: directory and skips that exact path (a directory is not recursed into), as
+#: for ``--ignore``; ``collect_ignore_glob`` is fnmatched like
+#: ``--ignore-glob`` (_pytest/main.py pytest_ignore_collect).
+EVICTED = "environment/program-execution/peer_execution/autonomy/tests/test_cli.py"
+CG_CONFTEST = (
+    "import pathlib\n\n"
+    "collect_ignore = [\n"
+    '    "environment/program-execution/peer_execution",\n'
+    "    # comment lines inside the literal are fine\n"
+    '    "environment/program-execution",\n'
+    '    "skills/l9-plan/scripts/self_test.py",\n'
+    "]\n"
+)
+CG_SHAPE = {
+    EVICTED: "from pkg.core import value\n\n"
+    "CAMPAIGN = 'campaign.json'\n\n"
+    "def test_cli():\n    assert value() == 1\n",
+    "skills/l9-plan/scripts/self_test.py": "from pkg.core import value\n\n"
+    "def test_self():\n    assert value() == 1\n",
+}
+
+
+class CollectIgnoreTests(unittest.TestCase):
+    """The root ``conftest.py``'s literal ``collect_ignore`` and
+    ``collect_ignore_glob`` exclude candidates as pytest does (CICV MC-A232)."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "consumer"
+        self.root.mkdir()
+        self.repo = ScopeRepository(self.root)
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def configure(self, conftest: str, files: dict[str, str | None]) -> None:
+        self.repo.write({"conftest.py": conftest, **files})
+        self.repo.base = self.repo.commit("configure collection")
+
+    def decide(self) -> dict[str, object]:
+        return self.repo.change(CORE_CHANGE)
+
+    def excluded(self, decision: dict[str, object]) -> dict[str, str]:
+        rows = decision["excluded"]
+        assert isinstance(rows, list)
+        return {row["path"]: row["reason"] for row in rows}
+
+    def test_the_cursor_governance_eviction_is_honoured(self) -> None:
+        self.configure(CG_CONFTEST, CG_SHAPE)
+        decision = self.decide()
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertNotIn(EVICTED, decision["selected"])
+        self.assertNotIn(EVICTED, decision["ignored"])
+        self.assertEqual(
+            {
+                EVICTED: "collect_ignore environment/program-execution/"
+                "peer_execution (conftest.py)",
+                "skills/l9-plan/scripts/self_test.py": "collect_ignore "
+                "skills/l9-plan/scripts/self_test.py (conftest.py)",
+            },
+            self.excluded(decision),
+        )
+        argsfile = Path(str(decision["argsfile"])).read_text(encoding="utf-8")
+        self.assertNotIn(EVICTED, argsfile)
+        discovery = decision["discovery"]
+        assert isinstance(discovery, dict)
+        self.assertEqual(
+            [
+                "environment/program-execution/peer_execution",
+                "environment/program-execution",
+                "skills/l9-plan/scripts/self_test.py",
+            ],
+            discovery["collect_ignore"],
+        )
+
+    def test_collect_ignore_glob_is_honoured(self) -> None:
+        self.configure(
+            'collect_ignore_glob = ["legacy/*"]\n',
+            {
+                "legacy/test_legacy.py": "from pkg.core import value\n\n"
+                "def test_legacy():\n    assert value() == 1\n"
+            },
+        )
+        decision = self.decide()
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(
+            {"legacy/test_legacy.py": "collect_ignore_glob legacy/* (conftest.py)"},
+            self.excluded(decision),
+        )
+
+    def test_an_annotated_tuple_is_a_literal(self) -> None:
+        self.configure(
+            'collect_ignore: tuple[str, ...] = ("environment/program-execution",)\n',
+            CG_SHAPE,
+        )
+        decision = self.decide()
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertNotIn(EVICTED, decision["selected"])
+
+    def test_a_non_literal_list_runs_the_full_suite(self) -> None:
+        for name, conftest in {
+            "append": CG_CONFTEST + 'collect_ignore.append("tests")\n',
+            "augmented": CG_CONFTEST + 'collect_ignore += ["tests"]\n',
+            "comprehension": 'collect_ignore = [p for p in ("a", "b")]\n',
+            "rebound": CG_CONFTEST + 'collect_ignore = ["tests"]\n',
+            "call": "collect_ignore = list(('a',))\n",
+            "not strings": "collect_ignore = [1]\n",
+            "in a function": "def hook():\n    collect_ignore = ['a']\n",
+            "deleted": CG_CONFTEST + "del collect_ignore\n",
+            "glob read": 'collect_ignore_glob = ["a/*"]\nX = collect_ignore_glob\n',
+        }.items():
+            with self.subTest(name):
+                # A fresh consumer per case: the same change twice is no change.
+                self.root = Path(self.directory.name) / name.replace(" ", "-")
+                self.root.mkdir()
+                self.repo = ScopeRepository(self.root)
+                self.configure(conftest, CG_SHAPE)
+                decision = self.decide()
+                self.assertEqual("full", decision["mode"])
+                self.assertIn("conftest.py", str(decision["reason"]))
+
+    def test_an_unparsable_root_conftest_runs_the_full_suite(self) -> None:
+        self.configure("collect_ignore = [\n", CG_SHAPE)
+        decision = self.decide()
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("conftest.py is unreadable", str(decision["reason"]))
+
+    def test_a_conftest_without_the_lists_changes_nothing(self) -> None:
+        self.configure("import pytest\n", CG_SHAPE)
+        decision = self.decide()
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertIn(EVICTED, decision["selected"])
+
+
 # --- the full phase fits the required Analyze job (CI-SCOPE-TIMEOUT) ----------
 #
 # An unscoped test phase runs without a phase budget (``run_test_phase``:

@@ -79,7 +79,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -351,6 +351,8 @@ class Discovery(NamedTuple):
     norecursedirs: tuple[str, ...]
     ignore: tuple[str, ...]
     ignore_glob: tuple[str, ...]
+    collect_ignore: tuple[str, ...] = ()
+    collect_ignore_glob: tuple[str, ...] = ()
 
     def exclusion(self, path: str) -> str | None:
         """Why pytest's recursion would not collect ``path``, or ``None``.
@@ -361,12 +363,31 @@ class Discovery(NamedTuple):
 
         if not any(_fnmatch_ex(pattern, path) for pattern in self.python_files):
             return ""
-        for ignored in self.ignore:
-            if ignored == "." or path == ignored or path.startswith(f"{ignored}/"):
-                return f"--ignore={ignored}"
-        for glob in self.ignore_glob:
-            if fnmatch.fnmatchcase(path, glob):
-                return f"--ignore-glob={glob}"
+        return self._ignored(path) or self._not_recursed(path)
+
+    def _ignored(self, path: str) -> str | None:
+        """The first ignore rule that removes ``path``: ``addopts`` first,
+        then the root conftest's lists, each as pytest matches it."""
+
+        rules: tuple[tuple[tuple[str, ...], Callable[[str, str], bool], str], ...] = (
+            (self.ignore, _under, "--ignore={}"),
+            (self.ignore_glob, fnmatch.fnmatchcase, "--ignore-glob={}"),
+            (self.collect_ignore, _under, f"collect_ignore {{}} ({ROOT_CONFTEST})"),
+            (
+                self.collect_ignore_glob,
+                fnmatch.fnmatchcase,
+                f"collect_ignore_glob {{}} ({ROOT_CONFTEST})",
+            ),
+        )
+        for entries, matches, reason in rules:
+            for entry in entries:
+                if matches(path, entry):
+                    return reason.format(entry)
+        return None
+
+    def _not_recursed(self, path: str) -> str | None:
+        """The outermost directory of ``path`` that ``norecursedirs`` skips."""
+
         parents = PurePosixPath(path).parents
         for directory in reversed(
             [p.as_posix() for p in parents if p.as_posix() != "."]
@@ -383,7 +404,101 @@ class Discovery(NamedTuple):
             "norecursedirs": list(self.norecursedirs),
             "ignore": list(self.ignore),
             "ignore_glob": list(self.ignore_glob),
+            "collect_ignore": list(self.collect_ignore),
+            "collect_ignore_glob": list(self.collect_ignore_glob),
         }
+
+
+def _under(path: str, ignored: str) -> bool:
+    """pytest ignores a path equal to an ignored one or inside it."""
+
+    return ignored == "." or path == ignored or path.startswith(f"{ignored}/")
+
+
+#: The conftest whose ``collect_ignore`` lists are read: the rootdir's.
+ROOT_CONFTEST = "conftest.py"
+_COLLECT_IGNORE_NAMES = ("collect_ignore", "collect_ignore_glob")
+
+
+def read_collect_ignore(tree: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The root ``conftest.py``'s ``collect_ignore`` and ``collect_ignore_glob``.
+
+    pytest reads both from a conftest module and skips a path equal to, or
+    (for the glob) matching, an entry joined to that conftest's directory:
+    the same effect as ``--ignore`` and ``--ignore-glob``. They are read
+    statically: the file is parsed with ``ast`` and never imported or run. Each
+    name must be bound exactly once, at module level, to a literal list or
+    tuple of strings, and used nowhere else in the file. Anything else (an
+    ``append``, a comprehension, a second assignment, a ``del``) raises, so the
+    scope fails closed to the full suite rather than guessing what pytest will
+    collect. Only the rootdir's conftest is read; a nested conftest's lists are
+    not modelled, and a file they evict would fail the phase loudly ("selected
+    test(s) not collected"), never pass it silently.
+    """
+
+    if ROOT_CONFTEST not in tree.files:
+        return (), ()
+    module = _parse_root_conftest(tree)
+    values: dict[str, tuple[str, ...]] = {}
+    for statement in module.body:
+        binding = _collect_ignore_binding(statement)
+        if binding is None:
+            continue
+        name, value = binding
+        if name in values:
+            raise ScopeError(f"{ROOT_CONFTEST} binds {name} more than once")
+        values[name] = _literal_paths(name, value)
+    for name in _COLLECT_IGNORE_NAMES:
+        if _name_uses(module, name) != (1 if name in values else 0):
+            raise ScopeError(
+                f"{ROOT_CONFTEST} uses {name} beyond one literal assignment"
+            )
+    return values.get("collect_ignore", ()), values.get("collect_ignore_glob", ())
+
+
+def _parse_root_conftest(tree: Any) -> ast.Module:
+    try:
+        source = tree.read(ROOT_CONFTEST)
+        return ast.parse(source, filename=ROOT_CONFTEST)
+    except (_EXPECTED_TESTS.DerivationError, SyntaxError, ValueError) as error:
+        raise ScopeError(f"{ROOT_CONFTEST} is unreadable: {error}") from None
+
+
+def _collect_ignore_binding(statement: ast.stmt) -> tuple[str, ast.expr] | None:
+    """``(name, value)`` when ``statement`` binds one of the two lists alone."""
+
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        target, value = statement.targets[0], statement.value
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        target, value = statement.target, statement.value
+    else:
+        return None
+    if isinstance(target, ast.Name) and target.id in _COLLECT_IGNORE_NAMES:
+        return target.id, value
+    return None
+
+
+def _literal_paths(name: str, value: ast.expr) -> tuple[str, ...]:
+    """A literal list or tuple of strings as repository paths; else raise."""
+
+    try:
+        literal = ast.literal_eval(value)
+    except ValueError:
+        literal = None
+    if not isinstance(literal, (list, tuple)) or not all(
+        isinstance(entry, str) for entry in literal
+    ):
+        raise ScopeError(
+            f"{ROOT_CONFTEST} sets {name} to something other than a literal "
+            "list of strings"
+        )
+    return tuple(_repository_path(entry) for entry in literal)
+
+
+def _name_uses(module: ast.Module, name: str) -> int:
+    return sum(
+        1 for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == name
+    )
 
 
 def read_discovery(workspace: Path, revision: str) -> Discovery:
@@ -403,6 +518,7 @@ def read_discovery(workspace: Path, revision: str) -> Discovery:
     if "norecursedirs" in options:
         norecursedirs = _option_words(options["norecursedirs"], "norecursedirs")
     tokens = _addopts_tokens(options.get("addopts", ""))
+    collect_ignore, collect_ignore_glob = read_collect_ignore(tree)
     return Discovery(
         config=config,
         python_files=tuple(python_files),
@@ -413,6 +529,8 @@ def read_discovery(workspace: Path, revision: str) -> Discovery:
         ignore_glob=tuple(
             _repository_path(value) for value in _option_values(tokens, "--ignore-glob")
         ),
+        collect_ignore=collect_ignore,
+        collect_ignore_glob=collect_ignore_glob,
     )
 
 
