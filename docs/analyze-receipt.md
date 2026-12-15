@@ -213,6 +213,17 @@ reported process, and runs the consumer's own `sitecustomize` after its own.
 A unittest runner other than `TextTestRunner`, or an interpreter started with
 `-I`/`-S`, writes no line, and its phase stays `complete: "unknown"`.
 
+A test file run directly as a script, which `unittest.main()` runs through the
+same `TextTestRunner`, writes the same line (CICV-M116). The file must be named
+as pytest names test files (`test_*.py` or `*_test.py`), and the interpreter's
+own command line must run it as its script (`python -B scripts/tests/test_x.py
+-v`, not `-c` or `-m`). Each such process is one session whose rootdir is its
+working directory, so a suite that runs every test file in a fresh process from
+a subdirectory (Cursor-Governance's controller suite, `cd
+…/program-execution-controller-template && python -B scripts/tests/test_*.py`)
+is counted, where before every test it ran read as not collected. A script with
+any other name records nothing.
+
 ## Activation
 
 - **The receipt steps:** live wherever `org-ci.yml` runs at this revision.
