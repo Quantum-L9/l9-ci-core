@@ -4,7 +4,10 @@
 process of a reported phase (this directory is on ``PYTHONPATH`` there, as
 for the pytest plugin). It does nothing unless the process runs
 ``python -m unittest`` (directly or under ``python -m coverage run -m
-unittest``) and ``L9_ANALYZE_REPORT`` names the phase's session file. Then it
+unittest``), or runs a test file directly as a script (``python -B
+scripts/tests/test_x.py``, which ``unittest.main()`` runs through the same
+runner; the file is named as pytest names test files, ``test_*.py`` or
+``*_test.py``), and ``L9_ANALYZE_REPORT`` names the phase's session file. Then it
 wraps ``unittest.TextTestRunner.run`` and appends one line per run, the same
 ``l9.analyze-pytest-session/v2`` line the pytest plugin writes, so the
 receipt can prove a unittest test phase complete or incomplete exactly as it
@@ -26,6 +29,7 @@ plugin).
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import sys
@@ -44,6 +48,49 @@ def runs_unittest(argv: list[str]) -> bool:
     return any(flag == "-m" and module == "unittest" for flag, module in pairs) or (
         "-munittest" in argv
     )
+
+
+#: pytest's default ``python_files``: a script with one of these names is a test
+#: file, so a run of it is a test run whatever runner its ``__main__`` uses.
+TEST_SCRIPT_NAMES = ("test_*.py", "*_test.py")
+#: Interpreter options whose value is the next argument.
+_VALUED_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+
+
+def _script(argv: list[str]) -> str | None:
+    """The script the interpreter's command line runs, or ``None`` when it runs
+    a command (``-c``), a module (``-m``) or standard input instead."""
+
+    args = iter(argv[1:])
+    for arg in args:
+        if arg == "--":
+            return next(args, None)
+        if arg == "-" or not arg.startswith("-"):
+            return None if arg == "-" else arg
+        if arg in _VALUED_OPTIONS:
+            next(args, None)
+            continue
+        if arg.startswith("--"):
+            continue
+        letters = arg[1:]
+        for index, letter in enumerate(letters):
+            if letter in "cm":
+                return None
+            if letter in "WX":
+                if index == len(letters) - 1:
+                    next(args, None)
+                break
+    return None
+
+
+def runs_test_script(argv: list[str]) -> bool:
+    """Whether the interpreter's own command line runs a test file as a script."""
+
+    script = _script(argv)
+    if not script:
+        return False
+    name = os.path.basename(script)
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in TEST_SCRIPT_NAMES)
 
 
 def _cases(test: Any) -> list[Any]:
@@ -210,7 +257,7 @@ def install(argv: list[str] | None = None) -> bool:
 
     path = os.environ.get(REPORT_ENV, "").strip()
     command = list(getattr(sys, "orig_argv", []) if argv is None else argv)
-    if not path or not runs_unittest(command):
+    if not path or not (runs_unittest(command) or runs_test_script(command)):
         return False
     owner = os.environ.get(OWNER_ENV, "").strip()
     if owner and owner != str(os.getpid()):
