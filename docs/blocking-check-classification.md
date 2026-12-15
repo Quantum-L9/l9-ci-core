@@ -56,6 +56,7 @@ Classes:
 | Save apt package archives | PLUMBING | |
 | Write central CI summary | PLUMBING | |
 | Report toolchain alignment drift (advisory) | HOUSEKEEPING | One `::warning` per drifting declaration and a summary line; runs with `always()` and has no failing exit (#302) |
+| Upload the phase durations | PLUMBING | Uploads `phase-durations.json` (`l9.core-phase-durations/v1`, CICV-M62 A-1), the durations repository verification measured, as its own artifact beside the receipt; runs with `always()` and finds no file without failing (telemetry, never a gate; absent when no phase ran) |
 | Write the Analyze receipt | PLUMBING | Records the run (CORE-RECEIPT, #447, docs/analyze-receipt.md); runs with `always()`, writes a receipt in every case (counts `unknown` with a reason when there is no structured report) and fails only when Core at `github.workflow_sha` cannot be fetched, as the expense judge would |
 | Upload the Analyze receipt | PLUMBING | Uploads that receipt with `always()`; a receipt that cannot be uploaded fails the job (fail closed) |
 | Confirm the Analyze receipt artifact | PLUMBING | Runs with `always()`; fails the job when the upload named no artifact, so a run without its receipt never ends green (fail closed) |

@@ -2805,6 +2805,21 @@ jobs:
               print(line)
           PY
 
+      # CICV-M62 A-1: the per-phase durations run-repository-verification
+      # measured, as their own artifact beside the receipt (never inside it;
+      # the receipt's schema is unchanged). Named like the receipt, one per job
+      # and attempt. Telemetry, not a gate: no file means no phase ran (no V2
+      # contract), or the pinned action predates the record.
+      - id: durations_upload
+        name: Upload the phase durations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-core-phase-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.runtime.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-phase-durations/
+          if-no-files-found: ignore
+          retention-days: 90
+
       # CORE-RECEIPT (l9-ci-core#447, docs/analyze-receipt.md): one immutable,
       # machine-readable receipt per Analyze job, so a run is bound to the
       # revision, suite and counts it tested without its log. It runs last and

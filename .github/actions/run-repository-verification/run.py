@@ -816,6 +816,7 @@ def record_phase_duration(
 ) -> None:
     """Print a budgeted phase's measured duration and add it to the summary."""
 
+    PHASE_DURATIONS.budget(phase, budget, exceeded=exceeded)
     command = " ".join(argv)
     outcome = " (exceeded)" if exceeded else ""
     print(
@@ -839,6 +840,7 @@ def record_invoked_phase_duration(phase: str, argv: list[str], elapsed: float) -
     change ``pr_test_budget_seconds`` and it is not a latency saving.
     """
 
+    PHASE_DURATIONS.add(phase, argv, elapsed)
     command = " ".join(argv)
     print(f"phase {phase} took {elapsed:.1f} s", flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
@@ -848,6 +850,67 @@ def record_invoked_phase_duration(phase: str, argv: list[str], elapsed: float) -
     if summary and Path(summary).exists():
         with Path(summary).open("a", encoding="utf-8") as stream:
             stream.write(f"- phase {phase}: `{command}` took {elapsed:.1f} s\n")
+
+
+# CICV-M62 A-1: the per-phase durations above, kept as their own JSON file
+# beside the Analyze receipt (org-ci.yml uploads it as a sibling artifact),
+# never inside the receipt: the receipt's schema and attachments are unchanged.
+# One entry per invoked phase, in the order the phases ran, written as each
+# finishes, so a failed or timed-out phase keeps its duration. Seconds are
+# monotonic wall time, as the log line prints them.
+PHASE_DURATIONS_DIR = "l9-phase-durations"
+PHASE_DURATIONS_FILE = "phase-durations.json"
+PHASE_DURATIONS_SCHEMA = "l9.core-phase-durations/v1"
+
+
+class PhaseDurations:
+    """The invoked phases' measured durations, in RUNNER_TEMP."""
+
+    def __init__(self) -> None:
+        self.phases: list[dict[str, object]] = []
+        self._pending: dict[str, dict[str, object]] = {}
+
+    @staticmethod
+    def path() -> Path | None:
+        temp = os.environ.get("RUNNER_TEMP", "").strip()
+        return Path(temp, PHASE_DURATIONS_DIR, PHASE_DURATIONS_FILE) if temp else None
+
+    def reset(self) -> None:
+        """Start each verification with no durations."""
+        self.phases = []
+        self._pending = {}
+        path = self.path()
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+    def add(self, phase: str, argv: list[str], elapsed: float) -> None:
+        entry: dict[str, object] = {
+            "phase": phase,
+            "command": " ".join(argv),
+            "seconds": round(elapsed, 1),
+        }
+        entry.update(self._pending.pop(phase, {}))
+        self.phases.append(entry)
+        self.write()
+
+    def budget(self, phase: str, budget: int, *, exceeded: bool) -> None:
+        """The budget of the phase the next :meth:`add` records."""
+        self._pending[phase] = {"budget_seconds": budget, "exceeded": exceeded}
+
+    def write(self) -> None:
+        path = self.path()
+        if path is None:
+            return
+        document = {"schema": PHASE_DURATIONS_SCHEMA, "phases": self.phases}
+        with contextlib.suppress(OSError):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(document, sort_keys=True) + "\n", encoding="utf-8"
+            )
+
+
+PHASE_DURATIONS = PhaseDurations()
 
 
 def clear_failure_sidecar() -> None:
@@ -2072,6 +2135,7 @@ def main() -> int:
         return prefetch_composer(workspace, composer)
     os.environ.pop(READ_TOKEN_ENV, None)
     reset_analyze_report()
+    PHASE_DURATIONS.reset()
     workspace = Path(os.environ.get("L9_REPOSITORY_WORKSPACE", ".")).resolve()
     contract = workspace / CONTRACT_PATH
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
