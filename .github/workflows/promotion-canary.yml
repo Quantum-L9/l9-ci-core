@@ -2814,7 +2814,8 @@ jobs:
       # the receipt's schema is unchanged). Named like the receipt, one per job
       # and attempt. Telemetry, not a gate: no file means no phase ran (no V2
       # contract), or the pinned action predates the record.
-      - id: durations_upload
+      - &c7d49e7955147
+        id: durations_upload
         name: Upload the phase durations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -4685,6 +4686,13 @@ jobs:
       # the job. align.py decides what drift is (the report's own status).
       - *c5473c62c8ea6
 
+      # CICV-M62 A-1: the per-phase durations run-repository-verification
+      # measured, as their own artifact beside the receipt (never inside it;
+      # the receipt's schema is unchanged). Named like the receipt, one per job
+      # and attempt. Telemetry, not a gate: no file means no phase ran (no V2
+      # contract), or the pinned action predates the record.
+      - *c7d49e7955147
+
       # CORE-RECEIPT (l9-ci-core#447, docs/analyze-receipt.md): one immutable,
       # machine-readable receipt per Analyze job, so a run is bound to the
       # revision, suite and counts it tested without its log. It runs last and
@@ -4710,7 +4718,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 1f9b54571724701a4765721c4b02663c1e4a3f2c8924f4b9a8a2870ef7fe1ac4
+          DIGEST: 3aa5f9fe46239deacd3e4c1d1610fea67443fce1ac428ca8977163f889bd04e9
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5005,7 +5013,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 1f9b54571724701a4765721c4b02663c1e4a3f2c8924f4b9a8a2870ef7fe1ac4
+          DIGEST: 3aa5f9fe46239deacd3e4c1d1610fea67443fce1ac428ca8977163f889bd04e9
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5105,8 +5113,10 @@ jobs:
     # decides itself). It is the only gate: a leg is red exactly when its own
     # org-ci run is red, and the verdict judges that against the base pins. A
     # leg job that was cancelled or did not run when planned is incomplete
-    # and blocks. A superseded run's verdict fails; the newer run's verdict,
-    # which always follows, is the check that counts.
+    # and blocks. One exception (CICV-M128): on a pull request whose head has
+    # since moved, legs cancelled by the newer push's concurrency group are
+    # superseded, not failed; the newer run's verdict is the check that counts.
+    # The head is read over git (refs/pull/<n>/head), never guessed.
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -5142,6 +5152,11 @@ jobs:
           L9_CANARY_SCAN_RESULT: ${{ needs.scan.result }}
           L9_CANARY_SCANBASE_RESULT: ${{ needs.scanbase.result }}
           L9_CANARY_ADMITTED_RESULT: ${{ needs.admitted.result }}
+          L9_CANARY_EVENT: ${{ github.event_name }}
+          L9_CANARY_REPOSITORY: ${{ github.repository }}
+          L9_CANARY_PULL: ${{ github.event.pull_request.number }}
+          L9_CANARY_RUN_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          L9_CANARY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 -I tools/promotion_canary.py verdict
