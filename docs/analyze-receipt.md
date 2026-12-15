@@ -137,6 +137,16 @@ compares what the test phase collected with a set the run cannot narrow.
 - **Scope (v4, CCVC L3):** the scope's selection is the test set. A scoped run
   is held to the files the scope selected (`selected_paths`); a run the scope
   skipped (`none`) selected nothing and expects nothing.
+- **An authoritative empty selection (#575, CICV-M34 A-d):** when the scope
+  tool authoritatively selected no test (`selected_suite.action: none`,
+  `selection: authoritative`), the runner skips the test phase and records it
+  truthfully as `not_run`. The receipt keeps that status and records known
+  zero counts (`executed: 0`), completeness `complete_scoped` with nothing
+  expected, every obligation satisfied (`tests_passed`: "authoritative empty
+  selection: no test was selected and none ran") and verdict `pass`. This is
+  receipt v4's existing shape, so no schema changes. It needs a successful
+  job; a `none` with no authoritative selection, a cancelled or failed job,
+  and a test phase never reached keep unknown counts and are never `pass`.
 - **Collected:** the test phase's `items`, with a parametrized item counted as
   its test.
 - **Several session rootdirs (CICV-M34 A-b):** a phase may run pytest
