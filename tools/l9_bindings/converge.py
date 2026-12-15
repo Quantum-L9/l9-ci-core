@@ -365,8 +365,13 @@ class _Start:
 
 def _start(workspace: pathlib.Path) -> _Start:
     commit = _git(workspace, "rev-parse", "--verify", "HEAD")
+    # Whether the tree is dirty is whether git reports anything at all. The
+    # summary keeps git's own status lines whole: ``_git`` strips the output,
+    # which eats the leading space of a first `` M x`` line, so slicing a
+    # fixed prefix off it could leave an empty summary and read a dirty tree
+    # as clean (and ``--discard-changes`` would then destroy that change).
     status = _git(workspace, "status", "--porcelain")
-    dirty = ", ".join(line[3:] for line in status.splitlines()[:5])
+    dirty = "; ".join(line.strip() for line in status.splitlines()[:5])
     return _Start(commit, dirty)
 
 
