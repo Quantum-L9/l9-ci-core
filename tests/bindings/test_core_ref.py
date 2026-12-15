@@ -216,21 +216,25 @@ class NarrowingTests(unittest.TestCase):
         )
 
     def test_an_unlisted_consumer_is_refused(self) -> None:
+        binding = self.binding()
         with self.assertRaisesRegex(core_ref.CoreRefError, "not a listed consumer"):
-            core_ref.narrowing("Quantum-L9/Cursor-Governance", self.binding())
+            core_ref.narrowing("Quantum-L9/Cursor-Governance", binding)
 
     def test_another_workflow_of_a_listed_consumer_is_refused(self) -> None:
+        binding = self.binding(file=".github/workflows/ci.yml")
         with self.assertRaisesRegex(core_ref.CoreRefError, "only in"):
-            core_ref.narrowing(GATE, self.binding(file=".github/workflows/ci.yml"))
+            core_ref.narrowing(GATE, binding)
 
     def test_another_channel_is_refused(self) -> None:
+        binding = self.binding(channel="v3")
         with self.assertRaisesRegex(core_ref.CoreRefError, "integration channel"):
-            core_ref.narrowing(GATE, self.binding(channel="v3"))
+            core_ref.narrowing(GATE, binding)
 
     def test_an_unreadable_release_plane_fails_closed(self) -> None:
         missing = pathlib.Path(tempfile.mkdtemp()) / "absent.yaml"
+        binding = self.binding()
         with self.assertRaises(core_ref.CoreRefError):
-            core_ref.narrowing(GATE, self.binding(), missing)
+            core_ref.narrowing(GATE, binding, missing)
 
     def test_core_revision_selection_stays_forbidden_to_consumers(self) -> None:
         plane = yaml.safe_load(
@@ -371,8 +375,9 @@ class QualifiedRevisionTests(unittest.TestCase):
             self.qualify()
 
     def test_an_unreachable_core_qualifies_nothing(self) -> None:
+        absent = (self.base / "absent").as_uri()
         with self.assertRaisesRegex(core_ref.CoreRefError, "git clone"):
-            core_ref.qualified_revision((self.base / "absent").as_uri())
+            core_ref.qualified_revision(absent)
 
 
 class ConvergeTests(unittest.TestCase):
