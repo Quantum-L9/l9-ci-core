@@ -54,6 +54,21 @@ updates:
     ignore:
       - dependency-name: "Quantum-L9/l9-ci-core*"
       - dependency-name: "Quantum-L9/l9-ci-sdk*"
+    # Workflows whose pins are bound to another file. Editing them in place
+    # breaks the binding (#387, #451), so a bump here goes through the source:
+    # - nightly-sink.yml: generated from central-semgrep.yml by
+    #   `python3 tools/nightly_sink.py render`.
+    # - promotion-canary.yml: generated from org-ci.yml and central-semgrep.yml
+    #   by `python3 tools/promotion_canary.py render`.
+    # - self-sonar.yml: its scanner pins must equal
+    #   .github/actions/run-sonar/action.yml
+    #   (tests/actions/test_run_sonar.py), so both move together.
+    # Paths are relative to the `directories` entry above (Dependabot options
+    # reference, `exclude-paths`).
+    exclude-paths:
+      - ".github/workflows/nightly-sink.yml"
+      - ".github/workflows/promotion-canary.yml"
+      - ".github/workflows/self-sonar.yml"
     groups:
       github-actions-minor-patch:
         patterns: ["*"]
