@@ -34,7 +34,9 @@ results here:
     excluded from the count, by repository, provider, rule, path and
     fingerprint; an expired entry stops excluding its finding, so the count
     rises. A rise is recorded on the issue and fails the run. The first night
-    sets the baseline.
+    sets the baseline. A category with an instance bundle is counted by its
+    findings' line-independent identities (rule, path, normalized source),
+    so code that only moved is not a rise (CICV-M108).
 
 Both subcommands call api.github.com only, under one repository's path, with
 the token in ``L9_NIGHTLY_SINK_TOKEN`` (the l9-nightly-dispatch App, minted for
@@ -55,6 +57,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Set, Callable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -658,18 +661,7 @@ def waived_findings(
             if not locations:
                 continue
             path = str(locations[0].get("normalized_path") or "")
-            hit = next(
-                (
-                    e
-                    for e in entries
-                    if e["scope"]["provider_id"] == finding.get("provider_id")
-                    and e["scope"]["provider_rule_id"]
-                    == finding.get("provider_rule_id")
-                    and e["scope"]["path"] == path
-                    and e["fingerprint"] == finding.get("fingerprint")
-                ),
-                None,
-            )
+            hit = _ledger_hit(entries, finding, path)
             if hit is None:
                 continue
             rule = finding.get("canonical_rule_id") or finding.get("provider_rule_id")
@@ -677,6 +669,24 @@ def waived_findings(
             key = (CATEGORY_PREFIX + name + "/", str(rule), path, line)
             waived[key] = str(hit["id"])
     return waived
+
+
+def _ledger_hit(
+    entries: Sequence[Mapping[str, Any]], finding: Mapping[str, Any], path: str
+) -> Mapping[str, Any] | None:
+    """The live ledger entry naming this finding's provider, rule, path and
+    fingerprint, or None."""
+    return next(
+        (
+            e
+            for e in entries
+            if e["scope"]["provider_id"] == finding.get("provider_id")
+            and e["scope"]["provider_rule_id"] == finding.get("provider_rule_id")
+            and e["scope"]["path"] == path
+            and e["fingerprint"] == finding.get("fingerprint")
+        ),
+        None,
+    )
 
 
 def alert_key(alert: Mapping[str, str]) -> tuple[str, str, str, str]:
@@ -919,6 +929,256 @@ def advisory_alerts(
     }
 
 
+#: A finding's ratchet identity (CICV-M108). The SDK's fingerprint, and the
+#: SARIF ``partialFingerprints`` built from it, hash the finding's start and
+#: end lines and columns (l9-ci-sdk ``providers/semgrep/identities.py``
+#: ``build_finding_fingerprint``), so code scanning gives code that merely
+#: moved a new alert, and every join of an alert to its finding by start line
+#: misses. Sink run 49501813453 failed l9-graphiti-memory on exactly that: an
+#: unchanged broad-except moved from line 1085 to 1083 (l9-graphiti-memory#361)
+#: and was counted as a rise. A bundle category is therefore counted by its
+#: findings' identities instead: rule, path and the whitespace-normalized
+#: source of the finding's span in the scanned checkout, with an occurrence
+#: index among identical spans of the same rule in the same file. A line shift
+#: keeps every identity; a second instance, or a changed span, is a new one.
+IDENTITY_UNRESOLVED = "unresolved:"
+
+
+def _span_text(root: Path, path: str, start: int, end: int) -> str | None:
+    """The finding's lines in the checkout, each whitespace-normalized; None
+    when the file or the span cannot be read (never guessed)."""
+    base = root.resolve()
+    target = (base / path).resolve()
+    if not path or base not in target.parents:
+        return None
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    if start < 1 or end < start or end > len(lines):
+        return None
+    normalized = (" ".join(line.split()) for line in lines[start - 1 : end])
+    return "\n".join(line for line in normalized if line)
+
+
+def _identity(*parts: Any) -> str:
+    encoded = json.dumps(list(parts), separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _primary(finding: Mapping[str, Any]) -> Mapping[str, Any]:
+    locations = finding.get("locations") or [{}]
+    return locations[0] if isinstance(locations[0], Mapping) else {}
+
+
+def finding_identities(
+    bundles: Mapping[str, Mapping[str, Any]],
+    entries: Sequence[Mapping[str, Any]],
+    source_root: Path,
+    tracked: Set[str] | None = None,
+) -> dict[str, list[str]]:
+    """Per instance, the identities of tonight's counted findings.
+
+    Counted are the findings the finding policy does not classify as
+    non-blocking (an unknown or missing classification counts) and no live
+    ledger entry waives: the same findings the alert-number ratchet counts,
+    read from tonight's bundle rather than joined to an alert by line. With
+    ``tracked`` (the checkout's ``git ls-files``), a finding outside it is not
+    the consumer's and is left out, as ``publish`` drops it before upload. A
+    finding whose span cannot be read gets an identity from its SDK
+    fingerprint, which moves with its line: an unreadable span never passes as
+    unchanged.
+    """
+    return {
+        name: _numbered_identities(_counted_rows(bundle, entries, source_root, tracked))
+        for name, bundle in bundles.items()
+    }
+
+
+#: One counted finding: rule, path, normalized span (None: unreadable), start
+#: line, SDK fingerprint.
+Row = tuple[str, str, str | None, int, str]
+
+
+def _is_counted(
+    finding: Mapping[str, Any],
+    mode: str,
+    path: str,
+    entries: Sequence[Mapping[str, Any]],
+    tracked: Set[str] | None,
+) -> bool:
+    """A finding the ratchet counts: not non-blocking, tracked, not waived."""
+    if mode in NON_BLOCKING_MODES:
+        return False
+    if tracked is not None and path not in tracked:
+        return False
+    return _ledger_hit(entries, finding, path) is None
+
+
+def _counted_rows(
+    bundle: Mapping[str, Any],
+    entries: Sequence[Mapping[str, Any]],
+    source_root: Path,
+    tracked: Set[str] | None,
+) -> list[Row]:
+    """One bundle's counted findings, with the source of their spans."""
+    classified = {
+        str(c.get("finding_id")): str(c.get("mode") or "")
+        for c in bundle.get("classifications") or []
+        if isinstance(c, Mapping)
+    }
+    rows: list[Row] = []
+    for finding in bundle.get("findings") or []:
+        where = _primary(finding)
+        path = str(where.get("normalized_path") or "")
+        mode = classified.get(str(finding.get("finding_id")), "")
+        if not _is_counted(finding, mode, path, entries, tracked):
+            continue
+        rule = str(finding.get("canonical_rule_id") or finding.get("provider_rule_id"))
+        start = int(where.get("start_line") or 0)
+        end = int(where.get("end_line") or start)
+        span = _span_text(source_root, path, start, end)
+        rows.append((rule, path, span, start, str(finding.get("fingerprint"))))
+    return rows
+
+
+def _numbered_identities(rows: list[Row]) -> list[str]:
+    """Each row's identity, numbering identical spans of one rule in one file
+    in line order; an unreadable span takes the line-bearing fingerprint."""
+    seen: dict[tuple[str, str, str], int] = {}
+    found: list[str] = []
+    for rule, path, span, _start, fingerprint in sorted(
+        rows, key=lambda row: (row[0], row[1], row[2] or "", row[3])
+    ):
+        if span is None:
+            found.append(IDENTITY_UNRESOLVED + _identity(rule, path, fingerprint))
+            continue
+        index = seen.get((rule, path, span), 0)
+        seen[(rule, path, span)] = index + 1
+        found.append(_identity(rule, path, span, index))
+    return sorted(found)
+
+
+IDENTITY_ALERT = "alert:"
+
+
+def alert_identities(
+    alerts: Mapping[int, Mapping[str, str]],
+    bundles: Mapping[str, Mapping[str, Any]],
+    excluded: Set[int],
+) -> dict[str, list[str]]:
+    """Open alerts of a bundle category that no finding tonight explains.
+
+    An alert explains itself by a finding of tonight's bundle with its rule
+    (canonical or provider id) and path, whatever the line: a finding that
+    only moved leaves its old alert open beside the new one, and that alert
+    is not counted twice. An alert no finding explains is counted as its own
+    identity, so an alert the bundle cannot account for is never hidden by
+    counting findings. ``excluded`` are the alerts listed and never counted
+    (advisory, waived).
+    """
+    explained = {name: _rule_paths(bundle) for name, bundle in bundles.items()}
+    unexplained: dict[str, list[str]] = {}
+    for number, alert in sorted(alerts.items()):
+        name = category_name(str(alert.get("category") or ""))
+        pair = (str(alert.get("rule") or ""), str(alert.get("path") or ""))
+        if number in excluded or name not in explained or pair in explained[name]:
+            continue
+        unexplained.setdefault(name, []).append(f"{IDENTITY_ALERT}{number}")
+    return unexplained
+
+
+def _rule_paths(bundle: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """Every (rule id, path) a bundle's findings name, by either rule id."""
+    pairs: set[tuple[str, str]] = set()
+    for finding in bundle.get("findings") or []:
+        path = str(_primary(finding).get("normalized_path") or "")
+        for rule in (finding.get("canonical_rule_id"), finding.get("provider_rule_id")):
+            if rule:
+                pairs.add((str(rule), path))
+    return pairs
+
+
+def _previous_identities(
+    previous: Mapping[str, Any] | None,
+) -> dict[str, list[str]] | None:
+    """A snapshot's per-category accepted identities, or None before them.
+
+    A key that is present but not ``{name: [identity]}`` fails closed, as a
+    malformed category snapshot does.
+    """
+    if previous is None or "identities" not in previous:
+        return None
+    raw = previous["identities"]
+    if not isinstance(raw, dict) or not all(
+        isinstance(name, str)
+        and isinstance(ids, list)
+        and all(isinstance(i, str) for i in ids)
+        for name, ids in raw.items()
+    ):
+        raise SinkError(
+            "the previous nightly snapshot's identities are malformed; the "
+            "ratchet cannot judge against an unreadable baseline"
+        )
+    return {name: list(ids) for name, ids in raw.items()}
+
+
+def _identity_bar(
+    previous: Mapping[str, Any] | None,
+    before: list[str] | None,
+    record: Mapping[str, Any],
+) -> int | None:
+    """The count a category may not exceed: its accepted identities, else its
+    alert count from a snapshot written before identities, else none (a
+    first night)."""
+    if before is not None:
+        return len(before)
+    if previous is None:
+        return None
+    return record["previous"]
+
+
+def _judge_identities(
+    previous: Mapping[str, Any] | None,
+    identities: Mapping[str, list[str]],
+    categories: dict[str, dict[str, Any]],
+    accepted_numbers: dict[str, list[int]] | None,
+    tonight: Mapping[str, list[int]],
+) -> dict[str, list[str]]:
+    """Re-judge each bundle category by identity, in place; the accepted ids.
+
+    The count may not rise, as before, but it is the count of tonight's
+    counted identities. The bar is the previous night's accepted identities;
+    a snapshot written before identities is compared once with its alert
+    count for that category (the migration), and the first night of a
+    category sets its baseline. A category whose count rose keeps its last
+    accepted identities, so re-running cannot clear a rise.
+    """
+    held = _previous_identities(previous)
+    accepted: dict[str, list[str]] = {}
+    for name, ids in sorted(identities.items()):
+        record = categories.setdefault(
+            name, {"open": [], "previous": None, "rose": False}
+        )
+        before = held.get(name) if held is not None else None
+        bar = _identity_bar(previous, before, record)
+        up = bar is not None and len(ids) > bar
+        added = Counter(ids) - Counter(before or [])
+        record.update(
+            rose=up,
+            previous=bar,
+            counted=len(ids),
+            new_identities=sorted(added.elements()) if before is not None else [],
+        )
+        if not up:
+            accepted[name] = list(ids)
+            if accepted_numbers is not None:
+                accepted_numbers[name] = list(tonight.get(name, []))
+        elif before is not None:
+            accepted[name] = list(before)
+    return accepted
+
+
 def _previous_categories(previous: Mapping[str, Any]) -> dict[str, list[int]] | None:
     """The per-category accepted alerts of a snapshot, or None for an old one.
 
@@ -1070,8 +1330,14 @@ def judge(
     *,
     uploaded: Set[str] = frozenset(),
     previous_categories: Mapping[int, str] | None = None,
+    identities: Mapping[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """New, fixed, still-open and waived alerts, and the ratchet verdict.
+
+    ``identities`` (:func:`finding_identities`) re-judges each bundle category
+    by its findings' line-independent identities (CICV-M108): a finding that
+    only moved is not a rise. Categories without a bundle stay judged by
+    alert number.
 
     Waived alerts are open in code scanning but are not counted. Advisory
     alerts are neither counted nor waived: they are listed apart.
@@ -1109,6 +1375,12 @@ def judge(
                 tonight, before, current, previous_categories or {}, advisory
             )
     rose, categories, baseline, accepted_by_category = judged
+    accepted_identities = None
+    if identities is not None:
+        accepted_identities = _judge_identities(
+            previous, identities, categories, accepted_by_category, tonight
+        )
+        rose = any(c["rose"] for c in categories.values())
 
     if accepted_by_category is None:
         accepted = sorted(before)
@@ -1123,6 +1395,7 @@ def judge(
         # stays the bar, so re-running or waiting a night cannot clear a rise.
         "accepted": accepted,
         "accepted_categories": accepted_by_category,
+        "accepted_identities": accepted_identities,
         "categories": categories,
         "baseline": baseline,
         "waived": dict(sorted(waived.items())),
@@ -1345,6 +1618,8 @@ def _snapshot_line(night: str, commit: str, verdict: Mapping[str, Any]) -> str:
     }
     if verdict.get("accepted_categories") is not None:
         snapshot["categories"] = verdict["accepted_categories"]
+    if verdict.get("accepted_identities") is not None:
+        snapshot["identities"] = verdict["accepted_identities"]
     dependencies = verdict.get("dependencies")
     if dependencies and dependencies["accepted"] is not None:
         snapshot["dependencies"] = dependencies["accepted"]
@@ -1443,7 +1718,13 @@ def report(
     run_url: str,
     audit: Mapping[str, Any] = NOT_AUDITED,
     dropped: Mapping[str, int] | None = None,
+    source_root: Path | None = None,
 ) -> dict[str, Any]:
+    """Judge tonight's alerts and update the rolling issue.
+
+    ``source_root`` is the scanned checkout: given, each bundle category is
+    counted by its findings' line-independent identities (CICV-M108).
+    """
     alerts = open_alerts(transport, repository)
     by_key = {
         instance_key(key): waiver
@@ -1457,15 +1738,26 @@ def report(
     owners = codeowners(transport, repository, ref)
     issue = find_issue(transport, repository, creator)
     previous = snapshot_of(str(issue.get("body") or "")) if issue else None
+    advisory = advisory_alerts(alerts, bundles)
+    identities = None
+    if source_root is not None:
+        identities = finding_identities(
+            bundles, ledger, source_root, tracked_files(source_root)
+        )
+        for name, extra in alert_identities(
+            alerts, bundles, advisory | set(waived)
+        ).items():
+            identities[name] = sorted(identities.get(name, []) + extra)
     verdict = judge(
         previous,
         alerts,
         waived,
-        advisory_alerts(alerts, bundles),
+        advisory,
         uploaded=frozenset(dropped or {}),
         previous_categories=_migrated_categories(
             transport, repository, previous, alerts
         ),
+        identities=identities,
     )
     not_run: list[str] = []
     if codeql_default_setup(transport, repository) == "configured":
@@ -1635,7 +1927,7 @@ def _ratchet_notes(
     for name, c in risen:
         notes.append(
             f"open {tool_of(name)} alerts in `{name}` rose from {c['previous']} "
-            f"to {len(c['open'])}"
+            f"to {c.get('counted', len(c['open']))}"
         )
     if verdict["rose"] and not risen:
         notes.append(
@@ -2837,6 +3129,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
         args.run_url,
         audit,
         _dropped_counts(args.dropped_file),
+        # --lock-dir is the scanned checkout (the workflow passes
+        # GITHUB_WORKSPACE): the spans the ratchet identities read.
+        source_root=Path(args.lock_dir),
     )
     print(json.dumps({"repository": args.repository, **result}))
     if result["ratchet"] == "fail":
