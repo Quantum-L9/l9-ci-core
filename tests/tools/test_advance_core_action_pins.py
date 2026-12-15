@@ -150,8 +150,9 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         (".github/workflows/central-semgrep.yml", 251),
         (".github/workflows/nightly-sink.yml", 249),
         (".github/workflows/analyze-semgrep.yml", 244),
-        # The compact canary's line (AGENTS.md §62); 3962 in the expanded one.
-        (PIN1_CANARY, 4017),
+        # The compact canary's line (AGENTS.md §62); 4017 before P0 C.2 added
+        # the merge_group trigger and the plan's base-SHA input.
+        (PIN1_CANARY, 4025),
     }
 )
 #: Test constants that held the default as a literal on main.
