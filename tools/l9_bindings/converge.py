@@ -355,6 +355,26 @@ def _git(workspace: pathlib.Path, *arguments: str) -> str:
     return result.stdout.strip()
 
 
+@dataclass(frozen=True)
+class _Start:
+    """The commit a run's proposals branch from, and what was uncommitted then."""
+
+    commit: str
+    dirty: str
+
+
+def _start(workspace: pathlib.Path) -> _Start:
+    commit = _git(workspace, "rev-parse", "--verify", "HEAD")
+    # Whether the tree is dirty is whether git reports anything at all. The
+    # summary keeps git's own status lines whole: ``_git`` strips the output,
+    # which eats the leading space of a first `` M x`` line, so slicing a
+    # fixed prefix off it could leave an empty summary and read a dirty tree
+    # as clean (and ``--discard-changes`` would then destroy that change).
+    status = _git(workspace, "status", "--porcelain")
+    dirty = "; ".join(line.strip() for line in status.splitlines()[:5])
+    return _Start(commit, dirty)
+
+
 def _request(
     method: str, url: str, token: str, payload: dict | None = None
 ) -> tuple[int, dict]:
@@ -416,9 +436,8 @@ def _body(verdict: Verdict, before: dict[str, str], after: dict[str, str]) -> st
     return "\n".join(lines)
 
 
-def _pr(
-    repository: str, token: str, branch: str, base: str, title: str, body: str
-) -> dict:
+def _open_pull(repository: str, token: str, branch: str) -> dict | None:
+    """The open pull request whose head is ``branch`` in ``repository``, if any."""
     owner = repository.split("/")[0]
     status, existing = _request(
         "GET",
@@ -427,6 +446,37 @@ def _pr(
     )
     if status == 200 and isinstance(existing, list) and existing:
         return existing[0]
+    return None
+
+
+def _remote_branch(workspace: pathlib.Path, branch: str) -> str | None:
+    """The commit ``origin`` holds for ``branch``; None when it holds none.
+
+    A failure to ask is not an answer either way, and it is not hidden: it
+    returns None so the write path goes on to the push, which needs the same
+    remote and fails closed (a ``blocked`` verdict naming ``git push``) when it
+    cannot be reached, and which can never overwrite a branch, because it is
+    never forced.
+    """
+    try:
+        listing = _git(
+            workspace, "ls-remote", "--heads", "origin", f"refs/heads/{branch}"
+        )
+    except writer.ApplyError:
+        return None
+    for line in listing.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref == f"refs/heads/{branch}" and sha:
+            return sha
+    return None
+
+
+def _pr(
+    repository: str, token: str, branch: str, base: str, title: str, body: str
+) -> dict:
+    existing = _open_pull(repository, token, branch)
+    if existing is not None:
+        return existing
     _, created = _request(
         "POST",
         f"{API}/repos/{repository}/pulls",
@@ -583,6 +633,7 @@ def converge(
                 identity=verdict.identity,
                 request=payload,
             )
+    start: _Start | None = None
     for position, verdict in enumerate(list(verdicts)):
         if verdict.state != DRIFTED or not verdict.binding.policy.auto_pr:
             continue
@@ -591,7 +642,61 @@ def converge(
         branch = f"l9/binding/{binding.id}/{verdict.identity.version}"
         values = _values(verdict)
         try:
-            _git(workspace, "switch", "-C", branch)
+            # A proposal for this release may already exist: an earlier run
+            # pushed this branch and its pull request is still open (held for
+            # review, or waiting on a gate). Rebuilding the branch from main
+            # would make a new commit that the plain push below cannot land
+            # (non-fast-forward), so every later run would block on a binding
+            # that is already proposed. The existing proposal is the answer:
+            # report it and write nothing — no commit, no push, no pull
+            # request. A branch with no open pull request is not one the
+            # engine may take over (it never force-pushes), so it blocks and
+            # names the branch instead of failing at the push.
+            tip = _remote_branch(workspace, branch)
+            if tip is not None:
+                pull = _open_pull(bindings.consumer, token, branch)
+                if pull is not None:
+                    verdicts[position] = Verdict(
+                        binding,
+                        PROPOSED,
+                        f"#{pull.get('number')} already proposes "
+                        f"{verdict.identity.version} on {branch}; nothing written",
+                        current=verdict.current,
+                        target=verdict.target,
+                        head=verdict.head,
+                        identity=verdict.identity,
+                    )
+                    continue
+                verdicts[position] = Verdict(
+                    binding,
+                    BLOCKED,
+                    f"origin already holds {branch} at {tip[:12]} with no open "
+                    "pull request; the engine never force-pushes, so that "
+                    "branch must be removed or its pull request reopened",
+                    current=verdict.current,
+                    target=verdict.target,
+                    head=verdict.head,
+                    identity=verdict.identity,
+                )
+                continue
+            # Every proposal starts from the commit the run checked out, in a
+            # tree holding nothing but what that commit holds. Without a start
+            # point, the second binding's branch began at the first binding's
+            # commit and its pull request proposed both; a refresh that failed
+            # mid-way left files the next binding's `add --all` committed. The
+            # start state is recorded once, before the first write, and a tree
+            # that was already dirty then blocks every write: the engine never
+            # discards changes it did not make.
+            if start is None:
+                start = _start(workspace)
+            if start.dirty:
+                raise writer.ApplyError(
+                    "the workspace had uncommitted changes before any binding "
+                    f"was written ({start.dirty}); a proposal carries only its "
+                    "own change"
+                )
+            _git(workspace, "switch", "--discard-changes", "-C", branch, start.commit)
+            _git(workspace, "clean", "-d", "--force", "--quiet")
             before: dict[str, str] = {}
             after: dict[str, str] = {}
             details: list[str] = []
