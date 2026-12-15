@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -187,8 +188,38 @@ class ScopeDecisionTests(unittest.TestCase):
         self.assertEqual([], decision["selected"])
         self.assertEqual("", decision["argsfile"])
 
-    def test_module_no_test_reaches_affects_no_test(self) -> None:
+    def test_a_changed_module_no_test_reaches_runs_the_full_suite(self) -> None:
+        # P0 C.1 G3 (known bad): this change used to select no test, and
+        # `none` is authoritative, so a behaviour change went untested on the
+        # pull request and in the merge queue alike. It now escalates.
         decision = self.repo.change({"pkg/lonely.py": "X = 1\n"})
+        self.assertEqual("full", decision["mode"], decision["reason"])
+        self.assertIn(
+            "no test reaches the changed Python file pkg/lonely.py", decision["reason"]
+        )
+
+    def test_an_untested_module_beside_documentation_runs_the_full_suite(self) -> None:
+        decision = self.repo.change(
+            {"docs/guide.md": "# Guide\n\nMore.\n", "pkg/lonely.py": "X = 1\n"}
+        )
+        self.assertEqual("full", decision["mode"], decision["reason"])
+
+    def test_deleting_a_module_nothing_imports_selects_no_test(self) -> None:
+        # Known good: a deleted file carries no behaviour at the head.
+        self.repo.write({"pkg/lonely.py": "X = 1\n"})
+        self.repo.base = self.repo.commit("lonely module")
+        decision = self.repo.change({"pkg/lonely.py": None})
+        self.assertEqual("none", decision["mode"], decision["reason"])
+
+    def test_core_declares_no_python_file_test_irrelevant(self) -> None:
+        # Each addition to this list is its own reviewed pull request.
+        self.assertEqual((), scope.NON_TEST_RELEVANT)
+
+    def test_a_declared_not_test_relevant_module_keeps_an_empty_selection(
+        self,
+    ) -> None:
+        with unittest.mock.patch.object(scope, "NON_TEST_RELEVANT", ("pkg/lonely.py",)):
+            decision = self.repo.change({"pkg/lonely.py": "X = 1\n"})
         self.assertEqual("none", decision["mode"], decision["reason"])
 
     def test_deleted_module_selects_the_tests_that_still_import_it(self) -> None:

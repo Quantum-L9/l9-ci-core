@@ -110,6 +110,13 @@ FULL_BASENAMES = frozenset(
 )
 FULL_PATTERNS = ("requirements*.txt", "*.mk")
 
+#: Changed Python files Core declares not test-relevant (P0 C.1 G3): fnmatch
+#: patterns over repository-relative paths. A changed ``.py`` file that reaches
+#: no test escalates an empty selection to the whole suite unless it matches
+#: one of these. Empty by declaration; each addition is its own reviewed pull
+#: request (tests/tools/test_pr_test_scope.py holds it empty until then).
+NON_TEST_RELEVANT: tuple[str, ...] = ()
+
 #: Adding a path inside one of these directories can change what CI collects.
 TEST_DIRECTORIES = frozenset({"tests", "test"})
 #: A change here can change which tests a required check runs.
@@ -701,6 +708,26 @@ def decide(workspace: Path, base: str, head: str) -> dict[str, object]:
         if not hits and not is_docs(path):
             raise ScopeError(f"no test names the changed file {path}")
         selected |= hits
+
+    if not selected:
+        # P0 C.1 G3: an empty selection is authoritative only when nothing
+        # that could carry behaviour changed. A changed Python file that no
+        # test imports or names is untested by the selector's evidence, not
+        # proven irrelevant, so the whole suite runs (pull_request and
+        # merge_group alike) unless Core declares it not test-relevant. A file
+        # the change deletes carries no behaviour at the head (its importers
+        # are already selected through the graph), and a test file is not
+        # untested code, so neither escalates.
+        untested = sorted(
+            path
+            for path in changed_python
+            if (workspace / path).is_file()
+            and path not in test_set
+            and not is_test_file(path)
+            and not any(fnmatch.fnmatch(path, rule) for rule in NON_TEST_RELEVANT)
+        )
+        if untested:
+            raise ScopeError(f"no test reaches the changed Python file {untested[0]}")
 
     ignored = sorted(set(tests) - selected)
     decision: dict[str, object] = {
