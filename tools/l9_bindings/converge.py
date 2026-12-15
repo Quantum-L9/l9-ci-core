@@ -21,6 +21,10 @@ answer, under the policy the binding declares:
   ``l9.release.requested.v2``. A release with no published request stays
   ``delegated`` and says so; emission is opt-in (``converge --dispatch``), so a
   ``plan`` can never deploy.
+* ``core-ref`` — move every Core pin in one listed consumer workflow to the
+  revision Core main qualified (``core_ref.py``): only consumers and surfaces
+  Core's release plane names, one SHA per file, only that file changed, never
+  auto-merged.
 
 A blocked binding is never a silent pass: an unreachable producer, a channel
 with no release, a release whose identity disagrees with its tag, or a lock
@@ -42,6 +46,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import apply as writer
+from . import core_ref
 from . import dispatch as broker
 from . import event as events
 from . import locks, model, readiness, remote
@@ -294,13 +299,81 @@ def _evaluate_contract(
     )
 
 
+def _evaluate_core_ref(
+    binding: Binding, workspace: pathlib.Path, consumer: str | None
+) -> Verdict:
+    """Compare a workflow's Core pins with the revision Core main qualified.
+
+    The narrowing and the workflow's own pins are checked before Core is read,
+    so a binding Core may not move is blocked without a network call.
+    """
+    if consumer is None:
+        return Verdict(binding, BLOCKED, "a core-ref binding needs its consumer")
+    surfaces = core_ref.narrowing(consumer, binding)
+    found = core_ref.edges(workspace, binding, surfaces)
+    qualified = core_ref.qualified_revision()
+    revision = qualified.revision
+    tag = f"{core_ref.QUALIFIED_WORKFLOW}@{core_ref.QUALIFIED_BRANCH}"
+    head = ChannelHead(
+        channel=binding.channel,
+        tag=tag,
+        version=revision,
+        commit=revision,
+        object_sha=None,
+    )
+    identity = ReleaseIdentity(
+        repository=binding.producer,
+        channel=binding.channel,
+        tag=tag,
+        version=revision,
+        commit=revision,
+        files={},
+        source=model.CORE_QUALIFIED,
+        release_url=None,
+    )
+    pinned = sorted({reference for _, _, reference in found})
+    current = ",".join(pinned)
+    stale = [
+        (number, reference) for number, _, reference in found if reference != revision
+    ]
+    if not stale:
+        return Verdict(
+            binding,
+            CONVERGED,
+            f"{binding.file} pins all {len(found)} Core reference(s) at "
+            f"{revision[:12]}, the revision Core main {qualified.main[:12]} qualified",
+            current=current,
+            target=revision,
+            head=head,
+            identity=identity,
+        )
+    number, reference = stale[0]
+    return Verdict(
+        binding,
+        DRIFTED,
+        f"{binding.file}:{number} pins Core at {reference[:12]}; Core main "
+        f"{qualified.main[:12]} qualified {revision[:12]} "
+        f"({len(stale)} of {len(found)} pin(s) differ)",
+        current=current,
+        target=revision,
+        head=head,
+        identity=identity,
+    )
+
+
 def evaluate(
     binding: Binding,
     workspace: pathlib.Path,
     token: str | None,
     *,
     expected_version: str | None = None,
+    consumer: str | None = None,
 ) -> Verdict:
+    if binding.klass == model.CORE_REF:
+        try:
+            return _evaluate_core_ref(binding, workspace, consumer)
+        except core_ref.CoreRefError as error:
+            return Verdict(binding, BLOCKED, str(error))
     try:
         head, absent = _target(binding, token, expected_version)
         if head is None:
@@ -586,6 +659,7 @@ def converge(
             workspace,
             token,
             expected_version=event.version if event is not None else None,
+            consumer=bindings.consumer,
         )
         for binding in (
             event.select(bindings) if event is not None else bindings.bindings
@@ -731,6 +805,35 @@ def converge(
                 before.update(fields_before)
                 after.update(fields_after)
                 details.append(f"rewrote {binding.file}")
+            if binding.klass == model.CORE_REF:
+                # The revision moved to is the one evaluate qualified; the
+                # narrowing is re-checked against the tree this branch holds.
+                core_ref.edges(
+                    workspace,
+                    binding,
+                    core_ref.narrowing(bindings.consumer, binding),
+                )
+                moved = core_ref.rewrite(workspace, binding, verdict.identity.commit)
+                before["core"] = verdict.current or ""
+                after["core"] = verdict.identity.commit
+                details.append(
+                    f"advanced {moved} Core pin(s) in {binding.file} to "
+                    f"{verdict.identity.commit}"
+                )
+                # Path listings, not porcelain: `_git` strips its output, which
+                # would eat the first porcelain line's status column.
+                changed = set(
+                    _git(workspace, "diff", "--name-only", "HEAD").splitlines()
+                ) | set(
+                    _git(
+                        workspace, "ls-files", "--others", "--exclude-standard"
+                    ).splitlines()
+                )
+                if changed - {binding.file}:
+                    raise writer.ApplyError(
+                        f"binding {binding.id}: the pin rewrite changed "
+                        f"{sorted(changed - {binding.file})}, not only {binding.file}"
+                    )
             detail = "; ".join(details)
             if not _git(workspace, "status", "--porcelain"):
                 verdicts[position] = Verdict(
@@ -763,7 +866,11 @@ def converge(
                 f"chore(binding): {binding.id} -> {verdict.identity.version}",
                 _body(verdict, before, after),
             )
-            if binding.policy.auto_merge and isinstance(pull.get("node_id"), str):
+            if (
+                binding.policy.auto_merge
+                and binding.klass != model.CORE_REF
+                and isinstance(pull.get("node_id"), str)
+            ):
                 _auto_merge(bindings.consumer, token, pull["node_id"])
             verdicts[position] = Verdict(
                 binding,
@@ -876,6 +983,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arguments.workspace,
                 token,
                 expected_version=event.version if event is not None else None,
+                consumer=bindings.consumer,
             )
             for b in selected
         ]

@@ -1,0 +1,551 @@
+"""The ``core-ref`` binding class (CICV-A lane 2).
+
+A core-ref binding moves every Core ``uses:`` pin in one consumer workflow to
+the revision Core main qualified. What these tests hold, in the order the
+engine applies it:
+
+* the declaration is closed: Core is the producer, a ``core-qualified`` version
+  source is required and accepted nowhere else, and auto-merge is refused
+  (model and ``.l9/bindings.schema.json`` agree);
+* only consumers, workflows and surfaces Core's release plane lists are moved;
+* the qualified revision is the one full SHA every Core pin in Core main's
+  ``org-ci.yml`` names, an ancestor of main; anything else blocks;
+* the rewrite moves every pin in the file to that one SHA and changes no other
+  byte and no other file;
+* a replay against an open proposal writes nothing.
+
+Gate is the worked case. ``tests/fixtures/core-ref`` holds Constellation.Gate's
+``.github/workflows/l9-release.yml`` byte for byte at Gate main (blob
+2346120f) and at Gate #133's head ae010ccc (blob 49fb556d). The engine run
+against the first must produce exactly the second, and against the second must
+be a no-op.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock as mock
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+from l9_bindings import converge, core_ref, model  # noqa: E402
+
+FIXTURES = ROOT / "tests" / "fixtures" / "core-ref"
+GATE_BEFORE = FIXTURES / "gate-l9-release.before.yml"
+GATE_PR133 = FIXTURES / "gate-l9-release.pr133.yml"
+GATE = "Quantum-L9/Constellation.Gate"
+WORKFLOW = ".github/workflows/l9-release.yml"
+# The revision every Core pin in Core main org-ci.yml names (lines 1480, 2282,
+# 2450, 2455, 2614 at Core main 26eefb36), and the one Gate #133 moved to.
+QUALIFIED = "56575065666b833890b1a0930e910fd9cc36ab20"
+OLD = "89c9bc4e5ceafab932c92a2fdca2d3739fccf95f"
+MAIN = "26eefb366afb5391f254a967f65c99c68ade215f"
+
+BINDING = {
+    "id": "core",
+    "description": "Core release surfaces pinned in the release workflow.",
+    "producer": model.CORE_REPOSITORY,
+    "channel": "v2",
+    "class": "core-ref",
+    "file": WORKFLOW,
+    "version_source": {"kind": "core-qualified"},
+}
+
+
+def document(binding: dict, consumer: str = GATE) -> dict:
+    return {"schema": "l9.bindings/v1", "consumer": consumer, "bindings": [binding]}
+
+
+def parse(binding: dict, consumer: str = GATE) -> model.Bindings:
+    return model.parse(document(binding, consumer))
+
+
+def run(cwd: pathlib.Path, *command: str) -> str:
+    completed = subprocess.run(
+        list(command), cwd=cwd, text=True, capture_output=True, check=False
+    )
+    if completed.returncode != 0:
+        raise AssertionError(f"{command} failed: {completed.stderr}{completed.stdout}")
+    return completed.stdout
+
+
+def git(cwd: pathlib.Path, *arguments: str) -> str:
+    return run(
+        cwd,
+        "git",
+        "-c",
+        "user.name=Core Ref Fixture",
+        "-c",
+        "user.email=core-ref@l9.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        *arguments,
+    )
+
+
+class ModelTests(unittest.TestCase):
+    def test_a_core_ref_binding_parses_and_is_never_auto_merged(self) -> None:
+        binding = parse(BINDING).bindings[0]
+        self.assertEqual(model.CORE_REF, binding.klass)
+        self.assertEqual(model.CORE_QUALIFIED, binding.version_source.kind)
+        self.assertTrue(binding.policy.auto_pr)
+        self.assertFalse(binding.policy.auto_merge)
+
+    def test_refusals(self) -> None:
+        cases = {
+            "auto_merge": {**BINDING, "policy": {"auto_merge": True}},
+            "producer": {**BINDING, "producer": "Quantum-L9/l9-ci-sdk"},
+            "no source": {k: v for k, v in BINDING.items() if k != "version_source"},
+            "readiness source": {
+                **BINDING,
+                "version_source": {
+                    "kind": "deployed-readiness",
+                    "url": "https://example.invalid/ready",
+                    "field": "version",
+                },
+            },
+            "source key": {
+                **BINDING,
+                "version_source": {"kind": "core-qualified", "url": "https://x"},
+            },
+            "no file": {k: v for k, v in BINDING.items() if k != "file"},
+            "fields": {**BINDING, "fields": {"version": "a", "revision": "b"}},
+            "lock": {**BINDING, "lock": "uv.lock"},
+            "environment": {**BINDING, "environment": "staging"},
+        }
+        for name, binding in cases.items():
+            with self.subTest(name), self.assertRaises(model.BindingsInvalid):
+                parse(binding)
+
+    def test_core_qualified_is_the_source_of_a_core_ref_binding_only(self) -> None:
+        library = {
+            "id": "sdk",
+            "producer": "Quantum-L9/l9-ci-sdk",
+            "channel": "v2",
+            "class": "library",
+            "lock": "uv.lock",
+            "package": "l9-ci-sdk",
+            "refresh": "uv lock --upgrade-package {package}",
+            "version_source": {"kind": "core-qualified"},
+        }
+        with self.assertRaisesRegex(model.BindingsInvalid, "core-ref binding only"):
+            parse(library)
+
+
+class SchemaTests(unittest.TestCase):
+    """``.l9/bindings.schema.json`` and the loader agree on core-ref."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import jsonschema
+
+        schema = json.loads(
+            (ROOT / ".l9" / "bindings.schema.json").read_text(encoding="utf-8")
+        )
+        validator_class = jsonschema.validators.validator_for(schema)
+        validator_class.check_schema(schema)
+        cls.validator = validator_class(schema)
+
+    def valid(self, binding: dict) -> bool:
+        return not list(self.validator.iter_errors(document(binding)))
+
+    def test_the_gate_declaration_passes_both(self) -> None:
+        self.assertTrue(self.valid(BINDING))
+        parse(BINDING)
+
+    def test_what_the_loader_refuses_the_schema_refuses(self) -> None:
+        for name, binding in {
+            "auto_merge": {**BINDING, "policy": {"auto_merge": True}},
+            "producer": {**BINDING, "producer": "Quantum-L9/l9-ci-sdk"},
+            "no source": {k: v for k, v in BINDING.items() if k != "version_source"},
+            "source key": {
+                **BINDING,
+                "version_source": {"kind": "core-qualified", "url": "https://x"},
+            },
+            "no file": {k: v for k, v in BINDING.items() if k != "file"},
+            "lock": {
+                **BINDING,
+                "lock": "uv.lock",
+                "package": "p",
+                "refresh": "{package}",
+            },
+        }.items():
+            with self.subTest(name):
+                self.assertFalse(self.valid(binding))
+                with self.assertRaises(model.BindingsInvalid):
+                    parse(binding)
+
+    def test_a_readiness_source_still_needs_url_and_field(self) -> None:
+        contract = {
+            "id": "memory",
+            "producer": "Quantum-L9/l9-graphiti-memory",
+            "channel": "v3",
+            "class": "contract",
+            "file": "ops/config/memory-binding.json",
+            "fields": {"version": "a", "revision": "b"},
+            "proof": ".github/workflows/proof.yml",
+            "version_source": {"kind": "deployed-readiness"},
+        }
+        self.assertFalse(self.valid(contract))
+        with self.assertRaises(model.BindingsInvalid):
+            parse(contract)
+
+
+class NarrowingTests(unittest.TestCase):
+    """Only what Core's release plane lists may move (D5)."""
+
+    def binding(self, **overrides: object) -> model.Binding:
+        return parse({**BINDING, **overrides}).bindings[0]
+
+    def test_gate_may_move_its_two_release_surfaces(self) -> None:
+        self.assertEqual(
+            (
+                ".github/workflows/analyze-semgrep.yml",
+                ".github/actions/container-release",
+            ),
+            core_ref.narrowing(GATE, self.binding()),
+        )
+
+    def test_an_unlisted_consumer_is_refused(self) -> None:
+        binding = self.binding()
+        with self.assertRaisesRegex(core_ref.CoreRefError, "not a listed consumer"):
+            core_ref.narrowing("Quantum-L9/Cursor-Governance", binding)
+
+    def test_another_workflow_of_a_listed_consumer_is_refused(self) -> None:
+        binding = self.binding(file=".github/workflows/ci.yml")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "only in"):
+            core_ref.narrowing(GATE, binding)
+
+    def test_another_channel_is_refused(self) -> None:
+        binding = self.binding(channel="v3")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "integration channel"):
+            core_ref.narrowing(GATE, binding)
+
+    def test_an_unreadable_release_plane_fails_closed(self) -> None:
+        missing = pathlib.Path(tempfile.mkdtemp()) / "absent.yaml"
+        binding = self.binding()
+        with self.assertRaises(core_ref.CoreRefError):
+            core_ref.narrowing(GATE, binding, missing)
+
+    def test_core_revision_selection_stays_forbidden_to_consumers(self) -> None:
+        plane = yaml.safe_load(
+            (ROOT / ".l9" / "release-plane.yaml").read_text(encoding="utf-8")
+        )
+        consumer = plane["production"]["consumer"]
+        self.assertIs(False, consumer["core_revision_selection_allowed"])
+
+
+class PinRewriteTests(unittest.TestCase):
+    """The rewrite is Gate #133, exactly."""
+
+    def setUp(self) -> None:
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-"))
+        (self.work / ".github" / "workflows").mkdir(parents=True)
+        self.path = self.work / WORKFLOW
+        self.binding = parse(BINDING).bindings[0]
+        self.surfaces = core_ref.narrowing(GATE, self.binding)
+
+    def place(self, text: str) -> None:
+        self.path.write_bytes(text.encode("utf-8"))
+
+    def test_workflow_and_action_references_are_both_pins(self) -> None:
+        found = core_ref.PINS.edges(GATE_BEFORE.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [
+                (64, ".github/workflows/analyze-semgrep.yml", OLD),
+                (95, ".github/actions/container-release", OLD),
+            ],
+            found,
+        )
+
+    def test_the_gate_rewrite_is_gate_133_byte_for_byte(self) -> None:
+        self.path.write_bytes(GATE_BEFORE.read_bytes())
+        self.assertEqual(2, core_ref.rewrite(self.work, self.binding, QUALIFIED))
+        self.assertEqual(GATE_PR133.read_bytes(), self.path.read_bytes())
+
+    def test_gate_133_is_already_converged(self) -> None:
+        self.path.write_bytes(GATE_PR133.read_bytes())
+        self.assertEqual(0, core_ref.rewrite(self.work, self.binding, QUALIFIED))
+        self.assertEqual(GATE_PR133.read_bytes(), self.path.read_bytes())
+
+    def test_a_pin_to_a_surface_not_listed_is_refused(self) -> None:
+        self.place(
+            "jobs:\n  a:\n    uses: Quantum-L9/l9-ci-core/.github/workflows/"
+            f"org-ci.yml@{OLD}\n"
+        )
+        with self.assertRaisesRegex(core_ref.CoreRefError, "not a permitted surface"):
+            core_ref.edges(self.work, self.binding, self.surfaces)
+
+    def test_a_floating_pin_is_refused(self) -> None:
+        self.place(
+            "jobs:\n  a:\n    uses: Quantum-L9/l9-ci-core/.github/workflows/"
+            "analyze-semgrep.yml@main\n"
+        )
+        with self.assertRaisesRegex(core_ref.CoreRefError, "floating"):
+            core_ref.edges(self.work, self.binding, self.surfaces)
+
+    def test_a_workflow_without_core_pins_is_refused(self) -> None:
+        self.place("jobs: {}\n")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "no Core pin"):
+            core_ref.edges(self.work, self.binding, self.surfaces)
+
+    def test_crlf_line_endings_survive(self) -> None:
+        text = GATE_BEFORE.read_text(encoding="utf-8").replace("\n", "\r\n")
+        self.place(text)
+        core_ref.rewrite(self.work, self.binding, QUALIFIED)
+        self.assertEqual(
+            text.replace(OLD, QUALIFIED).encode("utf-8"), self.path.read_bytes()
+        )
+
+
+class QualifiedRevisionTests(unittest.TestCase):
+    """The qualified revision, read from a local stand-in for Core main."""
+
+    def setUp(self) -> None:
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-main-"))
+        self.core = self.base / "core"
+        run(
+            self.base, "git", "init", "--quiet", "--initial-branch=main", str(self.core)
+        )
+        (self.core / "README").write_text("core\n", encoding="utf-8")
+        self.first = self.commit("first")
+
+    def commit(self, message: str) -> str:
+        git(self.core, "add", "--all")
+        git(self.core, "commit", "--quiet", "-m", message)
+        return git(self.core, "rev-parse", "HEAD").strip()
+
+    def org_ci(self, *references: str) -> None:
+        lines = ["jobs:", "  a:", "    steps:"]
+        lines += [
+            f"      - uses: Quantum-L9/l9-ci-core/.github/actions/step-{n}@{ref}"
+            for n, ref in enumerate(references)
+        ]
+        path = self.core / ".github" / "workflows" / "org-ci.yml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def qualify(self) -> core_ref.Qualified:
+        return core_ref.qualified_revision(self.core.as_uri())
+
+    def test_one_coherent_ancestor_revision_is_qualified(self) -> None:
+        self.org_ci(self.first, self.first, self.first)
+        main = self.commit("pin")
+        self.assertEqual(core_ref.Qualified(self.first, main), self.qualify())
+
+    def test_pins_that_disagree_qualify_nothing(self) -> None:
+        self.org_ci(self.first, "b" * 40)
+        self.commit("pin")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "2 revisions"):
+            self.qualify()
+
+    def test_a_floating_pin_qualifies_nothing(self) -> None:
+        self.org_ci(self.first, "main")
+        self.commit("pin")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "floating"):
+            self.qualify()
+
+    def test_a_revision_off_main_qualifies_nothing(self) -> None:
+        git(self.core, "switch", "--quiet", "-c", "side")
+        (self.core / "SIDE").write_text("side\n", encoding="utf-8")
+        side = self.commit("side")
+        git(self.core, "switch", "--quiet", "main")
+        self.org_ci(side, side)
+        self.commit("pin a side commit")
+        with self.assertRaises(core_ref.CoreRefError):
+            self.qualify()
+
+    def test_a_missing_workflow_qualifies_nothing(self) -> None:
+        with self.assertRaisesRegex(core_ref.CoreRefError, "git show"):
+            self.qualify()
+
+    def test_a_workflow_without_pins_qualifies_nothing(self) -> None:
+        self.org_ci()
+        self.commit("no pins")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "carries no Core pin"):
+            self.qualify()
+
+    def test_an_unreachable_core_qualifies_nothing(self) -> None:
+        absent = (self.base / "absent").as_uri()
+        with self.assertRaisesRegex(core_ref.CoreRefError, "git clone"):
+            core_ref.qualified_revision(absent)
+
+
+class ConvergeTests(unittest.TestCase):
+    """End to end against a Gate stand-in with a bare ``origin``."""
+
+    BRANCH = f"l9/binding/core/{QUALIFIED}"
+
+    def setUp(self) -> None:
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-gate-"))
+        self.origin = self.base / "origin.git"
+        self.work = self.base / "gate"
+        run(
+            self.base,
+            "git",
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            str(self.origin),
+        )
+        run(
+            self.base, "git", "init", "--quiet", "--initial-branch=main", str(self.work)
+        )
+        git(self.work, "remote", "add", "origin", str(self.origin))
+        (self.work / ".l9").mkdir()
+        (self.work / ".l9" / "bindings.yaml").write_text(
+            yaml.safe_dump(document(BINDING), sort_keys=False), encoding="utf-8"
+        )
+        (self.work / ".github" / "workflows").mkdir(parents=True)
+
+    def start(self, workflow: pathlib.Path) -> str:
+        (self.work / WORKFLOW).write_bytes(workflow.read_bytes())
+        git(self.work, "add", "--all")
+        git(self.work, "commit", "--quiet", "-m", "gate")
+        git(self.work, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+        return git(self.work, "rev-parse", "HEAD").strip()
+
+    def converge(
+        self, *, qualified: object = None, dry_run: bool = False
+    ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        answer = (
+            mock.Mock(side_effect=qualified)
+            if isinstance(qualified, Exception)
+            else mock.Mock(return_value=core_ref.Qualified(QUALIFIED, MAIN))
+        )
+        pull = mock.Mock(return_value={"number": 133, "node_id": "PR_NODE"})
+        merge = mock.Mock()
+        with (
+            mock.patch.object(core_ref, "qualified_revision", answer),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "channel_head") as head,
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=dry_run
+            )
+        head.assert_not_called()
+        return verdicts, pull, merge
+
+    def origin_branch(self) -> str | None:
+        completed = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{self.BRANCH}"],
+            cwd=self.origin,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        return completed.stdout.strip() or None
+
+    def test_gate_main_is_proposed_as_exactly_gate_133(self) -> None:
+        start = self.start(GATE_BEFORE)
+        verdicts, pull, merge = self.converge()
+        self.assertEqual([converge.PROPOSED], [v.state for v in verdicts])
+        tip = self.origin_branch()
+        assert tip is not None
+        self.assertEqual(start, git(self.work, "rev-parse", f"{tip}^").strip())
+        changed = git(self.work, "diff", "--name-only", start, tip).split()
+        self.assertEqual([WORKFLOW], changed)
+        self.assertEqual(
+            GATE_PR133.read_bytes(),
+            subprocess.run(
+                ["git", "show", f"{tip}:{WORKFLOW}"],
+                cwd=self.work,
+                capture_output=True,
+                check=True,
+            ).stdout,
+        )
+        pull.assert_called_once()
+        self.assertEqual(self.BRANCH, pull.call_args.args[2])
+        self.assertIn(QUALIFIED, pull.call_args.args[5])
+        merge.assert_not_called()
+
+    def test_gate_at_133_is_a_no_op(self) -> None:
+        self.start(GATE_PR133)
+        verdicts, pull, merge = self.converge()
+        self.assertEqual([converge.CONVERGED], [v.state for v in verdicts])
+        self.assertIsNone(self.origin_branch())
+        pull.assert_not_called()
+        merge.assert_not_called()
+
+    def test_a_replay_against_the_open_proposal_writes_nothing(self) -> None:
+        self.start(GATE_BEFORE)
+        self.converge()
+        first = self.origin_branch()
+        # The next scheduled run is a fresh checkout of the consumer's main.
+        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-rerun-")) / "g"
+        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
+        self.work = fresh
+        self.bindings = model.load(fresh)
+        assert self.bindings is not None
+        with mock.patch.object(converge, "_open_pull", return_value={"number": 133}):
+            verdicts, pull, merge = self.converge()
+        self.assertEqual([converge.PROPOSED], [v.state for v in verdicts])
+        self.assertIn("nothing written", verdicts[0].detail)
+        self.assertEqual(first, self.origin_branch())
+        pull.assert_not_called()
+        merge.assert_not_called()
+
+    def test_an_unqualified_revision_is_never_proposed(self) -> None:
+        self.start(GATE_BEFORE)
+        verdicts, pull, _ = self.converge(
+            qualified=core_ref.CoreRefError("pins Core at 2 revisions")
+        )
+        self.assertEqual([converge.BLOCKED], [v.state for v in verdicts])
+        self.assertIn("2 revisions", verdicts[0].detail)
+        self.assertIsNone(self.origin_branch())
+        pull.assert_not_called()
+
+    def test_a_rewrite_that_touches_another_file_blocks(self) -> None:
+        self.start(GATE_BEFORE)
+        original = core_ref.rewrite
+
+        def spill(workspace: pathlib.Path, binding: model.Binding, sha: str) -> int:
+            (workspace / "stray.txt").write_text("stray\n", encoding="utf-8")
+            return original(workspace, binding, sha)
+
+        with mock.patch.object(core_ref, "rewrite", spill):
+            verdicts, pull, _ = self.converge()
+        self.assertEqual([converge.BLOCKED], [v.state for v in verdicts])
+        self.assertIn("stray.txt", verdicts[0].detail)
+        self.assertIsNone(self.origin_branch())
+        pull.assert_not_called()
+
+    def test_dry_run_writes_nothing(self) -> None:
+        self.start(GATE_BEFORE)
+        verdicts, pull, _ = self.converge(dry_run=True)
+        self.assertEqual([converge.DRIFTED], [v.state for v in verdicts])
+        self.assertIsNone(self.origin_branch())
+        pull.assert_not_called()
+
+    def test_an_unlisted_consumer_is_blocked_before_core_is_read(self) -> None:
+        self.start(GATE_BEFORE)
+        other = model.parse(document(BINDING, "Quantum-L9/Cursor-Governance"))
+        answer = mock.Mock()
+        with mock.patch.object(core_ref, "qualified_revision", answer):
+            verdict = converge.evaluate(
+                other.bindings[0], self.work, None, consumer=other.consumer
+            )
+        self.assertEqual(converge.BLOCKED, verdict.state)
+        answer.assert_not_called()
+
+    def test_a_core_ref_binding_without_its_consumer_is_blocked(self) -> None:
+        self.start(GATE_BEFORE)
+        verdict = converge.evaluate(self.bindings.bindings[0], self.work, None)
+        self.assertEqual(converge.BLOCKED, verdict.state)
+
+
+if __name__ == "__main__":
+    unittest.main()
