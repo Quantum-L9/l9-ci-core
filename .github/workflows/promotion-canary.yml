@@ -25,9 +25,13 @@ name: Promotion canary (Core)
 # (Core)` check, failing or skipped. Every other `edited` event, a base
 # retarget included, is judged in full: the merge commit, and with it the
 # plan, changed.
+# merge_group (P0 C.2): a merge to Core main is production, so the queue's
+# merged result is what is qualified. The plan diffs a merge group from its
+# base_sha (every queued change together), never from the group head's parent.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
@@ -61,6 +65,7 @@ jobs:
         name: Plan the canary legs
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+          L9_CANARY_BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
           L9_CANARY_TOKEN: ${{ github.token }}
           L9_CANARY_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |
@@ -2643,7 +2648,8 @@ jobs:
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
-      - id: biome__biome
+      - &c473134f4e89c
+        id: biome__biome
         name: Install Biome (digest-locked central pin)
         if: >-
           steps.biome__biome_scope.outputs.applies == 'true'
@@ -3146,7 +3152,8 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - id: toolchain
+      - &cc7cd1c87de75
+        id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
         uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@b47e057d0dca321792eadc397729e09854246f16
@@ -3480,7 +3487,8 @@ jobs:
             ${{ steps.apt_archive_cache_dir.outputs.image }}
             ${{ steps.apt_archive_cache_dir.outputs.family }}
 
-      - id: repository_verify
+      - &c03fe9073bd4b
+        id: repository_verify
         name: Run repository verification contract
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
         if: steps.pr_class.outputs.lean != 'true'
@@ -5528,13 +5536,7 @@ jobs:
       # only for a `docs` change in a repository Core has `on`; `codeql` is
       # `short` only when no analysed-language file changed there.
       - *cdba8c67e7398
-      - id: biome__biome
-        name: Install Biome (digest-locked central pin)
-        if: >-
-          steps.biome__biome_scope.outputs.applies == 'true'
-          && (steps.biome__biome_scope.outputs.scope == 'full' || steps.biome__biome_scope.outputs.changed != '0')
-        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@7662a65c101f2ce43834e53ddc83e16c1f4bb658
+      - *c473134f4e89c
 
       - *c76feaca13e30
       # --- inlined org-ci job biome org-ci.yml: end ---
@@ -5733,10 +5735,7 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - id: toolchain
-        name: Report toolchain alignment (advisory)
-        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@7662a65c101f2ce43834e53ddc83e16c1f4bb658
+      - *cc7cd1c87de75
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -5754,24 +5753,9 @@ jobs:
 
       - *c095a676e6a9b
 
-      - &c888510b01172
-        id: consumer
-        name: Resolve optional consumer metadata
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@7662a65c101f2ce43834e53ddc83e16c1f4bb658
+      - *c5522f612b4ee
 
-      - &c91ff2786bbe0
-        id: gov
-        name: Resolve central governance
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          profile: ${{ steps.runtime.outputs.profile }}
-          provider: semgrep
-          event-name: ${{ steps.runtime.outputs['event-class'] }}
-          repository: ${{ matrix.repository }}
-          ref: refs/heads/${{ matrix.branch }}
-          product-kind: ${{ steps.consumer.outputs['product-kind'] }}
+      - *c9501c7d6afcb
 
       - *ca450ca0cdf96
 
@@ -5812,28 +5796,7 @@ jobs:
 
       - *c62a7c5fd5d5c
 
-      - id: repository_verify
-        name: Run repository verification contract
-        # CI-CLASS: a lean docs change does not run the consumer's make phases.
-        if: steps.pr_class.outputs.lean != 'true'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          workspace: .
-          # AGENTS.md §27: held only by the registry snapshot and the composer
-          # prefetch. Both run before and apart from the consumer's make
-          # targets. The verify step does not receive the token.
-          github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
-          # A declared external checkout owned outside Quantum-L9
-          # (cryptoxdog/IB-Odoo_19) is read with this token; only the
-          # external checkout step receives it, before any consumer code.
-          external-read-token: ${{ secrets.L9_EXTERNAL_READ_TOKEN }}
-          # Empty: the consumer's make runs under this run's own event. The
-          # promotion canary sets push and the leg's branch, since its legs
-          # check out a consumer's main head inside a Core pull_request run
-          # (AGENTS.md §45, row 27).
-          event-name: push
-          event-ref: refs/heads/${{ matrix.branch }}
+      - *c03fe9073bd4b
 
       # Keep only archives of package versions installed in this evaluation, so
       # superseded versions and packages a repository stopped installing drop
@@ -5885,7 +5848,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 52700d044fadd47e141499be4f731303f460312c4025fc5f2942eb4079ee264a
+          DIGEST: a0131780adc264d50014b1c6886d1de7c8c72070a6d04ef383931b8c9f0562e4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -6069,9 +6032,9 @@ jobs:
 
       - *c19792ce5e764
 
-      - *c888510b01172
+      - *c5522f612b4ee
 
-      - *c91ff2786bbe0
+      - *c9501c7d6afcb
 
       - *c72aaec1264f5
 
@@ -6081,7 +6044,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@7662a65c101f2ce43834e53ddc83e16c1f4bb658
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@b47e057d0dca321792eadc397729e09854246f16
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -6090,15 +6053,7 @@ jobs:
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
 
-      - id: language
-        name: Detect repository language (SDK)
-        if: steps.gov.outputs.enabled == 'true'
-        # CORE_ACTIONS_PIN — detect-language (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          repo-class: ${{ steps.consumer.outputs['repo-class'] }}
-          root: .
+      - *c8da3e60fd201
 
       # L9-CI-CORE-003: every applicable provider/language instance is planned,
       # run and accounted for, so a second language is never silently dropped
@@ -6107,18 +6062,7 @@ jobs:
       # can touch the tree); requiredness is Core's (plan-required-instances).
       - *c4db8cde690dc
 
-      - id: plan
-        name: Plan required instances (Core)
-        if: steps.inventory.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          inventory: ${{ steps.inventory.outputs.path }}
-          repository: ${{ matrix.repository }}
-          revision: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          required-providers: ${{ steps.gov.outputs['required-provider'] == 'true' && 'semgrep' || '' }}
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
+      - *c05d7a7f8e90a
 
       # The provider toolchain is a locked contract, not a resolution. Core
       # selects the setup-python action by full SHA, the interpreter by exact
@@ -6130,118 +6074,27 @@ jobs:
       # above is untouched; only the provider install rides this interpreter.
       - *c07926cec922d
 
-      - id: semgrep
-        name: Install Semgrep (hash-locked central pin)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN — verified executable is handed to the SDK provider run.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
+      - *c2fc29fd08300
 
-      - id: bundle_run
-        name: Run + normalize Semgrep (SDK)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: semgrep-run
-          language: ${{ steps.language.outputs.language }}
-          raw-output: artifacts/raw/semgrep/${{ steps.runtime.outputs['matrix-id'] }}/report.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          # A clean checkout of the evaluated revision: nothing ran in it.
-          root: .
-          snapshot-id: ${{ matrix.revision }}
-          revision: ${{ matrix.revision }}
-          provider-executable: ${{ steps.semgrep.outputs.executable }}
-          strict: ${{ steps.gov.outputs.strict }}
-          required: ${{ steps.gov.outputs['required-provider'] }}
-          policy: ${{ steps.gov.outputs['sdk-policy'] }}
-          waivers: ${{ steps.gov.outputs['finding-waivers'] }}
-          waiver-repository: ${{ matrix.repository }}
-          # The Core-staged identity map for the detected language. Without it
-          # a strict profile (`release`) cannot resolve third-party rule
-          # identities and `semgrep run --strict` refuses the run outright.
-          identity-map: ${{ steps.gov.outputs['identity-map-directory'] }}/${{ steps.language.outputs.language }}.yaml
+      - *c0bb04d26d64c
 
-      - id: bundle_validate
-        name: Validate canonical bundle
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
+      - *c2240b9943f5e
 
       - *c7eb8bbf6422e
 
       - *c1899307544b5
 
-      - id: aggregate
-        name: Aggregate required instances (Core)
-        if: always() && steps.plan.outcome == 'success'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          plan: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
-          results-directory: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/results
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/aggregate.json
+      - *cbd39b7e05365
 
-      - name: Project agent-review payload
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: bundle-project-agent-payload
-          input: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/agent-review-payload.json
-          strict: ${{ steps.gov.outputs.strict }}
+      - *c1e65e372ea3d
 
-      - name: Project SARIF (SDK-owned)
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          executable: ${{ steps.sdk.outputs.executable }}
-          operation: bundle-project-sarif
-          input: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/results.sarif
-          strict: ${{ steps.gov.outputs.strict }}
+      - *c693a73196cec
 
-      - id: route
-        name: Route artifacts
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          raw-report: artifacts/raw/semgrep/${{ steps.runtime.outputs['matrix-id'] }}/report.json
-          bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
-          agent-payload: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/agent-review-payload.json
-          sarif: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/results.sarif
-          destination-root: artifacts
+      - *c87d25d2cc008
 
       - *c0d84052253e6
 
-      - name: Build artifact manifest
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          artifact-name: ${{ steps.names.outputs['artifact-name'] }}
-          repository: ${{ matrix.repository }}
-          repository-revision: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          artifact-root: artifacts
-          bundle: ${{ steps.route.outputs.bundle }}
-          agent-payload: ${{ steps.route.outputs['agent-payload'] }}
-          raw-directory: ${{ steps.route.outputs['raw-directory'] }}
-          routing-record: ${{ steps.route.outputs['routing-record'] }}
-          output: artifacts/metadata/${{ steps.runtime.outputs['matrix-id'] }}/artifact-index.json
+      - *cd4fab3b9c5e5
 
       - *cea4748ed645a
 
@@ -6253,22 +6106,7 @@ jobs:
       # state written by this job only.
       - *ca8b44e436b83
 
-      - id: handoff
-        name: Create artifact handoff descriptor
-        if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@7662a65c101f2ce43834e53ddc83e16c1f4bb658
-        with:
-          artifact-id: ${{ steps.upload.outputs.artifact-id }}
-          artifact-name: ${{ steps.names.outputs['artifact-name'] }}
-          artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
-          provider: semgrep
-          matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
-          repository: ${{ matrix.repository }}
-          repository-revision: ${{ matrix.revision }}
-          workflow-head-sha: ${{ matrix.revision }}
-          sdk-revision: ${{ steps.sdk.outputs['sdk-revision'] }}
-          output: .l9/runtime/handoffs/${{ steps.runtime.outputs['matrix-id'] }}.json
+      - *cf530fb60b070
 
       # Assurance evidence producers in SHADOW (CORE-OBS-SHADOW; operator
       # decision D28:B; l9-ci-core#144 in part). The SDK's own projectors
@@ -6305,7 +6143,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 52700d044fadd47e141499be4f731303f460312c4025fc5f2942eb4079ee264a
+          DIGEST: a0131780adc264d50014b1c6886d1de7c8c72070a6d04ef383931b8c9f0562e4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
