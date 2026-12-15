@@ -57,6 +57,22 @@ TEST_SCRIPT_NAMES = ("test_*.py", "*_test.py")
 _VALUED_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 
 
+#: A short-option cluster runs no script (``-c``/``-m``), takes the next
+#: argument as its value (``-W``/``-X`` last), or is self-contained.
+_NO_SCRIPT, _TAKES_VALUE, _SELF_CONTAINED = "no-script", "takes-value", "self-contained"
+
+
+def _cluster(letters: str) -> str:
+    """What one short-option cluster (``-BuWerror`` without the dash) does."""
+
+    for index, letter in enumerate(letters):
+        if letter in "cm":
+            return _NO_SCRIPT
+        if letter in "WX":
+            return _TAKES_VALUE if index == len(letters) - 1 else _SELF_CONTAINED
+    return _SELF_CONTAINED
+
+
 def _script(argv: list[str]) -> str | None:
     """The script the interpreter's command line runs, or ``None`` when it runs
     a command (``-c``), a module (``-m``) or standard input instead."""
@@ -65,21 +81,20 @@ def _script(argv: list[str]) -> str | None:
     for arg in args:
         if arg == "--":
             return next(args, None)
-        if arg == "-" or not arg.startswith("-"):
-            return None if arg == "-" else arg
+        if arg == "-":
+            return None
+        if not arg.startswith("-"):
+            return arg
         if arg in _VALUED_OPTIONS:
+            kind = _TAKES_VALUE
+        elif arg.startswith("--"):
+            kind = _SELF_CONTAINED
+        else:
+            kind = _cluster(arg[1:])
+        if kind == _NO_SCRIPT:
+            return None
+        if kind == _TAKES_VALUE:
             next(args, None)
-            continue
-        if arg.startswith("--"):
-            continue
-        letters = arg[1:]
-        for index, letter in enumerate(letters):
-            if letter in "cm":
-                return None
-            if letter in "WX":
-                if index == len(letters) - 1:
-                    next(args, None)
-                break
     return None
 
 
