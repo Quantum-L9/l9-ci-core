@@ -2644,13 +2644,13 @@ class WorkflowEventInputTests(unittest.TestCase):
         trigger = document.get(True, document.get("on"))
         assert isinstance(trigger, dict)
         event = trigger["workflow_call"]["inputs"]["event"]
-        self.assertEqual("string", event["type"])
+        self.assertEqual(event["type"], "string")
         self.assertFalse(event["required"])
-        self.assertEqual("", event["default"])
+        self.assertEqual(event["default"], "")
 
     def test_the_event_reaches_the_step_only_through_its_environment(self) -> None:
         step = _converge_step()
-        self.assertEqual("${{ inputs.event }}", step["env"]["EVENT"])
+        self.assertEqual(step["env"]["EVENT"], "${{ inputs.event }}")
         # No expression in the script reads the event or any caller input.
         self.assertNotRegex(
             str(step["run"]),
