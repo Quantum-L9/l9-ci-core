@@ -45,13 +45,13 @@
           "description": "Moving major channel. The head is the newest vMAJOR.MINOR.PATCH in it."
         },
         "class": {
-          "enum": ["library", "deployed", "contract"],
-          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged."
+          "enum": ["library", "deployed", "contract", "core-ref"],
+          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; never auto-merged."
         },
         "description": { "type": "string" },
         "file": {
           "type": "string",
-          "description": "Repository-relative path of the JSON document holding the pin (contract class)."
+          "description": "Repository-relative path of the JSON document holding the pin (contract class), or of the workflow whose Core uses: pins move (core-ref class)."
         },
         "fields": {
           "type": "object",
@@ -85,10 +85,20 @@
         "version_source": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "url", "field"],
-          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one.",
+          "required": ["kind"],
+          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one. core-qualified: the one full SHA every Core pin in Core main's org-ci.yml names, proven an ancestor of main; takes no other key and is the version source of a core-ref binding only.",
+          "allOf": [
+            {
+              "if": { "properties": { "kind": { "const": "deployed-readiness" } } },
+              "then": { "required": ["url", "field"] }
+            },
+            {
+              "if": { "properties": { "kind": { "const": "core-qualified" } } },
+              "then": { "maxProperties": 1 }
+            }
+          ],
           "properties": {
-            "kind": { "enum": ["deployed-readiness"] },
+            "kind": { "enum": ["deployed-readiness", "core-qualified"] },
             "url": {
               "type": "string",
               "pattern": "^https://[^/@]+(/.*)?$",
@@ -126,8 +136,41 @@
         },
         {
           "if": { "properties": { "class": { "const": "contract" } } },
-          "then": { "required": ["file", "fields", "proof"] },
-          "else": { "not": { "required": ["file"] } }
+          "then": { "required": ["file", "fields", "proof"] }
+        },
+        {
+          "if": { "properties": { "class": { "enum": ["library", "deployed"] } } },
+          "then": { "not": { "required": ["file"] } }
+        },
+        {
+          "if": { "properties": { "class": { "const": "core-ref" } } },
+          "then": {
+            "required": ["file", "version_source"],
+            "properties": {
+              "producer": { "const": "Quantum-L9/l9-ci-core" },
+              "version_source": {
+                "properties": { "kind": { "const": "core-qualified" } }
+              },
+              "policy": {
+                "properties": { "auto_merge": { "const": false } }
+              }
+            },
+            "allOf": [
+              { "not": { "required": ["fields"] } },
+              { "not": { "required": ["lock"] } },
+              { "not": { "required": ["package"] } },
+              { "not": { "required": ["refresh"] } },
+              { "not": { "required": ["environment"] } },
+              { "not": { "required": ["artifact"] } }
+            ]
+          },
+          "else": {
+            "properties": {
+              "version_source": {
+                "properties": { "kind": { "not": { "const": "core-qualified" } } }
+              }
+            }
+          }
         },
         {
           "if": { "properties": { "class": { "const": "deployed" } } },

@@ -22,8 +22,9 @@ at all, which reads exactly like "everything converged".
 | `library` | the lock, via the declared `refresh` (must name `{package}`); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; `auto_merge` only when declared |
 | `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; never auto-merged |
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
+| `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; never auto-merged |
 
-A drifted `library` or `contract` binding becomes one branch
+A drifted `library`, `contract` or `core-ref` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request.
 
 A later run against the same drift finds that branch on `origin` first. When
@@ -97,7 +98,55 @@ or a version the channel holds no release for is a `blocked` verdict with the
 reason, and no pull request. It never falls back to the channel head.
 
 `version_source` is allowed on `library` and `contract` bindings and refused on
-`deployed` ones.
+`deployed` ones. `core-qualified` belongs to `core-ref` alone (next section).
+
+## Core pins: `core-ref`
+
+A few consumer release workflows call Core directly by full SHA: a reusable
+workflow and an action. Constellation.Gate's `.github/workflows/l9-release.yml`
+is the worked case:
+
+```yaml
+schema: l9.bindings/v1
+consumer: Quantum-L9/Constellation.Gate
+bindings:
+  - id: core
+    producer: Quantum-L9/l9-ci-core
+    channel: v2
+    class: core-ref
+    file: .github/workflows/l9-release.yml
+    version_source:
+      kind: core-qualified
+```
+
+- **Only listed consumers and surfaces.** Core's
+  [`.l9/release-plane.yaml`](../.l9/release-plane.yaml)
+  `core_release.optional_integration_channel` names each consumer, the one
+  workflow that may carry Core pins, and the Core surfaces it may reference
+  (`permitted_surfaces`). The channel must be that channel's `tag` (`v2`). A
+  consumer that is not listed, another file, or a pin to any other Core surface
+  is `blocked`, and Core is not read. The list comes from the engine's own
+  checkout, so a run obeys the list reviewed into the Core revision it runs.
+- **Core selects the revision.** `core-qualified` is the one full SHA that
+  every Core pin in Core main's `.github/workflows/org-ci.yml` names. That is
+  the revision Core main already runs the fleet on, and it is proven an
+  ancestor of main. Core is public and is read anonymously: a treeless bare
+  clone of `main`, the workflow read at that exact commit, and
+  `git merge-base --is-ancestor`. Pins that disagree, a floating pin, no pin,
+  or an unreachable Core block the binding. The engine never falls back to a
+  channel head or to `main` itself. Consumers still select nothing
+  (`production.consumer.core_revision_selection_allowed: false`).
+- **One SHA per file, one file per proposal.** Every Core pin in the workflow
+  moves to that SHA (`tools/advance_core_action_pins.py` `rewrite`, which
+  matches Core actions and Core reusable workflows). Every other byte stays as
+  it was, line endings included. A rewrite that changes any other path blocks.
+- **Never auto-merged.** `policy.auto_merge: true` is refused when the file is
+  loaded.
+
+The trigger is unchanged: the template's `binding-schedule.yml` (daily cron,
+and `repository_dispatch` `l9.deployed.v1`) runs the engine. A `core-ref`
+binding has no readiness source, so a deploy event never selects it. It moves
+on the schedule. A replay finds the open proposal and writes nothing.
 
 ## Deployed event: `l9.deployed.v1`
 
