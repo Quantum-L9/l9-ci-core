@@ -3367,9 +3367,12 @@ class RatchetIdentityTests(unittest.TestCase):
         previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [],
                     "categories": {"python": []}, "identities": {"python": [1]}}  # fmt: skip
         self.checkout((10, self.BODY))
+        alerts = self.alerts((1, 10))
+        identities = sink.finding_identities(
+            self.bundle((10, 13, "blocking")), [], self.root
+        )
         with self.assertRaises(sink.SinkError):
-            self.night(previous, self.bundle((10, 13, "blocking")),
-                       self.alerts((1, 10)))  # fmt: skip
+            sink.judge(previous, alerts, {}, set(), identities=identities)
 
     def test_a_span_outside_the_checkout_is_not_read(self) -> None:
         bundles = {"python": {"findings": [{

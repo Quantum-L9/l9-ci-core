@@ -989,42 +989,74 @@ def finding_identities(
     fingerprint, which moves with its line: an unreadable span never passes as
     unchanged.
     """
-    identities: dict[str, list[str]] = {}
-    for name, bundle in bundles.items():
-        classified = {
-            str(c.get("finding_id")): str(c.get("mode") or "")
-            for c in bundle.get("classifications") or []
-            if isinstance(c, Mapping)
-        }
-        rows: list[tuple[str, str, str | None, int, str]] = []
-        for finding in bundle.get("findings") or []:
-            if classified.get(str(finding.get("finding_id")), "") in NON_BLOCKING_MODES:
-                continue
-            where = _primary(finding)
-            path = str(where.get("normalized_path") or "")
-            if tracked is not None and path not in tracked:
-                continue
-            if _ledger_hit(entries, finding, path) is not None:
-                continue
-            rule = str(
-                finding.get("canonical_rule_id") or finding.get("provider_rule_id")
-            )
-            start = int(where.get("start_line") or 0)
-            end = int(where.get("end_line") or start)
-            span = _span_text(source_root, path, start, end)
-            rows.append((rule, path, span, start, str(finding.get("fingerprint"))))
-        rows.sort(key=lambda row: (row[0], row[1], row[2] or "", row[3]))
-        seen: dict[tuple[str, str, str], int] = {}
-        found: list[str] = []
-        for rule, path, span, _start, fingerprint in rows:
-            if span is None:
-                found.append(IDENTITY_UNRESOLVED + _identity(rule, path, fingerprint))
-                continue
-            index = seen.get((rule, path, span), 0)
-            seen[(rule, path, span)] = index + 1
-            found.append(_identity(rule, path, span, index))
-        identities[name] = sorted(found)
-    return identities
+    return {
+        name: _numbered_identities(_counted_rows(bundle, entries, source_root, tracked))
+        for name, bundle in bundles.items()
+    }
+
+
+#: One counted finding: rule, path, normalized span (None: unreadable), start
+#: line, SDK fingerprint.
+Row = tuple[str, str, str | None, int, str]
+
+
+def _is_counted(
+    finding: Mapping[str, Any],
+    mode: str,
+    path: str,
+    entries: Sequence[Mapping[str, Any]],
+    tracked: Set[str] | None,
+) -> bool:
+    """A finding the ratchet counts: not non-blocking, tracked, not waived."""
+    if mode in NON_BLOCKING_MODES:
+        return False
+    if tracked is not None and path not in tracked:
+        return False
+    return _ledger_hit(entries, finding, path) is None
+
+
+def _counted_rows(
+    bundle: Mapping[str, Any],
+    entries: Sequence[Mapping[str, Any]],
+    source_root: Path,
+    tracked: Set[str] | None,
+) -> list[Row]:
+    """One bundle's counted findings, with the source of their spans."""
+    classified = {
+        str(c.get("finding_id")): str(c.get("mode") or "")
+        for c in bundle.get("classifications") or []
+        if isinstance(c, Mapping)
+    }
+    rows: list[Row] = []
+    for finding in bundle.get("findings") or []:
+        where = _primary(finding)
+        path = str(where.get("normalized_path") or "")
+        mode = classified.get(str(finding.get("finding_id")), "")
+        if not _is_counted(finding, mode, path, entries, tracked):
+            continue
+        rule = str(finding.get("canonical_rule_id") or finding.get("provider_rule_id"))
+        start = int(where.get("start_line") or 0)
+        end = int(where.get("end_line") or start)
+        span = _span_text(source_root, path, start, end)
+        rows.append((rule, path, span, start, str(finding.get("fingerprint"))))
+    return rows
+
+
+def _numbered_identities(rows: list[Row]) -> list[str]:
+    """Each row's identity, numbering identical spans of one rule in one file
+    in line order; an unreadable span takes the line-bearing fingerprint."""
+    seen: dict[tuple[str, str, str], int] = {}
+    found: list[str] = []
+    for rule, path, span, _start, fingerprint in sorted(
+        rows, key=lambda row: (row[0], row[1], row[2] or "", row[3])
+    ):
+        if span is None:
+            found.append(IDENTITY_UNRESOLVED + _identity(rule, path, fingerprint))
+            continue
+        index = seen.get((rule, path, span), 0)
+        seen[(rule, path, span)] = index + 1
+        found.append(_identity(rule, path, span, index))
+    return sorted(found)
 
 
 IDENTITY_ALERT = "alert:"
@@ -1045,28 +1077,26 @@ def alert_identities(
     counting findings. ``excluded`` are the alerts listed and never counted
     (advisory, waived).
     """
-    explained: dict[str, set[tuple[str, str]]] = {}
-    for name, bundle in bundles.items():
-        pairs = explained.setdefault(name, set())
-        for finding in bundle.get("findings") or []:
-            path = str(_primary(finding).get("normalized_path") or "")
-            for rule in (
-                finding.get("canonical_rule_id"),
-                finding.get("provider_rule_id"),
-            ):
-                if rule:
-                    pairs.add((str(rule), path))
+    explained = {name: _rule_paths(bundle) for name, bundle in bundles.items()}
     unexplained: dict[str, list[str]] = {}
     for number, alert in sorted(alerts.items()):
         name = category_name(str(alert.get("category") or ""))
-        if number in excluded or name not in explained:
-            continue
-        if (str(alert.get("rule") or ""), str(alert.get("path") or "")) in explained[
-            name
-        ]:
+        pair = (str(alert.get("rule") or ""), str(alert.get("path") or ""))
+        if number in excluded or name not in explained or pair in explained[name]:
             continue
         unexplained.setdefault(name, []).append(f"{IDENTITY_ALERT}{number}")
     return unexplained
+
+
+def _rule_paths(bundle: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """Every (rule id, path) a bundle's findings name, by either rule id."""
+    pairs: set[tuple[str, str]] = set()
+    for finding in bundle.get("findings") or []:
+        path = str(_primary(finding).get("normalized_path") or "")
+        for rule in (finding.get("canonical_rule_id"), finding.get("provider_rule_id")):
+            if rule:
+                pairs.add((str(rule), path))
+    return pairs
 
 
 def _previous_identities(
@@ -1093,6 +1123,21 @@ def _previous_identities(
     return {name: list(ids) for name, ids in raw.items()}
 
 
+def _identity_bar(
+    previous: Mapping[str, Any] | None,
+    before: list[str] | None,
+    record: Mapping[str, Any],
+) -> int | None:
+    """The count a category may not exceed: its accepted identities, else its
+    alert count from a snapshot written before identities, else none (a
+    first night)."""
+    if before is not None:
+        return len(before)
+    if previous is None:
+        return None
+    return record["previous"]
+
+
 def _judge_identities(
     previous: Mapping[str, Any] | None,
     identities: Mapping[str, list[str]],
@@ -1116,12 +1161,7 @@ def _judge_identities(
             name, {"open": [], "previous": None, "rose": False}
         )
         before = held.get(name) if held is not None else None
-        if before is not None:
-            bar: int | None = len(before)
-        elif previous is None:
-            bar = None
-        else:
-            bar = record["previous"]
+        bar = _identity_bar(previous, before, record)
         up = bar is not None and len(ids) > bar
         added = Counter(ids) - Counter(before or [])
         record.update(
