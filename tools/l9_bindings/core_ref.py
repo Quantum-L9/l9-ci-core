@@ -10,7 +10,9 @@ converge engine propose that change instead, under three narrowings:
 * **Only listed consumers, only permitted surfaces.** Core's release plane
   (``.l9/release-plane.yaml`` ``core_release.optional_integration_channel``)
   names each consumer, the one workflow of it that may carry Core pins, and the
-  Core surfaces that workflow may reference. A binding outside that list, a
+  Core surfaces that workflow may reference; ``consumer_release_engine``
+  ``engine_callers`` does the same for the factory workflows that call Core's
+  engines (each listed per (repository, workflow) pair). A binding outside that list, a
   file other than the listed workflow, or a pin to any other Core surface
   blocks: nothing is proposed. Read from this engine's own checkout, so the
   list a run obeys is the one reviewed into the engine revision it runs.
@@ -22,13 +24,17 @@ converge engine propose that change instead, under three narrowings:
   consumer never chooses (release plane ``core_revision_selection_allowed:
   false`` stays false), and the proposal is never auto-merged (model.py).
 * **One coherent SHA per file.** Every Core pin in the workflow moves to the
-  same revision in one commit, and only that file may change.
+  same revision in one commit, and only that file may change. A ``core-ref:``
+  literal (the Core commit an engine checks out) moves with the ``uses:`` pin
+  of its job, and only when it equals that pin: a pair that does not hold
+  blocks rather than being split.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import pathlib
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -41,7 +47,10 @@ from . import remote
 from .model import CORE_REPOSITORY, Binding
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-RELEASE_PLANE = ROOT / ".l9" / "release-plane.yaml"
+#: The release plane's path inside Core: this checkout's, and the one read at a
+#: candidate revision to prove that revision can drive an engine caller.
+RELEASE_PLANE_PATH = ".l9/release-plane.yaml"
+RELEASE_PLANE = ROOT / RELEASE_PLANE_PATH
 QUALIFIED_WORKFLOW = ".github/workflows/org-ci.yml"
 CORE_URL = f"https://github.com/{CORE_REPOSITORY}.git"
 QUALIFIED_BRANCH = "main"
@@ -76,32 +85,51 @@ class Qualified:
 def narrowing(
     consumer: str, binding: Binding, plane: pathlib.Path = RELEASE_PLANE
 ) -> tuple[str, ...]:
-    """The Core surfaces ``consumer``'s workflow may pin; raises when none may."""
+    """The Core surfaces ``consumer``'s workflow may pin; raises when none may.
+
+    An entry is a (repository, workflow) pair with its permitted surfaces, from
+    either list the release plane keeps: the integration channel's consumers
+    (``core_release.optional_integration_channel.consumers``) and the engines'
+    own callers (``consumer_release_engine.engine_callers``). A repository may
+    appear once per workflow.
+    """
     try:
         document: Any = yaml.safe_load(plane.read_text(encoding="utf-8"))
         channel = document["core_release"]["optional_integration_channel"]
         enabled = channel["enabled"]
         tag = channel["tag"]
         consumers = channel["consumers"]
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError) as error:
+        callers = document["consumer_release_engine"].get("engine_callers", [])
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
         raise CoreRefError(
             f"{plane} names no readable optional_integration_channel: {error}"
         ) from error
     if enabled is not True or not isinstance(consumers, list):
         raise CoreRefError(f"{plane} enables no optional integration channel")
+    if not isinstance(callers, list):
+        raise CoreRefError(
+            f"{plane} consumer_release_engine.engine_callers is not a list"
+        )
     if binding.channel != tag:
         raise CoreRefError(
             f"binding {binding.id} names channel {binding.channel}; Core pins move "
             f"only on the {tag} integration channel"
         )
-    for entry in consumers:
-        if not isinstance(entry, dict) or entry.get("repository") != consumer:
-            continue
+    entries = [
+        entry
+        for entry in [*consumers, *callers]
+        if isinstance(entry, dict) and entry.get("repository") == consumer
+    ]
+    for entry in entries:
         if entry.get("workflow") != binding.file:
-            raise CoreRefError(
-                f"{consumer} may carry Core pins only in {entry.get('workflow')}, "
-                f"not {binding.file}"
-            )
+            continue
         surfaces = entry.get("permitted_surfaces")
         if (
             not isinstance(surfaces, list)
@@ -110,10 +138,86 @@ def narrowing(
         ):
             raise CoreRefError(f"{plane} lists no permitted surface for {consumer}")
         return tuple(surfaces)
+    if entries:
+        listed = ", ".join(sorted(str(entry.get("workflow")) for entry in entries))
+        raise CoreRefError(
+            f"{consumer} may carry Core pins only in {listed}, not {binding.file}"
+        )
     raise CoreRefError(
         f"{consumer} is not a listed consumer of the {tag} integration channel "
         f"({plane}); Core proposes no pin change for it"
     )
+
+
+def _engine_callers(document: Any) -> list[Any]:
+    callers = document["consumer_release_engine"].get("engine_callers", [])
+    if not isinstance(callers, list):
+        raise TypeError("consumer_release_engine.engine_callers is not a list")
+    return callers
+
+
+def _lists_caller(callers: list[Any], consumer: str, workflow: str | None) -> bool:
+    return any(
+        isinstance(entry, dict)
+        and entry.get("repository") == consumer
+        and entry.get("workflow") == workflow
+        for entry in callers
+    )
+
+
+def engine_caller(
+    consumer: str, binding: Binding, plane: pathlib.Path = RELEASE_PLANE
+) -> bool:
+    """Whether ``binding`` is one of Core's own engine callers (not a consumer).
+
+    Called after ``narrowing`` admitted the binding, so the plane is readable.
+    """
+    try:
+        document: Any = yaml.safe_load(plane.read_text(encoding="utf-8"))
+        callers = _engine_callers(document)
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
+        raise CoreRefError(
+            f"{plane} names no readable engine_callers: {error}"
+        ) from error
+    return _lists_caller(callers, consumer, binding.file)
+
+
+def _require_caller_capability(
+    clone: str, revision: str, caller: tuple[str, str]
+) -> None:
+    """Refuse a revision that cannot drive the engine caller it would be pinned to.
+
+    The capability marker is the revision's own release plane: an engine caller
+    moves only to a Core revision whose ``.l9/release-plane.yaml`` already lists
+    it in ``consumer_release_engine.engine_callers``. A revision older than that
+    enrollment (2a461f9a predates it) would pin the factory to an engine that
+    does not know its caller, a downgrade, so it is refused by name. Nothing is
+    hard-coded: the marker is read at the candidate revision every run.
+    """
+    consumer, workflow = caller
+    reason = (
+        f"engine-caller capability missing: Core {revision[:12]} "
+        f"{RELEASE_PLANE_PATH} does not list {consumer} {workflow} in "
+        "consumer_release_engine.engine_callers, so pinning the caller there "
+        "would downgrade it below the engine that enrolled it; nothing is "
+        "proposed until Core qualifies a revision that carries the enrollment"
+    )
+    shown = remote._git(["show", f"{revision}:{RELEASE_PLANE_PATH}"], None, cwd=clone)
+    if shown.returncode != 0:
+        raise CoreRefError(f"{reason} (the file is absent there)")
+    try:
+        callers = _engine_callers(yaml.safe_load(shown.stdout))
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as error:
+        raise CoreRefError(f"{reason} (unreadable there: {error})") from error
+    if not _lists_caller(callers, consumer, workflow):
+        raise CoreRefError(reason)
 
 
 def _git(arguments: list[str], cwd: str | None = None) -> str:
@@ -126,12 +230,29 @@ def _git(arguments: list[str], cwd: str | None = None) -> str:
     return result.stdout
 
 
-def qualified_revision(core_url: str = CORE_URL) -> Qualified:
+def qualified_revision(
+    core_url: str = CORE_URL,
+    current: tuple[str, ...] = (),
+    caller: tuple[str, str] | None = None,
+) -> Qualified:
     """The single full SHA every Core pin in Core main's org-ci.yml names.
 
     Core is public, so it is read anonymously: a treeless bare clone of main,
     the workflow read at that exact main commit, and ancestry decided by git
     itself. Any failure, disagreement or floating pin raises.
+
+    ``current`` are the consumer's pins today. Each must be the qualified
+    revision or an ancestor of it: the engine only moves a pin forward. A
+    caller can sit ahead of the qualified revision (l9-repo-template pinned
+    binding-converge.yml at d9f453bc while Core qualified 56575065, which
+    lacks the `event` input the caller passes), and moving it back would break
+    the interface it already uses, so that blocks.
+
+    ``caller`` is (repository, workflow) when the binding is one of Core's own
+    engine callers. The revision must then also carry the engine-caller
+    capability (``_require_caller_capability``): being a descendant of the
+    caller's pin is necessary but not enough, because the qualified revision
+    can trail the engine change that enrolled the caller.
     """
     scratch = tempfile.mkdtemp(prefix="l9-core-qualified-")
     try:
@@ -186,6 +307,19 @@ def qualified_revision(core_url: str = CORE_URL) -> Qualified:
                 f"git merge-base --is-ancestor {revision[:12]} {main[:12]} failed "
                 f"with {ancestry.returncode}: {ancestry.stderr.strip()[:400]}"
             )
+        for pin in sorted(set(current) - {revision}):
+            forward = remote._git(
+                ["merge-base", "--is-ancestor", pin, revision], None, cwd=clone
+            )
+            if forward.returncode != 0:
+                raise CoreRefError(
+                    f"the consumer pins Core at {pin[:12]}, which is not an "
+                    f"ancestor of the qualified {revision[:12]}; moving it there "
+                    "would go backward (or the pin is unknown), so nothing is "
+                    "proposed until Core qualifies a revision at or past it"
+                )
+        if caller is not None:
+            _require_caller_capability(clone, revision, caller)
         return Qualified(revision=revision, main=main)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -209,12 +343,72 @@ def _read(path: pathlib.Path) -> str:
         return handle.read()
 
 
+#: A ``core-ref:`` input: the Core commit a reusable Core engine checks out.
+#: binding-converge.yml and release-runner.yml refuse a checkout that differs
+#: from it, so it must equal the ``uses:`` pin of the job that passes it.
+#: Any value is matched (an expression, a quoted string), so no ``core-ref:``
+#: line escapes the pairing check; only a full SHA equal to its pin passes it.
+CORE_REF_KEY = re.compile(r"^\s*core-ref:")
+
+
+def _core_ref_input(line: str) -> tuple[str, str, str] | None:
+    """Split a ``core-ref:`` line into (prefix, value, suffix); None otherwise.
+
+    The value runs to the first ``#`` (or the line's end), less the whitespace
+    around it; the suffix keeps that whitespace, the comment and any ``\\r``.
+    Split by hand rather than by one regex, whose lazy value and greedy suffix
+    backtrack (Sonar S8786).
+    """
+    key = CORE_REF_KEY.match(line)
+    if key is None:
+        return None
+    rest = line[key.end() :]
+    body = rest.lstrip()
+    prefix = line[: key.end()] + rest[: len(rest) - len(body)]
+    head, hash_, comment = body.partition("#")
+    value = head.rstrip()
+    return prefix, value, head[len(value) :] + hash_ + comment
+
+
+def _paired_core_refs(text: str, file: str) -> list[tuple[int, str]]:
+    """Every ``core-ref:`` literal with the Core pin it pairs with; else raise.
+
+    A literal pairs with the nearest Core ``uses:`` pin above it (the job that
+    passes it). It must be a full SHA equal to that pin: anything else (no pin
+    above, a floating value, an expression, a different SHA) fails closed,
+    because moving the pin alone would break the pair the engine verifies.
+    """
+    pins = {number: reference for number, _, reference in PINS.edges(text)}
+    paired: int | None = None
+    found: list[tuple[int, str]] = []
+    for number, line in enumerate(text.split("\n"), start=1):
+        if number in pins:
+            paired = number
+            continue
+        split = _core_ref_input(line)
+        if split is None:
+            continue
+        value = split[1]
+        if paired is None:
+            raise CoreRefError(
+                f"{file}:{number} core-ref {value!r} follows no Core uses: pin"
+            )
+        if not _full(value) or value != pins[paired]:
+            raise CoreRefError(
+                f"{file}:{number} core-ref {value!r} differs from its uses: pin "
+                f"at line {paired} ({pins[paired][:12]}); the pair cannot move"
+            )
+        found.append((number, value))
+    return found
+
+
 def edges(
     workspace: pathlib.Path, binding: Binding, surfaces: tuple[str, ...]
 ) -> list[tuple[int, str, str]]:
     """Every Core pin in the binding's workflow; raises on any it may not move."""
     path = _workflow(workspace, binding)
-    found = PINS.edges(_read(path))
+    text = _read(path)
+    found = PINS.edges(text)
     if not found:
         raise CoreRefError(f"{binding.file} carries no Core pin")
     for number, surface, reference in found:
@@ -228,14 +422,30 @@ def edges(
                 f"{binding.file}:{number} pins Core {surface}, which is not a "
                 f"permitted surface ({', '.join(surfaces)}); nothing is proposed"
             )
+    _paired_core_refs(text, str(binding.file))
     return found
 
 
 def rewrite(workspace: pathlib.Path, binding: Binding, revision: str) -> int:
-    """Move every Core pin in the workflow to ``revision``; the count moved."""
+    """Move every Core pin, and each paired ``core-ref:`` literal, to ``revision``.
+
+    Returns the number of lines moved. A pair is checked on the text as read;
+    one that does not hold raises before anything is written.
+    """
     path = _workflow(workspace, binding)
-    text, changed = PINS.rewrite(_read(path), revision)
-    if changed:
+    original = _read(path)
+    literals = {number for number, _ in _paired_core_refs(original, str(binding.file))}
+    text, changed = PINS.rewrite(original, revision)
+    lines = text.split("\n")
+    moved = len(changed)
+    for number in sorted(literals):
+        split = _core_ref_input(lines[number - 1])
+        assert split is not None
+        prefix, value, suffix = split
+        if value != revision:
+            lines[number - 1] = f"{prefix}{revision}{suffix}"
+            moved += 1
+    if moved:
         with path.open("w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-    return len(changed)
+            handle.write("\n".join(lines))
+    return moved

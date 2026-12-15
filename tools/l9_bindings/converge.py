@@ -311,7 +311,19 @@ def _evaluate_core_ref(
         return Verdict(binding, BLOCKED, "a core-ref binding needs its consumer")
     surfaces = core_ref.narrowing(consumer, binding)
     found = core_ref.edges(workspace, binding, surfaces)
-    qualified = core_ref.qualified_revision()
+    # Forward only: every pin the workflow carries must be an ancestor of the
+    # qualified revision, or the binding blocks (core_ref.qualified_revision).
+    # An engine caller additionally needs a revision whose own release plane
+    # enrolls it (core_ref._require_caller_capability): never a downgrade.
+    caller = (
+        (consumer, binding.file)
+        if binding.file is not None and core_ref.engine_caller(consumer, binding)
+        else None
+    )
+    qualified = core_ref.qualified_revision(
+        current=tuple(sorted({reference for _, _, reference in found})),
+        caller=caller,
+    )
     revision = qualified.revision
     tag = f"{core_ref.QUALIFIED_WORKFLOW}@{core_ref.QUALIFIED_BRANCH}"
     head = ChannelHead(

@@ -1,0 +1,75 @@
+name: Binding schedule
+
+# Thin caller of Core's binding convergence engine (docs/CONVERGENCE.md). The
+# engine and every line of convergence logic live in Quantum-L9/l9-ci-core
+# (.github/workflows/binding-converge.yml, tools/l9_bindings); this factory only
+# hosts the trigger because it is the one repository that holds the
+# organization's repo-birth App credential (environment `repo-birth`, main
+# only): no new App, secret or environment exists for convergence.
+#
+# A consumer declares its edges in .l9/bindings.yaml and nothing else. This
+# schedule is what makes that declaration act: every day it resolves each
+# producer's channel head, compares it with the consumer's pin, and opens the
+# pull request that moves a pin which has drifted. A repository that adds a
+# binding is picked up by the next run's `discover` — there is no per-consumer
+# workflow to copy and no manual dispatch to remember.
+#
+# Core's reusable workflow names `environment: repo-birth` on each credentialed
+# job. GitHub resolves that environment, its vars and its secrets in this
+# CALLER repository, so exactly that one secret is passed by name, never
+# `secrets: inherit`. `uses:` and `core-ref` name the same exact Core commit;
+# Core refuses a checkout that differs. Factory-only: excluded from every
+# newborn (new_repo_legacy.TEMPLATE_EXCLUDE_PATHS).
+#
+# It is also the receiver of l9-deploy's `l9.deployed.v1` repository_dispatch
+# (l9-deploy scripts/emit-deployed-event.sh; contract l9-ci-core
+# .l9/deployed-event.schema.json): a verified deploy converges now instead of at
+# the next scheduled run. The event is a notification, not an authority
+# (docs/CONVERGENCE.md): it runs the same engine with the same resolver the
+# schedule runs, every consumer, converging (never dry-run), so a lost event
+# changes only when a consumer converges, not what it converges to. The event
+# is forwarded to Core's `event` input (l9-ci-core #607), so each consumer
+# converges only the bindings that follow the deployed repository, and only
+# where that binding's readiness endpoint reports the event's version. The
+# schedule and a manual dispatch pass no event and run every binding: the
+# schedule stays the recovery path, and a duplicate event finds the proposal
+# the first one opened and writes nothing.
+on:
+  repository_dispatch:
+    types: [l9.deployed.v1]
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+    inputs:
+      consumer:
+        description: >-
+          Converge only this repository now (name or owner/name). Empty
+          converges every organization repository that declares a binding.
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: Report drift without opening any pull request.
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binding-schedule-${{ inputs.consumer || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  converge:
+    if: github.ref == 'refs/heads/main'
+    uses: Quantum-L9/l9-ci-core/.github/workflows/binding-converge.yml@d9f453bcb7eb42c2e63757f748827c2bd2b98490
+    with:
+      core-ref: d9f453bcb7eb42c2e63757f748827c2bd2b98490
+      consumer: ${{ inputs.consumer || '' }}
+      environment: repo-birth
+      dry-run: ${{ inputs.dry_run || false }}
+      event: ${{ github.event_name == 'repository_dispatch' && toJSON(github.event) || '' }}
+    secrets:
+      BIRTH_APP_PRIVATE_KEY: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
