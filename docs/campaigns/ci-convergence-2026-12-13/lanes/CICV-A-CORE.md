@@ -130,7 +130,7 @@ Each receipt keeps its own outcome: `fail`, `incomplete`, `cancelled` and
 | Repository | Main SHA (receipt) | Receipt (artifact) | Verdict | Test phase as the receipt records it | Exact gap | What would close it |
 |---|---|---|---|---|---|---|
 | l9-meta-injector | 3d12f3550528e0aff1013dbc16b8f1db0fc555d9 | 16738673444 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **Non-Python runner.** `repo-test` runs `npm run validate` (Vitest, `Repo.mk:105-106`); no pytest configuration or Python test file is tracked. The receipt measures completeness and counts only from pytest/unittest sessions, so no declared root could be honoured. | A receipt runner contract for a non-pytest suite (a Vitest report the receipt can read), a contract change for the master. Not a test root. |
-| l9-cognitive-runtime | 47ff4312a7c442c658c0fbc6e5419be2cdf7b1d0 | 16739302121 | `incomplete` (job success; `tests_passed` satisfied) | `test` passed; counts known: 495 collected, 495 executed, 0 failed | **No declared root only.** It runs pytest and the receipt read its sessions; completeness is `unknown` solely because Core declares no `test_roots` for it. | A derived root in `.l9/pr-classes.json`, once the repository is in scope (M34 excludes it). |
+| l9-cognitive-runtime | 47ff4312a7c442c658c0fbc6e5419be2cdf7b1d0 | 16739302121 | `incomplete` (job success; `tests_passed` satisfied) | `test` passed; counts known: 495 collected, 495 executed, 0 failed | **No declared root only.** It runs pytest and the receipt read its sessions; completeness is `unknown` solely because Core declares no `test_roots` for it. | **Scope exclusion (CTO ruling, CICV-M111).** Not read or written here; its gap is recorded as excluded, not closed, and its receipt stays `incomplete`. Were it brought into scope, a derived root in `.l9/pr-classes.json` would close it. |
 | SEO-Bot | bce953fbdfc752577be5d82c5750139dd6de6443 | 16739817372 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **No pytest session recorded.** Its `test` phase passes but ran no session the report plugin saw (another runner, or no tests). Which one is not established: the repository was not read (M34 out of scope). | **Scope exclusion (operator ruling, CICV-M51).** The repository is not read or written, read-only included, so its gap is recorded as excluded, not closed, and its receipt stays `incomplete`. Were it brought into scope, the closing change would be either a non-pytest runner contract (as l9-meta-injector) or the execution contract's missing "no test suite" declaration (as Quantum-Website-Cursor, CICV-D2-QWC-1). |
 | Website-Bot | 6bfb141be5869069d8d8dc231d7e0ce51c4d363f | 16739563009 | `fail` (job failure, `failure_kind: command`; `tests_passed` unsatisfied) | `test` failed; counts `unknown`: no pytest or unittest session seen | **A failing test command, and no pytest session recorded.** The `fail` is the leg's own command failure, independent of roots; completeness is additionally `unknown` (no roots, no session). | **Scope exclusion (operator ruling, CICV-M51).** The repository is not read or written, read-only included, so neither its command failure (consumer-owned) nor its missing session is pursued here; the gap is recorded as excluded, not closed. Its `fail` stays `fail`, never merged into `incomplete`. |
 
@@ -139,6 +139,18 @@ reach a pass: l9-meta-injector, SEO-Bot and Website-Bot have no pytest session
 for a root to measure. SEO-Bot and Website-Bot are excluded from scope
 (CICV-M51), so their two rows close nothing; they record what the receipts
 show and why it is not pursued.
+
+### Full-suite run 49517522402 (2026-12-15): the three legs without roots (CICV-M111)
+
+The night's full suite left three legs with no declared `test_roots`. Each
+row is Core's own Analyze receipt of that leg, run 49517522402 attempt 1
+(artifact id given), at Core `d9f453bc`; outcomes are not merged.
+
+| Repository | Main SHA (receipt) | Receipt (artifact) | Receipt says | Disposition |
+|---|---|---|---|---|
+| l9-meta-injector | 8d8ebf949208f3c30c7cb7adfdc41fb9b768cb39 | 16868640289 | completeness `unknown` (no declared roots); `tests_passed` `unknown`: "the test phase passed but its counts are unknown" | **In scope; no root is derivable, so none is declared.** Re-read at this SHA: `vitest.config.ts` includes only `tests/**/*.test.ts`; `Repo.mk:105-106` `repo-test` runs `npm run validate`; no pytest configuration and no Python test file is tracked (its 46 `.py` files are campaign evidence probes under `docs/`). Core derives expected tests only from `test_*.py` and `*_test.py` (`tools/expected_tests.py:64`) and counts only pytest and unittest sessions, so a declared root would derive zero tests and its counts would stay `unknown`: it could not reach `pass`, only look as if a gap were closed. The closing change is unchanged from the C1 table above: a receipt runner contract for a non-pytest suite, a contract change for the master. |
+| l9-cognitive-runtime | 47ff4312a7c442c658c0fbc6e5419be2cdf7b1d0 | 16866253780 | completeness `unknown` (no declared roots); `tests_passed` satisfied | **Scope exclusion (CTO ruling, CICV-M111).** Not read or written; recorded, not closed. |
+| SEO-Bot | (receipt not opened) | 16868320005 | not opened | **Scope exclusion (operator ruling, CICV-M51).** Not read, read-only included; its receipt is listed by artifact id only. |
 
 ## WP4a-1 finding dispositions (CICV-M46, M56)
 
