@@ -156,12 +156,21 @@ def _git(arguments: list[str], cwd: str | None = None) -> str:
     return result.stdout
 
 
-def qualified_revision(core_url: str = CORE_URL) -> Qualified:
+def qualified_revision(
+    core_url: str = CORE_URL, current: tuple[str, ...] = ()
+) -> Qualified:
     """The single full SHA every Core pin in Core main's org-ci.yml names.
 
     Core is public, so it is read anonymously: a treeless bare clone of main,
     the workflow read at that exact main commit, and ancestry decided by git
     itself. Any failure, disagreement or floating pin raises.
+
+    ``current`` are the consumer's pins today. Each must be the qualified
+    revision or an ancestor of it: the engine only moves a pin forward. A
+    caller can sit ahead of the qualified revision (l9-repo-template pinned
+    binding-converge.yml at d9f453bc while Core qualified 56575065, which
+    lacks the `event` input the caller passes), and moving it back would break
+    the interface it already uses, so that blocks.
     """
     scratch = tempfile.mkdtemp(prefix="l9-core-qualified-")
     try:
@@ -216,6 +225,17 @@ def qualified_revision(core_url: str = CORE_URL) -> Qualified:
                 f"git merge-base --is-ancestor {revision[:12]} {main[:12]} failed "
                 f"with {ancestry.returncode}: {ancestry.stderr.strip()[:400]}"
             )
+        for pin in sorted(set(current) - {revision}):
+            forward = remote._git(
+                ["merge-base", "--is-ancestor", pin, revision], None, cwd=clone
+            )
+            if forward.returncode != 0:
+                raise CoreRefError(
+                    f"the consumer pins Core at {pin[:12]}, which is not an "
+                    f"ancestor of the qualified {revision[:12]}; moving it there "
+                    "would go backward (or the pin is unknown), so nothing is "
+                    "proposed until Core qualifies a revision at or past it"
+                )
         return Qualified(revision=revision, main=main)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

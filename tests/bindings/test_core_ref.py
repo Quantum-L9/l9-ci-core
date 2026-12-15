@@ -354,6 +354,41 @@ class QualifiedRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(core_ref.CoreRefError, "floating"):
             self.qualify()
 
+    def test_a_consumer_pin_behind_the_qualified_revision_moves_forward(self) -> None:
+        self.org_ci(self.first, self.first)
+        main = self.commit("pin")
+        qualified = core_ref.qualified_revision(
+            self.core.as_uri(), current=(self.first,)
+        )
+        self.assertEqual(core_ref.Qualified(self.first, main), qualified)
+        (self.core / "LATER").write_text("later\n", encoding="utf-8")
+        ahead = self.commit("later")
+        self.org_ci(ahead, ahead)
+        self.commit("advance")
+        self.assertEqual(
+            ahead,
+            core_ref.qualified_revision(
+                self.core.as_uri(), current=(self.first,)
+            ).revision,
+        )
+
+    def test_a_consumer_pin_ahead_of_the_qualified_revision_blocks(self) -> None:
+        # Codex review on #625: the template pinned binding-converge.yml at
+        # d9f453bc while Core qualified 56575065, which predates the `event`
+        # input the template passes. Moving the pin there would go backward.
+        self.org_ci(self.first, self.first)
+        self.commit("pin")
+        (self.core / "LATER").write_text("later\n", encoding="utf-8")
+        ahead = self.commit("a commit past the qualified revision")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "go backward"):
+            core_ref.qualified_revision(self.core.as_uri(), current=(ahead,))
+
+    def test_an_unknown_consumer_pin_blocks(self) -> None:
+        self.org_ci(self.first, self.first)
+        self.commit("pin")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "go backward"):
+            core_ref.qualified_revision(self.core.as_uri(), current=("e" * 40,))
+
     def test_a_revision_off_main_qualifies_nothing(self) -> None:
         git(self.core, "switch", "--quiet", "-c", "side")
         (self.core / "SIDE").write_text("side\n", encoding="utf-8")
