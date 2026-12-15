@@ -273,7 +273,15 @@ class BudgetedPhaseTests(unittest.TestCase):
         process = unittest.mock.Mock()
         process.wait.return_value = 0
         with (
-            unittest.mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}),
+            # A consumer outside PR-TEST-SCOPE, so the scope tool never runs
+            # here whatever identity the runner itself carries.
+            unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
+                },
+            ),
             unittest.mock.patch.object(runner, "materialize_inherited"),
             unittest.mock.patch.object(runner.subprocess, "run") as run,
             unittest.mock.patch.object(
