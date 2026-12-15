@@ -20,6 +20,19 @@ trigger and the credential; it holds no logic of its own.
 A drifted `library` or `contract` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request.
 
+A later run against the same drift finds that branch on `origin` first. When
+its pull request is still open (held for review, or waiting on a gate), the
+binding is `proposed` with "already proposes" and nothing is written: no
+commit, no push, no pull-request call. When the branch exists with no open
+pull request, the binding is `blocked` and names the branch; the engine never
+force-pushes, so it does not take that branch over.
+
+Each proposal branches from the commit the run checked out, in a tree holding
+only that commit: one binding's commit or a failed refresh's leftovers never
+reach another binding's pull request. A workspace that already had
+uncommitted changes when the first write began blocks every write and is left
+untouched.
+
 ## Target version: `version_source`
 
 By default a binding's target is the **newest release in its channel** (the
