@@ -1891,6 +1891,42 @@ SINK = """\
             echo "instance codeql-${language}: projected"
           done
 
+      # npm audit (P0 C.3): moved here from org-ci.yml, where it was a
+      # pull-request check of its own that never audited (opt-in, and
+      # L9_NPM_AUDIT was never "true"). The capability is kept and stays off,
+      # stated explicitly: each night reports "not applicable: npm audit is
+      # opt-in and not enabled" until Core sets L9_NPM_AUDIT to "true"; then
+      # it audits the whole lock at --audit-level=high.
+      - name: Node dependency audit (npm audit)
+        id: npm_audit
+        if: ${{ !cancelled() }}
+        env:
+          L9_NPM_AUDIT: "false"
+        run: |
+          set -euo pipefail
+          summary() { echo "- npm-audit (opt-in, blocking when enabled): $1" >> "$GITHUB_STEP_SUMMARY"; echo "npm-audit: $1"; }
+          if [ "${L9_NPM_AUDIT}" != "true" ]; then
+            summary "not applicable: npm audit is opt-in and not enabled"
+            exit 0
+          fi
+          if [ ! -f package.json ]; then
+            summary "not applicable: no Node project (no package.json)"
+            exit 0
+          fi
+          if [ ! -f package-lock.json ]; then
+            echo "::error file=package.json,title=npm-audit::npm audit needs package-lock.json beside package.json"
+            exit 1
+          fi
+          status=0
+          npm audit --audit-level=high || status=$?
+          if [ "${status}" -eq 0 ]; then
+            summary "pass: no high or critical advisory"
+          else
+            summary "findings: npm audit exited ${status} at --audit-level=high"
+            echo "::error file=package-lock.json,title=npm-audit::npm audit found high or critical advisories (exit ${status}); see the log"
+          fi
+          exit "${status}"
+
 @@AUDIT@@
       - name: Summarize the dependency audit
         if: ${{ !cancelled() }}
@@ -2103,12 +2139,68 @@ def sink_steps(scan: str) -> str:
     return kept
 
 
+#: org-ci.yml's one scanner job (P0 C.3): each scanner is a segment of its
+#: steps, opened by a ``# --- scanner: <name> ---`` line.
+SCANNERS_JOB = "scanners"
+SCANNER_MARKER = re.compile(
+    r"(?m)^ {6}# --- scanner(?:: (?P<name>[a-z-]+)| verdicts) ---\n"
+)
+#: The consolidation's guards, in the one form org-ci.yml writes them: a
+#: scanner step runs whatever an earlier scanner concluded. A night runs each
+#: check as its own generated section, so the guard is dropped and each
+#: section keeps (or adds) the gate it always had.
+_GUARD_ALONE = "        if: ${{ !cancelled() }}\n"
+_GUARD_FOLDED = "          !cancelled() &&\n"
+_GUARD_WRAPPED = re.compile(
+    r"(?m)^ {8}if: \$\{\{ !cancelled\(\) && \((?P<expr>.+)\) \}\}$"
+)
+
+
+def unguard(text: str) -> str:
+    """A scanner segment's steps as they were before the consolidation."""
+    text = text.replace(_GUARD_ALONE, "").replace(_GUARD_FOLDED, "")
+    return _GUARD_WRAPPED.sub(lambda m: "        if: " + m.group("expr"), text)
+
+
+def scanner_workflow(org_ci: str, scanner: str) -> str:
+    """One scanner of org-ci.yml's `scanners` job, as a one-job workflow.
+
+    The segment's steps, unguarded (:func:`unguard`), under a job named for
+    the scanner: what each nightly section inlined before the scanners were
+    one job, so the night runs exactly the steps a pull request runs.
+    """
+    pc = _canary()
+    blocks = pc.job_blocks(org_ci)
+    if SCANNERS_JOB not in blocks:
+        raise SinkError("org-ci.yml has no `scanners` job to run nightly")
+    workflow = "on:\n  workflow_call:\njobs:\n  scanners:\n" + blocks[SCANNERS_JOB]
+    try:
+        steps, _, timeout = pc._single_job(workflow, "org-ci.yml job 'scanners'")
+    except pc.CanaryError as error:
+        raise SinkError(str(error)) from error
+    markers = list(SCANNER_MARKER.finditer(steps))
+    found = [i for i, m in enumerate(markers) if m.group("name") == scanner]
+    if len(found) != 1:
+        raise SinkError(f"org-ci.yml's scanners job has no one {scanner!r} segment")
+    index = found[0]
+    end = markers[index + 1].start() if index + 1 < len(markers) else len(steps)
+    segment = unguard(steps[markers[index].end() : end])
+    # The segment opens with its comments; a step starts at its first `- `.
+    first = re.search(r"(?m)^ {6}- ", segment)
+    if first is None:
+        raise SinkError(f"org-ci.yml's {scanner!r} segment has no step")
+    return (
+        f"on:\n  workflow_call:\njobs:\n  {scanner}:\n"
+        f"    runs-on: ubuntu-24.04\n    timeout-minutes: {timeout}\n"
+        "    permissions:\n      contents: read\n    steps:\n"
+        + segment[first.start() :].rstrip("\n")
+        + "\n"
+    )
+
+
 def pip_audit_workflow(org_ci: str) -> str:
-    """org-ci.yml's `pip-audit` check as a one-job workflow (its source)."""
-    blocks = _canary().job_blocks(org_ci)
-    if "pip-audit" not in blocks:
-        raise SinkError("org-ci.yml has no `pip-audit` job to audit nightly")
-    return "on:\n  workflow_call:\njobs:\n  pip-audit:\n" + blocks["pip-audit"]
+    """org-ci.yml's `pip-audit` scanner as a one-job workflow (its source)."""
+    return scanner_workflow(org_ci, "pip-audit")
 
 
 def audit_steps(security: str) -> str:
@@ -2193,19 +2285,17 @@ def biome_steps(org_ci: str) -> str:
     night; an infrastructure failure still fails the step.
     """
     pc = _canary()
-    blocks = pc.job_blocks(org_ci)
-    if BIOME_JOB not in blocks:
-        raise SinkError("org-ci.yml has no `biome` job to run nightly")
-    workflow = "on:\n  workflow_call:\njobs:\n  biome:\n" + blocks[BIOME_JOB]
+    workflow = scanner_workflow(org_ci, BIOME_JOB)
     try:
-        steps, _, _ = pc._single_job(workflow, "org-ci.yml job 'biome'")
-        steps = pc._substitute(steps, {}, "org-ci.yml job 'biome'")
+        steps, _, _ = pc._single_job(workflow, "org-ci.yml scanner 'biome'")
+        steps = pc._substitute(steps, {}, "org-ci.yml scanner 'biome'")
     except pc.CanaryError as error:
         raise SinkError(str(error)) from error
-    items = [i for i in re.split(r"(?m)^(?= {6}- )", steps) if i.strip()]
-    if not items or "name: Checkout immutable event revision" not in items[0]:
-        raise SinkError("org-ci.yml's biome job no longer starts with its checkout")
-    text = "".join(items[1:])
+    # The scanners job's checkout is the sink's own (it checked the
+    # repository out at its main head), so the segment is the Biome steps.
+    text = steps
+    if "        id: biome_scope\n" not in text:
+        raise SinkError("org-ci.yml's biome scanner no longer resolves its scope")
     if text.count(BIOME_MODE_LINE) != 1:
         raise SinkError("org-ci.yml's biome job no longer sets L9_BIOME_MODE once")
     text = text.replace(BIOME_MODE_LINE, "          L9_BIOME_MODE: advisory\n")
@@ -2247,10 +2337,7 @@ def gitleaks_steps(org_ci: str) -> str:
     instead of failing the step. A scan that does not complete still fails it.
     """
     pc = _canary()
-    blocks = pc.job_blocks(org_ci)
-    if GITLEAKS_JOB not in blocks:
-        raise SinkError("org-ci.yml has no `gitleaks` job to run nightly")
-    workflow = "on:\n  workflow_call:\njobs:\n  gitleaks:\n" + blocks[GITLEAKS_JOB]
+    workflow = scanner_workflow(org_ci, GITLEAKS_JOB)
     try:
         steps, _, _ = pc._single_job(workflow, "org-ci.yml job 'gitleaks'")
     except pc.CanaryError as error:
@@ -2270,7 +2357,7 @@ def gitleaks_steps(org_ci: str) -> str:
     head = f"      - name: {GITLEAKS_STEP}\n"
     if not text.startswith(head) or "        id: gitleaks\n" not in text:
         raise SinkError("the gitleaks step no longer starts with its name and id")
-    text = text.replace(head, head + "        if: ${{ !cancelled() }}\n", 1)
+    text = text.replace(head, head + _GUARD_ALONE, 1)
     return (
         "      # --- org-ci.yml's gitleaks check, whole tree, reported (generated) ---\n"
         + text
@@ -2289,12 +2376,9 @@ def hygiene_steps(org_ci: str) -> str:
     scanning as ``l9-central/<check>/`` (counted) instead of failing the step.
     """
     pc = _canary()
-    blocks = pc.job_blocks(org_ci)
     out = []
     for job, identifier in HYGIENE_CHECKS:
-        if job not in blocks:
-            raise SinkError(f"org-ci.yml has no `{job}` job to run nightly")
-        workflow = f"on:\n  workflow_call:\njobs:\n  {job}:\n" + blocks[job]
+        workflow = scanner_workflow(org_ci, job)
         try:
             steps, _, _ = pc._single_job(workflow, f"org-ci.yml job {job!r}")
         except pc.CanaryError as error:
@@ -2320,11 +2404,7 @@ def hygiene_steps(org_ci: str) -> str:
         head = re.match(r"      - name: [^\n]+\n", text)
         if head is None or "${{ github." in text or "${{ inputs." in text:
             raise SinkError(f"the {job} step cannot be run nightly as written")
-        text = (
-            text[: head.end()]
-            + "        if: ${{ !cancelled() }}\n"
-            + text[head.end() :]
-        )
+        text = text[: head.end()] + _GUARD_ALONE + text[head.end() :]
         out.append(
             f"      # --- org-ci.yml's {job} check, every file (generated) ---\n" + text
         )
@@ -2421,10 +2501,7 @@ def actionlint_steps(org_ci: str) -> str:
     instead of failing the step. A run that does not complete still fails it.
     """
     pc = _canary()
-    blocks = pc.job_blocks(org_ci)
-    if ACTIONLINT_JOB not in blocks:
-        raise SinkError("org-ci.yml has no `actionlint` job to run nightly")
-    workflow = "on:\n  workflow_call:\njobs:\n  actionlint:\n" + blocks[ACTIONLINT_JOB]
+    workflow = scanner_workflow(org_ci, ACTIONLINT_JOB)
     try:
         steps, _, _ = pc._single_job(workflow, "org-ci.yml job 'actionlint'")
     except pc.CanaryError as error:
@@ -2449,7 +2526,7 @@ def actionlint_steps(org_ci: str) -> str:
         "        if: ${{ !cancelled() && steps.actionlint_scope.outputs.applies == 'true' }}\n",
     )
     scope = "        id: actionlint_scope\n"
-    text = text.replace(scope, "        if: ${{ !cancelled() }}\n" + scope, 1)
+    text = text.replace(scope, _GUARD_ALONE + scope, 1)
     for old, new in ACTIONLINT_NIGHTLY:
         if text.count(old) != 1:
             raise SinkError(f"the actionlint step no longer sets {old.strip()!r} once")

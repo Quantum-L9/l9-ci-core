@@ -88,3 +88,26 @@ pull request but does not block a merge by itself.
 - `tests/workflows/test_org_ci_security_job.py` is replaced by
   `tests/workflows/test_org_ci_security_checks.py`, which runs each check's
   own scripts against real repositories and fake reports.
+
+## Amended 2026-12-15: one scanners job (P0 C.3, CICV-M68)
+
+The Central Core Verification Contraction (Founder ruling relayed as
+CICV-M68) makes gitleaks, pip-audit, no-bytecode, sha-pins, actionlint and
+Biome the steps of one org-ci.yml job, `scanners` ("Scanners (central
+Core)"): one checkout, one CI-CLASS step, and each scanner's own steps,
+unchanged apart from a `!cancelled()` guard so one scanner's failure never
+skips another. Applicability is decided inside the job from Core policy at the
+workflow's revision and the event's trusted base..head, never by a job-level
+skip: gitleaks (the commits the event adds), no-bytecode and sha-pins always;
+pip-audit when a Python dependency manifest or lock changes (as before);
+actionlint when a workflow changes (as before); Biome when a JS/TS/JSON file
+changes. Each verdict stays visible in the job log, the job summary and the
+sidecar `l9-core-scanners-<run>-<attempt>-<job>-<index>` artifact
+(`l9.core-scanners/v1`), which records `applicable` or `not_applicable` per
+scanner. npm audit leaves the pull request and runs in the nightly sink, still
+opt-in and off (`L9_NPM_AUDIT: "false"`, stated explicitly). CodeQL and
+`analyze` stay their own jobs; the required check name is unchanged. The
+nightly sink reads each check from its segment of the `scanners` job, so the
+night runs the same steps as before. The per-check job names (`gitleaks`,
+`pip-audit`, `npm-audit`, `no-bytecode`, `sha-pins`, `actionlint`, `Biome`)
+no longer report: no ruleset may list them as required contexts.

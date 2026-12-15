@@ -52,7 +52,8 @@ LOCKLESS_ROOT = {
 
 def job_steps() -> list[dict[str, Any]]:
     workflow = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
-    return workflow["jobs"]["pip-audit"]["steps"]
+    # P0 C.3: pip-audit is a scanner of the one `scanners` job.
+    return workflow["jobs"]["scanners"]["steps"]
 
 
 def step(identifier: str) -> dict[str, Any]:

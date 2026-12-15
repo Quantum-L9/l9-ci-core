@@ -104,14 +104,10 @@ LEGACY_GROUP = (
     "l9-core-${{ github.repository }}-${{ github.sha }}-${{ github.event_name }}"
 )
 ORG_CI_JOBS = {
-    "gitleaks",
-    "pip-audit",
-    "npm-audit",
-    "no-bytecode",
-    "sha-pins",
+    # P0 C.3: gitleaks, pip-audit, no-bytecode, sha-pins, actionlint and
+    # Biome are one job; npm audit runs only in the nightly sink.
+    "scanners",
     "codeql",
-    "actionlint",
-    "biome",
     "analyze",
 }
 

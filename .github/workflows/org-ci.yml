@@ -172,19 +172,27 @@ permissions:
   contents: read
 
 jobs:
-  # gitleaks, pip-audit and npm-audit are each their own check (operator,
-  # 2026-11-21; docs/security-checks.md), beside Biome and analyze, judging
-  # incoming code only and always reporting. bandit is nightly only
-  # (nightly-sink.yml). security.yml stays the v1 compatibility kernel for
-  # its own callers.
-  gitleaks:
-    name: gitleaks
+  # P0 C.3 (CICV-M68): the scanners are one job, "Scanners (central Core)":
+  # one checkout, one CI-CLASS step, then gitleaks, pip-audit, no-bytecode,
+  # sha-pins, actionlint and Biome as steps. Each scanner decides inside the
+  # job whether it applies, from Core policy at this workflow's revision and
+  # the event's trusted base..head (never a job-level skip): gitleaks (the
+  # commits the event adds), no-bytecode and sha-pins always apply; pip-audit
+  # when a Python dependency manifest or lock changes; actionlint when a
+  # workflow changes; Biome when a JS/TS/JSON file changes. Every scanner step
+  # carries `!cancelled()`, so one scanner's failure never skips another, and
+  # each verdict stays visible in the log, in the job summary and in the
+  # sidecar JSON (l9-core-scanners-*), where not_applicable is recorded per
+  # scanner. npm audit runs in the nightly sink (opt-in, off). CodeQL and
+  # analyze stay their own jobs.
+  scanners:
+    name: Scanners (central Core)
     if: >-
       github.event_name != 'push'
       || inputs.event != ''
       || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -202,7 +210,7 @@ jobs:
       - id: pr_class
         name: Classify the change (CI-CLASS)
         env:
-          PR_CLASS_JOB: gitleaks
+          PR_CLASS_JOB: scanners
           CORE_SHA: ${{ github.workflow_sha }}
           REPOSITORY: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
@@ -284,7 +292,13 @@ jobs:
           cat -- "${out}" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${log}" | grep -v '^SUMMARY '
           printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
+      # --- scanner: gitleaks ---
+      # gitleaks and pip-audit judge incoming code only and always report
+      # (docs/security-checks.md); each is a step of this job, its verdict its
+      # own (P0 C.3). npm audit and bandit are nightly only (nightly-sink.yml).
+      # security.yml stays the v1 compatibility kernel for its own callers.
       - name: Secret scan (gitleaks)
+        if: ${{ !cancelled() }}
         id: gitleaks
         env:
           # Incoming code only: the commits the event adds (base..head for a
@@ -631,115 +645,9 @@ jobs:
             exit 0
           fi
           exit "${status}"
-
-  pip-audit:
-    name: pip-audit
-    if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
-      || github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout (full history)
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: pip-audit
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          REVISION: ${{ github.sha }}
-          # Repositories Core has in shadow or on: the entries of
-          # .l9/pr-classes.json whose mode is not off, space-separated
-          # (test_pr_class holds the two equal). Any other repository, and
-          # any event but a pull request or merge group, is class code here,
-          # with no network step at all.
-          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
-          # Seconds for the Core fetch, each blob read, and the classifier.
-          PR_CLASS_TIMEOUT: "60"
-        run: |
-          set -uo pipefail
-          off() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "mode=off"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
-            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
-            exit 0
-          }
-          case "${EVENT_NAME}" in
-            pull_request|merge_group) ;;
-            *) off "event ${EVENT_NAME} is not classed" ;;
-          esac
-          case " ${PR_CLASS_REPOSITORIES,,} " in
-            *" ${REPOSITORY,,} "*) ;;
-            *) off "repository not opted in" ;;
-          esac
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
-          # command is bounded: a hang falls back to the full body, never to
-          # the job's timeout.
-          git -C "${core}" config http.lowSpeedLimit 1000
-          git -C "${core}" config http.lowSpeedTime 20
-          status=0
-          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
-            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
-          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            status=0
-            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
-              > "${core}/${file}" || status=$?
-            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
-            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          # Every input is this step's environment and the runner's GITHUB_SHA
-          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          status=0
-          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
-            || status=$?
-          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
+      # --- scanner: pip-audit ---
       - name: Detect project languages
+        if: ${{ !cancelled() }}
         id: detect
         run: |
           set -euo pipefail
@@ -758,13 +666,13 @@ jobs:
             echo "- pip-audit (blocking): not applicable: no Python project (no pyproject.toml, requirements.txt or setup.py)" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Set up Python
-        if: steps.detect.outputs.python == 'true'
+        if: ${{ !cancelled() && (steps.detect.outputs.python == 'true') }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Python dependency audit (pip-audit)
         id: pip_audit
-        if: steps.detect.outputs.python == 'true'
+        if: ${{ !cancelled() && (steps.detect.outputs.python == 'true') }}
         env:
           L9_CI_INSTALL_COMMAND: ""
           EVENT_NAME: ${{ github.event_name }}
@@ -987,7 +895,7 @@ jobs:
       # judges that report: a known vulnerability fails the check, named.
       - name: Judge the dependency audit
         id: pip_audit_verdict
-        if: steps.detect.outputs.python == 'true' && steps.pip_audit.outcome == 'success'
+        if: ${{ !cancelled() && (steps.detect.outputs.python == 'true' && steps.pip_audit.outcome == 'success') }}
         env:
           OUTCOME: ${{ steps.pip_audit.outputs.outcome }}
           REPORT: ${{ runner.temp }}/pip-audit.json
@@ -1031,277 +939,15 @@ jobs:
           print(f"::error title=pip-audit::{len(vulnerable)} known vulnerability(ies) in the locked dependencies; each is annotated")
           sys.exit(1)
           PY
-
-  npm-audit:
-    name: npm-audit
-    if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
-      || github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout (full history)
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: npm-audit
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          REVISION: ${{ github.sha }}
-          # Repositories Core has in shadow or on: the entries of
-          # .l9/pr-classes.json whose mode is not off, space-separated
-          # (test_pr_class holds the two equal). Any other repository, and
-          # any event but a pull request or merge group, is class code here,
-          # with no network step at all.
-          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
-          # Seconds for the Core fetch, each blob read, and the classifier.
-          PR_CLASS_TIMEOUT: "60"
-        run: |
-          set -uo pipefail
-          off() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "mode=off"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
-            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
-            exit 0
-          }
-          case "${EVENT_NAME}" in
-            pull_request|merge_group) ;;
-            *) off "event ${EVENT_NAME} is not classed" ;;
-          esac
-          case " ${PR_CLASS_REPOSITORIES,,} " in
-            *" ${REPOSITORY,,} "*) ;;
-            *) off "repository not opted in" ;;
-          esac
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
-          # command is bounded: a hang falls back to the full body, never to
-          # the job's timeout.
-          git -C "${core}" config http.lowSpeedLimit 1000
-          git -C "${core}" config http.lowSpeedTime 20
-          status=0
-          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
-            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
-          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            status=0
-            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
-              > "${core}/${file}" || status=$?
-            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
-            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          # Every input is this step's environment and the runner's GITHUB_SHA
-          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          status=0
-          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
-            || status=$?
-          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
-      - name: Node dependency audit (npm audit)
-        id: npm_audit
-        env:
-          # Opt-in, as before the split (operator, 2026-11-21: modes stay as
-          # they are): org-ci never enabled it, so the check reports not
-          # applicable until Core sets this to "true".
-          L9_NPM_AUDIT: "false"
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          EVENT_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          summary() { echo "- npm-audit (opt-in, blocking when enabled): $1" >> "$GITHUB_STEP_SUMMARY"; echo "npm-audit: $1"; }
-          if [ "${L9_NPM_AUDIT}" != "true" ]; then
-            summary "not applicable: npm audit is opt-in and not enabled"
-            exit 0
-          fi
-          if [ ! -f package.json ]; then
-            summary "not applicable: no Node project (no package.json)"
-            exit 0
-          fi
-          case "${EVENT_NAME}" in
-            pull_request) base="${PR_BASE}" ;;
-            merge_group) base="${MERGE_GROUP_BASE}" ;;
-            push) base="${PUSH_BEFORE}" ;;
-            *) base="" ;;
-          esac
-          if [[ "${base}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${base//0/}" ]; then
-            if ! git diff --name-only "${base}" "${EVENT_SHA}" -- | grep -Eq '(^|/)(package\.json|package-lock\.json)$'; then
-              summary "pass: dependencies unchanged (package.json and package-lock.json untouched)"
-              exit 0
-            fi
-          fi
-          if [ ! -f package-lock.json ]; then
-            echo "::error file=package.json,title=npm-audit::npm audit needs package-lock.json beside package.json"
-            exit 1
-          fi
-          status=0
-          npm audit --audit-level=high || status=$?
-          if [ "${status}" -eq 0 ]; then
-            summary "pass: no high or critical advisory"
-          else
-            summary "findings: npm audit exited ${status} at --audit-level=high"
-            echo "::error file=package-lock.json,title=npm-audit::npm audit found high or critical advisories (exit ${status}); see the log"
-          fi
-          exit "${status}"
-
-  # no-bytecode and sha-pins are org-wide checks (operator, 2026-11-21;
-  # docs/hygiene-checks.md), blocking, always reporting: a pull request, merge
-  # group or push is judged on the files it adds or changes; an event with no
-  # base (a dispatch, the promotion canary) on every tracked file, reported,
-  # never failing; the nightly sink on every file, to code scanning.
-  # no-bytecode: no tracked *.pyc / *.pyo / *.pyd or __pycache__/ file.
-  no-bytecode:
-    name: no-bytecode
-    if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
-      || github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout (full history)
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: no-bytecode
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          REVISION: ${{ github.sha }}
-          # Repositories Core has in shadow or on: the entries of
-          # .l9/pr-classes.json whose mode is not off, space-separated
-          # (test_pr_class holds the two equal). Any other repository, and
-          # any event but a pull request or merge group, is class code here,
-          # with no network step at all.
-          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
-          # Seconds for the Core fetch, each blob read, and the classifier.
-          PR_CLASS_TIMEOUT: "60"
-        run: |
-          set -uo pipefail
-          off() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "mode=off"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
-            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
-            exit 0
-          }
-          case "${EVENT_NAME}" in
-            pull_request|merge_group) ;;
-            *) off "event ${EVENT_NAME} is not classed" ;;
-          esac
-          case " ${PR_CLASS_REPOSITORIES,,} " in
-            *" ${REPOSITORY,,} "*) ;;
-            *) off "repository not opted in" ;;
-          esac
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
-          # command is bounded: a hang falls back to the full body, never to
-          # the job's timeout.
-          git -C "${core}" config http.lowSpeedLimit 1000
-          git -C "${core}" config http.lowSpeedTime 20
-          status=0
-          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
-            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
-          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            status=0
-            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
-              > "${core}/${file}" || status=$?
-            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
-            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          # Every input is this step's environment and the runner's GITHUB_SHA
-          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          status=0
-          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
-            || status=$?
-          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
+      # --- scanner: no-bytecode ---
+      # no-bytecode and sha-pins are org-wide checks (operator, 2026-11-21;
+      # docs/hygiene-checks.md), blocking, always reporting: a pull request, merge
+      # group or push is judged on the files it adds or changes; an event with no
+      # base (a dispatch, the promotion canary) on every tracked file, reported,
+      # never failing; the nightly sink on every file, to code scanning.
+      # no-bytecode: no tracked *.pyc / *.pyo / *.pyd or __pycache__/ file.
       - name: Check for tracked Python bytecode (blocking)
+        if: ${{ !cancelled() }}
         id: no_bytecode
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -1411,118 +1057,12 @@ jobs:
               print(f"::error title={CHECK}::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
-
-  # sha-pins: every `uses:` is a full 40-hex commit SHA (docker:// by @sha256:
-  # digest), a frozen Core tag (l9-ci-core@v1, @v2, @v2.0.0), a local ./ action,
-  # or a $/.github/actions/ self-reference, no @ref, outside action definitions (AGENTS.md §58).
-  sha-pins:
-    name: sha-pins
-    if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
-      || github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout (full history)
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: sha-pins
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          REVISION: ${{ github.sha }}
-          # Repositories Core has in shadow or on: the entries of
-          # .l9/pr-classes.json whose mode is not off, space-separated
-          # (test_pr_class holds the two equal). Any other repository, and
-          # any event but a pull request or merge group, is class code here,
-          # with no network step at all.
-          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
-          # Seconds for the Core fetch, each blob read, and the classifier.
-          PR_CLASS_TIMEOUT: "60"
-        run: |
-          set -uo pipefail
-          off() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "mode=off"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
-            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
-            exit 0
-          }
-          case "${EVENT_NAME}" in
-            pull_request|merge_group) ;;
-            *) off "event ${EVENT_NAME} is not classed" ;;
-          esac
-          case " ${PR_CLASS_REPOSITORIES,,} " in
-            *" ${REPOSITORY,,} "*) ;;
-            *) off "repository not opted in" ;;
-          esac
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
-          # command is bounded: a hang falls back to the full body, never to
-          # the job's timeout.
-          git -C "${core}" config http.lowSpeedLimit 1000
-          git -C "${core}" config http.lowSpeedTime 20
-          status=0
-          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
-            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
-          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            status=0
-            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
-              > "${core}/${file}" || status=$?
-            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
-            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          # Every input is this step's environment and the runner's GITHUB_SHA
-          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          status=0
-          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
-            || status=$?
-          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
+      # --- scanner: sha-pins ---
+      # sha-pins: every `uses:` is a full 40-hex commit SHA (docker:// by @sha256:
+      # digest), a frozen Core tag (l9-ci-core@v1, @v2, @v2.0.0), a local ./ action,
+      # or a $/.github/actions/ self-reference, no @ref, outside action definitions (AGENTS.md §58).
       - name: Check action pins (blocking)
+        if: ${{ !cancelled() }}
         id: sha_pins
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -1660,7 +1200,486 @@ jobs:
               print(f"::error title={CHECK}::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
+      # --- scanner: actionlint ---
+      # actionlint is one org-wide check (operator, 2026-11-21;
+      # docs/actionlint-check.md), blocking, always reporting. A pull request,
+      # merge group or push is judged on the workflow files it changes; a change
+      # to an action definition (action.yml / action.yaml) re-judges every
+      # workflow, since actionlint checks a workflow's use of local actions
+      # through them. An event with no base (a dispatch, the promotion canary)
+      # judges every workflow and reports, never fails: it brings nothing in. The
+      # nightly sink judges every workflow too, to code scanning. The version and
+      # checksum are Core's toolchain lock
+      # (toolchain-lock.json `actionlint`, locks/actionlint-<version>.json).
+      # shellcheck and pyflakes are off: the runner image's copies are not
+      # pinned, so findings would move with the image.
+      - name: Resolve actionlint's scope
+        if: ${{ !cancelled() }}
+        id: actionlint_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          workflows='^\.github/workflows/[^/]+\.ya?ml$'
+          actions='(^|/)action\.ya?ml$'
+          list="${RUNNER_TEMP}/actionlint-files"
+          git ls-files | grep -E "${workflows}" > "${list}.all" || true
+          if [ ! -s "${list}.all" ]; then
+            echo "applies=false" >> "$GITHUB_OUTPUT"
+            echo "actionlint: not applicable: no workflow files"
+            echo "- actionlint (blocking): not applicable: no workflow files" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          case "${EVENT_NAME}" in
+            pull_request|pull_request_target) base="${PR_BASE}" ;;
+            merge_group) base="${MERGE_GROUP_BASE}" ;;
+            push) base="${PUSH_BEFORE}" ;;
+            *) base="" ;;
+          esac
+          scope="every workflow"
+          judge="report"
+          cp "${list}.all" "${list}"
+          if [[ "${base}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${base//0/}" ]; then
+            judge="block"
+            if ! changed="$(git diff --name-only --diff-filter=d "${base}" "${EVENT_SHA}" --)"; then
+              echo "::error title=actionlint::the event's base ${base} is not in this clone; the check cannot tell what changed"
+              exit 1
+            fi
+            if grep -Eq "${actions}" <<< "${changed}"; then
+              scope="every workflow (an action definition changed)"
+            else
+              grep -E "${workflows}" <<< "${changed}" > "${list}" || true
+              scope="the workflow files ${base:0:12}..${EVENT_SHA:0:12} changes"
+              if [ ! -s "${list}" ]; then
+                echo "applies=false" >> "$GITHUB_OUTPUT"
+                echo "actionlint: no changed workflow or action files"
+                echo "- actionlint (blocking): pass: no changed workflow or action files" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+          fi
+          {
+            echo "applies=true"
+            echo "files=${list}"
+            echo "scope=${scope}"
+            echo "judge=${judge}"
+          } >> "$GITHUB_OUTPUT"
+          echo "actionlint: $(wc -l < "${list}") workflow file(s): ${scope}"
+      - name: Install actionlint (toolchain-locked)
+        id: actionlint_install
+        if: ${{ !cancelled() && (steps.actionlint_scope.outputs.applies == 'true') }}
+        run: |
+          set -euo pipefail
+          ACTIONLINT_VERSION="1.7.12"
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          # HTTPS only, on every redirect too (the release redirects to a CDN).
+          curl --proto '=https' --tlsv1.2 -sSfL -o "${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          actual="$(sha256sum "${archive}" | awk '{print $1}')"
+          if [ "${actual}" != "${ACTIONLINT_SHA256}" ]; then
+            echo "::error title=actionlint::checksum mismatch: got ${actual}"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/actionlint-bin"
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}/actionlint-bin" actionlint
+          echo "executable=${RUNNER_TEMP}/actionlint-bin/actionlint" >> "$GITHUB_OUTPUT"
+      - name: Run actionlint (blocking)
+        id: actionlint_check
+        if: ${{ !cancelled() && (steps.actionlint_scope.outputs.applies == 'true') }}
+        env:
+          ACTIONLINT: ${{ steps.actionlint_install.outputs.executable }}
+          FILES: ${{ steps.actionlint_scope.outputs.files }}
+          SCOPE: ${{ steps.actionlint_scope.outputs.scope }}
+          JUDGE: ${{ steps.actionlint_scope.outputs.judge }}
+          # The nightly sink inlines this step with findings reported rather
+          # than failing, written as SARIF to ACTIONLINT_SARIF.
+          ACTIONLINT_FINDINGS_FAIL: "true"
+          ACTIONLINT_SARIF: ""
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/actionlint.json"
+          mapfile -t files < "${FILES}"
+          status=0
+          # The repository's own .github/actionlint.yaml applies (actionlint
+          # finds it from the working directory).
+          "${ACTIONLINT}" -shellcheck= -pyflakes= -format '{{json .}}' "${files[@]}" > "${report}" || status=$?
+          if [ "${status}" -gt 1 ]; then
+            echo "::error title=actionlint::actionlint exited ${status}: the check did not complete"
+            cat "${report}"
+            exit "${status}"
+          fi
+          STATUS="${status}" REPORT="${report}" COUNT="${#files[@]}" python3 -I - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
 
+          env = os.environ
+          try:
+              findings = json.loads(Path(env["REPORT"]).read_text(encoding="utf-8") or "[]")
+          except ValueError as error:
+              sys.exit(f"::error title=actionlint::unreadable report ({error})")
+          # Findings block only what an event brings in (a base exists); with
+          # no base, and in the nightly sink, they are reported.
+          nightly = env.get("ACTIONLINT_FINDINGS_FAIL") == "false"
+          reported = nightly or env.get("JUDGE") != "block"
+          label = "nightly, reported" if nightly else ("reported: no base" if reported else "blocking")
+          scope = env["SCOPE"]
+          if not findings:
+              line = f"- actionlint ({label}): pass: {env['COUNT']} workflow file(s), {scope}"
+          else:
+              line = f"- actionlint ({label}): findings: {len(findings)} in {env['COUNT']} workflow file(s), {scope}"
+          lines = [line]
+          if findings:
+              lines += ["", "| File | Line | Kind | Message |", "|---|---|---|---|"]
+          for item in findings:
+              path = str(item.get("filepath", "")).replace(",", "%2C").replace(":", "%3A")
+              message = " ".join(str(item.get("message", "")).split())
+              print(
+                  f"::{'warning' if reported else 'error'} file={path},line={item.get('line', 1)},col={item.get('column', 1)},"
+                  f"title=actionlint {item.get('kind', '')}::{message}"
+              )
+          for item in findings[:20]:
+              message = " ".join(str(item.get("message", "")).split()).replace("|", "\\|")
+              lines.append(f"| `{item.get('filepath', '')}` | {item.get('line', '')} | `{item.get('kind', '')}` | {message} |")
+          if len(findings) > 20:
+              lines.append(f"\n+{len(findings) - 20} more: see the annotations")
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+              stream.write("\n".join(lines) + "\n")
+          print(line)
+          if env.get("ACTIONLINT_SARIF"):
+              kinds = sorted({str(item.get("kind", "")) for item in findings})
+              sarif = {
+                  "version": "2.1.0",
+                  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+                  "runs": [{
+                      "tool": {"driver": {
+                          "name": "actionlint",
+                          "informationUri": "https://github.com/rhysd/actionlint",
+                          "rules": [{"id": kind, "shortDescription": {"text": f"actionlint {kind} check"}} for kind in kinds],
+                      }},
+                      "results": [{
+                          "ruleId": str(item.get("kind", "")),
+                          "level": "error",
+                          "message": {"text": " ".join(str(item.get("message", "")).split())},
+                          "locations": [{"physicalLocation": {
+                              "artifactLocation": {"uri": str(item.get("filepath", "")).removeprefix("./")},
+                              "region": {
+                                  "startLine": max(int(item.get("line") or 1), 1),
+                                  "startColumn": max(int(item.get("column") or 1), 1),
+                              },
+                          }}],
+                      } for item in findings],
+                  }],
+              }
+              target = Path(env["ACTIONLINT_SARIF"])
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_text(json.dumps(sarif, indent=2) + "\n", encoding="utf-8")
+          if findings and not reported:
+              print(f"::error title=actionlint::{len(findings)} finding(s); each is annotated at its file and line")
+              sys.exit(1)
+          PY
+      # --- scanner: biome ---
+      # Biome (operator, 2026-11-21; docs/biome-check.md) is a scanner of this
+      # job (P0 C.3), for every repository the organization ruleset governs,
+      # and always reports: no biome.json / biome.jsonc is a
+      # success that says "not applicable: no biome configuration"; a pull request
+      # that changes no file in Biome's scope is a success that says so. A pull
+      # request and a merge group are judged on the files they change, never on
+      # the code already there (incoming code only); a push of the default branch
+      # on the files the push changes; any other event (a dispatch, the nightly
+      # sink, the promotion canary) on the whole tree. Findings are annotated at
+      # their file and line by Biome's GitHub reporter, counted in the job summary
+      # with the first of them, and fail the job: the mode is blocking.
+
+      # What Biome judges: the files the event changes, or the whole tree.
+      # `biome ci --changed --since` needs the merge base in local history,
+      # which a shallow CI checkout cannot promise; a diff of the two fetched
+      # commits names the same files exactly, and the paths go to `biome ci`,
+      # which still applies the repository's own files.includes.
+      - name: Resolve Biome's scope
+        if: ${{ !cancelled() }}
+        id: biome_scope
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          paths="${RUNNER_TEMP}/biome-paths"
+          : > "${paths}"
+          echo "paths=${paths}" >> "$GITHUB_OUTPUT"
+          if [ ! -f biome.json ] && [ ! -f biome.jsonc ]; then
+            echo "applies=false" >> "$GITHUB_OUTPUT"
+            echo "Biome: not applicable: no biome configuration"
+            echo "- Biome (blocking): not applicable: no biome configuration (no biome.json or biome.jsonc at the repository root)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "applies=true" >> "$GITHUB_OUTPUT"
+          case "${EVENT_NAME}" in
+            pull_request) base="${PR_BASE}" ;;
+            merge_group) base="${MERGE_GROUP_BASE}" ;;
+            push) base="${PUSH_BEFORE}" ;;
+            *) base="" ;;
+          esac
+          if [ "${EVENT_NAME}" = "push" ] && { [ -z "${base}" ] || [ -z "${base//0/}" ]; }; then
+            # A new branch or a first push has no previous revision.
+            base=""
+          fi
+          # Documentation is never Biome's scope, whatever the repository's own
+          # files.includes say (Quantum-L9/.github ADR-0021; AGENTS.md §67): the
+          # root docs/ is dropped from the paths here, so a consumer biome.json
+          # cannot bring it back. The whole tree is every top-level tracked entry
+          # but docs (Biome walks each directory it is given), a bounded argv.
+          if [ -z "${base}" ]; then
+            git ls-tree --name-only -z "${REVISION}" | { grep -zvx 'docs' || true; } > "${paths}"
+            count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+            echo "changed=${count}" >> "$GITHUB_OUTPUT"
+            echo "Biome scope: the whole tree (${EVENT_NAME}) but docs/: ${count} top-level entr(ies)"
+            exit 0
+          fi
+          if ! printf '%s' "${base}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error title=Biome scope::the ${EVENT_NAME} base '${base}' is not a full commit id, so the changed files cannot be named"
+            exit 1
+          fi
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            if ! git -c "http.https://github.com/.extraheader=${auth}" \
+                -c protocol.version=2 fetch -q --depth=1 origin "${base}"; then
+              echo "::error title=Biome scope::the ${EVENT_NAME} base ${base} could not be fetched from ${REPOSITORY}, so the changed files cannot be named"
+              exit 1
+            fi
+          fi
+          # P0 C.3: Biome applies to a change only through the languages it
+          # owns (environment/ide policy: JS/TS and JSON); a change with none
+          # of them is "changes no file in Biome's scope" and installs nothing.
+          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" \
+            -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts' \
+            '*.json' '*.jsonc' ':(exclude)docs/**' > "${paths}"
+          count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
+          echo "scope=changed" >> "$GITHUB_OUTPUT"
+          echo "changed=${count}" >> "$GITHUB_OUTPUT"
+          echo "Biome scope: ${count} JS/TS/JSON file(s) the ${EVENT_NAME} changes since ${base}"
+      - id: biome
+        name: Install Biome (digest-locked central pin)
+        if: >-
+          !cancelled() &&
+          steps.biome_scope.outputs.applies == 'true'
+          && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
+        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@b47e057d0dca321792eadc397729e09854246f16
+
+      - name: Run Biome check (blocking)
+        id: biome_check
+        if: ${{ !cancelled() && (steps.biome_scope.outputs.applies == 'true') }}
+        env:
+          # Blocking here; the nightly sink renders this step advisory, so a
+          # finding reaches code scanning instead of stopping the night.
+          L9_BIOME_MODE: blocking
+          L9_BIOME_EXECUTABLE: ${{ steps.biome.outputs.executable }}
+          L9_BIOME_VERSION: ${{ steps.biome.outputs['provider-version'] }}
+          L9_BIOME_SCOPE: ${{ steps.biome_scope.outputs.scope }}
+          L9_BIOME_PATHS: ${{ steps.biome_scope.outputs.paths }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          env = os.environ
+          temp = Path(env["RUNNER_TEMP"])
+          summary = Path(env["GITHUB_STEP_SUMMARY"])
+          scope = env.get("L9_BIOME_SCOPE", "")
+          paths = [p for p in Path(env["L9_BIOME_PATHS"]).read_bytes().decode().split("\0") if p]
+          mode = env.get("L9_BIOME_MODE", "blocking")
+          if mode not in ("blocking", "advisory"):
+              sys.exit(f"::error title=Biome::unknown mode {mode!r}: the check cannot decide")
+          header = f"- Biome ({mode})"
+
+          def write(lines):
+              with summary.open("a", encoding="utf-8") as stream:
+                  stream.write("\n".join(lines) + "\n")
+
+          if not paths:
+              print("Biome: no files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope"] if scope == "changed"
+                    else [f"{header}: pass: no files in Biome's scope outside docs/"])
+              sys.exit(0)
+          executable = env.get("L9_BIOME_EXECUTABLE", "")
+          if not executable or not Path(executable).is_file():
+              sys.exit("::error title=Biome::the verified Biome executable is missing; the check cannot run")
+          report = temp / "biome-report.json"
+          sarif = temp / "biome.sarif"
+          command = [
+              executable, "ci", "--no-errors-on-unmatched",
+              "--reporter=github",
+              "--reporter=json", f"--reporter-file={report}",
+              "--reporter=sarif", f"--reporter-file={sarif}",
+          ]
+          command += ["--", *paths]
+          code = subprocess.run(command, check=False).returncode
+          try:
+              data = json.loads(report.read_text(encoding="utf-8"))
+              counts = data["summary"]
+              diagnostics = data.get("diagnostics", [])
+          except (OSError, ValueError, KeyError) as error:
+              sys.exit(f"::error title=Biome::biome ci exited {code} and wrote no readable report ({error}): `{' '.join(command[:2])} ...` failed before judging any file")
+          checked = int(counts.get("changed", 0)) + int(counts.get("unchanged", 0))
+          errors = int(counts.get("errors", 0))
+          warnings = int(counts.get("warnings", 0))
+          where = "the files this change touches" if scope == "changed" else "the whole tree"
+          if scope == "changed" and checked == 0 and code == 0:
+              print("Biome: no changed files in Biome's scope")
+              write([f"{header}: pass: no changed files in Biome's scope ({len(paths)} changed file(s), none Biome handles)"])
+              sys.exit(0)
+          status = "pass" if code == 0 else "findings" if code == 1 else "error"
+          lines = [
+              f"{header}: {status}: {checked} file(s) of {where}, "
+              f"{errors} error(s), {warnings} warning(s) (Biome {env.get('L9_BIOME_VERSION', '?')})"
+          ]
+          shown = [d for d in diagnostics if d.get("severity") in ("error", "fatal")][:20]
+          if shown:
+              lines += ["", "| File | Line | Rule | Message |", "|---|---|---|---|"]
+              for item in shown:
+                  location = item.get("location") or {}
+                  # 0 is Biome's file-level position (a format diagnostic).
+                  start = (location.get("start") or {}).get("line") or "—"
+                  message = str(item.get("message", "")).replace("|", "\\|")[:200]
+                  lines.append(
+                      f"| `{location.get('path', '')}` | {start} | `{item.get('category', '')}` | {message} |"
+                  )
+              more = errors - len(shown)
+              if more > 0:
+                  lines.append(f"\n+{more} more error(s): see the annotations")
+          write(lines)
+          if code == 1 and mode == "advisory":
+              print(f"Biome (advisory): {errors} error(s) in {where}; reported, not enforced")
+              sys.exit(0)
+          if code == 1:
+              print(
+                  f"::error title=Biome::{errors} error(s) in {where}; each is annotated at its "
+                  "file and line above, and the first are listed in the job summary"
+              )
+          elif code != 0:
+              print(f"::error title=Biome::biome ci exited {code}: an infrastructure failure, not a finding")
+          sys.exit(code)
+          PY
+      # --- scanner verdicts ---
+      # The sidecar: every scanner's verdict as one JSON document, beside the
+      # job's own result. applicable / not_applicable is the scanner's own
+      # decision above; the outcome is its step's (success, failure, skipped,
+      # cancelled). A scanner that did not run where it applied is incomplete.
+      - name: Record the scanner verdicts (sidecar)
+        id: scanner_verdicts
+        if: ${{ always() }}
+        env:
+          GITLEAKS: ${{ steps.gitleaks.outcome }}
+          PIP_AUDIT_PYTHON: ${{ steps.detect.outputs.python }}
+          PIP_AUDIT: ${{ steps.pip_audit.outcome }}
+          PIP_AUDIT_RESULT: ${{ steps.pip_audit.outputs.outcome }}
+          PIP_AUDIT_VERDICT: ${{ steps.pip_audit_verdict.outcome }}
+          NO_BYTECODE: ${{ steps.no_bytecode.outcome }}
+          SHA_PINS: ${{ steps.sha_pins.outcome }}
+          ACTIONLINT_SCOPE: ${{ steps.actionlint_scope.outcome }}
+          ACTIONLINT_APPLIES: ${{ steps.actionlint_scope.outputs.applies }}
+          ACTIONLINT: ${{ steps.actionlint_check.outcome }}
+          BIOME_SCOPE: ${{ steps.biome_scope.outcome }}
+          BIOME_APPLIES: ${{ steps.biome_scope.outputs.applies }}
+          BIOME_CHANGED: ${{ steps.biome_scope.outputs.changed }}
+          BIOME: ${{ steps.biome_check.outcome }}
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          JOB: ${{ github.job }}
+          JOB_INDEX: ${{ strategy.job-index }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          env = os.environ
+
+
+          def verdict(applies: bool | None, outcome: str) -> dict[str, str]:
+              # applies None: the scanner's own scope step did not conclude.
+              if applies is None:
+                  return {"applicability": "unknown", "outcome": outcome or "skipped"}
+              if not applies:
+                  return {"applicability": "not_applicable", "outcome": outcome or "skipped"}
+              return {"applicability": "applicable", "outcome": outcome or "skipped"}
+
+
+          def flag(value: str) -> bool | None:
+              return {"true": True, "false": False}.get(value)
+
+
+          audit_result = env.get("PIP_AUDIT_RESULT", "")
+          pip_applies = flag(env.get("PIP_AUDIT_PYTHON", ""))
+          if pip_applies and audit_result.startswith("not_applicable"):
+              pip_applies = False
+          pip_outcome = env.get("PIP_AUDIT", "")
+          if pip_outcome == "success" and env.get("PIP_AUDIT_VERDICT", "") == "failure":
+              pip_outcome = "failure"
+          biome_applies = flag(env.get("BIOME_APPLIES", ""))
+          if biome_applies and env.get("BIOME_CHANGED", "") == "0":
+              biome_applies = False
+          scanners = {
+              "gitleaks": verdict(True, env.get("GITLEAKS", "")),
+              "pip-audit": verdict(pip_applies, pip_outcome),
+              "no-bytecode": verdict(True, env.get("NO_BYTECODE", "")),
+              "sha-pins": verdict(True, env.get("SHA_PINS", "")),
+              "actionlint": verdict(
+                  flag(env.get("ACTIONLINT_APPLIES", "")),
+                  env.get("ACTIONLINT", "") or env.get("ACTIONLINT_SCOPE", ""),
+              ),
+              "biome": verdict(biome_applies, env.get("BIOME", "") or env.get("BIOME_SCOPE", "")),
+          }
+          document = {
+              "schema": "l9.core-scanners/v1",
+              "repository": env["REPOSITORY"],
+              "revision": env["REVISION"],
+              "event": env["EVENT_NAME"],
+              "run_id": env["RUN_ID"],
+              "run_attempt": env["RUN_ATTEMPT"],
+              "scanners": scanners,
+          }
+          target = Path(env["RUNNER_TEMP"], "l9-core-scanners", "scanners.json")
+          target.parent.mkdir(parents=True, exist_ok=True)
+          target.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          lines = ["| Scanner | Applies | Outcome |", "|---|---|---|"]
+          for name, item in scanners.items():
+              print(f"scanner {name}: {item['applicability']}, {item['outcome']}")
+              lines.append(f"| {name} | {item['applicability']} | {item['outcome']} |")
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n### Scanners (central Core)\n\n" + "\n".join(lines) + "\n")
+          PY
+      - name: Upload the scanner verdicts (sidecar)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # One per job, attempt and matrix entry, so the promotion canary's
+          # legs, which share one run, never collide.
+          name: l9-core-scanners-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/l9-core-scanners/
+          if-no-files-found: error
+          retention-days: 90
 
   # CodeQL is one org-wide check (operator, 2026-11-21; docs/codeql-check.md),
   # replacing per-repository CodeQL workflows and default setup. Read-only,
@@ -2049,599 +2068,7 @@ jobs:
         env:
           CLASS: ${{ steps.pr_class.outputs.class }}
 
-  # actionlint is one org-wide check (operator, 2026-11-21;
-  # docs/actionlint-check.md), blocking, always reporting. A pull request,
-  # merge group or push is judged on the workflow files it changes; a change
-  # to an action definition (action.yml / action.yaml) re-judges every
-  # workflow, since actionlint checks a workflow's use of local actions
-  # through them. An event with no base (a dispatch, the promotion canary)
-  # judges every workflow and reports, never fails: it brings nothing in. The
-  # nightly sink judges every workflow too, to code scanning. The version and
-  # checksum are Core's toolchain lock
-  # (toolchain-lock.json `actionlint`, locks/actionlint-<version>.json).
-  # shellcheck and pyflakes are off: the runner image's copies are not
-  # pinned, so findings would move with the image.
-  actionlint:
-    name: actionlint
-    if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
-      || github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout (full history)
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: actionlint
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          REVISION: ${{ github.sha }}
-          # Repositories Core has in shadow or on: the entries of
-          # .l9/pr-classes.json whose mode is not off, space-separated
-          # (test_pr_class holds the two equal). Any other repository, and
-          # any event but a pull request or merge group, is class code here,
-          # with no network step at all.
-          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
-          # Seconds for the Core fetch, each blob read, and the classifier.
-          PR_CLASS_TIMEOUT: "60"
-        run: |
-          set -uo pipefail
-          off() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "mode=off"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
-            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
-            exit 0
-          }
-          case "${EVENT_NAME}" in
-            pull_request|merge_group) ;;
-            *) off "event ${EVENT_NAME} is not classed" ;;
-          esac
-          case " ${PR_CLASS_REPOSITORIES,,} " in
-            *" ${REPOSITORY,,} "*) ;;
-            *) off "repository not opted in" ;;
-          esac
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
-          # command is bounded: a hang falls back to the full body, never to
-          # the job's timeout.
-          git -C "${core}" config http.lowSpeedLimit 1000
-          git -C "${core}" config http.lowSpeedTime 20
-          status=0
-          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
-            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
-          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            status=0
-            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
-              > "${core}/${file}" || status=$?
-            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
-            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          # Every input is this step's environment and the runner's GITHUB_SHA
-          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          status=0
-          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
-            || status=$?
-          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
-      - name: Resolve actionlint's scope
-        id: actionlint_scope
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          EVENT_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          workflows='^\.github/workflows/[^/]+\.ya?ml$'
-          actions='(^|/)action\.ya?ml$'
-          list="${RUNNER_TEMP}/actionlint-files"
-          git ls-files | grep -E "${workflows}" > "${list}.all" || true
-          if [ ! -s "${list}.all" ]; then
-            echo "applies=false" >> "$GITHUB_OUTPUT"
-            echo "actionlint: not applicable: no workflow files"
-            echo "- actionlint (blocking): not applicable: no workflow files" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          case "${EVENT_NAME}" in
-            pull_request|pull_request_target) base="${PR_BASE}" ;;
-            merge_group) base="${MERGE_GROUP_BASE}" ;;
-            push) base="${PUSH_BEFORE}" ;;
-            *) base="" ;;
-          esac
-          scope="every workflow"
-          judge="report"
-          cp "${list}.all" "${list}"
-          if [[ "${base}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${base//0/}" ]; then
-            judge="block"
-            if ! changed="$(git diff --name-only --diff-filter=d "${base}" "${EVENT_SHA}" --)"; then
-              echo "::error title=actionlint::the event's base ${base} is not in this clone; the check cannot tell what changed"
-              exit 1
-            fi
-            if grep -Eq "${actions}" <<< "${changed}"; then
-              scope="every workflow (an action definition changed)"
-            else
-              grep -E "${workflows}" <<< "${changed}" > "${list}" || true
-              scope="the workflow files ${base:0:12}..${EVENT_SHA:0:12} changes"
-              if [ ! -s "${list}" ]; then
-                echo "applies=false" >> "$GITHUB_OUTPUT"
-                echo "actionlint: no changed workflow or action files"
-                echo "- actionlint (blocking): pass: no changed workflow or action files" >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-            fi
-          fi
-          {
-            echo "applies=true"
-            echo "files=${list}"
-            echo "scope=${scope}"
-            echo "judge=${judge}"
-          } >> "$GITHUB_OUTPUT"
-          echo "actionlint: $(wc -l < "${list}") workflow file(s): ${scope}"
-      - name: Install actionlint (toolchain-locked)
-        id: actionlint_install
-        if: steps.actionlint_scope.outputs.applies == 'true'
-        run: |
-          set -euo pipefail
-          ACTIONLINT_VERSION="1.7.12"
-          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-          archive="${RUNNER_TEMP}/actionlint.tar.gz"
-          # HTTPS only, on every redirect too (the release redirects to a CDN).
-          curl --proto '=https' --tlsv1.2 -sSfL -o "${archive}" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          actual="$(sha256sum "${archive}" | awk '{print $1}')"
-          if [ "${actual}" != "${ACTIONLINT_SHA256}" ]; then
-            echo "::error title=actionlint::checksum mismatch: got ${actual}"
-            exit 1
-          fi
-          mkdir -p "${RUNNER_TEMP}/actionlint-bin"
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}/actionlint-bin" actionlint
-          echo "executable=${RUNNER_TEMP}/actionlint-bin/actionlint" >> "$GITHUB_OUTPUT"
-      - name: Run actionlint (blocking)
-        id: actionlint_check
-        if: steps.actionlint_scope.outputs.applies == 'true'
-        env:
-          ACTIONLINT: ${{ steps.actionlint_install.outputs.executable }}
-          FILES: ${{ steps.actionlint_scope.outputs.files }}
-          SCOPE: ${{ steps.actionlint_scope.outputs.scope }}
-          JUDGE: ${{ steps.actionlint_scope.outputs.judge }}
-          # The nightly sink inlines this step with findings reported rather
-          # than failing, written as SARIF to ACTIONLINT_SARIF.
-          ACTIONLINT_FINDINGS_FAIL: "true"
-          ACTIONLINT_SARIF: ""
-        run: |
-          set -euo pipefail
-          report="${RUNNER_TEMP}/actionlint.json"
-          mapfile -t files < "${FILES}"
-          status=0
-          # The repository's own .github/actionlint.yaml applies (actionlint
-          # finds it from the working directory).
-          "${ACTIONLINT}" -shellcheck= -pyflakes= -format '{{json .}}' "${files[@]}" > "${report}" || status=$?
-          if [ "${status}" -gt 1 ]; then
-            echo "::error title=actionlint::actionlint exited ${status}: the check did not complete"
-            cat "${report}"
-            exit "${status}"
-          fi
-          STATUS="${status}" REPORT="${report}" COUNT="${#files[@]}" python3 -I - <<'PY'
-          import json
-          import os
-          import sys
-          from pathlib import Path
 
-          env = os.environ
-          try:
-              findings = json.loads(Path(env["REPORT"]).read_text(encoding="utf-8") or "[]")
-          except ValueError as error:
-              sys.exit(f"::error title=actionlint::unreadable report ({error})")
-          # Findings block only what an event brings in (a base exists); with
-          # no base, and in the nightly sink, they are reported.
-          nightly = env.get("ACTIONLINT_FINDINGS_FAIL") == "false"
-          reported = nightly or env.get("JUDGE") != "block"
-          label = "nightly, reported" if nightly else ("reported: no base" if reported else "blocking")
-          scope = env["SCOPE"]
-          if not findings:
-              line = f"- actionlint ({label}): pass: {env['COUNT']} workflow file(s), {scope}"
-          else:
-              line = f"- actionlint ({label}): findings: {len(findings)} in {env['COUNT']} workflow file(s), {scope}"
-          lines = [line]
-          if findings:
-              lines += ["", "| File | Line | Kind | Message |", "|---|---|---|---|"]
-          for item in findings:
-              path = str(item.get("filepath", "")).replace(",", "%2C").replace(":", "%3A")
-              message = " ".join(str(item.get("message", "")).split())
-              print(
-                  f"::{'warning' if reported else 'error'} file={path},line={item.get('line', 1)},col={item.get('column', 1)},"
-                  f"title=actionlint {item.get('kind', '')}::{message}"
-              )
-          for item in findings[:20]:
-              message = " ".join(str(item.get("message", "")).split()).replace("|", "\\|")
-              lines.append(f"| `{item.get('filepath', '')}` | {item.get('line', '')} | `{item.get('kind', '')}` | {message} |")
-          if len(findings) > 20:
-              lines.append(f"\n+{len(findings) - 20} more: see the annotations")
-          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-              stream.write("\n".join(lines) + "\n")
-          print(line)
-          if env.get("ACTIONLINT_SARIF"):
-              kinds = sorted({str(item.get("kind", "")) for item in findings})
-              sarif = {
-                  "version": "2.1.0",
-                  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-                  "runs": [{
-                      "tool": {"driver": {
-                          "name": "actionlint",
-                          "informationUri": "https://github.com/rhysd/actionlint",
-                          "rules": [{"id": kind, "shortDescription": {"text": f"actionlint {kind} check"}} for kind in kinds],
-                      }},
-                      "results": [{
-                          "ruleId": str(item.get("kind", "")),
-                          "level": "error",
-                          "message": {"text": " ".join(str(item.get("message", "")).split())},
-                          "locations": [{"physicalLocation": {
-                              "artifactLocation": {"uri": str(item.get("filepath", "")).removeprefix("./")},
-                              "region": {
-                                  "startLine": max(int(item.get("line") or 1), 1),
-                                  "startColumn": max(int(item.get("column") or 1), 1),
-                              },
-                          }}],
-                      } for item in findings],
-                  }],
-              }
-              target = Path(env["ACTIONLINT_SARIF"])
-              target.parent.mkdir(parents=True, exist_ok=True)
-              target.write_text(json.dumps(sarif, indent=2) + "\n", encoding="utf-8")
-          if findings and not reported:
-              print(f"::error title=actionlint::{len(findings)} finding(s); each is annotated at its file and line")
-              sys.exit(1)
-          PY
-
-  # Biome is its own check (operator, 2026-11-21; docs/biome-check.md). It runs
-  # beside gitleaks, pip-audit, npm-audit and `analyze`, for every repository the organization
-  # ruleset governs, and always reports: no biome.json / biome.jsonc is a
-  # success that says "not applicable: no biome configuration"; a pull request
-  # that changes no file in Biome's scope is a success that says so. A pull
-  # request and a merge group are judged on the files they change, never on
-  # the code already there (incoming code only); a push of the default branch
-  # on the files the push changes; any other event (a dispatch, the nightly
-  # sink, the promotion canary) on the whole tree. Findings are annotated at
-  # their file and line by Biome's GitHub reporter, counted in the job summary
-  # with the first of them, and fail the job: the mode is blocking.
-  biome:
-    name: Biome
-    # The same ref gate as the other checks and `analyze`.
-    if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
-      || github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout immutable event revision
-        env:
-          REPOSITORY: ${{ github.repository }}
-          REVISION: ${{ github.sha }}
-          TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin \
-            "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git"
-          git -c protocol.version=2 fetch --depth=2 origin "${REVISION}"
-          git checkout --detach FETCH_HEAD
-          git remote set-url origin "https://github.com/${REPOSITORY}.git"
-
-      # What Biome judges: the files the event changes, or the whole tree.
-      # `biome ci --changed --since` needs the merge base in local history,
-      # which a shallow CI checkout cannot promise; a diff of the two fetched
-      # commits names the same files exactly, and the paths go to `biome ci`,
-      # which still applies the repository's own files.includes.
-      - name: Resolve Biome's scope
-        id: biome_scope
-        env:
-          REPOSITORY: ${{ github.repository }}
-          REVISION: ${{ github.sha }}
-          TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          paths="${RUNNER_TEMP}/biome-paths"
-          : > "${paths}"
-          echo "paths=${paths}" >> "$GITHUB_OUTPUT"
-          if [ ! -f biome.json ] && [ ! -f biome.jsonc ]; then
-            echo "applies=false" >> "$GITHUB_OUTPUT"
-            echo "Biome: not applicable: no biome configuration"
-            echo "- Biome (blocking): not applicable: no biome configuration (no biome.json or biome.jsonc at the repository root)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          echo "applies=true" >> "$GITHUB_OUTPUT"
-          case "${EVENT_NAME}" in
-            pull_request) base="${PR_BASE}" ;;
-            merge_group) base="${MERGE_GROUP_BASE}" ;;
-            push) base="${PUSH_BEFORE}" ;;
-            *) base="" ;;
-          esac
-          if [ "${EVENT_NAME}" = "push" ] && { [ -z "${base}" ] || [ -z "${base//0/}" ]; }; then
-            # A new branch or a first push has no previous revision.
-            base=""
-          fi
-          # Documentation is never Biome's scope, whatever the repository's own
-          # files.includes say (Quantum-L9/.github ADR-0021; AGENTS.md §67): the
-          # root docs/ is dropped from the paths here, so a consumer biome.json
-          # cannot bring it back. The whole tree is every top-level tracked entry
-          # but docs (Biome walks each directory it is given), a bounded argv.
-          if [ -z "${base}" ]; then
-            git ls-tree --name-only -z "${REVISION}" | { grep -zvx 'docs' || true; } > "${paths}"
-            count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
-            echo "scope=full" >> "$GITHUB_OUTPUT"
-            echo "changed=${count}" >> "$GITHUB_OUTPUT"
-            echo "Biome scope: the whole tree (${EVENT_NAME}) but docs/: ${count} top-level entr(ies)"
-            exit 0
-          fi
-          if ! printf '%s' "${base}" | grep -Eq '^[0-9a-f]{40}$'; then
-            echo "::error title=Biome scope::the ${EVENT_NAME} base '${base}' is not a full commit id, so the changed files cannot be named"
-            exit 1
-          fi
-          auth="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
-          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-            if ! git -c "http.https://github.com/.extraheader=${auth}" \
-                -c protocol.version=2 fetch -q --depth=1 origin "${base}"; then
-              echo "::error title=Biome scope::the ${EVENT_NAME} base ${base} could not be fetched from ${REPOSITORY}, so the changed files cannot be named"
-              exit 1
-            fi
-          fi
-          git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" \
-            -- . ':(exclude)docs/**' > "${paths}"
-          count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
-          echo "scope=changed" >> "$GITHUB_OUTPUT"
-          echo "changed=${count}" >> "$GITHUB_OUTPUT"
-          echo "Biome scope: ${count} file(s) the ${EVENT_NAME} changes since ${base}"
-
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: biome
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          REVISION: ${{ github.sha }}
-          # Repositories Core has in shadow or on: the entries of
-          # .l9/pr-classes.json whose mode is not off, space-separated
-          # (test_pr_class holds the two equal). Any other repository, and
-          # any event but a pull request or merge group, is class code here,
-          # with no network step at all.
-          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
-          # Seconds for the Core fetch, each blob read, and the classifier.
-          PR_CLASS_TIMEOUT: "60"
-        run: |
-          set -uo pipefail
-          off() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "mode=off"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
-            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
-            exit 0
-          }
-          case "${EVENT_NAME}" in
-            pull_request|merge_group) ;;
-            *) off "event ${EVENT_NAME} is not classed" ;;
-          esac
-          case " ${PR_CLASS_REPOSITORIES,,} " in
-            *" ${REPOSITORY,,} "*) ;;
-            *) off "repository not opted in" ;;
-          esac
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
-          # command is bounded: a hang falls back to the full body, never to
-          # the job's timeout.
-          git -C "${core}" config http.lowSpeedLimit 1000
-          git -C "${core}" config http.lowSpeedTime 20
-          status=0
-          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
-            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
-          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            status=0
-            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
-              > "${core}/${file}" || status=$?
-            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
-            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          # Every input is this step's environment and the runner's GITHUB_SHA
-          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          status=0
-          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
-            || status=$?
-          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
-      - id: biome
-        name: Install Biome (digest-locked central pin)
-        if: >-
-          steps.biome_scope.outputs.applies == 'true'
-          && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
-        # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@b47e057d0dca321792eadc397729e09854246f16
-
-      - name: Run Biome check (blocking)
-        id: biome_check
-        if: steps.biome_scope.outputs.applies == 'true'
-        env:
-          # Blocking here; the nightly sink renders this step advisory, so a
-          # finding reaches code scanning instead of stopping the night.
-          L9_BIOME_MODE: blocking
-          L9_BIOME_EXECUTABLE: ${{ steps.biome.outputs.executable }}
-          L9_BIOME_VERSION: ${{ steps.biome.outputs['provider-version'] }}
-          L9_BIOME_SCOPE: ${{ steps.biome_scope.outputs.scope }}
-          L9_BIOME_PATHS: ${{ steps.biome_scope.outputs.paths }}
-        run: |
-          set -euo pipefail
-          python3 -I - <<'PY'
-          import json
-          import os
-          import subprocess
-          import sys
-          from pathlib import Path
-
-          env = os.environ
-          temp = Path(env["RUNNER_TEMP"])
-          summary = Path(env["GITHUB_STEP_SUMMARY"])
-          scope = env.get("L9_BIOME_SCOPE", "")
-          paths = [p for p in Path(env["L9_BIOME_PATHS"]).read_bytes().decode().split("\0") if p]
-          mode = env.get("L9_BIOME_MODE", "blocking")
-          if mode not in ("blocking", "advisory"):
-              sys.exit(f"::error title=Biome::unknown mode {mode!r}: the check cannot decide")
-          header = f"- Biome ({mode})"
-
-          def write(lines):
-              with summary.open("a", encoding="utf-8") as stream:
-                  stream.write("\n".join(lines) + "\n")
-
-          if not paths:
-              print("Biome: no files in Biome's scope")
-              write([f"{header}: pass: no changed files in Biome's scope"] if scope == "changed"
-                    else [f"{header}: pass: no files in Biome's scope outside docs/"])
-              sys.exit(0)
-          executable = env.get("L9_BIOME_EXECUTABLE", "")
-          if not executable or not Path(executable).is_file():
-              sys.exit("::error title=Biome::the verified Biome executable is missing; the check cannot run")
-          report = temp / "biome-report.json"
-          sarif = temp / "biome.sarif"
-          command = [
-              executable, "ci", "--no-errors-on-unmatched",
-              "--reporter=github",
-              "--reporter=json", f"--reporter-file={report}",
-              "--reporter=sarif", f"--reporter-file={sarif}",
-          ]
-          command += ["--", *paths]
-          code = subprocess.run(command, check=False).returncode
-          try:
-              data = json.loads(report.read_text(encoding="utf-8"))
-              counts = data["summary"]
-              diagnostics = data.get("diagnostics", [])
-          except (OSError, ValueError, KeyError) as error:
-              sys.exit(f"::error title=Biome::biome ci exited {code} and wrote no readable report ({error}): `{' '.join(command[:2])} ...` failed before judging any file")
-          checked = int(counts.get("changed", 0)) + int(counts.get("unchanged", 0))
-          errors = int(counts.get("errors", 0))
-          warnings = int(counts.get("warnings", 0))
-          where = "the files this change touches" if scope == "changed" else "the whole tree"
-          if scope == "changed" and checked == 0 and code == 0:
-              print("Biome: no changed files in Biome's scope")
-              write([f"{header}: pass: no changed files in Biome's scope ({len(paths)} changed file(s), none Biome handles)"])
-              sys.exit(0)
-          status = "pass" if code == 0 else "findings" if code == 1 else "error"
-          lines = [
-              f"{header}: {status}: {checked} file(s) of {where}, "
-              f"{errors} error(s), {warnings} warning(s) (Biome {env.get('L9_BIOME_VERSION', '?')})"
-          ]
-          shown = [d for d in diagnostics if d.get("severity") in ("error", "fatal")][:20]
-          if shown:
-              lines += ["", "| File | Line | Rule | Message |", "|---|---|---|---|"]
-              for item in shown:
-                  location = item.get("location") or {}
-                  # 0 is Biome's file-level position (a format diagnostic).
-                  start = (location.get("start") or {}).get("line") or "—"
-                  message = str(item.get("message", "")).replace("|", "\\|")[:200]
-                  lines.append(
-                      f"| `{location.get('path', '')}` | {start} | `{item.get('category', '')}` | {message} |"
-                  )
-              more = errors - len(shown)
-              if more > 0:
-                  lines.append(f"\n+{more} more error(s): see the annotations")
-          write(lines)
-          if code == 1 and mode == "advisory":
-              print(f"Biome (advisory): {errors} error(s) in {where}; reported, not enforced")
-              sys.exit(0)
-          if code == 1:
-              print(
-                  f"::error title=Biome::{errors} error(s) in {where}; each is annotated at its "
-                  "file and line above, and the first are listed in the job summary"
-              )
-          elif code != 0:
-              print(f"::error title=Biome::biome ci exited {code}: an infrastructure failure, not a finding")
-          sys.exit(code)
-          PY
 
   analyze:
     # The required check name. Its one source is .l9/org-runtime-contract.yaml

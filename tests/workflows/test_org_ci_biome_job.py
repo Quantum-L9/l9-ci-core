@@ -75,7 +75,8 @@ sys.exit(int(os.environ.get("FAKE_EXIT", "1" if bad else "0")))
 
 
 def job() -> dict[str, Any]:
-    return yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["biome"]
+    # P0 C.3: Biome is a scanner of org-ci.yml's one `scanners` job.
+    return yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["scanners"]
 
 
 def step(identifier: str) -> dict[str, Any]:
@@ -213,7 +214,19 @@ class BiomeJobTests(unittest.TestCase):
         code, text, summary = self.run_job("pull_request", head, base)
         self.assertEqual(0, code, text)
         self.assertIn("no changed files in Biome's scope", summary)
-        self.assertEqual(["tool.py"], self.judged())
+        # P0 C.3: Biome applies only through the languages it owns (JS/TS and
+        # JSON), so a Python-only change never invokes it.
+        self.assertFalse(self.argv.exists())
+
+    def test_a_json_or_typescript_change_is_judged_and_nothing_else(self) -> None:
+        base = self.commit({"biome.json": "{}", "a.ts": "1\n"}, "base")
+        head = self.commit(
+            {"a.ts": "2\n", "c.json": "{}\n", "tool.py": "x = 1\n", "n.md": "x\n"},
+            "mixed",
+        )
+        code, text, _ = self.run_job("pull_request", head, base)
+        self.assertEqual(0, code, text)
+        self.assertEqual(["a.ts", "c.json"], sorted(self.judged()))
 
     def test_a_change_that_only_deletes_files_judges_nothing(self) -> None:
         base = self.commit({"biome.json": "{}", "gone_bad.js": "a == b\n"}, "base")
@@ -305,14 +318,18 @@ class WiringTests(unittest.TestCase):
         self.workflow = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
         self.jobs = self.workflow["jobs"]
 
-    def test_biome_is_its_own_check_beside_the_security_checks_and_analyze(
-        self,
-    ) -> None:
-        self.assertEqual("Biome", self.jobs["biome"]["name"])
-        self.assertNotIn("needs", self.jobs["biome"])
-        for name in ("gitleaks", "pip-audit", "npm-audit"):
-            self.assertEqual(self.jobs[name]["if"], self.jobs["biome"]["if"])
-        self.assertEqual({"contents": "read"}, self.jobs["biome"]["permissions"])
+    def test_biome_is_a_scanner_beside_the_others_and_analyze(self) -> None:
+        # P0 C.3: Biome's steps run in "Scanners (central Core)" beside
+        # gitleaks, pip-audit, no-bytecode, sha-pins and actionlint, each
+        # guarded by `!cancelled()` so an earlier scanner never skips it.
+        self.assertNotIn("biome", self.jobs)
+        scanners = self.jobs["scanners"]
+        self.assertEqual("Scanners (central Core)", scanners["name"])
+        self.assertNotIn("needs", scanners)
+        self.assertEqual(self.jobs["codeql"]["if"], scanners["if"])
+        self.assertEqual({"contents": "read"}, scanners["permissions"])
+        for identifier in ("biome_scope", "biome", "biome_check"):
+            self.assertIn("!cancelled()", str(step(identifier)["if"]), identifier)
         analyze = str(self.jobs["analyze"])
         self.assertNotIn("biome", self.jobs["analyze"].get("needs", ""))
         for gone in ("install-biome@", "run-biome-check@", "BIOME_STATUS"):

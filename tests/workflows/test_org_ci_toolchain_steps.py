@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 # The job each toolchain action runs in. run-biome-check is not used by
 # org-ci.yml any more: the Biome job runs `biome ci` on the changed files itself.
-ACTIONS = {"check-toolchain-alignment": "analyze", "install-biome": "biome"}
+ACTIONS = {"check-toolchain-alignment": "analyze", "install-biome": "scanners"}
 PIN = re.compile(
     r"^Quantum-L9/l9-ci-core/\.github/actions/(?P<action>[a-z-]+)@(?P<sha>[0-9a-f]{40})$"
 )
@@ -93,7 +93,7 @@ class ToolchainActivationTests(unittest.TestCase):
 
     def test_biome_is_its_own_blocking_check_independent_of_governance(self) -> None:
         """Biome blocks on findings fleet-wide, as the `Biome` check."""
-        steps = job_steps("biome")
+        steps = job_steps("scanners")
         install = steps[step_index(steps, "install-biome")]
         run = next(s for s in steps if s.get("id") == "biome_check")
         self.assertEqual(steps.index(install) + 1, steps.index(run))

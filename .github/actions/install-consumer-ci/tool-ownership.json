@@ -17,7 +17,7 @@
     },
     {
       "path": "tools/l9_repo/tool_ownership.py",
-      "sha256": "sha256:b487e450d3db1e6bb2c29bf2180eae0887009c89565ade41303fb7fab8bf5463"
+      "sha256": "sha256:b9b3c3e06a57aed017a1a76d9b3a44a05cbf57bc382bcf8a037bcf4a94a49ec8"
     }
   ],
   "profiles": [
@@ -45,7 +45,7 @@
       "runs": [
         {
           "workflow": "org-ci.yml",
-          "job": "actionlint",
+          "job": "scanners",
           "step": "Run actionlint (blocking)"
         }
       ]
@@ -80,12 +80,12 @@
       "runs": [
         {
           "workflow": "org-ci.yml",
-          "job": "biome",
+          "job": "scanners",
           "step": "Install Biome (digest-locked central pin)"
         },
         {
           "workflow": "org-ci.yml",
-          "job": "biome",
+          "job": "scanners",
           "step": "Run Biome check (blocking)"
         }
       ]

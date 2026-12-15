@@ -508,34 +508,25 @@ class ReusableJobTests(unittest.TestCase):
         self,
     ) -> None:
         jobs = yaml.safe_load(self.workflow)["jobs"]
+        # The base siblings are the base org-ci.yml's step jobs, embedded from
+        # the base tip, so they are read from the rendered file.
+        base_siblings = [job for job in jobs if job.startswith("base__")]
+        self.assertEqual("base__security", base_siblings[0])
+        self.assertIn("base__codeql", base_siblings)
         self.assertEqual(
             [
                 "plan",
                 "head__security",
-                # gitleaks, pip-audit, npm-audit and Biome are checks of their
-                # own: sibling org-ci.yml step jobs.
-                "head__gitleaks",
-                "head__pip-audit",
-                "head__npm-audit",
-                "head__no-bytecode",
-                "head__sha-pins",
+                # P0 C.3: the scanners are one org-ci.yml step job; CodeQL is
+                # its own.
+                "head__scanners",
                 "head__codeql",
-                "head__actionlint",
-                "head__biome",
                 "head",
                 # The scan legs run central-semgrep.yml, which has no sibling
                 # job; the admitted leg is a scan leg.
                 "scan",
                 "admitted",
-                "base__security",
-                "base__gitleaks",
-                "base__pip-audit",
-                "base__npm-audit",
-                "base__no-bytecode",
-                "base__sha-pins",
-                "base__codeql",
-                "base__actionlint",
-                "base__biome",
+                *base_siblings,
                 "base",
                 "verdict",
             ],
@@ -566,16 +557,8 @@ class ReusableJobTests(unittest.TestCase):
                         f"{side}__security",
                         *(
                             f"{side}__{name}"
-                            for name in (
-                                "gitleaks",
-                                "pip-audit",
-                                "npm-audit",
-                                "no-bytecode",
-                                "sha-pins",
-                                "codeql",
-                                "actionlint",
-                                "biome",
-                            )
+                            # P0 C.3: the scanners are one job.
+                            for name in ("scanners", "codeql")
                         ),
                     ],
                     leg["needs"],
@@ -1944,25 +1927,26 @@ class StepJobTests(ScanLegTests):
             ),
             record["env"]["INDEPENDENT"],
         )
-        self.assertIn("biome=", record["env"]["INDEPENDENT"])
-        self.assertIn("head__biome", self.jobs["head"]["needs"])
+        # P0 C.3: Biome is a scanner of the one `scanners` step job.
+        self.assertIn("scanners=", record["env"]["INDEPENDENT"])
+        self.assertIn("head__scanners", self.jobs["head"]["needs"])
 
     def test_a_first_key_id_is_isolated_and_its_references_follow(self) -> None:
-        steps = self.jobs["head__biome"]["steps"]
+        steps = self.jobs["head__scanners"]["steps"]
         ids = [s.get("id") for s in steps]
-        self.assertIn("biome__biome", ids)
-        run = next(s for s in steps if s.get("id") == "biome__biome_check")
+        self.assertIn("scanners__biome", ids)
+        run = next(s for s in steps if s.get("id") == "scanners__biome_check")
         self.assertEqual(
-            "${{ steps.biome__biome.outputs.executable }}",
+            "${{ steps.scanners__biome.outputs.executable }}",
             run["env"]["L9_BIOME_EXECUTABLE"],
         )
 
     def test_a_step_job_reads_a_private_repository_with_the_leg_token(self) -> None:
-        checkout = self.jobs["head__biome"]["steps"][0]
-        self.assertEqual(
-            "${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}",
-            checkout["env"]["TOKEN"],
-        )
+        token = "${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}"
+        steps = self.jobs["head__scanners"]["steps"]
+        self.assertEqual(token, steps[0]["with"]["token"])
+        [scope] = [s for s in steps if s.get("id") == "scanners__biome_scope"]
+        self.assertEqual(token, scope["env"]["TOKEN"])
 
     def test_an_empty_steps_job_is_still_refused(self) -> None:
         org_ci = (

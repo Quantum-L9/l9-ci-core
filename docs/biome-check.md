@@ -86,3 +86,8 @@ but does not block a merge by itself.
   turns `Biome` red on a canary repository is a regression.
 - `run-biome-check` is no longer used by any Core workflow; the `Biome` job
   runs `biome ci` itself so it can pass the changed paths.
+
+Amended 2026-12-15 (P0 C.3, CICV-M68): Biome is a scanner of org-ci.yml's
+`scanners` job, no longer a job of its own, and on a pull request, merge group
+or push it applies only through the languages it owns (JS/TS and JSON); see
+[`security-checks.md`](security-checks.md).

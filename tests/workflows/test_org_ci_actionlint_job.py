@@ -33,7 +33,8 @@ BAD = (
 
 
 def job() -> dict[str, Any]:
-    return yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["actionlint"]
+    # P0 C.3: actionlint is a scanner of org-ci.yml's one `scanners` job.
+    return yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["scanners"]
 
 
 def step(identifier: str) -> dict[str, Any]:
@@ -132,12 +133,24 @@ class Repository:
 
 
 class WiringTests(unittest.TestCase):
-    def test_one_read_only_blocking_check_named_actionlint(self) -> None:
+    def test_a_read_only_blocking_scanner_of_the_scanners_job(self) -> None:
+        # P0 C.3: no job of its own; its steps run in "Scanners (central
+        # Core)" whatever an earlier scanner concluded, and only the run step
+        # can fail the job on a finding.
         jobs = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]
-        self.assertEqual("actionlint", jobs["actionlint"]["name"])
-        self.assertEqual({"contents": "read"}, jobs["actionlint"]["permissions"])
-        self.assertNotIn("needs", jobs["actionlint"])
-        self.assertEqual(jobs["gitleaks"]["if"], jobs["actionlint"]["if"])
+        self.assertNotIn("actionlint", jobs)
+        self.assertEqual("Scanners (central Core)", jobs["scanners"]["name"])
+        self.assertEqual({"contents": "read"}, jobs["scanners"]["permissions"])
+        self.assertNotIn("needs", jobs["scanners"])
+        self.assertEqual(jobs["codeql"]["if"], jobs["scanners"]["if"])
+        for identifier in (
+            "actionlint_scope",
+            "actionlint_install",
+            "actionlint_check",
+        ):
+            self.assertTrue(
+                str(step(identifier)["if"]).startswith("${{ !cancelled()"), identifier
+            )
         self.assertEqual(
             "true", step("actionlint_check")["env"]["ACTIONLINT_FINDINGS_FAIL"]
         )

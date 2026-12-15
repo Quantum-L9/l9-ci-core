@@ -1065,7 +1065,11 @@ class WorkflowTests(unittest.TestCase):
         """Reused, not copied: the nightly runs the `pip-audit` check's script."""
         import yaml  # noqa: PLC0415
 
-        security = yaml.safe_load(self.org_ci)["jobs"]["pip-audit"]["steps"]
+        # P0 C.3: org-ci guards each scanner step with `!cancelled()`; the
+        # night runs the check as its own section, so it compares unguarded.
+        security = yaml.safe_load(sink.unguard(self.org_ci))["jobs"]["scanners"][
+            "steps"
+        ]
         steps = self.sink_job_steps()
         for name in sink.AUDIT_STEPS:
             [original] = [s for s in security if s.get("name") == name]
@@ -1151,7 +1155,9 @@ class WorkflowTests(unittest.TestCase):
     def test_a_missing_pip_audit_job_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
             sink.pip_audit_workflow(
-                self.org_ci.replace("\n  pip-audit:\n", "\n  audit:\n")
+                self.org_ci.replace(
+                    "# --- scanner: pip-audit ---", "# --- scanner: audit ---"
+                )
             )
 
     def test_scan_is_a_nightly_whole_tree_run_under_its_own_matrix_id(self) -> None:
@@ -1289,7 +1295,7 @@ class WorkflowTests(unittest.TestCase):
         [scan] = [s for s in self.sink_job_steps() if s.get("id") == "gitleaks"]
         [original] = [
             s
-            for s in yaml.safe_load(self.org_ci)["jobs"]["gitleaks"]["steps"]
+            for s in yaml.safe_load(self.org_ci)["jobs"]["scanners"]["steps"]
             if s.get("id") == "gitleaks"
         ]
         self.assertEqual(original["run"], scan["run"], "reused verbatim")
@@ -1312,7 +1318,9 @@ class WorkflowTests(unittest.TestCase):
             sink.gitleaks_steps(moved)
         with self.assertRaises(sink.SinkError):
             sink.gitleaks_steps(
-                self.org_ci.replace("\n  gitleaks:\n", "\n  secrets:\n")
+                self.org_ci.replace(
+                    "# --- scanner: gitleaks ---", "# --- scanner: secrets ---"
+                )
             )
 
     def test_the_hygiene_checks_run_nightly_on_every_file_and_report(self) -> None:
@@ -1323,7 +1331,7 @@ class WorkflowTests(unittest.TestCase):
         for job, identifier in sink.HYGIENE_CHECKS:
             with self.subTest(check=job):
                 [original] = [
-                    s for s in jobs[job]["steps"] if s.get("id") == identifier
+                    s for s in jobs["scanners"]["steps"] if s.get("id") == identifier
                 ]
                 [inlined] = [s for s in steps if s.get("id") == identifier]
                 self.assertEqual(original["run"], inlined["run"], "reused verbatim")
@@ -1339,7 +1347,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_a_missing_hygiene_job_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
-            sink.hygiene_steps(self.org_ci.replace("\n  sha-pins:\n", "\n  pins:\n"))
+            sink.hygiene_steps(
+                self.org_ci.replace(
+                    "# --- scanner: sha-pins ---", "# --- scanner: pins ---"
+                )
+            )
 
     def test_codeql_runs_nightly_on_the_whole_tree_as_the_check_does(self) -> None:
         """The check's own scope, install and analyze steps, with no base."""
@@ -1392,7 +1404,7 @@ class WorkflowTests(unittest.TestCase):
         steps = self.sink_job_steps()
         original = {
             s.get("id"): s
-            for s in yaml.safe_load(self.org_ci)["jobs"]["actionlint"]["steps"]
+            for s in yaml.safe_load(self.org_ci)["jobs"]["scanners"]["steps"]
         }
         for identifier in sink.ACTIONLINT_STEPS:
             with self.subTest(step=identifier):
@@ -1410,7 +1422,9 @@ class WorkflowTests(unittest.TestCase):
     def test_a_missing_actionlint_job_or_mode_line_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
             sink.actionlint_steps(
-                self.org_ci.replace("\n  actionlint:\n", "\n  lint:\n")
+                self.org_ci.replace(
+                    "# --- scanner: actionlint ---", "# --- scanner: lint ---"
+                )
             )
         with self.assertRaises(sink.SinkError):
             sink.actionlint_steps(
@@ -1501,7 +1515,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_a_missing_biome_job_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
-            sink.biome_steps(self.org_ci.replace("\n  biome:\n", "\n  lint:\n"))
+            sink.biome_steps(
+                self.org_ci.replace(
+                    "# --- scanner: biome ---", "# --- scanner: lint ---"
+                )
+            )
 
     def test_a_moved_cut_point_is_refused(self) -> None:
         moved = self.scan.replace(
@@ -3094,6 +3112,58 @@ class PolicyClassificationTests(unittest.TestCase):
         result = sink.report(github, REPO, SHA, "refs/heads/main", CREATOR, [waiver()],
                              bundles, "2026-11-21", "https://example.invalid/run")  # fmt: skip
         self.assertEqual(({2: "w-1"}, []), (result["waived"], result["open"]))
+
+
+class ScannerSegmentTests(unittest.TestCase):
+    """P0 C.3: the night reads each check from org-ci's `scanners` job."""
+
+    def setUp(self) -> None:
+        self.org_ci = (ROOT / ".github/workflows/org-ci.yml").read_text("utf-8")
+
+    def test_unguard_restores_each_original_gate(self) -> None:
+        text = (
+            "      - name: a\n        if: ${{ !cancelled() }}\n        run: x\n"
+            "      - name: b\n"
+            "        if: ${{ !cancelled() && (steps.s.outputs.applies == 'true') }}\n"
+            "      - name: c\n        if: >-\n          !cancelled() &&\n"
+            "          steps.s.outputs.applies == 'true'\n"
+        )
+        self.assertEqual(
+            "      - name: a\n        run: x\n"
+            "      - name: b\n        if: steps.s.outputs.applies == 'true'\n"
+            "      - name: c\n        if: >-\n"
+            "          steps.s.outputs.applies == 'true'\n",
+            sink.unguard(text),
+        )
+
+    def test_every_scanner_is_one_segment_and_the_sidecar_is_none(self) -> None:
+        for scanner in (
+            "gitleaks",
+            "pip-audit",
+            "no-bytecode",
+            "sha-pins",
+            "actionlint",
+            "biome",
+        ):
+            with self.subTest(scanner=scanner):
+                workflow = yaml.safe_load(sink.scanner_workflow(self.org_ci, scanner))
+                (job,) = workflow["jobs"].values()
+                ids = {s.get("id") for s in job["steps"]}
+                self.assertNotIn("scanner_verdicts", ids)
+                self.assertNotIn("pr_class", ids)
+                for step in job["steps"]:
+                    self.assertNotIn("!cancelled()", str(step.get("if", "")))
+        with self.assertRaises(sink.SinkError):
+            sink.scanner_workflow(self.org_ci, "npm-audit")
+
+    def test_npm_audit_runs_nightly_opt_in_and_off(self) -> None:
+        sink_steps = yaml.safe_load(
+            (ROOT / ".github/workflows/nightly-sink.yml").read_text("utf-8")
+        )["jobs"]["sink"]["steps"]
+        [audit] = [s for s in sink_steps if s.get("id") == "npm_audit"]
+        self.assertEqual("${{ !cancelled() }}", audit["if"])
+        self.assertEqual("false", audit["env"]["L9_NPM_AUDIT"])
+        self.assertIn("npm audit --audit-level=high", audit["run"])
 
 
 if __name__ == "__main__":

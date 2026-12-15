@@ -70,7 +70,7 @@ def _nightly_step() -> dict:
 
 
 def _org_ci_step() -> dict:
-    steps = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["gitleaks"][
+    steps = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["scanners"][
         "steps"
     ]
     [step] = [s for s in steps if s.get("id") == "gitleaks"]

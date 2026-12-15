@@ -1,11 +1,13 @@
-"""gitleaks, pip-audit and npm-audit are org-CI checks of their own (2026-11-21).
+"""gitleaks and pip-audit are scanners of org-ci's one `scanners` job (P0 C.3).
 
 Operator decision (docs/security-checks.md): the security scan leaves the
-required `analyze` job. Each tool is its own check, judges incoming code only
-and always reports; bandit is nightly only (nightly-sink.yml). These tests run
-each check's own scripts against real git repositories and fake reports, and
-pin the wiring: no check waits on another, `analyze` needs none of them, and a
-secret's value never reaches the log or the summary.
+required `analyze` job. Since P0 C.3 (CICV-M68) each tool is a scanner of
+"Scanners (central Core)", its verdict its own, judging incoming code only and
+always reporting; npm audit (opt-in, off) and bandit are nightly only
+(nightly-sink.yml). These tests run each scanner's own scripts against real
+git repositories and fake reports, and pin the wiring: no scanner waits on
+another, `analyze` needs none of them, and a secret's value never reaches the
+log or the summary.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
-CHECKS = ("gitleaks", "pip-audit", "npm-audit")
+NIGHTLY_SINK = ROOT / ".github" / "workflows" / "nightly-sink.yml"
+CHECKS = ("gitleaks", "pip-audit")
 ZERO = "0" * 40
 
 
@@ -34,7 +37,15 @@ def workflow() -> dict[Any, Any]:
 
 
 def step(job: str, identifier: str) -> dict[str, Any]:
-    [found] = [s for s in workflow()["jobs"][job]["steps"] if s.get("id") == identifier]
+    """A scanner's step by id: org-ci's `scanners` job (P0 C.3), or, for
+    npm audit, which runs only in the nightly, the nightly sink's job."""
+    if job == "npm-audit":
+        steps = yaml.safe_load(NIGHTLY_SINK.read_text(encoding="utf-8"))["jobs"][
+            "sink"
+        ]["steps"]
+    else:
+        steps = workflow()["jobs"]["scanners"]["steps"]
+    [found] = [s for s in steps if s.get("id") == identifier]
     return found
 
 
@@ -104,27 +115,66 @@ class WiringTests(unittest.TestCase):
     def setUp(self) -> None:
         self.jobs = workflow()["jobs"]
 
-    def test_each_tool_is_its_own_named_read_only_check(self) -> None:
-        for name in CHECKS:
+    def test_the_scanners_are_one_named_read_only_job(self) -> None:
+        # P0 C.3: one job, one full-history checkout, no token persisted; no
+        # scanner keeps a job of its own, npm audit included.
+        job = self.jobs["scanners"]
+        self.assertEqual("Scanners (central Core)", job["name"])
+        self.assertEqual({"contents": "read"}, job["permissions"])
+        self.assertNotIn("needs", job)
+        self.assertNotIn("uses", job)
+        checkout = job["steps"][0]
+        self.assertIs(False, checkout["with"]["persist-credentials"])
+        self.assertEqual(0, checkout["with"]["fetch-depth"])
+        checkouts = [s for s in job["steps"] if "checkout" in str(s.get("uses", ""))]
+        self.assertEqual(1, len(checkouts))
+        for name in (
+            *CHECKS,
+            "npm-audit",
+            "no-bytecode",
+            "sha-pins",
+            "actionlint",
+            "biome",
+        ):
             with self.subTest(check=name):
-                job = self.jobs[name]
-                self.assertEqual(name, job["name"])
-                self.assertEqual({"contents": "read"}, job["permissions"])
-                self.assertNotIn("needs", job)
-                self.assertNotIn("uses", job)
-                checkout = job["steps"][0]
-                self.assertIs(False, checkout["with"]["persist-credentials"])
-                self.assertEqual(0, checkout["with"]["fetch-depth"])
+                self.assertNotIn(name, self.jobs)
 
-    def test_each_check_runs_exactly_when_analyze_would(self) -> None:
+    def test_one_scanner_never_skips_another(self) -> None:
+        # Every scanner step runs whatever an earlier scanner concluded: a
+        # skipped step would read as success in a single job's result.
+        job = self.jobs["scanners"]
+        for entry in job["steps"][2:]:
+            with self.subTest(step=entry.get("name")):
+                self.assertTrue(
+                    str(entry.get("if", "")).startswith(
+                        ("${{ !cancelled()", "${{ always()")
+                    )
+                    or str(entry.get("if", "")).startswith("!cancelled() &&"),
+                    entry.get("if"),
+                )
+                self.assertNotIn("continue-on-error", entry)
+
+    def test_the_sidecar_records_every_scanner(self) -> None:
+        script = step("scanners", "scanner_verdicts")["run"]
+        for name in (
+            "gitleaks",
+            "pip-audit",
+            "no-bytecode",
+            "sha-pins",
+            "actionlint",
+            "biome",
+        ):
+            self.assertIn(f'"{name}"', script)
+        self.assertIn('"schema": "l9.core-scanners/v1"', script)
+        self.assertIn("not_applicable", script)
+
+    def test_the_scanners_run_exactly_when_analyze_would(self) -> None:
         gate = " ".join(self.jobs["analyze"]["if"].split())
         prefix = "!cancelled() && ("
         self.assertTrue(gate.startswith(prefix), gate)
-        for name in CHECKS:
-            with self.subTest(check=name):
-                self.assertEqual(
-                    gate[len(prefix) : -1], " ".join(self.jobs[name]["if"].split())
-                )
+        self.assertEqual(
+            gate[len(prefix) : -1], " ".join(self.jobs["scanners"]["if"].split())
+        )
 
     def test_analyze_no_longer_waits_for_or_enforces_a_security_scan(self) -> None:
         analyze = self.jobs["analyze"]
@@ -549,11 +599,18 @@ class NpmAuditTests(unittest.TestCase):
         self.assertEqual(0, completed.returncode)
         self.assertIn("not applicable: no Node project", summary)
 
-    def test_unchanged_dependencies_pass_without_auditing(self) -> None:
+    def test_the_night_audits_the_whole_lock_when_enabled(self) -> None:
+        # P0 C.3: npm audit runs only in the nightly sink, which has no base,
+        # so when enabled it audits the whole lock, changed or not.
         completed, summary = self.audit(self.NODE, {"src/a.js": "1\n"}, enabled=True)
         self.assertEqual(0, completed.returncode)
-        self.assertIn("pass: dependencies unchanged", summary)
-        self.assertNotIn("npm audit", completed.stdout)
+        self.assertIn("npm audit --audit-level=high", completed.stdout)
+        self.assertIn("pass: no high or critical advisory", summary)
+
+    def test_npm_audit_left_org_ci_and_stays_off_in_the_nightly(self) -> None:
+        self.assertNotIn("npm-audit", workflow()["jobs"])
+        self.assertNotIn("id: npm_audit", ORG_CI.read_text(encoding="utf-8"))
+        self.assertEqual("false", step("npm-audit", "npm_audit")["env"]["L9_NPM_AUDIT"])
 
     def test_a_changed_lock_is_audited_at_high_and_a_finding_fails(self) -> None:
         completed, summary = self.audit(

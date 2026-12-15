@@ -70,7 +70,7 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
     # own .github/actionlint.yaml is its own, so Core stamps no config.
     "actionlint": {
         "configs": (),
-        "runs": ((ORG_CI_WORKFLOW, "actionlint", "Run actionlint (blocking)"),),
+        "runs": ((ORG_CI_WORKFLOW, "scanners", "Run actionlint (blocking)"),),
     },
     "bandit": {
         "configs": (),
@@ -79,8 +79,8 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
     "biome": {
         "configs": ("biome.json", ".biomeignore", ".editorconfig"),
         "runs": (
-            (ORG_CI_WORKFLOW, "biome", "Install Biome (digest-locked central pin)"),
-            (ORG_CI_WORKFLOW, "biome", "Run Biome check (blocking)"),
+            (ORG_CI_WORKFLOW, "scanners", "Install Biome (digest-locked central pin)"),
+            (ORG_CI_WORKFLOW, "scanners", "Run Biome check (blocking)"),
         ),
         "formats": JS_TS_JSON,
         "lints": JS_TS_JSON,
