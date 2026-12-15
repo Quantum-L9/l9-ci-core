@@ -117,6 +117,57 @@ class UnittestWitnessTests(UnittestPhaseCase):
         )
 
 
+MAIN = '\n\nif __name__ == "__main__":\n    unittest.main()\n'
+
+
+class TestScriptWitnessTests(UnittestPhaseCase):
+    """CICV-M116: a phase that runs each test file as a script (``python -B
+    scripts/tests/test_x.py``, as Cursor-Governance's controller suite does)
+    wrote no line, so every test it ran read as not collected."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head = commit(
+            self.workspace,
+            {"tests/test_a.py": CASE_A + MAIN, "tests/test_b.py": CASE_B + MAIN},
+        )
+
+    def script_phase(self, command: str) -> BaseException | None:
+        record, error = self.run_phase(["bash", "-c", command, sys.executable])
+        final = {"phase": "test", **record}
+        (self.report / runner.PHASES_RECORD_FILE).write_text(
+            json.dumps([final]), encoding="utf-8"
+        )
+        return error
+
+    def test_test_files_run_as_scripts_are_complete(self) -> None:
+        # One from the workspace, one from its own directory (a second rootdir).
+        error = self.script_phase(
+            '"$0" -B tests/test_a.py && cd tests && "$0" test_b.py -v'
+        )
+        self.assertIsNone(error)
+        receipt = build_receipt(self)
+        self.assertIs(
+            True, receipt["completeness"]["complete"], receipt["completeness"]
+        )
+        counts = receipt["phases"][-1]["counts"]
+        self.assertEqual(("known", 3, 3), (counts["status"], counts["executed"], counts["passed"]))  # fmt: skip
+
+    def test_a_test_file_not_run_is_still_missing(self) -> None:
+        self.assertIsNone(self.script_phase('"$0" tests/test_a.py'))
+        completeness = build_receipt(self)["completeness"]
+        self.assertIs(False, completeness["complete"], completeness)
+        self.assertEqual(["tests/test_b.py::BTests::test_three"], completeness["missing_sample"])  # fmt: skip
+
+    def test_a_script_not_named_as_a_test_file_records_nothing(self) -> None:
+        commit(
+            self.workspace, {"tools/check.py": CASE_A.replace("ATests", "Check") + MAIN}
+        )
+        self.assertIsNone(self.script_phase('"$0" tools/check.py'))
+        path = self.report / runner.phase_report_file("test")
+        self.assertFalse(path.is_file() and path.read_text(encoding="utf-8").strip())
+
+
 SHAPES = """import unittest
 
 
@@ -233,6 +284,40 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(runs(["python", "-munittest"]))
         self.assertFalse(runs(["python", "-m", "pytest"]))
         self.assertFalse(runs(["python", "-c", "import unittest"]))
+
+    def test_only_a_test_file_run_as_a_script_installs(self) -> None:
+        runs = self.hook.runs_test_script
+        for argv in (
+            ["python", "-B", "scripts/tests/test_x.py", "-v"],
+            ["python", "tests/test_x.py"],
+            ["python", "-W", "error", "-X", "dev", "a/b_test.py"],
+            ["python", "-BuWerror", "test_x.py"],
+            ["python", "-BW", "error", "test_x.py"],
+            ["python", "--check-hash-based-pycs", "never", "test_x.py"],
+            ["python", "--", "test_x.py"],
+        ):
+            self.assertTrue(runs(argv), argv)
+        for argv in (
+            ["python", "tools/check.py"],
+            ["python", "-m", "pytest", "test_x.py"],
+            ["python", "-c", "pass", "test_x.py"],
+            ["python", "-Bc", "pass", "test_x.py"],
+            ["python", "-", "test_x.py"],
+            ["python", "-W", "test_x.py", "run.py"],
+            ["python"],
+        ):
+            self.assertFalse(runs(argv), argv)
+
+    def test_a_test_script_installs_with_a_report(self) -> None:
+        env = {self.hook.REPORT_ENV: "/nowhere"}
+        with (
+            unittest.mock.patch.dict(os.environ, env, clear=True),
+            unittest.mock.patch.object(self.hook, "_wrap"),
+        ):
+            self.assertTrue(
+                self.hook.install(["python", "-B", "scripts/tests/test_x.py"])
+            )
+            self.assertFalse(self.hook.install(["python", "scripts/run.py"]))
 
     def test_without_a_report_or_under_another_owner_nothing_installs(self) -> None:
         argv = ["python", "-m", "unittest"]
