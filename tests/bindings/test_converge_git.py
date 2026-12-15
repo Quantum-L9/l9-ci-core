@@ -609,6 +609,138 @@ class ExistingProposalTests(Fixture):
         pull.assert_not_called()
 
 
+JUNK = """\
+import pathlib, sys
+
+# A refresh that writes part of its work and then fails.
+pathlib.Path("half-written.txt").write_text("partial\\n", encoding="utf-8")
+sys.exit(1)
+"""
+
+
+class CandidateIsolationTests(Fixture):
+    """Two drifted bindings in one checkout each propose only themselves
+    (CICV-M75 C2)."""
+
+    binding = LIBRARY_BINDING
+    files = {
+        "uv.lock": 'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.3"\n'
+        '\n[[package]]\nname = "other-sdk"\nversion = "1.3.3"\n',
+        "relock.py": RELOCK,
+        "junk.py": JUNK,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head = remote.ChannelHead("v1", "v1.3.4", "1.3.4", "e" * 40, None)
+        self.release = identity("1.3.4", "e" * 40, {})
+
+    def _declare(self, first: dict, second: dict) -> None:
+        self.write(
+            ".l9/bindings.yaml",
+            yaml.safe_dump(
+                {
+                    "schema": "l9.bindings/v1",
+                    "consumer": CONSUMER,
+                    "bindings": [first, second],
+                },
+                sort_keys=False,
+            ),
+        )
+        self.commit("test: two bindings")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+        self.main = git(self.work, "rev-parse", "HEAD").strip()
+
+    def _converge(self) -> list[converge.Verdict]:
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(
+                converge, "_pr", return_value={"number": 7, "node_id": "N"}
+            ),
+            mock.patch.object(converge, "_auto_merge"),
+        ):
+            return converge.converge(self.bindings, self.work, "token", dry_run=False)
+
+    def _subjects(self, branch: str) -> list[str]:
+        return git(self.work, "log", "--format=%s", f"{self.main}..{branch}").split(
+            "\n"
+        )[:-1]
+
+    def test_each_branch_starts_at_the_checked_out_commit(self) -> None:
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(LIBRARY_BINDING, other)
+        verdicts = self._converge()
+        self.assertEqual(
+            [(v.binding.id, v.state) for v in verdicts],
+            [("sdk", converge.PROPOSED), ("other", converge.PROPOSED)],
+        )
+        self.assertEqual(
+            self._subjects("l9/binding/sdk/1.3.4"),
+            ["chore(binding): sdk -> 1.3.4 (v1.3.4)"],
+        )
+        self.assertEqual(
+            self._subjects("l9/binding/other/1.3.4"),
+            ["chore(binding): other -> 1.3.4 (v1.3.4)"],
+        )
+        lock = self.show("origin/l9/binding/other/1.3.4", "uv.lock")
+        self.assertIn('name = "l9-ci-sdk"\nversion = "1.3.3"', lock)
+        self.assertIn('name = "other-sdk"\nversion = "1.3.4"', lock)
+
+    def test_a_failed_refresh_leaves_nothing_for_the_next_binding(self) -> None:
+        failing = {**LIBRARY_BINDING, "refresh": "python3 junk.py {package} {version}"}
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(failing, other)
+        verdicts = self._converge()
+        self.assertEqual(
+            [(v.binding.id, v.state) for v in verdicts],
+            [("sdk", converge.BLOCKED), ("other", converge.PROPOSED)],
+        )
+        branch = "origin/l9/binding/other/1.3.4"
+        self.assertEqual(
+            git(self.work, "diff", "--name-only", self.main, branch).split(),
+            ["uv.lock"],
+        )
+        self.assertIsNone(self.origin_ref("refs/heads/l9/binding/sdk/1.3.4"))
+
+    def test_a_tree_dirty_before_the_run_blocks_and_is_left_alone(self) -> None:
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(LIBRARY_BINDING, other)
+        self.write("notes.txt", "a human's uncommitted work\n")
+        verdicts = self._converge()
+        self.assertEqual(
+            [v.state for v in verdicts], [converge.BLOCKED, converge.BLOCKED]
+        )
+        self.assertIn("uncommitted changes", verdicts[0].detail)
+        self.assertIn("notes.txt", verdicts[0].detail)
+        self.assertEqual(
+            (self.work / "notes.txt").read_text(encoding="utf-8"),
+            "a human's uncommitted work\n",
+        )
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+
+    def test_an_unstaged_edit_of_a_one_letter_root_file_blocks(self) -> None:
+        # Codex review on #600: `` M x`` stripped to ``M x`` once lost the
+        # file name to a fixed-width slice, so the tree read as clean and
+        # ``--discard-changes`` reverted the human's edit.
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(LIBRARY_BINDING, other)
+        self.write("x", "committed\n")
+        self.commit("test: a one-letter file")
+        self.main = git(self.work, "rev-parse", "HEAD").strip()
+        self.write("x", "a human's unstaged edit\n")
+        verdicts = self._converge()
+        self.assertEqual(
+            [v.state for v in verdicts], [converge.BLOCKED, converge.BLOCKED]
+        )
+        self.assertIn("M x", verdicts[0].detail)
+        self.assertEqual(
+            (self.work / "x").read_text(encoding="utf-8"), "a human's unstaged edit\n"
+        )
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_only_repositories_that_declare_a_binding_are_returned(self) -> None:
         def optional(url: str, token: str) -> tuple[int, object]:
