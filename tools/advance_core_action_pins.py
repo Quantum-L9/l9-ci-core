@@ -13,8 +13,11 @@ revision. This tool does the second step mechanically and verifiably:
     python3 tools/advance_core_action_pins.py <40-hex sha> --dry-run  # show, no write
 
 It rewrites only the SHA after ``@`` on ``uses:`` lines whose target starts
-with ``Quantum-L9/l9-ci-core/.github/actions/``; comments, other actions and
-every other byte are untouched. ``--check`` exits ``1`` when any Core action
+with ``Quantum-L9/l9-ci-core/.github/actions/`` or names a Core reusable
+workflow (``Quantum-L9/l9-ci-core/.github/workflows/<file>.yml``); comments,
+other actions and every other byte are untouched. ``org-ci.yml`` itself calls
+no Core reusable workflow; the binding engine's core-ref class reuses
+:func:`rewrite` and :func:`edges` on consumer release workflows that do. ``--check`` exits ``1`` when any Core action
 pin differs from the given SHA, so a test or a reviewer can prove the fleet
 runs one revision. The SHA is required to be 40 lowercase hex characters;
 nothing else (a branch, a tag, ``main``) is accepted, because a floating
@@ -32,11 +35,17 @@ import re
 import sys
 from pathlib import Path
 
-# Any Core action reference, whatever follows the `@`: a floating or
-# malformed reference must be *seen* so it can be rejected, never skipped.
+# Any Core action or reusable-workflow reference, whatever follows the `@`: a
+# floating or malformed reference must be *seen* so it can be rejected, never
+# skipped. A consumer's release workflow calls a Core reusable workflow
+# (`.github/workflows/analyze-semgrep.yml`) as well as Core actions, and the
+# binding engine's core-ref class (tools/l9_bindings/core_ref.py) moves both to
+# one revision, so both are pins. `surface` is the Core path the edge targets.
 CORE_ACTION_PIN = re.compile(
-    r"^(?P<prefix>\s*(?:-\s*)?uses:\s*Quantum-L9/l9-ci-core/\.github/actions/"
-    r"[A-Za-z0-9._-]+@)(?P<sha>[^\s#]+)(?P<suffix>\s*(?:#.*)?)$"
+    r"^(?P<prefix>\s*(?:-\s*)?uses:\s*Quantum-L9/l9-ci-core/"
+    r"(?P<surface>\.github/(?:actions/[A-Za-z0-9._-]+"
+    r"|workflows/[A-Za-z0-9._-]+\.ya?ml))@)"
+    r"(?P<sha>[^\s#]+)(?P<suffix>\s*(?:#.*)?)$"
 )
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 DEFAULT_WORKFLOW = Path(".github/workflows/org-ci.yml")
@@ -82,8 +91,19 @@ def rewrite(text: str, sha: str) -> tuple[str, list[tuple[int, str, str]]]:
 def pins(text: str) -> list[tuple[int, str]]:
     """Every Core action reference in ``text`` as ``(line, reference)``."""
 
+    return [(number, reference) for number, _, reference in edges(text)]
+
+
+def edges(text: str) -> list[tuple[int, str, str]]:
+    """Every Core reference in ``text`` as ``(line, surface, reference)``.
+
+    ``surface`` is the Core path the edge targets, such as
+    ``.github/actions/container-release`` or
+    ``.github/workflows/analyze-semgrep.yml``.
+    """
+
     return [
-        (number, match.group("sha"))
+        (number, match.group("surface"), match.group("sha"))
         for number, line in enumerate(text.split("\n"), start=1)
         if (match := CORE_ACTION_PIN.match(line)) is not None
     ]

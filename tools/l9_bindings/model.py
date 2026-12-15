@@ -23,7 +23,11 @@ import yaml
 SCHEMA = "l9.bindings/v1"
 PATH = pathlib.Path(".l9/bindings.yaml")
 
-CLASSES = ("library", "deployed", "contract")
+CORE_REF = "core-ref"
+CLASSES = ("library", "deployed", "contract", CORE_REF)
+# The one producer a core-ref binding may name: it pins Core's own reusable
+# workflows and actions in a consumer workflow (tools/l9_bindings/core_ref.py).
+CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 FIELD_NAMES = ("version", "revision", "digest", "revision_note")
 
 _TOP_KEYS = {"schema", "consumer", "bindings"}
@@ -54,8 +58,15 @@ _POLICY_KEYS = {"auto_pr", "auto_merge", "requires_proof"}
 # consumer asks l9-deploy to deploy a release, dispatch.py). A version source
 # follows a deployment; it never requests one.
 DEPLOYED_READINESS = "deployed-readiness"
-VERSION_SOURCE_KINDS = (DEPLOYED_READINESS,)
+# ``core-qualified`` is the revision Core main has qualified for its own fleet:
+# the one full SHA every Core pin in Core main's org-ci.yml names, proven an
+# ancestor of main (core_ref.qualified_revision). It takes no other key, and it
+# is the only source a core-ref binding accepts: Core selects the revision, the
+# consumer never does (release-plane core_revision_selection_allowed: false).
+CORE_QUALIFIED = "core-qualified"
+VERSION_SOURCE_KINDS = (DEPLOYED_READINESS, CORE_QUALIFIED)
 _VERSION_SOURCE_KEYS = {"kind", "url", "field", "environment"}
+_CORE_QUALIFIED_KEYS = {"kind"}
 _ENVIRONMENT = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 _SLUG = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -95,8 +106,8 @@ class VersionSource:
     """
 
     kind: str
-    url: str
-    field: str
+    url: str = ""
+    field: str = ""
     environment: str | None = None
 
 
@@ -213,6 +224,11 @@ def _version_source(raw: object, where: str) -> VersionSource:
     kind = _string(raw.get("kind"), f"{where}.kind")
     if kind not in VERSION_SOURCE_KINDS:
         raise _fail(f"{where}.kind", f"must be one of {list(VERSION_SOURCE_KINDS)}")
+    if kind == CORE_QUALIFIED:
+        extra = sorted(set(raw) - _CORE_QUALIFIED_KEYS)
+        if extra:
+            raise _fail(where, f"a {CORE_QUALIFIED} source takes no key {extra}")
+        return VersionSource(kind=kind)
     url = _string(raw.get("url"), f"{where}.url")
     if not url.startswith("https://") or "@" in url.split("/")[2]:
         raise _fail(f"{where}.url", "must be an https:// URL with no credentials")
@@ -250,6 +266,13 @@ def _policy(raw: object, klass: str, where: str) -> Policy:
         )
     if klass == "deployed" and auto_pr:
         raise _fail(where, "a deployed binding has no pull request; it dispatches")
+    if klass == CORE_REF and auto_merge:
+        raise _fail(
+            where,
+            "a core-ref binding is never auto-merged: a Core pin change is "
+            "reviewed before use (release-plane safeguard "
+            "reviewed_consumer_change_before_use)",
+        )
     return Policy(auto_pr=auto_pr, auto_merge=auto_merge, requires_proof=requires_proof)
 
 
@@ -309,7 +332,44 @@ def _binding(raw: object, position: int) -> Binding:
     return binding
 
 
+def _check_core_ref(binding: Binding, where: str) -> None:
+    """A core-ref binding: Core's own pins in one consumer workflow.
+
+    It names the workflow file and nothing else that moves; the revision is
+    never the consumer's to choose, so a ``core-qualified`` version source is
+    required and is the only one accepted. Which consumers and which Core
+    surfaces may be moved is Core's release-plane decision, checked when the
+    binding is evaluated (core_ref.narrowing), not here.
+    """
+    if binding.producer != CORE_REPOSITORY:
+        raise _fail(f"{where}.producer", f"a core-ref binding names {CORE_REPOSITORY}")
+    if not binding.file:
+        raise _fail(where, "a core-ref binding requires file (the consumer workflow)")
+    for name in ("lock", "package", "refresh", "environment", "artifact"):
+        if getattr(binding, name) is not None:
+            raise _fail(where, f"a core-ref binding names a workflow file, not {name}")
+    if binding.fields:
+        raise _fail(where, "a core-ref binding moves uses: pins, not document fields")
+    source = binding.version_source
+    if source is None or source.kind != CORE_QUALIFIED:
+        raise _fail(
+            f"{where}.version_source",
+            f"a core-ref binding requires version_source kind {CORE_QUALIFIED}: "
+            "the revision is the one Core main qualified, never a channel head "
+            "or a consumer's choice",
+        )
+
+
 def _check_class(binding: Binding, where: str) -> None:
+    source = binding.version_source
+    if binding.klass == CORE_REF:
+        _check_core_ref(binding, where)
+        return
+    if source is not None and source.kind == CORE_QUALIFIED:
+        raise _fail(
+            f"{where}.version_source",
+            f"{CORE_QUALIFIED} is the version source of a core-ref binding only",
+        )
     if binding.klass == "library":
         for name in ("lock", "package", "refresh"):
             if getattr(binding, name) is None:
