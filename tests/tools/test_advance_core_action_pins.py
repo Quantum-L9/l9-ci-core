@@ -155,8 +155,10 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # P0 C.3 then made the head legs' scanners one job (3123); the P0 C.1
         # pin advance re-renders the base pins leg's siblings ahead of it
         # (3139), and CICV-M62 A-1 adds the head legs' durations upload
-        # (3157); CICV-M128 adds a line to the canary ahead of it.
-        (PIN1_CANARY, 3158),
+        # (3157); CICV-M128 adds a line to the canary ahead of it (3158); the
+        # CICV-A promotion to 2a461f9a re-renders the base pins leg's siblings
+        # ahead of it (3155).
+        (PIN1_CANARY, 3155),
     }
 )
 #: Test constants that held the default as a literal on main.
