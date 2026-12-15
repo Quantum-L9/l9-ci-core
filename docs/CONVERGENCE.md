@@ -27,6 +27,12 @@ commit, no push, no pull-request call. When the branch exists with no open
 pull request, the binding is `blocked` and names the branch; the engine never
 force-pushes, so it does not take that branch over.
 
+Each proposal branches from the commit the run checked out, in a tree holding
+only that commit: one binding's commit or a failed refresh's leftovers never
+reach another binding's pull request. A workspace that already had
+uncommitted changes when the first write began blocks every write and is left
+untouched.
+
 ## Target version: `version_source`
 
 By default a binding's target is the **newest release in its channel** (the

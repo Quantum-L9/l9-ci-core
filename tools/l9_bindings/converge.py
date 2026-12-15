@@ -355,6 +355,21 @@ def _git(workspace: pathlib.Path, *arguments: str) -> str:
     return result.stdout.strip()
 
 
+@dataclass(frozen=True)
+class _Start:
+    """The commit a run's proposals branch from, and what was uncommitted then."""
+
+    commit: str
+    dirty: str
+
+
+def _start(workspace: pathlib.Path) -> _Start:
+    commit = _git(workspace, "rev-parse", "--verify", "HEAD")
+    status = _git(workspace, "status", "--porcelain")
+    dirty = ", ".join(line[3:] for line in status.splitlines()[:5])
+    return _Start(commit, dirty)
+
+
 def _request(
     method: str, url: str, token: str, payload: dict | None = None
 ) -> tuple[int, dict]:
@@ -590,6 +605,7 @@ def converge(
                 identity=verdict.identity,
                 request=payload,
             )
+    start: _Start | None = None
     for position, verdict in enumerate(list(verdicts)):
         if verdict.state != DRIFTED or not verdict.binding.policy.auto_pr:
             continue
@@ -635,7 +651,24 @@ def converge(
                     identity=verdict.identity,
                 )
                 continue
-            _git(workspace, "switch", "-C", branch)
+            # Every proposal starts from the commit the run checked out, in a
+            # tree holding nothing but what that commit holds. Without a start
+            # point, the second binding's branch began at the first binding's
+            # commit and its pull request proposed both; a refresh that failed
+            # mid-way left files the next binding's `add --all` committed. The
+            # start state is recorded once, before the first write, and a tree
+            # that was already dirty then blocks every write: the engine never
+            # discards changes it did not make.
+            if start is None:
+                start = _start(workspace)
+            if start.dirty:
+                raise writer.ApplyError(
+                    "the workspace had uncommitted changes before any binding "
+                    f"was written ({start.dirty}); a proposal carries only its "
+                    "own change"
+                )
+            _git(workspace, "switch", "--discard-changes", "-C", branch, start.commit)
+            _git(workspace, "clean", "-d", "--force", "--quiet")
             before: dict[str, str] = {}
             after: dict[str, str] = {}
             details: list[str] = []
