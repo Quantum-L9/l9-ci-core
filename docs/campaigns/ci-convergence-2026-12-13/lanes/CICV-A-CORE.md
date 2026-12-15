@@ -208,3 +208,99 @@ change, so this table is the faithful record until such a change is admitted.
   cancellation is observed only on a hosted run; the receipt then reads
   `cancelled`. Not changed here: a tighter step timeout would change the
   leg's failure behaviour.
+
+## Routing: full suite 49517522402 completeness and consistency (CICV-M116, M119)
+
+Evidence is read-only: each leg's Analyze receipt artifact (`expected-tests.json`,
+`pytest-sessions-test.jsonl`), the `l9-full-suite-shadow-49517522402-1` summary,
+Core's own job logs, and each consumer's config at the tested revision. Nothing
+was dispatched or re-run.
+
+### Why expected tests were not collected (M116)
+
+| Leg | Not collected | Cause | Disposition | Owner | Next step |
+|---|---|---|---|---|---|
+| Cursor-Governance | 58 | The controller suite runs each `scripts/tests/test_*.py` as `python -B <file>` (`unittest.main`). Core's unittest hook armed only for `-m unittest`, so tests that ran and passed (job 152448214067) were never recorded. | Core runner defect, fixed in #613 | Core | Merge #613, then a section 16 pin advance; the next full suite after that is the witness |
+| Cursor-Governance | 837 | `environment/program-execution/**` (compiler, core/tests, adapters, integrations, mission, peer_execution/tests, campaigns) and `environment/agents/generated-data` instantiation and integration tests: no CG suite runs them (root `conftest.py` `collect_ignore`, PE eviction target; the wave3 runner covers other directories) | Consumer owner item | Cursor-Governance | Own each directory in a `python-contract.json` suite, or retire it |
+| Cursor-Governance | 52 | Skill `scripts/self_test.py` files: CG declares them non-pytest (run by `run_skill_self_tests.py`), but `*_test.py` matches Core's CG roots | Open (CTO question M116-2) | CTO | Decide between narrowing CG's Core `test_roots` and an owner item for CG |
+| Cursor-Governance | 58 | Tests under `_archived/`, which CG's `norecursedirs` skips and Core's `**/test_*.py` root includes | Open (CTO question M116-2) | CTO | As above |
+| Cognitive.Engine.Graphs | 579 | The consumer's test target runs `pytest -m unit`; 667 integration and performance tests (Neo4j testcontainer) are deselected | Consumer owner item | CEG | Run the integration set in a phase Core records, or keep it out of the full suite by declaration |
+| l9-graphiti-memory | 24 | `tests/qualification/` modules call `importorskip("graphiti_core")` / `importorskip("neo4j")` at import (uv group `qualification`, live Neo4j) | Consumer by design; Core does not record module-level skips | graphiti (by design); Core accounting is CTO question M116-1 | Await the CTO's answer on recording skipped modules |
+| l9-assurance | 19 | Three `tests/cross_repo` modules skip at import without the `l9_ci` SDK (`L9_CROSS_REPO_SDK_REQUIRED` makes it a failure in their own job) | As above | l9-assurance (by design); CTO question M116-1 | As above |
+| Constellation.Gate | 18 | The seam conftest deselects the other `L9_SEAM_CONFIGURATION`'s tests; the two configurations are separate runs | Consumer by design | Constellation.Gate | None for Core |
+| Enrichment.Inference.Engine | 8 | `tests/e2e` and `gate_loop` use `collect_ignore_glob` unless `EIE_E2E=1` (live Gate) | Consumer environment gate | EIE | None for Core |
+
+`test_roots` were not narrowed for graphiti, assurance, Gate or EIE. Roots are
+include-only globs, so excluding one directory means listing all of its
+siblings, and a new test directory would then fall outside the expected set
+without anyone noticing. That hides unrun tests instead of accounting for them.
+
+### CEG deep slot (M119.1)
+
+Core's `org-nightly-dispatch.yml` runs at 07:17 UTC (it started 07:22-07:34 on
+2026-12-10..15). `tools/nightly_apply.py` dispatches CEG's `deep-plan.yml` only
+when CEG's default branch was pushed in the 24 hours before evaluation or
+changed since its last successful deep run. Otherwise it records CEG as
+`SKIPPED_INACTIVE` (`outside_window`), as `docs/nightly-deep-consumer-contract.md`
+line 32 states. CEG's `nightly.yml` `Deep slot` job runs at 09:41 UTC and
+fails with `NO_APPLY` when no `deep apply <today> ceg-deep/v1` run exists. It
+assumes an apply every day.
+
+| Core evaluation (UTC) | CEG verdict | expected_sha |
+|---|---|---|
+| 2026-12-10 07:26:02 | DISPATCHED (code_push) | c01fd557 |
+| 2026-12-11 07:24:55 | DISPATCHED (code_push) | b70d1461 |
+| 2026-12-12 07:22:50 | DISPATCHED (code_push) | bd6c2b37 |
+| 2026-12-13 07:23:05 | SKIPPED_INACTIVE (outside_window) | none |
+| 2026-12-14 07:34:41 | SKIPPED_INACTIVE (outside_window) | none |
+| 2026-12-15 07:25:47 | SKIPPED_INACTIVE (outside_window) | none |
+
+CEG's main has stayed at bd6c2b37, pushed 2026-12-11 08:10Z, so from
+2026-12-13 onward every 09:41 watchdog finds no apply for its slot. The clock
+times agree: an apply lands about 07:30, and CEG's 90-minute job finishes
+before 09:41. The mismatch is semantic: Core dispatches on change, while CEG
+demands a run every day. Core's side conforms to the consumer contract, so
+Core is unchanged.
+
+**Owner item (CEG, `.github/workflows/nightly.yml`, job `deep-slot`,
+`decide`).** When no `deep apply <slot> ceg-deep/v1` run exists for today, pass
+with code `UNCHANGED_SINCE_SUCCESS` if the default branch's newest commit
+pushed before 07:17 UTC today is the `expected_sha` of a successful
+`deep apply` run, the same rule Core's apply uses. Otherwise keep `NO_APPLY`.
+A push after 07:17 UTC belongs to the next day's slot and must not fail
+today's watchdog.
+
+### Core receipts vs Assurance controls (M119.2)
+
+The shadow summary for run 49517522402 has 18 agreements, 0 disagreements and
+10 `inconclusive-evidence`. All ten are `L9.CI.TESTS` `indeterminate`
+(`CONTROL_EVIDENCE_ERROR`), because the projected l9.tests observation carries
+`status: error`:
+
+- nine come from a Core receipt `incomplete`: the six legs above plus
+  l9-cognitive-runtime, l9-meta-injector and SEO-Bot, which are scope
+  exclusions;
+- one, Quantum-Website-Cursor, comes from a Core receipt `fail` with
+  `failure_kind: contract` and no phase record. A contract failure is not a
+  test result, so Assurance holding L9.CI.TESTS undecided is the independent
+  reading, not a disagreement.
+
+There is no false positive and no defect to clear. Assurance still does not
+read Core's verdicts. Each subject resolves when the M116 causes above
+resolve.
+
+### Quantum-Website-Cursor (M119.3)
+
+QWC fails Core's repository verification as `contract`. Run 49517522402 job
+152448214184 logged "required mode and .l9/repo-workflow.json absent". The
+repository declares no execution contract: no `.l9/repo-workflow.json` (V2),
+no `make-v1` `Makefile` facade and no `.l9/core-stamp.json`
+(docs/ACTIVATION.md). So Core runs no phase and writes no phase record, and
+its receipt can only say `fail` with no phases. Core needs the V2 contract,
+which yields a phase record for each of `setup`, `validate`, `check` and
+`test`. If QWC truly has no test suite, Core needs the execution contract to
+let it say so, which it cannot today (decision packet CICV-D2-QWC-1). Then the
+receipt reads a recorded empty test phase, not an absent one. Adopting the
+contract belongs to QWC's owners, through lane D (QWC#24, parked). The "no test
+suite" declaration is a change to Core's execution contract, so it goes to the
+CTO as a contract decision. Core builds nothing until one of them lands.
