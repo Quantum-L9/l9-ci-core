@@ -465,14 +465,26 @@ def _optional(url: str, token: str) -> tuple[int, dict | list]:
 
 
 def discover(org: str, token: str) -> list[str]:
-    """Every repository in the organization that declares a binding."""
+    """Every repository in the organization that declares a binding.
+
+    The listing is the run's whole scope: a consumer it misses is never
+    evaluated, and an empty list skips every converge job, so a run that read
+    nothing would look exactly like a run that found everything converged.
+    An organization page that is not a list of repositories (a 404, or a body
+    of any other shape) therefore raises instead of ending the walk; only an
+    empty page or a short page ends it.
+    """
     repositories: list[str] = []
     page = 1
     while True:
-        status, batch = _optional(
-            f"{API}/orgs/{org}/repos?per_page=100&page={page}", token
-        )
-        if status != 200 or not isinstance(batch, list) or not batch:
+        url = f"{API}/orgs/{org}/repos?per_page=100&page={page}"
+        status, batch = _optional(url, token)
+        if status != 200 or not isinstance(batch, list):
+            raise writer.ApplyError(
+                f"GET {url} answered {status} without a repository list; "
+                "discovery is incomplete, so no consumer list is reported"
+            )
+        if not batch:
             break
         for entry in batch:
             if isinstance(entry, dict) and isinstance(entry.get("full_name"), str):

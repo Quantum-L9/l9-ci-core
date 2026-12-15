@@ -20,6 +20,12 @@ trigger and the credential; it holds no logic of its own.
 A drifted `library` or `contract` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request.
 
+`discover --org` lists the repositories a scheduled run converges. Any
+organization page that is not a repository list (a 404, or a body of another
+shape) fails the run (exit 2) instead of ending the walk early: a consumer the
+listing misses is never evaluated, and an empty list would run no converge job
+at all, which reads exactly like "everything converged".
+
 ## Target version: `version_source`
 
 By default a binding's target is the **newest release in its channel** (the
