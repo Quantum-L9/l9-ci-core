@@ -153,8 +153,9 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # The compact canary's line (AGENTS.md §62); 4017 before P0 C.2 added
         # the merge_group trigger and the plan's base-SHA input (4025), and
         # P0 C.3 then made the head legs' scanners one job (3123); the P0 C.1
-        # pin advance re-renders the base pins leg's siblings ahead of it.
-        (PIN1_CANARY, 3139),
+        # pin advance re-renders the base pins leg's siblings ahead of it
+        # (3139), and CICV-M62 A-1 adds the head legs' durations upload.
+        (PIN1_CANARY, 3157),
     }
 )
 #: Test constants that held the default as a literal on main.
