@@ -3122,13 +3122,15 @@ class ScopedRepositoryBudgetTests(unittest.TestCase):
                     _github_shape(root, 60)
                     self.assertEqual(expected, judge(root, event=event).status)
 
-    def test_shipped_policy_reads_and_core_itself_is_off(self) -> None:
+    def test_shipped_policy_reads_and_core_itself_is_shadow(self) -> None:
+        # P0 C.4 (CICV-M68): Core is enrolled in shadow, never `on` before the
+        # shadow-mismatch gate; shadow keeps the budget on every judged event.
         shipped = ROOT / ".l9" / "pr-test-scope.json"
         beside = (
             Path(guard.__file__).resolve().parents[1] / ".l9" / "pr-test-scope.json"
         )
         self.assertEqual(shipped.resolve(), beside)
-        self.assertEqual("off", guard.scope_mode("Quantum-L9/l9-ci-core", shipped))
+        self.assertEqual("shadow", guard.scope_mode("Quantum-L9/l9-ci-core", shipped))
         self.assertEqual("off", guard.scope_mode("Quantum-L9/.github", shipped))
         self.assertIn(
             guard.scope_mode("Quantum-L9/Cursor-Governance", shipped),

@@ -508,34 +508,25 @@ class ReusableJobTests(unittest.TestCase):
         self,
     ) -> None:
         jobs = yaml.safe_load(self.workflow)["jobs"]
+        # The base siblings are the base org-ci.yml's step jobs, embedded from
+        # the base tip, so they are read from the rendered file.
+        base_siblings = [job for job in jobs if job.startswith("base__")]
+        self.assertEqual("base__security", base_siblings[0])
+        self.assertIn("base__codeql", base_siblings)
         self.assertEqual(
             [
                 "plan",
                 "head__security",
-                # gitleaks, pip-audit, npm-audit and Biome are checks of their
-                # own: sibling org-ci.yml step jobs.
-                "head__gitleaks",
-                "head__pip-audit",
-                "head__npm-audit",
-                "head__no-bytecode",
-                "head__sha-pins",
+                # P0 C.3: the scanners are one org-ci.yml step job; CodeQL is
+                # its own.
+                "head__scanners",
                 "head__codeql",
-                "head__actionlint",
-                "head__biome",
                 "head",
                 # The scan legs run central-semgrep.yml, which has no sibling
                 # job; the admitted leg is a scan leg.
                 "scan",
                 "admitted",
-                "base__security",
-                "base__gitleaks",
-                "base__pip-audit",
-                "base__npm-audit",
-                "base__no-bytecode",
-                "base__sha-pins",
-                "base__codeql",
-                "base__actionlint",
-                "base__biome",
+                *base_siblings,
                 "base",
                 "verdict",
             ],
@@ -566,16 +557,8 @@ class ReusableJobTests(unittest.TestCase):
                         f"{side}__security",
                         *(
                             f"{side}__{name}"
-                            for name in (
-                                "gitleaks",
-                                "pip-audit",
-                                "npm-audit",
-                                "no-bytecode",
-                                "sha-pins",
-                                "codeql",
-                                "actionlint",
-                                "biome",
-                            )
+                            # P0 C.3: the scanners are one job.
+                            for name in ("scanners", "codeql")
                         ),
                     ],
                     leg["needs"],
@@ -1008,6 +991,59 @@ class PlanTests(unittest.TestCase):
             values = self.plan(tmp)
         self.assertEqual("false", values["applies"])
 
+    def plan_merge_group(self, tmp: str, base: str) -> dict[str, str]:
+        with mock.patch.dict("os.environ", {pc.BASE_SHA_ENV: base}):
+            return self.plan(tmp)
+
+    def test_a_merge_group_is_planned_from_its_base_not_the_head_parent(
+        self,
+    ) -> None:
+        # P0 C.2: the group's last commit touches only README.md, but the
+        # group as a whole changes the analyze steps. Planned from HEAD^1 it
+        # would not apply; planned from merge_group.base_sha it runs the legs.
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.changed, self.org_ci)
+            group_base = _git(tmp, "rev-parse", "HEAD^1")
+            (Path(tmp) / "README.md").write_text("z\n", encoding="utf-8")
+            _git(tmp, "commit", "-qam", "a later queued change")
+            self.assertEqual("false", self.plan(tmp)["applies"])
+            values = self.plan_merge_group(tmp, group_base)
+        self.assertEqual("true", values["applies"])
+        self.assertEqual("true", values["differential"])
+        self.assertEqual("true", values["base-current"])
+
+    def test_a_merge_group_outside_the_canary_paths_does_not_apply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.org_ci, self.org_ci)
+            group_base = _git(tmp, "rev-parse", "HEAD^1")
+            values = self.plan_merge_group(tmp, group_base)
+        self.assertEqual("false", values["applies"])
+
+    def test_the_plan_base_is_the_first_parent_or_a_full_merge_group_sha(
+        self,
+    ) -> None:
+        self.assertEqual("HEAD^1", pc.plan_base({}))
+        self.assertEqual("HEAD^1", pc.plan_base({pc.BASE_SHA_ENV: ""}))
+        self.assertEqual("a" * 40, pc.plan_base({pc.BASE_SHA_ENV: "a" * 40}))
+        for bad in ("HEAD~3", "main", "a" * 39, "a" * 40 + "\n" + "b", "--all"):
+            with self.subTest(value=bad), self.assertRaises(pc.CanaryError):
+                pc.plan_base({pc.BASE_SHA_ENV: bad})
+
+    def test_the_shipped_canary_runs_in_the_merge_queue(self) -> None:
+        workflow = yaml.safe_load((ROOT / pc.CANARY).read_text(encoding="utf-8"))
+        triggers = workflow.get(True, workflow.get("on"))
+        self.assertIn("merge_group", triggers)
+        self.assertIn("pull_request", triggers)
+        plan_env = next(
+            step["env"]
+            for step in workflow["jobs"]["plan"]["steps"]
+            if step.get("id") == "plan"
+        )
+        self.assertEqual(
+            "${{ github.event.merge_group.base_sha || '' }}",
+            plan_env[pc.BASE_SHA_ENV],
+        )
+
     def test_an_analyze_change_with_a_current_base_runs_both_legs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.repo(tmp, self.changed, self.org_ci)
@@ -1366,6 +1402,138 @@ def with_default(compatibility: str, revision: str) -> str:
     current = pc.DEFAULT_REVISION.findall(compatibility)[0]
     head, tail = compatibility.split("\ndefault:\n", 1)
     return head + "\ndefault:\n" + tail.replace(current, revision, 1)
+
+
+class SupersededVerdictTests(unittest.TestCase):
+    """CICV-M128: a run whose legs a newer push cancelled is superseded, not failed.
+
+    Regression: run 49564072808 (job 152616800366) judged pull request #613 at
+    ba6470f9 "FAIL incomplete: the head legs concluded cancelled" after 8f6211d4
+    was pushed and the concurrency group cancelled its legs. A leg cancelled on
+    the current head (timeout, by hand) is still incomplete and still fails.
+    """
+
+    RUN = "a" * 40
+    NEWER = "b" * 40
+
+    def env(self, **extra: str) -> dict[str, str]:
+        legs = [{"repository": "Quantum-L9/x", "revision": "1" * 40, "slug": "x"}]
+        return {
+            "L9_CANARY_PLAN_RESULT": "success",
+            "L9_CANARY_APPLIES": "true",
+            "L9_CANARY_DIFFERENTIAL": "true",
+            "L9_CANARY_BASE_CURRENT": "true",
+            "L9_CANARY_HEAD_CURRENT": "true",
+            "L9_CANARY_HEAD_DIGEST": DIGEST_B,
+            "L9_CANARY_BASE_DIGEST": DIGEST_A,
+            "L9_CANARY_MATRIX": json.dumps({"include": legs}),
+            "L9_CANARY_RECORDS": "/nowhere",
+            "L9_CANARY_HEAD_RESULT": "cancelled",
+            "L9_CANARY_BASE_RESULT": "cancelled",
+            "L9_CANARY_EVENT": "pull_request",
+            "L9_CANARY_REPOSITORY": "Quantum-L9/l9-ci-core",
+            "L9_CANARY_PULL": "613",
+            "L9_CANARY_RUN_HEAD_SHA": self.RUN,
+            **extra,
+        }
+
+    def test_legs_cancelled_by_a_newer_push_are_superseded(self) -> None:
+        passed, report = pc.judge(self.env(L9_CANARY_CURRENT_HEAD_SHA=self.NEWER))
+        self.assertTrue(passed)
+        self.assertEqual(1, len(report))
+        self.assertTrue(
+            report[0].startswith("CANCELLED superseded: the head, base legs")
+        )
+        self.assertIn(f"moved from {self.RUN} to {self.NEWER}", report[0])
+        self.assertNotIn("FAIL", report[0])
+
+    def test_legs_cancelled_on_the_current_head_still_fail(self) -> None:
+        passed, report = pc.judge(self.env(L9_CANARY_CURRENT_HEAD_SHA=self.RUN))
+        self.assertFalse(passed)
+        self.assertEqual(
+            ["FAIL incomplete: the head legs concluded cancelled, not a judged run"],
+            report,
+        )
+
+    def test_anything_but_a_cancelled_pull_request_run_is_never_superseded(
+        self,
+    ) -> None:
+        cases = {
+            "skipped leg": {"L9_CANARY_BASE_RESULT": "skipped"},
+            "missing leg": {"L9_CANARY_HEAD_RESULT": ""},
+            "merge group": {"L9_CANARY_EVENT": "merge_group"},
+            "dispatch": {"L9_CANARY_EVENT": "workflow_dispatch"},
+            "no run head": {"L9_CANARY_RUN_HEAD_SHA": ""},
+            "short head": {"L9_CANARY_CURRENT_HEAD_SHA": "b" * 7},
+        }
+        for name, extra in cases.items():
+            with self.subTest(name):
+                env = self.env(**{"L9_CANARY_CURRENT_HEAD_SHA": self.NEWER, **extra})
+                passed, report = pc.judge(env)
+                self.assertFalse(passed)
+                self.assertTrue(report[0].startswith("FAIL incomplete"), report)
+
+    def test_an_unreadable_current_head_fails_and_says_why(self) -> None:
+        error = pc.CanaryError("cannot resolve Quantum-L9/l9-ci-core#613: refused")
+        with mock.patch.object(pc, "pull_head", side_effect=error):
+            env = pc.current_head_env(self.env())
+        passed, report = pc.judge(env)
+        self.assertFalse(passed)
+        self.assertIn("current head is unknown: cannot resolve", report[0])
+
+    def test_the_head_is_read_only_for_a_superseded_candidate(self) -> None:
+        with mock.patch.object(pc, "pull_head", return_value=self.NEWER) as read:
+            judged = pc.current_head_env(self.env())
+            self.assertEqual(self.NEWER, judged["L9_CANARY_CURRENT_HEAD_SHA"])
+            read.assert_called_once()
+            read.reset_mock()
+            done = self.env(
+                L9_CANARY_HEAD_RESULT="success", L9_CANARY_BASE_RESULT="failure"
+            )
+            self.assertEqual(done, pc.current_head_env(done))
+            read.assert_not_called()
+
+    def test_the_pull_request_head_is_read_over_git(self) -> None:
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(
+                argv, 0, f"{self.NEWER}\trefs/pull/613/head\n", ""
+            )
+
+        with mock.patch.object(pc.subprocess, "run", fake):
+            head = pc.pull_head("Quantum-L9/l9-ci-core", "613", "tok", {})
+        self.assertEqual(self.NEWER, head)
+        self.assertEqual(
+            [
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "https://github.com/Quantum-L9/l9-ci-core.git",
+                "refs/pull/613/head",
+            ],
+            calls[0],
+        )
+        with self.assertRaises(pc.CanaryError):
+            pc.pull_head("Quantum-L9/l9-ci-core", "613; rm", "tok", {})
+
+    def test_the_verdict_job_hands_the_judge_its_evidence(self) -> None:
+        canary = yaml.safe_load((ROOT / pc.CANARY).read_text(encoding="utf-8"))
+        step = next(
+            s
+            for s in canary["jobs"]["verdict"]["steps"]
+            if s.get("name") == "Judge the canary"
+        )
+        self.assertEqual("${{ github.event_name }}", step["env"]["L9_CANARY_EVENT"])
+        self.assertEqual(
+            "${{ github.event.pull_request.head.sha }}",
+            step["env"]["L9_CANARY_RUN_HEAD_SHA"],
+        )
+        self.assertEqual(
+            "${{ github.event.pull_request.number }}", step["env"]["L9_CANARY_PULL"]
+        )
+        self.assertEqual({"contents": "read"}, canary["jobs"]["verdict"]["permissions"])
 
 
 class AdmittedLegTests(unittest.TestCase):
@@ -1891,25 +2059,26 @@ class StepJobTests(ScanLegTests):
             ),
             record["env"]["INDEPENDENT"],
         )
-        self.assertIn("biome=", record["env"]["INDEPENDENT"])
-        self.assertIn("head__biome", self.jobs["head"]["needs"])
+        # P0 C.3: Biome is a scanner of the one `scanners` step job.
+        self.assertIn("scanners=", record["env"]["INDEPENDENT"])
+        self.assertIn("head__scanners", self.jobs["head"]["needs"])
 
     def test_a_first_key_id_is_isolated_and_its_references_follow(self) -> None:
-        steps = self.jobs["head__biome"]["steps"]
+        steps = self.jobs["head__scanners"]["steps"]
         ids = [s.get("id") for s in steps]
-        self.assertIn("biome__biome", ids)
-        run = next(s for s in steps if s.get("id") == "biome__biome_check")
+        self.assertIn("scanners__biome", ids)
+        run = next(s for s in steps if s.get("id") == "scanners__biome_check")
         self.assertEqual(
-            "${{ steps.biome__biome.outputs.executable }}",
+            "${{ steps.scanners__biome.outputs.executable }}",
             run["env"]["L9_BIOME_EXECUTABLE"],
         )
 
     def test_a_step_job_reads_a_private_repository_with_the_leg_token(self) -> None:
-        checkout = self.jobs["head__biome"]["steps"][0]
-        self.assertEqual(
-            "${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}",
-            checkout["env"]["TOKEN"],
-        )
+        token = "${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}"
+        steps = self.jobs["head__scanners"]["steps"]
+        self.assertEqual(token, steps[0]["with"]["token"])
+        [scope] = [s for s in steps if s.get("id") == "scanners__biome_scope"]
+        self.assertEqual(token, scope["env"]["TOKEN"])
 
     def test_an_empty_steps_job_is_still_refused(self) -> None:
         org_ci = (

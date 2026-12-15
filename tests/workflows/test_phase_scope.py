@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 import tempfile
 import unittest
@@ -190,7 +191,7 @@ SINK_NAME = "Nightly findings sink (Core)"
 RESOLVER_WORKFLOW = (
     "Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml"
 )
-RESOLVER_SHA = "af24165e6c89b822f80763751109040fe893bc20"
+RESOLVER_SHA = "8d7e37bbed4bf6644f92cfdb2244a734b284aaed"
 FAILURE_GATE = "github.event.workflow_run.conclusion == 'failure'"
 SECRETS = ("L9_FEEDBACK_TOKEN", "L9_FEEDBACK_PSEUDONYM_KEY")
 # Requirement 2 (master ruling FW-M6): a failed sink run fires feedback only
@@ -208,6 +209,49 @@ SINK_EVENT_GATES = {
 def is_sink_event_gate(condition: object) -> bool:
     """True only for the exact requirement-2 gate, whitespace-normalised."""
     return " ".join(str(condition).split()) in SINK_EVENT_GATES
+
+
+FULL_SUITE = WORKFLOWS / "nightly-full-suite.yml"
+FULL_SUITE_NAME = "Nightly full suite (Core)"
+GATE_TERMS = {
+    "github.event.workflow_run.conclusion": "conclusion",
+    "github.event.workflow_run.event": "event",
+}
+
+
+def evaluate_gate(condition: str, *, conclusion: str, event: str) -> bool:
+    """Evaluate a workflow_run `if:` of ==, &&, || and parentheses.
+
+    Any other construct fails the test rather than being guessed at: the
+    expression is rewritten to Python and only boolean operators, == and string
+    constants are accepted by the AST walk.
+    """
+    text = " ".join(condition.split())
+    for term, name in GATE_TERMS.items():
+        text = text.replace(term, name)
+    text = text.replace("&&", " and ").replace("||", " or ")
+    values = {"conclusion": conclusion, "event": event}
+
+    def walk(node: ast.AST) -> object:
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            return all(walk(value) for value in node.values)
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            return any(walk(value) for value in node.values)
+        if (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], ast.Eq)
+        ):
+            return walk(node.left) == walk(node.comparators[0])
+        if isinstance(node, ast.Name) and node.id in values:
+            return values[node.id]
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        raise AssertionError(f"unsupported construct in gate: {ast.dump(node)}")
+
+    return bool(walk(ast.parse(text, mode="eval")))
 
 
 def load(path: Path) -> dict[object, object]:
@@ -233,14 +277,47 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
         self.job = jobs["feedback"]
         assert isinstance(self.job, dict)
 
-    def test_triggers_only_on_completed_nightly_sink_runs(self) -> None:
+    def test_triggers_only_on_completed_nightly_sink_and_full_suite_runs(
+        self,
+    ) -> None:
+        # CICV-M78 2A.3 widened this from the sink alone: a failed nightly
+        # full suite reaches the Resolver through the same listener and gate.
         self.assertEqual(
-            {"workflow_run": {"workflows": [SINK_NAME], "types": ["completed"]}},
+            {
+                "workflow_run": {
+                    "workflows": [SINK_NAME, FULL_SUITE_NAME],
+                    "types": ["completed"],
+                }
+            },
             triggers(self.workflow),
         )
 
     def test_trigger_name_matches_the_nightly_sink_workflow_name(self) -> None:
         self.assertEqual(SINK_NAME, load(SINK)["name"])
+
+    def test_trigger_name_matches_the_nightly_full_suite_workflow_name(self) -> None:
+        self.assertEqual(FULL_SUITE_NAME, load(FULL_SUITE)["name"])
+
+    def test_the_full_suite_itself_runs_only_on_schedule_or_dispatch(self) -> None:
+        # The gate admits only those two events; the full suite must not be
+        # startable any other way, or its failures would never be fed back.
+        self.assertEqual(set(SINK_EVENTS), set(triggers(load(FULL_SUITE))))
+
+    def test_feedback_fires_only_for_a_failed_scheduled_or_dispatched_run(
+        self,
+    ) -> None:
+        # Negative witness (CICV-M95): the job's real `if:` is evaluated for
+        # every conclusion and triggering event. A successful or cancelled
+        # full-suite run, or one started by any other event, never reaches the
+        # Resolver; one listener and one gate serve both workflow names.
+        condition = str(self.job["if"])
+        for conclusion in ("failure", "success", "cancelled", "skipped", "timed_out"):
+            for event in (*sorted(SINK_EVENTS), "pull_request", "push", "merge_group"):
+                with self.subTest(conclusion=conclusion, event=event):
+                    self.assertEqual(
+                        conclusion == "failure" and event in SINK_EVENTS,
+                        evaluate_gate(condition, conclusion=conclusion, event=event),
+                    )
 
     def test_calls_resolver_only_on_failed_scheduled_or_dispatched_runs(
         self,

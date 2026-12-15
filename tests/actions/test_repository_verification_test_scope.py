@@ -401,7 +401,7 @@ class MergeGroupScopeTests(ScopeWiringCase):
         self.assertEqual(["setup", "validate", "check"], [c[0] for c in self.calls])
 
     def test_a_missing_or_malformed_base_is_the_full_phase(self) -> None:
-        for base in (None, "", "abc", "C" * 40, 7, "c" * 39):
+        for base in (None, "", "abc", "C" * 40, 7, "c" * 39, "c" * 40 + "\n"):
             with self.subTest(base=base):
                 self.calls.clear()
                 self.tool_calls.clear()
@@ -659,14 +659,20 @@ class ShippedPolicyTests(unittest.TestCase):
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
         # 2026-12-12, P1-E (master M-ASN-CI-211): the semantic compiler engine
         # in shadow, advisory only; its test phase still runs whole.
+        # 2026-12-15, P0 C.4 (CICV-M68): Core itself in shadow, advisory only;
+        # `on` waits for the shadow-mismatch gate (>= 48 h and >= 10 runs).
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertFalse(data["kill_switch"])
         self.assertEqual(
             {
                 "Quantum-L9/Cursor-Governance": {"mode": "on"},
+                "Quantum-L9/l9-ci-core": {"mode": "shadow"},
                 "Quantum-L9/l9-semantic-compiler-engine": {"mode": "shadow"},
             },
             data["repositories"],
+        )
+        self.assertEqual(
+            "shadow", runner.test_scope_mode("Quantum-L9/l9-ci-core", POLICY)
         )
         self.assertEqual(
             "on",
@@ -854,3 +860,46 @@ class AuditPolicyDisagreementTests(ScopeWiringCase):
                         "the judge waived the phase as BUDGETED_FULL while run.py "
                         "ran the full selection without the budget",
                     )
+
+
+class FullShaTests(unittest.TestCase):
+    """D-f DF-2 (CICV-M41): a revision is exactly 40 lowercase hex digits.
+    A `^...$` pattern with `re.match` also accepted a trailing newline, so a
+    base or head SHA followed by `\\n` reached `git diff` as the range."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.event = Path(directory.name) / "event.json"
+        self.environ = {"GITHUB_EVENT_PATH": str(self.event)}
+
+    def payload(self, value: object) -> None:
+        self.event.write_text(
+            json.dumps({
+                "pull_request": {"base": {"sha": value}, "head": {"sha": value}},
+                "merge_group": {"base_sha": value},
+            }),
+            encoding="utf-8",
+        )  # fmt: skip
+
+    def test_a_full_sha_is_read(self) -> None:
+        self.payload(BASE)
+        self.assertEqual(BASE, runner.pull_request_base(self.environ))
+        self.assertEqual(BASE, runner.merge_group_base(self.environ))
+        self.assertEqual(BASE, runner.pull_request_head(self.environ))
+
+    def test_a_sha_with_a_trailing_newline_is_refused(self) -> None:
+        for value in (BASE + "\n", BASE + "\r\n", "\n" + BASE, BASE + " "):
+            with self.subTest(value=value):
+                self.payload(value)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.pull_request_base(self.environ)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.merge_group_base(self.environ)
+                self.assertEqual("", runner.pull_request_head(self.environ))
+
+    def test_the_merge_commit_check_refuses_a_head_with_a_newline(self) -> None:
+        # Refused before any git call: no workspace is needed.
+        self.assertEqual(
+            "", runner.merge_commit_base(Path(self.event.parent), BASE + "\n")
+        )

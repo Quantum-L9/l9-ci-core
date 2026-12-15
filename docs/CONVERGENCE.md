@@ -9,6 +9,12 @@ request drift requires (`converge`). The workflow
 [`binding-converge.yml`](../.github/workflows/binding-converge.yml) supplies the
 trigger and the credential; it holds no logic of its own.
 
+`discover --org` lists the repositories a scheduled run converges. Any
+organization page that is not a repository list (a 404, or a body of another
+shape) fails the run (exit 2) instead of ending the walk early: a consumer the
+listing misses is never evaluated, and an empty list would run no converge job
+at all, which reads exactly like "everything converged".
+
 ## Classes
 
 | Class | What moves | Gate |
@@ -19,6 +25,19 @@ trigger and the credential; it holds no logic of its own.
 
 A drifted `library` or `contract` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request.
+
+A later run against the same drift finds that branch on `origin` first. When
+its pull request is still open (held for review, or waiting on a gate), the
+binding is `proposed` with "already proposes" and nothing is written: no
+commit, no push, no pull-request call. When the branch exists with no open
+pull request, the binding is `blocked` and names the branch; the engine never
+force-pushes, so it does not take that branch over.
+
+Each proposal branches from the commit the run checked out, in a tree holding
+only that commit: one binding's commit or a failed refresh's leftovers never
+reach another binding's pull request. A workspace that already had
+uncommitted changes when the first write began blocks every write and is left
+untouched.
 
 ## Target version: `version_source`
 
@@ -113,6 +132,13 @@ binding prints so and exits 0. An invalid event exits 1.
 The event is a notification, not an authority. The scheduled run is the
 fallback and uses the same resolver, so a lost event changes only when a
 consumer converges, not what it converges to.
+
+`binding-converge.yml` takes the event as its `event` input (the JSON body;
+empty by default, which runs every binding). Discover still lists every
+consumer, and each consumer's job writes the event to a file and runs
+`converge --event` with that file as standard input, so only bindings that
+follow the deployed repository move. A duplicate delivery finds the proposal
+the first one opened and writes nothing (see the rerun rule above).
 
 ## Exit codes
 

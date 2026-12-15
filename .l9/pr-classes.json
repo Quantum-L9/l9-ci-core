@@ -34,6 +34,62 @@
 				]
 			}
 		},
+		"Quantum-L9/Cognitive.Engine.Graphs": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/Constellation.Gate": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"constellation-gate/tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
 		"Quantum-L9/Cursor-Governance": {
 			"mode": "shadow",
 			"docs_allowlist": [
@@ -80,6 +136,90 @@
 							"tools/authority/**"
 						],
 						"why": "contracts and schemas, shared configuration, the memory boundary and authority tooling"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/Enrichment.Inference.Engine": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/Gate_SDK": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-assurance": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
 					},
 					{
 						"tier": "routine",
@@ -149,6 +289,426 @@
 						"paths": [
 							"docs/**",
 							"*.md"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-ci-debt-intelligence": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-ci-debt-lsp": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-ci-debt-resolver": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-ci-sdk": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-conformance": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-constellation-ingest": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-constellation-topology": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-deploy": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-graphiti-memory": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-harness": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-node-template": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-observability-core": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-pr-repair": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-repo-template": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-semantic-compiler-engine": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
 						],
 						"why": "documentation no check reads"
 					}

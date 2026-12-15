@@ -238,7 +238,7 @@ class EverySurfaceCarriesTheExclusionTests(unittest.TestCase):
 
     def test_the_central_checks(self) -> None:
         jobs = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]
-        [scope] = [s for s in jobs["biome"]["steps"] if s.get("id") == "biome_scope"]
+        [scope] = [s for s in jobs["scanners"]["steps"] if s.get("id") == "biome_scope"]
         self.assertIn("':(exclude)docs/**'", scope["run"])
         self.assertIn("grep -zvx 'docs'", scope["run"])
         runner = RUNNER.read_text(encoding="utf-8")

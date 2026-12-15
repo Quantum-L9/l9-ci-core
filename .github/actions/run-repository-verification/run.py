@@ -175,7 +175,7 @@ EVENT_PUSH = "push"
 EVENT_SCHEDULE = "schedule"
 VERIFICATION_EVENTS = (EVENT_PUSH, EVENT_SCHEDULE)
 _BRANCH_REF = re.compile(r"^refs/heads/[A-Za-z0-9._/-]+$")
-_FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 ZERO_SHA = "0" * 40
 
 
@@ -552,7 +552,7 @@ def _rev(workspace: Path, revision: str) -> str:
         check=False,
     )
     value = completed.stdout.strip()
-    return value if completed.returncode == 0 and _FULL_SHA.match(value) else ""
+    return value if completed.returncode == 0 and _FULL_SHA.fullmatch(value) else ""
 
 
 def apply_event_context(
@@ -816,6 +816,7 @@ def record_phase_duration(
 ) -> None:
     """Print a budgeted phase's measured duration and add it to the summary."""
 
+    PHASE_DURATIONS.budget(phase, budget, exceeded=exceeded)
     command = " ".join(argv)
     outcome = " (exceeded)" if exceeded else ""
     print(
@@ -839,6 +840,7 @@ def record_invoked_phase_duration(phase: str, argv: list[str], elapsed: float) -
     change ``pr_test_budget_seconds`` and it is not a latency saving.
     """
 
+    PHASE_DURATIONS.add(phase, argv, elapsed)
     command = " ".join(argv)
     print(f"phase {phase} took {elapsed:.1f} s", flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
@@ -848,6 +850,67 @@ def record_invoked_phase_duration(phase: str, argv: list[str], elapsed: float) -
     if summary and Path(summary).exists():
         with Path(summary).open("a", encoding="utf-8") as stream:
             stream.write(f"- phase {phase}: `{command}` took {elapsed:.1f} s\n")
+
+
+# CICV-M62 A-1: the per-phase durations above, kept as their own JSON file
+# beside the Analyze receipt (org-ci.yml uploads it as a sibling artifact),
+# never inside the receipt: the receipt's schema and attachments are unchanged.
+# One entry per invoked phase, in the order the phases ran, written as each
+# finishes, so a failed or timed-out phase keeps its duration. Seconds are
+# monotonic wall time, as the log line prints them.
+PHASE_DURATIONS_DIR = "l9-phase-durations"
+PHASE_DURATIONS_FILE = "phase-durations.json"
+PHASE_DURATIONS_SCHEMA = "l9.core-phase-durations/v1"
+
+
+class PhaseDurations:
+    """The invoked phases' measured durations, in RUNNER_TEMP."""
+
+    def __init__(self) -> None:
+        self.phases: list[dict[str, object]] = []
+        self._pending: dict[str, dict[str, object]] = {}
+
+    @staticmethod
+    def path() -> Path | None:
+        temp = os.environ.get("RUNNER_TEMP", "").strip()
+        return Path(temp, PHASE_DURATIONS_DIR, PHASE_DURATIONS_FILE) if temp else None
+
+    def reset(self) -> None:
+        """Start each verification with no durations."""
+        self.phases = []
+        self._pending = {}
+        path = self.path()
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+    def add(self, phase: str, argv: list[str], elapsed: float) -> None:
+        entry: dict[str, object] = {
+            "phase": phase,
+            "command": " ".join(argv),
+            "seconds": round(elapsed, 1),
+        }
+        entry.update(self._pending.pop(phase, {}))
+        self.phases.append(entry)
+        self.write()
+
+    def budget(self, phase: str, budget: int, *, exceeded: bool) -> None:
+        """The budget of the phase the next :meth:`add` records."""
+        self._pending[phase] = {"budget_seconds": budget, "exceeded": exceeded}
+
+    def write(self) -> None:
+        path = self.path()
+        if path is None:
+            return
+        document = {"schema": PHASE_DURATIONS_SCHEMA, "phases": self.phases}
+        with contextlib.suppress(OSError):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(document, sort_keys=True) + "\n", encoding="utf-8"
+            )
+
+
+PHASE_DURATIONS = PhaseDurations()
 
 
 def clear_failure_sidecar() -> None:
@@ -1279,7 +1342,7 @@ def pull_request_base(environ: MutableMapping[str, str]) -> str:
     request = payload.get("pull_request") if isinstance(payload, dict) else None
     base = (request or {}).get("base") if isinstance(request, dict) else None
     sha = base.get("sha") if isinstance(base, dict) else None
-    if not isinstance(sha, str) or not _FULL_SHA.match(sha):
+    if not isinstance(sha, str) or not _FULL_SHA.fullmatch(sha):
         raise ScopeUnavailable("the event payload carries no pull request base")
     return sha
 
@@ -1299,7 +1362,7 @@ def merge_group_base(environ: MutableMapping[str, str]) -> str:
         raise ScopeUnavailable(f"the event payload is unreadable: {error}") from error
     group = payload.get("merge_group") if isinstance(payload, dict) else None
     sha = group.get("base_sha") if isinstance(group, dict) else None
-    if not isinstance(sha, str) or not _FULL_SHA.match(sha):
+    if not isinstance(sha, str) or not _FULL_SHA.fullmatch(sha):
         raise ScopeUnavailable("the event payload carries no merge group base")
     return sha
 
@@ -1316,7 +1379,7 @@ def pull_request_head(environ: MutableMapping[str, str]) -> str:
     request = payload.get("pull_request") if isinstance(payload, dict) else None
     head = (request or {}).get("head") if isinstance(request, dict) else None
     sha = head.get("sha") if isinstance(head, dict) else None
-    return sha if isinstance(sha, str) and _FULL_SHA.match(sha) else ""
+    return sha if isinstance(sha, str) and _FULL_SHA.fullmatch(sha) else ""
 
 
 def merge_commit_base(workspace: Path, head: str) -> str:
@@ -1332,7 +1395,7 @@ def merge_commit_base(workspace: Path, head: str) -> str:
     and the caller keeps the payload base, whose diff is a superset.
     """
 
-    if not _FULL_SHA.match(head):
+    if not _FULL_SHA.fullmatch(head):
         return ""
     try:
         completed = subprocess.run(
@@ -1347,7 +1410,7 @@ def merge_commit_base(workspace: Path, head: str) -> str:
     if completed.returncode != 0:
         return ""
     shas = completed.stdout.split()
-    if len(shas) != 3 or not all(_FULL_SHA.match(sha) for sha in shas):
+    if len(shas) != 3 or not all(_FULL_SHA.fullmatch(sha) for sha in shas):
         return ""
     _commit, first, second = shas
     return first if second == head else ""
@@ -1372,6 +1435,54 @@ def scope_base(
         if merged:
             return merged
     return base
+
+
+class ContractBaseUnknown(RuntimeError):
+    """Whether the base declared a contract cannot be established."""
+
+
+#: A git probe of its own, so tests that replace ``subprocess.run`` to observe
+#: phase execution stay distinct from this read (as ``_run_scope_tool``).
+_run_contract_probe = subprocess.run
+
+
+def contract_removed(workspace: Path, environ: MutableMapping[str, str]) -> bool:
+    """Whether this change removes a contract the base declared (P0 C.1 G1).
+
+    Judged only for a native ``pull_request`` or ``merge_group`` evaluation:
+    there a change under review is what the workspace holds, and its base is
+    the trusted revision the scope already diffs from (:func:`scope_base`). A
+    stated event (``L9_VERIFICATION_EVENT``: the nightly, the canary) verifies
+    a branch head, not a change, so nothing is removed there. A base that
+    cannot be read raises :class:`ContractBaseUnknown`; the caller fails, since
+    an absent contract is admitted only where the base is known not to have
+    one.
+    """
+
+    if environ.get(EVENT_NAME_ENV, "").strip():
+        return False
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in TEST_SCOPE_EVENTS:
+        return False
+    try:
+        base = scope_base(event, environ, workspace)
+    except ScopeUnavailable as error:
+        raise ContractBaseUnknown(str(error)) from error
+
+    def probe(spec: str) -> int:
+        try:
+            return _run_contract_probe(
+                ["git", "-C", str(workspace), "cat-file", "-e", spec],
+                capture_output=True,
+                check=False,
+                timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+            ).returncode
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ContractBaseUnknown(f"git cannot read the base: {error}") from error
+
+    if probe(f"{base}^{{commit}}") != 0:
+        raise ContractBaseUnknown(f"the base revision {base[:12]} is not available")
+    return probe(f"{base}:{CONTRACT_PATH.as_posix()}") == 0
 
 
 #: Where org-ci's "Judge pull-request test expense" step, earlier in the same
@@ -2024,6 +2135,7 @@ def main() -> int:
         return prefetch_composer(workspace, composer)
     os.environ.pop(READ_TOKEN_ENV, None)
     reset_analyze_report()
+    PHASE_DURATIONS.reset()
     workspace = Path(os.environ.get("L9_REPOSITORY_WORKSPACE", ".")).resolve()
     contract = workspace / CONTRACT_PATH
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
@@ -2076,6 +2188,29 @@ def main() -> int:
         return 0
 
     if not contract.is_file():
+        # P0 C.1 G1: migration mode admits a repository that has no contract,
+        # never a change that deletes the one its base declared.
+        failure, reason = FAILURE_NONE, ""
+        try:
+            if mode == MIGRATION_MODE and contract_removed(workspace, os.environ):
+                failure = FAILURE_CONTRACT
+                reason = (
+                    "contract removed; the base declares .l9/repo-workflow.json "
+                    "and this change deletes it"
+                )
+        except ContractBaseUnknown as exc:
+            failure = FAILURE_INFRASTRUCTURE
+            reason = f"infrastructure; contract presence at the base is unknown: {exc}"
+        if failure != FAILURE_NONE:
+            _record(
+                present=False,
+                status="fail",
+                mode=mode,
+                version=CONTRACT_ABSENT,
+                failure=failure,
+            )
+            print(f"repository verification: FAIL ({reason})", file=sys.stderr)
+            return 0
         if mode == MIGRATION_MODE:
             _record(
                 present=False,

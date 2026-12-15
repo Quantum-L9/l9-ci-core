@@ -42,3 +42,8 @@ GitHub → Quantum-L9 → Settings → Rules → Rulesets → `l9-canonical-ci-r
 (21895545) → "Require status checks to pass" → Add checks → `no-bytecode`,
 `sha-pins` → Save changes, once each has reported on a governed repository.
 `.github`'s own `sha-pin-audit.yml` becomes redundant then (its change).
+
+Amended 2026-12-15 (P0 C.3, CICV-M68): no-bytecode and sha-pins are scanners
+of org-ci.yml's `scanners` job, no longer jobs of their own, so their names no
+longer report and must not be added as required contexts; see
+[`security-checks.md`](security-checks.md).

@@ -273,7 +273,15 @@ class BudgetedPhaseTests(unittest.TestCase):
         process = unittest.mock.Mock()
         process.wait.return_value = 0
         with (
-            unittest.mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}),
+            # A consumer outside PR-TEST-SCOPE, so the scope tool never runs
+            # here whatever identity the runner itself carries.
+            unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
+                },
+            ),
             unittest.mock.patch.object(runner, "materialize_inherited"),
             unittest.mock.patch.object(runner.subprocess, "run") as run,
             unittest.mock.patch.object(
@@ -642,6 +650,94 @@ class RequiredInstancesAreNamedTests(unittest.TestCase):
         (self.dir / ".l9/runtime/m/required-instances/aggregate.json").unlink()
         out = self.run_step().stdout
         self.assertIn("no aggregate was written", out)
+
+
+class PhaseDurationsRecordTests(unittest.TestCase):
+    """CICV-M62 A-1: every invoked phase's measured duration is kept in
+    ``RUNNER_TEMP/l9-phase-durations/phase-durations.json``, beside the Analyze
+    receipt (org-ci uploads it as its own artifact) and never inside it."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.temp = self.dir / "runner-temp"
+        self.temp.mkdir()
+        environment = unittest.mock.patch.dict(
+            os.environ, {"RUNNER_TEMP": str(self.temp), "GITHUB_STEP_SUMMARY": ""}
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+        runner.PHASE_DURATIONS.reset()
+        self.addCleanup(runner.PHASE_DURATIONS.reset)
+        self.record = self.temp / "l9-phase-durations" / "phase-durations.json"
+
+    def makefile(self, **targets: str) -> None:
+        text = "".join(f"{name}:\n\t{recipe}\n" for name, recipe in targets.items())
+        (self.dir / "Makefile").write_text(text, encoding="utf-8")
+
+    def phases(self) -> list[dict[str, Any]]:
+        document = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertEqual("l9.core-phase-durations/v1", document["schema"])
+        return document["phases"]
+
+    def test_each_invoked_phase_is_recorded_in_order(self) -> None:
+        self.makefile(setup="@true", test="@true")
+        with redirect_stdout(io.StringIO()):
+            runner.run_phase("setup", ["make", "setup"], self.dir)
+            runner.run_phase("test", ["make", "test"], self.dir, budget=30)
+        setup, test = self.phases()
+        self.assertEqual(("setup", "make setup"), (setup["phase"], setup["command"]))
+        self.assertNotIn("budget_seconds", setup)
+        self.assertEqual("test", test["phase"])
+        self.assertEqual((30, False), (test["budget_seconds"], test["exceeded"]))
+        for entry in (setup, test):
+            self.assertIsInstance(entry["seconds"], float)
+            self.assertGreaterEqual(entry["seconds"], 0.0)
+
+    def test_a_failed_phase_keeps_its_duration(self) -> None:
+        self.makefile(check="@exit 3")
+        with redirect_stdout(io.StringIO()), self.assertRaises(runner.PhaseError):
+            runner.run_phase("check", ["make", "check"], self.dir)
+        [entry] = self.phases()
+        self.assertEqual("check", entry["phase"])
+
+    def test_an_overrun_phase_records_its_budget_as_exceeded(self) -> None:
+        self.makefile(test="@sleep 5")
+        with (
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(runner.PhaseBudgetExceeded),
+        ):
+            runner.run_phase("test", ["make", "test"], self.dir, budget=1)
+        [entry] = self.phases()
+        self.assertEqual((1, True), (entry["budget_seconds"], entry["exceeded"]))
+        self.assertGreaterEqual(entry["seconds"], 1.0)
+
+    def test_a_new_verification_starts_with_no_durations(self) -> None:
+        self.makefile(setup="@true")
+        with redirect_stdout(io.StringIO()):
+            runner.run_phase("setup", ["make", "setup"], self.dir)
+        self.assertTrue(self.record.is_file())
+        runner.PHASE_DURATIONS.reset()
+        self.assertFalse(self.record.exists())
+        self.assertEqual([], runner.PHASE_DURATIONS.phases)
+
+    def test_the_record_is_never_inside_the_receipts_report(self) -> None:
+        self.makefile(setup="@true")
+        with redirect_stdout(io.StringIO()):
+            runner.run_phase("setup", ["make", "setup"], self.dir)
+        report = self.temp / runner.ANALYZE_REPORT_DIR
+        self.assertNotEqual(report, self.record.parent)
+        self.assertFalse((report / runner.PHASE_DURATIONS_FILE).exists())
+
+    def test_without_a_runner_temp_nothing_is_written(self) -> None:
+        self.makefile(setup="@true")
+        with (
+            unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": ""}),
+            redirect_stdout(io.StringIO()),
+        ):
+            runner.run_phase("setup", ["make", "setup"], self.dir)
+        self.assertFalse(self.record.exists())
 
 
 if __name__ == "__main__":

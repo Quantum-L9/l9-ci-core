@@ -166,7 +166,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual("CodeQL", codeql["name"])
         self.assertEqual({"contents": "read"}, codeql["permissions"])
         self.assertNotIn("needs", codeql)
-        self.assertEqual(jobs["gitleaks"]["if"], codeql["if"])
+        self.assertEqual(jobs["scanners"]["if"], codeql["if"])
         self.assertNotIn("codeql", str(jobs["analyze"].get("needs", "")))
         checkout = codeql["steps"][0]
         self.assertIs(False, checkout["with"]["persist-credentials"])

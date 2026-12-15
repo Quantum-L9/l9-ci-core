@@ -23,7 +23,12 @@ SHA = "34e114876b0b11c390a56381ad16ebd13914f8d5"
 
 
 def step(job: str, identifier: str) -> dict[str, Any]:
-    steps = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    # P0 C.3: no-bytecode and sha-pins are scanners of the one `scanners` job;
+    # `job` names the scanner, and its step is found by id there.
+    del job
+    steps = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]["scanners"][
+        "steps"
+    ]
     [found] = [s for s in steps if s.get("id") == identifier]
     return found
 
@@ -94,14 +99,18 @@ def run_check(
 
 
 class WiringTests(unittest.TestCase):
-    def test_two_read_only_checks_beside_the_others(self) -> None:
+    def test_two_always_applicable_scanners_of_the_scanners_job(self) -> None:
+        # P0 C.3: each runs in "Scanners (central Core)" whatever an earlier
+        # scanner concluded; neither has a job of its own.
         jobs = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]
-        for job in ("no-bytecode", "sha-pins"):
+        self.assertEqual({"contents": "read"}, jobs["scanners"]["permissions"])
+        for job, identifier in (
+            ("no-bytecode", "no_bytecode"),
+            ("sha-pins", "sha_pins"),
+        ):
             with self.subTest(job=job):
-                self.assertEqual(job, jobs[job]["name"])
-                self.assertEqual({"contents": "read"}, jobs[job]["permissions"])
-                self.assertNotIn("needs", jobs[job])
-                self.assertEqual(jobs["gitleaks"]["if"], jobs[job]["if"])
+                self.assertNotIn(job, jobs)
+                self.assertEqual("${{ !cancelled() }}", step(job, identifier)["if"])
 
 
 class BytecodeTests(unittest.TestCase):

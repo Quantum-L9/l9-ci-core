@@ -44,7 +44,28 @@ class AnalyzeReceiptWorkflowTests(unittest.TestCase):
         self.assertEqual("receipt_upload", self.upload.get("id"))
         self.assertEqual("Confirm the Analyze receipt artifact", self.confirm["name"])
         uploads = [s for s in self.steps if "upload-artifact" in str(s.get("uses", ""))]
-        self.assertEqual([self.upload], uploads)
+        # The receipt, and the phase durations beside it (CICV-M62 A-1).
+        self.assertEqual(["durations_upload", "receipt_upload"],
+                         [s.get("id") for s in uploads])  # fmt: skip
+        self.assertEqual(self.upload, uploads[-1])
+
+    def test_the_durations_artifact_sits_beside_the_receipt(self) -> None:
+        durations = next(s for s in self.steps if s.get("id") == "durations_upload")
+        self.assertIs(durations, self.steps[-4])
+        self.assertEqual("always()", str(durations["if"]))
+        self.assertEqual(self.upload["uses"], durations["uses"])
+        settings = durations["with"]
+        self.assertEqual(
+            "l9-core-phase-durations-${{ github.run_id }}-${{ github.run_attempt }}-"
+            "${{ steps.runtime.outputs.matrix-id }}",
+            settings["name"],
+        )
+        self.assertEqual("${{ runner.temp }}/l9-phase-durations/", settings["path"])
+        # Telemetry, never a gate: a run without durations still gets its receipt.
+        self.assertEqual("ignore", settings["if-no-files-found"])
+        self.assertNotEqual(
+            settings["path"], self.upload["with"]["path"], "never inside the receipt"
+        )
 
     def test_both_always_run_and_fail_closed(self) -> None:
         for step in (self.write, self.upload, self.confirm):

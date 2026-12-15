@@ -7,10 +7,19 @@ from Core `main` by the GitHub organization ruleset. An exact Core release
 remains an immutable `vMAJOR.MINOR.PATCH` audit anchor.
 
 The tag has one narrowly bounded integration use in addition to
-`install-consumer-ci@v2`: the `Quantum-L9/l9-cognitive-runtime`
-`.github/workflows/release-staging.yml` workflow may reference
-`analyze-semgrep.yml` and `container-release` at `@v2`. No other repository,
-workflow, or Core surface is authorized by this channel.
+`install-consumer-ci@v2`: the release workflows named below may reference
+`analyze-semgrep.yml` and `container-release`. No other repository, workflow,
+or Core surface is authorized by this channel.
+
+| Repository | Workflow |
+|---|---|
+| `Quantum-L9/l9-cognitive-runtime` | `.github/workflows/release-staging.yml` |
+| `Quantum-L9/l9-state` | `.github/workflows/l9-release.yml` |
+| `Quantum-L9/l9-graphiti-memory` | `.github/workflows/release-container.yml` |
+| `Quantum-L9/Constellation.Gate` | `.github/workflows/l9-release.yml` |
+
+The last three already bound both surfaces when they were recorded here
+(CICV-M131); recording them changed no pin and no consumer repository.
 
 ## Required sequence
 

@@ -64,6 +64,111 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
 | A5 | CICV-A | VERIFIED_SATISFIED | b47e057d0dca321792eadc397729e09854246f16 | no change | — | feedback: failed sink 49089340838 → core-nightly-feedback run 49090148910, 20 events published, 0 failed (handed to B3); pin propagation is manual by design (`tools/advance_core_action_pins.py`) | — | run 49090148910 | n/a | — | CORE_ACTIONS_PIN advance (next post-witness change) |
 | F4 (CodeQL changed-line attribution) | CICV-A | VERIFIED_SATISFIED (option b, CTO ANSWER CICV-M4) | a74d65624f6c35fd949bb138e0c076cfc9b2abeb | no change | — | org-ci.yml `codeql_verdict` region-overlap rule kept | — | — | — | — | known false positive (Assurance #73: cache-poisoning at cross-repo-sdk.yml L138 vs change [142,221]); option (c), start line or overlap absent at base, needs base analysis |
 
+## A-a derived test roots (CICV-M34)
+
+Each root is derived independently from the repository's own tree at the main
+head named (read-only checkout, 2026-12-14), never from a run's observed
+collection: the pytest `testpaths` of the configuration pytest reads at the
+rootdir the `test` phase runs from, prefixed by that rootdir, cross-checked
+against the make `repo-test` recipe and where test files are tracked. Each new
+entry is `mode: off` (classification stays full) and carries l9-state's
+`docs_allowlist` and advisory `audit_intensity` verbatim, because every shipped
+entry declares them (`tests/workflows/test_pr_class.py` AuditIntensity tests,
+which also prove the key inert for every reader).
+
+| Repository | Main SHA | Root | Configuration (file:line) | Test recipe (file:line) | Notes |
+|---|---|---|---|---|---|
+| Cognitive.Engine.Graphs | bd6c2b379c5f40a0a6d0d88e0555bebfbca6d740 | `tests/**` | `pytest.ini:8` `testpaths = tests` | `Repo.mk:119-120` `pytest tests/ -m unit` | The recipe selects `-m unit`; tests under the root it does not select show as missing (a marker never narrows the expected set). `tools/auditors/` holds a test file outside `testpaths`, so outside the root. |
+| Constellation.Gate | 1f96144df8fc7ead9bd758b1116f623c6b0a2574 | `constellation-gate/tests/**` | `constellation-gate/pyproject.toml:70` `testpaths = ["tests"]` | `Repo.mk:36-37` `cd $(GATE_DIR) && pytest -q` | The rootdir is `constellation-gate/`; no pytest configuration at the repository root. |
+| Enrichment.Inference.Engine | bf904a5a840f2cf6eb3963a9ad7e84796b35b1ff | `tests/**` | `pytest.ini:3` `testpaths = tests` (pytest.ini is read first; `pyproject.toml:160` agrees) | `Repo.mk:225` | — |
+| Gate_SDK | 398e3f094beff2ba565cea49a87aec8b5f7711ef | `tests/**` | `pyproject.toml:58` | `Repo.mk:92-93` `pytest -q --tb=short` | — |
+| l9-assurance | a4b5555199d91ea35f1403cb861ec3bb6759b294 | `tests/**` | `pyproject.toml:41` | `Repo.mk:50-51` | — |
+| l9-ci-debt-intelligence | adffdabf9394775e71f6ddd040c6ef15cb4ed481 | `tests/**` | `pyproject.toml:33` | `Repo.mk:46-47` | — |
+| l9-ci-debt-lsp | 270353a58fd1dfa4548535dd82ff1fb0fea18bb6 | `tests/**` | `pyproject.toml:62` | `Repo.mk:38-39` | `docs/qualification/` holds a test file outside `testpaths`. |
+| l9-ci-debt-resolver | fb7cf9b26e136c2b54d5d67049e986c4436cdf64 | `tests/**` | `pyproject.toml:35` | `Repo.mk:37-38` | — |
+| l9-ci-sdk | 03f4e6482ac08fbc384620fd0c7fa84406917c83 | `tests/**` | `pyproject.toml:36` | `Repo.mk:93-94` | `memory-bank/WIP-L9-SDK/` holds test files outside `testpaths`. |
+| l9-conformance | 58215d23bd9f1fcfba8cdd0a445e8709d809b2aa | `tests/**` | `pyproject.toml:40` | `Repo.mk:14`, `:61` `pytest tests` | `testdata/compiled-closures/` test files are fixtures, outside `testpaths`. |
+| l9-constellation-ingest | a150effa0030421b1a8ed23ca429e2b3d75c9ff6 | `tests/**` | `pyproject.toml:45` | `Repo.mk:39-40` `pytest -q tests/` | — |
+| l9-constellation-topology | 8042e7db4ae2cc34d47a30a957a447f1e648799f | `tests/**` | `pyproject.toml:53` | `Repo.mk:239` → `:38` | — |
+| l9-deploy | ffff24128d244856de6754cbb2d144d272b81ca5 | `tests/**` | `pyproject.toml:65` | `Repo.mk:61-62` | — |
+| l9-graphiti-memory | ca7cf168b3f8b8ba3ad0c3b2fae10cb20971bb69 | `tests/**` | `pyproject.toml:148` | `Repo.mk:132-133` | `skill/` and `tools/phase6/` hold test files outside `testpaths`. |
+| l9-harness | e818eed6012e08068a8735cdcdbad012524c59b6 | `tests/**` | `pyproject.toml:33` | `Repo.mk:41-42` | — |
+| l9-node-template | 3a03fb1315d8323405fa43937b35fe088297cc6a | `tests/**` | `pyproject.toml:67` | `Repo.mk:56` → `:51` `pytest tests/` | — |
+| l9-observability-core | 06b660622e7cb3942a2b68d799a4525f8449412a | `tests/**` | `pyproject.toml:61` | `Repo.mk:54-55` | — |
+| l9-pr-repair | 980089095e4b1fb2856279777e077f46ff25f0a8 | `tests/**` | `pyproject.toml:40` | `Repo.mk:81-83` | — |
+| l9-repo-template | 13ad0e40e240367a238e824fca743bbd13c5fde8 | `tests/**` | `pyproject.toml:53` | `Repo.mk:70-71` | — |
+| l9-semantic-compiler-engine | 4909a67c60849a25d9184a1c18e26a2ae084f103 | `tests/**` | `pyproject.toml:26` | `Repo.mk:242-243` `pytest -q tests` | — |
+
+Not declared:
+
+- **l9-meta-injector** (3d12f3550528e0aff1013dbc16b8f1db0fc555d9): no pytest
+  configuration and no Python test file is tracked; `Repo.mk:105-106`
+  `repo-test` runs `npm run validate` (Vitest). The receipt's completeness is
+  pytest-based, so no root is derivable. Recorded for the master; no root is
+  guessed.
+- **Out of scope (M34):** l9-cognitive-runtime, Website-Bot, SEO-Bot.
+  Website-Bot and SEO-Bot are further a scope exclusion by operator ruling
+  (CICV-M51): neither repository is read or written, read-only included.
+- **Quantum-Website-Cursor:** no `.l9/repo-workflow.json` and no test suite;
+  its receipt fails on the contract, not on roots (decision packet
+  CICV-D2-QWC-1).
+
+### C1 gap table: repositories #585 did not declare (CICV-M42)
+
+Count: in run 49263986485, 24 of 28 receipts named no declared roots (28
+legs, less .github, Cursor-Governance and l9-state, which declare roots, and
+Quantum-Website-Cursor, which fails on its contract). #585 declared 20; these
+four are the rest. The residual below said 23; 24 is the count of receipts
+whose completeness reads "no declared test roots".
+
+Evidence is Core's own Analyze receipt of each leg, run 49263986485 attempt 1
+(artifact id given). l9-meta-injector's tree was also read at its head; the
+three repositories M34 places out of scope were not read, only their receipts.
+Each receipt keeps its own outcome: `fail`, `incomplete`, `cancelled` and
+`unknown` are not merged.
+
+| Repository | Main SHA (receipt) | Receipt (artifact) | Verdict | Test phase as the receipt records it | Exact gap | What would close it |
+|---|---|---|---|---|---|---|
+| l9-meta-injector | 3d12f3550528e0aff1013dbc16b8f1db0fc555d9 | 16738673444 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **Non-Python runner.** `repo-test` runs `npm run validate` (Vitest, `Repo.mk:105-106`); no pytest configuration or Python test file is tracked. The receipt measures completeness and counts only from pytest/unittest sessions, so no declared root could be honoured. | A receipt runner contract for a non-pytest suite (a Vitest report the receipt can read), a contract change for the master. Not a test root. |
+| l9-cognitive-runtime | 47ff4312a7c442c658c0fbc6e5419be2cdf7b1d0 | 16739302121 | `incomplete` (job success; `tests_passed` satisfied) | `test` passed; counts known: 495 collected, 495 executed, 0 failed | **No declared root only.** It runs pytest and the receipt read its sessions; completeness is `unknown` solely because Core declares no `test_roots` for it. | **Scope exclusion (CTO ruling, CICV-M111).** Not read or written here; its gap is recorded as excluded, not closed, and its receipt stays `incomplete`. Were it brought into scope, a derived root in `.l9/pr-classes.json` would close it. |
+| SEO-Bot | bce953fbdfc752577be5d82c5750139dd6de6443 | 16739817372 | `incomplete` (job success) | `test` passed; counts `unknown`: no pytest or unittest session seen | **No pytest session recorded.** Its `test` phase passes but ran no session the report plugin saw (another runner, or no tests). Which one is not established: the repository was not read (M34 out of scope). | **Scope exclusion (operator ruling, CICV-M51).** The repository is not read or written, read-only included, so its gap is recorded as excluded, not closed, and its receipt stays `incomplete`. Were it brought into scope, the closing change would be either a non-pytest runner contract (as l9-meta-injector) or the execution contract's missing "no test suite" declaration (as Quantum-Website-Cursor, CICV-D2-QWC-1). |
+| Website-Bot | 6bfb141be5869069d8d8dc231d7e0ce51c4d363f | 16739563009 | `fail` (job failure, `failure_kind: command`; `tests_passed` unsatisfied) | `test` failed; counts `unknown`: no pytest or unittest session seen | **A failing test command, and no pytest session recorded.** The `fail` is the leg's own command failure, independent of roots; completeness is additionally `unknown` (no roots, no session). | **Scope exclusion (operator ruling, CICV-M51).** The repository is not read or written, read-only included, so neither its command failure (consumer-owned) nor its missing session is pursued here; the gap is recorded as excluded, not closed. Its `fail` stays `fail`, never merged into `incomplete`. |
+
+No Python test root is invented for any of the four, and none is required to
+reach a pass: l9-meta-injector, SEO-Bot and Website-Bot have no pytest session
+for a root to measure. SEO-Bot and Website-Bot are excluded from scope
+(CICV-M51), so their two rows close nothing; they record what the receipts
+show and why it is not pursued.
+
+### Full-suite run 49517522402 (2026-12-15): the three legs without roots (CICV-M111)
+
+The night's full suite left three legs with no declared `test_roots`. Each
+row is Core's own Analyze receipt of that leg, run 49517522402 attempt 1
+(artifact id given), at Core `d9f453bc`; outcomes are not merged.
+
+| Repository | Main SHA (receipt) | Receipt (artifact) | Receipt says | Disposition |
+|---|---|---|---|---|
+| l9-meta-injector | 8d8ebf949208f3c30c7cb7adfdc41fb9b768cb39 | 16868640289 | completeness `unknown` (no declared roots); `tests_passed` `unknown`: "the test phase passed but its counts are unknown" | **In scope; no root is derivable, so none is declared.** Re-read at this SHA: `vitest.config.ts` includes only `tests/**/*.test.ts`; `Repo.mk:105-106` `repo-test` runs `npm run validate`; no pytest configuration and no Python test file is tracked (its 46 `.py` files are campaign evidence probes under `docs/`). Core derives expected tests only from `test_*.py` and `*_test.py` (`tools/expected_tests.py:64`) and counts only pytest and unittest sessions, so a declared root would derive zero tests and its counts would stay `unknown`: it could not reach `pass`, only look as if a gap were closed. The closing change is unchanged from the C1 table above: a receipt runner contract for a non-pytest suite, a contract change for the master. |
+| l9-cognitive-runtime | 47ff4312a7c442c658c0fbc6e5419be2cdf7b1d0 | 16866253780 | completeness `unknown` (no declared roots); `tests_passed` satisfied | **Scope exclusion (CTO ruling, CICV-M111).** Not read or written; recorded, not closed. |
+| SEO-Bot | (receipt not opened) | 16868320005 | not opened | **Scope exclusion (operator ruling, CICV-M51).** Not read, read-only included; its receipt is listed by artifact id only. |
+
+## WP4a-1 finding dispositions (CICV-M46, M56)
+
+The four review findings DF-1..DF-4 and their reviewed dispositions. A
+disposition is one of `resolved`, `accepted` or `not-applicable`, each with
+its evidence; a finding with no disposition stays open, and no finding is
+recorded as suppressed. The machine ledger,
+`.github/actions/resolve-governance/finding-waivers.yaml` (the SDK #198 shape,
+l9-ci-sdk cfc696be), cannot hold non-scanner findings without a contract
+change, so this table is the faithful record until such a change is admitted.
+
+| Finding | Repository | Defect | Disposition | Evidence (PR, merge SHA) | Open residual |
+|---|---|---|---|---|---|
+| DF-1 | Quantum-L9/l9-ci-core | `validate-bundle/validate.py` passed `L9_MINIMUM_SDK_VERSION` to the SDK command line unvalidated. | `resolved` | #590, merge 8ceffd9601135e80dde518c02b8c36c612883928: strict SemVer check before argv is built; malformed values exit 2 (`tests/invocation/test_validate_bundle.py`). | none |
+| DF-2 | Quantum-L9/l9-ci-core | `run-repository-verification/run.py` matched the base SHA with `match`, so `<sha>\n` passed as a full SHA. | `resolved` | #589, merge 4c40e4094c4545775efb8f29db2c07f249f7d73a: every full-SHA check uses `fullmatch`; `<sha>\n` is in the malformed-base matrix (`tests/actions/test_repository_verification_test_scope.py`). | none |
+| DF-3 | Quantum-L9/Cognitive.Engine.Graphs | Review finding closed by an allow-list (see CEG #642). | `resolved` | CEG #642's fullmatch allow-list, cited at bd6c2b379c5f40a0a6d0d88e0555bebfbca6d740. | ggshield obfuscation: UNKNOWN (not established either way; not accepted). |
+| DF-4 | Quantum-L9/l9-graphiti-memory | Injection base, plus two residuals. | `resolved` (injection base only) | The existing allow-lists in l9-graphiti-memory. | OPEN, owned by Memory, no disposition: the trailing-newline `.match`, and the raw `docker ps --no-trunc` in the artifact. Neither is accepted or suppressed. |
+
 ## Residuals
 
 - **Declared test roots (Core-owned data gap).** Completeness compares the
@@ -71,7 +176,14 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
   Core's `.l9/pr-classes.json`. At b47e057 only Quantum-L9/.github,
   Quantum-L9/Cursor-Governance, Quantum-L9/l9-ci-core and Quantum-L9/l9-state
   declare roots, and l9-ci-core runs no full-suite leg. So 23 of 28 nightly
-  receipts are `incomplete` for want of declared roots.
+  receipts are `incomplete` for want of declared roots (corrected: 24 receipts
+  name no declared roots, one of them, Website-Bot, a `fail`; see the C1 gap
+  table). CICV-M34 A-a declares 20 of them (table above); l9-meta-injector has
+  no derivable pytest root, and three are out of scope.
+- **Cross-run join (CICV-M33).** Option (a), joining a receipt and an
+  observation from different runs by exact repository, revision and attempt,
+  is parked. Revisit only if the same-run join (#584) leaves a comparison gap
+  that it would close; first witness 2026-12-15 10:13 UTC.
 - **Cursor-Governance multi-rootdir completeness.** Its roots are declared,
   but its receipt is `incomplete` for a different reason: its test phase runs
   pytest sessions from two rootdirs (`consumer` and
@@ -96,3 +208,99 @@ Statuses: `VERIFIED_SATISFIED`, `FIXED_AND_QUALIFIED`, `MERGED_PENDING_HOSTED`,
   cancellation is observed only on a hosted run; the receipt then reads
   `cancelled`. Not changed here: a tighter step timeout would change the
   leg's failure behaviour.
+
+## Routing: full suite 49517522402 completeness and consistency (CICV-M116, M119)
+
+Evidence is read-only: each leg's Analyze receipt artifact (`expected-tests.json`,
+`pytest-sessions-test.jsonl`), the `l9-full-suite-shadow-49517522402-1` summary,
+Core's own job logs, and each consumer's config at the tested revision. Nothing
+was dispatched or re-run.
+
+### Why expected tests were not collected (M116)
+
+| Leg | Not collected | Cause | Disposition | Owner | Next step |
+|---|---|---|---|---|---|
+| Cursor-Governance | 58 | The controller suite runs each `scripts/tests/test_*.py` as `python -B <file>` (`unittest.main`). Core's unittest hook armed only for `-m unittest`, so tests that ran and passed (job 152448214067) were never recorded. | Core runner defect, fixed in #613 | Core | Merge #613, then a section 16 pin advance; the next full suite after that is the witness |
+| Cursor-Governance | 837 | `environment/program-execution/**` (compiler, core/tests, adapters, integrations, mission, peer_execution/tests, campaigns) and `environment/agents/generated-data` instantiation and integration tests: no CG suite runs them (root `conftest.py` `collect_ignore`, PE eviction target; the wave3 runner covers other directories) | Consumer owner item | Cursor-Governance | Own each directory in a `python-contract.json` suite, or retire it |
+| Cursor-Governance | 52 | Skill `scripts/self_test.py` files: CG declares them non-pytest (run by `run_skill_self_tests.py`), but `*_test.py` matches Core's CG roots | Open (CTO question M116-2) | CTO | Decide between narrowing CG's Core `test_roots` and an owner item for CG |
+| Cursor-Governance | 58 | Tests under `_archived/`, which CG's `norecursedirs` skips and Core's `**/test_*.py` root includes | Open (CTO question M116-2) | CTO | As above |
+| Cognitive.Engine.Graphs | 579 | The consumer's test target runs `pytest -m unit`; 667 integration and performance tests (Neo4j testcontainer) are deselected | Consumer owner item | CEG | Run the integration set in a phase Core records, or keep it out of the full suite by declaration |
+| l9-graphiti-memory | 24 | `tests/qualification/` modules call `importorskip("graphiti_core")` / `importorskip("neo4j")` at import (uv group `qualification`, live Neo4j) | Consumer by design; Core does not record module-level skips | graphiti (by design); Core accounting is CTO question M116-1 | Await the CTO's answer on recording skipped modules |
+| l9-assurance | 19 | Three `tests/cross_repo` modules skip at import without the `l9_ci` SDK (`L9_CROSS_REPO_SDK_REQUIRED` makes it a failure in their own job) | As above | l9-assurance (by design); CTO question M116-1 | As above |
+| Constellation.Gate | 18 | The seam conftest deselects the other `L9_SEAM_CONFIGURATION`'s tests; the two configurations are separate runs | Consumer by design | Constellation.Gate | None for Core |
+| Enrichment.Inference.Engine | 8 | `tests/e2e` and `gate_loop` use `collect_ignore_glob` unless `EIE_E2E=1` (live Gate) | Consumer environment gate | EIE | None for Core |
+
+`test_roots` were not narrowed for graphiti, assurance, Gate or EIE. Roots are
+include-only globs, so excluding one directory means listing all of its
+siblings, and a new test directory would then fall outside the expected set
+without anyone noticing. That hides unrun tests instead of accounting for them.
+
+### CEG deep slot (M119.1)
+
+Core's `org-nightly-dispatch.yml` runs at 07:17 UTC (it started 07:22-07:34 on
+2026-12-10..15). `tools/nightly_apply.py` dispatches CEG's `deep-plan.yml` only
+when CEG's default branch was pushed in the 24 hours before evaluation or
+changed since its last successful deep run. Otherwise it records CEG as
+`SKIPPED_INACTIVE` (`outside_window`), as `docs/nightly-deep-consumer-contract.md`
+line 32 states. CEG's `nightly.yml` `Deep slot` job runs at 09:41 UTC and
+fails with `NO_APPLY` when no `deep apply <today> ceg-deep/v1` run exists. It
+assumes an apply every day.
+
+| Core evaluation (UTC) | CEG verdict | expected_sha |
+|---|---|---|
+| 2026-12-10 07:26:02 | DISPATCHED (code_push) | c01fd557 |
+| 2026-12-11 07:24:55 | DISPATCHED (code_push) | b70d1461 |
+| 2026-12-12 07:22:50 | DISPATCHED (code_push) | bd6c2b37 |
+| 2026-12-13 07:23:05 | SKIPPED_INACTIVE (outside_window) | none |
+| 2026-12-14 07:34:41 | SKIPPED_INACTIVE (outside_window) | none |
+| 2026-12-15 07:25:47 | SKIPPED_INACTIVE (outside_window) | none |
+
+CEG's main has stayed at bd6c2b37, pushed 2026-12-11 08:10Z, so from
+2026-12-13 onward every 09:41 watchdog finds no apply for its slot. The clock
+times agree: an apply lands about 07:30, and CEG's 90-minute job finishes
+before 09:41. The mismatch is semantic: Core dispatches on change, while CEG
+demands a run every day. Core's side conforms to the consumer contract, so
+Core is unchanged.
+
+**Owner item (CEG, `.github/workflows/nightly.yml`, job `deep-slot`,
+`decide`).** When no `deep apply <slot> ceg-deep/v1` run exists for today, pass
+with code `UNCHANGED_SINCE_SUCCESS` if the default branch's newest commit
+pushed before 07:17 UTC today is the `expected_sha` of a successful
+`deep apply` run, the same rule Core's apply uses. Otherwise keep `NO_APPLY`.
+A push after 07:17 UTC belongs to the next day's slot and must not fail
+today's watchdog.
+
+### Core receipts vs Assurance controls (M119.2)
+
+The shadow summary for run 49517522402 has 18 agreements, 0 disagreements and
+10 `inconclusive-evidence`. All ten are `L9.CI.TESTS` `indeterminate`
+(`CONTROL_EVIDENCE_ERROR`), because the projected l9.tests observation carries
+`status: error`:
+
+- nine come from a Core receipt `incomplete`: the six legs above plus
+  l9-cognitive-runtime, l9-meta-injector and SEO-Bot, which are scope
+  exclusions;
+- one, Quantum-Website-Cursor, comes from a Core receipt `fail` with
+  `failure_kind: contract` and no phase record. A contract failure is not a
+  test result, so Assurance holding L9.CI.TESTS undecided is the independent
+  reading, not a disagreement.
+
+There is no false positive and no defect to clear. Assurance still does not
+read Core's verdicts. Each subject resolves when the M116 causes above
+resolve.
+
+### Quantum-Website-Cursor (M119.3)
+
+QWC fails Core's repository verification as `contract`. Run 49517522402 job
+152448214184 logged "required mode and .l9/repo-workflow.json absent". The
+repository declares no execution contract: no `.l9/repo-workflow.json` (V2),
+no `make-v1` `Makefile` facade and no `.l9/core-stamp.json`
+(docs/ACTIVATION.md). So Core runs no phase and writes no phase record, and
+its receipt can only say `fail` with no phases. Core needs the V2 contract,
+which yields a phase record for each of `setup`, `validate`, `check` and
+`test`. If QWC truly has no test suite, Core needs the execution contract to
+let it say so, which it cannot today (decision packet CICV-D2-QWC-1). Then the
+receipt reads a recorded empty test phase, not an absent one. Adopting the
+contract belongs to QWC's owners, through lane D (QWC#24, parked). The "no test
+suite" declaration is a change to Core's execution contract, so it goes to the
+CTO as a contract decision. Core builds nothing until one of them lands.

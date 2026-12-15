@@ -80,3 +80,8 @@ The two workflow copies (`.github`, `l9-ci-sdk`) become redundant once
 GitHub → Quantum-L9 → Settings → Rules → Rulesets → `l9-canonical-ci-required`
 (21895545) → "Require status checks to pass" → Add checks → `actionlint` →
 Save changes, once the check has reported on a governed repository.
+
+Amended 2026-12-15 (P0 C.3, CICV-M68): actionlint is a scanner of org-ci.yml's
+`scanners` job, no longer a job of its own, so `actionlint` no longer reports
+and must not be added as a required context; see
+[`security-checks.md`](security-checks.md).

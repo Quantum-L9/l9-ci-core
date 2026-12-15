@@ -4,9 +4,21 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+#: The minimum SDK version the compatibility check accepts: major.minor.patch,
+#: an optional pre-release and build (SemVer 2.0.0), ASCII only. It is a subset
+#: of what the SDK's own parser takes (l9_ci/contracts/version.py
+#: SemanticVersion.parse), so anything passed reaches its check, and nothing
+#: else reaches argv: no option, whitespace, newline or sign (D-f DF-1).
+_IDENT = r"[0-9A-Za-z-]+"
+MINIMUM_SDK_VERSION = re.compile(
+    rf"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    rf"(-{_IDENT}(\.{_IDENT})*)?(\+{_IDENT}(\.{_IDENT})*)?"
+)
 
 
 class ValidationError(RuntimeError):
@@ -47,6 +59,17 @@ def validate_bundle(value: str) -> Path:
     return bundle
 
 
+def validate_minimum(value: str) -> str:
+    """``value`` when empty (no minimum, the flag is omitted) or a version in
+    the grammar; anything else never reaches argv."""
+
+    if value and not MINIMUM_SDK_VERSION.fullmatch(value):
+        raise ValidationError(
+            f"L9_MINIMUM_SDK_VERSION is not a version (major.minor.patch): {value!r}"
+        )
+    return value
+
+
 def commands(executable: Path, bundle: Path, minimum: str) -> list[list[str]]:
     result = [
         [str(executable), "bundle", "validate", str(bundle)],
@@ -64,7 +87,7 @@ def main() -> int:
         argv = commands(
             executable,
             bundle,
-            os.environ.get("L9_MINIMUM_SDK_VERSION", "").strip(),
+            validate_minimum(os.environ.get("L9_MINIMUM_SDK_VERSION", "").strip()),
         )
     except ValidationError as error:
         print(f"validate-bundle: {error}", file=sys.stderr)

@@ -17,7 +17,7 @@ REGISTRY_FIXTURE = (
 WORKFLOW = ROOT / ".github" / "workflows" / "org-ci.yml"
 ACTION = ROOT / ".github" / "actions" / "run-repository-verification" / "action.yml"
 RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
-PIN = "b47e057d0dca321792eadc397729e09854246f16"
+PIN = "56575065666b833890b1a0930e910fd9cc36ab20"
 # The mocked V1 tests below only need the classifier to route to the V1
 # runtime; the bounded V1 executor is covered end to end by
 # tests/repo_execution/test_legacy_v1.py.
@@ -107,6 +107,10 @@ class OrgRepositoryVerificationTests(unittest.TestCase):
                 # L9_REPOSITORY_IDENTITY=Quantum-L9/l9-ci-core, which the
                 # bundled policy enrols in required mode (AGENTS.md §16).
                 "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
+                # Not a change under review: CI's own pull_request event must
+                # not reach the contract-removal check (P0 C.1 G1).
+                "GITHUB_EVENT_NAME": "",
+                "L9_VERIFICATION_EVENT": "",
             }
             with unittest.mock.patch.dict(os.environ, env, clear=False):
                 self.assertEqual(0, runner.main())

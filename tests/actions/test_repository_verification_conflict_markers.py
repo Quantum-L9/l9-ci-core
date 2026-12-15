@@ -154,6 +154,10 @@ class VerificationOutcomeTests(unittest.TestCase):
                 "L9_REPOSITORY_WORKSPACE": tmp,
                 "GITHUB_OUTPUT": output.name,
                 "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
+                # The tree is no change under review: CI's own pull_request
+                # event must not reach the contract-removal check (P0 C.1 G1).
+                "GITHUB_EVENT_NAME": "",
+                "L9_VERIFICATION_EVENT": "",
             }
             with (
                 unittest.mock.patch.dict(os.environ, env, clear=False),

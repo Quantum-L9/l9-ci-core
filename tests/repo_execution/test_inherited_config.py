@@ -12,6 +12,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -403,7 +404,13 @@ class CliAndBridgeTests(InheritedConfigCase):
         def fake_run(argv: list[str], **_: object) -> None:
             seen.append((self.root / "ruff.toml").is_file())
 
-        with unittest.mock.patch.object(bridge.subprocess, "run", fake_run):
+        # A consumer outside PR-TEST-SCOPE: this test is about materialization,
+        # and must not inherit the runner's own identity (Core is enrolled).
+        consumer = {"L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer"}
+        with (
+            unittest.mock.patch.dict(os.environ, consumer),
+            unittest.mock.patch.object(bridge.subprocess, "run", fake_run),
+        ):
             with contextlib.redirect_stdout(io.StringIO()):
                 bridge.run_v2(self.root)
         self.assertEqual([True, True, True, True], seen)

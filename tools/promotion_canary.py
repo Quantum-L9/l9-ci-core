@@ -248,9 +248,13 @@ name: Promotion canary (Core)
 # (Core)` check, failing or skipped. Every other `edited` event, a base
 # retarget included, is judged in full: the merge commit, and with it the
 # plan, changed.
+# merge_group (P0 C.2): a merge to Core main is production, so the queue's
+# merged result is what is qualified. The plan diffs a merge group from its
+# base_sha (every queued change together), never from the group head's parent.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
@@ -284,6 +288,7 @@ jobs:
         name: Plan the canary legs
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+          L9_CANARY_BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
           L9_CANARY_TOKEN: ${{ github.token }}
           L9_CANARY_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |
@@ -505,8 +510,10 @@ VERDICT = """\
     # decides itself). It is the only gate: a leg is red exactly when its own
     # org-ci run is red, and the verdict judges that against the base pins. A
     # leg job that was cancelled or did not run when planned is incomplete
-    # and blocks. A superseded run's verdict fails; the newer run's verdict,
-    # which always follows, is the check that counts.
+    # and blocks. One exception (CICV-M128): on a pull request whose head has
+    # since moved, legs cancelled by the newer push's concurrency group are
+    # superseded, not failed; the newer run's verdict is the check that counts.
+    # The head is read over git (refs/pull/<n>/head), never guessed.
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -542,6 +549,11 @@ VERDICT = """\
           L9_CANARY_SCAN_RESULT: ${{ needs.scan.result }}
           L9_CANARY_SCANBASE_RESULT: ${{ needs.scanbase.result }}
           L9_CANARY_ADMITTED_RESULT: ${{ needs.admitted.result }}
+          L9_CANARY_EVENT: ${{ github.event_name }}
+          L9_CANARY_REPOSITORY: ${{ github.repository }}
+          L9_CANARY_PULL: ${{ github.event.pull_request.number }}
+          L9_CANARY_RUN_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          L9_CANARY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 -I tools/promotion_canary.py verdict
@@ -1555,25 +1567,47 @@ def _git(root: Path, *args: str) -> str:
     return result.stdout
 
 
-def changed_paths(root: Path) -> list[str]:
-    """Paths the checked-out change touches: ``HEAD`` against its first parent.
+#: The merge group's base, from the event payload (P0 C.2); empty otherwise.
+BASE_SHA_ENV = "L9_CANARY_BASE_SHA"
+FIRST_PARENT = "HEAD^1"
+
+
+def plan_base(environ: dict[str, str]) -> str:
+    """The revision the plan diffs and renders the base from.
 
     A pull request is checked out as GitHub's merge commit, whose first parent
-    is the base tip, so this is exactly what merging would change. No revision
-    is taken from outside: the command line is constant.
+    (``HEAD^1``) is the base tip. A merge group is checked out at the group's
+    head, whose first parent can be an earlier queued change, so its base is
+    the payload's ``merge_group.base_sha``: the target branch tip the group
+    was built on. Only a full commit SHA is accepted from the environment.
     """
-    out = _git(root, "diff", "--name-only", "HEAD^1", "HEAD", "--")
+    value = environ.get(BASE_SHA_ENV, "").strip()
+    if not value:
+        return FIRST_PARENT
+    if not COMMIT.fullmatch(value):
+        raise CanaryError(f"{BASE_SHA_ENV} is not a full commit SHA: {value!r}")
+    return value
+
+
+def changed_paths(root: Path, base: str = FIRST_PARENT) -> list[str]:
+    """Paths the checked-out change touches: ``HEAD`` against ``base``.
+
+    For a pull request ``base`` is the merge commit's first parent, so this is
+    exactly what merging would change; for a merge group it is the group's
+    base, so it is every queued change together (:func:`plan_base`).
+    """
+    out = _git(root, "diff", "--name-only", base, "HEAD", "--")
     return [line for line in out.splitlines() if line]
 
 
-def base_org_ci(root: Path) -> str:
-    """org-ci.yml as the base tip (``HEAD^1``) has it."""
-    return _git(root, "show", "HEAD^1:.github/workflows/org-ci.yml")
+def base_org_ci(root: Path, base: str = FIRST_PARENT) -> str:
+    """org-ci.yml as the base tip (:func:`plan_base`) has it."""
+    return _git(root, "show", f"{base}:.github/workflows/org-ci.yml")
 
 
-def base_scan(root: Path) -> str:
-    """The scan as the base tip (``HEAD^1``) has it (see ``scan_source``)."""
-    return scan_source(lambda path: _git(root, "show", f"HEAD^1:{path}"))
+def base_scan(root: Path, base: str = FIRST_PARENT) -> str:
+    """The scan as the base tip (:func:`plan_base`) has it (see ``scan_source``)."""
+    return scan_source(lambda path: _git(root, "show", f"{base}:{path}"))
 
 
 def touched(paths: Sequence[str], watched: Sequence[str]) -> list[str]:
@@ -1630,7 +1664,24 @@ def ls_remote(repository: str, branch: str, token: str, env: dict[str, str]) -> 
     ref with the same token and the same ``contents: read`` permission
     without drawing on that budget.
     """
-    ref = f"refs/heads/{branch}"
+    return _ls_remote_ref(
+        repository, f"refs/heads/{branch}", f"{repository}@{branch}", token, env
+    )
+
+
+def pull_head(repository: str, number: str, token: str, env: dict[str, str]) -> str:
+    """The commit a pull request's head names now (``refs/pull/<n>/head``), over git."""
+    if not number.isdigit():
+        raise CanaryError(f"{repository}: invalid pull request number {number!r}")
+    return _ls_remote_ref(
+        repository, f"refs/pull/{number}/head", f"{repository}#{number}", token, env
+    )
+
+
+def _ls_remote_ref(
+    repository: str, ref: str, label: str, token: str, env: dict[str, str]
+) -> str:
+    """The commit ``ref`` of ``repository`` names, read with ``git ls-remote``."""
     try:
         result = subprocess.run(
             [
@@ -1647,18 +1698,18 @@ def ls_remote(repository: str, branch: str, token: str, env: dict[str, str]) -> 
             timeout=120,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise CanaryError(f"cannot resolve {repository}@{branch}: {error}") from error
+        raise CanaryError(f"cannot resolve {label}: {error}") from error
     if result.returncode != 0:
-        detail = _redact((result.stderr or "").strip(), token) or "no such branch"
+        detail = _redact((result.stderr or "").strip(), token) or "no such ref"
         raise CanaryError(
-            f"cannot resolve {repository}@{branch}: git ls-remote exited "
+            f"cannot resolve {label}: git ls-remote exited "
             f"{result.returncode}: {detail}"
         )
     for line in result.stdout.splitlines():
         sha, _, name = line.partition("\t")
         if name == ref:
             return sha
-    raise CanaryError(f"cannot resolve {repository}@{branch}: {ref} is not listed")
+    raise CanaryError(f"cannot resolve {label}: {ref} is not listed")
 
 
 def resolve(entry: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
@@ -1699,8 +1750,9 @@ def _cmd_plan(args: argparse.Namespace) -> None:
     entries = load_declaration(args.root)
     org_ci = (args.root / ORG_CI).read_text(encoding="utf-8")
     scan = (args.root / SCAN).read_text(encoding="utf-8")
-    base = base_org_ci(args.root)
-    base_scan_text = base_scan(args.root)
+    revision = plan_base(dict(os.environ))
+    base = base_org_ci(args.root, revision)
+    base_scan_text = base_scan(args.root, revision)
     head_digest = steps_digest(org_ci, scan)
     base_digest = steps_digest(base, base_scan_text)
     differential = head_digest != base_digest
@@ -1719,7 +1771,11 @@ def _cmd_plan(args: argparse.Namespace) -> None:
         base, provider, base_scan_text
     )
     watched = [*STATIC_PATHS, *core_action_paths(org_ci + scan)]
-    reasons = ["dispatch"] if args.force else touched(changed_paths(args.root), watched)
+    reasons = (
+        ["dispatch"]
+        if args.force
+        else touched(changed_paths(args.root, revision), watched)
+    )
     outputs = {
         "applies": "false",
         "differential": "true" if differential else "false",
@@ -1919,22 +1975,64 @@ def _judge_admitted(
 LEG_JOB_RESULTS = ("success", "failure")
 
 
-def _leg_jobs_problem(env: dict[str, str]) -> str:
-    """Why the planned leg jobs cannot be judged, or "" when they can."""
+def _unfinished_sides(env: dict[str, str]) -> list[tuple[str, str]]:
+    """(side, result) of every planned leg job that did not conclude judgeably."""
     scan = env.get("L9_CANARY_SCAN") == "true"
     sides = ["head", SCAN_SIDE] if scan else ["head"]
     if env.get("L9_CANARY_DIFFERENTIAL") == "true":
         sides += ["base", SCAN_BASE_SIDE] if scan else ["base"]
     if env.get("L9_CANARY_ADMITTED", ""):
         sides.append("admitted")
-    for side in sides:
-        result = env.get(f"L9_CANARY_{side.upper()}_RESULT", "")
-        if result not in LEG_JOB_RESULTS:
-            return (
-                f"incomplete: the {side} legs concluded {result or 'nothing'}, "
-                "not a judged run"
-            )
-    return ""
+    results = (
+        (side, env.get(f"L9_CANARY_{side.upper()}_RESULT", "")) for side in sides
+    )
+    return [(side, result) for side, result in results if result not in LEG_JOB_RESULTS]
+
+
+def _leg_jobs_problem(env: dict[str, str]) -> str:
+    """Why the planned leg jobs cannot be judged, or "" when they can."""
+    unfinished = _unfinished_sides(env)
+    if not unfinished:
+        return ""
+    side, result = unfinished[0]
+    return (
+        f"incomplete: the {side} legs concluded {result or 'nothing'}, not a judged run"
+    )
+
+
+def superseded_candidate(env: dict[str, str]) -> bool:
+    """Whether this run could have been superseded: a pull request run whose
+    unfinished leg jobs all concluded ``cancelled``, the result a newer push's
+    concurrency group gives them. Only then is the pull request's head read."""
+    unfinished = _unfinished_sides(env)
+    return (
+        env.get("L9_CANARY_EVENT") == "pull_request"
+        and bool(unfinished)
+        and all(result == "cancelled" for _, result in unfinished)
+    )
+
+
+def _superseded(env: dict[str, str]) -> str:
+    """Why this run's cancelled legs were superseded (CICV-M128), or "".
+
+    Evidence, not a guess: the run's own pull request head
+    (``L9_CANARY_RUN_HEAD_SHA``) differs from the head the pull request names
+    now (``L9_CANARY_CURRENT_HEAD_SHA``, read over git). A leg cancelled by
+    timeout or by hand on the current head, any other unfinished result, or an
+    unreadable current head is not superseded and still fails.
+    """
+    if not superseded_candidate(env):
+        return ""
+    run_head = env.get("L9_CANARY_RUN_HEAD_SHA", "")
+    current = env.get("L9_CANARY_CURRENT_HEAD_SHA", "")
+    if not (SHA.match(run_head) and SHA.match(current)) or run_head == current:
+        return ""
+    sides = ", ".join(side for side, _ in _unfinished_sides(env))
+    return (
+        f"superseded: the {sides} legs were cancelled because the pull request's "
+        f"head moved from {run_head} to {current}; the run for {current} gives "
+        "the verdict"
+    )
 
 
 def judge(env: dict[str, str]) -> tuple[bool, list[str]]:
@@ -1954,7 +2052,14 @@ def judge(env: dict[str, str]) -> tuple[bool, list[str]]:
         return False, [f"FAIL {problem}"]
     problem = _leg_jobs_problem(env)
     if problem:
-        return False, [f"FAIL {problem}"]
+        superseded = _superseded(env)
+        if superseded:
+            return True, [f"CANCELLED {superseded}. No verdict for this head."]
+        unread = env.get("L9_CANARY_CURRENT_HEAD_ERROR", "")
+        detail = (
+            f" (the pull request's current head is unknown: {unread})" if unread else ""
+        )
+        return False, [f"FAIL {problem}{detail}"]
     records = Path(env.get("L9_CANARY_RECORDS", ""))
     passed, rows, heads = _judge_pins(legs, records, env)
     mode = (
@@ -1976,8 +2081,25 @@ def judge(env: dict[str, str]) -> tuple[bool, list[str]]:
     return passed, report
 
 
+def current_head_env(env: dict[str, str]) -> dict[str, str]:
+    """``env`` plus the pull request's current head, read only for a run whose
+    cancelled legs could have been superseded (``superseded_candidate``)."""
+    if not superseded_candidate(env):
+        return env
+    try:
+        head = pull_head(
+            env.get("L9_CANARY_REPOSITORY", ""),
+            env.get("L9_CANARY_PULL", ""),
+            env.get("L9_CANARY_TOKEN", ""),
+            env,
+        )
+    except CanaryError as error:
+        return {**env, "L9_CANARY_CURRENT_HEAD_ERROR": str(error)}
+    return {**env, "L9_CANARY_CURRENT_HEAD_SHA": head}
+
+
 def _cmd_verdict(_args: argparse.Namespace) -> int:
-    passed, report = judge(dict(os.environ))
+    passed, report = judge(current_head_env(dict(os.environ)))
     text = "\n".join(report)
     print(text)
     for line in report:

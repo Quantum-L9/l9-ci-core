@@ -32,6 +32,7 @@ import http.client
 import io
 import json
 import os
+import re
 import pathlib
 import socket
 import subprocess
@@ -495,6 +496,252 @@ class LibraryConvergeTests(Fixture):
         self.assertEqual(self.origin_refs(), {"refs/heads/main"})
 
 
+class ExistingProposalTests(Fixture):
+    """A later run against a proposal that is still open (CICV-M75 C1).
+
+    Run 49078814276 (2026-12-13) blocked l9-ci-debt-intelligence with
+    ``! [rejected] l9/binding/ci-sdk/2.1.1 (fetch first)``: the previous day's
+    run had opened #160 from that branch and it was still open. The engine
+    rebuilt the branch from main, the new commit could not fast-forward the
+    one already pushed, and the run went red on a binding that was already
+    proposed. Each test here is a second, later run in a fresh checkout of
+    the consumer, exactly as the next scheduled job is.
+    """
+
+    BRANCH = "l9/binding/sdk/1.3.4"
+    binding = LIBRARY_BINDING
+    files = {
+        "uv.lock": 'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.3"\n',
+        "relock.py": RELOCK,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head = remote.ChannelHead("v1", "v1.3.4", "1.3.4", "e" * 40, None)
+        self.release = identity("1.3.4", "e" * 40, {})
+
+    def _converge(self) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        pull = mock.Mock(return_value={"number": 7, "node_id": "PR_NODE"})
+        merge = mock.Mock()
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", merge),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=False
+            )
+        return verdicts, pull, merge
+
+    def _first_run(self) -> str:
+        verdicts, _, _ = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        assert tip is not None
+        return tip
+
+    def _later_run(
+        self, open_pull: object
+    ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-rerun-")) / "c"
+        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
+        self.work = fresh
+        self.bindings = model.load(fresh)
+        assert self.bindings is not None
+        # A day later: an unchanged tree committed now is a different commit.
+        later = {
+            "GIT_AUTHOR_DATE": "2030-01-02T06:41:00Z",
+            "GIT_COMMITTER_DATE": "2030-01-02T06:41:00Z",
+        }
+        lookup = (
+            mock.Mock(side_effect=open_pull)
+            if isinstance(open_pull, Exception)
+            else mock.Mock(return_value=open_pull)
+        )
+        with (
+            mock.patch.dict(os.environ, later),
+            mock.patch.object(converge, "_open_pull", lookup),
+        ):
+            verdicts, pull, merge = self._converge()
+        self.lookup = lookup
+        return verdicts, pull, merge
+
+    def test_an_open_proposal_is_reported_and_nothing_is_written(self) -> None:
+        tip = self._first_run()
+        refs = self.origin_refs()
+        verdicts, pull, merge = self._later_run({"number": 160})
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        self.assertEqual(
+            verdicts[0].detail,
+            f"#160 already proposes 1.3.4 on {self.BRANCH}; nothing written",
+        )
+        self.lookup.assert_called_once_with(CONSUMER, "token", self.BRANCH)
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        self.assertEqual(self.origin_refs(), refs)
+        # No commit, no local branch, no pull-request call, no auto-merge.
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+        self.assertEqual(git(self.work, "branch", "--show-current").strip(), "main")
+        self.assertEqual(
+            git(self.work, "rev-parse", "HEAD").strip(),
+            git(self.work, "rev-parse", "origin/main").strip(),
+        )
+        pull.assert_not_called()
+        merge.assert_not_called()
+
+    def test_a_branch_without_an_open_proposal_blocks_and_is_never_overwritten(
+        self,
+    ) -> None:
+        tip = self._first_run()
+        verdicts, pull, merge = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn(f"origin already holds {self.BRANCH}", verdicts[0].detail)
+        self.assertIn("never force-pushes", verdicts[0].detail)
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        pull.assert_not_called()
+        merge.assert_not_called()
+
+    def test_an_unanswerable_proposal_lookup_blocks_rather_than_pushing(self) -> None:
+        tip = self._first_run()
+        verdicts, pull, _ = self._later_run(writer.ApplyError("HTTP 502"))
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn("HTTP 502", verdicts[0].detail)
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        pull.assert_not_called()
+
+
+JUNK = """\
+import pathlib, sys
+
+# A refresh that writes part of its work and then fails.
+pathlib.Path("half-written.txt").write_text("partial\\n", encoding="utf-8")
+sys.exit(1)
+"""
+
+
+class CandidateIsolationTests(Fixture):
+    """Two drifted bindings in one checkout each propose only themselves
+    (CICV-M75 C2)."""
+
+    binding = LIBRARY_BINDING
+    files = {
+        "uv.lock": 'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.3"\n'
+        '\n[[package]]\nname = "other-sdk"\nversion = "1.3.3"\n',
+        "relock.py": RELOCK,
+        "junk.py": JUNK,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head = remote.ChannelHead("v1", "v1.3.4", "1.3.4", "e" * 40, None)
+        self.release = identity("1.3.4", "e" * 40, {})
+
+    def _declare(self, first: dict, second: dict) -> None:
+        self.write(
+            ".l9/bindings.yaml",
+            yaml.safe_dump(
+                {
+                    "schema": "l9.bindings/v1",
+                    "consumer": CONSUMER,
+                    "bindings": [first, second],
+                },
+                sort_keys=False,
+            ),
+        )
+        self.commit("test: two bindings")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+        self.main = git(self.work, "rev-parse", "HEAD").strip()
+
+    def _converge(self) -> list[converge.Verdict]:
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(
+                converge, "_pr", return_value={"number": 7, "node_id": "N"}
+            ),
+            mock.patch.object(converge, "_auto_merge"),
+        ):
+            return converge.converge(self.bindings, self.work, "token", dry_run=False)
+
+    def _subjects(self, branch: str) -> list[str]:
+        return git(self.work, "log", "--format=%s", f"{self.main}..{branch}").split(
+            "\n"
+        )[:-1]
+
+    def test_each_branch_starts_at_the_checked_out_commit(self) -> None:
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(LIBRARY_BINDING, other)
+        verdicts = self._converge()
+        self.assertEqual(
+            [(v.binding.id, v.state) for v in verdicts],
+            [("sdk", converge.PROPOSED), ("other", converge.PROPOSED)],
+        )
+        self.assertEqual(
+            self._subjects("l9/binding/sdk/1.3.4"),
+            ["chore(binding): sdk -> 1.3.4 (v1.3.4)"],
+        )
+        self.assertEqual(
+            self._subjects("l9/binding/other/1.3.4"),
+            ["chore(binding): other -> 1.3.4 (v1.3.4)"],
+        )
+        lock = self.show("origin/l9/binding/other/1.3.4", "uv.lock")
+        self.assertIn('name = "l9-ci-sdk"\nversion = "1.3.3"', lock)
+        self.assertIn('name = "other-sdk"\nversion = "1.3.4"', lock)
+
+    def test_a_failed_refresh_leaves_nothing_for_the_next_binding(self) -> None:
+        failing = {**LIBRARY_BINDING, "refresh": "python3 junk.py {package} {version}"}
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(failing, other)
+        verdicts = self._converge()
+        self.assertEqual(
+            [(v.binding.id, v.state) for v in verdicts],
+            [("sdk", converge.BLOCKED), ("other", converge.PROPOSED)],
+        )
+        branch = "origin/l9/binding/other/1.3.4"
+        self.assertEqual(
+            git(self.work, "diff", "--name-only", self.main, branch).split(),
+            ["uv.lock"],
+        )
+        self.assertIsNone(self.origin_ref("refs/heads/l9/binding/sdk/1.3.4"))
+
+    def test_a_tree_dirty_before_the_run_blocks_and_is_left_alone(self) -> None:
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(LIBRARY_BINDING, other)
+        self.write("notes.txt", "a human's uncommitted work\n")
+        verdicts = self._converge()
+        self.assertEqual(
+            [v.state for v in verdicts], [converge.BLOCKED, converge.BLOCKED]
+        )
+        self.assertIn("uncommitted changes", verdicts[0].detail)
+        self.assertIn("notes.txt", verdicts[0].detail)
+        self.assertEqual(
+            (self.work / "notes.txt").read_text(encoding="utf-8"),
+            "a human's uncommitted work\n",
+        )
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+
+    def test_an_unstaged_edit_of_a_one_letter_root_file_blocks(self) -> None:
+        # Codex review on #600: `` M x`` stripped to ``M x`` once lost the
+        # file name to a fixed-width slice, so the tree read as clean and
+        # ``--discard-changes`` reverted the human's edit.
+        other = {**LIBRARY_BINDING, "id": "other", "package": "other-sdk"}
+        self._declare(LIBRARY_BINDING, other)
+        self.write("x", "committed\n")
+        self.commit("test: a one-letter file")
+        self.main = git(self.work, "rev-parse", "HEAD").strip()
+        self.write("x", "a human's unstaged edit\n")
+        verdicts = self._converge()
+        self.assertEqual(
+            [v.state for v in verdicts], [converge.BLOCKED, converge.BLOCKED]
+        )
+        self.assertIn("M x", verdicts[0].detail)
+        self.assertEqual(
+            (self.work / "x").read_text(encoding="utf-8"), "a human's unstaged edit\n"
+        )
+        self.assertEqual(self.origin_refs(), {"refs/heads/main"})
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_only_repositories_that_declare_a_binding_are_returned(self) -> None:
         def optional(url: str, token: str) -> tuple[int, object]:
@@ -533,9 +780,34 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertTrue(any("page=2" in url for url in calls))
 
-    def test_an_unreachable_org_returns_nothing_rather_than_raising(self) -> None:
-        with mock.patch.object(converge, "_optional", return_value=(500, {})):
-            self.assertEqual(converge.discover("Quantum-L9", "token"), [])
+    # CICV-M75 C3: this test asserted the opposite ("an unreachable org returns
+    # nothing rather than raising"). An empty list skips every converge job, so
+    # that contract turned an unread organization into a green run that
+    # evaluated nothing. Unknown is never converged: it now raises.
+    def test_an_unreachable_org_raises_rather_than_returning_nothing(self) -> None:
+        for status, body in ((500, {}), (404, {}), (200, {"message": "x"})):
+            with (
+                self.subTest(status=status, body=body),
+                mock.patch.object(converge, "_optional", return_value=(status, body)),
+                self.assertRaisesRegex(writer.ApplyError, "discovery is incomplete"),
+            ):
+                converge.discover("Quantum-L9", "token")
+
+    def test_a_later_page_that_fails_raises_rather_than_truncating(self) -> None:
+        def optional(url: str, token: str) -> tuple[int, object]:
+            if "/orgs/Quantum-L9/repos" in url:
+                if url.rsplit("page=", 1)[-1] == "1":
+                    return 200, [
+                        {"full_name": f"Quantum-L9/r{index}"} for index in range(100)
+                    ]
+                return 404, {}
+            return 200, {}
+
+        with (
+            mock.patch.object(converge, "_optional", side_effect=optional),
+            self.assertRaisesRegex(writer.ApplyError, "page=2"),
+        ):
+            converge.discover("Quantum-L9", "token")
 
 
 class CliTests(Fixture):
@@ -2126,6 +2398,43 @@ class FollowDeployedConvergeTests(Fixture):
         verdicts, pull, _, _ = self._converge(event=event)
         self._assert_blocked(verdicts, pull, "event says 3.4.8 is deployed")
 
+    def test_a_duplicate_event_writes_nothing_the_second_time(self) -> None:
+        # Negative witness (CICV-M95 WP4): the same l9.deployed.v1 delivered
+        # twice. The first converges the binding (one branch, one pull
+        # request); the second, in a fresh checkout a day later, finds that
+        # proposal open and writes nothing: no commit, no push, no pull
+        # request. Duplicate delivery is safe by the C1 reconcile, not by any
+        # event bookkeeping.
+        verdicts, pull, _, _ = self._converge(event=DEPLOYED_EVENT)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        branch = "l9/binding/memory/3.4.7"
+        tip = self.origin_ref(f"refs/heads/{branch}")
+        refs = self.origin_refs()
+        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-dup-")) / "c"
+        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
+        self.work = fresh
+        self.bindings = model.load(fresh)
+        later = {
+            "GIT_AUTHOR_DATE": "2030-01-02T06:41:00Z",
+            "GIT_COMMITTER_DATE": "2030-01-02T06:41:00Z",
+        }
+        lookup = mock.Mock(return_value={"number": 44})
+        with (
+            mock.patch.dict(os.environ, later),
+            mock.patch.object(converge, "_open_pull", lookup),
+        ):
+            again, pull_again, merge_again, _ = self._converge(event=DEPLOYED_EVENT)
+        self.assertEqual([verdict.state for verdict in again], [converge.PROPOSED])
+        self.assertEqual(
+            again[0].detail, f"#44 already proposes 3.4.7 on {branch}; nothing written"
+        )
+        self.assertEqual(self.origin_ref(f"refs/heads/{branch}"), tip)
+        self.assertEqual(self.origin_refs(), refs)
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+        pull_again.assert_not_called()
+        merge_again.assert_not_called()
+        pull.assert_called_once()
+
     def test_an_event_for_another_repository_selects_nothing(self) -> None:
         event = json.loads(json.dumps(DEPLOYED_EVENT))
         event["client_payload"]["repository"] = "Quantum-L9/Constellation.Gate"
@@ -2305,6 +2614,66 @@ class FollowDeployedCliTests(Fixture):
         code, out, _ = self._main("plan", "--event", stdin=event)
         self.assertEqual(code, 0)
         self.assertIn("no binding of", out)
+
+
+# binding-converge.yml forwards an l9.deployed.v1 event to `converge --event`
+# (CICV-M75 WP4, CTO approval CICV-M95). The template caller receives the
+# deployed event, but the reusable workflow had no input for it, so every event
+# ran every binding of every consumer. The `event` input closes that gap with
+# the engine's existing selection (tools/l9_bindings/event.py). The event is
+# untrusted: it must reach the engine as standard input from a file, never
+# through a `${{ }}` expression inside a `run:` script and never as an argument.
+CONVERGE_WORKFLOW = ROOT / ".github" / "workflows" / "binding-converge.yml"
+
+
+def _converge_workflow() -> dict[object, object]:
+    document = yaml.safe_load(CONVERGE_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(document, dict)
+    return document
+
+
+def _converge_step() -> dict[str, object]:
+    steps = _converge_workflow()["jobs"]["converge"]["steps"]  # type: ignore[index]
+    (step,) = [s for s in steps if s.get("name") == "Converge"]
+    return step
+
+
+class WorkflowEventInputTests(unittest.TestCase):
+    def test_the_event_input_is_optional_and_empty_by_default(self) -> None:
+        document = _converge_workflow()
+        trigger = document.get(True, document.get("on"))
+        assert isinstance(trigger, dict)
+        event = trigger["workflow_call"]["inputs"]["event"]
+        self.assertEqual(event["type"], "string")
+        self.assertFalse(event["required"])
+        self.assertEqual(event["default"], "")
+
+    def test_the_event_reaches_the_step_only_through_its_environment(self) -> None:
+        step = _converge_step()
+        self.assertEqual(step["env"]["EVENT"], "${{ inputs.event }}")
+        # No expression in the script reads the event or any caller input.
+        self.assertNotRegex(
+            str(step["run"]),
+            re.compile(r"\$\{\{[^}]*\b(inputs\.|github\.event)"),
+        )
+
+    def test_the_event_is_standard_input_and_only_narrows_the_run(self) -> None:
+        run = str(_converge_step()["run"])
+        self.assertIn('if [ -n "$EVENT" ]; then', run)
+        self.assertIn(
+            'printf \'%s\' "$EVENT" > "$RUNNER_TEMP/l9-deployed-event.json"', run
+        )
+        self.assertIn('exec 0< "$RUNNER_TEMP/l9-deployed-event.json"', run)
+        self.assertIn("args+=(--event)", run)
+        # The event never becomes an argument value: `--event` is a flag.
+        self.assertNotRegex(run, re.compile(r"--event\s+\S*EVENT"))
+
+    def test_discover_stays_whole_under_an_event(self) -> None:
+        # The plan job lists every consumer whatever the event says; each
+        # consumer's converge narrows its own bindings, so a lost or duplicate
+        # event changes only when a consumer converges, not which are looked at.
+        plan = _converge_workflow()["jobs"]["plan"]  # type: ignore[index]
+        self.assertNotIn("inputs.event", yaml.safe_dump(plan))
 
 
 if __name__ == "__main__":

@@ -59,7 +59,10 @@ Full-suite join (``--source full-suite``)
     one ``l9.tests`` observation,
     ``<output>/observations/l9-assurance-observations-shadow-fullsuite-<slug>-<attempt>``,
     before evaluating it as above. No receipt (or two) for a planned subject is
-    ``missing-evidence``; a receipt the SDK refuses (exit 5 or 6: it binds no
+    ``missing-evidence``; a receipt for the planned repository that was
+    requested or tested at another revision is revision drift (CICV-M34 A-c):
+    ``not-comparable``, naming both revisions, and nothing is projected; a
+    receipt the SDK refuses (exit 5 or 6: it binds no
     single subject) is ``invalid-evidence``; any other projector exit is a
     ``malfunction``. The receipt's ``verdict.result`` IS the authoritative leg
     verdict (CICV-M4), so the comparison is made at the one control the
@@ -121,6 +124,8 @@ SUBJECT_FILE = "subject.json"
 HARNESS_SUBJECT_FILE = "harness-subject.json"
 #: A plan slug names a directory, so it may hold nothing but these.
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
+#: A full lowercase commit SHA (a plan revision, a receipt's revisions).
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 #: l9-assurance exit codes (``src/l9_assurance/constants.py`` EXIT_CODES).
 DETERMINATE_EXITS = {0: "pass", 10: "conditional", 20: "fail", 30: "indeterminate"}
@@ -144,10 +149,13 @@ TWO_RECEIPTS = "two Analyze receipts of this run name the planned subject"
 
 
 class Receipt(NamedTuple):
-    """One leg's Analyze receipt: where it is and the verdict it records."""
+    """One leg's Analyze receipt: where it is, the verdict it records, and the
+    revisions it was asked for and tested."""
 
     path: Path
     verdict: str | None
+    requested: str = ""
+    tested: str | None = None
 
 
 class Projector(NamedTuple):
@@ -196,7 +204,7 @@ def plan_subjects(matrix: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
         slug = str(leg.get("slug") or "")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
             raise InputError(f"plan leg repository is not owner/name: {repository!r}")
-        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        if not FULL_SHA.fullmatch(revision):
             raise InputError(f"plan leg {repository} revision is not a full SHA")
         if not SLUG.fullmatch(slug) or slug in subjects:
             raise InputError(f"plan leg {repository} has no unique slug")
@@ -426,12 +434,18 @@ def _read_receipt(
     ):
         return None
     requested = str(receipt.get("requested_revision") or "")
-    if not re.fullmatch(r"[0-9a-f]{40}", requested):
+    if not FULL_SHA.fullmatch(requested):
         return None
     verdict = receipt.get("verdict")
     result = verdict.get("result") if isinstance(verdict, dict) else None
+    tested = str(receipt.get("tested_revision") or "")
     key = (str(receipt.get("repository") or ""), requested)
-    return key, Receipt(path, str(result) if result else None)
+    return key, Receipt(
+        path,
+        str(result) if result else None,
+        requested,
+        tested if FULL_SHA.fullmatch(tested) else None,
+    )
 
 
 def receipts_by_subject(
@@ -455,6 +469,26 @@ def receipts_by_subject(
     return found
 
 
+def _drift(
+    repository: str,
+    revision: str,
+    receipts: Mapping[tuple[str, str], Receipt | None],
+) -> dict[str, Any] | None:
+    """A drift outcome when this run's receipts name the planned repository
+    only at other revisions (the leg tested a head the plan did not name), or
+    ``None`` when none names it at all."""
+    others = [
+        {"requested": receipt.requested, "tested": receipt.tested}
+        if receipt is not None
+        else {"requested": requested, "tested": None}
+        for (name, requested), receipt in sorted(receipts.items())
+        if name == repository and requested != revision
+    ]
+    if not others:
+        return None
+    return {"status": "drift", "plannedRevision": revision, "receiptRevisions": others}
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -474,11 +508,24 @@ def project_receipts(
     for slug, (repository, revision) in sorted(subjects.items()):
         key = (repository, revision)
         if key not in receipts:
-            outcomes[slug] = {"status": "absent", "detail": NO_RECEIPT}
+            outcomes[slug] = _drift(repository, revision, receipts) or {
+                "status": "absent",
+                "detail": NO_RECEIPT,
+            }
             continue
         receipt = receipts[key]
         if receipt is None:
             outcomes[slug] = {"status": "absent", "detail": TWO_RECEIPTS}
+            continue
+        if receipt.tested != revision:
+            # Asked for the planned revision, tested another: it binds no
+            # planned subject (CICV-M34 A-c), whatever its verdict says.
+            outcomes[slug] = {
+                "status": "drift",
+                "plannedRevision": revision,
+                "receiptRevisions": [{"requested": receipt.requested,
+                                      "tested": receipt.tested}],
+            }  # fmt: skip
             continue
         directory = observations / f"{SOURCES['full-suite']}{slug}-{attempt}"
         directory.mkdir(parents=True, exist_ok=True)
@@ -506,9 +553,31 @@ def project_receipts(
     return outcomes
 
 
-def projection_outcome(projection: Mapping[str, Any]) -> "Outcome":
-    """The category of a subject whose receipt yielded no observation."""
+def projection_outcome(
+    projection: Mapping[str, Any], record: dict[str, Any] | None = None
+) -> "Outcome":
+    """The category of a subject whose receipt yielded no observation.
+
+    Revision drift (CICV-M34 A-c) is ``not-comparable``, naming both the
+    planned revision and the receipt's: the receipt is evidence about another
+    subject, neither missing nor invalid, and never compared with this one."""
     status = projection.get("status")
+    if status == "drift":
+        planned = projection.get("plannedRevision")
+        seen = projection.get("receiptRevisions") or []
+        named = "; ".join(
+            f"requested {item.get('requested')} tested {item.get('tested')}"
+            for item in seen
+        )
+        detail = f"revision drift: planned {planned}, Analyze receipt {named}"
+        if record is not None:
+            record["comparison"] = {
+                "status": "not_comparable",
+                "reason": "revision drift",
+                "plannedRevision": planned,
+                "receiptRevisions": list(seen),
+            }
+        return Outcome("not-comparable", detail)
     if status == "refused":
         return Outcome(
             "invalid-evidence",
@@ -580,7 +649,7 @@ def evaluate_subject(
         if projection is not None:
             record["projection"] = dict(projection)
         if artifact is None and projection is not None:
-            raise projection_outcome(projection)
+            raise projection_outcome(projection, record)
         if artifact is None:
             raise Outcome(
                 "missing-evidence", "the plan names the subject; no artifact exists"

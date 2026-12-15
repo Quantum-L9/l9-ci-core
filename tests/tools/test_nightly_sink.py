@@ -1034,6 +1034,8 @@ class CommandLineTests(unittest.TestCase):
         (bundle_dir / "python.json").write_text(json.dumps({"findings": []}))
         args[args.index("--ledger") + 1] = str(ledger_file(tmp.name))
         args[args.index("--bundle-dir") + 1] = str(bundle_dir)
+        # The report reads the scanned checkout's tracked files (CICV-M108).
+        args[args.index("--lock-dir") + 1] = str(git_checkout(Path(tmp.name, "repo")))
         with (
             mock.patch.dict("os.environ", {sink.TOKEN_ENV: "t"}),
             mock.patch.object(
@@ -1065,7 +1067,11 @@ class WorkflowTests(unittest.TestCase):
         """Reused, not copied: the nightly runs the `pip-audit` check's script."""
         import yaml  # noqa: PLC0415
 
-        security = yaml.safe_load(self.org_ci)["jobs"]["pip-audit"]["steps"]
+        # P0 C.3: org-ci guards each scanner step with `!cancelled()`; the
+        # night runs the check as its own section, so it compares unguarded.
+        security = yaml.safe_load(sink.unguard(self.org_ci))["jobs"]["scanners"][
+            "steps"
+        ]
         steps = self.sink_job_steps()
         for name in sink.AUDIT_STEPS:
             [original] = [s for s in security if s.get("name") == name]
@@ -1151,7 +1157,9 @@ class WorkflowTests(unittest.TestCase):
     def test_a_missing_pip_audit_job_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
             sink.pip_audit_workflow(
-                self.org_ci.replace("\n  pip-audit:\n", "\n  audit:\n")
+                self.org_ci.replace(
+                    "# --- scanner: pip-audit ---", "# --- scanner: audit ---"
+                )
             )
 
     def test_scan_is_a_nightly_whole_tree_run_under_its_own_matrix_id(self) -> None:
@@ -1289,7 +1297,7 @@ class WorkflowTests(unittest.TestCase):
         [scan] = [s for s in self.sink_job_steps() if s.get("id") == "gitleaks"]
         [original] = [
             s
-            for s in yaml.safe_load(self.org_ci)["jobs"]["gitleaks"]["steps"]
+            for s in yaml.safe_load(self.org_ci)["jobs"]["scanners"]["steps"]
             if s.get("id") == "gitleaks"
         ]
         self.assertEqual(original["run"], scan["run"], "reused verbatim")
@@ -1312,7 +1320,9 @@ class WorkflowTests(unittest.TestCase):
             sink.gitleaks_steps(moved)
         with self.assertRaises(sink.SinkError):
             sink.gitleaks_steps(
-                self.org_ci.replace("\n  gitleaks:\n", "\n  secrets:\n")
+                self.org_ci.replace(
+                    "# --- scanner: gitleaks ---", "# --- scanner: secrets ---"
+                )
             )
 
     def test_the_hygiene_checks_run_nightly_on_every_file_and_report(self) -> None:
@@ -1323,7 +1333,7 @@ class WorkflowTests(unittest.TestCase):
         for job, identifier in sink.HYGIENE_CHECKS:
             with self.subTest(check=job):
                 [original] = [
-                    s for s in jobs[job]["steps"] if s.get("id") == identifier
+                    s for s in jobs["scanners"]["steps"] if s.get("id") == identifier
                 ]
                 [inlined] = [s for s in steps if s.get("id") == identifier]
                 self.assertEqual(original["run"], inlined["run"], "reused verbatim")
@@ -1339,7 +1349,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_a_missing_hygiene_job_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
-            sink.hygiene_steps(self.org_ci.replace("\n  sha-pins:\n", "\n  pins:\n"))
+            sink.hygiene_steps(
+                self.org_ci.replace(
+                    "# --- scanner: sha-pins ---", "# --- scanner: pins ---"
+                )
+            )
 
     def test_codeql_runs_nightly_on_the_whole_tree_as_the_check_does(self) -> None:
         """The check's own scope, install and analyze steps, with no base."""
@@ -1392,7 +1406,7 @@ class WorkflowTests(unittest.TestCase):
         steps = self.sink_job_steps()
         original = {
             s.get("id"): s
-            for s in yaml.safe_load(self.org_ci)["jobs"]["actionlint"]["steps"]
+            for s in yaml.safe_load(self.org_ci)["jobs"]["scanners"]["steps"]
         }
         for identifier in sink.ACTIONLINT_STEPS:
             with self.subTest(step=identifier):
@@ -1410,7 +1424,9 @@ class WorkflowTests(unittest.TestCase):
     def test_a_missing_actionlint_job_or_mode_line_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
             sink.actionlint_steps(
-                self.org_ci.replace("\n  actionlint:\n", "\n  lint:\n")
+                self.org_ci.replace(
+                    "# --- scanner: actionlint ---", "# --- scanner: lint ---"
+                )
             )
         with self.assertRaises(sink.SinkError):
             sink.actionlint_steps(
@@ -1501,7 +1517,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_a_missing_biome_job_is_refused(self) -> None:
         with self.assertRaises(sink.SinkError):
-            sink.biome_steps(self.org_ci.replace("\n  biome:\n", "\n  lint:\n"))
+            sink.biome_steps(
+                self.org_ci.replace(
+                    "# --- scanner: biome ---", "# --- scanner: lint ---"
+                )
+            )
 
     def test_a_moved_cut_point_is_refused(self) -> None:
         moved = self.scan.replace(
@@ -2477,6 +2497,7 @@ class L5aPublishCommandTests(unittest.TestCase):
 
 class L5aReportCommandTests(unittest.TestCase):
     def report_args(self, tmp: Path, dropped: Path) -> list[str]:
+        git_checkout(tmp)
         bundles = tmp / "bundles"
         bundles.mkdir()
         (bundles / "python.json").write_text(json.dumps({"findings": []}))
@@ -3094,6 +3115,332 @@ class PolicyClassificationTests(unittest.TestCase):
         result = sink.report(github, REPO, SHA, "refs/heads/main", CREATOR, [waiver()],
                              bundles, "2026-11-21", "https://example.invalid/run")  # fmt: skip
         self.assertEqual(({2: "w-1"}, []), (result["waived"], result["open"]))
+
+
+class ScannerSegmentTests(unittest.TestCase):
+    """P0 C.3: the night reads each check from org-ci's `scanners` job."""
+
+    def setUp(self) -> None:
+        self.org_ci = (ROOT / ".github/workflows/org-ci.yml").read_text("utf-8")
+
+    def test_unguard_restores_each_original_gate(self) -> None:
+        text = (
+            "      - name: a\n        if: ${{ !cancelled() }}\n        run: x\n"
+            "      - name: b\n"
+            "        if: ${{ !cancelled() && (steps.s.outputs.applies == 'true') }}\n"
+            "      - name: c\n        if: >-\n          !cancelled() &&\n"
+            "          steps.s.outputs.applies == 'true'\n"
+        )
+        self.assertEqual(
+            "      - name: a\n        run: x\n"
+            "      - name: b\n        if: steps.s.outputs.applies == 'true'\n"
+            "      - name: c\n        if: >-\n"
+            "          steps.s.outputs.applies == 'true'\n",
+            sink.unguard(text),
+        )
+
+    def test_every_scanner_is_one_segment_and_the_sidecar_is_none(self) -> None:
+        for scanner in (
+            "gitleaks",
+            "pip-audit",
+            "no-bytecode",
+            "sha-pins",
+            "actionlint",
+            "biome",
+        ):
+            with self.subTest(scanner=scanner):
+                workflow = yaml.safe_load(sink.scanner_workflow(self.org_ci, scanner))
+                (job,) = workflow["jobs"].values()
+                ids = {s.get("id") for s in job["steps"]}
+                self.assertNotIn("scanner_verdicts", ids)
+                self.assertNotIn("pr_class", ids)
+                for step in job["steps"]:
+                    self.assertNotIn("!cancelled()", str(step.get("if", "")))
+        with self.assertRaises(sink.SinkError):
+            sink.scanner_workflow(self.org_ci, "npm-audit")
+
+    def test_npm_audit_runs_nightly_opt_in_and_off(self) -> None:
+        sink_steps = yaml.safe_load(
+            (ROOT / ".github/workflows/nightly-sink.yml").read_text("utf-8")
+        )["jobs"]["sink"]["steps"]
+        [audit] = [s for s in sink_steps if s.get("id") == "npm_audit"]
+        self.assertEqual("${{ !cancelled() }}", audit["if"])
+        self.assertEqual("false", audit["env"]["L9_NPM_AUDIT"])
+        self.assertIn("npm audit --audit-level=high", audit["run"])
+
+
+def git_checkout(root: Path, *tracked: str) -> Path:
+    """A git checkout at ``root`` tracking ``tracked`` (which must exist)."""
+    root.mkdir(parents=True, exist_ok=True)
+    env = {
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "PATH": os.environ.get("PATH", ""),
+    }
+    subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
+    if tracked:
+        subprocess.run(["git", "add", *tracked], cwd=root, env=env, check=True)
+    return root
+
+
+class RatchetIdentityTests(unittest.TestCase):
+    """CICV-M108: a finding that only moved is not a rise.
+
+    Sink run 49501813453 failed l9-graphiti-memory: l9-graphiti-memory#361 moved
+    an unchanged broad-except in ``adapters/postgres_store.py`` from line 1085
+    to 1083, the SDK fingerprint (which hashes the lines) changed, code
+    scanning raised it as another alert, and the alert-number ratchet counted
+    it. A bundle category is now counted by line-independent identities: rule,
+    path, the normalized source of the span, and an occurrence index.
+    """
+
+    PATH = "src/l9_graphite_memory/adapters/postgres_store.py"
+    RULE = "L9-PYTHON-BROAD-EXCEPT"
+    BODY = [
+        "        try:",
+        "            self._flush()",
+        "        except Exception:",
+        "            pass",
+    ]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def checkout(self, *blocks: tuple[int, list[str]]) -> None:
+        """The scanned file: each (first line, lines) block placed there."""
+        last = max(start + len(lines) - 1 for start, lines in blocks)
+        text = [f"x_{n} = {n}" for n in range(1, last + 1)]
+        for start, lines in blocks:
+            text[start - 1 : start - 1 + len(lines)] = lines
+        target = self.root / self.PATH
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n".join(text) + "\n", encoding="utf-8")
+
+    def bundle(self, *spans: tuple[int, int, str]) -> dict[str, Any]:
+        """A python bundle: (start, end, mode) per finding of the one rule."""
+        findings, classifications = [], []
+        for index, (start, end, mode) in enumerate(spans):
+            findings.append({
+                "finding_id": f"f{index}",
+                "provider_id": "semgrep",
+                "provider_rule_id": "l9_ci.rulesets.semgrep.python.broad-except",
+                "canonical_rule_id": self.RULE,
+                # Like the SDK's: it moves with the line.
+                "fingerprint": f"{start:064d}",
+                "locations": [{"normalized_path": self.PATH,
+                               "start_line": start, "end_line": end}],
+            })  # fmt: skip
+            classifications.append({"finding_id": f"f{index}", "mode": mode})
+        return {"python": {"findings": findings, "classifications": classifications}}
+
+    def alerts(self, *rows: tuple[int, int]) -> dict[int, dict[str, str]]:
+        """(alert number, line) per open alert of the rule in the file."""
+        return {
+            number: {"category": "l9-central/python", "tool": "Semgrep",
+                     "line": str(line), "rule": self.RULE, "severity": "note",
+                     "path": self.PATH, "url": ""}
+            for number, line in rows
+        }  # fmt: skip
+
+    def night(
+        self,
+        previous: dict[str, Any] | None,
+        bundles: dict[str, Any],
+        alerts: dict[int, dict[str, str]],
+        ledger: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """One night judged as ``report`` judges it (without the issue)."""
+        advisory = sink.advisory_alerts(alerts, bundles)
+        identities = sink.finding_identities(bundles, ledger or [], self.root)
+        for name, extra in sink.alert_identities(alerts, bundles, advisory).items():
+            identities[name] = sorted(identities.get(name, []) + extra)
+        return sink.judge(
+            previous,
+            alerts,
+            {},
+            advisory,
+            uploaded=frozenset({"python"}),
+            identities=identities,
+        )
+
+    @staticmethod
+    def snapshot(verdict: dict[str, Any]) -> dict[str, Any]:
+        line = sink._snapshot_line("2026-12-14", SHA, verdict)
+        found = sink.snapshot_of(line)
+        assert found is not None
+        return found
+
+    def baseline(self) -> dict[str, Any]:
+        """Night one: the broad-except at 1085, raised as alert 151."""
+        self.checkout((1085, self.BODY))
+        first = self.night(None, self.bundle((1085, 1088, "blocking")),
+                           self.alerts((151, 1085)))  # fmt: skip
+        self.assertEqual("pass", first["ratchet"])
+        return self.snapshot(first)
+
+    def test_a_pure_line_shift_is_not_new(self) -> None:
+        previous = self.baseline()
+        # Night two: two lines above it removed, the code unchanged at 1083;
+        # code scanning raises it as a new alert while the old one is open.
+        self.checkout((1083, self.BODY))
+        bundles = self.bundle((1083, 1086, "blocking"))
+        alerts = self.alerts((151, 1085), (160, 1083))
+        verdict = self.night(previous, bundles, alerts)
+        self.assertEqual("pass", verdict["ratchet"])
+        self.assertEqual([], verdict["categories"]["python"]["new_identities"])
+        self.assertEqual(1, verdict["categories"]["python"]["counted"])
+        self.assertEqual(previous["identities"], self.snapshot(verdict)["identities"])
+        # The alert-number ratchet alone counted the moved code as a rise.
+        by_number = sink.judge(previous, alerts, {}, set(),
+                               uploaded=frozenset({"python"}))  # fmt: skip
+        self.assertEqual("fail", by_number["ratchet"])
+
+    def test_a_new_instance_of_the_same_rule_in_the_same_file_is_new(self) -> None:
+        previous = self.baseline()
+        self.checkout((1085, self.BODY), (1200, self.BODY))
+        bundles = self.bundle((1085, 1088, "blocking"), (1200, 1203, "blocking"))
+        verdict = self.night(previous, bundles, self.alerts((151, 1085), (170, 1200)))
+        self.assertEqual("fail", verdict["ratchet"])
+        self.assertEqual(1, len(verdict["categories"]["python"]["new_identities"]))
+        self.assertEqual(previous["identities"], self.snapshot(verdict)["identities"])
+
+    def test_a_changed_snippet_at_the_same_line_is_new(self) -> None:
+        previous = self.baseline()
+        changed = [*self.BODY[:3], "            log.warning('flush failed')"]
+        self.checkout((1085, changed))
+        verdict = self.night(previous, self.bundle((1085, 1088, "blocking")),
+                             self.alerts((151, 1085)))  # fmt: skip
+        new = verdict["categories"]["python"]["new_identities"]
+        self.assertEqual(1, len(new))
+        self.assertNotIn(new[0], previous["identities"]["python"])
+
+    def test_a_snapshot_before_identities_is_compared_once_by_its_count(self) -> None:
+        self.checkout((1083, self.BODY))
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [112, 159],
+                    "categories": {"python": [112, 159]}}  # fmt: skip
+        verdict = self.night(previous, self.bundle((1083, 1086, "blocking")),
+                             self.alerts((151, 1083), (112, 7), (159, 9)))  # fmt: skip
+        self.assertEqual("pass", verdict["ratchet"])
+        self.assertEqual(2, verdict["categories"]["python"]["previous"])
+        self.assertEqual(1, len(self.snapshot(verdict)["identities"]["python"]))
+
+    def test_a_rise_against_the_old_count_still_fails_the_migration(self) -> None:
+        self.checkout((10, self.BODY), (20, self.BODY))
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [1],
+                    "categories": {"python": [1]}}  # fmt: skip
+        verdict = self.night(
+            previous,
+            self.bundle((10, 13, "blocking"), (20, 23, "blocking")),
+            self.alerts((1, 10), (2, 20)),
+        )
+        self.assertEqual("fail", verdict["ratchet"])
+        # The rise keeps the old count as the bar: no identities are recorded.
+        self.assertNotIn("python", self.snapshot(verdict).get("identities", {}))
+
+    def test_an_unreadable_span_never_passes_as_unchanged(self) -> None:
+        previous = self.baseline()
+        (self.root / self.PATH).unlink()
+        verdict = self.night(previous, self.bundle((1083, 1086, "blocking")),
+                             self.alerts((160, 1083)))  # fmt: skip
+        [identity] = sink.finding_identities(
+            self.bundle((1083, 1086, "blocking")), [], self.root
+        )["python"]
+        self.assertTrue(identity.startswith(sink.IDENTITY_UNRESOLVED))
+        self.assertEqual([identity], verdict["categories"]["python"]["new_identities"])
+
+    def test_advisory_and_waived_findings_have_no_identity(self) -> None:
+        self.checkout((10, self.BODY), (20, self.BODY))
+        bundles = self.bundle((10, 13, "advisory"), (20, 23, "blocking"))
+        entry = {**waiver(rule="l9_ci.rulesets.semgrep.python.broad-except",
+                          fingerprint=f"{20:064d}"),
+                 "scope": {"repository": REPO, "provider_id": "semgrep",
+                           "provider_rule_id":
+                               "l9_ci.rulesets.semgrep.python.broad-except",
+                           "path": self.PATH}}  # fmt: skip
+        self.assertEqual(
+            {"python": []}, sink.finding_identities(bundles, [entry], self.root)
+        )
+
+    def test_a_malformed_identity_snapshot_fails_closed(self) -> None:
+        previous = {"schema": sink.SNAPSHOT_SCHEMA, "alerts": [],
+                    "categories": {"python": []}, "identities": {"python": [1]}}  # fmt: skip
+        self.checkout((10, self.BODY))
+        alerts = self.alerts((1, 10))
+        identities = sink.finding_identities(
+            self.bundle((10, 13, "blocking")), [], self.root
+        )
+        with self.assertRaises(sink.SinkError):
+            sink.judge(previous, alerts, {}, set(), identities=identities)
+
+    def test_a_span_outside_the_checkout_is_not_read(self) -> None:
+        bundles = {"python": {"findings": [{
+            "finding_id": "f0", "provider_id": "semgrep", "provider_rule_id": "r",
+            "fingerprint": "0" * 64,
+            "locations": [{"normalized_path": "../outside.py",
+                           "start_line": 1, "end_line": 1}]}]}}  # fmt: skip
+        (self.root.parent / "outside.py").write_text("x = 1\n", encoding="utf-8")
+        self.addCleanup((self.root.parent / "outside.py").unlink)
+        [identity] = sink.finding_identities(bundles, [], self.root)["python"]
+        self.assertTrue(identity.startswith(sink.IDENTITY_UNRESOLVED))
+
+    def test_report_judges_by_identity_given_the_checkout(self) -> None:
+        previous = self.baseline()
+        self.checkout((1083, self.BODY))
+        git_checkout(self.root, self.PATH)
+        snapshot = sink._snapshot_line("2026-12-14", SHA, {
+            "accepted": [151], "accepted_categories": {"python": [151]},
+            "accepted_identities": previous["identities"]})  # fmt: skip
+
+        def github() -> FakeGitHub:
+            fake = FakeGitHub()
+            fake.issues = [{"number": 9, "user": {"login": CREATOR},
+                            "title": sink.ISSUE_TITLE, "state": "open",
+                            "body": f"{sink.ISSUE_MARKER}\n{snapshot}"}]  # fmt: skip
+            fake.alerts = [
+                {**alert(number, "l9-central/python", self.RULE),
+                 "most_recent_instance": {"category": "l9-central/python",
+                                          "location": {"path": self.PATH,
+                                                       "start_line": line}}}
+                for number, line in ((151, 1085), (160, 1083))
+            ]  # fmt: skip
+            return fake
+
+        rest = (REPO, SHA, "refs/heads/main", CREATOR, [],
+                self.bundle((1083, 1086, "blocking")), "2026-12-15", "")  # fmt: skip
+        by_identity = sink.report(github(), *rest, source_root=self.root)
+        self.assertEqual("pass", by_identity["ratchet"])
+        self.assertEqual(1, by_identity["categories"]["python"]["previous"])
+        self.assertEqual("fail", sink.report(github(), *rest)["ratchet"])
+
+    def test_an_alert_no_finding_explains_is_still_counted(self) -> None:
+        previous = self.baseline()
+        self.checkout((1085, self.BODY))
+        alerts = self.alerts((151, 1085))
+        alerts[180] = {**alerts[151], "rule": "SOME-OTHER-RULE", "line": "7"}
+        verdict = self.night(previous, self.bundle((1085, 1088, "blocking")), alerts)
+        self.assertEqual("fail", verdict["ratchet"])
+        self.assertEqual(
+            [f"{sink.IDENTITY_ALERT}180"],
+            verdict["categories"]["python"]["new_identities"],
+        )
+
+    def test_an_untracked_finding_is_not_the_consumers(self) -> None:
+        self.checkout((10, self.BODY))
+        bundles = self.bundle((10, 13, "blocking"))
+        self.assertEqual(
+            {"python": []},
+            sink.finding_identities(bundles, [], self.root, frozenset({"README.md"})),
+        )
+        self.assertEqual(
+            1,
+            len(
+                sink.finding_identities(bundles, [], self.root, frozenset({self.PATH}))[
+                    "python"
+                ]
+            ),
+        )
 
 
 if __name__ == "__main__":

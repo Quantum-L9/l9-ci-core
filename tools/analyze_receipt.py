@@ -665,11 +665,16 @@ def declared_test_phase(
     return phase, ""
 
 
-def _collected_identities(
+def _collected_by_root(
     sessions_file: Path | None, workspace: Path
-) -> tuple[set[str], str]:
-    """The test identities the phase's own pytest sessions selected, and the
-    directory (relative to ``workspace``) their node ids are relative to."""
+) -> dict[str, set[str]]:
+    """The test identities the phase's own pytest sessions selected, by the
+    session rootdir (relative to ``workspace``, ``""`` for the workspace
+    itself) their node ids are relative to.
+
+    A phase may run several pytest sessions from different rootdirs (a
+    repository with a nested project, CICV-M34 A-b); sessions sharing a
+    rootdir are merged. Every rootdir must lie inside the workspace."""
 
     if sessions_file is None:
         raise ReceiptError(
@@ -686,20 +691,25 @@ def _collected_identities(
             "the report names no test identities (a session line older than "
             f"{SESSION_SCHEMA})"
         )
-    roots = {line.get("rootdir") for line in lines}
-    if len(roots) != 1 or not isinstance(next(iter(roots)), str):
-        raise ReceiptError(f"the sessions do not share one pytest rootdir: {roots}")
-    try:
-        root = Path(str(next(iter(roots)))).resolve().relative_to(workspace.resolve())
-    except ValueError as error:
-        raise ReceiptError("the pytest rootdir is outside the workspace") from error
-    collected = {
-        expected_tests.identity(str(nodeid))
-        for line in lines
-        for nodeid in line["items"]
-        if isinstance(nodeid, str)
-    }
-    return collected, "" if str(root) == "." else root.as_posix()
+    by_root: dict[str, set[str]] = {}
+    base = workspace.resolve()
+    for line in lines:
+        rootdir = line.get("rootdir")
+        if not isinstance(rootdir, str) or not rootdir:
+            raise ReceiptError(f"a session names no pytest rootdir: {rootdir!r}")
+        try:
+            relative = Path(rootdir).resolve().relative_to(base)
+        except ValueError as error:
+            raise ReceiptError(
+                f"the pytest rootdir {rootdir} is outside the workspace"
+            ) from error
+        root = "" if str(relative) == "." else relative.as_posix()
+        by_root.setdefault(root, set()).update(
+            expected_tests.identity(str(nodeid))
+            for nodeid in line["items"]
+            if isinstance(nodeid, str)
+        )
+    return by_root
 
 
 def _scope_filter(
@@ -807,14 +817,67 @@ def _state(
     return "unscoped", not reasons, "; ".join(reasons) or None
 
 
-def _collected_for(
-    given: CompletenessInput, phase: str, action: str
-) -> tuple[set[str], str]:
-    if action == "none":
-        return set(), ""
-    return _collected_identities(
+@dataclass(frozen=True)
+class Measured:
+    """What the phase collected and what its revision expects, in one id space:
+    relative to ``root`` (one session rootdir), or to the workspace (``root``
+    ``""``) when the sessions ran from several rootdirs, whose per-rootdir
+    collection rules are then ``session_roots``."""
+
+    collected: set[str]
+    root: str
+    expected: Any  # expected_tests.Expected (a module loaded at run time)
+    session_roots: tuple[dict[str, Any], ...] = ()
+
+
+def _derive_for_root(given: CompletenessInput, action: str, root: str) -> Any:
+    """The tests the configuration at ``root`` expects under the declared roots
+    in the selected scope, relative to ``root``."""
+
+    assert given.roots is not None and given.tested is not None
+    return expected_tests.derive(
+        given.workspace,
+        given.tested,
+        roots=given.roots,
+        root=root,
+        only=_scope_filter(action, given.scope, root),
+    )
+
+
+def _measure(given: CompletenessInput, phase: str, action: str) -> Measured:
+    """Collected and expected tests of the measured phase. With one session
+    rootdir, ids are relative to it, exactly as before. With several (CICV-M34
+    A-b), each rootdir's configuration is applied to its whole subtree and the
+    expected set is the union of all of them, every id on both sides made
+    relative to the workspace: a configuration only ever widens what is
+    expected (an outer rootdir's rules still apply to a nested project's
+    files), and same-named files under different rootdirs stay distinct."""
+
+    by_root = _collected_by_root(
         session_files(given.report).get(phase), given.workspace
     )
+    roots = sorted(by_root)
+    if len(roots) == 1:
+        [root] = roots
+        return Measured(by_root[root], root, _derive_for_root(given, action, root))
+    tests: set[str] = set()
+    files: set[str] = set()
+    per_root: list[dict[str, Any]] = []
+    first: Any = None
+    for root in roots:
+        part = _derive_for_root(given, action, root)
+        first = first or part.rules
+        tests.update(_repository_path(root, ident) for ident in part.tests)
+        files.update(_repository_path(root, path) for path in part.files)
+        per_root.append({"root": root, "rules": part.rules.as_dict()})
+    collected = {
+        _repository_path(root, ident)
+        for root, idents in by_root.items()
+        for ident in idents
+    }
+    assert first is not None
+    expected = expected_tests.Expected(first, tuple(sorted(files)), frozenset(tests))
+    return Measured(collected, "", expected, tuple(per_root))
 
 
 def _why_unknown(
@@ -897,20 +960,18 @@ def completeness_for(
             "empty_roots": [],
         }, None
     try:
-        collected, root = _collected_for(given, phase, action)
-        derived = expected_tests.derive(
-            given.workspace,
-            given.tested,
-            roots=roots,
-            root=root,
-            only=_scope_filter(action, given.scope, root),
-        )
+        measurement = _measure(given, phase, action)
     except (OSError, UnicodeDecodeError, ReceiptError) as error:
         return _no_completeness(str(error), phase, action, roots), None
     except expected_tests.DerivationError as error:
         return _no_completeness(
             f"expected tests not derivable: {error}", phase, action, roots
         ), None
+    collected, root, derived = (
+        measurement.collected,
+        measurement.root,
+        measurement.expected,
+    )
     if not derived.tests:
         reason = (
             "the revision defines no test under the declared roots in the selected "
@@ -924,24 +985,26 @@ def completeness_for(
         uncovered = []
     partial = bool(counts["partial"])
     status, complete, state_reason = _state(action, partial, missing, uncovered)
-    attachment = _write_expected(
-        given.out,
-        {
-            "schema": EXPECTED_SCHEMA,
-            "revision": given.tested,
-            "root": root,
-            "scope": {
-                "action": action,
-                "paths": (given.scope or {}).get("selected_paths"),
-            },
-            "rules": derived.rules.as_dict(),
-            "files": list(derived.files),
-            "tests": sorted(derived.tests),
-            "missing": missing,
-            "uncovered_roots": uncovered,
-            "empty_roots": empty,
+    document: dict[str, Any] = {
+        "schema": EXPECTED_SCHEMA,
+        "revision": given.tested,
+        "root": root,
+        "scope": {
+            "action": action,
+            "paths": (given.scope or {}).get("selected_paths"),
         },
-    )
+        "rules": derived.rules.as_dict(),
+        "files": list(derived.files),
+        "tests": sorted(derived.tests),
+        "missing": missing,
+        "uncovered_roots": uncovered,
+        "empty_roots": empty,
+    }
+    if measurement.session_roots:
+        # Several session rootdirs: ids are workspace-relative, and each
+        # rootdir's own collection rules are recorded ("rules" is the first's).
+        document["session_roots"] = list(measurement.session_roots)
+    attachment = _write_expected(given.out, document)
     return {
         "status": status,
         "complete": complete,
