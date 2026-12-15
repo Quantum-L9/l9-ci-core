@@ -2965,3 +2965,33 @@ revisions its own manifest lists).
   five advanced pins go to `ca586f3` too, not back to `44d85a6`/`75c74f1`:
   the forwarded `342f80b5` is not in `44d85a6`'s manifest, and `ca586f3`
   carries #397's 1.1.0 reader.
+
+## 73. The §16 pin advance to `5657506` activates P0 C.1 (2026-12-15) — CICV-M68/M96 C.1b
+
+C.1 (#595, merge `95546acd`) made a deleted `.l9/repo-workflow.json` fail
+(G1) and an untested Python change run the whole suite (G3), and C.3 (#605,
+merge `56575065`) made the six scanners one job. Both live in Core actions,
+so they reach the fleet only at the revision the workflows pin (§16). This
+step advances every Core composite-action pin from `b47e057d` to
+`56575065666b833890b1a0930e910fd9cc36ab20`, an ancestor of `main` that
+carries both.
+
+- **Pins:** `python3 tools/advance_core_action_pins.py 56575065… --workflow
+  <file>` on `org-ci.yml` (5), `central-semgrep.yml` (14),
+  `analyze-semgrep.yml` (11), `normalize-semgrep-report.yml` (8),
+  `profile-normalize-semgrep.yml` (1), `publish-analysis.yml` (6) and
+  `publish-sarif.yml` (4); `--check` passes on each. They move together
+  because the entrypoint and the central scan must compose one Core revision
+  (`tests/workflows/test_org_runtime_contract.py`), and every one stood at
+  `b47e057d`.
+- **What moves with them:** between `b47e057d` and `56575065` the actions
+  gain #589 (a revision is exactly 40 hex digits), #590 (validate-bundle
+  checks the minimum SDK version before argv), #595 (G1, G3) and #605's
+  regenerated tool-ownership manifest. No SDK revision changes
+  (`.l9/sdk-compatibility.yaml` is untouched).
+- **Generated:** `nightly-sink.yml` and `promotion-canary.yml` are
+  re-rendered; the canary's base pins leg still names `b47e057d`, because it
+  is rendered from `main` and judges the old revision against the new.
+- **Qualification:** the promotion canary's head and base legs across
+  `.l9/promotion-canary.json` consumers are green at this change's head
+  before merge.
