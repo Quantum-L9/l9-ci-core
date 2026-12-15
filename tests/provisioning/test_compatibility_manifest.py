@@ -11,7 +11,7 @@ MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 LOCKS = ROOT / ".github" / "actions" / "provision-sdk" / "locks"
 # l9-ci-sdk at the promoted revision: 7de738e9, the L8a merge (l9-ci-sdk#149),
 # promoted by ci-core-analyze-01 L9a (2026-12-01).
-EXPECTED_SHA = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
+EXPECTED_SHA = "2fe8ed263658a25b4b8003624db996e865f6b20f"
 # Retained as a tested rollback (the prior default).
 ROLLBACK_SHA = "4a887396990a59ffb4a7108790b2fa1005c7865d"
 # Removed: two generations behind the released contract; lacks the
@@ -21,6 +21,9 @@ REMOVED_SHA = "0779fca8238011f8abea551895f96584676e9d17"
 # not the default. Spec: docs/campaigns/ci-core-analyze-01/handoff/
 # END_SESSION_BRIEF.md section 5, FIRST NEXT ACTION, step 1 (at 02f74d27).
 ADMITTED_SHA = "e9407b71054eca7d2c1c2fdef9e63e6dbf268a02"
+#: l9-ci 2.1.1, the default until CICV-M134 step two and its tested rollback:
+#: the field set of every entry before `observation project-tests` (2.2.0).
+PRE_PROJECT_TESTS_SHA = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
 PRIOR_ADMITTED_SHA = "e460ae520fb4a1d96bc50a08a79e680d9ed568fc"
 RENDER = ROOT / "tools" / "render_sdk_pins.py"
 
@@ -117,9 +120,12 @@ class SdkAdmitE9407b71Tests(unittest.TestCase):
         self._entry(self._load(), ADMITTED_SHA)
 
     def test_e9407b71_has_the_same_fields_as_the_default(self) -> None:
+        # The default's fields at admission are the field set every entry
+        # before 2.2.0 shares; since CICV-M134 step two the default (2.3.0)
+        # also carries `observation project-tests`, so compare with 2.1.1.
         data = self._load()
         admitted = dict(self._entry(data, ADMITTED_SHA))
-        default = dict(self._entry(data, EXPECTED_SHA))
+        default = dict(self._entry(data, PRE_PROJECT_TESTS_SHA))
         self.assertEqual(admitted.pop("revision"), ADMITTED_SHA)
         default.pop("revision")
         self.assertEqual(admitted, default)

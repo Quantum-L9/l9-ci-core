@@ -70,7 +70,7 @@ jobs:
             "https://github.com/${REPOSITORY}.git"
       - id: governance
         name: Resolve governance
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@56575065666b833890b1a0930e910fd9cc36ab20
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@26eefb366afb5391f254a967f65c99c68ade215f
         with:
           profile: ${{ inputs.profile }}
           provider: semgrep

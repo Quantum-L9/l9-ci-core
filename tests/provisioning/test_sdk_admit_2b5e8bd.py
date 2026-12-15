@@ -18,7 +18,10 @@ from pathlib import Path
 
 import yaml
 
-from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA
+from tests.provisioning.test_compatibility_manifest import (
+    EXPECTED_SHA,
+    PRE_PROJECT_TESTS_SHA,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
@@ -41,9 +44,12 @@ class SdkAdmit2b5e8bdTests(unittest.TestCase):
         self._entry(self._load(), RELEASE_SHA)
 
     def test_release_has_the_same_fields_as_the_default(self) -> None:
+        # The default's fields at admission; since CICV-M134 step two the
+        # default also carries `observation project-tests` (2.2.0), so the
+        # comparison is with 2.1.1, which shares the pre-2.2.0 field set.
         data = self._load()
         admitted = dict(self._entry(data, RELEASE_SHA))
-        default = dict(self._entry(data, EXPECTED_SHA))
+        default = dict(self._entry(data, PRE_PROJECT_TESTS_SHA))
         self.assertEqual(admitted.pop("revision"), RELEASE_SHA)
         default.pop("revision")
         self.assertEqual(admitted, default)

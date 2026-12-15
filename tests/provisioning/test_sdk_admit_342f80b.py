@@ -21,7 +21,10 @@ from pathlib import Path
 
 import yaml
 
-from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA
+from tests.provisioning.test_compatibility_manifest import (
+    EXPECTED_SHA,
+    PRE_PROJECT_TESTS_SHA,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
@@ -47,16 +50,21 @@ class SdkAdmit342f80bTests(unittest.TestCase):
     def test_release_candidate_is_listed_once(self) -> None:
         self._entry(self._load(), RELEASE_CANDIDATE_SHA)
 
-    def test_release_candidate_is_the_tested_rollback_second(self) -> None:
+    def test_release_candidate_is_the_prior_rollback_third(self) -> None:
+        # CICV-M134 step two put 2fe8ed26 first and 0ce94d7d, the default it
+        # replaced, second as the tested rollback; 342f80b5 follows.
         data = self._load()
         self.assertNotEqual(data["default"]["revision"], RELEASE_CANDIDATE_SHA)
         self.assertEqual(data["supported"][0]["revision"], EXPECTED_SHA)
-        self.assertEqual(data["supported"][1]["revision"], RELEASE_CANDIDATE_SHA)
+        self.assertEqual(data["supported"][1]["revision"], PRE_PROJECT_TESTS_SHA)
+        self.assertEqual(data["supported"][2]["revision"], RELEASE_CANDIDATE_SHA)
 
     def test_release_candidate_has_the_same_fields_as_the_default(self) -> None:
+        # The default it was rolled back from (2.1.1); the current default
+        # (2.3.0) also carries `observation project-tests`.
         data = self._load()
         candidate = dict(self._entry(data, RELEASE_CANDIDATE_SHA))
-        default = dict(self._entry(data, EXPECTED_SHA))
+        default = dict(self._entry(data, PRE_PROJECT_TESTS_SHA))
         self.assertEqual(candidate.pop("revision"), RELEASE_CANDIDATE_SHA)
         default.pop("revision")
         self.assertEqual(candidate, default)
