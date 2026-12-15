@@ -991,6 +991,59 @@ class PlanTests(unittest.TestCase):
             values = self.plan(tmp)
         self.assertEqual("false", values["applies"])
 
+    def plan_merge_group(self, tmp: str, base: str) -> dict[str, str]:
+        with mock.patch.dict("os.environ", {pc.BASE_SHA_ENV: base}):
+            return self.plan(tmp)
+
+    def test_a_merge_group_is_planned_from_its_base_not_the_head_parent(
+        self,
+    ) -> None:
+        # P0 C.2: the group's last commit touches only README.md, but the
+        # group as a whole changes the analyze steps. Planned from HEAD^1 it
+        # would not apply; planned from merge_group.base_sha it runs the legs.
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.changed, self.org_ci)
+            group_base = _git(tmp, "rev-parse", "HEAD^1")
+            (Path(tmp) / "README.md").write_text("z\n", encoding="utf-8")
+            _git(tmp, "commit", "-qam", "a later queued change")
+            self.assertEqual("false", self.plan(tmp)["applies"])
+            values = self.plan_merge_group(tmp, group_base)
+        self.assertEqual("true", values["applies"])
+        self.assertEqual("true", values["differential"])
+        self.assertEqual("true", values["base-current"])
+
+    def test_a_merge_group_outside_the_canary_paths_does_not_apply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.org_ci, self.org_ci)
+            group_base = _git(tmp, "rev-parse", "HEAD^1")
+            values = self.plan_merge_group(tmp, group_base)
+        self.assertEqual("false", values["applies"])
+
+    def test_the_plan_base_is_the_first_parent_or_a_full_merge_group_sha(
+        self,
+    ) -> None:
+        self.assertEqual("HEAD^1", pc.plan_base({}))
+        self.assertEqual("HEAD^1", pc.plan_base({pc.BASE_SHA_ENV: ""}))
+        self.assertEqual("a" * 40, pc.plan_base({pc.BASE_SHA_ENV: "a" * 40}))
+        for bad in ("HEAD~3", "main", "a" * 39, "a" * 40 + "\n" + "b", "--all"):
+            with self.subTest(value=bad), self.assertRaises(pc.CanaryError):
+                pc.plan_base({pc.BASE_SHA_ENV: bad})
+
+    def test_the_shipped_canary_runs_in_the_merge_queue(self) -> None:
+        workflow = yaml.safe_load((ROOT / pc.CANARY).read_text(encoding="utf-8"))
+        triggers = workflow.get(True, workflow.get("on"))
+        self.assertIn("merge_group", triggers)
+        self.assertIn("pull_request", triggers)
+        plan_env = next(
+            step["env"]
+            for step in workflow["jobs"]["plan"]["steps"]
+            if step.get("id") == "plan"
+        )
+        self.assertEqual(
+            "${{ github.event.merge_group.base_sha || '' }}",
+            plan_env[pc.BASE_SHA_ENV],
+        )
+
     def test_an_analyze_change_with_a_current_base_runs_both_legs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.repo(tmp, self.changed, self.org_ci)

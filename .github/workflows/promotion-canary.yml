@@ -25,9 +25,13 @@ name: Promotion canary (Core)
 # (Core)` check, failing or skipped. Every other `edited` event, a base
 # retarget included, is judged in full: the merge commit, and with it the
 # plan, changed.
+# merge_group (P0 C.2): a merge to Core main is production, so the queue's
+# merged result is what is qualified. The plan diffs a merge group from its
+# base_sha (every queued change together), never from the group head's parent.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
@@ -61,6 +65,7 @@ jobs:
         name: Plan the canary legs
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+          L9_CANARY_BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
           L9_CANARY_TOKEN: ${{ github.token }}
           L9_CANARY_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |
