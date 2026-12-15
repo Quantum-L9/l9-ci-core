@@ -3,8 +3,9 @@
 One release engine, owned by Core, for every Quantum-L9 repository. No
 repository owns a release workflow. A repository opts in by declaring
 `.l9/release.json`. After that, merging a version bump to the default branch is
-all a repository does: Core's release runner releases it on its next daily run,
-or at once on dispatch (§4).
+all a repository does: Core's release runner releases it when the factory's
+release workflow is dispatched (§4). There is no scheduled run (founder ruling
+MC-A68: the release runner must not run nightly).
 
 > Scope: this is how **consumer repositories** release. Core itself is not a
 > consumer of the engine. It releases only through
@@ -159,13 +160,13 @@ environment is created for releases. The repo-birth App credential exists only
 in `Quantum-L9/l9-repo-template`, environment `repo-birth` (main only). So
 `release-runner.yml` is a **reusable workflow** (`on: workflow_call` only), and
 the factory hosts the schedule: its thin caller
-`.github/workflows/release-schedule.yml` runs it daily and on dispatch, pinned
+`.github/workflows/release-schedule.yml` runs it on dispatch only, pinned
 to an exact Core commit. The engine and every line of release logic stay in
 Core; the factory contributes only the trigger and its existing credential.
 
 | Aspect | Behaviour |
 |---|---|
-| Triggers | `workflow_call` only, with inputs `core-ref` (required: the 40-hex Core commit the caller pins in `uses:`), `repository` (optional: release one repository now), `environment` (default `repo-birth`) and `discovery` (`registry`, the default, or `organization`; any other value fails the run). The factory caller runs it once a day and on `workflow_dispatch`. No push, PR or merge-group trigger. |
+| Triggers | `workflow_call` only, with inputs `core-ref` (required: the 40-hex Core commit the caller pins in `uses:`), `repository` (optional: release one repository now), `environment` (default `repo-birth`) and `discovery` (`registry`, the default, or `organization`; any other value fails the run). The factory caller runs it on `workflow_dispatch` only (no schedule). No push, PR or merge-group trigger. |
 | Core revision | Both jobs check out `Quantum-L9/l9-ci-core` at `core-ref` and refuse unless `git rev-parse HEAD` equals it. `L9_RELEASE_ENGINE_REVISION` is `core-ref`. The `github` context is the caller's, so `github.sha` is never read. |
 | Credential | Each credentialed job names `environment: ${{ inputs.environment }}` and reads that **caller** environment's existing `vars.BIRTH_APP_ID` and `secrets.BIRTH_APP_PRIVATE_KEY`. The workflow declares that one secret and the caller passes it by name (`BIRTH_APP_PRIVATE_KEY: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}`), never `secrets: inherit`. |
 | Candidates (`registry` mode, default) | Every `lifecycle: current` member of the canonical L9 repository registry (`Quantum-L9/.github` `semantics/repository_registry.yaml`), read by Core's one registry reader (`run-repository-verification`, AGENTS.md §24). Core itself is excluded. A dispatched name must be a current member. |
@@ -178,7 +179,7 @@ Core; the factory contributes only the trigger and its existing credential.
 | `GITHUB_TOKEN` | `contents: read` (it only reads public Core). The `report` job has no permissions. |
 
 **What "released commit" means.** The runner releases the default-branch head
-**at run time**. If commits land after a version bump and before the daily
+**at run time**. If commits land after a version bump and before the dispatched
 run, the tag goes on that later head, at the same version. Dispatch the
 repository right after merging the bump to tag the bump commit itself. A
 version already tagged elsewhere is a no-op (§2).
@@ -252,7 +253,7 @@ CHANGELOG section, and no `v3.0.0` tag exists.
    `.l9/release.json` with the contents of
    `docs/release/examples/l9-constellation-topology.release.json`
    (`python-uv`, no major tag). Merge it once org CI is green.
-3. Release it: either wait for the next daily run, or in
+3. Release it: in
    `Quantum-L9/l9-repo-template` run Actions → *Release schedule* → *Run
    workflow* with `repo: l9-constellation-topology` (or `l9 release`
    `DISPATCH=1` from Cursor-Governance). The runner then:
