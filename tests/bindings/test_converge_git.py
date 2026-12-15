@@ -2397,6 +2397,43 @@ class FollowDeployedConvergeTests(Fixture):
         verdicts, pull, _, _ = self._converge(event=event)
         self._assert_blocked(verdicts, pull, "event says 3.4.8 is deployed")
 
+    def test_a_duplicate_event_writes_nothing_the_second_time(self) -> None:
+        # Negative witness (CICV-M95 WP4): the same l9.deployed.v1 delivered
+        # twice. The first converges the binding (one branch, one pull
+        # request); the second, in a fresh checkout a day later, finds that
+        # proposal open and writes nothing: no commit, no push, no pull
+        # request. Duplicate delivery is safe by the C1 reconcile, not by any
+        # event bookkeeping.
+        verdicts, pull, _, _ = self._converge(event=DEPLOYED_EVENT)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        branch = "l9/binding/memory/3.4.7"
+        tip = self.origin_ref(f"refs/heads/{branch}")
+        refs = self.origin_refs()
+        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-dup-")) / "c"
+        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
+        self.work = fresh
+        self.bindings = model.load(fresh)
+        later = {
+            "GIT_AUTHOR_DATE": "2030-01-02T06:41:00Z",
+            "GIT_COMMITTER_DATE": "2030-01-02T06:41:00Z",
+        }
+        lookup = mock.Mock(return_value={"number": 44})
+        with (
+            mock.patch.dict(os.environ, later),
+            mock.patch.object(converge, "_open_pull", lookup),
+        ):
+            again, pull_again, merge_again, _ = self._converge(event=DEPLOYED_EVENT)
+        self.assertEqual([verdict.state for verdict in again], [converge.PROPOSED])
+        self.assertEqual(
+            again[0].detail, f"#44 already proposes 3.4.7 on {branch}; nothing written"
+        )
+        self.assertEqual(self.origin_ref(f"refs/heads/{branch}"), tip)
+        self.assertEqual(self.origin_refs(), refs)
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+        pull_again.assert_not_called()
+        merge_again.assert_not_called()
+        pull.assert_called_once()
+
     def test_an_event_for_another_repository_selects_nothing(self) -> None:
         event = json.loads(json.dumps(DEPLOYED_EVENT))
         event["client_payload"]["repository"] = "Quantum-L9/Constellation.Gate"
