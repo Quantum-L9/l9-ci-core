@@ -659,14 +659,20 @@ class ShippedPolicyTests(unittest.TestCase):
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
         # 2026-12-12, P1-E (master M-ASN-CI-211): the semantic compiler engine
         # in shadow, advisory only; its test phase still runs whole.
+        # 2026-12-15, P0 C.4 (CICV-M68): Core itself in shadow, advisory only;
+        # `on` waits for the shadow-mismatch gate (>= 48 h and >= 10 runs).
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertFalse(data["kill_switch"])
         self.assertEqual(
             {
                 "Quantum-L9/Cursor-Governance": {"mode": "on"},
+                "Quantum-L9/l9-ci-core": {"mode": "shadow"},
                 "Quantum-L9/l9-semantic-compiler-engine": {"mode": "shadow"},
             },
             data["repositories"],
+        )
+        self.assertEqual(
+            "shadow", runner.test_scope_mode("Quantum-L9/l9-ci-core", POLICY)
         )
         self.assertEqual(
             "on",
