@@ -6,7 +6,7 @@
 # release from inside it (operator evidence 2026-11-15). The release engine and
 # this workflow live in Core. It is a reusable workflow: Core runs it for
 # every current member of the L9 repository registry that declares
-# .l9/release.json, but it is SCHEDULED by the repository that holds the
+# .l9/release.json, but it is DISPATCHED from the repository that holds the
 # organization's repo-birth App credential, Quantum-L9/l9-repo-template
 # (.github/workflows/release-schedule.yml there). No credential is created for
 # releases and none lives in Core (operator decision 2026-11-15).
