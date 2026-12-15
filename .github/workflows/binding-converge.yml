@@ -65,6 +65,18 @@ on:
         type: string
         required: false
         default: Quantum-L9/l9-deploy
+      event:
+        description: >-
+          An l9.deployed.v1 event (the dispatch body or the webhook payload, as
+          JSON) that narrows this run: each consumer converges only the
+          bindings whose deployed-readiness source follows the deployed
+          repository, and only where its readiness endpoint reports the event's
+          version (`converge --event`). Empty runs every binding, as the daily
+          schedule does. The event is a notification, never the target: the
+          resolver still decides what each binding pins.
+        type: string
+        required: false
+        default: ""
     secrets:
       BIRTH_APP_PRIVATE_KEY:
         description: >-
@@ -208,11 +220,20 @@ jobs:
           DISPATCH: ${{ inputs.dispatch }}
           DEPLOY_REPOSITORY: ${{ inputs.deploy-repository }}
           DRY_RUN: ${{ inputs.dry-run }}
+          # Untrusted data: it reaches the engine only as standard input, from
+          # a file, never as shell text or an argument. event.py bounds and
+          # validates it.
+          EVENT: ${{ inputs.event }}
         working-directory: core
         run: |
           args=(--workspace "$WORKSPACE" --token "$TOKEN" converge)
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
+          fi
+          if [ -n "$EVENT" ]; then
+            printf '%s' "$EVENT" > "$RUNNER_TEMP/l9-deployed-event.json"
+            exec 0< "$RUNNER_TEMP/l9-deployed-event.json"
+            args+=(--event)
           fi
           if [ "$DISPATCH" = "true" ]; then
             if [ -z "$DISPATCH_TOKEN" ]; then
