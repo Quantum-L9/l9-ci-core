@@ -16,7 +16,10 @@ license = { text = "Proprietary" }
 # pins for *downstream consumer* repos — that is a deliberate, org-wide
 # toolchain pin with a much larger blast radius, out of scope here.
 [project.optional-dependencies]
-dev = ["PyYAML==6.0.3", "types-PyYAML==6.0.12.20260724"]
+# Names are PEP 503-normalized (lowercase), as uv.lock records them: with
+# "PyYAML" here Dependabot's uv updater could not rewrite the pin and failed
+# with dependency_file_content_not_changed (run 49508806958).
+dev = ["pyyaml==6.0.3", "types-pyyaml==6.0.12.20260724"]
 
 [tool.mypy]
 # Type gate for Core's own control-plane code. Scoped to the executable
