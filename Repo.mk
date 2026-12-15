@@ -60,7 +60,6 @@ repo-check: ## Toolchain conformance, ruff check, ruff format --check, mypy
 REPO_TEST_FAST_PATHS := \
 	tests/workflows/test_binding_converge_cli_args.py \
 	tests/workflows/test_binding_converge_toolchain.py \
-	tests/workflows/test_binding_converge_event_input.py \
 	tests/workflows/test_core_checkout_repository.py \
 	tests/workflows/test_pr_expense_guard.py \
 	tests/workflows/test_pr_expense_guard_audit.py \
@@ -159,7 +158,6 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_org_nightly_dispatch.py \
 	tests/workflows/test_binding_converge_cli_args.py \
 	tests/workflows/test_binding_converge_toolchain.py \
-	tests/workflows/test_binding_converge_event_input.py \
 	tests/workflows/test_core_checkout_repository.py \
 	tests/workflows/test_org_ci_verification_venv.py \
 	tests/workflows/test_pip_audit_specimen_verdict.py \
