@@ -464,32 +464,43 @@ def _optional(url: str, token: str) -> tuple[int, dict | list]:
         raise writer.ApplyError(f"GET {url} failed: {error.reason}") from error
 
 
+def _org_page(org: str, token: str, page: int) -> tuple[list[str], int]:
+    """One page of the organization's repositories, and the page's length.
+
+    A page that is not a list of repositories (a 404, or a body of any other
+    shape) raises: discovery that read less than the whole organization is
+    incomplete, and it never reports a shorter list as the answer.
+    """
+    url = f"{API}/orgs/{org}/repos?per_page=100&page={page}"
+    status, batch = _optional(url, token)
+    if status != 200 or not isinstance(batch, list):
+        raise writer.ApplyError(
+            f"GET {url} answered {status} without a repository list; "
+            "discovery is incomplete, so no consumer list is reported"
+        )
+    names = [
+        entry["full_name"]
+        for entry in batch
+        if isinstance(entry, dict) and isinstance(entry.get("full_name"), str)
+    ]
+    return names, len(batch)
+
+
 def discover(org: str, token: str) -> list[str]:
     """Every repository in the organization that declares a binding.
 
     The listing is the run's whole scope: a consumer it misses is never
     evaluated, and an empty list skips every converge job, so a run that read
     nothing would look exactly like a run that found everything converged.
-    An organization page that is not a list of repositories (a 404, or a body
-    of any other shape) therefore raises instead of ending the walk; only an
-    empty page or a short page ends it.
+    Each organization page must be a repository list (``_org_page`` raises
+    otherwise); only an empty page or a short page ends the walk.
     """
     repositories: list[str] = []
     page = 1
     while True:
-        url = f"{API}/orgs/{org}/repos?per_page=100&page={page}"
-        status, batch = _optional(url, token)
-        if status != 200 or not isinstance(batch, list):
-            raise writer.ApplyError(
-                f"GET {url} answered {status} without a repository list; "
-                "discovery is incomplete, so no consumer list is reported"
-            )
-        if not batch:
-            break
-        for entry in batch:
-            if isinstance(entry, dict) and isinstance(entry.get("full_name"), str):
-                repositories.append(entry["full_name"])
-        if len(batch) < 100:
+        names, length = _org_page(org, token, page)
+        repositories.extend(names)
+        if length < 100:
             break
         page += 1
     found: list[str] = []
