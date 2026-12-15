@@ -79,7 +79,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -363,18 +363,31 @@ class Discovery(NamedTuple):
 
         if not any(_fnmatch_ex(pattern, path) for pattern in self.python_files):
             return ""
-        for ignored in self.ignore:
-            if _under(path, ignored):
-                return f"--ignore={ignored}"
-        for glob in self.ignore_glob:
-            if fnmatch.fnmatchcase(path, glob):
-                return f"--ignore-glob={glob}"
-        for ignored in self.collect_ignore:
-            if _under(path, ignored):
-                return f"collect_ignore {ignored} ({ROOT_CONFTEST})"
-        for glob in self.collect_ignore_glob:
-            if fnmatch.fnmatchcase(path, glob):
-                return f"collect_ignore_glob {glob} ({ROOT_CONFTEST})"
+        return self._ignored(path) or self._not_recursed(path)
+
+    def _ignored(self, path: str) -> str | None:
+        """The first ignore rule that removes ``path``: ``addopts`` first,
+        then the root conftest's lists, each as pytest matches it."""
+
+        rules: tuple[tuple[tuple[str, ...], Callable[[str, str], bool], str], ...] = (
+            (self.ignore, _under, "--ignore={}"),
+            (self.ignore_glob, fnmatch.fnmatchcase, "--ignore-glob={}"),
+            (self.collect_ignore, _under, f"collect_ignore {{}} ({ROOT_CONFTEST})"),
+            (
+                self.collect_ignore_glob,
+                fnmatch.fnmatchcase,
+                f"collect_ignore_glob {{}} ({ROOT_CONFTEST})",
+            ),
+        )
+        for entries, matches, reason in rules:
+            for entry in entries:
+                if matches(path, entry):
+                    return reason.format(entry)
+        return None
+
+    def _not_recursed(self, path: str) -> str | None:
+        """The outermost directory of ``path`` that ``norecursedirs`` skips."""
+
         parents = PurePosixPath(path).parents
         for directory in reversed(
             [p.as_posix() for p in parents if p.as_posix() != "."]
@@ -423,49 +436,69 @@ def read_collect_ignore(tree: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
     test(s) not collected"), never pass it silently.
     """
 
-    expected = _EXPECTED_TESTS
     if ROOT_CONFTEST not in tree.files:
         return (), ()
-    try:
-        source = tree.read(ROOT_CONFTEST)
-        module = ast.parse(source, filename=ROOT_CONFTEST)
-    except (expected.DerivationError, SyntaxError, ValueError) as error:
-        raise ScopeError(f"{ROOT_CONFTEST} is unreadable: {error}") from None
+    module = _parse_root_conftest(tree)
     values: dict[str, tuple[str, ...]] = {}
     for statement in module.body:
-        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
-            target, value = statement.targets[0], statement.value
-        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
-            target, value = statement.target, statement.value
-        else:
+        binding = _collect_ignore_binding(statement)
+        if binding is None:
             continue
-        if not isinstance(target, ast.Name) or target.id not in _COLLECT_IGNORE_NAMES:
-            continue
-        if target.id in values:
-            raise ScopeError(f"{ROOT_CONFTEST} binds {target.id} more than once")
-        try:
-            literal = ast.literal_eval(value)
-        except ValueError:
-            literal = None
-        if not isinstance(literal, (list, tuple)) or not all(
-            isinstance(entry, str) for entry in literal
-        ):
-            raise ScopeError(
-                f"{ROOT_CONFTEST} sets {target.id} to something other than a "
-                "literal list of strings"
-            )
-        values[target.id] = tuple(_repository_path(entry) for entry in literal)
+        name, value = binding
+        if name in values:
+            raise ScopeError(f"{ROOT_CONFTEST} binds {name} more than once")
+        values[name] = _literal_paths(name, value)
     for name in _COLLECT_IGNORE_NAMES:
-        uses = sum(
-            1
-            for node in ast.walk(module)
-            if isinstance(node, ast.Name) and node.id == name
-        )
-        if uses != (1 if name in values else 0):
+        if _name_uses(module, name) != (1 if name in values else 0):
             raise ScopeError(
                 f"{ROOT_CONFTEST} uses {name} beyond one literal assignment"
             )
     return values.get("collect_ignore", ()), values.get("collect_ignore_glob", ())
+
+
+def _parse_root_conftest(tree: Any) -> ast.Module:
+    try:
+        source = tree.read(ROOT_CONFTEST)
+        return ast.parse(source, filename=ROOT_CONFTEST)
+    except (_EXPECTED_TESTS.DerivationError, SyntaxError, ValueError) as error:
+        raise ScopeError(f"{ROOT_CONFTEST} is unreadable: {error}") from None
+
+
+def _collect_ignore_binding(statement: ast.stmt) -> tuple[str, ast.expr] | None:
+    """``(name, value)`` when ``statement`` binds one of the two lists alone."""
+
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        target, value = statement.targets[0], statement.value
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        target, value = statement.target, statement.value
+    else:
+        return None
+    if isinstance(target, ast.Name) and target.id in _COLLECT_IGNORE_NAMES:
+        return target.id, value
+    return None
+
+
+def _literal_paths(name: str, value: ast.expr) -> tuple[str, ...]:
+    """A literal list or tuple of strings as repository paths; else raise."""
+
+    try:
+        literal = ast.literal_eval(value)
+    except ValueError:
+        literal = None
+    if not isinstance(literal, (list, tuple)) or not all(
+        isinstance(entry, str) for entry in literal
+    ):
+        raise ScopeError(
+            f"{ROOT_CONFTEST} sets {name} to something other than a literal "
+            "list of strings"
+        )
+    return tuple(_repository_path(entry) for entry in literal)
+
+
+def _name_uses(module: ast.Module, name: str) -> int:
+    return sum(
+        1 for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == name
+    )
 
 
 def read_discovery(workspace: Path, revision: str) -> Discovery:
