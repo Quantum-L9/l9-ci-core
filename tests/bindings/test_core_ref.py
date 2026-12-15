@@ -547,5 +547,114 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(converge.BLOCKED, verdict.state)
 
 
+TEMPLATE = "Quantum-L9/l9-repo-template"
+#: l9-repo-template's two engine callers at d32f0bde, byte for byte (blobs
+#: 8f809448 and 00d7418a): each pins a Core engine in `uses:` and passes the
+#: same commit as the `core-ref:` input the engine verifies its checkout against.
+ENGINE_CALLERS = {
+    ".github/workflows/binding-schedule.yml": (
+        FIXTURES / "template-binding-schedule.yml",
+        ".github/workflows/binding-converge.yml",
+        "d9f453bcb7eb42c2e63757f748827c2bd2b98490",
+    ),
+    ".github/workflows/release-schedule.yml": (
+        FIXTURES / "template-release-schedule.yml",
+        ".github/workflows/release-runner.yml",
+        "56e9c493bd5690f916b07c67ceea07322797a841",
+    ),
+}
+
+
+class EngineCallerTests(unittest.TestCase):
+    """The factory's own Core pins (CICV-Q3, master MC-A268)."""
+
+    def setUp(self) -> None:
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-template-"))
+        (self.work / ".github" / "workflows").mkdir(parents=True)
+
+    def binding(self, workflow: str) -> model.Binding:
+        return parse({**BINDING, "id": "engine", "file": workflow}, TEMPLATE).bindings[
+            0
+        ]
+
+    def test_release_plane_names_both_callers_and_selects_nothing(self) -> None:
+        plane = yaml.safe_load(
+            (ROOT / ".l9" / "release-plane.yaml").read_text(encoding="utf-8")
+        )
+        callers = plane["consumer_release_engine"]["engine_callers"]
+        self.assertEqual(
+            [
+                {
+                    "repository": TEMPLATE,
+                    "workflow": workflow,
+                    "permitted_surfaces": [surface],
+                }
+                for workflow, (_, surface, _) in ENGINE_CALLERS.items()
+            ],
+            callers,
+        )
+        consumer = plane["production"]["consumer"]
+        self.assertIs(False, consumer["core_revision_selection_allowed"])
+
+    def test_each_caller_may_move_only_its_own_engine(self) -> None:
+        for workflow, (_, surface, _) in ENGINE_CALLERS.items():
+            with self.subTest(workflow=workflow):
+                self.assertEqual(
+                    (surface,), core_ref.narrowing(TEMPLATE, self.binding(workflow))
+                )
+
+    def test_another_template_workflow_is_refused(self) -> None:
+        binding = self.binding(".github/workflows/ci.yml")
+        with self.assertRaisesRegex(core_ref.CoreRefError, "only in"):
+            core_ref.narrowing(TEMPLATE, binding)
+
+    def test_the_pin_and_its_core_ref_move_together_and_nothing_else(self) -> None:
+        for workflow, (fixture, surface, old) in ENGINE_CALLERS.items():
+            with self.subTest(workflow=workflow):
+                path = self.work / workflow
+                path.write_bytes(fixture.read_bytes())
+                binding = self.binding(workflow)
+                found = core_ref.edges(self.work, binding, (surface,))
+                self.assertEqual([(surface, old)], [(s, r) for _, s, r in found])
+                self.assertEqual(2, core_ref.rewrite(self.work, binding, QUALIFIED))
+                expected = fixture.read_bytes().replace(
+                    old.encode(), QUALIFIED.encode()
+                )
+                self.assertEqual(expected, path.read_bytes())
+                self.assertEqual(0, core_ref.rewrite(self.work, binding, QUALIFIED))
+
+    def test_a_pair_that_does_not_hold_blocks_and_writes_nothing(self) -> None:
+        fixture, surface, old = ENGINE_CALLERS[".github/workflows/binding-schedule.yml"]
+        text = fixture.read_text(encoding="utf-8")
+        cases = {
+            "different sha": text.replace(f"core-ref: {old}", f"core-ref: {OLD}"),
+            "expression": text.replace(
+                f"core-ref: {old}", "core-ref: ${{ github.sha }}"
+            ),
+            "short sha": text.replace(f"core-ref: {old}", f"core-ref: {old[:12]}"),
+            "no pin above": f"on: push\njobs:\n  a:\n    with:\n      core-ref: {old}\n"
+            + text,
+        }
+        binding = self.binding(".github/workflows/binding-schedule.yml")
+        path = self.work / ".github/workflows/binding-schedule.yml"
+        for name, broken in cases.items():
+            with self.subTest(name):
+                path.write_text(broken, encoding="utf-8")
+                with self.assertRaises(core_ref.CoreRefError):
+                    core_ref.edges(self.work, binding, (surface,))
+                with self.assertRaises(core_ref.CoreRefError):
+                    core_ref.rewrite(self.work, binding, QUALIFIED)
+                self.assertEqual(broken, path.read_text(encoding="utf-8"))
+
+    def test_consumer_files_without_core_ref_are_unchanged_by_the_pairing(self) -> None:
+        # The integration channel's consumers pass no core-ref: Gate still moves
+        # exactly its two pins.
+        path = self.work / WORKFLOW
+        path.write_bytes(GATE_BEFORE.read_bytes())
+        binding = parse(BINDING).bindings[0]
+        self.assertEqual(2, core_ref.rewrite(self.work, binding, QUALIFIED))
+        self.assertEqual(GATE_PR133.read_bytes(), path.read_bytes())
+
+
 if __name__ == "__main__":
     unittest.main()

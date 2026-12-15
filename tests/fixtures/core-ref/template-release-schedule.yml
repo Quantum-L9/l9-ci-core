@@ -1,0 +1,68 @@
+name: Release schedule
+
+# Thin caller of Core's release engine (docs/ops/RELEASING.md). The engine and
+# every line of release logic live in Quantum-L9/l9-ci-core
+# (.github/workflows/release-runner.yml, tools/l9_release). This factory only
+# hosts the trigger because it is the one repository that holds the
+# organization's repo-birth App credential (environment `repo-birth`, main
+# only): no new App, secret or environment exists for releases.
+#
+# Core's reusable workflow names `environment: repo-birth` on each credentialed
+# job. GitHub resolves that environment, its vars and its secrets in this
+# CALLER repository ("the github context is always associated with the caller
+# workflow"; "For reusable workflows, the variables from the caller workflow's
+# repository are used"; "The caller workflow must still pass the secret ...
+# pass the secret by name ... even if it only exists in the environment"). It
+# passes exactly that one secret by name, never `secrets: inherit`.
+# `uses:` and `core-ref` name the same exact Core commit; Core refuses a
+# checkout that differs. Factory-only: excluded from every newborn
+# (new_repo_legacy.TEMPLATE_EXCLUDE_PATHS).
+
+on:
+  # Dispatch only: no schedule (founder ruling MC-A68, Core's release runner
+  # must not run nightly). Release on demand with `repo: <name>`.
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: >-
+          Release only this repository now (name or owner/name). Empty releases
+          every discovered repository that declares a valid .l9/release.json.
+        type: string
+        required: false
+        default: ""
+      discovery:
+        description: >-
+          How Core finds candidates. organization (default, REL-REGISTRY-FREE):
+          the repositories the repo-birth App installation reads, less
+          archived, disabled, refused and registry-superseded or -retired
+          ones; the repository's own .l9/release.json enrols it. registry
+          (dispatch-only fallback): current members of the L9 repository
+          registry.
+        type: choice
+        options:
+          - registry
+          - organization
+        required: false
+        default: organization
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-schedule-${{ inputs.repo || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    uses: Quantum-L9/l9-ci-core/.github/workflows/release-runner.yml@56e9c493bd5690f916b07c67ceea07322797a841
+    with:
+      core-ref: 56e9c493bd5690f916b07c67ceea07322797a841
+      repository: ${{ inputs.repo || '' }}
+      environment: repo-birth
+      # A dispatch with no inputs takes organization discovery.
+      # Qualified by run 48850254632 (13/13 targets released, the same set as
+      # the registry path); registry remains a dispatch-only fallback.
+      discovery: ${{ inputs.discovery || 'organization' }}
+    secrets:
+      BIRTH_APP_PRIVATE_KEY: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}

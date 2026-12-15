@@ -10,7 +10,9 @@ converge engine propose that change instead, under three narrowings:
 * **Only listed consumers, only permitted surfaces.** Core's release plane
   (``.l9/release-plane.yaml`` ``core_release.optional_integration_channel``)
   names each consumer, the one workflow of it that may carry Core pins, and the
-  Core surfaces that workflow may reference. A binding outside that list, a
+  Core surfaces that workflow may reference; ``consumer_release_engine``
+  ``engine_callers`` does the same for the factory workflows that call Core's
+  engines (each listed per (repository, workflow) pair). A binding outside that list, a
   file other than the listed workflow, or a pin to any other Core surface
   blocks: nothing is proposed. Read from this engine's own checkout, so the
   list a run obeys is the one reviewed into the engine revision it runs.
@@ -22,13 +24,17 @@ converge engine propose that change instead, under three narrowings:
   consumer never chooses (release plane ``core_revision_selection_allowed:
   false`` stays false), and the proposal is never auto-merged (model.py).
 * **One coherent SHA per file.** Every Core pin in the workflow moves to the
-  same revision in one commit, and only that file may change.
+  same revision in one commit, and only that file may change. A ``core-ref:``
+  literal (the Core commit an engine checks out) moves with the ``uses:`` pin
+  of its job, and only when it equals that pin: a pair that does not hold
+  blocks rather than being split.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import pathlib
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -76,32 +82,51 @@ class Qualified:
 def narrowing(
     consumer: str, binding: Binding, plane: pathlib.Path = RELEASE_PLANE
 ) -> tuple[str, ...]:
-    """The Core surfaces ``consumer``'s workflow may pin; raises when none may."""
+    """The Core surfaces ``consumer``'s workflow may pin; raises when none may.
+
+    An entry is a (repository, workflow) pair with its permitted surfaces, from
+    either list the release plane keeps: the integration channel's consumers
+    (``core_release.optional_integration_channel.consumers``) and the engines'
+    own callers (``consumer_release_engine.engine_callers``). A repository may
+    appear once per workflow.
+    """
     try:
         document: Any = yaml.safe_load(plane.read_text(encoding="utf-8"))
         channel = document["core_release"]["optional_integration_channel"]
         enabled = channel["enabled"]
         tag = channel["tag"]
         consumers = channel["consumers"]
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError) as error:
+        callers = document["consumer_release_engine"].get("engine_callers", [])
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
         raise CoreRefError(
             f"{plane} names no readable optional_integration_channel: {error}"
         ) from error
     if enabled is not True or not isinstance(consumers, list):
         raise CoreRefError(f"{plane} enables no optional integration channel")
+    if not isinstance(callers, list):
+        raise CoreRefError(
+            f"{plane} consumer_release_engine.engine_callers is not a list"
+        )
     if binding.channel != tag:
         raise CoreRefError(
             f"binding {binding.id} names channel {binding.channel}; Core pins move "
             f"only on the {tag} integration channel"
         )
-    for entry in consumers:
-        if not isinstance(entry, dict) or entry.get("repository") != consumer:
-            continue
+    entries = [
+        entry
+        for entry in [*consumers, *callers]
+        if isinstance(entry, dict) and entry.get("repository") == consumer
+    ]
+    for entry in entries:
         if entry.get("workflow") != binding.file:
-            raise CoreRefError(
-                f"{consumer} may carry Core pins only in {entry.get('workflow')}, "
-                f"not {binding.file}"
-            )
+            continue
         surfaces = entry.get("permitted_surfaces")
         if (
             not isinstance(surfaces, list)
@@ -110,6 +135,11 @@ def narrowing(
         ):
             raise CoreRefError(f"{plane} lists no permitted surface for {consumer}")
         return tuple(surfaces)
+    if entries:
+        listed = ", ".join(sorted(str(entry.get("workflow")) for entry in entries))
+        raise CoreRefError(
+            f"{consumer} may carry Core pins only in {listed}, not {binding.file}"
+        )
     raise CoreRefError(
         f"{consumer} is not a listed consumer of the {tag} integration channel "
         f"({plane}); Core proposes no pin change for it"
@@ -209,12 +239,55 @@ def _read(path: pathlib.Path) -> str:
         return handle.read()
 
 
+#: A ``core-ref:`` input: the Core commit a reusable Core engine checks out.
+#: binding-converge.yml and release-runner.yml refuse a checkout that differs
+#: from it, so it must equal the ``uses:`` pin of the job that passes it.
+#: Any value is matched (an expression, a quoted string), so no ``core-ref:``
+#: line escapes the pairing check; only a full SHA equal to its pin passes it.
+CORE_REF_INPUT = re.compile(
+    r"^(?P<prefix>\s*core-ref:\s*)(?P<value>.*?)(?P<suffix>\s*(?:#.*)?)$"
+)
+
+
+def _paired_core_refs(text: str, file: str) -> list[tuple[int, str]]:
+    """Every ``core-ref:`` literal with the Core pin it pairs with; else raise.
+
+    A literal pairs with the nearest Core ``uses:`` pin above it (the job that
+    passes it). It must be a full SHA equal to that pin: anything else (no pin
+    above, a floating value, an expression, a different SHA) fails closed,
+    because moving the pin alone would break the pair the engine verifies.
+    """
+    pins = {number: reference for number, _, reference in PINS.edges(text)}
+    paired: int | None = None
+    found: list[tuple[int, str]] = []
+    for number, line in enumerate(text.split("\n"), start=1):
+        if number in pins:
+            paired = number
+            continue
+        match = CORE_REF_INPUT.match(line)
+        if match is None:
+            continue
+        value = match.group("value")
+        if paired is None:
+            raise CoreRefError(
+                f"{file}:{number} core-ref {value!r} follows no Core uses: pin"
+            )
+        if not _full(value) or value != pins[paired]:
+            raise CoreRefError(
+                f"{file}:{number} core-ref {value!r} differs from its uses: pin "
+                f"at line {paired} ({pins[paired][:12]}); the pair cannot move"
+            )
+        found.append((number, value))
+    return found
+
+
 def edges(
     workspace: pathlib.Path, binding: Binding, surfaces: tuple[str, ...]
 ) -> list[tuple[int, str, str]]:
     """Every Core pin in the binding's workflow; raises on any it may not move."""
     path = _workflow(workspace, binding)
-    found = PINS.edges(_read(path))
+    text = _read(path)
+    found = PINS.edges(text)
     if not found:
         raise CoreRefError(f"{binding.file} carries no Core pin")
     for number, surface, reference in found:
@@ -228,14 +301,31 @@ def edges(
                 f"{binding.file}:{number} pins Core {surface}, which is not a "
                 f"permitted surface ({', '.join(surfaces)}); nothing is proposed"
             )
+    _paired_core_refs(text, str(binding.file))
     return found
 
 
 def rewrite(workspace: pathlib.Path, binding: Binding, revision: str) -> int:
-    """Move every Core pin in the workflow to ``revision``; the count moved."""
+    """Move every Core pin, and each paired ``core-ref:`` literal, to ``revision``.
+
+    Returns the number of lines moved. A pair is checked on the text as read;
+    one that does not hold raises before anything is written.
+    """
     path = _workflow(workspace, binding)
-    text, changed = PINS.rewrite(_read(path), revision)
-    if changed:
+    original = _read(path)
+    literals = {number for number, _ in _paired_core_refs(original, str(binding.file))}
+    text, changed = PINS.rewrite(original, revision)
+    lines = text.split("\n")
+    moved = len(changed)
+    for number in sorted(literals):
+        match = CORE_REF_INPUT.match(lines[number - 1])
+        assert match is not None
+        if match.group("value") != revision:
+            lines[number - 1] = (
+                f"{match.group('prefix')}{revision}{match.group('suffix')}"
+            )
+            moved += 1
+    if moved:
         with path.open("w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-    return len(changed)
+            handle.write("\n".join(lines))
+    return moved

@@ -127,6 +127,11 @@ bindings:
   consumer that is not listed, another file, or a pin to any other Core surface
   is `blocked`, and Core is not read. The list comes from the engine's own
   checkout, so a run obeys the list reviewed into the Core revision it runs.
+  `consumer_release_engine.engine_callers` lists the engines' own callers the
+  same way. These are the factory workflows (l9-repo-template
+  `binding-schedule.yml` and `release-schedule.yml`) that pin Core's binding
+  and release engines, each a (repository, workflow) pair with its one
+  permitted engine surface (CICV-Q3, MC-A268).
 - **Core selects the revision.** `core-qualified` is the one full SHA that
   every Core pin in Core main's `.github/workflows/org-ci.yml` names. That is
   the revision Core main already runs the fleet on, and it is proven an
@@ -140,6 +145,10 @@ bindings:
   moves to that SHA (`tools/advance_core_action_pins.py` `rewrite`, which
   matches Core actions and Core reusable workflows). Every other byte stays as
   it was, line endings included. A rewrite that changes any other path blocks.
+  A `core-ref:` input moves with the `uses:` pin of its job, because the engine
+  it calls refuses a checkout that differs from it. That happens only when it
+  is the same full SHA as that pin. A `core-ref:` with no Core pin above it, a
+  different SHA, a short SHA or an expression blocks, and nothing is written.
 - **Never auto-merged.** `policy.auto_merge: true` is refused when the file is
   loaded.
 

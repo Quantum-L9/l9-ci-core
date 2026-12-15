@@ -192,6 +192,24 @@ consumer_release_engine:
   major_tag: opt-in vMAJOR, forward only, compare-and-swap on the SHA the monotonicity proof read
   registry_publication: none
   runbook: docs/RELEASING.md
+  # Approved 2026-12-15 (CICV-Q3 = YES, master MC-A268). The engines' own
+  # callers: the factory workflows that pin Core's binding and release engines
+  # by full SHA, each `uses:` paired with an equal `core-ref:` literal. The
+  # binding engine (tools/l9_bindings, class core-ref) may move exactly these
+  # pins, together with their paired core-ref literals, to the revision Core
+  # main qualified; it never moves any other line. Core still selects the
+  # revision (production.consumer.core_revision_selection_allowed stays false),
+  # proposals are never auto-merged, and the release runner stays
+  # dispatch-only (only its pin moves). Read by tools/l9_bindings/core_ref.py.
+  engine_callers:
+    - repository: Quantum-L9/l9-repo-template
+      workflow: .github/workflows/binding-schedule.yml
+      permitted_surfaces:
+        - .github/workflows/binding-converge.yml
+    - repository: Quantum-L9/l9-repo-template
+      workflow: .github/workflows/release-schedule.yml
+      permitted_surfaces:
+        - .github/workflows/release-runner.yml
 
 core_main_protection:
   branch: main
