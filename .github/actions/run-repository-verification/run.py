@@ -1374,6 +1374,54 @@ def scope_base(
     return base
 
 
+class ContractBaseUnknown(RuntimeError):
+    """Whether the base declared a contract cannot be established."""
+
+
+#: A git probe of its own, so tests that replace ``subprocess.run`` to observe
+#: phase execution stay distinct from this read (as ``_run_scope_tool``).
+_run_contract_probe = subprocess.run
+
+
+def contract_removed(workspace: Path, environ: MutableMapping[str, str]) -> bool:
+    """Whether this change removes a contract the base declared (P0 C.1 G1).
+
+    Judged only for a native ``pull_request`` or ``merge_group`` evaluation:
+    there a change under review is what the workspace holds, and its base is
+    the trusted revision the scope already diffs from (:func:`scope_base`). A
+    stated event (``L9_VERIFICATION_EVENT``: the nightly, the canary) verifies
+    a branch head, not a change, so nothing is removed there. A base that
+    cannot be read raises :class:`ContractBaseUnknown`; the caller fails, since
+    an absent contract is admitted only where the base is known not to have
+    one.
+    """
+
+    if environ.get(EVENT_NAME_ENV, "").strip():
+        return False
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in TEST_SCOPE_EVENTS:
+        return False
+    try:
+        base = scope_base(event, environ, workspace)
+    except ScopeUnavailable as error:
+        raise ContractBaseUnknown(str(error)) from error
+
+    def probe(spec: str) -> int:
+        try:
+            return _run_contract_probe(
+                ["git", "-C", str(workspace), "cat-file", "-e", spec],
+                capture_output=True,
+                check=False,
+                timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+            ).returncode
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ContractBaseUnknown(f"git cannot read the base: {error}") from error
+
+    if probe(f"{base}^{{commit}}") != 0:
+        raise ContractBaseUnknown(f"the base revision {base[:12]} is not available")
+    return probe(f"{base}:{CONTRACT_PATH.as_posix()}") == 0
+
+
 #: Where org-ci's "Judge pull-request test expense" step, earlier in the same
 #: job, checks Core out at ``workflow_sha``. The judge reads the scope policy
 #: from this checkout, not from this pinned action (CI-LAT-2, R-CL-007).
@@ -2076,6 +2124,29 @@ def main() -> int:
         return 0
 
     if not contract.is_file():
+        # P0 C.1 G1: migration mode admits a repository that has no contract,
+        # never a change that deletes the one its base declared.
+        failure, reason = FAILURE_NONE, ""
+        try:
+            if mode == MIGRATION_MODE and contract_removed(workspace, os.environ):
+                failure = FAILURE_CONTRACT
+                reason = (
+                    "contract removed; the base declares .l9/repo-workflow.json "
+                    "and this change deletes it"
+                )
+        except ContractBaseUnknown as exc:
+            failure = FAILURE_INFRASTRUCTURE
+            reason = f"infrastructure; contract presence at the base is unknown: {exc}"
+        if failure != FAILURE_NONE:
+            _record(
+                present=False,
+                status="fail",
+                mode=mode,
+                version=CONTRACT_ABSENT,
+                failure=failure,
+            )
+            print(f"repository verification: FAIL ({reason})", file=sys.stderr)
+            return 0
         if mode == MIGRATION_MODE:
             _record(
                 present=False,
