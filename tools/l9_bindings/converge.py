@@ -416,9 +416,8 @@ def _body(verdict: Verdict, before: dict[str, str], after: dict[str, str]) -> st
     return "\n".join(lines)
 
 
-def _pr(
-    repository: str, token: str, branch: str, base: str, title: str, body: str
-) -> dict:
+def _open_pull(repository: str, token: str, branch: str) -> dict | None:
+    """The open pull request whose head is ``branch`` in ``repository``, if any."""
     owner = repository.split("/")[0]
     status, existing = _request(
         "GET",
@@ -427,6 +426,37 @@ def _pr(
     )
     if status == 200 and isinstance(existing, list) and existing:
         return existing[0]
+    return None
+
+
+def _remote_branch(workspace: pathlib.Path, branch: str) -> str | None:
+    """The commit ``origin`` holds for ``branch``; None when it holds none.
+
+    A failure to ask is not an answer either way, and it is not hidden: it
+    returns None so the write path goes on to the push, which needs the same
+    remote and fails closed (a ``blocked`` verdict naming ``git push``) when it
+    cannot be reached, and which can never overwrite a branch, because it is
+    never forced.
+    """
+    try:
+        listing = _git(
+            workspace, "ls-remote", "--heads", "origin", f"refs/heads/{branch}"
+        )
+    except writer.ApplyError:
+        return None
+    for line in listing.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref == f"refs/heads/{branch}" and sha:
+            return sha
+    return None
+
+
+def _pr(
+    repository: str, token: str, branch: str, base: str, title: str, body: str
+) -> dict:
+    existing = _open_pull(repository, token, branch)
+    if existing is not None:
+        return existing
     _, created = _request(
         "POST",
         f"{API}/repos/{repository}/pulls",
@@ -568,6 +598,43 @@ def converge(
         branch = f"l9/binding/{binding.id}/{verdict.identity.version}"
         values = _values(verdict)
         try:
+            # A proposal for this release may already exist: an earlier run
+            # pushed this branch and its pull request is still open (held for
+            # review, or waiting on a gate). Rebuilding the branch from main
+            # would make a new commit that the plain push below cannot land
+            # (non-fast-forward), so every later run would block on a binding
+            # that is already proposed. The existing proposal is the answer:
+            # report it and write nothing — no commit, no push, no pull
+            # request. A branch with no open pull request is not one the
+            # engine may take over (it never force-pushes), so it blocks and
+            # names the branch instead of failing at the push.
+            tip = _remote_branch(workspace, branch)
+            if tip is not None:
+                pull = _open_pull(bindings.consumer, token, branch)
+                if pull is not None:
+                    verdicts[position] = Verdict(
+                        binding,
+                        PROPOSED,
+                        f"#{pull.get('number')} already proposes "
+                        f"{verdict.identity.version} on {branch}; nothing written",
+                        current=verdict.current,
+                        target=verdict.target,
+                        head=verdict.head,
+                        identity=verdict.identity,
+                    )
+                    continue
+                verdicts[position] = Verdict(
+                    binding,
+                    BLOCKED,
+                    f"origin already holds {branch} at {tip[:12]} with no open "
+                    "pull request; the engine never force-pushes, so that "
+                    "branch must be removed or its pull request reopened",
+                    current=verdict.current,
+                    target=verdict.target,
+                    head=verdict.head,
+                    identity=verdict.identity,
+                )
+                continue
             _git(workspace, "switch", "-C", branch)
             before: dict[str, str] = {}
             after: dict[str, str] = {}

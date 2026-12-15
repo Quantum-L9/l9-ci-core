@@ -495,6 +495,120 @@ class LibraryConvergeTests(Fixture):
         self.assertEqual(self.origin_refs(), {"refs/heads/main"})
 
 
+class ExistingProposalTests(Fixture):
+    """A later run against a proposal that is still open (CICV-M75 C1).
+
+    Run 49078814276 (2026-12-13) blocked l9-ci-debt-intelligence with
+    ``! [rejected] l9/binding/ci-sdk/2.1.1 (fetch first)``: the previous day's
+    run had opened #160 from that branch and it was still open. The engine
+    rebuilt the branch from main, the new commit could not fast-forward the
+    one already pushed, and the run went red on a binding that was already
+    proposed. Each test here is a second, later run in a fresh checkout of
+    the consumer, exactly as the next scheduled job is.
+    """
+
+    BRANCH = "l9/binding/sdk/1.3.4"
+    binding = LIBRARY_BINDING
+    files = {
+        "uv.lock": 'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.3"\n',
+        "relock.py": RELOCK,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head = remote.ChannelHead("v1", "v1.3.4", "1.3.4", "e" * 40, None)
+        self.release = identity("1.3.4", "e" * 40, {})
+
+    def _converge(self) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        pull = mock.Mock(return_value={"number": 7, "node_id": "PR_NODE"})
+        merge = mock.Mock()
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", merge),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=False
+            )
+        return verdicts, pull, merge
+
+    def _first_run(self) -> str:
+        verdicts, _, _ = self._converge()
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        assert tip is not None
+        return tip
+
+    def _later_run(
+        self, open_pull: object
+    ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-rerun-")) / "c"
+        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
+        self.work = fresh
+        self.bindings = model.load(fresh)
+        assert self.bindings is not None
+        # A day later: an unchanged tree committed now is a different commit.
+        later = {
+            "GIT_AUTHOR_DATE": "2030-01-02T06:41:00Z",
+            "GIT_COMMITTER_DATE": "2030-01-02T06:41:00Z",
+        }
+        lookup = (
+            mock.Mock(side_effect=open_pull)
+            if isinstance(open_pull, Exception)
+            else mock.Mock(return_value=open_pull)
+        )
+        with (
+            mock.patch.dict(os.environ, later),
+            mock.patch.object(converge, "_open_pull", lookup),
+        ):
+            verdicts, pull, merge = self._converge()
+        self.lookup = lookup
+        return verdicts, pull, merge
+
+    def test_an_open_proposal_is_reported_and_nothing_is_written(self) -> None:
+        tip = self._first_run()
+        refs = self.origin_refs()
+        verdicts, pull, merge = self._later_run({"number": 160})
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        self.assertEqual(
+            verdicts[0].detail,
+            f"#160 already proposes 1.3.4 on {self.BRANCH}; nothing written",
+        )
+        self.lookup.assert_called_once_with(CONSUMER, "token", self.BRANCH)
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        self.assertEqual(self.origin_refs(), refs)
+        # No commit, no local branch, no pull-request call, no auto-merge.
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+        self.assertEqual(git(self.work, "branch", "--show-current").strip(), "main")
+        self.assertEqual(
+            git(self.work, "rev-parse", "HEAD").strip(),
+            git(self.work, "rev-parse", "origin/main").strip(),
+        )
+        pull.assert_not_called()
+        merge.assert_not_called()
+
+    def test_a_branch_without_an_open_proposal_blocks_and_is_never_overwritten(
+        self,
+    ) -> None:
+        tip = self._first_run()
+        verdicts, pull, merge = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn(f"origin already holds {self.BRANCH}", verdicts[0].detail)
+        self.assertIn("never force-pushes", verdicts[0].detail)
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        pull.assert_not_called()
+        merge.assert_not_called()
+
+    def test_an_unanswerable_proposal_lookup_blocks_rather_than_pushing(self) -> None:
+        tip = self._first_run()
+        verdicts, pull, _ = self._later_run(writer.ApplyError("HTTP 502"))
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn("HTTP 502", verdicts[0].detail)
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        pull.assert_not_called()
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_only_repositories_that_declare_a_binding_are_returned(self) -> None:
         def optional(url: str, token: str) -> tuple[int, object]:
