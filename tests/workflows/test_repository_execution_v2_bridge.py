@@ -134,6 +134,10 @@ def run_verifier(
             "L9_REPOSITORY_WORKSPACE": str(workspace),
             "GITHUB_OUTPUT": output.name,
             "L9_REPOSITORY_IDENTITY": repository,
+            # Not a change under review: CI's own pull_request event must not
+            # reach the contract-removal check (P0 C.1 G1).
+            "GITHUB_EVENT_NAME": "",
+            "L9_VERIFICATION_EVENT": "",
         }
         with unittest.mock.patch.dict(os.environ, env, clear=False):
             if workflow_class is None:
