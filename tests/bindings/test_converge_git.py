@@ -779,9 +779,34 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertTrue(any("page=2" in url for url in calls))
 
-    def test_an_unreachable_org_returns_nothing_rather_than_raising(self) -> None:
-        with mock.patch.object(converge, "_optional", return_value=(500, {})):
-            self.assertEqual(converge.discover("Quantum-L9", "token"), [])
+    # CICV-M75 C3: this test asserted the opposite ("an unreachable org returns
+    # nothing rather than raising"). An empty list skips every converge job, so
+    # that contract turned an unread organization into a green run that
+    # evaluated nothing. Unknown is never converged: it now raises.
+    def test_an_unreachable_org_raises_rather_than_returning_nothing(self) -> None:
+        for status, body in ((500, {}), (404, {}), (200, {"message": "x"})):
+            with (
+                self.subTest(status=status, body=body),
+                mock.patch.object(converge, "_optional", return_value=(status, body)),
+                self.assertRaisesRegex(writer.ApplyError, "discovery is incomplete"),
+            ):
+                converge.discover("Quantum-L9", "token")
+
+    def test_a_later_page_that_fails_raises_rather_than_truncating(self) -> None:
+        def optional(url: str, token: str) -> tuple[int, object]:
+            if "/orgs/Quantum-L9/repos" in url:
+                if url.rsplit("page=", 1)[-1] == "1":
+                    return 200, [
+                        {"full_name": f"Quantum-L9/r{index}"} for index in range(100)
+                    ]
+                return 404, {}
+            return 200, {}
+
+        with (
+            mock.patch.object(converge, "_optional", side_effect=optional),
+            self.assertRaisesRegex(writer.ApplyError, "page=2"),
+        ):
+            converge.discover("Quantum-L9", "token")
 
 
 class CliTests(Fixture):

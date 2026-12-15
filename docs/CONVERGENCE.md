@@ -9,6 +9,12 @@ request drift requires (`converge`). The workflow
 [`binding-converge.yml`](../.github/workflows/binding-converge.yml) supplies the
 trigger and the credential; it holds no logic of its own.
 
+`discover --org` lists the repositories a scheduled run converges. Any
+organization page that is not a repository list (a 404, or a body of another
+shape) fails the run (exit 2) instead of ending the walk early: a consumer the
+listing misses is never evaluated, and an empty list would run no converge job
+at all, which reads exactly like "everything converged".
+
 ## Classes
 
 | Class | What moves | Gate |
