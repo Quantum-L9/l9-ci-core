@@ -32,6 +32,7 @@ import http.client
 import io
 import json
 import os
+import re
 import pathlib
 import socket
 import subprocess
@@ -2397,6 +2398,43 @@ class FollowDeployedConvergeTests(Fixture):
         verdicts, pull, _, _ = self._converge(event=event)
         self._assert_blocked(verdicts, pull, "event says 3.4.8 is deployed")
 
+    def test_a_duplicate_event_writes_nothing_the_second_time(self) -> None:
+        # Negative witness (CICV-M95 WP4): the same l9.deployed.v1 delivered
+        # twice. The first converges the binding (one branch, one pull
+        # request); the second, in a fresh checkout a day later, finds that
+        # proposal open and writes nothing: no commit, no push, no pull
+        # request. Duplicate delivery is safe by the C1 reconcile, not by any
+        # event bookkeeping.
+        verdicts, pull, _, _ = self._converge(event=DEPLOYED_EVENT)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        branch = "l9/binding/memory/3.4.7"
+        tip = self.origin_ref(f"refs/heads/{branch}")
+        refs = self.origin_refs()
+        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-dup-")) / "c"
+        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
+        self.work = fresh
+        self.bindings = model.load(fresh)
+        later = {
+            "GIT_AUTHOR_DATE": "2030-01-02T06:41:00Z",
+            "GIT_COMMITTER_DATE": "2030-01-02T06:41:00Z",
+        }
+        lookup = mock.Mock(return_value={"number": 44})
+        with (
+            mock.patch.dict(os.environ, later),
+            mock.patch.object(converge, "_open_pull", lookup),
+        ):
+            again, pull_again, merge_again, _ = self._converge(event=DEPLOYED_EVENT)
+        self.assertEqual([verdict.state for verdict in again], [converge.PROPOSED])
+        self.assertEqual(
+            again[0].detail, f"#44 already proposes 3.4.7 on {branch}; nothing written"
+        )
+        self.assertEqual(self.origin_ref(f"refs/heads/{branch}"), tip)
+        self.assertEqual(self.origin_refs(), refs)
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+        pull_again.assert_not_called()
+        merge_again.assert_not_called()
+        pull.assert_called_once()
+
     def test_an_event_for_another_repository_selects_nothing(self) -> None:
         event = json.loads(json.dumps(DEPLOYED_EVENT))
         event["client_payload"]["repository"] = "Quantum-L9/Constellation.Gate"
@@ -2576,6 +2614,66 @@ class FollowDeployedCliTests(Fixture):
         code, out, _ = self._main("plan", "--event", stdin=event)
         self.assertEqual(code, 0)
         self.assertIn("no binding of", out)
+
+
+# binding-converge.yml forwards an l9.deployed.v1 event to `converge --event`
+# (CICV-M75 WP4, CTO approval CICV-M95). The template caller receives the
+# deployed event, but the reusable workflow had no input for it, so every event
+# ran every binding of every consumer. The `event` input closes that gap with
+# the engine's existing selection (tools/l9_bindings/event.py). The event is
+# untrusted: it must reach the engine as standard input from a file, never
+# through a `${{ }}` expression inside a `run:` script and never as an argument.
+CONVERGE_WORKFLOW = ROOT / ".github" / "workflows" / "binding-converge.yml"
+
+
+def _converge_workflow() -> dict[object, object]:
+    document = yaml.safe_load(CONVERGE_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(document, dict)
+    return document
+
+
+def _converge_step() -> dict[str, object]:
+    steps = _converge_workflow()["jobs"]["converge"]["steps"]  # type: ignore[index]
+    (step,) = [s for s in steps if s.get("name") == "Converge"]
+    return step
+
+
+class WorkflowEventInputTests(unittest.TestCase):
+    def test_the_event_input_is_optional_and_empty_by_default(self) -> None:
+        document = _converge_workflow()
+        trigger = document.get(True, document.get("on"))
+        assert isinstance(trigger, dict)
+        event = trigger["workflow_call"]["inputs"]["event"]
+        self.assertEqual(event["type"], "string")
+        self.assertFalse(event["required"])
+        self.assertEqual(event["default"], "")
+
+    def test_the_event_reaches_the_step_only_through_its_environment(self) -> None:
+        step = _converge_step()
+        self.assertEqual(step["env"]["EVENT"], "${{ inputs.event }}")
+        # No expression in the script reads the event or any caller input.
+        self.assertNotRegex(
+            str(step["run"]),
+            re.compile(r"\$\{\{[^}]*\b(inputs\.|github\.event)"),
+        )
+
+    def test_the_event_is_standard_input_and_only_narrows_the_run(self) -> None:
+        run = str(_converge_step()["run"])
+        self.assertIn('if [ -n "$EVENT" ]; then', run)
+        self.assertIn(
+            'printf \'%s\' "$EVENT" > "$RUNNER_TEMP/l9-deployed-event.json"', run
+        )
+        self.assertIn('exec 0< "$RUNNER_TEMP/l9-deployed-event.json"', run)
+        self.assertIn("args+=(--event)", run)
+        # The event never becomes an argument value: `--event` is a flag.
+        self.assertNotRegex(run, re.compile(r"--event\s+\S*EVENT"))
+
+    def test_discover_stays_whole_under_an_event(self) -> None:
+        # The plan job lists every consumer whatever the event says; each
+        # consumer's converge narrows its own bindings, so a lost or duplicate
+        # event changes only when a consumer converges, not which are looked at.
+        plan = _converge_workflow()["jobs"]["plan"]  # type: ignore[index]
+        self.assertNotIn("inputs.event", yaml.safe_dump(plan))
 
 
 if __name__ == "__main__":
