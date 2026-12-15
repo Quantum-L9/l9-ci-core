@@ -1404,6 +1404,138 @@ def with_default(compatibility: str, revision: str) -> str:
     return head + "\ndefault:\n" + tail.replace(current, revision, 1)
 
 
+class SupersededVerdictTests(unittest.TestCase):
+    """CICV-M128: a run whose legs a newer push cancelled is superseded, not failed.
+
+    Regression: run 49564072808 (job 152616800366) judged pull request #613 at
+    ba6470f9 "FAIL incomplete: the head legs concluded cancelled" after 8f6211d4
+    was pushed and the concurrency group cancelled its legs. A leg cancelled on
+    the current head (timeout, by hand) is still incomplete and still fails.
+    """
+
+    RUN = "a" * 40
+    NEWER = "b" * 40
+
+    def env(self, **extra: str) -> dict[str, str]:
+        legs = [{"repository": "Quantum-L9/x", "revision": "1" * 40, "slug": "x"}]
+        return {
+            "L9_CANARY_PLAN_RESULT": "success",
+            "L9_CANARY_APPLIES": "true",
+            "L9_CANARY_DIFFERENTIAL": "true",
+            "L9_CANARY_BASE_CURRENT": "true",
+            "L9_CANARY_HEAD_CURRENT": "true",
+            "L9_CANARY_HEAD_DIGEST": DIGEST_B,
+            "L9_CANARY_BASE_DIGEST": DIGEST_A,
+            "L9_CANARY_MATRIX": json.dumps({"include": legs}),
+            "L9_CANARY_RECORDS": "/nowhere",
+            "L9_CANARY_HEAD_RESULT": "cancelled",
+            "L9_CANARY_BASE_RESULT": "cancelled",
+            "L9_CANARY_EVENT": "pull_request",
+            "L9_CANARY_REPOSITORY": "Quantum-L9/l9-ci-core",
+            "L9_CANARY_PULL": "613",
+            "L9_CANARY_RUN_HEAD_SHA": self.RUN,
+            **extra,
+        }
+
+    def test_legs_cancelled_by_a_newer_push_are_superseded(self) -> None:
+        passed, report = pc.judge(self.env(L9_CANARY_CURRENT_HEAD_SHA=self.NEWER))
+        self.assertTrue(passed)
+        self.assertEqual(1, len(report))
+        self.assertTrue(
+            report[0].startswith("CANCELLED superseded: the head, base legs")
+        )
+        self.assertIn(f"moved from {self.RUN} to {self.NEWER}", report[0])
+        self.assertNotIn("FAIL", report[0])
+
+    def test_legs_cancelled_on_the_current_head_still_fail(self) -> None:
+        passed, report = pc.judge(self.env(L9_CANARY_CURRENT_HEAD_SHA=self.RUN))
+        self.assertFalse(passed)
+        self.assertEqual(
+            ["FAIL incomplete: the head legs concluded cancelled, not a judged run"],
+            report,
+        )
+
+    def test_anything_but_a_cancelled_pull_request_run_is_never_superseded(
+        self,
+    ) -> None:
+        cases = {
+            "skipped leg": {"L9_CANARY_BASE_RESULT": "skipped"},
+            "missing leg": {"L9_CANARY_HEAD_RESULT": ""},
+            "merge group": {"L9_CANARY_EVENT": "merge_group"},
+            "dispatch": {"L9_CANARY_EVENT": "workflow_dispatch"},
+            "no run head": {"L9_CANARY_RUN_HEAD_SHA": ""},
+            "short head": {"L9_CANARY_CURRENT_HEAD_SHA": "b" * 7},
+        }
+        for name, extra in cases.items():
+            with self.subTest(name):
+                env = self.env(**{"L9_CANARY_CURRENT_HEAD_SHA": self.NEWER, **extra})
+                passed, report = pc.judge(env)
+                self.assertFalse(passed)
+                self.assertTrue(report[0].startswith("FAIL incomplete"), report)
+
+    def test_an_unreadable_current_head_fails_and_says_why(self) -> None:
+        error = pc.CanaryError("cannot resolve Quantum-L9/l9-ci-core#613: refused")
+        with mock.patch.object(pc, "pull_head", side_effect=error):
+            env = pc.current_head_env(self.env())
+        passed, report = pc.judge(env)
+        self.assertFalse(passed)
+        self.assertIn("current head is unknown: cannot resolve", report[0])
+
+    def test_the_head_is_read_only_for_a_superseded_candidate(self) -> None:
+        with mock.patch.object(pc, "pull_head", return_value=self.NEWER) as read:
+            judged = pc.current_head_env(self.env())
+            self.assertEqual(self.NEWER, judged["L9_CANARY_CURRENT_HEAD_SHA"])
+            read.assert_called_once()
+            read.reset_mock()
+            done = self.env(
+                L9_CANARY_HEAD_RESULT="success", L9_CANARY_BASE_RESULT="failure"
+            )
+            self.assertEqual(done, pc.current_head_env(done))
+            read.assert_not_called()
+
+    def test_the_pull_request_head_is_read_over_git(self) -> None:
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(
+                argv, 0, f"{self.NEWER}\trefs/pull/613/head\n", ""
+            )
+
+        with mock.patch.object(pc.subprocess, "run", fake):
+            head = pc.pull_head("Quantum-L9/l9-ci-core", "613", "tok", {})
+        self.assertEqual(self.NEWER, head)
+        self.assertEqual(
+            [
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "https://github.com/Quantum-L9/l9-ci-core.git",
+                "refs/pull/613/head",
+            ],
+            calls[0],
+        )
+        with self.assertRaises(pc.CanaryError):
+            pc.pull_head("Quantum-L9/l9-ci-core", "613; rm", "tok", {})
+
+    def test_the_verdict_job_hands_the_judge_its_evidence(self) -> None:
+        canary = yaml.safe_load((ROOT / pc.CANARY).read_text(encoding="utf-8"))
+        step = next(
+            s
+            for s in canary["jobs"]["verdict"]["steps"]
+            if s.get("name") == "Judge the canary"
+        )
+        self.assertEqual("${{ github.event_name }}", step["env"]["L9_CANARY_EVENT"])
+        self.assertEqual(
+            "${{ github.event.pull_request.head.sha }}",
+            step["env"]["L9_CANARY_RUN_HEAD_SHA"],
+        )
+        self.assertEqual(
+            "${{ github.event.pull_request.number }}", step["env"]["L9_CANARY_PULL"]
+        )
+        self.assertEqual({"contents": "read"}, canary["jobs"]["verdict"]["permissions"])
+
+
 class AdmittedLegTests(unittest.TestCase):
     """Row 25: an admission-only pull request runs the revision it admits."""
 

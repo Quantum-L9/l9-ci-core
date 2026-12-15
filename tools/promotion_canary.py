@@ -510,8 +510,10 @@ VERDICT = """\
     # decides itself). It is the only gate: a leg is red exactly when its own
     # org-ci run is red, and the verdict judges that against the base pins. A
     # leg job that was cancelled or did not run when planned is incomplete
-    # and blocks. A superseded run's verdict fails; the newer run's verdict,
-    # which always follows, is the check that counts.
+    # and blocks. One exception (CICV-M128): on a pull request whose head has
+    # since moved, legs cancelled by the newer push's concurrency group are
+    # superseded, not failed; the newer run's verdict is the check that counts.
+    # The head is read over git (refs/pull/<n>/head), never guessed.
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -547,6 +549,11 @@ VERDICT = """\
           L9_CANARY_SCAN_RESULT: ${{ needs.scan.result }}
           L9_CANARY_SCANBASE_RESULT: ${{ needs.scanbase.result }}
           L9_CANARY_ADMITTED_RESULT: ${{ needs.admitted.result }}
+          L9_CANARY_EVENT: ${{ github.event_name }}
+          L9_CANARY_REPOSITORY: ${{ github.repository }}
+          L9_CANARY_PULL: ${{ github.event.pull_request.number }}
+          L9_CANARY_RUN_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          L9_CANARY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 -I tools/promotion_canary.py verdict
@@ -1657,7 +1664,24 @@ def ls_remote(repository: str, branch: str, token: str, env: dict[str, str]) -> 
     ref with the same token and the same ``contents: read`` permission
     without drawing on that budget.
     """
-    ref = f"refs/heads/{branch}"
+    return _ls_remote_ref(
+        repository, f"refs/heads/{branch}", f"{repository}@{branch}", token, env
+    )
+
+
+def pull_head(repository: str, number: str, token: str, env: dict[str, str]) -> str:
+    """The commit a pull request's head names now (``refs/pull/<n>/head``), over git."""
+    if not number.isdigit():
+        raise CanaryError(f"{repository}: invalid pull request number {number!r}")
+    return _ls_remote_ref(
+        repository, f"refs/pull/{number}/head", f"{repository}#{number}", token, env
+    )
+
+
+def _ls_remote_ref(
+    repository: str, ref: str, label: str, token: str, env: dict[str, str]
+) -> str:
+    """The commit ``ref`` of ``repository`` names, read with ``git ls-remote``."""
     try:
         result = subprocess.run(
             [
@@ -1674,18 +1698,18 @@ def ls_remote(repository: str, branch: str, token: str, env: dict[str, str]) -> 
             timeout=120,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise CanaryError(f"cannot resolve {repository}@{branch}: {error}") from error
+        raise CanaryError(f"cannot resolve {label}: {error}") from error
     if result.returncode != 0:
-        detail = _redact((result.stderr or "").strip(), token) or "no such branch"
+        detail = _redact((result.stderr or "").strip(), token) or "no such ref"
         raise CanaryError(
-            f"cannot resolve {repository}@{branch}: git ls-remote exited "
+            f"cannot resolve {label}: git ls-remote exited "
             f"{result.returncode}: {detail}"
         )
     for line in result.stdout.splitlines():
         sha, _, name = line.partition("\t")
         if name == ref:
             return sha
-    raise CanaryError(f"cannot resolve {repository}@{branch}: {ref} is not listed")
+    raise CanaryError(f"cannot resolve {label}: {ref} is not listed")
 
 
 def resolve(entry: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
@@ -1951,22 +1975,64 @@ def _judge_admitted(
 LEG_JOB_RESULTS = ("success", "failure")
 
 
-def _leg_jobs_problem(env: dict[str, str]) -> str:
-    """Why the planned leg jobs cannot be judged, or "" when they can."""
+def _unfinished_sides(env: dict[str, str]) -> list[tuple[str, str]]:
+    """(side, result) of every planned leg job that did not conclude judgeably."""
     scan = env.get("L9_CANARY_SCAN") == "true"
     sides = ["head", SCAN_SIDE] if scan else ["head"]
     if env.get("L9_CANARY_DIFFERENTIAL") == "true":
         sides += ["base", SCAN_BASE_SIDE] if scan else ["base"]
     if env.get("L9_CANARY_ADMITTED", ""):
         sides.append("admitted")
-    for side in sides:
-        result = env.get(f"L9_CANARY_{side.upper()}_RESULT", "")
-        if result not in LEG_JOB_RESULTS:
-            return (
-                f"incomplete: the {side} legs concluded {result or 'nothing'}, "
-                "not a judged run"
-            )
-    return ""
+    results = (
+        (side, env.get(f"L9_CANARY_{side.upper()}_RESULT", "")) for side in sides
+    )
+    return [(side, result) for side, result in results if result not in LEG_JOB_RESULTS]
+
+
+def _leg_jobs_problem(env: dict[str, str]) -> str:
+    """Why the planned leg jobs cannot be judged, or "" when they can."""
+    unfinished = _unfinished_sides(env)
+    if not unfinished:
+        return ""
+    side, result = unfinished[0]
+    return (
+        f"incomplete: the {side} legs concluded {result or 'nothing'}, not a judged run"
+    )
+
+
+def superseded_candidate(env: dict[str, str]) -> bool:
+    """Whether this run could have been superseded: a pull request run whose
+    unfinished leg jobs all concluded ``cancelled``, the result a newer push's
+    concurrency group gives them. Only then is the pull request's head read."""
+    unfinished = _unfinished_sides(env)
+    return (
+        env.get("L9_CANARY_EVENT") == "pull_request"
+        and bool(unfinished)
+        and all(result == "cancelled" for _, result in unfinished)
+    )
+
+
+def _superseded(env: dict[str, str]) -> str:
+    """Why this run's cancelled legs were superseded (CICV-M128), or "".
+
+    Evidence, not a guess: the run's own pull request head
+    (``L9_CANARY_RUN_HEAD_SHA``) differs from the head the pull request names
+    now (``L9_CANARY_CURRENT_HEAD_SHA``, read over git). A leg cancelled by
+    timeout or by hand on the current head, any other unfinished result, or an
+    unreadable current head is not superseded and still fails.
+    """
+    if not superseded_candidate(env):
+        return ""
+    run_head = env.get("L9_CANARY_RUN_HEAD_SHA", "")
+    current = env.get("L9_CANARY_CURRENT_HEAD_SHA", "")
+    if not (SHA.match(run_head) and SHA.match(current)) or run_head == current:
+        return ""
+    sides = ", ".join(side for side, _ in _unfinished_sides(env))
+    return (
+        f"superseded: the {sides} legs were cancelled because the pull request's "
+        f"head moved from {run_head} to {current}; the run for {current} gives "
+        "the verdict"
+    )
 
 
 def judge(env: dict[str, str]) -> tuple[bool, list[str]]:
@@ -1986,7 +2052,14 @@ def judge(env: dict[str, str]) -> tuple[bool, list[str]]:
         return False, [f"FAIL {problem}"]
     problem = _leg_jobs_problem(env)
     if problem:
-        return False, [f"FAIL {problem}"]
+        superseded = _superseded(env)
+        if superseded:
+            return True, [f"CANCELLED {superseded}. No verdict for this head."]
+        unread = env.get("L9_CANARY_CURRENT_HEAD_ERROR", "")
+        detail = (
+            f" (the pull request's current head is unknown: {unread})" if unread else ""
+        )
+        return False, [f"FAIL {problem}{detail}"]
     records = Path(env.get("L9_CANARY_RECORDS", ""))
     passed, rows, heads = _judge_pins(legs, records, env)
     mode = (
@@ -2008,8 +2081,25 @@ def judge(env: dict[str, str]) -> tuple[bool, list[str]]:
     return passed, report
 
 
+def current_head_env(env: dict[str, str]) -> dict[str, str]:
+    """``env`` plus the pull request's current head, read only for a run whose
+    cancelled legs could have been superseded (``superseded_candidate``)."""
+    if not superseded_candidate(env):
+        return env
+    try:
+        head = pull_head(
+            env.get("L9_CANARY_REPOSITORY", ""),
+            env.get("L9_CANARY_PULL", ""),
+            env.get("L9_CANARY_TOKEN", ""),
+            env,
+        )
+    except CanaryError as error:
+        return {**env, "L9_CANARY_CURRENT_HEAD_ERROR": str(error)}
+    return {**env, "L9_CANARY_CURRENT_HEAD_SHA": head}
+
+
 def _cmd_verdict(_args: argparse.Namespace) -> int:
-    passed, report = judge(dict(os.environ))
+    passed, report = judge(current_head_env(dict(os.environ)))
     text = "\n".join(report)
     print(text)
     for line in report:
