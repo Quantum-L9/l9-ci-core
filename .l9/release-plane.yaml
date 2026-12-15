@@ -74,12 +74,31 @@ core_release:
     enabled: true
     tag: v2
     purpose: >-
-      Provides a reviewed compatibility channel for the named Cognitive Runtime
-      release workflow. It is neither a Core release nor the organization CI
+      Provides a reviewed compatibility channel for the named consumer release
+      workflows below. It is neither a Core release nor the organization CI
       runtime, and it does not authorize general consumer Core revision choice.
     consumers:
       - repository: Quantum-L9/l9-cognitive-runtime
         workflow: .github/workflows/release-staging.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
+      # CICV-M131: release consumers that already bind these two surfaces
+      # (l9-state and Constellation.Gate at 89c9bc4e, l9-graphiti-memory at
+      # ff4d6c9a). Recorded, not changed: no pin and no consumer repository
+      # moves here.
+      - repository: Quantum-L9/l9-state
+        workflow: .github/workflows/l9-release.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
+      - repository: Quantum-L9/l9-graphiti-memory
+        workflow: .github/workflows/release-container.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
+      - repository: Quantum-L9/Constellation.Gate
+        workflow: .github/workflows/l9-release.yml
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release

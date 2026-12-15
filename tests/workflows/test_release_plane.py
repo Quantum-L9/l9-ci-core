@@ -48,6 +48,53 @@ def load(path: pathlib.Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
+#: The only surfaces the optional integration channel permits, in order.
+CHANNEL_SURFACES = [
+    ".github/workflows/analyze-semgrep.yml",
+    ".github/actions/container-release",
+]
+#: The only consumers it names (CICV-M131 records the last three, which
+#: already bound both surfaces): repository -> its one release workflow.
+CHANNEL_CONSUMERS = {
+    "Quantum-L9/l9-cognitive-runtime": ".github/workflows/release-staging.yml",
+    "Quantum-L9/l9-state": ".github/workflows/l9-release.yml",
+    "Quantum-L9/l9-graphiti-memory": ".github/workflows/release-container.yml",
+    "Quantum-L9/Constellation.Gate": ".github/workflows/l9-release.yml",
+}
+
+
+def channel_problems(consumers: object) -> list[str]:
+    """Why a channel's ``consumers`` list is not the permitted one ([] if it is).
+
+    Each entry names exactly a repository, its one release workflow and the
+    two permitted surfaces; an unlisted repository or workflow, a missing or
+    extra surface, an extra key or a duplicate is refused.
+    """
+    if not isinstance(consumers, list):
+        return ["consumers is not a list"]
+    problems: list[str] = []
+    seen: set[str] = set()
+    for entry in consumers:
+        if not isinstance(entry, dict) or set(entry) != {
+            "repository",
+            "workflow",
+            "permitted_surfaces",
+        }:
+            problems.append(f"malformed consumer entry: {entry!r}")
+            continue
+        repository = entry["repository"]
+        if repository not in CHANNEL_CONSUMERS:
+            problems.append(f"unlisted consumer: {repository}")
+        elif entry["workflow"] != CHANNEL_CONSUMERS[repository]:
+            problems.append(f"{repository}: unlisted workflow {entry['workflow']}")
+        if entry["permitted_surfaces"] != CHANNEL_SURFACES:
+            problems.append(f"{repository}: surfaces {entry['permitted_surfaces']}")
+        if repository in seen:
+            problems.append(f"duplicate consumer: {repository}")
+        seen.add(repository)
+    return problems
+
+
 def workflow_triggers(path: pathlib.Path) -> dict:
     document = load(path)
     # PyYAML resolves the bare `on:` key to the boolean True.
@@ -115,19 +162,52 @@ class ReleasePlaneContractTests(unittest.TestCase):
         self.assertEqual(
             [
                 {
-                    "repository": "Quantum-L9/l9-cognitive-runtime",
-                    "workflow": ".github/workflows/release-staging.yml",
-                    "permitted_surfaces": [
-                        ".github/workflows/analyze-semgrep.yml",
-                        ".github/actions/container-release",
-                    ],
+                    "repository": repository,
+                    "workflow": workflow,
+                    "permitted_surfaces": CHANNEL_SURFACES,
                 }
+                for repository, workflow in CHANNEL_CONSUMERS.items()
             ],
             channel["consumers"],
         )
+        self.assertEqual([], channel_problems(channel["consumers"]))
         safeguards = set(channel["safeguards"])
         self.assertIn("never_organization_required_workflow", safeguards)
         self.assertIn("never_exact_core_release_alias", safeguards)
+
+    def test_the_channel_refuses_an_unlisted_consumer_or_an_extra_surface(
+        self,
+    ) -> None:
+        consumers = self.plane["core_release"]["optional_integration_channel"][
+            "consumers"
+        ]
+        gate = next(c for c in consumers if c["repository"].endswith("Gate"))
+        cases = {
+            "unlisted consumer": [
+                *consumers,
+                {**gate, "repository": "Quantum-L9/Website-Bot"},
+            ],
+            "unlisted workflow": [
+                {**gate, "workflow": ".github/workflows/ci.yml"},
+            ],
+            "extra surface": [
+                {
+                    **gate,
+                    "permitted_surfaces": [
+                        *CHANNEL_SURFACES,
+                        ".github/workflows/org-ci.yml",
+                    ],
+                }
+            ],
+            "missing surface": [
+                {**gate, "permitted_surfaces": CHANNEL_SURFACES[:1]},
+            ],
+            "extra key": [{**gate, "pin": "89c9bc4e"}],
+            "duplicate": [*consumers, gate],
+        }
+        for name, mutated in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual([], channel_problems(mutated))
 
     def test_ruleset_events_exclude_push_and_fanout_is_not_claimed(self) -> None:
         events = self.plane["events"]
