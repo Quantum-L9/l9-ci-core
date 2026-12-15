@@ -107,6 +107,10 @@ class OrgRepositoryVerificationTests(unittest.TestCase):
                 # L9_REPOSITORY_IDENTITY=Quantum-L9/l9-ci-core, which the
                 # bundled policy enrols in required mode (AGENTS.md §16).
                 "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
+                # Not a change under review: CI's own pull_request event must
+                # not reach the contract-removal check (P0 C.1 G1).
+                "GITHUB_EVENT_NAME": "",
+                "L9_VERIFICATION_EVENT": "",
             }
             with unittest.mock.patch.dict(os.environ, env, clear=False):
                 self.assertEqual(0, runner.main())
