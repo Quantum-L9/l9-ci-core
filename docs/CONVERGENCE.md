@@ -133,6 +133,13 @@ The event is a notification, not an authority. The scheduled run is the
 fallback and uses the same resolver, so a lost event changes only when a
 consumer converges, not what it converges to.
 
+`binding-converge.yml` takes the event as its `event` input (the JSON body;
+empty by default, which runs every binding). Discover still lists every
+consumer, and each consumer's job writes the event to a file and runs
+`converge --event` with that file as standard input, so only bindings that
+follow the deployed repository move. A duplicate delivery finds the proposal
+the first one opened and writes nothing (see the rerun rule above).
+
 ## Exit codes
 
 `0` converged or proposed, `3` drift remains, `2` blocked or remote failure,
