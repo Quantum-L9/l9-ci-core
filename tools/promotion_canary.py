@@ -248,9 +248,13 @@ name: Promotion canary (Core)
 # (Core)` check, failing or skipped. Every other `edited` event, a base
 # retarget included, is judged in full: the merge commit, and with it the
 # plan, changed.
+# merge_group (P0 C.2): a merge to Core main is production, so the queue's
+# merged result is what is qualified. The plan diffs a merge group from its
+# base_sha (every queued change together), never from the group head's parent.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
@@ -284,6 +288,7 @@ jobs:
         name: Plan the canary legs
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+          L9_CANARY_BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
           L9_CANARY_TOKEN: ${{ github.token }}
           L9_CANARY_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |
@@ -1555,25 +1560,47 @@ def _git(root: Path, *args: str) -> str:
     return result.stdout
 
 
-def changed_paths(root: Path) -> list[str]:
-    """Paths the checked-out change touches: ``HEAD`` against its first parent.
+#: The merge group's base, from the event payload (P0 C.2); empty otherwise.
+BASE_SHA_ENV = "L9_CANARY_BASE_SHA"
+FIRST_PARENT = "HEAD^1"
+
+
+def plan_base(environ: dict[str, str]) -> str:
+    """The revision the plan diffs and renders the base from.
 
     A pull request is checked out as GitHub's merge commit, whose first parent
-    is the base tip, so this is exactly what merging would change. No revision
-    is taken from outside: the command line is constant.
+    (``HEAD^1``) is the base tip. A merge group is checked out at the group's
+    head, whose first parent can be an earlier queued change, so its base is
+    the payload's ``merge_group.base_sha``: the target branch tip the group
+    was built on. Only a full commit SHA is accepted from the environment.
     """
-    out = _git(root, "diff", "--name-only", "HEAD^1", "HEAD", "--")
+    value = environ.get(BASE_SHA_ENV, "").strip()
+    if not value:
+        return FIRST_PARENT
+    if not COMMIT.fullmatch(value):
+        raise CanaryError(f"{BASE_SHA_ENV} is not a full commit SHA: {value!r}")
+    return value
+
+
+def changed_paths(root: Path, base: str = FIRST_PARENT) -> list[str]:
+    """Paths the checked-out change touches: ``HEAD`` against ``base``.
+
+    For a pull request ``base`` is the merge commit's first parent, so this is
+    exactly what merging would change; for a merge group it is the group's
+    base, so it is every queued change together (:func:`plan_base`).
+    """
+    out = _git(root, "diff", "--name-only", base, "HEAD", "--")
     return [line for line in out.splitlines() if line]
 
 
-def base_org_ci(root: Path) -> str:
-    """org-ci.yml as the base tip (``HEAD^1``) has it."""
-    return _git(root, "show", "HEAD^1:.github/workflows/org-ci.yml")
+def base_org_ci(root: Path, base: str = FIRST_PARENT) -> str:
+    """org-ci.yml as the base tip (:func:`plan_base`) has it."""
+    return _git(root, "show", f"{base}:.github/workflows/org-ci.yml")
 
 
-def base_scan(root: Path) -> str:
-    """The scan as the base tip (``HEAD^1``) has it (see ``scan_source``)."""
-    return scan_source(lambda path: _git(root, "show", f"HEAD^1:{path}"))
+def base_scan(root: Path, base: str = FIRST_PARENT) -> str:
+    """The scan as the base tip (:func:`plan_base`) has it (see ``scan_source``)."""
+    return scan_source(lambda path: _git(root, "show", f"{base}:{path}"))
 
 
 def touched(paths: Sequence[str], watched: Sequence[str]) -> list[str]:
@@ -1699,8 +1726,9 @@ def _cmd_plan(args: argparse.Namespace) -> None:
     entries = load_declaration(args.root)
     org_ci = (args.root / ORG_CI).read_text(encoding="utf-8")
     scan = (args.root / SCAN).read_text(encoding="utf-8")
-    base = base_org_ci(args.root)
-    base_scan_text = base_scan(args.root)
+    revision = plan_base(dict(os.environ))
+    base = base_org_ci(args.root, revision)
+    base_scan_text = base_scan(args.root, revision)
     head_digest = steps_digest(org_ci, scan)
     base_digest = steps_digest(base, base_scan_text)
     differential = head_digest != base_digest
@@ -1719,7 +1747,11 @@ def _cmd_plan(args: argparse.Namespace) -> None:
         base, provider, base_scan_text
     )
     watched = [*STATIC_PATHS, *core_action_paths(org_ci + scan)]
-    reasons = ["dispatch"] if args.force else touched(changed_paths(args.root), watched)
+    reasons = (
+        ["dispatch"]
+        if args.force
+        else touched(changed_paths(args.root, revision), watched)
+    )
     outputs = {
         "applies": "false",
         "differential": "true" if differential else "false",
