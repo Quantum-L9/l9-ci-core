@@ -316,6 +316,7 @@ class QualifiedRevisionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.base = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-main-"))
         self.core = self.base / "core"
+        self.uri = self.core.as_uri()
         run(
             self.base, "git", "init", "--quiet", "--initial-branch=main", str(self.core)
         )
@@ -338,7 +339,7 @@ class QualifiedRevisionTests(unittest.TestCase):
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def qualify(self) -> core_ref.Qualified:
-        return core_ref.qualified_revision(self.core.as_uri())
+        return core_ref.qualified_revision(self.uri)
 
     def test_one_coherent_ancestor_revision_is_qualified(self) -> None:
         self.org_ci(self.first, self.first, self.first)
@@ -360,9 +361,7 @@ class QualifiedRevisionTests(unittest.TestCase):
     def test_a_consumer_pin_behind_the_qualified_revision_moves_forward(self) -> None:
         self.org_ci(self.first, self.first)
         main = self.commit("pin")
-        qualified = core_ref.qualified_revision(
-            self.core.as_uri(), current=(self.first,)
-        )
+        qualified = core_ref.qualified_revision(self.uri, current=(self.first,))
         self.assertEqual(core_ref.Qualified(self.first, main), qualified)
         (self.core / "LATER").write_text("later\n", encoding="utf-8")
         ahead = self.commit("later")
@@ -370,9 +369,7 @@ class QualifiedRevisionTests(unittest.TestCase):
         self.commit("advance")
         self.assertEqual(
             ahead,
-            core_ref.qualified_revision(
-                self.core.as_uri(), current=(self.first,)
-            ).revision,
+            core_ref.qualified_revision(self.uri, current=(self.first,)).revision,
         )
 
     def test_a_consumer_pin_ahead_of_the_qualified_revision_blocks(self) -> None:
@@ -384,13 +381,13 @@ class QualifiedRevisionTests(unittest.TestCase):
         (self.core / "LATER").write_text("later\n", encoding="utf-8")
         ahead = self.commit("a commit past the qualified revision")
         with self.assertRaisesRegex(core_ref.CoreRefError, "go backward"):
-            core_ref.qualified_revision(self.core.as_uri(), current=(ahead,))
+            core_ref.qualified_revision(self.uri, current=(ahead,))
 
     def test_an_unknown_consumer_pin_blocks(self) -> None:
         self.org_ci(self.first, self.first)
         self.commit("pin")
         with self.assertRaisesRegex(core_ref.CoreRefError, "go backward"):
-            core_ref.qualified_revision(self.core.as_uri(), current=("e" * 40,))
+            core_ref.qualified_revision(self.uri, current=("e" * 40,))
 
     def enroll(self, *workflows: str) -> None:
         """Core's release plane at the next commit lists these template callers."""
@@ -423,9 +420,7 @@ class QualifiedRevisionTests(unittest.TestCase):
         main = self.commit("pin")
         self.assertEqual(
             core_ref.Qualified(enrolled, main),
-            core_ref.qualified_revision(
-                self.core.as_uri(), current=(self.first,), caller=CALLER
-            ),
+            core_ref.qualified_revision(self.uri, current=(self.first,), caller=CALLER),
         )
 
     def test_a_revision_that_predates_the_enrollment_is_refused(self) -> None:
@@ -438,9 +433,7 @@ class QualifiedRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(
             core_ref.CoreRefError, "engine-caller capability missing.*absent"
         ):
-            core_ref.qualified_revision(
-                self.core.as_uri(), current=(self.first,), caller=CALLER
-            )
+            core_ref.qualified_revision(self.uri, current=(self.first,), caller=CALLER)
 
     def test_a_revision_that_enrolls_only_another_caller_is_refused(self) -> None:
         self.enroll(".github/workflows/release-schedule.yml")
@@ -450,9 +443,7 @@ class QualifiedRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(
             core_ref.CoreRefError, "engine-caller capability missing"
         ):
-            core_ref.qualified_revision(
-                self.core.as_uri(), current=(self.first,), caller=CALLER
-            )
+            core_ref.qualified_revision(self.uri, current=(self.first,), caller=CALLER)
 
     def test_an_engine_caller_never_moves_to_a_non_descendant(self) -> None:
         self.enroll(CALLER[1])
@@ -462,9 +453,7 @@ class QualifiedRevisionTests(unittest.TestCase):
         (self.core / "LATER").write_text("later\n", encoding="utf-8")
         ahead = self.commit("the caller already sits past the qualified revision")
         with self.assertRaisesRegex(core_ref.CoreRefError, "go backward"):
-            core_ref.qualified_revision(
-                self.core.as_uri(), current=(ahead,), caller=CALLER
-            )
+            core_ref.qualified_revision(self.uri, current=(ahead,), caller=CALLER)
 
     def test_a_consumer_needs_no_enrollment(self) -> None:
         # The integration channel's consumers (Gate, ...) carry no caller.
@@ -472,7 +461,7 @@ class QualifiedRevisionTests(unittest.TestCase):
         main = self.commit("pin")
         self.assertEqual(
             core_ref.Qualified(self.first, main),
-            core_ref.qualified_revision(self.core.as_uri(), current=(self.first,)),
+            core_ref.qualified_revision(self.uri, current=(self.first,)),
         )
 
     def test_a_revision_off_main_qualifies_nothing(self) -> None:

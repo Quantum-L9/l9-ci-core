@@ -348,9 +348,26 @@ def _read(path: pathlib.Path) -> str:
 #: from it, so it must equal the ``uses:`` pin of the job that passes it.
 #: Any value is matched (an expression, a quoted string), so no ``core-ref:``
 #: line escapes the pairing check; only a full SHA equal to its pin passes it.
-CORE_REF_INPUT = re.compile(
-    r"^(?P<prefix>\s*core-ref:\s*)(?P<value>.*?)(?P<suffix>\s*(?:#.*)?)$"
-)
+CORE_REF_KEY = re.compile(r"^\s*core-ref:")
+
+
+def _core_ref_input(line: str) -> tuple[str, str, str] | None:
+    """Split a ``core-ref:`` line into (prefix, value, suffix); None otherwise.
+
+    The value runs to the first ``#`` (or the line's end), less the whitespace
+    around it; the suffix keeps that whitespace, the comment and any ``\\r``.
+    Split by hand rather than by one regex, whose lazy value and greedy suffix
+    backtrack (Sonar S8786).
+    """
+    key = CORE_REF_KEY.match(line)
+    if key is None:
+        return None
+    rest = line[key.end() :]
+    body = rest.lstrip()
+    prefix = line[: key.end()] + rest[: len(rest) - len(body)]
+    head, hash_, comment = body.partition("#")
+    value = head.rstrip()
+    return prefix, value, head[len(value) :] + hash_ + comment
 
 
 def _paired_core_refs(text: str, file: str) -> list[tuple[int, str]]:
@@ -368,10 +385,10 @@ def _paired_core_refs(text: str, file: str) -> list[tuple[int, str]]:
         if number in pins:
             paired = number
             continue
-        match = CORE_REF_INPUT.match(line)
-        if match is None:
+        split = _core_ref_input(line)
+        if split is None:
             continue
-        value = match.group("value")
+        value = split[1]
         if paired is None:
             raise CoreRefError(
                 f"{file}:{number} core-ref {value!r} follows no Core uses: pin"
@@ -422,12 +439,11 @@ def rewrite(workspace: pathlib.Path, binding: Binding, revision: str) -> int:
     lines = text.split("\n")
     moved = len(changed)
     for number in sorted(literals):
-        match = CORE_REF_INPUT.match(lines[number - 1])
-        assert match is not None
-        if match.group("value") != revision:
-            lines[number - 1] = (
-                f"{match.group('prefix')}{revision}{match.group('suffix')}"
-            )
+        split = _core_ref_input(lines[number - 1])
+        assert split is not None
+        prefix, value, suffix = split
+        if value != revision:
+            lines[number - 1] = f"{prefix}{revision}{suffix}"
             moved += 1
     if moved:
         with path.open("w", encoding="utf-8", newline="") as handle:
