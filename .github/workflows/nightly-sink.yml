@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: a251db8579a64f51d49b9e60c8d020270063c268fa0ee5e9cd80da8808c0f78d
+# and issues: write. Analyze steps digest: d66de0c059a8df27bd748518912faaa806253bda92f47de8ef3155b49bc5cccb
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -951,104 +951,16 @@ jobs:
               exit 1
             fi
           fi
+          # P0 C.3: Biome applies to a change only through the languages it
+          # owns (environment/ide policy: JS/TS and JSON); a change with none
+          # of them is "changes no file in Biome's scope" and installs nothing.
           git diff --name-only --diff-filter=d -z "${base}" "${REVISION}" \
-            -- . ':(exclude)docs/**' > "${paths}"
+            -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts' \
+            '*.json' '*.jsonc' ':(exclude)docs/**' > "${paths}"
           count="$(tr -cd '\0' < "${paths}" | wc -c | tr -d ' ')"
           echo "scope=changed" >> "$GITHUB_OUTPUT"
           echo "changed=${count}" >> "$GITHUB_OUTPUT"
-          echo "Biome scope: ${count} file(s) the ${EVENT_NAME} changes since ${base}"
-
-      # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
-      # tools/pr_class.py at this workflow's own revision from the base..head
-      # diff and Core's .l9/pr-classes.json. It never fails the job: any error
-      # is class `code`, and `code` runs the full body below. `lean` is true
-      # only for a `docs` change in a repository Core has `on`; `codeql` is
-      # `short` only when no analysed-language file changed there.
-      - id: pr_class
-        name: Classify the change (CI-CLASS)
-        env:
-          PR_CLASS_JOB: biome
-          CORE_SHA: ${{ github.workflow_sha }}
-          REPOSITORY: ${{ matrix.repository }}
-          EVENT_NAME: push
-          REVISION: ${{ matrix.revision }}
-          # Repositories Core has in shadow or on: the entries of
-          # .l9/pr-classes.json whose mode is not off, space-separated
-          # (test_pr_class holds the two equal). Any other repository, and
-          # any event but a pull request or merge group, is class code here,
-          # with no network step at all.
-          PR_CLASS_REPOSITORIES: "Quantum-L9/Cursor-Governance Quantum-L9/l9-ci-core"
-          # Seconds for the Core fetch, each blob read, and the classifier.
-          PR_CLASS_TIMEOUT: "60"
-        run: |
-          set -uo pipefail
-          off() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "mode=off"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); pr_classes \`off\`; full" >> "$GITHUB_STEP_SUMMARY"
-            echo "CI-CLASS ${PR_CLASS_JOB}: class=code ($1); no fetch"
-            exit 0
-          }
-          case "${EVENT_NAME}" in
-            pull_request|merge_group) ;;
-            *) off "event ${EVENT_NAME} is not classed" ;;
-          esac
-          case " ${PR_CLASS_REPOSITORIES,,} " in
-            *" ${REPOSITORY,,} "*) ;;
-            *) off "repository not opted in" ;;
-          esac
-          fallback() {
-            {
-              echo "class=code"
-              echo "reason=$1"
-              echo "lean=false"
-              echo "codeql=full"
-            } >> "$GITHUB_OUTPUT"
-            echo "- ${PR_CLASS_JOB}: class=\`code\` ($1); full" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=CI-CLASS::${PR_CLASS_JOB}: class code ($1); the full body runs"
-            exit 0
-          }
-          [[ "${CORE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fallback "workflow SHA is not a full revision"
-          core="${RUNNER_TEMP}/l9-ci-core-pr-class"
-          rm -rf "${core}"
-          git init -q "${core}" || fallback "cannot create the Core checkout"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          # A stalled transfer aborts below 1 kB/s for 20 s, and the whole
-          # command is bounded: a hang falls back to the full body, never to
-          # the job's timeout.
-          git -C "${core}" config http.lowSpeedLimit 1000
-          git -C "${core}" config http.lowSpeedTime 20
-          status=0
-          timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" -c protocol.version=2 \
-            fetch -q --depth=1 --filter=blob:none origin "${CORE_SHA}" || status=$?
-          [ "${status}" -ne 124 ] || fallback "Core fetch timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "Core ${CORE_SHA} could not be fetched (exit ${status})"
-          for file in tools/pr_class.py .l9/pr-classes.json; do
-            mkdir -p "${core}/$(dirname "${file}")"
-            status=0
-            timeout "${PR_CLASS_TIMEOUT}" git -C "${core}" cat-file blob "${CORE_SHA}:${file}" \
-              > "${core}/${file}" || status=$?
-            [ "${status}" -ne 124 ] || fallback "Core ${file} read timed out after ${PR_CLASS_TIMEOUT} s"
-            [ "${status}" -eq 0 ] || fallback "Core ${file} is unavailable at ${CORE_SHA}"
-          done
-          out="${RUNNER_TEMP}/l9-pr-class-${PR_CLASS_JOB}.out"
-          rm -f "${out}"
-          # Every input is this step's environment and the runner's GITHUB_SHA
-          # and GITHUB_EVENT_PATH; the classifier reads Core's switch beside it.
-          status=0
-          log="$(PR_CLASS_OUTPUT="${out}" timeout "${PR_CLASS_TIMEOUT}" python3 -I "${core}/tools/pr_class.py")" \
-            || status=$?
-          [ "${status}" -ne 124 ] || fallback "the classifier timed out after ${PR_CLASS_TIMEOUT} s"
-          [ "${status}" -eq 0 ] || fallback "the classifier exited ${status}"
-          [ -s "${out}" ] || fallback "the classifier wrote no class"
-          cat -- "${out}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "${log}" | grep -v '^SUMMARY '
-          printf '%s\n' "${log}" | sed -n 's/^SUMMARY //p' >> "$GITHUB_STEP_SUMMARY"
+          echo "Biome scope: ${count} JS/TS/JSON file(s) the ${EVENT_NAME} changes since ${base}"
       - id: biome
         name: Install Biome (digest-locked central pin)
         if: >-
@@ -1651,10 +1563,6 @@ jobs:
               print(f"::error title={CHECK}::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
-
-  # sha-pins: every `uses:` is a full 40-hex commit SHA (docker:// by @sha256:
-  # digest), a frozen Core tag (l9-ci-core@v1, @v2, @v2.0.0), a local ./ action,
-  # or a $/.github/actions/ self-reference, no @ref, outside action definitions (AGENTS.md §58).
       # --- org-ci.yml's sha-pins check, every file (generated) ---
       - name: Check action pins (blocking)
         if: ${{ !cancelled() }}
@@ -1795,23 +1703,6 @@ jobs:
               print(f"::error title={CHECK}::{len(findings)} finding(s); each is annotated at its file and line")
               sys.exit(1)
           PY
-
-
-  # CodeQL is one org-wide check (operator, 2026-11-21; docs/codeql-check.md),
-  # replacing per-repository CodeQL workflows and default setup. Read-only,
-  # like every pull-request job here (L9-CI-CORE-005): nothing is uploaded on
-  # a pull request. Head only, changed lines (operator, 2026-12-03; AGENTS.md
-  # §60): an event with a base (pull request, merge group, default-branch push)
-  # analyses only the evaluated revision, only for the languages whose files the
-  # change adds or modifies (`actions` for workflow or action files), with
-  # build-mode none and the security-extended suite, and judges only results
-  # located on lines the change adds or modifies: one at error level or security
-  # severity high or above fails the check; any other is a warning. No base is
-  # analysed. A finding the change causes on a line it does not touch is the
-  # nightly sink's to report. An event with no base (a dispatch, the nightly
-  # sink, the promotion canary) analyses every language on the whole tree,
-  # reports what it found and passes. The nightly sink runs the same steps and
-  # sends the SARIF to code scanning.
       # --- org-ci.yml's CodeQL check, whole tree (generated) ---
       - name: Resolve CodeQL's languages, base and changed lines
         if: ${{ !cancelled() }}
@@ -2140,18 +2031,6 @@ jobs:
               sys.exit(1)
           PY
 
-  # Biome is its own check (operator, 2026-11-21; docs/biome-check.md). It runs
-  # beside gitleaks, pip-audit, npm-audit and `analyze`, for every repository the organization
-  # ruleset governs, and always reports: no biome.json / biome.jsonc is a
-  # success that says "not applicable: no biome configuration"; a pull request
-  # that changes no file in Biome's scope is a success that says so. A pull
-  # request and a merge group are judged on the files they change, never on
-  # the code already there (incoming code only); a push of the default branch
-  # on the files the push changes; any other event (a dispatch, the nightly
-  # sink, the promotion canary) on the whole tree. Findings are annotated at
-  # their file and line by Biome's GitHub reporter, counted in the job summary
-  # with the first of them, and fail the job: the mode is blocking.
-
       - name: Project CodeQL's SARIF for code scanning
         if: ${{ !cancelled() && steps.codeql_analyze.outcome == 'success' }}
         env:
@@ -2166,6 +2045,42 @@ jobs:
             cp "${RESULTS}/head-${language}.sarif" "${RUNNER_TEMP}/nightly-sarif/codeql-${language}.sarif"
             echo "instance codeql-${language}: projected"
           done
+
+      # npm audit (P0 C.3): moved here from org-ci.yml, where it was a
+      # pull-request check of its own that never audited (opt-in, and
+      # L9_NPM_AUDIT was never "true"). The capability is kept and stays off,
+      # stated explicitly: each night reports "not applicable: npm audit is
+      # opt-in and not enabled" until Core sets L9_NPM_AUDIT to "true"; then
+      # it audits the whole lock at --audit-level=high.
+      - name: Node dependency audit (npm audit)
+        id: npm_audit
+        if: ${{ !cancelled() }}
+        env:
+          L9_NPM_AUDIT: "false"
+        run: |
+          set -euo pipefail
+          summary() { echo "- npm-audit (opt-in, blocking when enabled): $1" >> "$GITHUB_STEP_SUMMARY"; echo "npm-audit: $1"; }
+          if [ "${L9_NPM_AUDIT}" != "true" ]; then
+            summary "not applicable: npm audit is opt-in and not enabled"
+            exit 0
+          fi
+          if [ ! -f package.json ]; then
+            summary "not applicable: no Node project (no package.json)"
+            exit 0
+          fi
+          if [ ! -f package-lock.json ]; then
+            echo "::error file=package.json,title=npm-audit::npm audit needs package-lock.json beside package.json"
+            exit 1
+          fi
+          status=0
+          npm audit --audit-level=high || status=$?
+          if [ "${status}" -eq 0 ]; then
+            summary "pass: no high or critical advisory"
+          else
+            summary "findings: npm audit exited ${status} at --audit-level=high"
+            echo "::error file=package-lock.json,title=npm-audit::npm audit found high or critical advisories (exit ${status}); see the log"
+          fi
+          exit "${status}"
 
       # --- org-ci.yml's pip-audit check, full lock (generated, not copied) ---
       - name: Detect project languages

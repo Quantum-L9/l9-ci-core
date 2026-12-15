@@ -37,14 +37,8 @@ ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 CONFIG = ROOT / ".l9" / "pr-classes.json"
 REPO = "Quantum-L9/Example"
 JOBS = (
-    "gitleaks",
-    "pip-audit",
-    "npm-audit",
-    "no-bytecode",
-    "sha-pins",
+    "scanners",
     "codeql",
-    "actionlint",
-    "biome",
     "analyze",
 )
 LEAN = "steps.pr_class.outputs.lean != 'true'"

@@ -55,7 +55,7 @@ def preset_core_rules() -> str:
 
 
 def merge_script() -> str:
-    return heredoc(gitleaks_step("org-ci.yml", "gitleaks")["run"], "PY", 0)
+    return heredoc(gitleaks_step("org-ci.yml", "scanners")["run"], "PY", 0)
 
 
 #: A stand-in for gitleaks' default rules. The composer reads the file and
@@ -134,7 +134,7 @@ class BindingTests(unittest.TestCase):
             self.assertTrue(rule_id.startswith("l9-"), rule_id)
 
     def test_both_workflows_embed_the_presets_core_rules(self) -> None:
-        for workflow, job in (("org-ci.yml", "gitleaks"), ("security.yml", "security")):
+        for workflow, job in (("org-ci.yml", "scanners"), ("security.yml", "security")):
             with self.subTest(workflow=workflow):
                 script = gitleaks_step(workflow, job)["run"]
                 self.assertEqual(
@@ -148,7 +148,7 @@ class BindingTests(unittest.TestCase):
         )
 
     def test_the_default_ids_come_from_the_pinned_release(self) -> None:
-        script = gitleaks_step("org-ci.yml", "gitleaks")["run"]
+        script = gitleaks_step("org-ci.yml", "scanners")["run"]
         self.assertRegex(script, r'GITLEAKS_DEFAULTS_SHA256="[0-9a-f]{64}"')
         self.assertIn(
             "raw.githubusercontent.com/gitleaks/gitleaks/v${GITLEAKS_VERSION}/config/gitleaks.toml",
