@@ -8,6 +8,7 @@ non-reproducible-envelope shim from ``support`` and ``npm`` is the real tool.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import pathlib
@@ -151,6 +152,47 @@ class PythonUvReleaseTests(ReleaseCase):
         uploads = len(self.github.blobs)
         self.engine("publish", "--dist", str(dist))
         self.assertEqual(uploads, len(self.github.blobs))
+        self.assertIn("asset(s) verified", self.engine("verify", "--dist", str(dist)))
+
+    def test_a_declared_package_tree_is_attested_published_and_verified(
+        self,
+    ) -> None:
+        # MC-A449(b): .l9/release.json declares package_digest_path, so the
+        # release carries the tree asset in SHA256SUMS and l9-release.json
+        # carries package_digest = sha256 of that asset.
+        python_project(self.fixture, "1.0.0")
+        declaration = json.loads(
+            (self.fixture.work / ".l9" / "release.json").read_text(encoding="utf-8")
+        )
+        declaration["package_digest_path"] = "src/release_fixture"
+        self.fixture.write(".l9/release.json", json.dumps(declaration, indent=2) + "\n")
+        self.fixture.write("src/release_fixture/__pycache__/x.cpython-312.pyc", "")
+        head = self.fixture.commit("release 1.0.0")
+
+        dist = self.release()
+        name = "release_fixture-1.0.0.package-tree"
+        tree = (dist / name).read_bytes()
+        init = b'VERSION = "1.0.0"\n'
+        self.assertEqual(
+            b"__init__.py\0"
+            + hashlib.sha256(init).hexdigest().encode()
+            + b"\0"
+            + str(len(init)).encode()
+            + b"\n",
+            tree,
+        )
+        digest = hashlib.sha256(tree).hexdigest()
+        sums = (dist / "SHA256SUMS").read_text(encoding="utf-8")
+        self.assertIn(f"{digest}  {name}\n", sums)
+        release = self.github.releases["v1.0.0"]
+        self.assertIn(name, [asset["name"] for asset in release["assets"]])
+        identity_asset = next(
+            asset for asset in release["assets"] if asset["name"] == "l9-release.json"
+        )
+        identity = json.loads(self.github.blobs[identity_asset["id"]])
+        self.assertEqual(head, identity["commit"])
+        self.assertEqual(f"sha256:{digest}", identity["package_digest"])
+        self.assertEqual(digest, identity["files"][name])
         self.assertIn("asset(s) verified", self.engine("verify", "--dist", str(dist)))
 
     def test_builds_are_reproducible_across_independent_runs(self) -> None:

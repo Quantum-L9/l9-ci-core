@@ -23,6 +23,12 @@
     "major_tag": {
       "type": "boolean",
       "description": "Advance the maintained vMAJOR tag, forward only."
+    },
+    "package_digest_path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*//)(?!.*\\\\)(?!(?:.*/)?\\.\\.?(?:/|$)).*[^/]$",
+      "description": "Optional. The package source tree (repository-relative directory) whose digest the release attests: the release then carries a '<name>-<version>.package-tree' asset (one 'path NUL sha256 NUL bytes LF' line per regular file at the release commit, __pycache__ and *.pyc excluded, paths in UTF-8 byte order) named in SHA256SUMS, and l9-release.json carries package_digest = 'sha256:' + that asset's digest. Absent, the release is byte-identical to one without it."
     }
   },
   "allOf": [
