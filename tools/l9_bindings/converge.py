@@ -550,6 +550,50 @@ def _open_pull(repository: str, token: str, branch: str) -> dict | None:
 _BASE = "main"
 
 
+def _core_ref_groups(verdicts: list[Verdict]) -> dict[int, list[int]]:
+    """Leading position -> the other positions it proposes with.
+
+    A consumer's Core pins move to one qualified revision, and a consumer may
+    require them equal across workflows (Constellation.Gate's
+    test_release_scan_proof_workflow asserts the release-scan proof pins the
+    revision l9-release.yml pins). One proposal per core-ref binding left each
+    pull request failing that invariant alone (Gate #141 / #142). So every
+    drifted core-ref binding with the same target is proposed in one commit
+    and one pull request, led by the first; a lone binding is unchanged.
+    """
+    by_target: dict[str, list[int]] = {}
+    for position, verdict in enumerate(verdicts):
+        if (
+            verdict.state == DRIFTED
+            and verdict.binding.klass == model.CORE_REF
+            and verdict.binding.policy.auto_pr
+            and verdict.identity is not None
+        ):
+            by_target.setdefault(verdict.identity.commit, []).append(position)
+    return {
+        positions[0]: positions[1:]
+        for positions in by_target.values()
+        if len(positions) > 1
+    }
+
+
+def _mirror(
+    verdicts: list[Verdict], positions: list[int], state: str, detail: str
+) -> None:
+    """Give each grouped binding the outcome its group's proposal reached."""
+    for position in positions:
+        verdict = verdicts[position]
+        verdicts[position] = Verdict(
+            verdict.binding,
+            state,
+            detail,
+            current=verdict.current,
+            target=verdict.target,
+            head=verdict.head,
+            identity=verdict.identity,
+        )
+
+
 def _live_main_converged(
     workspace: pathlib.Path, verdict: Verdict, token: str, consumer: str | None
 ) -> Verdict | None:
@@ -856,12 +900,22 @@ def converge(
                 request=payload,
             )
     start: _Start | None = None
+    groups = _core_ref_groups(verdicts)
+    carried = {rider for riders in groups.values() for rider in riders}
     for position, verdict in enumerate(list(verdicts)):
         if verdict.state != DRIFTED or not verdict.binding.policy.auto_pr:
             continue
+        if position in carried:
+            # Proposed with its group's leading binding, below.
+            continue
+        riders = groups.get(position, [])
         binding = verdict.binding
         assert verdict.identity is not None
-        branch = f"l9/binding/{binding.id}/{verdict.identity.version}"
+        branch = (
+            f"l9/binding/core-ref/{verdict.identity.version}"
+            if riders
+            else f"l9/binding/{binding.id}/{verdict.identity.version}"
+        )
         values = _values(verdict)
         try:
             # The verdict was reached on the tree this run checked out. If
@@ -871,6 +925,23 @@ def converge(
             live = _live_main_converged(workspace, verdict, token, bindings.consumer)
             if live is not None:
                 verdicts[position] = live
+                for rider in riders:
+                    # The group's lead reached main, so its proposal merged;
+                    # a member that did not is left for the next run to
+                    # propose, visibly, rather than written without its group.
+                    again = _live_main_converged(
+                        workspace, verdicts[rider], token, bindings.consumer
+                    )
+                    verdicts[rider] = again or Verdict(
+                        verdicts[rider].binding,
+                        BLOCKED,
+                        f"{_BASE} already pins {binding.id}'s target but not this "
+                        "binding's; the next run proposes it",
+                        current=verdicts[rider].current,
+                        target=verdicts[rider].target,
+                        head=verdicts[rider].head,
+                        identity=verdicts[rider].identity,
+                    )
                 continue
             # A proposal for this release may already exist: an earlier run
             # pushed this branch and its pull request is still open (held for
@@ -886,27 +957,21 @@ def converge(
             if tip is not None:
                 pull = _open_pull(bindings.consumer, token, branch)
                 if pull is not None:
-                    verdicts[position] = Verdict(
-                        binding,
+                    _mirror(
+                        verdicts,
+                        [position, *riders],
                         PROPOSED,
                         f"#{pull.get('number')} already proposes "
                         f"{verdict.identity.version} on {branch}; nothing written",
-                        current=verdict.current,
-                        target=verdict.target,
-                        head=verdict.head,
-                        identity=verdict.identity,
                     )
                     continue
-                verdicts[position] = Verdict(
-                    binding,
+                _mirror(
+                    verdicts,
+                    [position, *riders],
                     BLOCKED,
                     f"origin already holds {branch} at {tip[:12]} with no open "
                     "pull request; the engine never force-pushes, so that "
                     "branch must be removed or its pull request reopened",
-                    current=verdict.current,
-                    target=verdict.target,
-                    head=verdict.head,
-                    identity=verdict.identity,
                 )
                 continue
             # Every proposal starts from the commit the run checked out, in a
@@ -981,18 +1046,26 @@ def converge(
             if binding.klass == model.CORE_REF:
                 # The revision moved to is the one evaluate qualified; the
                 # narrowing is re-checked against the tree this branch holds.
-                core_ref.edges(
-                    workspace,
-                    binding,
-                    core_ref.narrowing(bindings.consumer, binding),
-                )
-                moved = core_ref.rewrite(workspace, binding, verdict.identity.commit)
-                before["core"] = verdict.current or ""
-                after["core"] = verdict.identity.commit
-                details.append(
-                    f"advanced {moved} Core pin(s) in {binding.file} to "
-                    f"{verdict.identity.commit}"
-                )
+                # A group moves every member's workflow in this one commit.
+                members = [verdicts[p] for p in (position, *riders)]
+                allowed: set[str] = set()
+                for member in members:
+                    core_ref.edges(
+                        workspace,
+                        member.binding,
+                        core_ref.narrowing(bindings.consumer, member.binding),
+                    )
+                    moved = core_ref.rewrite(
+                        workspace, member.binding, verdict.identity.commit
+                    )
+                    key = "core" if not riders else f"core ({member.binding.file})"
+                    before[key] = member.current or ""
+                    after[key] = verdict.identity.commit
+                    details.append(
+                        f"advanced {moved} Core pin(s) in {member.binding.file} "
+                        f"to {verdict.identity.commit}"
+                    )
+                    allowed.add(str(member.binding.file))
                 # Path listings, not porcelain: `_git` strips its output, which
                 # would eat the first porcelain line's status column.
                 changed = set(
@@ -1002,30 +1075,34 @@ def converge(
                         workspace, "ls-files", "--others", "--exclude-standard"
                     ).splitlines()
                 )
-                if changed - {binding.file}:
+                if changed - allowed:
                     raise writer.ApplyError(
                         f"binding {binding.id}: the pin rewrite changed "
-                        f"{sorted(changed - {binding.file})}, not only {binding.file}"
+                        f"{sorted(changed - allowed)}, not only {sorted(allowed)}"
                     )
             detail = "; ".join(details)
             if not _git(workspace, "status", "--porcelain"):
-                verdicts[position] = Verdict(
-                    binding,
+                _mirror(
+                    verdicts,
+                    [position, *riders],
                     BLOCKED,
                     "the refresh produced no change, so the lock still drifts",
-                    current=verdict.current,
-                    target=verdict.target,
-                    head=verdict.head,
-                    identity=verdict.identity,
                 )
                 continue
+            label = (
+                "core-ref ("
+                + ", ".join(verdicts[p].binding.id for p in (position, *riders))
+                + ")"
+                if riders
+                else binding.id
+            )
             _git(workspace, "add", "--all")
             _git(
                 workspace,
                 *IDENTITY,
                 "commit",
                 "-m",
-                f"chore(binding): {binding.id} -> {verdict.identity.version} "
+                f"chore(binding): {label} -> {verdict.identity.version} "
                 f"({verdict.head.tag if verdict.head else ''})",
                 "-m",
                 detail,
@@ -1036,7 +1113,7 @@ def converge(
                 token,
                 branch,
                 _BASE,
-                f"chore(binding): {binding.id} -> {verdict.identity.version}",
+                f"chore(binding): {label} -> {verdict.identity.version}",
                 _body(verdict, before, after),
             )
             if (
@@ -1055,16 +1132,15 @@ def converge(
                 head=verdict.head,
                 identity=verdict.identity,
             )
-        except (writer.ApplyError, locks.LockUnreadable) as error:
-            verdicts[position] = Verdict(
-                binding,
-                BLOCKED,
-                str(error),
-                current=verdict.current,
-                target=verdict.target,
-                head=verdict.head,
-                identity=verdict.identity,
+            _mirror(
+                verdicts,
+                riders,
+                PROPOSED,
+                f"opened #{pull.get('number')} for {verdict.identity.version} "
+                f"with {binding.id}",
             )
+        except (writer.ApplyError, locks.LockUnreadable) as error:
+            _mirror(verdicts, [position, *riders], BLOCKED, str(error))
     return verdicts
 
 

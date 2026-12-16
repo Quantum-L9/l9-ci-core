@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -909,6 +910,115 @@ class StateBuildProofTests(unittest.TestCase):
         self.assertIs(
             False, plane["production"]["consumer"]["core_revision_selection_allowed"]
         )
+
+
+class GroupedProposalTests(unittest.TestCase):
+    """Constellation.Gate #141 / #142: coupled Core pins move in one proposal.
+
+    Gate's test_release_scan_proof_workflow requires release-scan-proof.yml to
+    pin the Core revision l9-release.yml pins. Binding-schedule run 49723797336
+    proposed the two (`core`, `core-release-scan`) in two pull requests, so
+    each failed that invariant alone. Both now move in one commit and one PR.
+    """
+
+    BRANCH = f"l9/binding/core-ref/{QUALIFIED}"
+
+    def setUp(self) -> None:
+        base = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-group-"))
+        self.origin = base / "origin.git"
+        self.work = base / "gate"
+        run(
+            base,
+            "git",
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            str(self.origin),
+        )
+        run(base, "git", "init", "--quiet", "--initial-branch=main", str(self.work))
+        git(self.work, "remote", "add", "origin", str(self.origin))
+        (self.work / ".l9").mkdir()
+        bindings = {
+            "schema": model.SCHEMA,
+            "consumer": GATE,
+            "bindings": [
+                BINDING,
+                {**BINDING, "id": "core-release-scan", "file": SCAN_PROOF},
+            ],
+        }
+        (self.work / ".l9" / "bindings.yaml").write_text(
+            yaml.safe_dump(bindings, sort_keys=False), encoding="utf-8"
+        )
+        (self.work / ".github" / "workflows").mkdir(parents=True)
+        (self.work / WORKFLOW).write_bytes(GATE_BEFORE.read_bytes())
+        (self.work / SCAN_PROOF).write_text(
+            f"jobs:\n  scan:\n    uses: Quantum-L9/l9-ci-core/{ANALYZE}@{OLD}\n",
+            encoding="utf-8",
+        )
+        git(self.work, "add", "--all")
+        git(self.work, "commit", "--quiet", "-m", "gate")
+        git(self.work, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+
+    def converge(self) -> tuple[list[converge.Verdict], mock.Mock]:
+        pull = mock.Mock(return_value={"number": 143, "node_id": "PR_NODE"})
+        with (
+            mock.patch.object(
+                core_ref,
+                "qualified_revision",
+                mock.Mock(return_value=core_ref.Qualified(QUALIFIED, MAIN)),
+            ),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", mock.Mock()),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=False
+            )
+        return verdicts, pull
+
+    def test_coupled_pins_move_in_one_commit_and_one_pull_request(self) -> None:
+        verdicts, pull = self.converge()
+        self.assertEqual(
+            [v.state for v in verdicts], [converge.PROPOSED, converge.PROPOSED]
+        )
+        self.assertIn("with core", verdicts[1].detail)
+        pull.assert_called_once()
+        self.assertEqual(pull.call_args.args[2], self.BRANCH)
+        self.assertIn("core-ref (core, core-release-scan)", pull.call_args.args[4])
+        tip = git(self.origin, "rev-parse", f"refs/heads/{self.BRANCH}").strip()
+        self.assertEqual(
+            git(self.work, "rev-list", "--count", f"main..{tip}").strip(), "1"
+        )
+        self.assertEqual(
+            sorted(git(self.work, "diff", "--name-only", "main", tip).split()),
+            sorted([WORKFLOW, SCAN_PROOF]),
+        )
+        # Gate's invariant holds on the proposal: one Core revision everywhere.
+        for workflow in (WORKFLOW, SCAN_PROOF):
+            shown = git(self.work, "show", f"{tip}:{workflow}")
+            self.assertEqual(
+                set(re.findall(r"l9-ci-core/[^@\s]+@([0-9a-f]{40})", shown)),
+                {QUALIFIED},
+            )
+
+    def test_a_replay_writes_nothing(self) -> None:
+        self.converge()
+        # A replay is a fresh run: it checks out main again.
+        fresh = self.work.parent / "replay"
+        run(self.work.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
+        self.work = fresh
+        self.bindings = model.load(fresh)
+        assert self.bindings is not None
+        with mock.patch.object(converge, "_open_pull", return_value={"number": 143}):
+            verdicts, pull = self.converge()
+        self.assertEqual(
+            [v.state for v in verdicts], [converge.PROPOSED, converge.PROPOSED]
+        )
+        for verdict in verdicts:
+            self.assertIn("nothing written", verdict.detail)
+        pull.assert_not_called()
 
 
 if __name__ == "__main__":
