@@ -86,6 +86,7 @@ UNIT_TEST_MODULES = (
     "tests/bindings/test_workflow_env.py",
     "tests/bindings/test_core_nightly_bindings.py",
     "tests/bindings/test_auto_merge.py",
+    "tests/bindings/test_settle.py",
     "tests/governance/test_constellation_scope.py",
     "tests/governance/test_consumer_metadata.py",
     "tests/governance/test_finding_waiver_ledger.py",
