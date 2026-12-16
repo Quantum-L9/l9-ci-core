@@ -366,7 +366,25 @@ consumer, and each consumer's job writes the event to a file and runs
 follow the deployed repository move. A duplicate delivery finds the proposal
 the first one opened and writes nothing (see the rerun rule above).
 
+## Settle one proposal: `settle --pr N`
+
+The [auto-merge gate](#auto-merge-mc-a545) also runs alone, for one consumer
+and one pull request, with no planning and no proposals (CI-CONVERGENCE N):
+`python3 -m tools.l9_bindings --workspace <consumer checkout> --consumer
+<owner/name> --token <token> settle --pr <n>`. It accepts only the shape
+`converge` gives a proposal: a head branch in the consumer itself (never a
+fork) named `l9/binding/<id>/<version>` or `l9/binding/core-ref/<version>`,
+targeting `main`, opened by a bot. Its members are read from the consumer's
+own declaration on its default branch (a core-ref proposal's members are the
+core-ref bindings whose files it changes), so a pull request cannot opt itself
+in. Anything else is `ignored` and untouched. A proposal is then put through
+exactly the gate (`_settle`): `merged`, or `proposed` with what it waits on (a
+behind one is brought current). It exists so a proposal can merge when its CI
+completes rather than at the next scheduled run; the schedule stays the
+recovery path.
+
 ## Exit codes
 
-`0` converged or proposed, `3` drift remains, `2` blocked or remote failure,
-`1` invalid bindings or event.
+`0` converged, proposed, merged, or (for `settle`) not a binding proposal,
+`3` drift remains (for `settle`, a proposal still waiting on its gate), `2`
+blocked or remote failure, `1` invalid bindings or event.
