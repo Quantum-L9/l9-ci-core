@@ -178,8 +178,8 @@ runs:
         args+=("$L9_BUILD_CONTEXT")
         "${args[@]}"
         docker save "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan" -o "$scan_dir/image.tar"
-        config=$(python3 "$GITHUB_ACTION_PATH/image_scan.py" archive-config \
-          --archive "$scan_dir/image.tar")
+        config=$(L9_SCAN_DIR="$scan_dir" python3 "$GITHUB_ACTION_PATH/image_scan.py" \
+          archive-config --image scanned)
         echo "config-digest=$config" >> "$GITHUB_OUTPUT"
         echo "dir=$scan_dir" >> "$GITHUB_OUTPUT"
 
@@ -193,8 +193,7 @@ runs:
         # Unauthenticated, checksum-verified; the scan itself runs offline.
         base=https://grype.anchore.io/databases/v6
         curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$SCAN_DIR/latest.json" "$base/latest.json"
-        python3 "$GITHUB_ACTION_PATH/image_scan.py" db-check \
-          --listing "$SCAN_DIR/latest.json" --output "$GITHUB_OUTPUT"
+        L9_SCAN_DIR="$SCAN_DIR" python3 "$GITHUB_ACTION_PATH/image_scan.py" db-check
         path=$(jq -er .path "$SCAN_DIR/latest.json")
         expected=$(jq -er .checksum "$SCAN_DIR/latest.json")
         curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$SCAN_DIR/db.tar.zst" "$base/$path"
@@ -225,8 +224,7 @@ runs:
             --only-binary :all: "$pin"
           py="$SCAN_DIR/venv/bin/python"
         fi
-        "$py" "$GITHUB_ACTION_PATH/image_scan.py" ignores \
-          --file "$L9_IGNORE_FILE" --out "$SCAN_DIR/grype.yaml"
+        L9_SCAN_DIR="$SCAN_DIR" "$py" "$GITHUB_ACTION_PATH/image_scan.py" ignores
         grype=(
           docker run --rm --network none
           -e GRYPE_DB_CACHE_DIR=/cache
@@ -253,13 +251,10 @@ runs:
         L9_DB_BUILT: ${{ steps.scan-db.outputs.built }}
       run: |
         set -euo pipefail
-        python3 "$GITHUB_ACTION_PATH/image_scan.py" evaluate \
-          --report "$SCAN_DIR/evidence/grype.json" \
+        L9_SCAN_DIR="$SCAN_DIR" python3 "$GITHUB_ACTION_PATH/image_scan.py" evaluate \
           --fail-on "$L9_VULN_FAIL_ON" \
           --image "${IMAGE_REPOSITORY}:${GITHUB_SHA}" \
-          --db-built "$L9_DB_BUILT" \
-          --verdict "$SCAN_DIR/evidence/verdict.json" \
-          --summary "$GITHUB_STEP_SUMMARY"
+          --db-built "$L9_DB_BUILT"
 
     - name: Upload vulnerability scan evidence
       # Also when the threshold failed: the evidence is the reason.
@@ -344,21 +339,22 @@ runs:
       run: |
         set -euo pipefail
         scan="$GITHUB_ACTION_PATH/image_scan.py"
+        export L9_SCAN_DIR="$SCAN_DIR"
         if [ "$L9_BUILD_ONLY" = true ]; then
           docker save "${IMAGE_REPOSITORY}:${GITHUB_SHA}" -o "$SCAN_DIR/shipped.tar"
-          shipped=$(python3 "$scan" archive-config --archive "$SCAN_DIR/shipped.tar")
+          shipped=$(python3 "$scan" archive-config --image shipped)
         else
           # The pushed reference is an index (image + attestations): select
           # its linux/amd64 image manifest, then read that manifest's config.
           docker buildx imagetools inspect --raw "$L9_IMAGE_REF" > "$SCAN_DIR/pushed.json"
-          platform=$(python3 "$scan" platform-manifest --document "$SCAN_DIR/pushed.json")
+          platform=$(python3 "$scan" platform-manifest)
           if [ -n "$platform" ]; then
             docker buildx imagetools inspect --raw "${IMAGE_REPOSITORY}@${platform}" \
               > "$SCAN_DIR/pushed-manifest.json"
           else
             cp "$SCAN_DIR/pushed.json" "$SCAN_DIR/pushed-manifest.json"
           fi
-          shipped=$(python3 "$scan" manifest-config --document "$SCAN_DIR/pushed-manifest.json")
+          shipped=$(python3 "$scan" manifest-config)
         fi
         python3 "$scan" compare --scanned "$L9_SCANNED_CONFIG" --shipped "$shipped"
         echo "- shipped image config \`$shipped\` is the scanned image" >> "$GITHUB_STEP_SUMMARY"

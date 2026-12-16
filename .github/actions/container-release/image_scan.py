@@ -339,41 +339,46 @@ def compare(scanned: str, shipped: str) -> None:
         )
 
 
-def _write(path: str, text: str) -> None:
-    if path:
-        with confined(path).open("a", encoding="utf-8") as handle:
+#: Every file the CLI touches has a fixed name under the scan directory; no
+#: path is ever taken from argv. The action sets ``L9_SCAN_DIR``.
+LISTING = "latest.json"
+IGNORE_CONFIG = "grype.yaml"
+REPORT = "evidence/grype.json"
+VERDICT = "evidence/verdict.json"
+ARCHIVES = {"scanned": "image.tar", "shipped": "shipped.tar"}
+PUSHED_INDEX = "pushed.json"
+PUSHED_MANIFEST = "pushed-manifest.json"
+
+
+def scan_dir() -> Path:
+    """The scan directory from ``L9_SCAN_DIR``, confined like any other path."""
+    value = os.environ.get("L9_SCAN_DIR", "")
+    if not value:
+        raise ScanError("L9_SCAN_DIR is not set")
+    return confined(value)
+
+
+def _append_runner_file(variable: str, text: str) -> None:
+    """Append to a runner file command (GITHUB_OUTPUT, GITHUB_STEP_SUMMARY)."""
+    value = os.environ.get(variable, "")
+    if value:
+        with confined(value).open("a", encoding="utf-8") as handle:
             handle.write(text)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-
-    db = sub.add_parser("db-check")
-    db.add_argument("--listing", required=True)
-    db.add_argument("--output", default="", help="GITHUB_OUTPUT path")
-
-    ign = sub.add_parser("ignores")
-    ign.add_argument("--file", required=True)
-    ign.add_argument("--out", required=True)
-
+    sub.add_parser("db-check")
+    sub.add_parser("ignores")
     ev = sub.add_parser("evaluate")
-    ev.add_argument("--report", required=True)
     ev.add_argument("--fail-on", required=True)
     ev.add_argument("--image", required=True)
     ev.add_argument("--db-built", required=True)
-    ev.add_argument("--verdict", required=True)
-    ev.add_argument("--summary", default="", help="GITHUB_STEP_SUMMARY path")
-
     ac = sub.add_parser("archive-config")
-    ac.add_argument("--archive", required=True)
-
-    pm = sub.add_parser("platform-manifest")
-    pm.add_argument("--document", required=True)
-
-    mc = sub.add_parser("manifest-config")
-    mc.add_argument("--document", required=True)
-
+    ac.add_argument("--image", choices=sorted(ARCHIVES), required=True)
+    sub.add_parser("platform-manifest")
+    sub.add_parser("manifest-config")
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("--scanned", required=True)
     cmp_.add_argument("--shipped", required=True)
@@ -381,26 +386,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "db-check":
-            result = check_db_listing(
-                _load_json(confined(args.listing)), datetime.now(UTC)
-            )
-            _write(args.output, "".join(f"{k}={v}\n" for k, v in result.items()))
+            listing = _load_json(scan_dir() / LISTING)
+            result = check_db_listing(listing, datetime.now(UTC))
+            text = "".join(f"{k}={v}\n" for k, v in result.items())
+            _append_runner_file("GITHUB_OUTPUT", text)
             print(json.dumps(result))
         elif args.command == "ignores":
-            ignores = load_ignores(confined(args.file), datetime.now(UTC).date())
-            confined(args.out).write_text(
-                json.dumps(grype_config(ignores), indent=2) + "\n", "utf-8"
-            )
-            print(
-                f"{len(ignores)} ignore entr{'y' if len(ignores) == 1 else 'ies'} from {args.file}"
-            )
+            if not os.environ.get("L9_IGNORE_FILE"):
+                raise ScanError("L9_IGNORE_FILE is not set")
+            source = confined(os.environ["L9_IGNORE_FILE"])
+            ignores = load_ignores(source, datetime.now(UTC).date())
+            config = json.dumps(grype_config(ignores), indent=2) + "\n"
+            (scan_dir() / IGNORE_CONFIG).write_text(config, "utf-8")
+            print(f"{len(ignores)} ignore entries from {source}")
         elif args.command == "evaluate":
-            verdict = evaluate(_load_json(confined(args.report)), args.fail_on)
-            confined(args.verdict).write_text(
+            directory = scan_dir()
+            verdict = evaluate(_load_json(directory / REPORT), args.fail_on)
+            (directory / VERDICT).write_text(
                 json.dumps(verdict, indent=2) + "\n", "utf-8"
             )
             text = summary_markdown(verdict, args.image, args.db_built)
-            _write(args.summary, text)
+            _append_runner_file("GITHUB_STEP_SUMMARY", text)
             print(text)
             if verdict["status"] == "fail":
                 print(
@@ -410,11 +416,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 1
         elif args.command == "archive-config":
-            print(archive_config_digest(confined(args.archive)))
+            name = ARCHIVES["shipped" if args.image == "shipped" else "scanned"]
+            print(archive_config_digest(scan_dir() / name))
         elif args.command == "platform-manifest":
-            print(select_platform_manifest(_load_json(confined(args.document))) or "")
+            document = _load_json(scan_dir() / PUSHED_INDEX)
+            print(select_platform_manifest(document) or "")
         elif args.command == "manifest-config":
-            print(manifest_config_digest(_load_json(confined(args.document))))
+            print(manifest_config_digest(_load_json(scan_dir() / PUSHED_MANIFEST)))
         elif args.command == "compare":
             compare(args.scanned, args.shipped)
             print(f"shipped image config {args.shipped} is the scanned image")

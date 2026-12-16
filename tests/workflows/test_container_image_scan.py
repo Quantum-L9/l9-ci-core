@@ -262,34 +262,35 @@ class ThresholdTests(unittest.TestCase):
             with (
                 self.subTest(fail_on=fail_on, code=code),
                 tempfile.TemporaryDirectory() as d,
-                mock.patch.dict(os.environ, {"RUNNER_TEMP": d}),
             ):
-                report = Path(d) / "grype.json"
-                report.write_text(json.dumps(_report(match)), encoding="utf-8")
                 summary = Path(d) / "summary.md"
+                env = {
+                    "RUNNER_TEMP": d,
+                    "L9_SCAN_DIR": d,
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                }
+                (Path(d) / "evidence").mkdir()
+                (Path(d) / scan.REPORT).write_text(
+                    json.dumps(_report(match)), encoding="utf-8"
+                )
                 argv = [
                     "evaluate",
-                    "--report",
-                    str(report),
                     "--fail-on",
                     fail_on,
                     "--image",
                     "ghcr.io/quantum-l9/x:abc",
                     "--db-built",
                     "2026-12-16T06:19:50+00:00",
-                    "--verdict",
-                    str(Path(d) / "verdict.json"),
-                    "--summary",
-                    str(summary),
                 ]
-                self.assertEqual(code, scan.main(argv))
+                with mock.patch.dict(os.environ, env):
+                    self.assertEqual(code, scan.main(argv))
                 text = summary.read_text(encoding="utf-8")
                 self.assertIn("| Critical | 1 |", text)
                 self.assertIn(
                     "report only" if fail_on == "none" else "fixable only", text
                 )
                 verdict = json.loads(
-                    (Path(d) / "verdict.json").read_text(encoding="utf-8")
+                    (Path(d) / scan.VERDICT).read_text(encoding="utf-8")
                 )
                 self.assertEqual("fail" if code else "pass", verdict["status"])
 
@@ -356,8 +357,13 @@ class SameImageTests(unittest.TestCase):
                 traversal = f"{d}/../{Path(other).name}/x.json"
                 with self.assertRaisesRegex(scan.ScanError, "outside"):
                     scan.confined(traversal)
-                argv = ["archive-config", "--archive", str(outside)]
-                self.assertEqual(2, scan.main(argv))
+                argv = ["archive-config", "--image", "scanned"]
+                with mock.patch.dict(os.environ, {"L9_SCAN_DIR": other}):
+                    self.assertEqual(2, scan.main(argv))
+                with mock.patch.dict(os.environ, {"L9_SCAN_DIR": ""}):
+                    self.assertEqual(2, scan.main(argv))
+                with self.assertRaises(SystemExit):
+                    scan.main(["archive-config", "--image", "../../etc/passwd"])
                 prefix = Path(d).name
                 sibling = Path(d).parent / f"{prefix}-sibling" / "x.json"
                 with self.assertRaisesRegex(scan.ScanError, "outside"):
