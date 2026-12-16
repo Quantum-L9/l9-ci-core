@@ -1,0 +1,8 @@
+{
+  "digest": "sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c",
+  "image": "anchore/grype",
+  "release": "https://github.com/anchore/grype/releases/tag/v0.122.1",
+  "schema": "l9.grype-image-lock/v1",
+  "tag": "v0.122.1",
+  "version": "0.122.1"
+}

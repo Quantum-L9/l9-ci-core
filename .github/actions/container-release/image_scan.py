@@ -4,6 +4,7 @@ Pure helpers for the container-release scan steps. The action does the I/O
 (build, docker save, grype, registry reads); this module validates what it is
 handed and decides:
 
+* ``grype-image``: the grype image reference Core's toolchain lock selects.
 * ``db-check``: the grype database listing is well-formed and fresh.
 * ``ignores``: the consumer's ignore file is valid and unexpired, rendered as a
   grype config.
@@ -339,6 +340,59 @@ def compare(scanned: str, shipped: str) -> None:
         )
 
 
+#: Core's toolchain lock and this action's digest locks, beside this file in the
+#: same pinned Core revision (GitHub materialises the whole revision for a
+#: ``uses:`` edge), never a consumer file (AGENTS.md §26, §74).
+ACTION_DIR = Path(__file__).resolve().parent
+TOOLCHAIN_LOCK = ACTION_DIR.parent / "install-consumer-ci" / "toolchain-lock.json"
+GRYPE_LOCK_SCHEMA = "l9.grype-image-lock/v1"
+_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+_LOCK_KEYS = {"schema", "version", "image", "tag", "digest", "release"}
+
+
+def grype_image(
+    toolchain_lock: Path = TOOLCHAIN_LOCK, action_dir: Path = ACTION_DIR
+) -> str:
+    """The grype image reference Core locks: ``image:tag@digest``.
+
+    The version is the toolchain lock's ``grype`` key; the digest and
+    provenance are ``locks/grype-<version>.json``. A missing, symlinked or
+    inconsistent lock fails closed: nothing unlocked is ever run.
+    """
+    if toolchain_lock.is_symlink() or not toolchain_lock.is_file():
+        raise ScanError(
+            f"Core toolchain lock missing beside the action ({toolchain_lock})"
+        )
+    lock = _load_json(toolchain_lock)
+    version = lock.get("grype") if isinstance(lock, dict) else None
+    if not isinstance(version, str) or not _VERSION.match(version):
+        raise ScanError(
+            f"toolchain lock grype must be an exact x.y.z version, got {version!r}"
+        )
+    path = action_dir / "locks" / f"grype-{version}.json"
+    if path.is_symlink() or not path.is_file():
+        raise ScanError(
+            f"no digest lock for grype {version} (expected locks/{path.name}); "
+            "add the lock to Core before selecting this version"
+        )
+    entry = _load_json(path)
+    if not isinstance(entry, dict) or set(entry) != _LOCK_KEYS:
+        raise ScanError(f"{path.name} must have exactly {sorted(_LOCK_KEYS)}")
+    expected = {
+        "schema": GRYPE_LOCK_SCHEMA,
+        "version": version,
+        "image": "anchore/grype",
+        "tag": f"v{version}",
+        "release": f"https://github.com/anchore/grype/releases/tag/v{version}",
+    }
+    for key, value in expected.items():
+        if entry[key] != value:
+            raise ScanError(f"{path.name}: {key} is {entry[key]!r}, expected {value!r}")
+    if not isinstance(entry["digest"], str) or not _DIGEST.match(entry["digest"]):
+        raise ScanError(f"{path.name}: digest must be sha256:<64 hex>")
+    return f"{entry['image']}:{entry['tag']}@{entry['digest']}"
+
+
 #: Every file the CLI touches has a fixed name under the scan directory; no
 #: path is ever taken from argv. The action sets ``L9_SCAN_DIR``.
 LISTING = "latest.json"
@@ -366,70 +420,106 @@ def _append_runner_file(variable: str, text: str) -> None:
             handle.write(text)
 
 
+def _cmd_grype_image(_: argparse.Namespace) -> int:
+    print(grype_image())
+    return 0
+
+
+def _cmd_db_check(_: argparse.Namespace) -> int:
+    listing = _load_json(scan_dir() / LISTING)
+    result = check_db_listing(listing, datetime.now(UTC))
+    _append_runner_file(
+        "GITHUB_OUTPUT", "".join(f"{k}={v}\n" for k, v in result.items())
+    )
+    print(json.dumps(result))
+    return 0
+
+
+def _cmd_ignores(_: argparse.Namespace) -> int:
+    if not os.environ.get("L9_IGNORE_FILE"):
+        raise ScanError("L9_IGNORE_FILE is not set")
+    source = confined(os.environ["L9_IGNORE_FILE"])
+    ignores = load_ignores(source, datetime.now(UTC).date())
+    config = json.dumps(grype_config(ignores), indent=2) + "\n"
+    (scan_dir() / IGNORE_CONFIG).write_text(config, "utf-8")
+    print(f"{len(ignores)} ignore entries from {source}")
+    return 0
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
+    directory = scan_dir()
+    verdict = evaluate(_load_json(directory / REPORT), args.fail_on)
+    (directory / VERDICT).write_text(json.dumps(verdict, indent=2) + "\n", "utf-8")
+    text = summary_markdown(verdict, args.image, args.db_built)
+    _append_runner_file("GITHUB_STEP_SUMMARY", text)
+    print(text)
+    if verdict["status"] != "fail":
+        return 0
+    print(
+        f"::error::{len(verdict['blocking'])} fixable Critical "
+        "vulnerabilities in the built image; nothing was published",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _cmd_archive_config(args: argparse.Namespace) -> int:
+    name = ARCHIVES["shipped" if args.image == "shipped" else "scanned"]
+    print(archive_config_digest(scan_dir() / name))
+    return 0
+
+
+def _cmd_platform_manifest(_: argparse.Namespace) -> int:
+    print(select_platform_manifest(_load_json(scan_dir() / PUSHED_INDEX)) or "")
+    return 0
+
+
+def _cmd_manifest_config(_: argparse.Namespace) -> int:
+    print(manifest_config_digest(_load_json(scan_dir() / PUSHED_MANIFEST)))
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    compare(args.scanned, args.shipped)
+    print(f"shipped image config {args.shipped} is the scanned image")
+    return 0
+
+
+_COMMANDS = {
+    "grype-image": _cmd_grype_image,
+    "db-check": _cmd_db_check,
+    "ignores": _cmd_ignores,
+    "evaluate": _cmd_evaluate,
+    "archive-config": _cmd_archive_config,
+    "platform-manifest": _cmd_platform_manifest,
+    "manifest-config": _cmd_manifest_config,
+    "compare": _cmd_compare,
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("db-check")
-    sub.add_parser("ignores")
+    for name in ("grype-image", "db-check", "ignores"):
+        sub.add_parser(name)
     ev = sub.add_parser("evaluate")
     ev.add_argument("--fail-on", required=True)
     ev.add_argument("--image", required=True)
     ev.add_argument("--db-built", required=True)
     ac = sub.add_parser("archive-config")
     ac.add_argument("--image", choices=sorted(ARCHIVES), required=True)
-    sub.add_parser("platform-manifest")
-    sub.add_parser("manifest-config")
+    for name in ("platform-manifest", "manifest-config"):
+        sub.add_parser(name)
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("--scanned", required=True)
     cmp_.add_argument("--shipped", required=True)
 
     args = parser.parse_args(argv)
     try:
-        if args.command == "db-check":
-            listing = _load_json(scan_dir() / LISTING)
-            result = check_db_listing(listing, datetime.now(UTC))
-            text = "".join(f"{k}={v}\n" for k, v in result.items())
-            _append_runner_file("GITHUB_OUTPUT", text)
-            print(json.dumps(result))
-        elif args.command == "ignores":
-            if not os.environ.get("L9_IGNORE_FILE"):
-                raise ScanError("L9_IGNORE_FILE is not set")
-            source = confined(os.environ["L9_IGNORE_FILE"])
-            ignores = load_ignores(source, datetime.now(UTC).date())
-            config = json.dumps(grype_config(ignores), indent=2) + "\n"
-            (scan_dir() / IGNORE_CONFIG).write_text(config, "utf-8")
-            print(f"{len(ignores)} ignore entries from {source}")
-        elif args.command == "evaluate":
-            directory = scan_dir()
-            verdict = evaluate(_load_json(directory / REPORT), args.fail_on)
-            (directory / VERDICT).write_text(
-                json.dumps(verdict, indent=2) + "\n", "utf-8"
-            )
-            text = summary_markdown(verdict, args.image, args.db_built)
-            _append_runner_file("GITHUB_STEP_SUMMARY", text)
-            print(text)
-            if verdict["status"] == "fail":
-                print(
-                    f"::error::{len(verdict['blocking'])} fixable Critical "
-                    "vulnerabilities in the built image; nothing was published",
-                    file=sys.stderr,
-                )
-                return 1
-        elif args.command == "archive-config":
-            name = ARCHIVES["shipped" if args.image == "shipped" else "scanned"]
-            print(archive_config_digest(scan_dir() / name))
-        elif args.command == "platform-manifest":
-            document = _load_json(scan_dir() / PUSHED_INDEX)
-            print(select_platform_manifest(document) or "")
-        elif args.command == "manifest-config":
-            print(manifest_config_digest(_load_json(scan_dir() / PUSHED_MANIFEST)))
-        elif args.command == "compare":
-            compare(args.scanned, args.shipped)
-            print(f"shipped image config {args.shipped} is the scanned image")
+        return _COMMANDS[args.command](args)
     except ScanError as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 2
-    return 0
 
 
 if __name__ == "__main__":

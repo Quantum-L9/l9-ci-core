@@ -3,8 +3,9 @@ description: >
   Consumes one SDK-gated Core analysis artifact, publishes one immutable OCI
   image, emits canonical release evidence, and dispatches a bounded request to
   Quantum-L9/l9-deploy. The caller owns all write permissions and secrets.
-  Every build is first scanned for vulnerabilities (grype, pinned by digest,
-  offline) before any push or attestation; see docs/container-image-scan.md.
+  Every build is first scanned for vulnerabilities (grype at the version and
+  digest Core's toolchain lock selects, offline) before any push or
+  attestation; see docs/container-image-scan.md.
   With build-only "true" it only builds the image locally, optionally
   smoke-imports a module, and reports the local digest: nothing is published.
 inputs:
@@ -204,8 +205,6 @@ runs:
       name: Scan the built image (grype, offline)
       shell: bash
       env:
-        # grype v0.122.1, pinned by digest.
-        L9_GRYPE_IMAGE: anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
         SCAN_DIR: ${{ steps.scan-build.outputs.dir }}
         L9_IGNORE_FILE: ${{ inputs.vulnerability-ignore-file }}
         L9_SCANNED_CONFIG: ${{ steps.scan-build.outputs.config-digest }}
@@ -225,6 +224,10 @@ runs:
           py="$SCAN_DIR/venv/bin/python"
         fi
         L9_SCAN_DIR="$SCAN_DIR" "$py" "$GITHUB_ACTION_PATH/image_scan.py" ignores
+        # The version is Core's toolchain lock (`grype`); the digest and
+        # provenance are locks/grype-<version>.json (AGENTS.md §26, §74).
+        grype_image="$(python3 "$GITHUB_ACTION_PATH/image_scan.py" grype-image)"
+        echo "grype image: $grype_image"
         grype=(
           docker run --rm --network none
           -e GRYPE_DB_CACHE_DIR=/cache
@@ -232,7 +235,7 @@ runs:
           -e GRYPE_CHECK_FOR_APP_UPDATE=false
           -v "$SCAN_DIR/cache:/cache"
           -v "$SCAN_DIR:/work"
-          "$L9_GRYPE_IMAGE"
+          "$grype_image"
         )
         "${grype[@]}" db import /work/db.tar.zst
         "${grype[@]}" docker-archive:/work/image.tar -q \

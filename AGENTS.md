@@ -2995,3 +2995,47 @@ carries both.
 - **Qualification:** the promotion canary's head and base legs across
   `.l9/promotion-canary.json` consumers are green at this change's head
   before merge.
+
+## 74. grype is Core-owned: lock key, digest lock and `action_runs` (2026-12-16) — amends §26
+
+Lane L-GRYPE-LOCK (campaign CI-CONVERGENCE-2026-12-13), the follow-up to
+MC-A346 (#650, the container-release image scan). §26 makes Core own the
+version of every tool it runs. grype runs in the `container-release`
+composite action, so it is now locked the way biome is: a version in the
+toolchain lock, and the bytes in a per-version digest lock beside the action.
+
+| Tool | Decision | Version | Core-owned config | Profiles | Where Core runs it |
+|---|---|---|---|---|---|
+| grype | **locked** (was an action-local literal) | 0.122.1 | — | — | `container-release` "Scan the built image (grype, offline)" |
+
+- **Version:** `toolchain-lock.json` key `grype`.
+- **Digest and provenance:** `.github/actions/container-release/locks/grype-<version>.json`
+  (`l9.grype-image-lock/v1`: `image` `anchore/grype`, `tag` `v<version>`,
+  the image index `digest`, and the upstream `release` URL).
+- **Read at run time:** the scan step runs `image_scan.py grype-image`, which
+  reads both files from the same pinned Core revision as the action and
+  builds `anchore/grype:v<version>@<digest>`. A version with no digest lock, a
+  symlinked or malformed lock, or any field that disagrees with the version
+  fails the scan step before grype runs. The action carries no image literal.
+- **Not a dependency:** grype is listed under `core-owned-tools.json`
+  `non_dependency_lock_keys` (beside `python`). No consumer declares it in a
+  package manager, so Dependabot ignore lists and `check-toolchain-alignment`
+  do not change.
+- **`action_runs` in the tool-ownership manifest:** `runs` names Core
+  workflow steps only, and no Core workflow calls `container-release`. Each
+  tool entry in `l9.tool-ownership/v1` therefore also carries `action_runs`:
+  `{action, step}` pairs naming a step of `.github/actions/<action>/action.yml`.
+  The field is additive and empty for every other tool. "Run or stamped" now
+  accepts `runs`, `action_runs` or a stamping profile, and every
+  `action_runs` step is checked to exist.
+- **Upgrading grype:** add `locks/grype-<new>.json` (digest from the upstream
+  image index), move the lock key, and run `python3 tools/render_tool_ownership.py`.
+
+Consumers are unaffected until the §16 pin advance moves them to a Core
+revision carrying this change: `container-release` reads the lock beside
+itself, and no stamped file renders the new key.
+
+Tests: `tests/workflows/test_container_image_scan.py` (`GrypeLockTests`),
+`tests/tools/test_tool_ownership.py`,
+`tests/workflows/test_workflow_toolchain_pins.py`,
+`tests/actions/test_install_consumer_ci.py`.
