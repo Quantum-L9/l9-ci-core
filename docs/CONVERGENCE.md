@@ -302,6 +302,8 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
   version_source:
     kind: producer-head
     branch: main
+  policy:
+    auto_merge: true
 ```
 
 - **Core admits the edge.** Only a (consumer, file, job, producer, workflow)
@@ -329,11 +331,21 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
   `policy.auto_merge: true` puts the proposal through the
   [MC-A545 gate](#auto-merge-mc-a545) unchanged.
 
-This is the narrowest version. Three decisions stay with Core's maintainers:
-which non-Core producers are admissible in general (and whether admission stays
-per edge in Core policy or moves to a producer-side declaration); whether an
-unqualified branch head is an acceptable source beyond this first use; and
-whether `workflow-ref` joins the MC-A545 auto-merge defaults.
+**Admission scope (Master CTO, 2026-12-16).** `workflow-ref` follows a
+producer's `main` head for exactly one seeded entry: l9-meta-injector
+`release.yml` `topology-acceptance` -> l9-constellation-topology
+`accept-fed-packets.yml`. Any further `workflow_refs` entry is a later Core
+change, reviewed on its own; no producer is admitted by generalization.
+
+**Auto-merge for the first use.** Meta's binding declares
+`policy.auto_merge: true` in its own `.l9/bindings.yaml`. Its proposals go
+through the unchanged [MC-A545 gate](#auto-merge-mc-a545), and Topology's
+acceptance check in Meta is the mechanical gate on every proposal. No Core
+code change is involved; the class stays out of the auto-merge defaults.
+
+Still open for Core's maintainers: which non-Core producers are admissible in
+general (per edge in Core policy, or a producer-side declaration), and whether
+an unqualified branch head is an acceptable source beyond this first use.
 
 ## Organization defaults (MC-A414)
 

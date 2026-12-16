@@ -74,6 +74,8 @@ contracts:
 # l9-meta-injector release.yml topology-acceptance: Meta ADR-116, the Topology
 # acceptance gate. Topology publishes no qualified release channel for it, so
 # the consumer's binding follows Topology main's observed head.
+# This is the only admitted edge (Master CTO, 2026-12-16): any further entry
+# is a later, separately reviewed Core change.
 workflow_refs:
   - consumer: Quantum-L9/l9-meta-injector
     file: .github/workflows/release.yml
