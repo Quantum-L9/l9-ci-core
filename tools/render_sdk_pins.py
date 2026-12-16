@@ -193,7 +193,10 @@ def expected(root: Path) -> dict[Path, str]:
         files[mirror.path] = _rewrite(text, mirror, revision)
     scan = files[SCAN]
     org_ci = _read(root, ORG_CI)
-    files[SINK] = nightly_sink.render_workflow(scan, org_ci)
+    # The shadow pins are the target workspace's own (its nightly-full-suite.yml,
+    # moved by its workflow-env bindings), never the pins of this tool's checkout.
+    pins = nightly_sink.read_shadow_pins(root)
+    files[SINK] = nightly_sink.render_workflow(scan, org_ci, pins)
     current = _read(root, CANARY)
     head_part = current.split(promotion_canary.BASE_BEGIN, 1)[0]
     try:
