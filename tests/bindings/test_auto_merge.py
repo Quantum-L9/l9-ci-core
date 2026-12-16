@@ -25,6 +25,8 @@ import sys
 import unittest
 import unittest.mock as mock
 
+import yaml
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
@@ -35,7 +37,10 @@ from l9_bindings.remote import ChannelHead, ReleaseIdentity  # noqa: E402
 CONSUMER = "Quantum-L9/Constellation.Gate"
 HEAD = "c" * 40
 OTHER = "d" * 40
-REQUIRED = "Analyze (central Core)"
+# The organization's required check, read from its one declaration.
+REQUIRED = yaml.safe_load(
+    (ROOT / ".l9" / "org-runtime-contract.yaml").read_text(encoding="utf-8")
+)["entrypoint"]["required_check"]["name"]
 WORKFLOW = ".github/workflows/l9-release.yml"
 SCAN = ".github/workflows/release-scan-proof.yml"
 
