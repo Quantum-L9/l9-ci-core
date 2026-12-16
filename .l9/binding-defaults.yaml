@@ -1,0 +1,37 @@
+# Organization binding defaults (l9.binding-defaults/v1), MC-A414.
+#
+# The convergence engine (tools/l9_bindings/defaults.py) derives each
+# consumer's bindings from this policy plus what the consumer's own checkout
+# shows, so a consumer needs no .l9/bindings.yaml to stay current. A consumer's
+# own file, when present, only overrides a derived binding (same id, or the
+# same edge) or declines one (defaults.opt_out). Read from the engine's own
+# checkout: a run obeys the policy reviewed into the Core revision it runs.
+schema: l9.binding-defaults/v1
+
+# Core pins. One core-ref binding per (repository, workflow) pair Core's
+# release plane admits (core_release.optional_integration_channel.consumers and
+# consumer_release_engine.engine_callers), derived only when that workflow
+# exists in the consumer. Core qualifies the revision; nothing here selects it,
+# and a core-ref proposal is never auto-merged.
+core_ref:
+  channel: v2
+  id_prefix: core
+
+# Library pins. A binding is derived when the consumer's lock file at `lock`
+# resolves `package`. Gate_SDK publishes v<semver> tags and moves v1 with each
+# release (contracts/RELEASE_IDENTITY_LEDGER.json, required_ref v1), so its
+# refresh follows the moving tag. l9-graphiti-memory publishes v<semver> tags
+# with no moving v3 tag, so its refresh names the version.
+libraries:
+  - id: gate-sdk
+    producer: Quantum-L9/Gate_SDK
+    channel: v1
+    package: constellation-node-sdk
+    lock: uv.lock
+    refresh: uv lock --upgrade-package {package}
+  - id: graphite-memory
+    producer: Quantum-L9/l9-graphiti-memory
+    channel: v3
+    package: l9-graphite-memory
+    lock: uv.lock
+    refresh: uv lock --upgrade-package {package}=={version}

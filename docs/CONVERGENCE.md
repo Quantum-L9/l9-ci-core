@@ -167,6 +167,40 @@ and `repository_dispatch` `l9.deployed.v1`) runs the engine. A `core-ref`
 binding has no readiness source, so a deploy event never selects it. It moves
 on the schedule. A replay finds the open proposal and writes nothing.
 
+## Organization defaults (MC-A414)
+
+A consumer no longer needs `.l9/bindings.yaml`. Core's policy
+[`.l9/binding-defaults.yaml`](../.l9/binding-defaults.yaml)
+(`l9.binding-defaults/v1`, read by `tools/l9_bindings/defaults.py` from the
+engine's own checkout) derives each consumer's bindings from its checkout:
+
+- **core-ref:** one binding, id `core-<workflow stem>`, for every
+  (repository, workflow) pair the release plane admits, when that workflow
+  exists. It is core-qualified and never auto-merged, and `narrowing` still
+  checks every surface.
+- **library:** one binding per policy library (Gate_SDK
+  `constellation-node-sdk` on v1, l9-graphiti-memory `l9-graphite-memory` on
+  v3) whose package the consumer's root `uv.lock` resolves. A producer never
+  binds to itself. A derived library binding is never auto-merged.
+
+A declared binding wins over a derived one with the same id or the same edge
+(the same core-ref workflow, or the same library producer and package).
+`defaults: {opt_out: [<id>, ...]}` declines a derived binding, and a file may
+hold only that. Declaring and opting out of the same id is invalid.
+
+Discovery lists every repository that declares the file, that the release
+plane names, or whose `uv.lock` resolves a default package. The converge job
+passes `--consumer <owner/name>`, so a repository without the file is
+converged from the defaults alone.
+
+Failure stays closed: an unreadable or malformed policy fails discovery and the
+run, and a lock the policy must read but cannot parse blocks that consumer.
+Every derived binding passes the same closed model as a declared one, and goes
+through the same proposal path: one branch and one PR per binding move, the
+qualified revision only, and an idempotent replay. Census and coverage
+evidence:
+[`MC-A414-CORE-PIN-CENSUS.md`](campaigns/ci-convergence-2026-12-13/evidence/MC-A414-CORE-PIN-CENSUS.md).
+
 ## Deployed event: `l9.deployed.v1`
 
 l9-deploy announces a completed deploy (after its post-deploy readiness check

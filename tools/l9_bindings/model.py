@@ -5,10 +5,12 @@ release channel, where the resolved identity is written, and what must happen
 before that statement may change. The schema is closed: an unknown key fails,
 because a binding that silently ignores a policy key is worse than no binding.
 
-The file lives in the consumer (``.l9/bindings.yaml``) and is the only input
-the converge engine reads. Nothing is inferred from a lock file, a workflow or
-a human's memory, so the set of edges in the organization is exactly the set of
-declared bindings.
+The file lives in the consumer (``.l9/bindings.yaml``). Since MC-A414 it is
+optional: Core's organization policy (``.l9/binding-defaults.yaml``, read by
+``defaults.py``) derives the edges a consumer's own workflows and lock file
+show, and this file only overrides a derived binding (same id, or the same
+edge) or opts out of one (``defaults.opt_out``). Nothing is inferred from a
+human's memory: every edge is either declared here or derived by that policy.
 """
 
 from __future__ import annotations
@@ -30,7 +32,8 @@ CLASSES = ("library", "deployed", "contract", CORE_REF)
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 FIELD_NAMES = ("version", "revision", "digest", "revision_note")
 
-_TOP_KEYS = {"schema", "consumer", "bindings"}
+_TOP_KEYS = {"schema", "consumer", "bindings", "defaults"}
+_DEFAULTS_KEYS = {"opt_out"}
 _BINDING_KEYS = {
     "id",
     "producer",
@@ -145,6 +148,8 @@ class Binding:
 class Bindings:
     consumer: str
     bindings: tuple[Binding, ...]
+    #: Ids of organization-default bindings this consumer declines (defaults.py).
+    opt_out: tuple[str, ...] = ()
 
     def by_id(self, identifier: str) -> Binding:
         for binding in self.bindings:
@@ -443,9 +448,14 @@ def parse(document: object, source: str = "<memory>") -> Bindings:
     consumer = _string(document.get("consumer"), f"{source}.consumer")
     if not _REPO.match(consumer):
         raise _fail(f"{source}.consumer", "must be owner/name")
+    opt_out = _opt_out(document.get("defaults"), f"{source}.defaults")
+    # `bindings`, when present, is non-empty; a file that only declines
+    # organization defaults may omit it (schema: bindings or defaults).
     raw_bindings = document.get("bindings")
-    if not isinstance(raw_bindings, list) or not raw_bindings:
-        raise _fail(source, "must declare at least one binding")
+    if raw_bindings is None and opt_out:
+        raw_bindings = []
+    elif not isinstance(raw_bindings, list) or not raw_bindings:
+        raise _fail(source, "must declare at least one binding or opt out of a default")
     bindings = tuple(
         _binding(raw, position) for position, raw in enumerate(raw_bindings)
     )
@@ -454,7 +464,27 @@ def parse(document: object, source: str = "<memory>") -> Bindings:
         if binding.id in seen:
             raise _fail(source, f"declares binding {binding.id!r} twice")
         seen.add(binding.id)
-    return Bindings(consumer=consumer, bindings=bindings)
+    return Bindings(consumer=consumer, bindings=bindings, opt_out=opt_out)
+
+
+def _opt_out(raw: object, where: str) -> tuple[str, ...]:
+    """``defaults.opt_out``: ids of organization defaults this consumer declines."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise _fail(where, "must be a mapping")
+    unknown = sorted(set(raw) - _DEFAULTS_KEYS)
+    if unknown:
+        raise _fail(where, f"names unknown key(s) {unknown}")
+    ids = raw.get("opt_out")
+    if not isinstance(ids, list) or not ids:
+        raise _fail(f"{where}.opt_out", "must be a non-empty list of binding ids")
+    for identifier in ids:
+        if not isinstance(identifier, str) or not _SLUG.match(identifier):
+            raise _fail(f"{where}.opt_out", f"{identifier!r} is not a binding id")
+    if len(set(ids)) != len(ids):
+        raise _fail(f"{where}.opt_out", "names an id twice")
+    return tuple(ids)
 
 
 def load(workspace: pathlib.Path) -> Bindings | None:

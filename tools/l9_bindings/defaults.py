@@ -1,0 +1,284 @@
+"""Organization binding defaults: a consumer's bindings derived at the top.
+
+Core's policy (``.l9/binding-defaults.yaml``, schema ``l9.binding-defaults/v1``)
+names the edges every consumer should keep current, and this module derives
+each consumer's bindings from that policy plus what the consumer's own
+checkout shows:
+
+* **core-ref**: one binding per (repository, workflow) pair Core's release
+  plane admits for the consumer, when that workflow exists in the checkout.
+  The release plane stays the sole admission list (``core_ref.narrowing``
+  re-checks every surface), Core qualifies the revision, and a core-ref
+  proposal is never auto-merged.
+* **library**: one binding per policy library whose package the consumer's
+  lock file resolves. A producer never binds to itself.
+
+A consumer's own ``.l9/bindings.yaml`` is optional. When present, a declared
+binding replaces the derived one with the same id or for the same edge (the
+same core-ref workflow, or the same library producer and package), and
+``defaults.opt_out`` declines a derived binding by id. Missing, unreadable or
+malformed policy fails closed: no consumer is converged on a guess.
+"""
+
+from __future__ import annotations
+
+import pathlib
+from dataclasses import dataclass
+from typing import Any
+
+import yaml
+
+from . import locks, model
+from .model import Binding, Bindings
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+POLICY = ROOT / ".l9" / "binding-defaults.yaml"
+SCHEMA = "l9.binding-defaults/v1"
+_TOP_KEYS = {"schema", "core_ref", "libraries"}
+_CORE_REF_KEYS = {"channel", "id_prefix"}
+_LIBRARY_KEYS = {"id", "producer", "channel", "package", "lock", "refresh"}
+
+
+class DefaultsInvalid(model.BindingsInvalid):
+    """The organization policy cannot be read, so nothing is derived."""
+
+
+@dataclass(frozen=True)
+class Library:
+    id: str
+    producer: str
+    channel: str
+    package: str
+    lock: str
+    refresh: str
+
+
+@dataclass(frozen=True)
+class DefaultsPolicy:
+    core_ref_channel: str
+    core_ref_prefix: str
+    libraries: tuple[Library, ...]
+
+
+def load_policy(path: pathlib.Path = POLICY) -> DefaultsPolicy:
+    """The organization policy; raises ``DefaultsInvalid`` on anything malformed."""
+    try:
+        document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        raise DefaultsInvalid(f"{path} is not readable YAML: {error}") from error
+    if not isinstance(document, dict) or document.get("schema") != SCHEMA:
+        raise DefaultsInvalid(f"{path}: schema must be {SCHEMA!r}")
+    unknown = sorted(set(document) - _TOP_KEYS)
+    if unknown:
+        raise DefaultsInvalid(f"{path}: names unknown key(s) {unknown}")
+    core = document.get("core_ref")
+    if not isinstance(core, dict) or set(core) != _CORE_REF_KEYS:
+        raise DefaultsInvalid(
+            f"{path}.core_ref must name exactly {sorted(_CORE_REF_KEYS)}"
+        )
+    raw_libraries = document.get("libraries")
+    if not isinstance(raw_libraries, list):
+        raise DefaultsInvalid(f"{path}.libraries must be a list")
+    libraries: list[Library] = []
+    for position, raw in enumerate(raw_libraries):
+        where = f"{path}.libraries[{position}]"
+        if not isinstance(raw, dict) or set(raw) != _LIBRARY_KEYS:
+            raise DefaultsInvalid(f"{where} must name exactly {sorted(_LIBRARY_KEYS)}")
+        if not all(isinstance(raw[key], str) and raw[key] for key in _LIBRARY_KEYS):
+            raise DefaultsInvalid(f"{where}: every value must be a non-empty string")
+        libraries.append(Library(**{key: raw[key] for key in _LIBRARY_KEYS}))
+    ids = [library.id for library in libraries]
+    if len(set(ids)) != len(ids):
+        raise DefaultsInvalid(f"{path}: a library id is listed twice")
+    policy = DefaultsPolicy(
+        core_ref_channel=str(core["channel"]),
+        core_ref_prefix=str(core["id_prefix"]),
+        libraries=tuple(libraries),
+    )
+    # Every derived binding must pass the same closed model a declared one does.
+    _check(policy, path)
+    return policy
+
+
+def _check(policy: DefaultsPolicy, path: pathlib.Path) -> None:
+    sample = [_core_ref_raw(policy, ".github/workflows/sample.yml")]
+    sample += [_library_raw(library) for library in policy.libraries]
+    try:
+        model.parse(
+            {
+                "schema": model.SCHEMA,
+                "consumer": "Quantum-L9/sample",
+                "bindings": sample,
+            }
+        )
+    except model.BindingsInvalid as error:
+        raise DefaultsInvalid(f"{path} derives an invalid binding: {error}") from error
+
+
+def _core_ref_raw(policy: DefaultsPolicy, workflow: str) -> dict[str, Any]:
+    stem = (
+        pathlib.PurePosixPath(workflow).stem.lower().replace("_", "-").replace(".", "-")
+    )
+    return {
+        "id": f"{policy.core_ref_prefix}-{stem}",
+        "description": f"Organization default: Core pins in {workflow}.",
+        "producer": model.CORE_REPOSITORY,
+        "channel": policy.core_ref_channel,
+        "class": model.CORE_REF,
+        "file": workflow,
+        "version_source": {"kind": model.CORE_QUALIFIED},
+        "policy": {"auto_merge": False},
+    }
+
+
+def _library_raw(library: Library) -> dict[str, Any]:
+    return {
+        "id": library.id,
+        "description": f"Organization default: {library.package} from {library.producer}.",
+        "producer": library.producer,
+        "channel": library.channel,
+        "class": "library",
+        "lock": library.lock,
+        "package": library.package,
+        "refresh": library.refresh,
+        "policy": {"auto_merge": False},
+    }
+
+
+def release_plane_workflows(
+    consumer: str, plane: pathlib.Path | None = None
+) -> tuple[str, ...]:
+    """The workflows Core's release plane admits for ``consumer``, in order."""
+    from . import core_ref
+
+    path = plane or core_ref.RELEASE_PLANE
+    try:
+        document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+        consumers = document["core_release"]["optional_integration_channel"][
+            "consumers"
+        ]
+        callers = document["consumer_release_engine"].get("engine_callers", [])
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError) as error:
+        raise DefaultsInvalid(
+            f"{path} names no readable consumer list: {error}"
+        ) from error
+    if not isinstance(consumers, list) or not isinstance(callers, list):
+        raise DefaultsInvalid(f"{path}: consumer lists must be lists")
+    seen: list[str] = []
+    for entry in [*consumers, *callers]:
+        if (
+            isinstance(entry, dict)
+            and entry.get("repository") == consumer
+            and isinstance(entry.get("workflow"), str)
+            and entry["workflow"] not in seen
+        ):
+            seen.append(entry["workflow"])
+    return tuple(seen)
+
+
+def release_plane_repositories(plane: pathlib.Path | None = None) -> tuple[str, ...]:
+    """Every repository the release plane names, for discovery."""
+    from . import core_ref
+
+    path = plane or core_ref.RELEASE_PLANE
+    try:
+        document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+        entries = [
+            *document["core_release"]["optional_integration_channel"]["consumers"],
+            *document["consumer_release_engine"].get("engine_callers", []),
+        ]
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError) as error:
+        raise DefaultsInvalid(
+            f"{path} names no readable consumer list: {error}"
+        ) from error
+    found: list[str] = []
+    for entry in entries:
+        repository = entry.get("repository") if isinstance(entry, dict) else None
+        if isinstance(repository, str) and repository not in found:
+            found.append(repository)
+    return tuple(found)
+
+
+def derive(
+    consumer: str,
+    workspace: pathlib.Path,
+    policy: DefaultsPolicy | None = None,
+    plane: pathlib.Path | None = None,
+) -> tuple[Binding, ...]:
+    """The bindings the policy derives for ``consumer`` from its checkout."""
+    policy = policy or load_policy()
+    raw: list[dict[str, Any]] = []
+    for workflow in release_plane_workflows(consumer, plane):
+        if (workspace / workflow).is_file():
+            raw.append(_core_ref_raw(policy, workflow))
+    for library in policy.libraries:
+        if library.producer == consumer:
+            continue
+        if not (workspace / library.lock).is_file():
+            continue
+        try:
+            pin = locks.pinned(workspace, library.lock, library.package)
+        except locks.LockUnreadable as error:
+            raise DefaultsInvalid(
+                f"{consumer} {library.lock} cannot be read for {library.package}: {error}"
+            ) from error
+        if pin is not None:
+            raw.append(_library_raw(library))
+    if not raw:
+        return ()
+    return model.parse(
+        {"schema": model.SCHEMA, "consumer": consumer, "bindings": raw},
+        f"{consumer} (organization defaults)",
+    ).bindings
+
+
+def _edge(binding: Binding) -> tuple[str, str, str]:
+    """What a binding moves: (class, producer, target). Core's producer is fixed,
+    so a core-ref edge is its workflow; a library's is its producer and package."""
+    if binding.klass == model.CORE_REF:
+        return (model.CORE_REF, model.CORE_REPOSITORY, str(binding.file))
+    return (binding.klass, binding.producer, str(binding.package or binding.file))
+
+
+def resolve(
+    consumer: str | None,
+    workspace: pathlib.Path,
+    policy: DefaultsPolicy | None = None,
+    plane: pathlib.Path | None = None,
+) -> Bindings | None:
+    """Declared bindings merged over derived ones; ``None`` when there are none.
+
+    The consumer name comes from the declared file when there is one, else from
+    the caller (the converge job's matrix entry). A declared binding wins over a
+    derived one with the same id or the same edge; ``defaults.opt_out`` drops a
+    derived one by id. An id that is opted out and also declared is invalid.
+    """
+    declared = model.load(workspace)
+    if declared is not None and consumer is not None and declared.consumer != consumer:
+        raise model.BindingsInvalid(
+            f"{model.PATH} names consumer {declared.consumer}, not {consumer}"
+        )
+    name = declared.consumer if declared is not None else consumer
+    if name is None:
+        return None
+    derived = derive(name, workspace, policy, plane)
+    explicit = declared.bindings if declared is not None else ()
+    opt_out = declared.opt_out if declared is not None else ()
+    clash = sorted(set(opt_out) & {binding.id for binding in explicit})
+    if clash:
+        raise model.BindingsInvalid(
+            f"{model.PATH} both declares and opts out of {clash}"
+        )
+    taken_ids = {binding.id for binding in explicit}
+    taken_edges = {_edge(binding) for binding in explicit}
+    kept = [
+        binding
+        for binding in derived
+        if binding.id not in taken_ids
+        and binding.id not in opt_out
+        and _edge(binding) not in taken_edges
+    ]
+    merged = (*explicit, *kept)
+    if not merged:
+        return None
+    return Bindings(consumer=name, bindings=merged, opt_out=opt_out)
