@@ -174,9 +174,8 @@ class LibraryDerivationTests(unittest.TestCase):
                 )
                 assert bindings is not None
                 (binding,) = bindings.bindings
-                self.assertEqual(
-                    expected, (binding.id, binding.producer, binding.channel)
-                )
+                derived = (binding.id, binding.producer, binding.channel)
+                self.assertEqual(expected, derived)
                 self.assertEqual("library", binding.klass)
                 self.assertEqual("uv.lock", binding.lock)
                 self.assertIs(False, binding.policy.auto_merge)

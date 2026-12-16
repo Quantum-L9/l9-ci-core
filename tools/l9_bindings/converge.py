@@ -635,7 +635,7 @@ def _lock_names(repository: str, lock: str, token: str) -> str | None:
         return ""
     try:
         return base64.b64decode(content).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
+    except ValueError:  # binascii.Error and UnicodeDecodeError are both ValueError
         return ""
 
 

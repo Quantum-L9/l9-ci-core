@@ -232,9 +232,11 @@ def derive(
     ).bindings
 
 
-def _edge(binding: Binding) -> tuple[str, ...]:
+def _edge(binding: Binding) -> tuple[str, str, str]:
+    """What a binding moves: (class, producer, target). Core's producer is fixed,
+    so a core-ref edge is its workflow; a library's is its producer and package."""
     if binding.klass == model.CORE_REF:
-        return (model.CORE_REF, str(binding.file))
+        return (model.CORE_REF, model.CORE_REPOSITORY, str(binding.file))
     return (binding.klass, binding.producer, str(binding.package or binding.file))
 
 
