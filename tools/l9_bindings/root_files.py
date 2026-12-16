@@ -32,7 +32,7 @@ def _contract(workspace: pathlib.Path) -> tuple[frozenset[str], str] | None:
     """(additive_only paths, stamp) from the consumer's contract, or None."""
     try:
         document = json.loads((workspace / PATH).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, ValueError):  # ValueError covers UnicodeDecodeError and bad JSON
         return None
     if not isinstance(document, dict):
         return None

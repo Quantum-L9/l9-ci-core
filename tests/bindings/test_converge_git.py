@@ -382,7 +382,7 @@ class ProtectedRootStampTests(Fixture):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
             )
-        self.assertEqual([converge.PROPOSED], [v.state for v in verdicts])
+        self.assertEqual([v.state for v in verdicts], [converge.PROPOSED])
         pull.assert_called_once()
         return str(pull.call_args.args[5])
 
