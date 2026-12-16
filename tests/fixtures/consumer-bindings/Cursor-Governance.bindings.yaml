@@ -13,6 +13,16 @@
 # machine fields and stops — memory-cross-repo.yml is the merge gate, and the
 # prose in source.ref_note stays a human statement because it carries the
 # publish run id and the build recipe, which no release document can derive.
+#
+# MEM-FOLLOW-DEPLOYED (2026-12-11; operator: "that which is on c1 is that which
+# should be used (newest)"): the target is the release DEPLOYED on C1, read from
+# Memory's /readyz package_version and resolved to tag v<version> in channel v3
+# (l9-ci-core docs/CONVERGENCE.md, #552). An l9.deployed.v1 event (`plan|converge
+# --event`) converges it on deploy; the scheduled poll is the fallback. The pin
+# moves as one: memory_pin_refresh.py rewrites the exact pyproject.toml pins and
+# uv.lock, then the engine rewrites the fields below. It stays a contract binding:
+# only a contract binding may write a document's fields, and the coupled lock
+# (lock/package/refresh) is the engine's library triple on it.
 schema: l9.bindings/v1
 consumer: Quantum-L9/Cursor-Governance
 bindings:
@@ -29,8 +39,21 @@ bindings:
       version:
         - expected_package_version
         - release_evidence.package_version
-      revision: source.ref
+      revision:
+        - source.ref
+        - release_evidence.memory_sha
       digest: release_evidence.artifact_sha256
+      revision_note:
+        path: release_evidence.memory_tag
+        template: "{tag}"
+    lock: uv.lock
+    package: l9-graphite-memory
+    refresh: python3 ops/scripts/memory_pin_refresh.py --package {package} --version {version} --lock {lock}
+    version_source:
+      kind: deployed-readiness
+      url: https://memory.quantumaipartners.com/readyz
+      field: package_version
+      environment: production
     proof: .github/workflows/memory-cross-repo.yml
     policy:
       auto_pr: true
