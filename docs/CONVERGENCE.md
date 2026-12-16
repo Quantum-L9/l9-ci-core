@@ -383,6 +383,18 @@ behind one is brought current). It exists so a proposal can merge when its CI
 completes rather than at the next scheduled run; the schedule stays the
 recovery path.
 
+**Merge when CI completes (`converge --settle-wait SECONDS`, MC-A558).** No
+CI-completion event reaches the engine's App identity without a new credential
+(a consumer's `workflow_run`/`check_suite` fires only in that consumer), so the
+run that opens or finds an auto-merge proposal waits for it instead: every 30
+seconds it calls the settle entry point above until the proposal merges or
+`SECONDS` pass (`converge._await_settle`). A proposal still not clean at the
+deadline (pending, red, behind, unreadable) stays `proposed` with the gate's
+last reason and is left for the next run. Held repositories and proposals that
+do not auto-merge are never waited on. `binding-converge.yml` passes its
+`settle-wait` input (default 1500, at most 2700, inside the one-hour App token)
+on every run that is not a dry run.
+
 ## Exit codes
 
 `0` converged, proposed, merged, or (for `settle`) not a binding proposal,
