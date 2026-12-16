@@ -291,6 +291,13 @@ def _edge(binding: Binding) -> tuple[str, str, str]:
     as a second writer of the same lock entry. Otherwise the edge is the file."""
     if binding.klass == model.CORE_REF:
         return (model.CORE_REF, model.CORE_REPOSITORY, str(binding.file))
+    if binding.klass == model.WORKFLOW_ENV:
+        # A workflow-env binding names no file; what it moves is its env keys.
+        return (
+            model.WORKFLOW_ENV,
+            binding.producer,
+            ",".join(sorted(target.label for target in binding.env)),
+        )
     if binding.package:
         return ("package", binding.producer, binding.package)
     return (binding.klass, binding.producer, str(binding.file))
