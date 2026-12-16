@@ -94,7 +94,7 @@ class CompatibilityManifestTests(unittest.TestCase):
                 # One lock for the one runtime platform, plain or keyed to
                 # the requirements digest it closes (provision-sdk's
                 # select_runtime_lock), and it records exactly that digest.
-                self.assertEqual(1, len(entry["runtime_locks"]))
+                self.assertEqual(len(entry["runtime_locks"]), 1)
                 (name,) = entry["runtime_locks"]
                 self.assertIn(
                     name,
