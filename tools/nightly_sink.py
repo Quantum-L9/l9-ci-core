@@ -2839,8 +2839,8 @@ def actionlint_steps(org_ci: str) -> str:
 #: CICV-A2: the shadow evaluation job, appended after the sink job. It reads the
 #: same run's observation artifacts, never the network; it is advisory and is
 #: never part of the sink's verdict (tools/nightly_shadow.py).
-SHADOW_ASSURANCE = "3ed260355a13c8bd40886fc833bf2bb1fef8cc4d"  # l9-assurance v2.1.1
-SHADOW_HARNESS = "0fc568a559f8b309a29f85d6539287fa192af639"  # l9-harness#45 merge
+SHADOW_ASSURANCE = "58d78b658f348e5d4b0850e499a822efdd87da62"  # l9-assurance v2.2.0
+SHADOW_HARNESS = "2849072d14ab772d9cdf7f02a2360d537994f6ed"  # l9-harness v2.0.4
 SHADOW = """
   # CICV-A2 (docs/campaigns/ci-convergence-2026-12-13/lanes/CICV-A-CORE.md):
   # independent shadow evaluation of the observations this run's legs already
