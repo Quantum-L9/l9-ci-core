@@ -1477,7 +1477,7 @@ jobs:
           steps.biome_scope.outputs.applies == 'true'
           && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@5fdd4742e76e85cabb12aeff30a0ce1866ea3a3c
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@c462afaccc71e46cae5343522ff11947d9cb961c
 
       - name: Run Biome check (blocking)
         id: biome_check
@@ -2279,7 +2279,7 @@ jobs:
       - id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@5fdd4742e76e85cabb12aeff30a0ce1866ea3a3c
+        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@c462afaccc71e46cae5343522ff11947d9cb961c
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -2447,12 +2447,12 @@ jobs:
       - id: consumer
         name: Resolve optional consumer metadata
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@5fdd4742e76e85cabb12aeff30a0ce1866ea3a3c
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@c462afaccc71e46cae5343522ff11947d9cb961c
 
       - id: gov
         name: Resolve central governance
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@5fdd4742e76e85cabb12aeff30a0ce1866ea3a3c
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@c462afaccc71e46cae5343522ff11947d9cb961c
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -2611,7 +2611,7 @@ jobs:
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
         if: steps.pr_class.outputs.lean != 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@5fdd4742e76e85cabb12aeff30a0ce1866ea3a3c
+        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@c462afaccc71e46cae5343522ff11947d9cb961c
         with:
           workspace: .
           # AGENTS.md §27: held only by the registry snapshot and the composer
