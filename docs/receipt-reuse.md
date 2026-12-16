@@ -7,7 +7,8 @@ Authority: AGENTS.md §76. Code: `tools/receipt_reuse.py`; wiring:
 
 ## What it removes
 
-`Analyze (central Core)` verified the same thing twice in two common cases:
+The required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check`,
+org-ci.yml's `analyze` job) verified the same thing twice in two common cases:
 
 1. **Merge queue.** A pull request passes its own run, is enqueued, and the
    queue builds a merge group on a base that did not move. The group's tree is
