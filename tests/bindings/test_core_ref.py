@@ -795,5 +795,90 @@ class EngineCallerTests(unittest.TestCase):
         self.assertEqual(GATE_PR133.read_bytes(), path.read_bytes())
 
 
+STATE = "Quantum-L9/l9-state"
+BUILD_PROOF = ".github/workflows/node-image-build-proof.yml"
+ANALYZE = ".github/workflows/analyze-semgrep.yml"
+CONTAINER = ".github/actions/container-release"
+#: Every (repository, workflow, surfaces) the release plane admitted before
+#: MC-A390, from both lists (integration-channel consumers, engine callers).
+ADMITTED_BEFORE_MC_A390 = {
+    ("Quantum-L9/l9-cognitive-runtime", ".github/workflows/release-staging.yml"): (
+        ANALYZE,
+        CONTAINER,
+    ),
+    (STATE, ".github/workflows/l9-release.yml"): (ANALYZE, CONTAINER),
+    ("Quantum-L9/l9-graphiti-memory", ".github/workflows/release-container.yml"): (
+        ANALYZE,
+        CONTAINER,
+    ),
+    (GATE, ".github/workflows/l9-release.yml"): (ANALYZE, CONTAINER),
+    (TEMPLATE, ".github/workflows/binding-schedule.yml"): (
+        ".github/workflows/binding-converge.yml",
+    ),
+    (TEMPLATE, ".github/workflows/release-schedule.yml"): (
+        ".github/workflows/release-runner.yml",
+    ),
+}
+
+
+class StateBuildProofTests(unittest.TestCase):
+    """l9-state's build-only image proof may pin container-release alone (MC-A390)."""
+
+    def binding(self, workflow: str = BUILD_PROOF) -> model.Binding:
+        return parse(
+            {**BINDING, "id": "core-build-proof", "file": workflow}, STATE
+        ).bindings[0]
+
+    def test_the_build_proof_is_admitted_for_container_release_only(self) -> None:
+        self.assertEqual((CONTAINER,), core_ref.narrowing(STATE, self.binding()))
+
+    def test_the_build_proof_may_not_pin_analyze_semgrep(self) -> None:
+        work = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-state-"))
+        path = work / BUILD_PROOF
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "jobs:\n  scan:\n"
+            f"    uses: Quantum-L9/l9-ci-core/{ANALYZE}@{QUALIFIED}\n"
+            "  build:\n    steps:\n"
+            f"      - uses: Quantum-L9/l9-ci-core/{CONTAINER}@{QUALIFIED}\n",
+            encoding="utf-8",
+        )
+        binding = self.binding()
+        surfaces = core_ref.narrowing(STATE, binding)
+        with self.assertRaisesRegex(core_ref.CoreRefError, "not a permitted surface"):
+            core_ref.edges(work, binding, surfaces)
+
+    def test_the_release_workflow_keeps_both_surfaces(self) -> None:
+        self.assertEqual(
+            (ANALYZE, CONTAINER),
+            core_ref.narrowing(STATE, self.binding(".github/workflows/l9-release.yml")),
+        )
+
+    def test_nothing_else_is_widened(self) -> None:
+        plane = yaml.safe_load(
+            (ROOT / ".l9" / "release-plane.yaml").read_text(encoding="utf-8")
+        )
+        entries = [
+            *plane["core_release"]["optional_integration_channel"]["consumers"],
+            *plane["consumer_release_engine"]["engine_callers"],
+        ]
+        admitted = {
+            (entry["repository"], entry["workflow"]): tuple(entry["permitted_surfaces"])
+            for entry in entries
+        }
+        self.assertEqual(len(entries), len(admitted), "a pair is listed twice")
+        self.assertEqual(
+            {**ADMITTED_BEFORE_MC_A390, (STATE, BUILD_PROOF): (CONTAINER,)}, admitted
+        )
+
+    def test_consumers_still_select_no_core_revision(self) -> None:
+        plane = yaml.safe_load(
+            (ROOT / ".l9" / "release-plane.yaml").read_text(encoding="utf-8")
+        )
+        self.assertIs(
+            False, plane["production"]["consumer"]["core_revision_selection_allowed"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

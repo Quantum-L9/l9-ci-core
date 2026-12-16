@@ -102,6 +102,14 @@ core_release:
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release
+      # MC-A390: l9-state's build-only node image proof (consumer binding id
+      # core-build-proof). It builds the image with container-release and runs
+      # no analysis, so it may pin that one surface only; the l9-release.yml
+      # entry above is unchanged.
+      - repository: Quantum-L9/l9-state
+        workflow: .github/workflows/node-image-build-proof.yml
+        permitted_surfaces:
+          - .github/actions/container-release
     safeguards:
       - human_reviewed_core_pin_file_change_before_retag
       - reviewed_consumer_change_before_use

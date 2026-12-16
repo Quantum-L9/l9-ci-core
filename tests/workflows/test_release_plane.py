@@ -53,27 +53,38 @@ CHANNEL_SURFACES = [
     ".github/workflows/analyze-semgrep.yml",
     ".github/actions/container-release",
 ]
-#: The only consumers it names (CICV-M131 records the last three, which
-#: already bound both surfaces): repository -> its one release workflow.
+#: The only (repository, workflow) pairs it names, in order, each with exactly
+#: its permitted surfaces. CICV-M131 records the three release consumers that
+#: already bound both surfaces; MC-A390 adds l9-state's build-only image proof,
+#: which may reference container-release alone (no analyze-semgrep).
 CHANNEL_CONSUMERS = {
-    "Quantum-L9/l9-cognitive-runtime": ".github/workflows/release-staging.yml",
-    "Quantum-L9/l9-state": ".github/workflows/l9-release.yml",
-    "Quantum-L9/l9-graphiti-memory": ".github/workflows/release-container.yml",
-    "Quantum-L9/Constellation.Gate": ".github/workflows/l9-release.yml",
+    ("Quantum-L9/l9-cognitive-runtime", ".github/workflows/release-staging.yml"): (
+        CHANNEL_SURFACES
+    ),
+    ("Quantum-L9/l9-state", ".github/workflows/l9-release.yml"): CHANNEL_SURFACES,
+    ("Quantum-L9/l9-graphiti-memory", ".github/workflows/release-container.yml"): (
+        CHANNEL_SURFACES
+    ),
+    ("Quantum-L9/Constellation.Gate", ".github/workflows/l9-release.yml"): (
+        CHANNEL_SURFACES
+    ),
+    ("Quantum-L9/l9-state", ".github/workflows/node-image-build-proof.yml"): [
+        ".github/actions/container-release"
+    ],
 }
 
 
 def channel_problems(consumers: object) -> list[str]:
     """Why a channel's ``consumers`` list is not the permitted one ([] if it is).
 
-    Each entry names exactly a repository, its one release workflow and the
-    two permitted surfaces; an unlisted repository or workflow, a missing or
-    extra surface, an extra key or a duplicate is refused.
+    Each entry names exactly a listed (repository, workflow) pair and that
+    pair's permitted surfaces; an unlisted pair, a missing or extra surface,
+    an extra key or a duplicate pair is refused.
     """
     if not isinstance(consumers, list):
         return ["consumers is not a list"]
     problems: list[str] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for entry in consumers:
         if not isinstance(entry, dict) or set(entry) != {
             "repository",
@@ -82,16 +93,19 @@ def channel_problems(consumers: object) -> list[str]:
         }:
             problems.append(f"malformed consumer entry: {entry!r}")
             continue
-        repository = entry["repository"]
-        if repository not in CHANNEL_CONSUMERS:
-            problems.append(f"unlisted consumer: {repository}")
-        elif entry["workflow"] != CHANNEL_CONSUMERS[repository]:
-            problems.append(f"{repository}: unlisted workflow {entry['workflow']}")
-        if entry["permitted_surfaces"] != CHANNEL_SURFACES:
-            problems.append(f"{repository}: surfaces {entry['permitted_surfaces']}")
-        if repository in seen:
-            problems.append(f"duplicate consumer: {repository}")
-        seen.add(repository)
+        pair = (entry["repository"], entry["workflow"])
+        if pair not in CHANNEL_CONSUMERS:
+            listed = {repository for repository, _ in CHANNEL_CONSUMERS}
+            problems.append(
+                f"{pair[0]}: unlisted workflow {pair[1]}"
+                if pair[0] in listed
+                else f"unlisted consumer: {pair[0]}"
+            )
+        elif entry["permitted_surfaces"] != CHANNEL_CONSUMERS[pair]:
+            problems.append(f"{pair}: surfaces {entry['permitted_surfaces']}")
+        if pair in seen:
+            problems.append(f"duplicate consumer: {pair}")
+        seen.add(pair)
     return problems
 
 
@@ -164,9 +178,9 @@ class ReleasePlaneContractTests(unittest.TestCase):
                 {
                     "repository": repository,
                     "workflow": workflow,
-                    "permitted_surfaces": CHANNEL_SURFACES,
+                    "permitted_surfaces": surfaces,
                 }
-                for repository, workflow in CHANNEL_CONSUMERS.items()
+                for (repository, workflow), surfaces in CHANNEL_CONSUMERS.items()
             ],
             channel["consumers"],
         )
@@ -182,6 +196,9 @@ class ReleasePlaneContractTests(unittest.TestCase):
             "consumers"
         ]
         gate = next(c for c in consumers if c["repository"].endswith("Gate"))
+        proof = next(
+            c for c in consumers if c["workflow"].endswith("node-image-build-proof.yml")
+        )
         cases = {
             "unlisted consumer": [
                 *consumers,
@@ -204,6 +221,12 @@ class ReleasePlaneContractTests(unittest.TestCase):
             ],
             "extra key": [{**gate, "pin": "89c9bc4e"}],
             "duplicate": [*consumers, gate],
+            "build proof widened to analyze-semgrep": [
+                {**proof, "permitted_surfaces": CHANNEL_SURFACES},
+            ],
+            "build proof on another state workflow": [
+                {**proof, "workflow": ".github/workflows/ci.yml"},
+            ],
         }
         for name, mutated in cases.items():
             with self.subTest(name):
