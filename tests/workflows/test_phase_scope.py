@@ -191,7 +191,7 @@ SINK_NAME = "Nightly findings sink (Core)"
 RESOLVER_WORKFLOW = (
     "Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml"
 )
-RESOLVER_SHA = "8d7e37bbed4bf6644f92cfdb2244a734b284aaed"
+RESOLVER_SHA = "9a45cb6672b28034db46c21006995b523b52f660"
 FAILURE_GATE = "github.event.workflow_run.conclusion == 'failure'"
 SECRETS = ("L9_FEEDBACK_TOKEN", "L9_FEEDBACK_PSEUDONYM_KEY")
 # Requirement 2 (master ruling FW-M6): a failed sink run fires feedback only
