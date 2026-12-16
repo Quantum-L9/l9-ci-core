@@ -163,6 +163,16 @@ jobs:
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.name.outputs.repo }}
+          # Least privilege: only what converge does with this token. contents
+          # reads .l9/bindings.yaml and pushes the proposal branch; pull-requests
+          # finds and opens the proposal (and enables auto-merge where policy
+          # allows); workflows lets a core-ref proposal change a file under
+          # .github/workflows/, which GitHub refuses an App push without
+          # (run 49671337812, CI-B15). Each must be granted to the installation:
+          # requesting one it lacks fails the mint.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
       - name: Check out the consumer
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:

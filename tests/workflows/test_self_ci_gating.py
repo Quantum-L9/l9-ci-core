@@ -117,6 +117,7 @@ UNIT_TEST_MODULES = (
     "tests/release_engine/test_units.py",
     "tests/settings_engine/test_engine.py",
     "tests/workflows/test_analyze_semgrep_event_class.py",
+    "tests/workflows/test_binding_converge_token_scope.py",
     "tests/workflows/test_artifact_handoff_producers.py",
     "tests/workflows/test_caller_profile_event_compatibility.py",
     "tests/workflows/test_compatibility_inputs.py",
