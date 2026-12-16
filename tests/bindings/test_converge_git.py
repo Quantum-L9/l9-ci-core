@@ -319,6 +319,107 @@ class ContractConvergeTests(Fixture):
         pull.assert_not_called()
 
 
+#: A refresh that also appends to a protected root file, as Cursor-Governance's
+#: memory pin refresh appends pin records to AGENTS.md (MC-A552).
+RELOCK_AND_RECORD = (
+    RELOCK
+    + """
+if len(sys.argv) > 3:
+    with open(sys.argv[3], "a", encoding="utf-8") as handle:
+        handle.write(f"- pin {package} {version}\\n")
+"""
+)
+ROOT_PROTECTION = json.dumps(
+    {
+        "pr_template": {"stamp": "<!-- L9_PROTECTED_ROOT_PR -->"},
+        "protected_files": [
+            {"path": "AGENTS.md", "rule": "additive_only"},
+            {"path": "CLAUDE.md", "rule": "managed"},
+        ],
+    }
+)
+STAMP = "<!-- L9_PROTECTED_ROOT_PR -->"
+
+
+class ProtectedRootStampTests(Fixture):
+    """MC-A552: a proposal touching an append-only root file carries the stamp.
+
+    The consumer's own ops/config/root-file-protection.json decides which paths
+    are additive_only and what the stamp is; only a proposal whose diff touches
+    one of those paths gets it.
+    """
+
+    binding = {
+        **LIBRARY_BINDING,
+        "refresh": "python3 relock.py {package} {version} AGENTS.md",
+    }
+    files = {
+        "uv.lock": 'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.3"\n',
+        "relock.py": RELOCK_AND_RECORD,
+        "AGENTS.md": "# Agents\n",
+        "CLAUDE.md": "# Claude\n",
+        "ops/config/root-file-protection.json": ROOT_PROTECTION,
+    }
+
+    def _body(self) -> str:
+        pull = mock.Mock(return_value={"number": 8, "node_id": "PR_NODE"})
+        with (
+            mock.patch.object(
+                converge,
+                "channel_head",
+                return_value=remote.ChannelHead(
+                    "v1", "v1.3.4", "1.3.4", "e" * 40, None
+                ),
+            ),
+            mock.patch.object(
+                converge, "fetch_identity", return_value=identity("1.3.4", "e" * 40, {})
+            ),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(
+                converge, "_settle", mock.Mock(return_value=(False, "x"))
+            ),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=False
+            )
+        self.assertEqual([converge.PROPOSED], [v.state for v in verdicts])
+        pull.assert_called_once()
+        return str(pull.call_args.args[5])
+
+    def test_a_diff_touching_an_additive_only_root_file_is_stamped(self) -> None:
+        body = self._body()
+        self.assertTrue(body.startswith(STAMP), body[:200])
+        self.assertIn("`AGENTS.md`", body.split("\n\n")[1])
+        self.assertIn("binding on", body)
+
+    def test_any_other_diff_is_not_stamped(self) -> None:
+        # The same refresh, writing only a managed (not additive_only) file.
+        self.binding = {
+            **LIBRARY_BINDING,
+            "refresh": "python3 relock.py {package} {version} CLAUDE.md",
+        }
+        self.write(
+            ".l9/bindings.yaml",
+            yaml.safe_dump(
+                {
+                    "schema": "l9.bindings/v1",
+                    "consumer": CONSUMER,
+                    "bindings": [self.binding],
+                },
+                sort_keys=False,
+            ),
+        )
+        self.commit("chore: refresh into a managed file")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+        self.assertNotIn(STAMP, self._body())
+
+    def test_a_consumer_without_the_contract_is_not_stamped(self) -> None:
+        git(self.work, "rm", "--quiet", "ops/config/root-file-protection.json")
+        self.commit("chore: no root-file contract")
+        self.assertNotIn(STAMP, self._body())
+
+
 class LibraryConvergeTests(Fixture):
     binding = LIBRARY_BINDING
     files = {
