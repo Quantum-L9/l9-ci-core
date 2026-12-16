@@ -1153,6 +1153,25 @@ def _pull_files(repository: str, token: str, number: int) -> list[str]:
         page += 1
 
 
+def _shape_refusal(consumer: str, pull: dict) -> str | None:
+    """Why ``pull`` is not shaped like a ``converge`` proposal; else None."""
+    head = pull.get("head") or {}
+    ref = head.get("ref")
+    if not isinstance(ref, str) or not ref.startswith(_BRANCH_PREFIX):
+        return f"head {ref!r} is not a binding proposal branch"
+    source = (head.get("repo") or {}).get("full_name")
+    if not isinstance(source, str) or source.lower() != consumer.lower():
+        return f"head is in {source!r}, not {consumer}"
+    if (pull.get("base") or {}).get("ref") != _BASE:
+        return f"it does not target {_BASE}"
+    if (pull.get("user") or {}).get("type") != "Bot":
+        return "it was not opened by the engine's App"
+    segment, _, version = ref[len(_BRANCH_PREFIX) :].partition("/")
+    if not segment or not version:
+        return f"head {ref!r} names no binding and version"
+    return None
+
+
 def _proposal_members(
     bindings: Bindings, pull: dict, files: Sequence[str]
 ) -> tuple[list[Binding], str | None]:
@@ -1164,20 +1183,11 @@ def _proposal_members(
     member set is read from the consumer's own declaration on its default
     branch, so a pull request can never opt itself into merging.
     """
-    head = pull.get("head") or {}
-    ref = head.get("ref")
-    if not isinstance(ref, str) or not ref.startswith(_BRANCH_PREFIX):
-        return [], f"head {ref!r} is not a binding proposal branch"
-    source = (head.get("repo") or {}).get("full_name")
-    if not isinstance(source, str) or source.lower() != bindings.consumer.lower():
-        return [], f"head is in {source!r}, not {bindings.consumer}"
-    if (pull.get("base") or {}).get("ref") != _BASE:
-        return [], f"it does not target {_BASE}"
-    if (pull.get("user") or {}).get("type") != "Bot":
-        return [], "it was not opened by the engine's App"
-    segment, _, version = ref[len(_BRANCH_PREFIX) :].partition("/")
-    if not segment or not version:
-        return [], f"head {ref!r} names no binding and version"
+    refusal = _shape_refusal(bindings.consumer, pull)
+    if refusal is not None:
+        return [], refusal
+    ref = str((pull.get("head") or {}).get("ref"))
+    segment = ref[len(_BRANCH_PREFIX) :].partition("/")[0]
     by_id = {binding.id: binding for binding in bindings.bindings}
     if segment in by_id and by_id[segment].klass != model.CORE_REF:
         return [by_id[segment]], None
