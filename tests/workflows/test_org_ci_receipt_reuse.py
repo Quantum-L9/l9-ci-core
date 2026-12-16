@@ -87,7 +87,7 @@ class ReuseWiringTests(unittest.TestCase):
         receipt = self.steps[_index(self.steps, "id", "receipt")]
         run = receipt["run"]
         write = run.index('tools/analyze_receipt.py" write')
-        key = run.index('tools/receipt_reuse.py" key --out "${out}"')
+        key = run.index('tools/receipt_reuse.py" key')
         self.assertLess(write, key)
         self.assertIn("::warning title=Receipt reuse key::", run)
 

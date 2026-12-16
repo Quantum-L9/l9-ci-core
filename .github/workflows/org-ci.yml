@@ -2519,8 +2519,9 @@ jobs:
           git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}" \
             || no_reuse "Core ${CORE_SHA} could not be fetched"
           git -C "${core}" checkout -q --detach FETCH_HEAD
+          # The tool reads its paths from the runner: GITHUB_WORKSPACE, and Core
+          # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
           python3 -I "${core}/tools/receipt_reuse.py" locate \
-            --workspace "${GITHUB_WORKSPACE}" --core "${core}" \
             || no_reuse "the reuse tool did not finish"
 
       # Consumer phases run on Core's locked Python in an isolated venv
@@ -2941,7 +2942,7 @@ jobs:
           # verifies the same thing. A job that reused evidence records its
           # source and is never a source itself. No key only means this run is
           # never reused, so a key that cannot be written warns, never fails.
-          python3 -I "${core}/tools/receipt_reuse.py" key --out "${out}" \
+          python3 -I "${core}/tools/receipt_reuse.py" key \
             || echo "::warning title=Receipt reuse key::no reuse key was written; this run is never reused"
 
       - id: receipt_upload

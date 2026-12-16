@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: a1f0bcdbef46ef530cf4cb25900d5f3bd2e841847649abebf1e278e36bb45cb3
+# worse. Head steps digest: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2507,8 +2507,9 @@ jobs:
           git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}" \
             || no_reuse "Core ${CORE_SHA} could not be fetched"
           git -C "${core}" checkout -q --detach FETCH_HEAD
+          # The tool reads its paths from the runner: GITHUB_WORKSPACE, and Core
+          # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
           python3 -I "${core}/tools/receipt_reuse.py" locate \
-            --workspace "${GITHUB_WORKSPACE}" --core "${core}" \
             || no_reuse "the reuse tool did not finish"
 
       # Consumer phases run on Core's locked Python in an isolated venv
@@ -2934,7 +2935,7 @@ jobs:
           # verifies the same thing. A job that reused evidence records its
           # source and is never a source itself. No key only means this run is
           # never reused, so a key that cannot be written warns, never fails.
-          python3 -I "${core}/tools/receipt_reuse.py" key --out "${out}" \
+          python3 -I "${core}/tools/receipt_reuse.py" key \
             || echo "::warning title=Receipt reuse key::no reuse key was written; this run is never reused"
 
       - &c10f121186c79
@@ -2973,7 +2974,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: a1f0bcdbef46ef530cf4cb25900d5f3bd2e841847649abebf1e278e36bb45cb3
+          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -3968,7 +3969,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: a1f0bcdbef46ef530cf4cb25900d5f3bd2e841847649abebf1e278e36bb45cb3
+          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4273,7 +4274,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: a1f0bcdbef46ef530cf4cb25900d5f3bd2e841847649abebf1e278e36bb45cb3
+          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

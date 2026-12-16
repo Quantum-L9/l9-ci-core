@@ -158,8 +158,8 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # (3157); CICV-M128 adds a line to the canary ahead of it (3158); the
         # CICV-A promotion to 2a461f9a re-renders the base pins leg's siblings
         # ahead of it (3155); RECEIPT-REUSE (AGENTS.md §76) adds the head legs'
-        # reuse step and key ahead of it (3213).
-        (PIN1_CANARY, 3213),
+        # reuse step and key ahead of it (3214).
+        (PIN1_CANARY, 3214),
     }
 )
 #: Test constants that held the default as a literal on main.

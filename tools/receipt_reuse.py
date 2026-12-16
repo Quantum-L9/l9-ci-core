@@ -39,19 +39,22 @@ itself.
 
 Subcommands (stdlib only; run with ``python3 -I``):
 
-``locate --workspace DIR --core DIR``
-    Decide reuse for this job. Writes ``reused``, ``reason``,
+``locate``
+    Decide reuse for the job checked out in ``GITHUB_WORKSPACE``, with Core's
+    receipt validator from ``$RUNNER_TEMP/l9-ci-core-reuse`` (where org-ci
+    fetched Core at ``github.workflow_sha``). Writes ``reused``, ``reason``,
     ``source-run-id`` and ``source-receipt-sha256`` to ``GITHUB_OUTPUT`` and
     the decision to ``$RUNNER_TEMP/l9-receipt-reuse.json``. Always exits 0
     once the decision is written: no reuse is a decision, not an error.
-``key --out DIR``
-    Write this job's reuse key, ``DIR/l9-core-reuse-key.json``, next to the
-    Analyze receipt so a later run can reuse it. Exits 1 only when nothing
+``key``
+    Write this job's reuse key, ``$RUNNER_TEMP/l9-analyze-receipt/l9-core-reuse-key.json``,
+    next to the Analyze receipt so a later run can reuse it. Exits 1 only when nothing
     could be written.
 
 Environment: ``GH_TOKEN`` (``actions: read`` and ``contents: read``; ``locate``
 only), ``CORE_SHA`` (``github.workflow_sha``), ``REUSE_MATRIX_ID``,
-``RECEIPT_WORKSPACE`` and ``RECEIPT_MATRIX_ID`` (``key``, run inside the
+``GITHUB_WORKSPACE`` (``locate``), ``RECEIPT_WORKSPACE`` and
+``RECEIPT_MATRIX_ID`` (``key``, run inside the
 receipt step), ``ImageOS``/``ImageVersion`` (the runner
 image), and the runner's own ``GITHUB_REPOSITORY``, ``GITHUB_RUN_ID``,
 ``GITHUB_EVENT_NAME``, ``GITHUB_EVENT_PATH``, ``GITHUB_API_URL``,
@@ -108,9 +111,12 @@ class ReuseRefused(Exception):
 
 
 def _git(workspace: Path, *args: str) -> str | None:
+    """A fixed git read in ``workspace``; every caller passes literal args."""
+
     try:
         completed = subprocess.run(
-            ["git", "-C", str(workspace), *args],
+            ["git", *args],
+            cwd=workspace,
             capture_output=True,
             text=True,
             check=False,
@@ -156,26 +162,41 @@ def pull_request_number(
     repository's."""
 
     if event_name == "pull_request":
-        pull = payload.get("pull_request")
-        if not isinstance(pull, dict):
-            return None, "the pull_request payload names no pull request"
-        head = pull.get("head")
-        head_repo = head.get("repo") if isinstance(head, dict) else None
-        full_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
-        if not isinstance(full_name, str) or full_name.lower() != repository.lower():
-            return None, "the pull request's head is not in this repository"
-        number = pull.get("number")
-        if isinstance(number, int) and not isinstance(number, bool) and number > 0:
-            return number, ""
-        return None, "the pull_request payload has no number"
+        return _pull_request(payload, repository)
     if event_name == "merge_group":
-        group = payload.get("merge_group")
-        ref = group.get("head_ref") if isinstance(group, dict) else None
-        match = QUEUE_HEAD_REF.match(ref) if isinstance(ref, str) else None
-        if match is None:
-            return None, "the merge group's head ref names no pull request"
-        return int(match.group(1)), ""
+        return _merge_group_pull_request(payload)
     return None, f"event {event_name or 'unknown'} is never reused"
+
+
+def _head_repository(pull: Mapping[str, Any]) -> str | None:
+    head = pull.get("head")
+    head_repo = head.get("repo") if isinstance(head, dict) else None
+    full_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+    return full_name if isinstance(full_name, str) else None
+
+
+def _pull_request(
+    payload: Mapping[str, Any], repository: str
+) -> tuple[int | None, str]:
+    pull = payload.get("pull_request")
+    if not isinstance(pull, dict):
+        return None, "the pull_request payload names no pull request"
+    full_name = _head_repository(pull)
+    if full_name is None or full_name.lower() != repository.lower():
+        return None, "the pull request's head is not in this repository"
+    number = pull.get("number")
+    if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+        return number, ""
+    return None, "the pull_request payload has no number"
+
+
+def _merge_group_pull_request(payload: Mapping[str, Any]) -> tuple[int | None, str]:
+    group = payload.get("merge_group")
+    ref = group.get("head_ref") if isinstance(group, dict) else None
+    match = QUEUE_HEAD_REF.match(ref) if isinstance(ref, str) else None
+    if match is None:
+        return None, "the merge group's head ref names no pull request"
+    return int(match.group(1)), ""
 
 
 @dataclass(frozen=True)
@@ -243,7 +264,7 @@ class Api:
                 self._request(url), timeout=HTTP_TIMEOUT_SECONDS
             ) as response:
                 body: bytes = response.read(limit + 1)
-        except (urllib.error.URLError, OSError, ValueError) as error:
+        except (OSError, ValueError) as error:  # URLError is an OSError
             raise ReuseRefused(f"GitHub read failed ({path}): {error}") from error
         if len(body) > limit:
             raise ReuseRefused(f"GitHub answer exceeds {limit} bytes ({path})")
@@ -324,17 +345,28 @@ def check_receipt(
         "matrix_id": key.matrix_id,
         "core_sha": key.core_sha,
     }
-    for field, value in expected.items():
-        if receipt.get(field) != value:
-            raise ReuseRefused(
-                f"receipt {field} {receipt.get(field)!r} is not {value!r}"
-            )
+    _require_fields(receipt, expected, "receipt")
     verdict = receipt.get("verdict")
     if not isinstance(verdict, dict) or verdict.get("result") != "pass":
         raise ReuseRefused("the receipt's verdict is not pass")
     if verdict.get("repository_verification") != "pass":
         raise ReuseRefused("the source run did not run repository verification to pass")
-    raw = receipt.get("raw_report")
+    _check_raw_report(receipt.get("raw_report"), archive)
+
+
+def _require_fields(
+    document: Mapping[str, Any], expected: Mapping[str, Any], what: str
+) -> None:
+    for field, value in expected.items():
+        if document.get(field) != value:
+            raise ReuseRefused(
+                f"{what} {field} {document.get(field)!r} is not {value!r}"
+            )
+
+
+def _check_raw_report(raw: Any, archive: zipfile.ZipFile) -> None:
+    """Every raw report file the receipt names matches its recorded sha256."""
+
     for entry in raw.values() if isinstance(raw, dict) else ():
         if entry is None:
             continue
@@ -365,11 +397,7 @@ def check_source_key(
         "runner_image": key.runner_image,
         "tested_revision": receipt.get("tested_revision"),
     }
-    for field, value in expected.items():
-        if source.get(field) != value:
-            raise ReuseRefused(
-                f"reuse key {field} {source.get(field)!r} is not {value!r}"
-            )
+    _require_fields(source, expected, "reuse key")
 
 
 def verify_source(
@@ -523,47 +551,72 @@ def _write_outputs(env: Mapping[str, str], decision: Mapping[str, Any]) -> None:
     sys.stdout.write(text)
 
 
-def cmd_locate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+#: Where org-ci puts things; the tool takes no path from its arguments.
+CORE_CHECKOUT = "l9-ci-core-reuse"
+RECEIPT_DIR = "l9-analyze-receipt"
+
+
+def _runner_temp(env: Mapping[str, str]) -> Path | None:
+    temp = env.get("RUNNER_TEMP", "").strip()
+    return Path(temp) if temp else None
+
+
+def _workspace(env: Mapping[str, str], name: str) -> Path:
+    return Path(env.get(name, "").strip() or ".")
+
+
+def cmd_locate(env: Mapping[str, str]) -> int:
+    """Decide reuse for the job in ``GITHUB_WORKSPACE``, with Core's validator
+    from ``$RUNNER_TEMP/l9-ci-core-reuse`` (org-ci fetches it there)."""
+
     token = env.get("GH_TOKEN", "").strip()
     api_base = env.get("GITHUB_API_URL", "").strip() or "https://api.github.com"
     api = Api(api_base, token) if token else None
-    core = Path(args.core)
-    decision = decide(env, Path(args.workspace), api, lambda: load_validator(core))
-    temp = env.get("RUNNER_TEMP", "").strip()
-    if temp:
-        Path(temp, DECISION_FILE).write_text(
+    temp = _runner_temp(env)
+    core = temp / CORE_CHECKOUT if temp else Path(CORE_CHECKOUT)
+    workspace = _workspace(env, "GITHUB_WORKSPACE")
+    decision = decide(env, workspace, api, lambda: load_validator(core))
+    if temp is not None:
+        (temp / DECISION_FILE).write_text(
             json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
     _write_outputs(env, decision)
     return 0
 
 
+def _reused_from(env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The source this job reused, from its own decision file; None when it
+    verified. An unreadable decision counts as reused: never a source."""
+
+    temp = _runner_temp(env)
+    path = temp / DECISION_FILE if temp else None
+    if path is None or not path.is_file():
+        return None
+    try:
+        decision = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        decision = None
+    if isinstance(decision, dict) and decision.get("reused") is False:
+        return None
+    known = decision if isinstance(decision, dict) else {}
+    return {
+        "run_id": known.get("source_run_id"),
+        "receipt_sha256": known.get("source_receipt_sha256"),
+    }
+
+
 def build_key(env: Mapping[str, str]) -> dict[str, Any]:
     """This job's reuse key document (``l9.core-reuse-key/v1``)."""
 
-    workspace = Path(env.get("RECEIPT_WORKSPACE", "").strip() or ".")
+    workspace = _workspace(env, "RECEIPT_WORKSPACE")
     repository = env.get("GITHUB_REPOSITORY", "").strip()
     event_name = env.get("GITHUB_EVENT_NAME", "").strip()
     number, _reason = pull_request_number(event_name, _event(env), repository)
-    reused_from: dict[str, Any] | None = None
-    temp = env.get("RUNNER_TEMP", "").strip()
-    decision_path = Path(temp, DECISION_FILE) if temp else None
-    if decision_path is not None and decision_path.is_file():
-        try:
-            decision = json.loads(decision_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            decision = {"reused": True, "reason": "decision unreadable"}
-        if not isinstance(decision, dict) or decision.get("reused") is not False:
-            # Unreadable counts as reused: such a run is never a source.
-            reused_from = {
-                "run_id": decision.get("source_run_id")
-                if isinstance(decision, dict)
-                else None,
-                "receipt_sha256": decision.get("source_receipt_sha256")
-                if isinstance(decision, dict)
-                else None,
-            }
     core_sha = env.get("CORE_SHA", "").strip()
+    matrix_id = (
+        env.get("REUSE_MATRIX_ID", "").strip()
+        or env.get("RECEIPT_MATRIX_ID", "").strip()
+    )
     return {
         "schema": KEY_SCHEMA,
         "repository": repository,
@@ -572,21 +625,24 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
         "tested_revision": _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD"),
         "tree": tested_tree(workspace),
         "core_sha": core_sha if SHA.match(core_sha) else None,
-        "matrix_id": (
-            env.get("REUSE_MATRIX_ID", "").strip()
-            or env.get("RECEIPT_MATRIX_ID", "").strip()
-            or None
-        ),
+        "matrix_id": matrix_id or None,
         "runner_image": runner_image(env),
-        "reused_from": reused_from,
+        "reused_from": _reused_from(env),
     }
 
 
-def cmd_key(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    out = Path(args.out)
+def cmd_key(env: Mapping[str, str]) -> int:
+    """Write the key into ``$RUNNER_TEMP/l9-analyze-receipt``, the receipt's
+    own directory, which the receipt writer has just created."""
+
+    temp = _runner_temp(env)
+    if temp is None:
+        print(
+            "::error title=Receipt reuse key::RUNNER_TEMP is not set", file=sys.stderr
+        )
+        return 1
     try:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / KEY_FILE).write_text(
+        (temp / RECEIPT_DIR / KEY_FILE).write_text(
             json.dumps(build_key(env), indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
@@ -598,17 +654,12 @@ def cmd_key(args: argparse.Namespace, env: Mapping[str, str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    commands = parser.add_subparsers(dest="command", required=True)
-    locate = commands.add_parser("locate", help="decide reuse for this job")
-    locate.add_argument("--workspace", required=True)
-    locate.add_argument("--core", required=True)
-    key = commands.add_parser("key", help="write this job's reuse key")
-    key.add_argument("--out", required=True)
+    parser.add_argument("command", choices=("locate", "key"))
     args = parser.parse_args(argv)
     env = dict(os.environ)
     if args.command == "locate":
-        return cmd_locate(args, env)
-    return cmd_key(args, env)
+        return cmd_locate(env)
+    return cmd_key(env)
 
 
 if __name__ == "__main__":

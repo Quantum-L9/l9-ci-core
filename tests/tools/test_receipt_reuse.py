@@ -28,7 +28,8 @@ RECEIPT_TOOL = ROOT / "tools" / "analyze_receipt.py"
 
 def _load(name: str, path: Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -399,18 +400,21 @@ class ReuseDecisionTests(ReuseCase):
 class CommandTests(ReuseCase):
     def test_locate_writes_outputs_and_the_decision_file(self) -> None:
         output = self.tmp / "output"
-        env = self.env(GITHUB_OUTPUT=str(output))
+        env = self.env(GITHUB_OUTPUT=str(output), GITHUB_WORKSPACE=str(self.workspace))
+        seen: dict[str, Any] = {}
         original = reuse.decide
-        reuse.decide = lambda *a, **k: original(  # type: ignore[assignment]
-            self.env(), self.workspace, self.api(), lambda: _validate_ok
-        )
+
+        def fake(env_: Any, workspace: Path, api: Any, loader: Any) -> Any:
+            seen["workspace"] = workspace
+            return original(self.env(), workspace, self.api(), lambda: _validate_ok)
+
+        reuse.decide = fake
         try:
-            namespace = reuse.argparse.Namespace(
-                workspace=str(self.workspace), core=str(ROOT)
-            )
-            self.assertEqual(0, reuse.cmd_locate(namespace, env))
+            self.assertEqual(0, reuse.cmd_locate(env))
         finally:
-            reuse.decide = original  # type: ignore[assignment]
+            reuse.decide = original
+        # The workspace comes from the runner, never from an argument.
+        self.assertEqual(self.workspace, seen["workspace"])
         lines = dict(
             line.split("=", 1)
             for line in output.read_text(encoding="utf-8").splitlines()
@@ -421,11 +425,12 @@ class CommandTests(ReuseCase):
         self.assertEqual("l9.core-receipt-reuse/v1", record["schema"])
 
     def test_the_key_names_this_verification_and_its_reuse(self) -> None:
-        out = self.tmp / "receipt"
+        out = self.temp / "l9-analyze-receipt"
+        out.mkdir()
         env = self.env(RECEIPT_WORKSPACE=str(self.workspace))
         env.pop("REUSE_MATRIX_ID")
         env["RECEIPT_MATRIX_ID"] = MATRIX
-        self.assertEqual(0, reuse.cmd_key(reuse.argparse.Namespace(out=str(out)), env))
+        self.assertEqual(0, reuse.cmd_key(env))
         key = json.loads((out / "l9-core-reuse-key.json").read_text())
         self.assertEqual(self.key(), key)
         # A job that reused evidence records the source and is never a source.
@@ -434,16 +439,17 @@ class CommandTests(ReuseCase):
                         "source_receipt_sha256": "f" * 64}),
             encoding="utf-8",
         )  # fmt: skip
-        reuse.cmd_key(reuse.argparse.Namespace(out=str(out)), env)
+        reuse.cmd_key(env)
         key = json.loads((out / "l9-core-reuse-key.json").read_text())
         self.assertEqual({"run_id": SOURCE_RUN, "receipt_sha256": "f" * 64},
                          key["reused_from"])  # fmt: skip
 
     def test_an_unreadable_decision_marks_the_key_reused(self) -> None:
-        out = self.tmp / "receipt"
+        out = self.temp / "l9-analyze-receipt"
+        out.mkdir()
         (self.temp / "l9-receipt-reuse.json").write_text("{not json", encoding="utf-8")
         env = self.env(RECEIPT_WORKSPACE=str(self.workspace))
-        reuse.cmd_key(reuse.argparse.Namespace(out=str(out)), env)
+        reuse.cmd_key(env)
         key = json.loads((out / "l9-core-reuse-key.json").read_text())
         self.assertIsNotNone(key["reused_from"])
 
@@ -458,6 +464,22 @@ class CommandTests(ReuseCase):
             receipt_tool.validate.__code__.co_filename,
             reuse.load_validator(ROOT).__code__.co_filename,
         )
+
+
+class NoPathArgumentTests(unittest.TestCase):
+    """Every path comes from the runner's environment, never from argv."""
+
+    def test_the_commands_take_no_path_argument(self) -> None:
+        for argv in (
+            ["locate", "--workspace", "/etc"],
+            ["key", "--out", "/etc"],
+            ["locate", "/etc"],
+        ):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                reuse.main(argv)
+
+    def test_the_key_needs_the_runner_temp(self) -> None:
+        self.assertEqual(1, reuse.cmd_key({}))
 
 
 class ApiTests(unittest.TestCase):

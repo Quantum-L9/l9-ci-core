@@ -341,7 +341,7 @@ jobs:
           # verifies the same thing. A job that reused evidence records its
           # source and is never a source itself. No key only means this run is
           # never reused, so a key that cannot be written warns, never fails.
-          python3 -I "${core}/tools/receipt_reuse.py" key --out "${out}" \
+          python3 -I "${core}/tools/receipt_reuse.py" key \
             || echo "::warning title=Receipt reuse key::no reuse key was written; this run is never reused"
 
       - id: receipt_upload
