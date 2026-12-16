@@ -195,9 +195,15 @@ def _fields(raw: object, where: str) -> dict[str, Field]:
         template = value.get("template")
         if template is not None:
             template = _string(template, f"{at}.template")
-            if name != "revision_note":
-                raise _fail(at, "only revision_note accepts a template")
-            known = {"tag", "commit", "object", "version", "channel"}
+            if name not in ("revision_note", "digest"):
+                raise _fail(at, "only revision_note and digest accept a template")
+            # A digest template only frames the published digest, e.g.
+            # "sha256:{digest}"; it cannot mix in another release fact.
+            known = (
+                {"digest"}
+                if name == "digest"
+                else {"tag", "commit", "object", "version", "channel"}
+            )
             used = {token for token in known if "{" + token + "}" in template}
             unknown_tokens = set(re.findall(r"\{([a-z_]+)\}", template)) - known
             if unknown_tokens:

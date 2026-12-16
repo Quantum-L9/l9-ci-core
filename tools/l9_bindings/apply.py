@@ -187,7 +187,31 @@ def splice(text: str, changes: dict[str, Any], expected: dict[str, Any]) -> str:
     return edited
 
 
-def digest_for(binding: Binding, files: dict[str, str]) -> str:
+def digest_for(
+    binding: Binding,
+    files: dict[str, str],
+    attestations: dict[str, str] | None = None,
+) -> str:
+    """The digest the binding pins: a published file's, or an attested field's.
+
+    ``attestations`` are the ``sha256:<hex>`` fields of the release identity
+    document (``remote.ReleaseIdentity.attestations``). The ``artifact`` glob
+    selects across both; a name present in both is ambiguous and refused.
+    """
+    attested = attestations or {}
+    shared = sorted(set(files) & set(attested))
+    if shared:
+        raise ApplyError(
+            f"binding {binding.id}: {shared} is both a published file and an "
+            "attested field of the release, so its digest is ambiguous"
+        )
+    if attested:
+        if not binding.artifact:
+            raise ApplyError(
+                f"binding {binding.id}: the release attests {sorted(attested)}, "
+                "so the binding must name which digest it pins (artifact:)"
+            )
+        files = {**files, **attested}
     if not files:
         raise ApplyError(
             f"binding {binding.id}: the release publishes no digest to pin"

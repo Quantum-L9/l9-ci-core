@@ -253,6 +253,13 @@ def _evaluate_contract(
     document = writer.read_document(workspace / binding.file)
 
     def drifted(detail: str, current: str | None) -> Verdict:
+        # A pinned digest moves with the version and revision in the same
+        # proposal, so the release must attest it before anything is proposed:
+        # a release without it blocks here (ApplyError -> BLOCKED in
+        # ``evaluate``) instead of proposing a pin whose digest names the
+        # previous release.
+        if "digest" in binding.fields:
+            writer.digest_for(binding, identity.files, identity.attestations)
         return Verdict(
             binding,
             DRIFTED,
@@ -426,7 +433,9 @@ def _values(verdict: Verdict) -> dict[str, str]:
     # declared digest field still fails closed: ``rewrite`` refuses a field
     # with no resolved value.
     if "digest" in verdict.binding.fields:
-        values["digest"] = writer.digest_for(verdict.binding, identity.files)
+        values["digest"] = writer.digest_for(
+            verdict.binding, identity.files, identity.attestations
+        )
     return values
 
 
@@ -651,6 +660,15 @@ def _uses_a_default_library(
         if text == "" or re.search(
             rf'(?m)^name = "{re.escape(library.package)}"$', text
         ):
+            return True
+    # A contract default applies where the consumer carries its pin file.
+    for contract in policy.contracts:
+        if contract["producer"] == repository:
+            continue
+        status, _ = _optional(
+            f"{API}/repos/{repository}/contents/{contract['file']}", token
+        )
+        if status == 200:
             return True
     return False
 
