@@ -981,7 +981,7 @@ class GroupedProposalTests(unittest.TestCase):
     def test_coupled_pins_move_in_one_commit_and_one_pull_request(self) -> None:
         verdicts, pull = self.converge()
         self.assertEqual(
-            [v.state for v in verdicts], [converge.PROPOSED, converge.PROPOSED]
+            [converge.PROPOSED, converge.PROPOSED], [v.state for v in verdicts]
         )
         self.assertIn("with core", verdicts[1].detail)
         pull.assert_called_once()
@@ -989,7 +989,7 @@ class GroupedProposalTests(unittest.TestCase):
         self.assertIn("core-ref (core, core-release-scan)", pull.call_args.args[4])
         tip = git(self.origin, "rev-parse", f"refs/heads/{self.BRANCH}").strip()
         self.assertEqual(
-            git(self.work, "rev-list", "--count", f"main..{tip}").strip(), "1"
+            "1", git(self.work, "rev-list", "--count", f"main..{tip}").strip()
         )
         self.assertEqual(
             sorted(git(self.work, "diff", "--name-only", "main", tip).split()),
@@ -999,8 +999,8 @@ class GroupedProposalTests(unittest.TestCase):
         for workflow in (WORKFLOW, SCAN_PROOF):
             shown = git(self.work, "show", f"{tip}:{workflow}")
             self.assertEqual(
-                set(re.findall(r"l9-ci-core/[^@\s]+@([0-9a-f]{40})", shown)),
                 {QUALIFIED},
+                set(re.findall(r"l9-ci-core/[^@\s]+@([0-9a-f]{40})", shown)),
             )
 
     def test_a_replay_writes_nothing(self) -> None:
@@ -1014,7 +1014,7 @@ class GroupedProposalTests(unittest.TestCase):
         with mock.patch.object(converge, "_open_pull", return_value={"number": 143}):
             verdicts, pull = self.converge()
         self.assertEqual(
-            [v.state for v in verdicts], [converge.PROPOSED, converge.PROPOSED]
+            [converge.PROPOSED, converge.PROPOSED], [v.state for v in verdicts]
         )
         for verdict in verdicts:
             self.assertIn("nothing written", verdict.detail)
