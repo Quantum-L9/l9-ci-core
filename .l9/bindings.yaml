@@ -7,7 +7,8 @@
 #   * nightly-full-suite.yml carries the pins by hand;
 #   * nightly-sink.yml is rendered by tools/nightly_sink.py, which reads the
 #     pins from nightly-full-suite.yml, so the moved sink stays the rendered one.
-# Never auto-merged (model.py refuses it for the workflow-env class).
+# Auto-merged by default (MC-A545): the engine merges its own proposal once
+# every required check is green on the live head and it is current with main.
 schema: l9.bindings/v1
 consumer: Quantum-L9/l9-ci-core
 bindings:
@@ -24,8 +25,6 @@ bindings:
       - file: .github/workflows/nightly-sink.yml
         key: L9_ASSURANCE_RELEASE
         job: shadow
-    policy:
-      auto_merge: false
   - id: shadow-harness
     description: l9-harness release the nightly shadow evaluation runs.
     producer: Quantum-L9/l9-harness
@@ -39,5 +38,3 @@ bindings:
       - file: .github/workflows/nightly-sink.yml
         key: L9_HARNESS_PIN
         job: shadow
-    policy:
-      auto_merge: false
