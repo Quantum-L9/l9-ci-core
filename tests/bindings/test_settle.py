@@ -69,6 +69,7 @@ class Proposal(GitHub):
             return 200, {
                 "state": self.state,
                 "draft": False,
+                "mergeable_state": self.mergeable,
                 "user": {"type": self.author},
                 "head": {
                     "sha": HEAD,
@@ -114,14 +115,14 @@ class SettleTests(unittest.TestCase):
         self.assertEqual(("core",), outcome.members)
 
     def test_a_red_or_pending_proposal_stays_open(self) -> None:
-        for name, runs in {
-            "red": {REQUIRED: ("completed", "failure")},
-            "pending": {REQUIRED: ("in_progress", None)},
-        }.items():
-            with self.subTest(name):
-                github = Proposal(runs=runs)
+        # A red or pending required check reads `blocked` (MC-A557: the gate
+        # takes GitHub's merge verdict); any unclean or unknown state waits.
+        for state in ("blocked", "unstable", "dirty", "unknown", None):
+            with self.subTest(repr(state)):
+                github = Proposal(mergeable=state)
                 outcome = run(github, LIBRARY)
                 self.assertEqual(converge.PROPOSED, outcome.state)
+                self.assertIn("not clean", outcome.detail)
                 self.assertIn(REQUIRED, outcome.detail)
                 self.assertEqual([], github.writes())
 
