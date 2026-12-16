@@ -24,6 +24,7 @@ at all, which reads exactly like "everything converged".
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
 | `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545), all of the consumer's core-ref pins together |
 | `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
+| `workflow-ref` | one non-Core reusable-workflow `uses:` pin in one job (`file`, `call`) and the same-revision input it passes, to the producer branch head observed at converge time ([Non-Core workflow pins](#non-core-workflow-pins-workflow-ref)) | the consumer's required checks; auto-merges through the [MC-A545 gate](#auto-merge-mc-a545) only when the binding declares `auto_merge: true` |
 
 A drifted `library`, `contract` or `core-ref` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request. The exception is a consumer
@@ -278,6 +279,56 @@ target (never backward), or when the source resolves nothing. A converged
 binding writes nothing; main is re-read before proposing (live re-check), and a
 replay finds the open proposal. No organization default derives this class: a
 consumer declares it.
+
+## Non-Core workflow pins: `workflow-ref`
+
+Founder ruling 2026-12-16: no more hand pinning. `core-ref` moves Core's own
+pins only, so a consumer job that calls another producer's reusable workflow
+at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
+`topology-acceptance` is the first case: it calls Topology's
+`accept-fed-packets.yml` and passes the same SHA as `topology_revision`
+([ADR 0003](adr/0003-non-core-reusable-workflow-pins.md),
+`tools/l9_bindings/workflow_ref.py`):
+
+```yaml
+- id: topology-acceptance
+  producer: Quantum-L9/l9-constellation-topology
+  channel: v0
+  class: workflow-ref
+  file: .github/workflows/release.yml
+  call:
+    job: topology-acceptance
+    workflow: .github/workflows/accept-fed-packets.yml
+    input: topology_revision
+  version_source:
+    kind: producer-head
+    branch: main
+```
+
+- **Core admits the edge.** Only a (consumer, file, job, producer, workflow)
+  entry in Core's [`.l9/binding-defaults.yaml`](../.l9/binding-defaults.yaml)
+  `workflow_refs` may move, read from the engine's own checkout. Any other edge
+  blocks ("not admitted") before the producer is read. The producer may not be
+  Core. No organization default derives this class.
+- **The revision is observed.** `producer-head` is the full SHA
+  `git ls-remote` reports for `refs/heads/<branch>` when the run evaluates the
+  binding. The verdict says `<producer> refs/heads/<branch> observed at <sha>`,
+  and the pull request records it as the release (`producer-head` identity).
+  The current pin must be an ancestor of that head (a treeless bare clone and
+  `git merge-base --is-ancestor`), so a pin never moves backward or off its
+  branch. A producer with no single commit at the branch blocks. `channel` is
+  recorded only. A qualified-release source can be added as another kind.
+- **The pair moves together.** The job's `uses:` must be exactly
+  `<producer>/<workflow>@<40-hex>` and `with.<input>` the same SHA. Both move
+  in one write, byte-exactly; nothing else in the file changes, and a rewrite
+  that changes another path blocks. A missing or doubled job, `uses:`, `with:`
+  or input, a floating or short ref, a pair that disagrees, or another job
+  calling the same producer workflow blocks, and nothing is written.
+- **Idempotent.** An unchanged head is `converged` and writes nothing; a replay
+  finds the open proposal (`l9/binding/<id>/<sha>`) and writes nothing.
+- **Auto-merge only by declaration.** The class is not an auto-merge default;
+  `policy.auto_merge: true` puts the proposal through the
+  [MC-A545 gate](#auto-merge-mc-a545) unchanged.
 
 ## Organization defaults (MC-A414)
 

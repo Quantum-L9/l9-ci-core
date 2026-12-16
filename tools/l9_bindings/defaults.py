@@ -35,7 +35,9 @@ from .model import Binding, Bindings
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 POLICY = ROOT / ".l9" / "binding-defaults.yaml"
 SCHEMA = "l9.binding-defaults/v1"
-_TOP_KEYS = {"schema", "core_ref", "libraries", "contracts"}
+# workflow_refs is read by workflow_ref.admitted (the edges a workflow-ref
+# binding may move); it derives no binding.
+_TOP_KEYS = {"schema", "core_ref", "libraries", "contracts", "workflow_refs"}
 _CORE_REF_KEYS = {"channel", "id_prefix"}
 _LIBRARY_KEYS = {"id", "producer", "channel", "package", "lock", "refresh"}
 _CONTRACT_REQUIRED = {"id", "producer", "channel", "file", "fields", "proof"}
