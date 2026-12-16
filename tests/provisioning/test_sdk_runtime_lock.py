@@ -18,7 +18,7 @@ SDK_REVISION = "8d866bc06cb70da23cb52f30c1da92cafdda0216"
 REQUIREMENTS_SHA256 = "96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3"
 LOCK_NAME = "cpython-3.12.14-linux-x86_64.txt"
 # l9-ci 2.4.0 (8d866bc0): requirements digest 9f172397..., its own keyed lock.
-SDK_2_4_0_REVISION = "8d866bc06cb70da23cb52f30c1da92cafdda0216"
+SDK_2_4_0_REVISION = SDK_REVISION  # the default since SDK-2.4.0 step two (PIN-1)
 SDK_2_4_0_LOCK_NAME = "cpython-3.12.14-linux-x86_64-9f172397f3db.txt"
 # The default (SDK_REVISION, the rendered mirror) is 2.4.0 since SDK-2.4.0 step
 # two, so it binds 2.4.0's requirements digest and keyed lock.
