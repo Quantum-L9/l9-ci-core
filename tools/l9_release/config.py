@@ -58,6 +58,12 @@ ADAPTER_VERSION_AUTHORITY = {
 }
 FIELDS = ("schema", "adapter", "version_authority", "changelog", "major_tag")
 
+#: Optional fields. ``package_digest_path`` names the package source tree whose
+#: digest the release attests (``build.package_tree``): the identity document
+#: then carries ``package_digest`` and SHA256SUMS a matching ``.package-tree``
+#: asset line. Absent, the release is byte-identical to one without it.
+OPTIONAL_FIELDS = ("package_digest_path",)
+
 #: Core releases itself through docs/release/tag-and-release.sh, the single
 #: authorized writer of Core's exact namespace (.l9/release-plane.yaml
 #: release_writers). The engine must never become a second writer there.
@@ -110,6 +116,7 @@ class ReleaseConfig:
     version_authority: str
     changelog: str
     major_tag: bool
+    package_digest_path: str | None = None
 
     @property
     def version_path(self) -> str:
@@ -141,6 +148,24 @@ def _relative_path(value: object, field: str) -> str:
     return str(path)
 
 
+def _contained_path(value: object, field: str) -> str:
+    """A contained, normalised posix path: no absolute, '.', '..', empty part."""
+
+    if not isinstance(value, str) or not value:
+        raise ReleaseRefused(f"{CONFIG_PATH}: {field} must be a non-empty string")
+    parts = value.split("/")
+    if (
+        "\\" in value
+        or pathlib.PurePosixPath(value).is_absolute()
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        raise ReleaseRefused(
+            f"{CONFIG_PATH}: {field} must be a contained repository-relative "
+            f"path: {value!r}"
+        )
+    return value
+
+
 def _version_path(value: object) -> str:
     """Admit ``version_authority`` only as a contained, normalised posix path."""
 
@@ -170,7 +195,7 @@ def parse_config(document: Any) -> ReleaseConfig:
 
     if not isinstance(document, dict):
         raise ReleaseRefused(f"{CONFIG_PATH} must be a JSON object")
-    unknown = sorted(set(document) - set(FIELDS))
+    unknown = sorted(set(document) - set(FIELDS) - set(OPTIONAL_FIELDS))
     if unknown:
         raise ReleaseRefused(f"{CONFIG_PATH}: unknown field(s): {', '.join(unknown)}")
     missing = [field for field in FIELDS if field not in document]
@@ -196,11 +221,17 @@ def parse_config(document: Any) -> ReleaseConfig:
     major_tag = document["major_tag"]
     if not isinstance(major_tag, bool):
         raise ReleaseRefused(f"{CONFIG_PATH}: major_tag must be a boolean")
+    package_digest_path = None
+    if "package_digest_path" in document:
+        package_digest_path = _contained_path(
+            document["package_digest_path"], "package_digest_path"
+        )
     return ReleaseConfig(
         adapter=adapter,
         version_authority=authority,
         changelog=_relative_path(document["changelog"], "changelog"),
         major_tag=major_tag,
+        package_digest_path=package_digest_path,
     )
 
 
