@@ -37,7 +37,7 @@ FORM_COMMIT = "commit"
 FORM_TAG = "tag"
 FORMS = (FORM_COMMIT, FORM_TAG)
 _ENV_TARGET_KEYS = {"file", "key", "job"}
-_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_KEY = re.compile(r"^[A-Za-z_]\w*$", re.ASCII)
 _JOB_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 _WORKFLOW_FILE = re.compile(r"^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$")
 # The one producer a core-ref binding may name: it pins Core's own reusable
@@ -404,29 +404,41 @@ def _env_targets(raw: object, where: str) -> tuple[EnvTarget, ...]:
     targets: list[EnvTarget] = []
     for index, entry in enumerate(raw):
         at = f"{where}[{index}]"
-        if not isinstance(entry, dict):
-            raise _fail(at, "must be a mapping with file and key")
-        unknown = sorted(set(entry) - _ENV_TARGET_KEYS)
-        if unknown:
-            raise _fail(at, f"names unknown key(s) {unknown}")
-        file = _string(entry.get("file"), f"{at}.file")
-        if not _WORKFLOW_FILE.match(file):
-            raise _fail(
-                f"{at}.file", "must be a workflow file .github/workflows/<name>.yml"
-            )
-        key = _string(entry.get("key"), f"{at}.key")
-        if not _ENV_KEY.match(key):
-            raise _fail(f"{at}.key", "must be an environment variable name")
-        job = None
-        if "job" in entry:
-            job = _string(entry["job"], f"{at}.job")
-            if not _JOB_ID.match(job):
-                raise _fail(f"{at}.job", "must be a workflow job id")
-        target = EnvTarget(file=file, key=key, job=job)
+        target = _env_target(entry, at)
         if target in targets:
             raise _fail(at, f"names {target.label} twice")
         targets.append(target)
     return tuple(targets)
+
+
+def _matching(raw: object, pattern: re.Pattern[str], where: str, what: str) -> str:
+    value = _string(raw, where)
+    if not pattern.match(value):
+        raise _fail(where, f"must be {what}")
+    return value
+
+
+def _env_target(entry: object, at: str) -> EnvTarget:
+    if not isinstance(entry, dict):
+        raise _fail(at, "must be a mapping with file and key")
+    unknown = sorted(set(entry) - _ENV_TARGET_KEYS)
+    if unknown:
+        raise _fail(at, f"names unknown key(s) {unknown}")
+    file = _matching(
+        entry.get("file"),
+        _WORKFLOW_FILE,
+        f"{at}.file",
+        "a workflow file .github/workflows/<name>.yml",
+    )
+    key = _matching(
+        entry.get("key"), _ENV_KEY, f"{at}.key", "an environment variable name"
+    )
+    job = (
+        _matching(entry["job"], _JOB_ID, f"{at}.job", "a workflow job id")
+        if "job" in entry
+        else None
+    )
+    return EnvTarget(file=file, key=key, job=job)
 
 
 def _check_workflow_env(binding: Binding, where: str) -> None:

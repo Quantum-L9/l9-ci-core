@@ -305,8 +305,9 @@ class LocateTests(unittest.TestCase):
         self.write(FULL, full if full is not None else sink)
 
     def refused(self, binding: dict, pattern: str) -> None:
+        parsed = parse(binding)
         with self.assertRaisesRegex(workflow_env.WorkflowEnvError, pattern):
-            workflow_env.occurrences(self.work, parse(binding))
+            workflow_env.occurrences(self.work, parsed)
 
     def test_cores_own_nightly_workflows_are_located(self) -> None:
         # The worked case: Core's real nightly workflows, as committed.
@@ -343,7 +344,13 @@ class LocateTests(unittest.TestCase):
 
     def test_a_missing_file_blocks(self) -> None:
         self.write(SINK, workflow(OLD))
-        self.refused(BINDING, "is not a file")
+        self.refused(BINDING, "is not a workflow file")
+
+    def test_a_symlinked_workflow_blocks(self) -> None:
+        self.write(FULL, workflow(OLD))
+        (self.work / "elsewhere.yml").write_text(workflow(OLD), encoding="utf-8")
+        (self.work / SINK).symlink_to(self.work / "elsewhere.yml")
+        self.refused(BINDING, "is not a workflow file")
 
     def test_a_value_out_of_form_blocks(self) -> None:
         for name, value in {
@@ -404,8 +411,9 @@ class LocateTests(unittest.TestCase):
             ],
         }
         self.refused(shared, "anchor or alias")
+        parsed = parse(shared)
         with self.assertRaises(workflow_env.WorkflowEnvError):
-            workflow_env.rewrite(self.work, parse(shared), "v0.10.0")
+            workflow_env.rewrite(self.work, parsed, "v0.10.0")
         self.assertEqual(text.encode(), (self.work / path).read_bytes())
 
     def test_targets_that_disagree_block(self) -> None:
@@ -428,8 +436,9 @@ class LocateTests(unittest.TestCase):
     def test_a_refused_rewrite_writes_no_file(self) -> None:
         self.both(workflow(OLD), workflow(OLD).replace("L9_ASSURANCE_RELEASE:", "X:"))
         before = (self.work / SINK).read_bytes()
+        parsed = parse(BINDING)
         with self.assertRaises(workflow_env.WorkflowEnvError):
-            workflow_env.rewrite(self.work, parse(BINDING), NEW)
+            workflow_env.rewrite(self.work, parsed, NEW)
         self.assertEqual(before, (self.work / SINK).read_bytes())
 
 

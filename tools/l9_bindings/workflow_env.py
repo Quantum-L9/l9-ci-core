@@ -35,7 +35,7 @@ from . import remote
 from .model import FORM_COMMIT, FORM_TAG, Binding, EnvTarget
 
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-TAG = re.compile(r"^v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)$")
+TAG = re.compile(r"^v(?P<version>\d+\.\d+\.\d+)$", re.ASCII)
 _STRING = "tag:yaml.org,2002:str"
 
 
@@ -54,10 +54,22 @@ class Occurrence:
     end: int
 
 
+def _path(workspace: pathlib.Path, file: str) -> pathlib.Path:
+    """``file`` inside the workspace's workflow directory; raises otherwise.
+
+    The model already confines ``file`` to ``.github/workflows/<name>.yml``;
+    this checks the resolved path as well, so no binding can read or write
+    outside the workflow directory, and a symlink is never followed.
+    """
+    root = (workspace / ".github" / "workflows").resolve()
+    path = (workspace / file).resolve()
+    if path.parent != root or (workspace / file).is_symlink() or not path.is_file():
+        raise WorkflowEnvError(f"{file} is not a workflow file in {workspace}")
+    return path
+
+
 def _read(workspace: pathlib.Path, file: str) -> str:
-    path = workspace / file
-    if path.is_symlink() or not path.is_file():
-        raise WorkflowEnvError(f"{file} is not a file in {workspace}")
+    path = _path(workspace, file)
     try:
         # newline="": every byte other than the pin survives, line endings too.
         with path.open(encoding="utf-8", newline="") as handle:
@@ -82,32 +94,41 @@ def _one(node: yaml.Node | None, key: str) -> yaml.Node | None:
     return found[-1] if found else None
 
 
-def _scopes(
-    root: yaml.Node, key: str
-) -> list[tuple[str | None, str | None, yaml.Node]]:
+Scope = tuple[str | None, str | None, yaml.Node]
+
+
+def _env_values(
+    holder: yaml.Node | None, key: str, job: str | None, step: str | None
+) -> list[Scope]:
+    """``key`` in every ``env:`` mapping of ``holder`` (a workflow, job or step)."""
+    return [
+        (job, step, value)
+        for env in _entries(holder, "env")
+        for value in _entries(env, key)
+    ]
+
+
+def _job_scopes(name: str, job: yaml.Node, key: str) -> list[Scope]:
+    found = _env_values(job, key, name, None)
+    steps = _one(job, "steps")
+    if isinstance(steps, yaml.SequenceNode):
+        for index, step in enumerate(steps.value):
+            found += _env_values(step, key, name, f"steps[{index}]")
+    return found
+
+
+def _scopes(root: yaml.Node, key: str) -> list[Scope]:
     """Every ``env:`` occurrence of ``key``: (job, step label, value node).
 
     ``job`` None is the workflow level; a step label marks a step-level env,
     which is never a declarable target and so always an undeclared occurrence.
     """
-    found: list[tuple[str | None, str | None, yaml.Node]] = []
-    for env in _entries(root, "env"):
-        found += [(None, None, value) for value in _entries(env, key)]
+    found = _env_values(root, key, None, None)
     jobs = _one(root, "jobs")
     if isinstance(jobs, yaml.MappingNode):
         for name, job in jobs.value:
-            if not isinstance(name, yaml.ScalarNode):
-                continue
-            for env in _entries(job, "env"):
-                found += [(name.value, None, value) for value in _entries(env, key)]
-            steps = _one(job, "steps")
-            if isinstance(steps, yaml.SequenceNode):
-                for index, step in enumerate(steps.value):
-                    for env in _entries(step, "env"):
-                        found += [
-                            (name.value, f"steps[{index}]", value)
-                            for value in _entries(env, key)
-                        ]
+            if isinstance(name, yaml.ScalarNode):
+                found += _job_scopes(name.value, job, key)
     return found
 
 
@@ -132,6 +153,73 @@ def _in_form(binding: Binding, value: str) -> bool:
     return match is not None and value.startswith(f"{binding.channel}.")
 
 
+def _value(binding: Binding, node: yaml.Node, label: str) -> str:
+    """The node's string value; raises unless it is in the declared form."""
+    if not isinstance(node, yaml.ScalarNode) or node.tag != _STRING:
+        raise WorkflowEnvError(
+            f"{label} is not a string, so it is not a {binding.form}"
+        )
+    if not _in_form(binding, node.value):
+        expected = (
+            "a full 40-hex commit"
+            if binding.form == FORM_COMMIT
+            else f"a release tag {binding.channel}.MINOR.PATCH"
+        )
+        raise WorkflowEnvError(
+            f"{label} is {node.value!r}, not {expected} "
+            f"(form {binding.form}); only a value in the declared form moves"
+        )
+    return node.value
+
+
+def _key_occurrences(
+    binding: Binding,
+    file: str,
+    text: str,
+    root: yaml.Node,
+    declared: dict[str | None, EnvTarget],
+    taken: set[int],
+) -> list[Occurrence]:
+    """Every declared scope of one key in one file, found exactly once."""
+    key = next(iter(declared.values())).key
+    found: list[Occurrence] = []
+    seen: set[str | None] = set()
+    for job, step, node in _scopes(root, key):
+        target = declared.get(job)
+        label = (
+            f"{file} {f'jobs.{job}.' if job else ''}"
+            f"{f'{step}.' if step else ''}env.{key}"
+        )
+        if step is not None or target is None:
+            raise WorkflowEnvError(
+                f"{label} is set at a scope binding {binding.id} does not "
+                "declare; moving the declared keys alone would leave it "
+                "conflicting, so nothing is proposed"
+            )
+        if job in seen:
+            raise WorkflowEnvError(f"{label} is set twice in one mapping")
+        seen.add(job)
+        value = _value(binding, node, label)
+        assert isinstance(node, yaml.ScalarNode)
+        start, end = _span(text, node, label)
+        if start in taken:
+            # An anchored env mapping (`env: &pins` / `env: *pins`) gives two
+            # declared targets one node and one span; splicing it once per
+            # target would corrupt the value, so a shared value never moves.
+            raise WorkflowEnvError(
+                f"{label} shares its value with another target through a "
+                "YAML anchor or alias; only a literal value per key moves"
+            )
+        taken.add(start)
+        found.append(Occurrence(target, value, node.start_mark.line + 1, start, end))
+    missing = [target.label for job, target in declared.items() if job not in seen]
+    if missing:
+        raise WorkflowEnvError(
+            f"{missing[0]} is missing; binding {binding.id} declares it"
+        )
+    return found
+
+
 def _file_occurrences(binding: Binding, file: str, text: str) -> list[Occurrence]:
     try:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
@@ -141,59 +229,10 @@ def _file_occurrences(binding: Binding, file: str, text: str) -> list[Occurrence
         raise WorkflowEnvError(f"{file} is not a workflow mapping")
     targets = [target for target in binding.env if target.file == file]
     found: list[Occurrence] = []
+    taken: set[int] = set()
     for key in dict.fromkeys(target.key for target in targets):
         declared = {target.job: target for target in targets if target.key == key}
-        seen: set[str | None] = set()
-        for job, step, node in _scopes(root, key):
-            scope = f"jobs.{job}." if job else ""
-            label = f"{file} {scope}{step + '.' if step else ''}env.{key}"
-            if step is not None or job not in declared:
-                raise WorkflowEnvError(
-                    f"{label} sets {key} at a scope binding {binding.id} does not "
-                    "declare; moving the declared keys alone would leave it "
-                    "conflicting, so nothing is proposed"
-                )
-            if job in seen:
-                raise WorkflowEnvError(f"{label} is set twice in one mapping")
-            seen.add(job)
-            if not isinstance(node, yaml.ScalarNode) or node.tag != _STRING:
-                raise WorkflowEnvError(
-                    f"{label} is not a string, so it is not a {binding.form}"
-                )
-            if not _in_form(binding, node.value):
-                expected = (
-                    "a full 40-hex commit"
-                    if binding.form == FORM_COMMIT
-                    else f"a release tag {binding.channel}.MINOR.PATCH"
-                )
-                raise WorkflowEnvError(
-                    f"{label} is {node.value!r}, not {expected} "
-                    f"(form {binding.form}); only a value in the declared form moves"
-                )
-            start, end = _span(text, node, label)
-            if any(other.start == start for other in found):
-                # An anchored env mapping (`env: &pins` / `env: *pins`) gives
-                # two declared targets one node and one span; splicing it once
-                # per target would corrupt the value, so a shared value never
-                # moves.
-                raise WorkflowEnvError(
-                    f"{label} shares its value with another target through a "
-                    "YAML anchor or alias; only a literal value per key moves"
-                )
-            found.append(
-                Occurrence(
-                    target=declared[job],
-                    value=node.value,
-                    line=node.start_mark.line + 1,
-                    start=start,
-                    end=end,
-                )
-            )
-        for job, target in declared.items():
-            if job not in seen:
-                raise WorkflowEnvError(
-                    f"{target.label} is missing; binding {binding.id} declares it"
-                )
+        found += _key_occurrences(binding, file, text, root, declared, taken)
     return found
 
 
@@ -293,6 +332,6 @@ def rewrite(workspace: pathlib.Path, binding: Binding, value: str) -> int:
         if text != original:
             planned[file] = text
     for file, text in planned.items():
-        with (workspace / file).open("w", encoding="utf-8", newline="") as handle:
+        with _path(workspace, file).open("w", encoding="utf-8", newline="") as handle:
             handle.write(text)
     return moved
