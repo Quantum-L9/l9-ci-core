@@ -1106,6 +1106,125 @@ def _settle(
         return False, f"#{number} not merged: {error}"
 
 
+#: The prefix of every branch ``converge`` proposes on (see its ``branch``).
+_BRANCH_PREFIX = "l9/binding/"
+#: The branch segment a grouped core-ref proposal uses in place of an id.
+_GROUP_SEGMENT = "core-ref"
+
+
+@dataclass(frozen=True)
+class Settlement:
+    """What ``settle`` did with one pull request, and why."""
+
+    state: str
+    detail: str
+    members: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "state": self.state,
+            "detail": self.detail,
+            "members": list(self.members),
+        }
+
+
+#: ``settle`` states: the pull request is not one the engine proposed.
+IGNORED = "ignored"
+
+
+def _pull_files(repository: str, token: str, number: int) -> list[str]:
+    """Every path ``number`` changes, page by page."""
+    files: list[str] = []
+    page = 1
+    while True:
+        _, listing = _request(
+            "GET",
+            f"{API}/repos/{repository}/pulls/{number}/files?per_page=100&page={page}",
+            token,
+        )
+        batch = listing if isinstance(listing, list) else []
+        files += [
+            str(entry.get("filename"))
+            for entry in batch
+            if isinstance(entry, dict) and entry.get("filename")
+        ]
+        if len(batch) < 100:
+            return files
+        page += 1
+
+
+def _proposal_members(
+    bindings: Bindings, pull: dict, files: Sequence[str]
+) -> tuple[list[Binding], str | None]:
+    """The bindings a pull request proposes, from its shape; else why it is not one.
+
+    Only the shape ``converge`` gives a proposal is accepted: a head branch in
+    the consumer itself (never a fork) named ``l9/binding/<id>/<version>`` or
+    ``l9/binding/core-ref/<version>``, targeting ``main``, opened by a bot. The
+    member set is read from the consumer's own declaration on its default
+    branch, so a pull request can never opt itself into merging.
+    """
+    head = pull.get("head") or {}
+    ref = head.get("ref")
+    if not isinstance(ref, str) or not ref.startswith(_BRANCH_PREFIX):
+        return [], f"head {ref!r} is not a binding proposal branch"
+    source = (head.get("repo") or {}).get("full_name")
+    if not isinstance(source, str) or source.lower() != bindings.consumer.lower():
+        return [], f"head is in {source!r}, not {bindings.consumer}"
+    if (pull.get("base") or {}).get("ref") != _BASE:
+        return [], f"it does not target {_BASE}"
+    if (pull.get("user") or {}).get("type") != "Bot":
+        return [], "it was not opened by the engine's App"
+    segment, _, version = ref[len(_BRANCH_PREFIX) :].partition("/")
+    if not segment or not version:
+        return [], f"head {ref!r} names no binding and version"
+    by_id = {binding.id: binding for binding in bindings.bindings}
+    if segment in by_id and by_id[segment].klass != model.CORE_REF:
+        return [by_id[segment]], None
+    if segment in by_id or segment == _GROUP_SEGMENT:
+        # A core-ref proposal (lone or grouped) moves exactly its members'
+        # files (``_only_changed``), so the files it changes name its members.
+        changed = set(files)
+        members = [
+            binding
+            for binding in bindings.bindings
+            if binding.klass == model.CORE_REF and str(binding.file) in changed
+        ]
+        if members:
+            return members, None
+        return [], "it changes no declared core-ref file"
+    return [], f"{bindings.consumer} declares no binding {segment!r}"
+
+
+def settle(bindings: Bindings, token: str, number: int) -> Settlement:
+    """Merge one open binding proposal that passes the gate, and nothing else.
+
+    The settle-only path (CI-CONVERGENCE N): no planning, no proposals, no
+    writes but the gate's own merge (or update-branch) of ``number``. It
+    exists so a proposal can merge when its CI completes instead of at the
+    next scheduled converge run, and it runs exactly the gate that run runs
+    (``_settle``): live head green, current with its base, required proofs
+    green, opt-outs and contracts refused, held repositories never merged.
+    The core-ref equal-pin proof was established when the proposal was built
+    and is re-proved by the consumer's own required checks on the head.
+    """
+    repository = bindings.consumer
+    try:
+        _, pull = _request("GET", f"{API}/repos/{repository}/pulls/{number}", token)
+        if not isinstance(pull, dict) or pull.get("state") != "open":
+            return Settlement(IGNORED, f"#{number} is not an open pull request")
+        members, why = _proposal_members(
+            bindings, pull, _pull_files(repository, token, number)
+        )
+    except writer.ApplyError as error:
+        return Settlement(BLOCKED, f"#{number} could not be read: {error}")
+    if why is not None:
+        return Settlement(IGNORED, f"#{number} is not a binding proposal: {why}")
+    names = tuple(member.id for member in members)
+    merged, detail = _settle(repository, token, number, members)
+    return Settlement(MERGED if merged else PROPOSED, detail, names)
+
+
 def _optional(url: str, token: str) -> tuple[int, dict | list]:
     """GET that treats 404 as an answer rather than a failure."""
     request = urllib.request.Request(url, method="GET")
@@ -1622,6 +1741,17 @@ def _parser() -> argparse.ArgumentParser:
         help=f"the repository that executes requests (default: {broker.DEPLOY_REPOSITORY})",
     )
     run.add_argument("--json", action="store_true")
+    settling = stages.add_parser(
+        "settle",
+        help=(
+            "merge one open binding proposal that passes the gate (no planning, "
+            "no proposals); anything else is left untouched"
+        ),
+    )
+    settling.add_argument(
+        "--pr", type=int, required=True, help="the consumer pull request number"
+    )
+    settling.add_argument("--json", action="store_true")
     found = stages.add_parser(
         "discover", help="list the repositories that declare a binding"
     )
@@ -1656,6 +1786,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.stage == "validate":
         print(f"bindings: {len(bindings.bindings)} declared for {bindings.consumer}")
+        return 0
+    if arguments.stage == "settle":
+        if not token:
+            print("bindings: settle needs a token", file=sys.stderr)
+            return 2
+        if arguments.pr <= 0:
+            print("bindings: --pr must be a positive number", file=sys.stderr)
+            return 1
+        outcome = settle(bindings, token, arguments.pr)
+        if arguments.json:
+            print(json.dumps(outcome.as_dict(), indent=2))
+        else:
+            members = ",".join(outcome.members) or "-"
+            print(f"{members:<12} {outcome.state:<10} {outcome.detail}")
+        # Same codes as converge: a proposal still waiting on its gate is
+        # drift that remains (3); one that is not ours needs nothing (0).
+        if outcome.state == BLOCKED:
+            return 2
+        if outcome.state == PROPOSED:
+            return 3
         return 0
     event: events.DeployedEvent | None = None
     if getattr(arguments, "event", False):
