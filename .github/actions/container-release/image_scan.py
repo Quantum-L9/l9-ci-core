@@ -420,73 +420,106 @@ def _append_runner_file(variable: str, text: str) -> None:
             handle.write(text)
 
 
+def _cmd_grype_image(_: argparse.Namespace) -> int:
+    print(grype_image())
+    return 0
+
+
+def _cmd_db_check(_: argparse.Namespace) -> int:
+    listing = _load_json(scan_dir() / LISTING)
+    result = check_db_listing(listing, datetime.now(UTC))
+    _append_runner_file(
+        "GITHUB_OUTPUT", "".join(f"{k}={v}\n" for k, v in result.items())
+    )
+    print(json.dumps(result))
+    return 0
+
+
+def _cmd_ignores(_: argparse.Namespace) -> int:
+    if not os.environ.get("L9_IGNORE_FILE"):
+        raise ScanError("L9_IGNORE_FILE is not set")
+    source = confined(os.environ["L9_IGNORE_FILE"])
+    ignores = load_ignores(source, datetime.now(UTC).date())
+    config = json.dumps(grype_config(ignores), indent=2) + "\n"
+    (scan_dir() / IGNORE_CONFIG).write_text(config, "utf-8")
+    print(f"{len(ignores)} ignore entries from {source}")
+    return 0
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
+    directory = scan_dir()
+    verdict = evaluate(_load_json(directory / REPORT), args.fail_on)
+    (directory / VERDICT).write_text(json.dumps(verdict, indent=2) + "\n", "utf-8")
+    text = summary_markdown(verdict, args.image, args.db_built)
+    _append_runner_file("GITHUB_STEP_SUMMARY", text)
+    print(text)
+    if verdict["status"] != "fail":
+        return 0
+    print(
+        f"::error::{len(verdict['blocking'])} fixable Critical "
+        "vulnerabilities in the built image; nothing was published",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _cmd_archive_config(args: argparse.Namespace) -> int:
+    name = ARCHIVES["shipped" if args.image == "shipped" else "scanned"]
+    print(archive_config_digest(scan_dir() / name))
+    return 0
+
+
+def _cmd_platform_manifest(_: argparse.Namespace) -> int:
+    print(select_platform_manifest(_load_json(scan_dir() / PUSHED_INDEX)) or "")
+    return 0
+
+
+def _cmd_manifest_config(_: argparse.Namespace) -> int:
+    print(manifest_config_digest(_load_json(scan_dir() / PUSHED_MANIFEST)))
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    compare(args.scanned, args.shipped)
+    print(f"shipped image config {args.shipped} is the scanned image")
+    return 0
+
+
+_COMMANDS = {
+    "grype-image": _cmd_grype_image,
+    "db-check": _cmd_db_check,
+    "ignores": _cmd_ignores,
+    "evaluate": _cmd_evaluate,
+    "archive-config": _cmd_archive_config,
+    "platform-manifest": _cmd_platform_manifest,
+    "manifest-config": _cmd_manifest_config,
+    "compare": _cmd_compare,
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("grype-image")
-    sub.add_parser("db-check")
-    sub.add_parser("ignores")
+    for name in ("grype-image", "db-check", "ignores"):
+        sub.add_parser(name)
     ev = sub.add_parser("evaluate")
     ev.add_argument("--fail-on", required=True)
     ev.add_argument("--image", required=True)
     ev.add_argument("--db-built", required=True)
     ac = sub.add_parser("archive-config")
     ac.add_argument("--image", choices=sorted(ARCHIVES), required=True)
-    sub.add_parser("platform-manifest")
-    sub.add_parser("manifest-config")
+    for name in ("platform-manifest", "manifest-config"):
+        sub.add_parser(name)
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("--scanned", required=True)
     cmp_.add_argument("--shipped", required=True)
 
     args = parser.parse_args(argv)
     try:
-        if args.command == "grype-image":
-            print(grype_image())
-        elif args.command == "db-check":
-            listing = _load_json(scan_dir() / LISTING)
-            result = check_db_listing(listing, datetime.now(UTC))
-            text = "".join(f"{k}={v}\n" for k, v in result.items())
-            _append_runner_file("GITHUB_OUTPUT", text)
-            print(json.dumps(result))
-        elif args.command == "ignores":
-            if not os.environ.get("L9_IGNORE_FILE"):
-                raise ScanError("L9_IGNORE_FILE is not set")
-            source = confined(os.environ["L9_IGNORE_FILE"])
-            ignores = load_ignores(source, datetime.now(UTC).date())
-            config = json.dumps(grype_config(ignores), indent=2) + "\n"
-            (scan_dir() / IGNORE_CONFIG).write_text(config, "utf-8")
-            print(f"{len(ignores)} ignore entries from {source}")
-        elif args.command == "evaluate":
-            directory = scan_dir()
-            verdict = evaluate(_load_json(directory / REPORT), args.fail_on)
-            (directory / VERDICT).write_text(
-                json.dumps(verdict, indent=2) + "\n", "utf-8"
-            )
-            text = summary_markdown(verdict, args.image, args.db_built)
-            _append_runner_file("GITHUB_STEP_SUMMARY", text)
-            print(text)
-            if verdict["status"] == "fail":
-                print(
-                    f"::error::{len(verdict['blocking'])} fixable Critical "
-                    "vulnerabilities in the built image; nothing was published",
-                    file=sys.stderr,
-                )
-                return 1
-        elif args.command == "archive-config":
-            name = ARCHIVES["shipped" if args.image == "shipped" else "scanned"]
-            print(archive_config_digest(scan_dir() / name))
-        elif args.command == "platform-manifest":
-            document = _load_json(scan_dir() / PUSHED_INDEX)
-            print(select_platform_manifest(document) or "")
-        elif args.command == "manifest-config":
-            print(manifest_config_digest(_load_json(scan_dir() / PUSHED_MANIFEST)))
-        elif args.command == "compare":
-            compare(args.scanned, args.shipped)
-            print(f"shipped image config {args.shipped} is the scanned image")
+        return _COMMANDS[args.command](args)
     except ScanError as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 2
-    return 0
 
 
 if __name__ == "__main__":
