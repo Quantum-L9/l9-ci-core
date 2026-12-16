@@ -496,6 +496,121 @@ class LibraryConvergeTests(Fixture):
         self.assertEqual(self.origin_refs(), {"refs/heads/main"})
 
 
+GATE_SDK_RELEASE = "5c1cfc2049b7d8d762d6a08289b465929d6f732e"  # Gate_SDK v1.3.4
+IDEAOS_COMMIT = "e20f6c4ef71cd82f3a4cf6152b1090286e9970c4"
+
+# The shape IdeaOS (main, pyproject.toml:13) and Mack-5.0 pin Gate_SDK in:
+# a PEP 508 direct reference to a commit, locked as a ``rev`` git source.
+DIRECT_REFERENCE_PYPROJECT = f"""\
+[project]
+name = "consumer"
+requires-python = ">=3.12"
+dependencies = [
+  "constellation-node-sdk @ git+https://github.com/Quantum-L9/Gate_SDK.git@{IDEAOS_COMMIT}",
+]
+"""
+
+
+def _git_lock(commit: str) -> str:
+    return (
+        'version = 1\n\n[[package]]\nname = "constellation-node-sdk"\n'
+        'version = "1.1.0"\n'
+        'source = { git = "https://github.com/Quantum-L9/Gate_SDK.git'
+        f'?rev={commit}#{commit}" }}\n'
+    )
+
+
+# Stands in for `uv lock --upgrade-package`: like uv, it can only lock what the
+# manifest's direct reference names, so it moves nothing unless that moved.
+UV_LIKE = """\
+import pathlib, re, sys
+
+reference = re.search(r"Gate_SDK\\.git@([0-9a-f]{40})", pathlib.Path("pyproject.toml").read_text())
+commit = reference.group(1)
+pathlib.Path("uv.lock").write_text(
+    'version = 1\\n\\n[[package]]\\nname = "constellation-node-sdk"\\n'
+    'version = "1.3.4"\\n'
+    f'source = {{ git = "https://github.com/Quantum-L9/Gate_SDK.git?rev={commit}#{commit}" }}\\n'
+)
+"""
+
+
+class ManifestPinConvergeTests(Fixture):
+    """Run 49703913803: a manifest pin capped the gate-sdk refresh.
+
+    IdeaOS and Mack-5.0 pin Gate_SDK in pyproject.toml by a direct reference
+    to a commit, so the default's ``uv lock --upgrade-package`` re-locked the
+    same commit and the read-back blocked. The engine moves the manifest pin to
+    the release commit first; the refresh then locks it, in one commit.
+    """
+
+    binding = {
+        "id": "gate-sdk",
+        "producer": "Quantum-L9/Gate_SDK",
+        "channel": "v1",
+        "class": "library",
+        "lock": "uv.lock",
+        "package": "constellation-node-sdk",
+        "refresh": "python3 uv_like.py {package}",
+    }
+    files = {
+        "pyproject.toml": DIRECT_REFERENCE_PYPROJECT,
+        "uv.lock": _git_lock(IDEAOS_COMMIT),
+        "uv_like.py": UV_LIKE,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head = remote.ChannelHead("v1", "v1.3.4", "1.3.4", GATE_SDK_RELEASE, None)
+        self.release = identity("1.3.4", GATE_SDK_RELEASE, {})
+
+    def _converge(self) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        pull = mock.Mock(return_value={"number": 9, "node_id": "PR_NODE"})
+        merge = mock.Mock()
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", merge),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=False
+            )
+        return verdicts, pull, merge
+
+    def test_the_direct_reference_and_the_lock_move_in_one_commit(self) -> None:
+        verdicts, pull, merge = self._converge()
+        self.assertEqual([v.state for v in verdicts], [converge.PROPOSED])
+        branch = "l9/binding/gate-sdk/1.3.4"
+        self.assertEqual(
+            sorted(git(self.work, "diff", "--name-only", f"main..{branch}").split()),
+            ["pyproject.toml", "uv.lock"],
+        )
+        self.assertEqual(
+            "1", git(self.work, "rev-list", "--count", f"main..{branch}").strip()
+        )
+        manifest = self.show(branch, "pyproject.toml")
+        self.assertIn(f"Gate_SDK.git@{GATE_SDK_RELEASE}", manifest)
+        self.assertNotIn(IDEAOS_COMMIT, manifest)
+        self.assertIn(f"rev={GATE_SDK_RELEASE}", self.show(branch, "uv.lock"))
+        self.assertIn(
+            f"moved the pyproject.toml pin (direct reference {IDEAOS_COMMIT} -> "
+            f"{GATE_SDK_RELEASE})",
+            git(self.work, "log", "-1", "--format=%b", branch),
+        )
+        pull.assert_called_once()
+        merge.assert_not_called()
+
+    def test_without_the_manifest_move_the_read_back_still_blocks(self) -> None:
+        # The fail-closed read-back is unchanged: were the manifest left
+        # alone, the refresh re-locks the old commit and nothing is proposed.
+        with mock.patch.object(writer, "pin_manifest", return_value=[]):
+            verdicts, pull, _ = self._converge()
+        self.assertEqual([v.state for v in verdicts], [converge.BLOCKED])
+        self.assertIn(f"pinning {IDEAOS_COMMIT}", verdicts[0].detail)
+        pull.assert_not_called()
+
+
 class ExistingProposalTests(Fixture):
     """A later run against a proposal that is still open (CICV-M75 C1).
 

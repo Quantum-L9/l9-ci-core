@@ -19,7 +19,7 @@ at all, which reads exactly like "everything converged".
 
 | Class | What moves | Gate |
 |---|---|---|
-| `library` | the lock, via the declared `refresh` (must name `{package}`); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; `auto_merge` only when declared |
+| `library` | the lock, via the declared `refresh` (must name `{package}`), after the engine moves the consumer's own `pyproject.toml` pin on the package to the release (a direct-reference or `[tool.uv.sources]` commit to the release commit, a non-channel tag to the release tag, an exact `==` to the version; ranges, channel tags and branches are left to the refresh); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; `auto_merge` only when declared |
 | `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; never auto-merged |
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
 | `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; never auto-merged |
@@ -184,7 +184,8 @@ engine's own checkout) derives each consumer's bindings from its checkout:
   binds to itself. A derived library binding is never auto-merged.
 
 A declared binding wins over a derived one with the same id or the same edge
-(the same core-ref workflow, or the same library producer and package).
+(the same core-ref workflow, or the same producer and package, whatever the
+declared class: a contract coupled to `lock`/`package` owns that package).
 `defaults: {opt_out: [<id>, ...]}` declines a derived binding, and a file may
 hold only that. Declaring and opting out of the same id is invalid.
 
