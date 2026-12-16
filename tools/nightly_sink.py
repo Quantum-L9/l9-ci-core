@@ -2845,9 +2845,9 @@ def actionlint_steps(org_ci: str) -> str:
 #: the rendered copy in nightly-sink.yml), so no second copy can go stale.
 FULL_SUITE = Path(".github/workflows/nightly-full-suite.yml")
 SHADOW_PIN_KEYS = ("L9_ASSURANCE_RELEASE", "L9_HARNESS_PIN")
-_JOB_START = re.compile(r"^  (?P<name>[A-Za-z_][\w-]*):\s*$")
+_JOB_START = re.compile(r"^ {2}(?P<name>[A-Za-z_][\w-]*):\s*$")
 _SHADOW_PIN = re.compile(
-    r"^      (?P<key>L9_ASSURANCE_RELEASE|L9_HARNESS_PIN): (?P<sha>[0-9a-f]{40})\s*$"
+    r"^ {6}(?P<key>L9_ASSURANCE_RELEASE|L9_HARNESS_PIN): (?P<sha>[0-9a-f]{40})\s*$"
 )
 
 
