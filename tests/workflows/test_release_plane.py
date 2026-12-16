@@ -75,6 +75,13 @@ CHANNEL_CONSUMERS = {
     ("Quantum-L9/Constellation.Gate", ".github/workflows/release-scan-proof.yml"): [
         ".github/workflows/analyze-semgrep.yml"
     ],
+    # MC-A487: the two engines' release workflows, which already pin both.
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/l9-release.yml"): (
+        CHANNEL_SURFACES
+    ),
+    ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/l9-release.yml"): (
+        CHANNEL_SURFACES
+    ),
 }
 
 
@@ -203,6 +210,9 @@ class ReleasePlaneContractTests(unittest.TestCase):
         proof = next(
             c for c in consumers if c["workflow"].endswith("node-image-build-proof.yml")
         )
+        engine = next(
+            c for c in consumers if c["repository"].endswith("Cognitive.Engine.Graphs")
+        )
         cases = {
             "unlisted consumer": [
                 *consumers,
@@ -230,6 +240,30 @@ class ReleasePlaneContractTests(unittest.TestCase):
             ],
             "build proof on another state workflow": [
                 {**proof, "workflow": ".github/workflows/ci.yml"},
+            ],
+            # MC-A487: the engines are admitted for their release workflow and
+            # its two surfaces only. CEG deep-plan.yml pins checkout-external
+            # and its CI pins install-consumer-ci; neither is admitted.
+            "engine widened to checkout-external": [
+                {
+                    **engine,
+                    "permitted_surfaces": [
+                        *CHANNEL_SURFACES,
+                        ".github/actions/checkout-external",
+                    ],
+                }
+            ],
+            "engine widened to install-consumer-ci": [
+                {
+                    **engine,
+                    "permitted_surfaces": [
+                        *CHANNEL_SURFACES,
+                        ".github/actions/install-consumer-ci",
+                    ],
+                }
+            ],
+            "engine on another workflow": [
+                {**engine, "workflow": ".github/workflows/deep-plan.yml"},
             ],
         }
         for name, mutated in cases.items():

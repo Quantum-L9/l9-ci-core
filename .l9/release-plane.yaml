@@ -117,6 +117,24 @@ core_release:
         workflow: .github/workflows/release-scan-proof.yml
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
+      # MC-A487 (lane H-relplane): the two engines' release workflows. Each
+      # already pins both surfaces by full SHA (89c9bc4e) and publishes an
+      # image: Cognitive.Engine.Graphs 8eaa4847 l9-release.yml:62
+      # analyze-semgrep.yml and :93 container-release; Enrichment.Inference.Engine
+      # bf904a5a l9-release.yml:62 and :93, the same two. Recorded, not changed:
+      # no consumer repository moves here. Their other Core references
+      # (install-consumer-ci, checkout-external) are not release surfaces and
+      # stay unlisted.
+      - repository: Quantum-L9/Cognitive.Engine.Graphs
+        workflow: .github/workflows/l9-release.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
+      - repository: Quantum-L9/Enrichment.Inference.Engine
+        workflow: .github/workflows/l9-release.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
     safeguards:
       - human_reviewed_core_pin_file_change_before_retag
       - reviewed_consumer_change_before_use
@@ -209,7 +227,7 @@ consumer_release_engine:
   runbook: docs/RELEASING.md
   # Approved 2026-12-15 (CICV-Q3 = YES, master MC-A268). The engines' own
   # callers: the factory workflows that pin Core's binding and release engines
-  # by full SHA, each `uses:` paired with an equal `core-ref:` literal. The
+  # (and, since MC-A487, its settings engine) by full SHA, each `uses:` paired with an equal `core-ref:` literal. The
   # binding engine (tools/l9_bindings, class core-ref) may move exactly these
   # pins, together with their paired core-ref literals, to the revision Core
   # main qualified; it never moves any other line. Core still selects the
@@ -225,6 +243,15 @@ consumer_release_engine:
       workflow: .github/workflows/release-schedule.yml
       permitted_surfaces:
         - .github/workflows/release-runner.yml
+    # MC-A487 (lane H-relplane): the factory's caller of Core's settings engine
+    # pins settings-runner.yml by full SHA with an equal core-ref literal
+    # (l9-repo-template 262893c4 settings-apply.yml:55 and :57, e0b464aa). The
+    # same rule as the two callers above: only this pin and its paired
+    # core-ref move, to the revision Core qualified, never auto-merged.
+    - repository: Quantum-L9/l9-repo-template
+      workflow: .github/workflows/settings-apply.yml
+      permitted_surfaces:
+        - .github/workflows/settings-runner.yml
 
 core_main_protection:
   branch: main
