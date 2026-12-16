@@ -166,6 +166,7 @@ class SchemaTests(unittest.TestCase):
         "Cognitive.Engine.Graphs.bindings.yaml",
         "Enrichment.Inference.Engine.bindings.yaml",
         "Cursor-Governance.bindings.yaml",
+        "Cursor-Governance.coupled-memory.bindings.yaml",
     )
 
     @classmethod

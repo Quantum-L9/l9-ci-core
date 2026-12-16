@@ -237,7 +237,7 @@ class OverrideTests(unittest.TestCase):
         # .l9/bindings.yaml at 0906e0f4). Run 49703913803 derived the
         # graphite-memory library default beside it: two writers of one lock
         # entry, and the second blocked. The declared contract owns the edge.
-        text = (FIXTURES / "Cursor-Governance.bindings.yaml").read_text(
+        text = (FIXTURES / "Cursor-Governance.coupled-memory.bindings.yaml").read_text(
             encoding="utf-8"
         )
         work = workspace({".l9/bindings.yaml": text, "uv.lock": MEMORY_LOCK})
@@ -251,7 +251,9 @@ class OverrideTests(unittest.TestCase):
 
     def test_a_contract_without_a_package_leaves_the_library_default(self) -> None:
         document = yaml.safe_load(
-            (FIXTURES / "Cursor-Governance.bindings.yaml").read_text(encoding="utf-8")
+            (FIXTURES / "Cursor-Governance.coupled-memory.bindings.yaml").read_text(
+                encoding="utf-8"
+            )
         )
         for binding in document["bindings"]:
             for key in ("lock", "package", "refresh"):
