@@ -98,13 +98,13 @@ class GitHub:
         *,
         behind: int | None = 0,
         required: tuple[str, ...] = (REQUIRED,),
-        runs: dict[str, tuple[str, str | None]] | None = None,
+        mergeable: str | None = "clean",
         workflow_runs: list[dict] | None = None,
         state: str = "open",
     ) -> None:
         self.behind = behind
         self.required = required
-        self.runs = runs if runs is not None else {REQUIRED: ("completed", "success")}
+        self.mergeable = mergeable
         self.workflow_runs = workflow_runs or []
         self.state = state
         self.calls: list[tuple[str, str, dict | None]] = []
@@ -114,10 +114,17 @@ class GitHub:
     ) -> tuple[int, object]:
         self.calls.append((method, url, payload))
         path = url.split("api.github.com", 1)[-1]
+        if "/check-runs" in path or path.endswith("/status"):
+            # MC-A557: the repo-birth App holds no checks or statuses grant.
+            raise converge.writer.ApplyError(
+                f"{method} {url} failed with HTTP 403: Resource not accessible "
+                "by integration"
+            )
         if method == "GET" and path.endswith("/pulls/7"):
             return 200, {
                 "state": self.state,
                 "draft": False,
+                "mergeable_state": self.mergeable,
                 "head": {"sha": HEAD},
                 "base": {"ref": "main"},
             }
@@ -134,20 +141,6 @@ class GitHub:
                     },
                 }
             ]
-        if method == "GET" and path.endswith("/check-runs?per_page=100&page=1"):
-            return 200, {
-                "check_runs": [
-                    {
-                        "name": name,
-                        "status": status,
-                        "conclusion": conclusion,
-                        "started_at": "2026-12-16T00:00:00Z",
-                    }
-                    for name, (status, conclusion) in self.runs.items()
-                ]
-            }
-        if method == "GET" and path.endswith(f"/commits/{HEAD}/status"):
-            return 200, {"statuses": []}
         if method == "GET" and "/actions/runs?head_sha=" in path:
             return 200, {"workflow_runs": self.workflow_runs}
         if method == "PUT":
@@ -206,18 +199,71 @@ class GateTests(unittest.TestCase):
             github.writes(),
         )
 
-    def test_a_red_or_pending_required_check_never_merges(self) -> None:
-        for name, runs in {
-            "red": {REQUIRED: ("completed", "failure")},
-            "pending": {REQUIRED: ("in_progress", None)},
-            "missing": {"something else": ("completed", "success")},
-            "cancelled": {REQUIRED: ("completed", "cancelled")},
-        }.items():
-            with self.subTest(name):
-                github = GitHub(runs=runs)
+    def test_only_a_clean_merge_state_merges(self) -> None:
+        # MC-A557: GitHub's verdict decides. A red or pending required check
+        # reads `blocked`; every state but `clean`, and none at all, refuses.
+        for state in ("blocked", "behind", "unstable", "dirty", "draft", "unknown"):
+            with self.subTest(state):
+                github = GitHub(mergeable=state)
                 merged, detail = self.settle(github, [one(LIBRARY)])
                 self.assertFalse(merged)
+                self.assertIn(f"is {state}, not clean", detail)
                 self.assertIn(REQUIRED, detail)
+                self.assertEqual([], github.writes())
+        for state in (None, "has_hooks", "CLEAN", ""):
+            with self.subTest(repr(state)):
+                github = GitHub(mergeable=state)
+                merged, detail = self.settle(github, [one(LIBRARY)])
+                self.assertFalse(merged)
+                self.assertIn("not clean", detail)
+                self.assertEqual([], github.writes())
+
+    def test_the_gate_never_reads_check_runs_or_statuses(self) -> None:
+        # The App holds no checks or statuses grant (run 49890715009, HTTP
+        # 403); the gate must reach a verdict without either endpoint.
+        github = GitHub()
+        merged, detail = self.settle(github, [one(LIBRARY)])
+        self.assertTrue(merged, detail)
+        urls = [url for _, url, _ in github.calls]
+        self.assertFalse(
+            [u for u in urls if "/check-runs" in u or u.endswith("/status")]
+        )
+
+    def test_a_refused_read_never_merges_and_says_why(self) -> None:
+        for refused in ("/pulls/7", "/compare/", "/rules/branches/", "/actions/runs"):
+            with self.subTest(refused):
+                github = GitHub(
+                    workflow_runs=[
+                        {
+                            "path": ".github/workflows/sdk-proof.yml",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "created_at": "1",
+                        }
+                    ]
+                )
+                inner = github.__call__
+
+                def deny(method, url, token, payload=None, _inner=inner, _r=refused):
+                    if method == "GET" and _r in url:
+                        raise converge.writer.ApplyError(
+                            f"GET {url} failed with HTTP 403: Resource not "
+                            "accessible by integration"
+                        )
+                    return _inner(method, url, token, payload)
+
+                proven = one(
+                    {
+                        **LIBRARY,
+                        "proof": ".github/workflows/sdk-proof.yml",
+                        "policy": {"requires_proof": True},
+                    }
+                )
+                with mock.patch.object(converge, "_request", deny):
+                    merged, detail = converge._settle(CONSUMER, "token", 7, [proven])
+                self.assertFalse(merged)
+                self.assertIn("not merged", detail)
+                self.assertIn("HTTP 403", detail)
                 self.assertEqual([], github.writes())
 
     def test_a_behind_proposal_is_updated_never_merged(self) -> None:
@@ -478,10 +524,10 @@ class ReplayMergeTests(unittest.TestCase):
         self.assertEqual(1, len(github.writes()))
 
     def test_a_red_proposal_stays_proposed(self) -> None:
-        github = GitHub(runs={REQUIRED: ("completed", "failure")})
+        github = GitHub(mergeable="blocked")
         verdicts = self.run_replay(github, parse(CORE_REF))
         self.assertEqual([converge.PROPOSED], [v.state for v in verdicts])
-        self.assertIn("not green", verdicts[0].detail)
+        self.assertIn("is blocked, not clean", verdicts[0].detail)
         self.assertEqual([], github.writes())
 
     def test_an_opted_out_group_member_holds_the_whole_proposal(self) -> None:
