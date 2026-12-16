@@ -344,13 +344,19 @@ def pin_manifest(
 
     def exact(match: re.Match[str]) -> str:
         old = match.group("version")
+        if "*" in old:
+            # ``==1.2.*`` is a prefix match, a range: the refresh resolves
+            # within it and the lock read-back decides, never a rewrite.
+            return match.group(0)
         if old != version:
             moved.append(f"=={old} -> =={version}")
         return match.group("head") + version
 
     text = re.sub(
-        rf"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*@\s*git\+[^\"'@\s]+@)"
-        r"(?P<ref>[^\"'\s;#]+)",
+        # The ref is what follows the URL's LAST "@" (a URL may carry user
+        # information, git+ssh://git@host/...), and it holds no "/" or "@".
+        rf"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*@\s*git\+[^\"'\s;#]+@)"
+        r"(?P<ref>[^\"'\s;#@/]+)(?=[\"'\s;#]|$)",
         direct,
         text,
         flags=re.IGNORECASE,

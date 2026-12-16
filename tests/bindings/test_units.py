@@ -967,6 +967,21 @@ class ManifestPinTests(unittest.TestCase):
         )
         self.assertEqual(1, len(moved))
 
+    def test_a_direct_reference_with_user_information_keeps_its_url(self) -> None:
+        # Codex review on #637: git+ssh://git@host/... carries an "@" before
+        # the ref; only the ref after the LAST "@" may move.
+        url = "git+ssh://git@github.com/Quantum-L9/Gate_SDK.git"
+        text, moved = self.move(f'  "constellation-node-sdk @ {url}@{"e" * 40}",\n')
+        self.assertEqual(f'  "constellation-node-sdk @ {url}@{self.COMMIT}",\n', text)
+        self.assertEqual(1, len(moved))
+        unpinned = f'  "constellation-node-sdk @ {url}",\n'
+        self.assertEqual((unpinned, []), self.move(unpinned))
+
+    def test_a_wildcard_equality_is_a_range_and_is_left_alone(self) -> None:
+        # Codex review on #637: ==1.2.* is a prefix match, not an exact pin.
+        source = '  "constellation-node-sdk==1.2.*",\n'
+        self.assertEqual((source, []), self.move(source))
+
     def test_a_uv_source_tag_moves_to_the_release_tag(self) -> None:
         line = (
             'constellation-node-sdk = { git = "https://github.com/Quantum-L9/'
