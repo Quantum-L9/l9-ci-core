@@ -611,6 +611,88 @@ class ManifestPinConvergeTests(Fixture):
         pull.assert_not_called()
 
 
+class LiveMainRaceTests(Fixture):
+    """Template #131 / #132: main reached the target while the run planned.
+
+    Binding-schedule run 49703913803 evaluated template main before #131
+    merged, so its verdict said drifted; #131 then merged (and its branch was
+    deleted), and the run opened #132 for a pin main already carried. Here a
+    second clone lands the target on origin's main between the evaluation and
+    the proposal: the engine re-checks live main and proposes nothing.
+    """
+
+    binding = LIBRARY_BINDING
+    files = {
+        "uv.lock": 'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.3"\n',
+        "relock.py": RELOCK,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        git(self.work, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self.head = remote.ChannelHead("v1", "v1.3.4", "1.3.4", "e" * 40, None)
+        self.release = identity("1.3.4", "e" * 40, {})
+
+    def land_target_on_origin_main(self) -> str:
+        other = self.base / "other"
+        run(self.base, "git", "clone", "--quiet", str(self.origin), str(other))
+        (other / "uv.lock").write_text(
+            'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.4"\n',
+            encoding="utf-8",
+        )
+        git(other, "commit", "--quiet", "-am", "merge #131: l9-ci-sdk -> 1.3.4")
+        git(other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        return git(other, "rev-parse", "HEAD").strip()
+
+    def _converge(
+        self, race: bool
+    ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
+        real = converge.evaluate
+        calls: list[pathlib.Path] = []
+
+        def evaluate(binding, workspace, token, **kwargs):  # type: ignore[no-untyped-def]
+            verdict = real(binding, workspace, token, **kwargs)
+            calls.append(pathlib.Path(workspace))
+            if race and len(calls) == 1:
+                self.land_target_on_origin_main()
+            return verdict
+
+        pull = mock.Mock(return_value={"number": 132, "node_id": "PR_NODE"})
+        merge = mock.Mock()
+        with (
+            mock.patch.object(converge, "evaluate", side_effect=evaluate),
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(converge, "_auto_merge", merge),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=False
+            )
+        self.calls = calls
+        return verdicts, pull, merge
+
+    def test_a_target_that_reached_main_mid_run_proposes_nothing(self) -> None:
+        verdicts, pull, merge = self._converge(race=True)
+        self.assertEqual([v.state for v in verdicts], [converge.CONVERGED])
+        self.assertIn("nothing proposed", verdicts[0].detail)
+        self.assertIsNone(self.origin_ref("refs/heads/l9/binding/sdk/1.3.4"))
+        pull.assert_not_called()
+        merge.assert_not_called()
+        # The second evaluation ran on live main, in a worktree that is gone.
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse(self.calls[1].exists())
+        self.assertNotIn(
+            str(self.calls[1]), git(self.work, "worktree", "list", "--porcelain")
+        )
+
+    def test_an_unmoved_main_is_not_evaluated_twice(self) -> None:
+        verdicts, pull, _ = self._converge(race=False)
+        self.assertEqual([v.state for v in verdicts], [converge.PROPOSED])
+        self.assertEqual(len(self.calls), 1)
+        pull.assert_called_once()
+
+
 class ExistingProposalTests(Fixture):
     """A later run against a proposal that is still open (CICV-M75 C1).
 

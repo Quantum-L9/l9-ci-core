@@ -34,6 +34,15 @@ commit, no push, no pull-request call. When the branch exists with no open
 pull request, the binding is `blocked` and names the branch; the engine never
 force-pushes, so it does not take that branch over.
 
+Before either check, the engine re-reads live `main`. When `origin`'s main has
+moved since the run checked out, the binding is evaluated again on live main
+(a detached scratch worktree, removed afterwards); if main already pins the
+target there, the binding is `converged` with "nothing proposed" and nothing is
+written. This closes the race where a proposal merges while a run is planning
+(template #131 merged, then the same run opened #132 for the same pin). A main
+that has not moved is not evaluated twice; one that cannot be read changes
+nothing, since the push needs the same remote and fails closed.
+
 Each proposal branches from the commit the run checked out, in a tree holding
 only that commit: one binding's commit or a failed refresh's leftovers never
 reach another binding's pull request. A workspace that already had
