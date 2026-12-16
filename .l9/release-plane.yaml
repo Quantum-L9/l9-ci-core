@@ -110,6 +110,13 @@ core_release:
         workflow: .github/workflows/node-image-build-proof.yml
         permitted_surfaces:
           - .github/actions/container-release
+      # MC-A418: Constellation.Gate's non-publishing release-scan proof. It runs
+      # the release-profile analysis only (no image, no deploy), so it may pin
+      # analyze-semgrep.yml alone. The filename is fixed on both sides.
+      - repository: Quantum-L9/Constellation.Gate
+        workflow: .github/workflows/release-scan-proof.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
     safeguards:
       - human_reviewed_core_pin_file_change_before_retag
       - reviewed_consumer_change_before_use

@@ -71,6 +71,10 @@ CHANNEL_CONSUMERS = {
     ("Quantum-L9/l9-state", ".github/workflows/node-image-build-proof.yml"): [
         ".github/actions/container-release"
     ],
+    # MC-A418: Gate's non-publishing release-scan proof pins the analysis only.
+    ("Quantum-L9/Constellation.Gate", ".github/workflows/release-scan-proof.yml"): [
+        ".github/workflows/analyze-semgrep.yml"
+    ],
 }
 
 

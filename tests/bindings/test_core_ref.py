@@ -797,6 +797,7 @@ class EngineCallerTests(unittest.TestCase):
 
 STATE = "Quantum-L9/l9-state"
 BUILD_PROOF = ".github/workflows/node-image-build-proof.yml"
+SCAN_PROOF = ".github/workflows/release-scan-proof.yml"
 ANALYZE = ".github/workflows/analyze-semgrep.yml"
 CONTAINER = ".github/actions/container-release"
 #: Every (repository, workflow, surfaces) the release plane admitted before
@@ -868,8 +869,38 @@ class StateBuildProofTests(unittest.TestCase):
         }
         self.assertEqual(len(entries), len(admitted), "a pair is listed twice")
         self.assertEqual(
-            {**ADMITTED_BEFORE_MC_A390, (STATE, BUILD_PROOF): (CONTAINER,)}, admitted
+            {
+                **ADMITTED_BEFORE_MC_A390,
+                (STATE, BUILD_PROOF): (CONTAINER,),
+                (GATE, SCAN_PROOF): (ANALYZE,),
+            },
+            admitted,
         )
+
+    def test_gate_scan_proof_is_admitted_for_analyze_semgrep_only(self) -> None:
+        # MC-A418: Constellation.Gate's non-publishing release-scan proof.
+        binding = parse(
+            {**BINDING, "id": "core-scan-proof", "file": SCAN_PROOF}
+        ).bindings[0]
+        self.assertEqual((ANALYZE,), core_ref.narrowing(GATE, binding))
+
+    def test_gate_scan_proof_may_not_pin_container_release(self) -> None:
+        work = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-gate-scan-"))
+        path = work / SCAN_PROOF
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "jobs:\n  scan:\n"
+            f"    uses: Quantum-L9/l9-ci-core/{ANALYZE}@{QUALIFIED}\n"
+            "  publish:\n    steps:\n"
+            f"      - uses: Quantum-L9/l9-ci-core/{CONTAINER}@{QUALIFIED}\n",
+            encoding="utf-8",
+        )
+        binding = parse(
+            {**BINDING, "id": "core-scan-proof", "file": SCAN_PROOF}
+        ).bindings[0]
+        surfaces = core_ref.narrowing(GATE, binding)
+        with self.assertRaisesRegex(core_ref.CoreRefError, "not a permitted surface"):
+            core_ref.edges(work, binding, surfaces)
 
     def test_consumers_still_select_no_core_revision(self) -> None:
         plane = yaml.safe_load(
