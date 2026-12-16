@@ -216,6 +216,10 @@ jobs:
         env:
           TOKEN: ${{ steps.app.outputs.token }}
           WORKSPACE: ${{ github.workspace }}/consumer
+          # The matrix entry the plan job listed (owner/name), so organization
+          # defaults (.l9/binding-defaults.yaml) apply to a consumer that
+          # declares no .l9/bindings.yaml.
+          CONSUMER: ${{ matrix.consumer }}
           DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
           DISPATCH: ${{ inputs.dispatch }}
           DEPLOY_REPOSITORY: ${{ inputs.deploy-repository }}
@@ -226,7 +230,7 @@ jobs:
           EVENT: ${{ inputs.event }}
         working-directory: core
         run: |
-          args=(--workspace "$WORKSPACE" --token "$TOKEN" converge)
+          args=(--workspace "$WORKSPACE" --token "$TOKEN" --consumer "$CONSUMER" converge)
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi

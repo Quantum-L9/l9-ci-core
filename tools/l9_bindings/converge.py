@@ -34,9 +34,11 @@ that cannot be read all stop that binding and say why.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import urllib.error
@@ -46,7 +48,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import apply as writer
-from . import core_ref
+from . import core_ref, defaults
 from . import dispatch as broker
 from . import event as events
 from . import locks, model, readiness, remote
@@ -621,15 +623,59 @@ def _org_page(org: str, token: str, page: int) -> tuple[list[str], int]:
     return names, len(batch)
 
 
+def _lock_names(repository: str, lock: str, token: str) -> str | None:
+    """The text of ``repository``'s lock at the default branch, if readable."""
+    status, body = _optional(f"{API}/repos/{repository}/contents/{lock}", token)
+    if status != 200 or not isinstance(body, dict):
+        return None
+    content = body.get("content")
+    if body.get("encoding") != "base64" or not isinstance(content, str) or not content:
+        # Over the contents API size limit: the converge job reads the real
+        # lock and derives nothing if the package is not there.
+        return ""
+    try:
+        return base64.b64decode(content).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return ""
+
+
+def _uses_a_default_library(
+    repository: str, policy: defaults.DefaultsPolicy, token: str
+) -> bool:
+    for library in policy.libraries:
+        if library.producer == repository:
+            continue
+        text = _lock_names(repository, library.lock, token)
+        if text is None:
+            continue
+        if text == "" or re.search(
+            rf'(?m)^name = "{re.escape(library.package)}"$', text
+        ):
+            return True
+    return False
+
+
 def discover(org: str, token: str) -> list[str]:
-    """Every repository in the organization that declares a binding.
+    """Every repository in the organization with a binding, declared or derived.
+
+    A repository is in scope when it declares ``.l9/bindings.yaml``, when Core's
+    release plane names it (core-ref defaults), or when its lock resolves a
+    package an organization default follows (``.l9/binding-defaults.yaml``).
+    The converge job then derives exactly what applies; a repository with
+    nothing to converge reports "none declared or derived" and writes nothing.
 
     The listing is the run's whole scope: a consumer it misses is never
     evaluated, and an empty list skips every converge job, so a run that read
     nothing would look exactly like a run that found everything converged.
     Each organization page must be a repository list (``_org_page`` raises
-    otherwise); only an empty page or a short page ends the walk.
+    otherwise); only an empty page or a short page ends the walk. An unreadable
+    policy or release plane fails the discovery rather than narrowing it.
     """
+    try:
+        policy = defaults.load_policy()
+        planned = set(defaults.release_plane_repositories())
+    except model.BindingsInvalid as error:
+        raise writer.ApplyError(f"organization defaults unreadable: {error}") from error
     repositories: list[str] = []
     page = 1
     while True:
@@ -643,7 +689,11 @@ def discover(org: str, token: str) -> list[str]:
         status, _ = _optional(
             f"{API}/repos/{repository}/contents/{model.PATH.as_posix()}", token
         )
-        if status == 200:
+        if (
+            status == 200
+            or repository in planned
+            or _uses_a_default_library(repository, policy, token)
+        ):
             found.append(repository)
     return found
 
@@ -913,6 +963,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--token", default=None, help="GitHub token (default: $GITHUB_TOKEN)"
     )
+    parser.add_argument(
+        "--consumer",
+        default=None,
+        help=(
+            "owner/name of the checked-out consumer, so organization defaults "
+            "(.l9/binding-defaults.yaml) apply when it declares no "
+            ".l9/bindings.yaml; must match that file's consumer when it does"
+        ),
+    )
     stages = parser.add_subparsers(dest="stage", required=True)
     event_help = (
         f"read an {events.EVENT_TYPE} event (dispatch body or webhook payload) "
@@ -970,12 +1029,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         return 0
     try:
-        bindings = model.load(arguments.workspace)
+        bindings = defaults.resolve(arguments.consumer, arguments.workspace)
     except model.BindingsInvalid as error:
         print(f"bindings: {error}", file=sys.stderr)
         return 1
     if bindings is None:
-        print("bindings: none declared (.l9/bindings.yaml is absent)")
+        print(
+            "bindings: none declared or derived (.l9/bindings.yaml is absent "
+            "and no organization default applies)"
+        )
         return 0
     if arguments.stage == "validate":
         print(f"bindings: {len(bindings.bindings)} declared for {bindings.consumer}")

@@ -5,8 +5,23 @@
   "description": "A consumer's declared edges to released producers (.l9/bindings.yaml). The consumer says what it pins, where the pin is written, and what must happen before the pin may move. Core's converge engine decides when. Closed: unknown fields fail closed, because a binding that silently ignores a policy key is worse than no binding.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "consumer", "bindings"],
+  "required": ["schema", "consumer"],
+  "anyOf": [{ "required": ["bindings"] }, { "required": ["defaults"] }],
   "properties": {
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opt_out"],
+      "description": "Organization defaults (Core .l9/binding-defaults.yaml) derive bindings from the consumer's workflows and lock file; this file is then optional. opt_out declines derived bindings by id.",
+      "properties": {
+        "opt_out": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" }
+        }
+      }
+    },
     "schema": { "const": "l9.bindings/v1" },
     "consumer": {
       "type": "string",
