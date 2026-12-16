@@ -1,0 +1,15 @@
+{
+  "schema": "l9.release-identity/v1",
+  "repository": "Quantum-L9/l9-semantic-compiler-engine",
+  "version": "0.22.1",
+  "tag": "v0.22.1",
+  "channel": "v0",
+  "commit": "2b50c3192256eceb3f5a3a8b67383f38a268e6c2",
+  "adapter": "python-uv",
+  "source_date_epoch": 1797308004,
+  "published_at": "2026-12-15T04:13:24Z",
+  "files": {
+    "l9_semantic_compiler-0.22.1-py3-none-any.whl": "6ad99fc273604f6328dfa6477cd544439f9fa949cbc20737f82878e38d7e6bed",
+    "l9_semantic_compiler-0.22.1.tar.gz": "511ac274548795b33cf8d68d0d279034633cba70a1925eabf67f1c85547bfeee"
+  }
+}

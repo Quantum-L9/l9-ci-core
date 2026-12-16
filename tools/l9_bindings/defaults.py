@@ -34,9 +34,11 @@ from .model import Binding, Bindings
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 POLICY = ROOT / ".l9" / "binding-defaults.yaml"
 SCHEMA = "l9.binding-defaults/v1"
-_TOP_KEYS = {"schema", "core_ref", "libraries"}
+_TOP_KEYS = {"schema", "core_ref", "libraries", "contracts"}
 _CORE_REF_KEYS = {"channel", "id_prefix"}
 _LIBRARY_KEYS = {"id", "producer", "channel", "package", "lock", "refresh"}
+_CONTRACT_REQUIRED = {"id", "producer", "channel", "file", "fields", "proof"}
+_CONTRACT_KEYS = _CONTRACT_REQUIRED | {"artifact"}
 
 
 class DefaultsInvalid(model.BindingsInvalid):
@@ -58,6 +60,9 @@ class DefaultsPolicy:
     core_ref_channel: str
     core_ref_prefix: str
     libraries: tuple[Library, ...]
+    #: Contract defaults, kept as raw binding mappings: each is validated by the
+    #: same closed model as a declared contract binding (``_check``).
+    contracts: tuple[dict[str, Any], ...] = ()
 
 
 def load_policy(path: pathlib.Path = POLICY) -> DefaultsPolicy:
@@ -87,22 +92,62 @@ def load_policy(path: pathlib.Path = POLICY) -> DefaultsPolicy:
         if not all(isinstance(raw[key], str) and raw[key] for key in _LIBRARY_KEYS):
             raise DefaultsInvalid(f"{where}: every value must be a non-empty string")
         libraries.append(Library(**{key: raw[key] for key in _LIBRARY_KEYS}))
-    ids = [library.id for library in libraries]
+    contracts = _contracts(document.get("contracts", []), path)
+    ids = [library.id for library in libraries] + [c["id"] for c in contracts]
     if len(set(ids)) != len(ids):
-        raise DefaultsInvalid(f"{path}: a library id is listed twice")
+        raise DefaultsInvalid(f"{path}: a default id is listed twice")
     policy = DefaultsPolicy(
         core_ref_channel=str(core["channel"]),
         core_ref_prefix=str(core["id_prefix"]),
         libraries=tuple(libraries),
+        contracts=contracts,
     )
     # Every derived binding must pass the same closed model a declared one does.
     _check(policy, path)
     return policy
 
 
+def _contracts(raw: object, path: pathlib.Path) -> tuple[dict[str, Any], ...]:
+    """Contract defaults: a consumer's JSON pin file the engine rewrites.
+
+    Each entry is a contract binding without a consumer (id, producer, channel,
+    file, fields, proof, optional artifact). It is derived only when the
+    consumer's checkout has ``file``, and is never auto-merged; its proof is the
+    consumer's own verifier.
+    """
+    if not isinstance(raw, list):
+        raise DefaultsInvalid(f"{path}.contracts must be a list")
+    contracts: list[dict[str, Any]] = []
+    for position, entry in enumerate(raw):
+        where = f"{path}.contracts[{position}]"
+        if not isinstance(entry, dict):
+            raise DefaultsInvalid(f"{where} must be a mapping")
+        missing = sorted(_CONTRACT_REQUIRED - set(entry))
+        extra = sorted(set(entry) - _CONTRACT_KEYS)
+        if missing or extra:
+            raise DefaultsInvalid(
+                f"{where} must name {sorted(_CONTRACT_REQUIRED)} (and optionally "
+                f"artifact); missing {missing}, unknown {extra}"
+            )
+        contracts.append(dict(entry))
+    return tuple(contracts)
+
+
+def _contract_raw(contract: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **contract,
+        "description": (
+            f"Organization default: {contract['file']} pins {contract['producer']}."
+        ),
+        "class": "contract",
+        "policy": {"auto_merge": False, "requires_proof": True},
+    }
+
+
 def _check(policy: DefaultsPolicy, path: pathlib.Path) -> None:
     sample = [_core_ref_raw(policy, ".github/workflows/sample.yml")]
     sample += [_library_raw(library) for library in policy.libraries]
+    sample += [_contract_raw(contract) for contract in policy.contracts]
     try:
         model.parse(
             {
@@ -224,6 +269,11 @@ def derive(
             ) from error
         if pin is not None:
             raw.append(_library_raw(library))
+    for contract in policy.contracts:
+        if contract["producer"] == consumer:
+            continue
+        if (workspace / str(contract["file"])).is_file():
+            raw.append(_contract_raw(contract))
     if not raw:
         return ()
     return model.parse(
