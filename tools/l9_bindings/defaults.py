@@ -283,11 +283,17 @@ def derive(
 
 
 def _edge(binding: Binding) -> tuple[str, str, str]:
-    """What a binding moves: (class, producer, target). Core's producer is fixed,
-    so a core-ref edge is its workflow; a library's is its producer and package."""
+    """What a binding moves: (kind, producer, target). Core's producer is fixed,
+    so a core-ref edge is its workflow. A binding that names a locked package
+    moves that package, whatever its class: a declared contract coupled to
+    ``lock``/``package`` (Cursor-Governance's ``memory``) takes the same edge as
+    the library default for that package, so the default is not added beside it
+    as a second writer of the same lock entry. Otherwise the edge is the file."""
     if binding.klass == model.CORE_REF:
         return (model.CORE_REF, model.CORE_REPOSITORY, str(binding.file))
-    return (binding.klass, binding.producer, str(binding.package or binding.file))
+    if binding.package:
+        return ("package", binding.producer, binding.package)
+    return (binding.klass, binding.producer, str(binding.file))
 
 
 def resolve(

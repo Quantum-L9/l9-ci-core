@@ -861,6 +861,23 @@ def converge(
                 assert binding.lock is not None and binding.package is not None
                 if binding.klass == "library":
                     locked_before = verdict.current
+                    # A manifest pin caps the refresh: move it to the
+                    # release first (writer.pin_manifest). A contract's
+                    # declared refresh owns its own manifest pins.
+                    assert verdict.head is not None
+                    manifest_moves = writer.pin_manifest(
+                        workspace,
+                        binding,
+                        tag=verdict.head.tag,
+                        commit=verdict.identity.commit,
+                        version=verdict.identity.version,
+                    )
+                    if manifest_moves:
+                        details.append(
+                            "moved the pyproject.toml pin ("
+                            + "; ".join(manifest_moves)
+                            + ")"
+                        )
                 else:
                     locked_before = locks.pinned(
                         workspace, binding.lock, binding.package
