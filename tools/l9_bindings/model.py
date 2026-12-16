@@ -26,7 +26,20 @@ SCHEMA = "l9.bindings/v1"
 PATH = pathlib.Path(".l9/bindings.yaml")
 
 CORE_REF = "core-ref"
-CLASSES = ("library", "deployed", "contract", CORE_REF)
+# A pin written as the value of a workflow ``env:`` key (workflow- or
+# job-level): the commit or tag a workflow checks a producer out at
+# (tools/l9_bindings/workflow_env.py). Never auto-merged.
+WORKFLOW_ENV = "workflow-env"
+CLASSES = ("library", "deployed", "contract", CORE_REF, WORKFLOW_ENV)
+# The value a workflow-env binding writes: the release's full 40-hex commit, or
+# its release tag (vMAJOR.MINOR.PATCH).
+FORM_COMMIT = "commit"
+FORM_TAG = "tag"
+FORMS = (FORM_COMMIT, FORM_TAG)
+_ENV_TARGET_KEYS = {"file", "key", "job"}
+_ENV_KEY = re.compile(r"^[A-Za-z_]\w*$", re.ASCII)
+_JOB_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_WORKFLOW_FILE = re.compile(r"^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$")
 # The one producer a core-ref binding may name: it pins Core's own reusable
 # workflows and actions in a consumer workflow (tools/l9_bindings/core_ref.py).
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
@@ -50,6 +63,8 @@ _BINDING_KEYS = {
     "proof",
     "policy",
     "version_source",
+    "env",
+    "form",
 }
 _POLICY_KEYS = {"auto_pr", "auto_merge", "requires_proof"}
 
@@ -115,6 +130,24 @@ class VersionSource:
 
 
 @dataclass(frozen=True)
+class EnvTarget:
+    """One ``env:`` key a workflow-env binding writes.
+
+    ``job`` names the job whose ``env:`` holds the key; ``None`` is the
+    workflow-level ``env:``. A step-level ``env:`` is never a target.
+    """
+
+    file: str
+    key: str
+    job: str | None = None
+
+    @property
+    def label(self) -> str:
+        scope = f"jobs.{self.job}.env" if self.job else "env"
+        return f"{self.file} {scope}.{self.key}"
+
+
+@dataclass(frozen=True)
 class Policy:
     auto_pr: bool
     auto_merge: bool
@@ -138,6 +171,10 @@ class Binding:
     environment: str | None = None
     proof: str | None = None
     version_source: VersionSource | None = None
+    #: workflow-env only: every env key the binding moves, together.
+    env: tuple[EnvTarget, ...] = ()
+    #: workflow-env only: ``commit`` or ``tag``.
+    form: str | None = None
 
     @property
     def producer_url(self) -> str:
@@ -284,6 +321,14 @@ def _policy(raw: object, klass: str, where: str) -> Policy:
             "reviewed before use (release-plane safeguard "
             "reviewed_consumer_change_before_use)",
         )
+    if klass == WORKFLOW_ENV and auto_merge:
+        raise _fail(
+            where,
+            "a workflow-env binding is never auto-merged: the pin selects the "
+            "code a workflow checks out and runs, so its move is reviewed",
+        )
+    if klass == WORKFLOW_ENV and requires_proof:
+        raise _fail(where, "a workflow-env binding names no proof workflow")
     return Policy(auto_pr=auto_pr, auto_merge=auto_merge, requires_proof=requires_proof)
 
 
@@ -338,9 +383,107 @@ def _binding(raw: object, position: int) -> Binding:
         version_source=_version_source(raw["version_source"], f"{where}.version_source")
         if "version_source" in raw
         else None,
+        env=_env_targets(raw["env"], f"{where}.env") if "env" in raw else (),
+        form=_form(raw["form"], f"{where}.form") if "form" in raw else None,
     )
     _check_class(binding, where)
     return binding
+
+
+def _form(raw: object, where: str) -> str:
+    value = _string(raw, where)
+    if value not in FORMS:
+        raise _fail(where, f"must be one of {list(FORMS)}")
+    return value
+
+
+def _env_targets(raw: object, where: str) -> tuple[EnvTarget, ...]:
+    """The env keys a workflow-env binding moves, each named exactly once."""
+    if not isinstance(raw, list) or not raw:
+        raise _fail(where, "must be a non-empty list of {file, key, job?}")
+    targets: list[EnvTarget] = []
+    for index, entry in enumerate(raw):
+        at = f"{where}[{index}]"
+        target = _env_target(entry, at)
+        if target in targets:
+            raise _fail(at, f"names {target.label} twice")
+        targets.append(target)
+    return tuple(targets)
+
+
+def _matching(raw: object, pattern: re.Pattern[str], where: str, what: str) -> str:
+    value = _string(raw, where)
+    if not pattern.match(value):
+        raise _fail(where, f"must be {what}")
+    return value
+
+
+def _env_target(entry: object, at: str) -> EnvTarget:
+    if not isinstance(entry, dict):
+        raise _fail(at, "must be a mapping with file and key")
+    unknown = sorted(set(entry) - _ENV_TARGET_KEYS)
+    if unknown:
+        raise _fail(at, f"names unknown key(s) {unknown}")
+    file = _matching(
+        entry.get("file"),
+        _WORKFLOW_FILE,
+        f"{at}.file",
+        "a workflow file .github/workflows/<name>.yml",
+    )
+    key = _matching(
+        entry.get("key"), _ENV_KEY, f"{at}.key", "an environment variable name"
+    )
+    job = (
+        _matching(entry["job"], _JOB_ID, f"{at}.job", "a workflow job id")
+        if "job" in entry
+        else None
+    )
+    return EnvTarget(file=file, key=key, job=job)
+
+
+def _check_workflow_env(binding: Binding, where: str) -> None:
+    """A workflow-env binding: env keys in consumer workflows, moved together.
+
+    It names its env targets and the form of the value, and nothing else that
+    moves. The target comes from a qualified source only: the producer's
+    channel head or the deployed-readiness release (each proven by the
+    producer's tag), or, for Core alone, the revision Core main qualified —
+    which is then the only source accepted, because a consumer never selects a
+    Core revision (release-plane core_revision_selection_allowed: false).
+    """
+    if not binding.env or binding.form is None:
+        raise _fail(where, "a workflow-env binding requires env and form")
+    for name in (
+        "file",
+        "lock",
+        "package",
+        "refresh",
+        "environment",
+        "artifact",
+        "proof",
+    ):
+        if getattr(binding, name) is not None:
+            raise _fail(where, f"a workflow-env binding names env keys, not {name}")
+    if binding.fields:
+        raise _fail(where, "a workflow-env binding moves env values, not fields")
+    source = binding.version_source
+    core_qualified = source is not None and source.kind == CORE_QUALIFIED
+    if binding.producer == CORE_REPOSITORY and not core_qualified:
+        raise _fail(
+            f"{where}.version_source",
+            f"a workflow-env binding on {CORE_REPOSITORY} requires version_source "
+            f"kind {CORE_QUALIFIED}: Core selects the revision, never the consumer",
+        )
+    if core_qualified and binding.producer != CORE_REPOSITORY:
+        raise _fail(
+            f"{where}.version_source",
+            f"{CORE_QUALIFIED} qualifies {CORE_REPOSITORY} revisions only",
+        )
+    if core_qualified and binding.form != FORM_COMMIT:
+        raise _fail(
+            f"{where}.form",
+            f"{CORE_QUALIFIED} names a commit, so the form must be {FORM_COMMIT}",
+        )
 
 
 def _check_core_ref(binding: Binding, where: str) -> None:
@@ -373,13 +516,19 @@ def _check_core_ref(binding: Binding, where: str) -> None:
 
 def _check_class(binding: Binding, where: str) -> None:
     source = binding.version_source
+    if binding.klass != WORKFLOW_ENV and (binding.env or binding.form is not None):
+        raise _fail(where, "env and form are keys of a workflow-env binding only")
     if binding.klass == CORE_REF:
         _check_core_ref(binding, where)
+        return
+    if binding.klass == WORKFLOW_ENV:
+        _check_workflow_env(binding, where)
         return
     if source is not None and source.kind == CORE_QUALIFIED:
         raise _fail(
             f"{where}.version_source",
-            f"{CORE_QUALIFIED} is the version source of a core-ref binding only",
+            f"{CORE_QUALIFIED} is the version source of a core-ref binding only "
+            "(or of a workflow-env binding on Core)",
         )
     if binding.klass == "library":
         for name in ("lock", "package", "refresh"):

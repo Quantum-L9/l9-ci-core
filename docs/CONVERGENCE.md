@@ -23,6 +23,7 @@ at all, which reads exactly like "everything converged".
 | `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; never auto-merged |
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
 | `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; never auto-merged |
+| `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; never auto-merged |
 
 A drifted `library`, `contract` or `core-ref` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request. The exception is a consumer
@@ -112,7 +113,8 @@ or a version the channel holds no release for is a `blocked` verdict with the
 reason, and no pull request. It never falls back to the channel head.
 
 `version_source` is allowed on `library` and `contract` bindings and refused on
-`deployed` ones. `core-qualified` belongs to `core-ref` alone (next section).
+`deployed` ones. `core-qualified` belongs to `core-ref` (next section) and to a
+`workflow-env` binding on Core itself.
 
 ## Core pins: `core-ref`
 
@@ -184,6 +186,42 @@ The trigger is unchanged: the template's `binding-schedule.yml` (daily cron,
 and `repository_dispatch` `l9.deployed.v1`) runs the engine. A `core-ref`
 binding has no readiness source, so a deploy event never selects it. It moves
 on the schedule. A replay finds the open proposal and writes nothing.
+
+## Workflow env pins: `workflow-env`
+
+Some workflows check a producer out at a pin held in an `env:` value: Core's
+`nightly-sink.yml` and `nightly-full-suite.yml` (`L9_ASSURANCE_RELEASE`,
+`L9_HARNESS_PIN`, moved by hand in #635), l9-state's `state-conformance.yml`
+(`L9_SCE_RELEASE`). A `workflow-env` binding names them
+(`tools/l9_bindings/workflow_env.py`):
+
+```yaml
+- id: assurance
+  producer: Quantum-L9/l9-assurance
+  channel: v2
+  class: workflow-env
+  form: commit            # or tag
+  env:
+    - {file: .github/workflows/nightly-sink.yml, key: L9_ASSURANCE_RELEASE, job: shadow}
+    - {file: .github/workflows/nightly-full-suite.yml, key: L9_ASSURANCE_RELEASE, job: shadow}
+```
+
+`job` absent is the workflow-level `env:`. Every key of one binding moves to the
+same value in one commit on `l9/binding/<id>/<version>` and one pull request,
+and only the listed files may change. The value is the release's full commit
+(`form: commit`) or its tag (`form: tag`). The source is the channel head,
+`deployed-readiness`, or, for Core as producer, `core-qualified` (then
+required, with `form: commit`). The policy is never `auto_merge`.
+
+It **fails closed** without reading the producer when a declared key is
+missing, a value is not in the declared form, the key is also set at a scope
+the binding does not declare (another job, the workflow level, a step) or twice
+in one mapping, or the declared keys disagree. It blocks too when the current
+value names no release of the channel, when it is newer than a channel-head
+target (never backward), or when the source resolves nothing. A converged
+binding writes nothing; main is re-read before proposing (live re-check), and a
+replay finds the open proposal. No organization default derives this class: a
+consumer declares it.
 
 ## Organization defaults (MC-A414)
 

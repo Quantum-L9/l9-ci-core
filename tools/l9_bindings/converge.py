@@ -25,6 +25,9 @@ answer, under the policy the binding declares:
   revision Core main qualified (``core_ref.py``): only consumers and surfaces
   Core's release plane names, one SHA per file, only that file changed, never
   auto-merged.
+* ``workflow-env`` — move every declared workflow ``env:`` key to the release
+  commit or tag (``workflow_env.py``): all keys of the binding in one commit
+  and one pull request, only those files changed, never auto-merged.
 
 A blocked binding is never a silent pass: an unreachable producer, a channel
 with no release, a release whose identity disagrees with its tag, or a lock
@@ -52,7 +55,7 @@ from . import apply as writer
 from . import core_ref, defaults
 from . import dispatch as broker
 from . import event as events
-from . import locks, model, readiness, remote
+from . import locks, model, readiness, remote, workflow_env
 from .model import Binding, Bindings
 from .remote import (
     API,
@@ -383,6 +386,84 @@ def _evaluate_core_ref(
     )
 
 
+def _evaluate_workflow_env(
+    binding: Binding,
+    workspace: pathlib.Path,
+    token: str | None,
+    expected_version: str | None,
+) -> Verdict:
+    """Compare the declared env keys with the release the source qualifies.
+
+    The keys are located and checked before any producer is read, so a missing
+    key, a value out of form or a conflicting occurrence blocks without a
+    network call.
+    """
+    found = workflow_env.occurrences(workspace, binding)
+    current = found[0].value
+    source = binding.version_source
+    if source is not None and source.kind == model.CORE_QUALIFIED:
+        # Forward only, as for core-ref: the current pin must be an ancestor
+        # of the qualified revision (core_ref.qualified_revision).
+        qualified = core_ref.qualified_revision(current=(current,))
+        revision = qualified.revision
+        tag = f"{core_ref.QUALIFIED_WORKFLOW}@{core_ref.QUALIFIED_BRANCH}"
+        head = ChannelHead(
+            channel=binding.channel,
+            tag=tag,
+            version=revision,
+            commit=revision,
+            object_sha=None,
+        )
+        identity = ReleaseIdentity(
+            repository=binding.producer,
+            channel=binding.channel,
+            tag=tag,
+            version=revision,
+            commit=revision,
+            files={},
+            source=model.CORE_QUALIFIED,
+            release_url=None,
+        )
+        target = revision
+        origin = f"the revision Core main {qualified.main[:12]} qualified"
+    else:
+        resolved, absent = _target(binding, token, expected_version)
+        if resolved is None:
+            return Verdict(binding, BLOCKED, absent, current=current)
+        head = resolved
+        identity = fetch_identity(binding.producer, head, token)
+        target = workflow_env.value_for(binding, head.tag, identity.commit)
+        if current != target:
+            workflow_env.place(
+                binding,
+                current,
+                head.key,
+                token,
+                forward_only=source is None,
+            )
+        origin = f"{head.tag}"
+    keys = ", ".join(occurrence.target.label for occurrence in found)
+    if current == target:
+        return Verdict(
+            binding,
+            CONVERGED,
+            f"{keys} pin {current}, {origin}",
+            current=current,
+            target=target,
+            head=head,
+            identity=identity,
+        )
+    return Verdict(
+        binding,
+        DRIFTED,
+        f"{keys} pin {current}; {origin} is {target}",
+        current=current,
+        target=target,
+        head=head,
+        identity=identity,
+    )
+
+
 def evaluate(
     binding: Binding,
     workspace: pathlib.Path,
@@ -395,6 +476,16 @@ def evaluate(
         try:
             return _evaluate_core_ref(binding, workspace, consumer)
         except core_ref.CoreRefError as error:
+            return Verdict(binding, BLOCKED, str(error))
+    if binding.klass == model.WORKFLOW_ENV:
+        try:
+            return _evaluate_workflow_env(binding, workspace, token, expected_version)
+        except (
+            workflow_env.WorkflowEnvError,
+            core_ref.CoreRefError,
+            RemoteError,
+            readiness.ReadinessError,
+        ) as error:
             return Verdict(binding, BLOCKED, str(error))
     try:
         head, absent = _target(binding, token, expected_version)
@@ -548,6 +639,20 @@ def _open_pull(repository: str, token: str, branch: str) -> dict | None:
 
 #: The branch every proposal targets (``_pr``'s base).
 _BASE = "main"
+
+
+def _only_changed(workspace: pathlib.Path, binding: Binding, allowed: set[str]) -> None:
+    """Raise unless the tree differs from HEAD in ``allowed`` files only."""
+    # Path listings, not porcelain: `_git` strips its output, which would eat
+    # the first porcelain line's status column.
+    changed = set(_git(workspace, "diff", "--name-only", "HEAD").splitlines()) | set(
+        _git(workspace, "ls-files", "--others", "--exclude-standard").splitlines()
+    )
+    if changed - allowed:
+        raise writer.ApplyError(
+            f"binding {binding.id}: the pin rewrite changed "
+            f"{sorted(changed - allowed)}, not only {sorted(allowed)}"
+        )
 
 
 def _core_ref_groups(verdicts: list[Verdict]) -> dict[int, list[int]]:
@@ -1066,20 +1171,24 @@ def converge(
                         f"to {verdict.identity.commit}"
                     )
                     allowed.add(str(member.binding.file))
-                # Path listings, not porcelain: `_git` strips its output, which
-                # would eat the first porcelain line's status column.
-                changed = set(
-                    _git(workspace, "diff", "--name-only", "HEAD").splitlines()
-                ) | set(
-                    _git(
-                        workspace, "ls-files", "--others", "--exclude-standard"
-                    ).splitlines()
-                )
-                if changed - allowed:
-                    raise writer.ApplyError(
-                        f"binding {binding.id}: the pin rewrite changed "
-                        f"{sorted(changed - allowed)}, not only {sorted(allowed)}"
+                _only_changed(workspace, binding, allowed)
+            if binding.klass == model.WORKFLOW_ENV:
+                # Every declared key moves in this one commit; the targets are
+                # located and checked again on the tree this branch holds.
+                assert verdict.target is not None
+                try:
+                    moved_keys = workflow_env.rewrite(
+                        workspace, binding, verdict.target
                     )
+                except workflow_env.WorkflowEnvError as error:
+                    raise writer.ApplyError(str(error)) from error
+                for target in binding.env:
+                    before[target.label] = verdict.current or ""
+                    after[target.label] = verdict.target
+                details.append(f"moved {moved_keys} env value(s) to {verdict.target}")
+                _only_changed(
+                    workspace, binding, {target.file for target in binding.env}
+                )
             detail = "; ".join(details)
             if not _git(workspace, "status", "--porcelain"):
                 _mirror(
@@ -1118,7 +1227,7 @@ def converge(
             )
             if (
                 binding.policy.auto_merge
-                and binding.klass != model.CORE_REF
+                and binding.klass not in (model.CORE_REF, model.WORKFLOW_ENV)
                 and isinstance(pull.get("node_id"), str)
             ):
                 _auto_merge(bindings.consumer, token, pull["node_id"])

@@ -60,8 +60,31 @@
           "description": "Moving major channel. The head is the newest vMAJOR.MINOR.PATCH in it."
         },
         "class": {
-          "enum": ["library", "deployed", "contract", "core-ref"],
-          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; never auto-merged."
+          "enum": ["library", "deployed", "contract", "core-ref", "workflow-env"],
+          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; never auto-merged. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; never auto-merged."
+        },
+        "env": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "workflow-env class: every env: key the binding moves together. job absent is the workflow-level env:. The key must be set exactly once at each declared scope and at no undeclared scope (step env included) of a listed file, and all keys must hold the same value, or the binding blocks.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "key"],
+            "properties": {
+              "file": {
+                "type": "string",
+                "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$"
+              },
+              "key": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+              "job": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" }
+            }
+          }
+        },
+        "form": {
+          "enum": ["commit", "tag"],
+          "description": "workflow-env class: the value written. commit: the release's full 40-hex commit. tag: the release tag (vMAJOR.MINOR.PATCH in the channel). A value already out of form blocks."
         },
         "description": { "type": "string" },
         "file": {
@@ -101,7 +124,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
-          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one. core-qualified: the one full SHA every Core pin in Core main's org-ci.yml names, proven an ancestor of main; takes no other key and is the version source of a core-ref binding only.",
+          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one. core-qualified: the one full SHA every Core pin in Core main's org-ci.yml names, proven an ancestor of main; takes no other key and is the version source of a core-ref binding, or of a workflow-env binding whose producer is Quantum-L9/l9-ci-core (form commit), only.",
           "allOf": [
             {
               "if": { "properties": { "kind": { "const": "deployed-readiness" } } },
@@ -176,13 +199,72 @@
               { "not": { "required": ["package"] } },
               { "not": { "required": ["refresh"] } },
               { "not": { "required": ["environment"] } },
-              { "not": { "required": ["artifact"] } }
+              { "not": { "required": ["artifact"] } },
+              { "not": { "required": ["env"] } },
+              { "not": { "required": ["form"] } }
             ]
           },
           "else": {
-            "properties": {
-              "version_source": {
-                "properties": { "kind": { "not": { "const": "core-qualified" } } }
+            "if": { "properties": { "class": { "const": "workflow-env" } } },
+            "then": {
+              "required": ["env", "form"],
+              "properties": {
+                "policy": {
+                  "properties": {
+                    "auto_merge": { "const": false },
+                    "requires_proof": { "const": false }
+                  }
+                }
+              },
+              "allOf": [
+                { "not": { "required": ["file"] } },
+                { "not": { "required": ["fields"] } },
+                { "not": { "required": ["lock"] } },
+                { "not": { "required": ["package"] } },
+                { "not": { "required": ["refresh"] } },
+                { "not": { "required": ["environment"] } },
+                { "not": { "required": ["artifact"] } },
+                { "not": { "required": ["proof"] } },
+                {
+                  "if": {
+                    "required": ["version_source"],
+                    "properties": {
+                      "version_source": {
+                        "properties": { "kind": { "const": "core-qualified" } }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "producer": { "const": "Quantum-L9/l9-ci-core" },
+                      "form": { "const": "commit" }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": { "producer": { "const": "Quantum-L9/l9-ci-core" } }
+                  },
+                  "then": {
+                    "required": ["version_source"],
+                    "properties": {
+                      "version_source": {
+                        "properties": { "kind": { "const": "core-qualified" } }
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "else": {
+              "allOf": [
+                { "not": { "required": ["env"] } },
+                { "not": { "required": ["form"] } }
+              ],
+              "properties": {
+                "version_source": {
+                  "properties": { "kind": { "not": { "const": "core-qualified" } } }
+                }
               }
             }
           }
