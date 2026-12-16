@@ -847,16 +847,18 @@ def converge(
                     # release first (writer.pin_manifest). A contract's
                     # declared refresh owns its own manifest pins.
                     assert verdict.head is not None
-                    moved = writer.pin_manifest(
+                    manifest_moves = writer.pin_manifest(
                         workspace,
                         binding,
                         tag=verdict.head.tag,
                         commit=verdict.identity.commit,
                         version=verdict.identity.version,
                     )
-                    if moved:
+                    if manifest_moves:
                         details.append(
-                            "moved the pyproject.toml pin (" + "; ".join(moved) + ")"
+                            "moved the pyproject.toml pin ("
+                            + "; ".join(manifest_moves)
+                            + ")"
                         )
                 else:
                     locked_before = locks.pinned(
