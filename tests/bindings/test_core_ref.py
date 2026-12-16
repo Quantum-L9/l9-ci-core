@@ -672,6 +672,13 @@ ENGINE_CALLERS = {
         ".github/workflows/release-runner.yml",
         "56e9c493bd5690f916b07c67ceea07322797a841",
     ),
+    # MC-A487: the settings-engine caller at l9-repo-template 262893c4, byte for
+    # byte (blob 0a0a5a7a): settings-apply.yml:55 uses: and :57 core-ref:.
+    ".github/workflows/settings-apply.yml": (
+        FIXTURES / "template-settings-apply.yml",
+        ".github/workflows/settings-runner.yml",
+        "e0b464aa901529d3d86183606e01fa956d9fd987",
+    ),
 }
 
 
@@ -823,6 +830,134 @@ ADMITTED_BEFORE_MC_A390 = {
 }
 
 
+CEG = "Quantum-L9/Cognitive.Engine.Graphs"
+EIE = "Quantum-L9/Enrichment.Inference.Engine"
+SETTINGS_CALLER = ".github/workflows/settings-apply.yml"
+SETTINGS_RUNNER = ".github/workflows/settings-runner.yml"
+#: MC-A487: the engines' release workflows (each pins both surfaces and
+#: publishes an image) and the factory's settings-engine caller.
+ADMITTED_BY_MC_A487 = {
+    (CEG, WORKFLOW): (ANALYZE, CONTAINER),
+    (EIE, WORKFLOW): (ANALYZE, CONTAINER),
+    (TEMPLATE, SETTINGS_CALLER): (SETTINGS_RUNNER,),
+}
+#: The engines' l9-release.yml byte for byte: Cognitive.Engine.Graphs 8eaa4847
+#: (blob 702ac819) and Enrichment.Inference.Engine bf904a5a (blob fc7a35fb).
+#: Both pin analyze-semgrep.yml at :62 and container-release at :93 on 89c9bc4e.
+ENGINE_RELEASES = {
+    CEG: FIXTURES / "ceg-l9-release.yml",
+    EIE: FIXTURES / "eie-l9-release.yml",
+}
+#: Core surfaces each engine reaches outside its release workflow; never admitted.
+NON_RELEASE_SURFACES = (
+    ".github/actions/checkout-external",
+    ".github/actions/install-consumer-ci",
+    SETTINGS_RUNNER,
+)
+
+
+class EngineReleaseAdmissionTests(unittest.TestCase):
+    """MC-A487: CEG and EIE release workflows, and the settings caller."""
+
+    def setUp(self) -> None:
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-engine-"))
+        (self.work / ".github" / "workflows").mkdir(parents=True)
+
+    def binding(self, consumer: str, workflow: str = WORKFLOW) -> model.Binding:
+        return parse({**BINDING, "file": workflow}, consumer).bindings[0]
+
+    def test_each_engine_is_admitted_for_its_two_release_surfaces(self) -> None:
+        for consumer in ENGINE_RELEASES:
+            with self.subTest(consumer=consumer):
+                self.assertEqual(
+                    (ANALYZE, CONTAINER),
+                    core_ref.narrowing(consumer, self.binding(consumer)),
+                )
+                self.assertFalse(
+                    core_ref.engine_caller(consumer, self.binding(consumer))
+                )
+
+    def test_the_engines_real_pins_are_exactly_the_admitted_surfaces(self) -> None:
+        for consumer, fixture in ENGINE_RELEASES.items():
+            with self.subTest(consumer=consumer):
+                (self.work / WORKFLOW).write_bytes(fixture.read_bytes())
+                binding = self.binding(consumer)
+                found = core_ref.edges(
+                    self.work, binding, core_ref.narrowing(consumer, binding)
+                )
+                self.assertEqual(
+                    [(62, ANALYZE, OLD), (93, CONTAINER, OLD)],
+                    [(line, surface, ref) for line, surface, ref in found],
+                )
+                self.assertEqual(2, core_ref.rewrite(self.work, binding, QUALIFIED))
+                self.assertEqual(
+                    fixture.read_bytes().replace(OLD.encode(), QUALIFIED.encode()),
+                    (self.work / WORKFLOW).read_bytes(),
+                )
+
+    def test_an_engine_pin_to_any_other_surface_is_refused(self) -> None:
+        for consumer in ENGINE_RELEASES:
+            for surface in NON_RELEASE_SURFACES:
+                with self.subTest(consumer=consumer, surface=surface):
+                    (self.work / WORKFLOW).write_text(
+                        "jobs:\n  scan:\n"
+                        f"    uses: Quantum-L9/l9-ci-core/{ANALYZE}@{QUALIFIED}\n"
+                        "  other:\n    steps:\n"
+                        f"      - uses: Quantum-L9/l9-ci-core/{surface}@{QUALIFIED}\n",
+                        encoding="utf-8",
+                    )
+                    binding = self.binding(consumer)
+                    surfaces = core_ref.narrowing(consumer, binding)
+                    with self.assertRaisesRegex(
+                        core_ref.CoreRefError, "not a permitted surface"
+                    ):
+                        core_ref.edges(self.work, binding, surfaces)
+
+    def test_another_engine_workflow_is_refused(self) -> None:
+        for consumer, workflow in (
+            (CEG, ".github/workflows/deep-plan.yml"),
+            (CEG, ".github/workflows/ci-quality.yml"),
+            (EIE, ".github/workflows/ci.yml"),
+            (EIE, ".github/workflows/pr-pipeline.yml"),
+        ):
+            with self.subTest(consumer=consumer, workflow=workflow):
+                binding = self.binding(consumer, workflow)
+                with self.assertRaisesRegex(core_ref.CoreRefError, "only in"):
+                    core_ref.narrowing(consumer, binding)
+
+    def test_the_settings_caller_is_admitted_for_the_settings_runner_only(
+        self,
+    ) -> None:
+        binding = self.binding(TEMPLATE, SETTINGS_CALLER)
+        self.assertEqual((SETTINGS_RUNNER,), core_ref.narrowing(TEMPLATE, binding))
+        self.assertTrue(core_ref.engine_caller(TEMPLATE, binding))
+        for surface in (
+            ANALYZE,
+            CONTAINER,
+            ".github/workflows/binding-converge.yml",
+            ".github/workflows/release-runner.yml",
+        ):
+            with self.subTest(surface=surface):
+                (self.work / SETTINGS_CALLER).write_text(
+                    "jobs:\n  settings:\n"
+                    f"    uses: Quantum-L9/l9-ci-core/{surface}@{QUALIFIED}\n"
+                    f"    with:\n      core-ref: {QUALIFIED}\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(
+                    core_ref.CoreRefError, "not a permitted surface"
+                ):
+                    core_ref.edges(self.work, binding, (SETTINGS_RUNNER,))
+
+    def test_existing_pairs_keep_their_surfaces(self) -> None:
+        for (consumer, workflow), surfaces in ADMITTED_BEFORE_MC_A390.items():
+            with self.subTest(consumer=consumer, workflow=workflow):
+                self.assertEqual(
+                    surfaces,
+                    core_ref.narrowing(consumer, self.binding(consumer, workflow)),
+                )
+
+
 class StateBuildProofTests(unittest.TestCase):
     """l9-state's build-only image proof may pin container-release alone (MC-A390)."""
 
@@ -874,6 +1009,7 @@ class StateBuildProofTests(unittest.TestCase):
                 **ADMITTED_BEFORE_MC_A390,
                 (STATE, BUILD_PROOF): (CONTAINER,),
                 (GATE, SCAN_PROOF): (ANALYZE,),
+                **ADMITTED_BY_MC_A487,
             },
             admitted,
         )
