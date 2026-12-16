@@ -2839,8 +2839,53 @@ def actionlint_steps(org_ci: str) -> str:
 #: CICV-A2: the shadow evaluation job, appended after the sink job. It reads the
 #: same run's observation artifacts, never the network; it is advisory and is
 #: never part of the sink's verdict (tools/nightly_shadow.py).
-SHADOW_ASSURANCE = "58d78b658f348e5d4b0850e499a822efdd87da62"  # l9-assurance v2.2.0
-SHADOW_HARNESS = "2849072d14ab772d9cdf7f02a2360d537994f6ed"  # l9-harness v2.0.4
+#: The tool pins are not literals here. They are read from the shadow job of
+#: nightly-full-suite.yml, which the binding engine moves (.l9/bindings.yaml
+#: workflow-env bindings `shadow-assurance` / `shadow-harness`, together with
+#: the rendered copy in nightly-sink.yml), so no second copy can go stale.
+FULL_SUITE = Path(".github/workflows/nightly-full-suite.yml")
+SHADOW_PIN_KEYS = ("L9_ASSURANCE_RELEASE", "L9_HARNESS_PIN")
+_JOB_START = re.compile(r"^  (?P<name>[A-Za-z_][\w-]*):\s*$")
+_SHADOW_PIN = re.compile(
+    r"^      (?P<key>L9_ASSURANCE_RELEASE|L9_HARNESS_PIN): (?P<sha>[0-9a-f]{40})\s*$"
+)
+
+
+def shadow_pins(text: str) -> tuple[str, str]:
+    """(assurance, harness) from the ``shadow`` job env of nightly-full-suite.yml.
+
+    Each key must be set exactly once in that job, to a full 40-hex SHA;
+    anything else is a SinkError, never a default.
+    """
+    found: dict[str, list[str]] = {key: [] for key in SHADOW_PIN_KEYS}
+    job: str | None = None
+    for line in text.splitlines():
+        start = _JOB_START.match(line)
+        if start is not None:
+            job = start.group("name")
+            continue
+        if line and not line.startswith(" "):
+            job = None
+        pin = _SHADOW_PIN.match(line) if job == "shadow" else None
+        if pin is not None:
+            found[pin.group("key")].append(pin.group("sha"))
+    bad = [key for key, values in found.items() if len(values) != 1]
+    if bad:
+        raise SinkError(
+            f"{FULL_SUITE} job shadow must set each of {', '.join(bad)} exactly "
+            "once to a full 40-hex SHA"
+        )
+    return found["L9_ASSURANCE_RELEASE"][0], found["L9_HARNESS_PIN"][0]
+
+
+def read_shadow_pins(root: Path = ROOT) -> tuple[str, str]:
+    try:
+        text = (root / FULL_SUITE).read_text(encoding="utf-8")
+    except OSError as error:
+        raise SinkError(f"{FULL_SUITE} is not readable: {error}") from error
+    return shadow_pins(text)
+
+
 SHADOW = """
   # CICV-A2 (docs/campaigns/ci-convergence-2026-12-13/lanes/CICV-A-CORE.md):
   # independent shadow evaluation of the observations this run's legs already
@@ -2940,7 +2985,9 @@ SHADOW = """
 """
 
 
-def render_workflow(scan: str, org_ci: str) -> str:
+def render_workflow(scan: str, org_ci: str, pins: tuple[str, str] | None = None) -> str:
+    """nightly-sink.yml; ``pins`` default to nightly-full-suite.yml's shadow pins."""
+    assurance, harness = pins if pins is not None else read_shadow_pins()
     steps = sink_steps(scan)
     biome = biome_steps(org_ci)
     gitleaks = gitleaks_steps(org_ci)
@@ -2963,9 +3010,7 @@ def render_workflow(scan: str, org_ci: str) -> str:
         .replace("@@ACTIONLINT@@\n", actionlint + "\n")
         .replace("@@AUDIT@@\n", audit + "\n")
     )
-    shadow = SHADOW.replace("@@ASSURANCE@@", SHADOW_ASSURANCE).replace(
-        "@@HARNESS@@", SHADOW_HARNESS
-    )
+    shadow = SHADOW.replace("@@ASSURANCE@@", assurance).replace("@@HARNESS@@", harness)
     return header + steps + "\n" + sink + shadow
 
 

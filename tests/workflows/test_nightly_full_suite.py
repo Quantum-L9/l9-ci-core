@@ -487,10 +487,14 @@ class ShadowJoinTests(unittest.TestCase):
         import nightly_sink
 
         env = self.shadow["env"]
-        self.assertEqual(
-            (nightly_sink.SHADOW_ASSURANCE, nightly_sink.SHADOW_HARNESS),
-            (env["L9_ASSURANCE_RELEASE"], env["L9_HARNESS_PIN"]),
-        )
+        pins = (env["L9_ASSURANCE_RELEASE"], env["L9_HARNESS_PIN"])
+        # The sink renders its shadow job from these pins, and the committed
+        # nightly-sink.yml must carry the same ones (the bindings move both).
+        self.assertEqual(nightly_sink.read_shadow_pins(), pins)
+        sink = yaml.safe_load(
+            (WORKFLOW.parent / "nightly-sink.yml").read_text(encoding="utf-8")
+        )["jobs"]["shadow"]["env"]
+        self.assertEqual((sink["L9_ASSURANCE_RELEASE"], sink["L9_HARNESS_PIN"]), pins)
         for step in self.steps:
             uses = step.get("uses", "")
             if uses and not uses.startswith("./"):
