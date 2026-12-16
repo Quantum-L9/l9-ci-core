@@ -60,7 +60,7 @@ jobs:
         name: Retrieve and verify immutable analysis artifact
         # CORE_ACTIONS_PIN; descriptor mode selects producer/run/artifact identity
         # from the closed handoff. Current-run exact-name mode remains compatible.
-        uses: Quantum-L9/l9-ci-core/.github/actions/retrieve-artifacts@f10c68f33d62fb079cfc971211531f9a8d880296
+        uses: Quantum-L9/l9-ci-core/.github/actions/retrieve-artifacts@f0f679fbd49e2d83d79198efc5202b07652e67bc
         with:
           artifact-name: ${{ inputs.artifact-name }}
           handoff-descriptor: ${{ inputs.artifact-handoff }}
@@ -74,7 +74,7 @@ jobs:
       - id: sdk
         name: Provision immutable SDK
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@f10c68f33d62fb079cfc971211531f9a8d880296
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@f0f679fbd49e2d83d79198efc5202b07652e67bc
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -83,7 +83,7 @@ jobs:
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
       - name: Revalidate downloaded canonical bundle
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@f10c68f33d62fb079cfc971211531f9a8d880296
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@f0f679fbd49e2d83d79198efc5202b07652e67bc
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: ${{ steps.artifacts.outputs.bundle }}
@@ -98,7 +98,7 @@ jobs:
           fi
       - name: Preflight SARIF envelope
         # CORE_ACTIONS_PIN; parses transport structure only and has no write token.
-        uses: Quantum-L9/l9-ci-core/.github/actions/publish-check@f10c68f33d62fb079cfc971211531f9a8d880296
+        uses: Quantum-L9/l9-ci-core/.github/actions/publish-check@f0f679fbd49e2d83d79198efc5202b07652e67bc
         with:
           repository: ${{ github.repository }}
           publication: "sarif-only"
