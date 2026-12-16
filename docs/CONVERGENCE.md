@@ -287,8 +287,7 @@ pins only, so a consumer job that calls another producer's reusable workflow
 at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
 `topology-acceptance` is the first case: it calls Topology's
 `accept-fed-packets.yml` and passes the same SHA as `topology_revision`
-([ADR 0003](adr/0003-non-core-reusable-workflow-pins.md),
-`tools/l9_bindings/workflow_ref.py`):
+(Meta ADR-116; `tools/l9_bindings/workflow_ref.py`):
 
 ```yaml
 - id: topology-acceptance
@@ -329,6 +328,12 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
 - **Auto-merge only by declaration.** The class is not an auto-merge default;
   `policy.auto_merge: true` puts the proposal through the
   [MC-A545 gate](#auto-merge-mc-a545) unchanged.
+
+This is the narrowest version. Three decisions stay with Core's maintainers:
+which non-Core producers are admissible in general (and whether admission stays
+per edge in Core policy or moves to a producer-side declaration); whether an
+unqualified branch head is an acceptable source beyond this first use; and
+whether `workflow-ref` joins the MC-A545 auto-merge defaults.
 
 ## Organization defaults (MC-A414)
 
