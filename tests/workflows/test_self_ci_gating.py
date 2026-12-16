@@ -125,6 +125,7 @@ UNIT_TEST_MODULES = (
     "tests/workflows/test_caller_profile_event_compatibility.py",
     "tests/workflows/test_compatibility_inputs.py",
     "tests/workflows/test_consumer_defaulting.py",
+    "tests/workflows/test_container_image_scan.py",
     "tests/workflows/test_container_release_action.py",
     "tests/workflows/test_org_ci_apt_archive_cache.py",
     "tests/workflows/test_org_ci_base_retarget.py",
