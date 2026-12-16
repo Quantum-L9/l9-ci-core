@@ -1142,7 +1142,7 @@ def _pull_files(repository: str, token: str, number: int) -> list[str]:
             f"{API}/repos/{repository}/pulls/{number}/files?per_page=100&page={page}",
             token,
         )
-        batch = listing if isinstance(listing, list) else []
+        batch: list[Any] = listing if isinstance(listing, list) else []
         files += [
             str(entry.get("filename"))
             for entry in batch
