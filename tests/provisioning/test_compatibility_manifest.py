@@ -11,7 +11,7 @@ MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 LOCKS = ROOT / ".github" / "actions" / "provision-sdk" / "locks"
 # l9-ci-sdk at the promoted revision: 7de738e9, the L8a merge (l9-ci-sdk#149),
 # promoted by ci-core-analyze-01 L9a (2026-12-01).
-EXPECTED_SHA = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
+EXPECTED_SHA = "8d866bc06cb70da23cb52f30c1da92cafdda0216"
 # Retained as a tested rollback (the prior default).
 ROLLBACK_SHA = "4a887396990a59ffb4a7108790b2fa1005c7865d"
 # Removed: two generations behind the released contract; lacks the
@@ -23,6 +23,11 @@ REMOVED_SHA = "0779fca8238011f8abea551895f96584676e9d17"
 ADMITTED_SHA = "e9407b71054eca7d2c1c2fdef9e63e6dbf268a02"
 PRIOR_ADMITTED_SHA = "e460ae520fb4a1d96bc50a08a79e680d9ed568fc"
 RENDER = ROOT / "tools" / "render_sdk_pins.py"
+# l9-ci 2.1.1 (0ce94d7d): the default until SDK-2.4.0 step two, now the tested
+# rollback. Entries admitted "with the default's fields" before 2.4.0 share its
+# fields, so they are compared with it by name; 2.4.0 differs in requirements
+# (PyYAML 6.0.4) and runtime lock.
+SDK_2_1_1_SHA = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
 
 
 class CompatibilityManifestTests(unittest.TestCase):
@@ -129,10 +134,10 @@ class SdkAdmitE9407b71Tests(unittest.TestCase):
     def test_e9407b71_is_listed_once(self) -> None:
         self._entry(self._load(), ADMITTED_SHA)
 
-    def test_e9407b71_has_the_same_fields_as_the_default(self) -> None:
+    def test_e9407b71_has_the_same_fields_as_2_1_1(self) -> None:
         data = self._load()
         admitted = dict(self._entry(data, ADMITTED_SHA))
-        default = dict(self._entry(data, EXPECTED_SHA))
+        default = dict(self._entry(data, SDK_2_1_1_SHA))
         self.assertEqual(admitted.pop("revision"), ADMITTED_SHA)
         default.pop("revision")
         self.assertEqual(admitted, default)

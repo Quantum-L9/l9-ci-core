@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA
+from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA, SDK_2_1_1_SHA
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
@@ -40,10 +40,10 @@ class SdkAdmit2b5e8bdTests(unittest.TestCase):
     def test_release_is_listed_once(self) -> None:
         self._entry(self._load(), RELEASE_SHA)
 
-    def test_release_has_the_same_fields_as_the_default(self) -> None:
+    def test_release_has_the_same_fields_as_2_1_1(self) -> None:
         data = self._load()
         admitted = dict(self._entry(data, RELEASE_SHA))
-        default = dict(self._entry(data, EXPECTED_SHA))
+        default = dict(self._entry(data, SDK_2_1_1_SHA))
         self.assertEqual(admitted.pop("revision"), RELEASE_SHA)
         default.pop("revision")
         self.assertEqual(admitted, default)

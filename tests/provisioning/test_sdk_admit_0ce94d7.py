@@ -23,9 +23,11 @@ from tests.provisioning.test_compatibility_manifest import EXPECTED_SHA
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
-# Step two: the release is the default.
-RELEASE_SHA = EXPECTED_SHA
-# The default step two replaces; it stays listed as the tested rollback.
+# SDK-2.4.0 step two moved the default to 8d866bc0 (v2.4.0); 2.1.1 is no
+# longer the default, so it is named here, not read through the rendered
+# mirror, and it is the tested rollback.
+RELEASE_SHA = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
+# The rollback 2.1.1 step two kept; it stays listed, after 0ce94d7d.
 ROLLBACK_SHA = "342f80b547eb228b394cb70464d34ac0897ec2bc"
 # The prior release this one extends; it stays listed.
 PRIOR_RELEASE_SHA = "2b5e8bd81ca849080450f207ce465b5f2cfb3e7b"
@@ -43,22 +45,22 @@ class SdkAdmit0ce94d7Tests(unittest.TestCase):
     def test_release_is_listed_once(self) -> None:
         self._entry(self._load(), RELEASE_SHA)
 
-    def test_release_is_the_default_and_first(self) -> None:
+    def test_release_is_the_tested_rollback_second(self) -> None:
         data = self._load()
-        self.assertTrue(RELEASE_SHA.startswith("0ce94d7d"))
-        self.assertEqual(data["default"]["revision"], RELEASE_SHA)
-        self.assertEqual(data["supported"][0]["revision"], RELEASE_SHA)
+        self.assertNotEqual(data["default"]["revision"], RELEASE_SHA)
+        self.assertEqual(data["supported"][0]["revision"], EXPECTED_SHA)
+        self.assertEqual(data["supported"][1]["revision"], RELEASE_SHA)
 
-    def test_rollback_is_listed_second_with_the_same_fields_as_the_default(
+    def test_prior_rollback_is_listed_third_with_the_same_fields(
         self,
     ) -> None:
         data = self._load()
         rollback = dict(self._entry(data, ROLLBACK_SHA))
-        default = dict(self._entry(data, RELEASE_SHA))
+        release = dict(self._entry(data, RELEASE_SHA))
         self.assertEqual(rollback.pop("revision"), ROLLBACK_SHA)
-        default.pop("revision")
-        self.assertEqual(rollback, default)
-        self.assertEqual(data["supported"][1]["revision"], ROLLBACK_SHA)
+        release.pop("revision")
+        self.assertEqual(rollback, release)
+        self.assertEqual(data["supported"][2]["revision"], ROLLBACK_SHA)
 
     def test_prior_release_is_retained(self) -> None:
         self._entry(self._load(), PRIOR_RELEASE_SHA)

@@ -14,12 +14,18 @@ assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-SDK_REVISION = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
+SDK_REVISION = "8d866bc06cb70da23cb52f30c1da92cafdda0216"
 REQUIREMENTS_SHA256 = "96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3"
 LOCK_NAME = "cpython-3.12.14-linux-x86_64.txt"
 # l9-ci 2.4.0 (8d866bc0): requirements digest 9f172397..., its own keyed lock.
 SDK_2_4_0_REVISION = "8d866bc06cb70da23cb52f30c1da92cafdda0216"
 SDK_2_4_0_LOCK_NAME = "cpython-3.12.14-linux-x86_64-9f172397f3db.txt"
+# The default (SDK_REVISION, the rendered mirror) is 2.4.0 since SDK-2.4.0 step
+# two, so it binds 2.4.0's requirements digest and keyed lock.
+DEFAULT_REQUIREMENTS_SHA256 = (
+    "9f172397f3dbd5ea118c30cd735cf20769d369f5ae64ec3c97cf40ebe78b41d4"
+)
+DEFAULT_LOCK_NAME = SDK_2_4_0_LOCK_NAME
 
 
 class CompatibilityBootstrapTests(unittest.TestCase):
@@ -27,8 +33,8 @@ class CompatibilityBootstrapTests(unittest.TestCase):
         with patch.object(module, "run") as run:
             entry = module.select_manifest_entry(SDK_REVISION)
         run.assert_not_called()
-        self.assertEqual(REQUIREMENTS_SHA256, entry["requirements_sha256"])
-        self.assertEqual([LOCK_NAME], entry["runtime_locks"])
+        self.assertEqual(DEFAULT_REQUIREMENTS_SHA256, entry["requirements_sha256"])
+        self.assertEqual([DEFAULT_LOCK_NAME], entry["runtime_locks"])
 
     def test_unsupported_yaml_features_fail_closed(self) -> None:
         with self.assertRaises(module.ProvisioningError):
@@ -72,7 +78,7 @@ class RuntimeLockTests(unittest.TestCase):
         entry = module.select_manifest_entry(SDK_REVISION)
         with patch.object(module, "runtime_platform", return_value=LOCK_NAME[:-4]):
             lock = module.select_runtime_lock(entry)
-        self.assertEqual(LOCK_NAME, lock.name)
+        self.assertEqual(DEFAULT_LOCK_NAME, lock.name)
 
     def test_unbound_platform_fails_closed(self) -> None:
         entry = module.select_manifest_entry(SDK_REVISION)
