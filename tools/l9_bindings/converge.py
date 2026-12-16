@@ -69,6 +69,8 @@ from .remote import (
 CONVERGED = "converged"
 DRIFTED = "drifted"
 PROPOSED = "proposed"
+#: The engine merged its own open proposal: the binding is converged on main.
+MERGED = "merged"
 BLOCKED = "blocked"
 DELEGATED = "delegated"
 REQUESTED = "requested"
@@ -586,7 +588,96 @@ def _request(
         raise writer.ApplyError(f"{method} {url} failed: {error.reason}") from error
 
 
-def _body(verdict: Verdict, before: dict[str, str], after: dict[str, str]) -> str:
+def _core_ref_consistency(verdicts: list[Verdict]) -> list[Verdict]:
+    """MC-A545 (b): a consumer's core-ref pins move together, to one revision.
+
+    With more than one core-ref binding, a move that would leave the
+    consumer's Core pins split or unequal is refused (every drifted core-ref
+    binding is blocked, so nothing is proposed): when a sibling is blocked or
+    held out of proposing (``auto_pr: false``), or when the bindings target
+    different revisions. Grouping (``_core_ref_groups``) already puts every
+    drifted binding with one target in a single proposal.
+    """
+    refs = [p for p, v in enumerate(verdicts) if v.binding.klass == model.CORE_REF]
+    drifted = [p for p in refs if verdicts[p].state == DRIFTED]
+    if len(refs) < 2 or not drifted:
+        return verdicts
+    blocked = [verdicts[p].binding.id for p in refs if verdicts[p].state == BLOCKED]
+    held = [p for p in drifted if not verdicts[p].binding.policy.auto_pr]
+    targets = sorted(
+        {
+            verdicts[p].identity.commit  # type: ignore[union-attr]
+            for p in refs
+            if verdicts[p].state in (DRIFTED, CONVERGED) and verdicts[p].identity
+        }
+    )
+    reason = None
+    if blocked:
+        reason = (
+            f"core-ref pins move together or not at all: {', '.join(blocked)} is "
+            "blocked, so this move would split the consumer's Core pins"
+        )
+    elif held and len(held) != len(drifted):
+        reason = (
+            "core-ref pins move together or not at all: "
+            f"{', '.join(verdicts[p].binding.id for p in held)} opens no proposal "
+            "(auto_pr: false), so this move would split the consumer's Core pins"
+        )
+    elif len(targets) > 1:
+        reason = (
+            "core-ref bindings target unequal Core revisions "
+            f"({', '.join(t[:12] for t in targets)}); unequal pins are refused"
+        )
+    if reason is None:
+        return verdicts
+    out = list(verdicts)
+    for p in drifted:
+        v = out[p]
+        out[p] = Verdict(
+            v.binding,
+            BLOCKED,
+            reason,
+            current=v.current,
+            target=v.target,
+            head=v.head,
+            identity=v.identity,
+        )
+    return out
+
+
+def _core_ref_proof(
+    workspace: pathlib.Path, core_refs: Sequence[Binding], revision: str
+) -> list[str]:
+    """Every Core pin of every core-ref binding equals ``revision``; else raise.
+
+    Returns the proof lines for the pull request body.
+    """
+    lines = [f"Consistency proof: every Core pin equals `{revision}`."]
+    unequal: list[str] = []
+    for binding in core_refs:
+        try:
+            found = core_ref.pins(workspace, binding)
+        except core_ref.CoreRefError as error:
+            raise writer.ApplyError(str(error)) from error
+        for number, surface, value in found:
+            lines.append(f"- `{binding.file}:{number}` {surface} `{value}`")
+            if value != revision:
+                unequal.append(f"{binding.file}:{number} pins {value}")
+    if unequal:
+        raise writer.ApplyError(
+            "core-ref pins would be unequal after this move ("
+            + "; ".join(unequal)
+            + "); unequal pins are refused"
+        )
+    return lines
+
+
+def _body(
+    verdict: Verdict,
+    before: dict[str, str],
+    after: dict[str, str],
+    proof: Sequence[str] = (),
+) -> str:
     binding = verdict.binding
     identity = verdict.identity
     assert identity is not None and verdict.head is not None
@@ -610,6 +701,8 @@ def _body(verdict: Verdict, before: dict[str, str], after: dict[str, str]) -> st
     ]
     if binding.proof:
         lines.append(f"- Proof: `{binding.proof}` must be green before merge")
+    if proof:
+        lines += ["", *proof]
     if identity.files:
         lines += ["", "```text"]
         lines += [
@@ -799,15 +892,192 @@ def _pr(
     return created
 
 
-def _auto_merge(repository: str, token: str, node_id: str) -> None:
-    query = (
-        "mutation($id:ID!){enablePullRequestAutoMerge("
-        "input:{pullRequestId:$id,mergeMethod:SQUASH})"
-        "{pullRequest{number}}}"
+#: Check-run conclusions that count as green for a required check.
+_GREEN = frozenset({"success"})
+
+
+@dataclass(frozen=True)
+class Readiness:
+    """Whether the engine may merge its open proposal now, and why (not)."""
+
+    ready: bool
+    reason: str
+    head: str | None = None
+    behind: bool = False
+
+
+def _required_contexts(repository: str, token: str, base: str) -> list[str]:
+    """The status-check contexts the base branch's rules require."""
+    _, rules = _request("GET", f"{API}/repos/{repository}/rules/branches/{base}", token)
+    contexts: list[str] = []
+    listed: list[Any] = rules if isinstance(rules, list) else []
+    for rule in listed:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        parameters = rule.get("parameters") or {}
+        for check in parameters.get("required_status_checks") or []:
+            context = check.get("context") if isinstance(check, dict) else None
+            if isinstance(context, str) and context and context not in contexts:
+                contexts.append(context)
+    return contexts
+
+
+def _green_contexts(repository: str, token: str, sha: str) -> dict[str, bool]:
+    """Context name -> green, from the head's check runs and commit statuses.
+
+    The newest check run of a name decides it; a name seen only pending, or
+    red in its newest run, is not green.
+    """
+    seen: dict[str, tuple[str, bool]] = {}
+    page = 1
+    while True:
+        _, listing = _request(
+            "GET",
+            f"{API}/repos/{repository}/commits/{sha}/check-runs"
+            f"?per_page=100&page={page}",
+            token,
+        )
+        runs = listing.get("check_runs", []) if isinstance(listing, dict) else []
+        for run in runs:
+            name = run.get("name")
+            if not isinstance(name, str):
+                continue
+            started = str(run.get("started_at") or "")
+            green = run.get("status") == "completed" and run.get("conclusion") in _GREEN
+            if name not in seen or started >= seen[name][0]:
+                seen[name] = (started, green)
+        if len(runs) < 100:
+            break
+        page += 1
+    _, status = _request("GET", f"{API}/repos/{repository}/commits/{sha}/status", token)
+    for entry in status.get("statuses", []) if isinstance(status, dict) else []:
+        context = entry.get("context")
+        if isinstance(context, str) and context not in seen:
+            seen[context] = ("", entry.get("state") == "success")
+    return {name: green for name, (_, green) in seen.items()}
+
+
+def _proof_green(repository: str, token: str, sha: str, proof: str) -> bool:
+    """Whether the proof workflow ``proof`` ran green on ``sha``."""
+    if not proof.startswith(".github/workflows/"):
+        return False
+    _, listing = _request(
+        "GET",
+        f"{API}/repos/{repository}/actions/runs?head_sha={sha}&per_page=100",
+        token,
     )
+    runs = listing.get("workflow_runs", []) if isinstance(listing, dict) else []
+    mine = [run for run in runs if run.get("path") == proof]
+    if not mine:
+        return False
+    newest = max(mine, key=lambda run: str(run.get("created_at") or ""))
+    return newest.get("status") == "completed" and newest.get("conclusion") in _GREEN
+
+
+def _merge_ready(
+    repository: str, token: str, number: int, members: Sequence[Binding]
+) -> Readiness:
+    """The mechanical gate that replaces review of a binding bump (MC-A545).
+
+    Founder ruling 2026-12-16, verbatim: "Repo specific: false / Org wide: true
+    / Reduce friction: true / Close autonomous dependency updating loop: true".
+    The engine merges its own proposal only when ALL hold:
+
+    * the repository is not held (Cursor-Governance and .github merges are the
+      Founder's: the proposal stops at green and waits);
+    * every member binding auto-merges (none opted out) and none is a contract;
+    * the pull request is open, not a draft, and current with its base;
+    * the base branch requires at least one status check, and every required
+      check is green on the LIVE head (the head this call reads);
+    * every member that requires a proof has its proof workflow green there.
+    """
+    if repository.lower() in model.HELD_REPOSITORIES:
+        return Readiness(
+            False,
+            f"{repository} is held: its merges are reserved to the Founder, so "
+            "the proposal stops at green and waits",
+        )
+    for binding in members:
+        if binding.klass == "contract" or not binding.policy.auto_merge:
+            return Readiness(False, f"{binding.id} does not auto-merge")
+    _, pull = _request("GET", f"{API}/repos/{repository}/pulls/{number}", token)
+    if pull.get("state") != "open" or pull.get("draft"):
+        return Readiness(False, f"#{number} is not an open, ready pull request")
+    head = (pull.get("head") or {}).get("sha")
+    base = (pull.get("base") or {}).get("ref")
+    if not isinstance(head, str) or not isinstance(base, str):
+        return Readiness(False, f"#{number} names no head or base")
+    _, compare = _request(
+        "GET", f"{API}/repos/{repository}/compare/{base}...{head}", token
+    )
+    if not isinstance(compare.get("behind_by"), int) or compare["behind_by"] > 0:
+        return Readiness(
+            False, f"#{number} is behind {base}; it merges once current", head, True
+        )
+    required = _required_contexts(repository, token, base)
+    if not required:
+        return Readiness(
+            False,
+            f"{base} requires no status check, so nothing proves #{number} green",
+            head,
+        )
+    green = _green_contexts(repository, token, head)
+    waiting = [context for context in required if not green.get(context)]
+    if waiting:
+        return Readiness(
+            False,
+            f"required check(s) not green on {head[:12]}: {', '.join(waiting)}",
+            head,
+        )
+    for binding in members:
+        if binding.policy.requires_proof and not _proof_green(
+            repository, token, head, str(binding.proof or "")
+        ):
+            return Readiness(
+                False, f"{binding.id}'s proof {binding.proof} is not green", head
+            )
+    return Readiness(True, f"every required check is green on {head[:12]}", head)
+
+
+def _merge(repository: str, token: str, number: int, head: str) -> None:
+    """Merge ``number`` at exactly ``head``; GitHub refuses if the head moved."""
     _request(
-        "POST", f"{API}/graphql", token, {"query": query, "variables": {"id": node_id}}
+        "PUT",
+        f"{API}/repos/{repository}/pulls/{number}/merge",
+        token,
+        {"sha": head, "merge_method": "squash"},
     )
+
+
+def _update_branch(repository: str, token: str, number: int, head: str) -> None:
+    """Bring a behind proposal current with its base (a merge, never a rebase)."""
+    _request(
+        "PUT",
+        f"{API}/repos/{repository}/pulls/{number}/update-branch",
+        token,
+        {"expected_head_sha": head},
+    )
+
+
+def _settle(
+    repository: str, token: str, number: int, members: Sequence[Binding]
+) -> tuple[bool, str]:
+    """Merge an open proposal that passes the gate; otherwise say why it waits."""
+    try:
+        readiness = _merge_ready(repository, token, number, members)
+        if readiness.ready:
+            assert readiness.head is not None
+            _merge(repository, token, number, readiness.head)
+            return (
+                True,
+                f"merged #{number} at {readiness.head[:12]} ({readiness.reason})",
+            )
+        if readiness.behind and readiness.head is not None:
+            _update_branch(repository, token, number, readiness.head)
+            return False, f"updated #{number} with its base; {readiness.reason}"
+        return False, readiness.reason
+    except writer.ApplyError as error:
+        return False, f"#{number} not merged: {error}"
 
 
 def _optional(url: str, token: str) -> tuple[int, dict | list]:
@@ -962,6 +1232,7 @@ def converge(
             event.select(bindings) if event is not None else bindings.bindings
         )
     ]
+    verdicts = _core_ref_consistency(verdicts)
     if dry_run:
         return verdicts
     if dispatch:
@@ -1062,13 +1333,23 @@ def converge(
             if tip is not None:
                 pull = _open_pull(bindings.consumer, token, branch)
                 if pull is not None:
-                    _mirror(
-                        verdicts,
-                        [position, *riders],
-                        PROPOSED,
+                    detail = (
                         f"#{pull.get('number')} already proposes "
-                        f"{verdict.identity.version} on {branch}; nothing written",
+                        f"{verdict.identity.version} on {branch}; nothing written"
                     )
+                    state = PROPOSED
+                    merging = [verdicts[p].binding for p in (position, *riders)]
+                    if isinstance(pull.get("number"), int) and all(
+                        member.policy.auto_merge for member in merging
+                    ):
+                        # MC-A545: the open proposal is the one to merge, once
+                        # the mechanical gate holds on its live head.
+                        merged, why = _settle(
+                            bindings.consumer, token, pull["number"], merging
+                        )
+                        state = MERGED if merged else PROPOSED
+                        detail = why if merged else f"{detail}; {why}"
+                    _mirror(verdicts, [position, *riders], state, detail)
                     continue
                 _mirror(
                     verdicts,
@@ -1099,6 +1380,7 @@ def converge(
             _git(workspace, "clean", "-d", "--force", "--quiet")
             before: dict[str, str] = {}
             after: dict[str, str] = {}
+            proof: list[str] = []
             details: list[str] = []
             if binding.refresh is not None:
                 # A library binding, or a contract with coupled carriers. The
@@ -1172,6 +1454,13 @@ def converge(
                     )
                     allowed.add(str(member.binding.file))
                 _only_changed(workspace, binding, allowed)
+                # MC-A545 (b): on the tree this proposal holds, every core-ref
+                # pin of the consumer equals the target, or nothing is proposed.
+                proof = _core_ref_proof(
+                    workspace,
+                    [v.binding for v in verdicts if v.binding.klass == model.CORE_REF],
+                    verdict.identity.commit,
+                )
             if binding.klass == model.WORKFLOW_ENV:
                 # Every declared key moves in this one commit; the targets are
                 # located and checked again on the tree this branch holds.
@@ -1223,19 +1512,23 @@ def converge(
                 branch,
                 _BASE,
                 f"chore(binding): {label} -> {verdict.identity.version}",
-                _body(verdict, before, after),
+                _body(verdict, before, after, proof),
             )
-            if (
-                binding.policy.auto_merge
-                and binding.klass not in (model.CORE_REF, model.WORKFLOW_ENV)
-                and isinstance(pull.get("node_id"), str)
-            ):
-                _auto_merge(bindings.consumer, token, pull["node_id"])
+            armed = (
+                all(verdicts[p].binding.policy.auto_merge for p in (position, *riders))
+                and bindings.consumer.lower() not in model.HELD_REPOSITORIES
+            )
             verdicts[position] = Verdict(
                 binding,
                 PROPOSED,
                 f"opened #{pull.get('number')} for {verdict.identity.version}"
-                + (" (auto-merge enabled)" if binding.policy.auto_merge else ""),
+                + (
+                    " (auto-merge armed: the engine merges it once every "
+                    "required check is green on its live head and it is "
+                    "current with its base)"
+                    if armed
+                    else ""
+                ),
                 current=verdict.current,
                 target=verdict.target,
                 head=verdict.head,
@@ -1357,6 +1650,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             for b in selected
         ]
+        verdicts = _core_ref_consistency(verdicts)
     else:
         if not token:
             print("bindings: converge needs a token", file=sys.stderr)

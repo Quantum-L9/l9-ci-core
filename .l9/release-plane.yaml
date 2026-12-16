@@ -137,7 +137,16 @@ core_release:
           - .github/actions/container-release
     safeguards:
       - human_reviewed_core_pin_file_change_before_retag
-      - reviewed_consumer_change_before_use
+      # MC-A545, Founder ruling 2026-12-16, verbatim: "Repo specific: false / Org
+      # wide: true / Reduce friction: true / Close autonomous dependency updating
+      # loop: true". Replaces reviewed_consumer_change_before_use: a consumer's
+      # Core pin change (core-ref) is used once the engine's mechanical gate holds
+      # (tools/l9_bindings/converge.py _merge_ready): every required check green on
+      # the live head, current with its base, all of the consumer's core-ref pins
+      # equal and moved in one pull request, never in Quantum-L9/Cursor-Governance
+      # or Quantum-L9/.github (merges reserved to the Founder), and a binding may
+      # opt out with an explicit auto_merge: false.
+      - mechanically_gated_consumer_change_before_use
       - source_revision_and_image_digest_are_release_evidence
       - never_organization_required_workflow
       - never_exact_core_release_alias
@@ -232,7 +241,8 @@ consumer_release_engine:
   # pins, together with their paired core-ref literals, to the revision Core
   # main qualified; it never moves any other line. Core still selects the
   # revision (production.consumer.core_revision_selection_allowed stays false),
-  # proposals are never auto-merged, and the release runner stays
+  # proposals auto-merge only through the engine's MC-A545 gate (green required
+  # checks on the live head, current with its base), and the release runner stays
   # dispatch-only (only its pin moves). Read by tools/l9_bindings/core_ref.py.
   engine_callers:
     - repository: Quantum-L9/l9-repo-template
@@ -247,7 +257,8 @@ consumer_release_engine:
     # pins settings-runner.yml by full SHA with an equal core-ref literal
     # (l9-repo-template 262893c4 settings-apply.yml:55 and :57, e0b464aa). The
     # same rule as the two callers above: only this pin and its paired
-    # core-ref move, to the revision Core qualified, never auto-merged.
+    # core-ref move, to the revision Core qualified, merged only through the
+    # engine's MC-A545 gate.
     - repository: Quantum-L9/l9-repo-template
       workflow: .github/workflows/settings-apply.yml
       permitted_surfaces:

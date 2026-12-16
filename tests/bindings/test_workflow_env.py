@@ -150,7 +150,9 @@ RELEASES = {
 
 
 class ModelTests(unittest.TestCase):
-    def test_a_workflow_env_binding_parses_and_is_never_auto_merged(self) -> None:
+    def test_a_workflow_env_binding_parses_and_auto_merges_by_default(self) -> None:
+        # MC-A545: a workflow-env proposal auto-merges unless the binding opts
+        # out; the merge itself is gated in converge._merge_ready.
         binding = parse(BINDING)
         self.assertEqual(model.WORKFLOW_ENV, binding.klass)
         self.assertEqual(model.FORM_COMMIT, binding.form)
@@ -162,7 +164,9 @@ class ModelTests(unittest.TestCase):
             binding.env,
         )
         self.assertTrue(binding.policy.auto_pr)
-        self.assertFalse(binding.policy.auto_merge)
+        self.assertTrue(binding.policy.auto_merge)
+        opted_out = parse({**BINDING, "policy": {"auto_merge": False}})
+        self.assertFalse(opted_out.policy.auto_merge)
         self.assertIsNone(parse(TAG_BINDING).env[0].job)
 
     def test_a_core_workflow_env_binding_follows_the_qualified_revision(self) -> None:
@@ -185,7 +189,6 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(model.DEPLOYED_READINESS, parse(followed).version_source.kind)
 
     REFUSALS: dict[str, dict] = {
-        "auto_merge": {**BINDING, "policy": {"auto_merge": True}},
         "requires_proof": {**BINDING, "policy": {"requires_proof": True}},
         "no env": {k: v for k, v in BINDING.items() if k != "env"},
         "empty env": {**BINDING, "env": []},
@@ -644,7 +647,7 @@ class ConvergeTests(unittest.TestCase):
             return verdict
 
         pull = mock.Mock(return_value={"number": 7, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(converge, "evaluate", side_effect=evaluate),
             mock.patch.object(
@@ -655,7 +658,7 @@ class ConvergeTests(unittest.TestCase):
             ),
             mock.patch.object(workflow_env, "releases", return_value=RELEASES),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=dry_run
@@ -696,7 +699,9 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(self.BRANCH, pull.call_args.args[2])
         body = pull.call_args.args[5]
         self.assertIn(NEW, body)
-        self.assertIn("auto_merge=false", body)
+        # MC-A545: armed by default, never merged at open (checks are pending).
+        self.assertIn("auto_merge=true", body)
+        self.assertIn("auto-merge armed", verdicts[0].detail)
         merge.assert_not_called()
 
     def test_a_converged_binding_writes_nothing(self) -> None:
@@ -721,7 +726,10 @@ class ConvergeTests(unittest.TestCase):
         self.assertIn("nothing written", verdicts[0].detail)
         self.assertEqual(first, self.origin_branch())
         pull.assert_not_called()
-        merge.assert_not_called()
+        # MC-A545: the open proposal is offered to the merge gate, which here
+        # finds it not yet green; nothing is written either way.
+        merge.assert_called_once()
+        self.assertEqual(7, merge.call_args.args[2])
 
     def test_a_target_that_reached_main_mid_run_proposes_nothing(self) -> None:
         self.start(OLD)

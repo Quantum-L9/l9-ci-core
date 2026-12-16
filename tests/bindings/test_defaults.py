@@ -124,7 +124,7 @@ class PolicyTests(unittest.TestCase):
 
 
 class CoreRefDerivationTests(unittest.TestCase):
-    def test_a_listed_workflow_derives_one_never_auto_merged_core_ref(self) -> None:
+    def test_a_listed_workflow_derives_one_default_auto_merged_core_ref(self) -> None:
         work = workspace({RELEASE: "jobs: {}\n"})
         bindings = defaults.resolve(STATE, work)
         assert bindings is not None
@@ -135,7 +135,7 @@ class CoreRefDerivationTests(unittest.TestCase):
         self.assertEqual(RELEASE, binding.file)
         self.assertEqual(model.CORE_REPOSITORY, binding.producer)
         self.assertEqual("v2", binding.channel)
-        self.assertIs(False, binding.policy.auto_merge)
+        self.assertIs(True, binding.policy.auto_merge)  # MC-A545 default
         assert binding.version_source is not None
         self.assertEqual(model.CORE_QUALIFIED, binding.version_source.kind)
 
@@ -161,7 +161,7 @@ class CoreRefDerivationTests(unittest.TestCase):
             [binding.id for binding in bindings.bindings],
         )
 
-    def test_the_settings_caller_derives_a_never_auto_merged_core_ref(self) -> None:
+    def test_the_settings_caller_derives_a_default_auto_merged_core_ref(self) -> None:
         # MC-A487: settings-apply.yml is the template's third engine caller.
         work = workspace(
             {
@@ -177,7 +177,7 @@ class CoreRefDerivationTests(unittest.TestCase):
             [binding.id for binding in bindings.bindings],
         )
         self.assertEqual(
-            [False, False, False],
+            [True, True, True],  # MC-A545 default
             [binding.policy.auto_merge for binding in bindings.bindings],
         )
 
@@ -198,7 +198,7 @@ class CoreRefDerivationTests(unittest.TestCase):
                     ("core-l9-release", RELEASE), (binding.id, binding.file)
                 )
                 self.assertEqual(model.CORE_REF, binding.klass)
-                self.assertIs(False, binding.policy.auto_merge)
+                self.assertIs(True, binding.policy.auto_merge)  # MC-A545 default
                 assert binding.version_source is not None
                 self.assertEqual(model.CORE_QUALIFIED, binding.version_source.kind)
 
@@ -219,7 +219,7 @@ class LibraryDerivationTests(unittest.TestCase):
                 self.assertEqual(expected, derived)
                 self.assertEqual("library", binding.klass)
                 self.assertEqual("uv.lock", binding.lock)
-                self.assertIs(False, binding.policy.auto_merge)
+                self.assertIs(True, binding.policy.auto_merge)  # MC-A545 default
 
     def test_a_lock_without_the_package_or_no_lock_derives_nothing(self) -> None:
         for files in ({"uv.lock": UNRELATED_LOCK}, {}):
@@ -535,11 +535,11 @@ class DerivedConvergeTests(unittest.TestCase):
         self.assertEqual(["core-l9-release"], [b.id for b in bindings.bindings])
         answer = mock.Mock(return_value=core_ref.Qualified(QUALIFIED, MAIN))
         pull = mock.Mock(return_value={"number": 137, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(core_ref, "qualified_revision", answer),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(bindings, self.work, "token", dry_run=False)
         return verdicts, pull, merge
@@ -585,7 +585,10 @@ class DerivedConvergeTests(unittest.TestCase):
         self.assertIn("nothing written", verdicts[0].detail)
         self.assertEqual(first, self.origin_branch())
         pull.assert_not_called()
-        merge.assert_not_called()
+        # MC-A545: a derived core-ref binding takes the default and its open
+        # proposal is offered to the merge gate (not yet green here).
+        merge.assert_called_once()
+        self.assertEqual(137, merge.call_args.args[2])
 
 
 if __name__ == "__main__":

@@ -43,6 +43,14 @@ _WORKFLOW_FILE = re.compile(r"^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$")
 # The one producer a core-ref binding may name: it pins Core's own reusable
 # workflows and actions in a consumer workflow (tools/l9_bindings/core_ref.py).
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
+#: Classes whose proposal auto-merges unless the binding opts out (MC-A545).
+#: A contract never does: its pin carries prose invariants a field rewrite
+#: cannot regenerate. A deployed binding opens no pull request.
+AUTO_MERGE_DEFAULT_CLASSES = frozenset({"library", "core-ref", "workflow-env"})
+#: Repositories whose engine proposals are never merged by the engine, whatever
+#: the binding says: their merges are reserved to the Founder (MC-A545). A
+#: proposal there stops at green and waits (converge.py _merge_ready).
+HELD_REPOSITORIES = frozenset({"quantum-l9/cursor-governance", "quantum-l9/.github"})
 FIELD_NAMES = ("version", "revision", "digest", "revision_note")
 
 _TOP_KEYS = {"schema", "consumer", "bindings", "defaults"}
@@ -300,7 +308,17 @@ def _policy(raw: object, klass: str, where: str) -> Policy:
     if unknown:
         raise _fail(where, f"names unknown key(s) {unknown}")
     auto_pr = _boolean(raw.get("auto_pr", klass != "deployed"), f"{where}.auto_pr")
-    auto_merge = _boolean(raw.get("auto_merge", False), f"{where}.auto_merge")
+    # MC-A545, Founder ruling 2026-12-16 (verbatim: "Repo specific: false / Org
+    # wide: true / Reduce friction: true / Close autonomous dependency updating
+    # loop: true"): every class that opens a pull request auto-merges by
+    # default; a binding opts out with an explicit `auto_merge: false`. The
+    # merge itself is gated mechanically in converge.py (_merge_ready): green
+    # required checks on the live head, current with its base, the proof when
+    # required, equal core-ref pins, and never in a held repository.
+    auto_merge = _boolean(
+        raw.get("auto_merge", auto_pr and klass in AUTO_MERGE_DEFAULT_CLASSES),
+        f"{where}.auto_merge",
+    )
     requires_proof = _boolean(
         raw.get("requires_proof", klass == "contract"), f"{where}.requires_proof"
     )
@@ -314,19 +332,6 @@ def _policy(raw: object, klass: str, where: str) -> Policy:
         )
     if klass == "deployed" and auto_pr:
         raise _fail(where, "a deployed binding has no pull request; it dispatches")
-    if klass == CORE_REF and auto_merge:
-        raise _fail(
-            where,
-            "a core-ref binding is never auto-merged: a Core pin change is "
-            "reviewed before use (release-plane safeguard "
-            "reviewed_consumer_change_before_use)",
-        )
-    if klass == WORKFLOW_ENV and auto_merge:
-        raise _fail(
-            where,
-            "a workflow-env binding is never auto-merged: the pin selects the "
-            "code a workflow checks out and runs, so its move is reviewed",
-        )
     if klass == WORKFLOW_ENV and requires_proof:
         raise _fail(where, "a workflow-env binding names no proof workflow")
     return Policy(auto_pr=auto_pr, auto_merge=auto_merge, requires_proof=requires_proof)
