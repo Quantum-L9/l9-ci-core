@@ -78,7 +78,7 @@ inputs:
       at most 90 days ahead; an expired or malformed entry fails the scan. A
       missing file means no ignores.
     required: false
-    default: .l9/image-scan-ignore.json
+    default: .l9/image-scan-ignore.yaml
 outputs:
   image-digest:
     value: ${{ steps.build.outputs.image-digest }}
@@ -215,7 +215,17 @@ runs:
         name="l9-image-scan-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
         echo "artifact-name=${name//[^A-Za-z0-9._-]/-}" >> "$GITHUB_OUTPUT"
         mkdir -p "$SCAN_DIR/evidence" "$SCAN_DIR/cache"
-        python3 "$GITHUB_ACTION_PATH/image_scan.py" ignores \
+        py=python3
+        if [ -e "$L9_IGNORE_FILE" ]; then
+          # PyYAML at Core's own pin (requirements-ci.txt), in a virtual
+          # environment of its own: nothing ambient on the runner is imported.
+          pin="$(grep -E '^PyYAML==[0-9][0-9A-Za-z.]*$' "${GITHUB_ACTION_PATH}/../../../requirements-ci.txt")"
+          python3 -m venv "$SCAN_DIR/venv"
+          "$SCAN_DIR/venv/bin/python" -m pip install --quiet --disable-pip-version-check \
+            --only-binary :all: "$pin"
+          py="$SCAN_DIR/venv/bin/python"
+        fi
+        "$py" "$GITHUB_ACTION_PATH/image_scan.py" ignores \
           --file "$L9_IGNORE_FILE" --out "$SCAN_DIR/grype.yaml"
         grype=(
           docker run --rm --network none

@@ -41,30 +41,27 @@ that holds that permission may upload `grype.sarif` itself.
 | Input | Default | Meaning |
 |---|---|---|
 | `vulnerability-fail-on` | `none` | `none` reports and never fails. `critical` fails on any Critical finding that has a fix available. Any other value fails the run. |
-| `vulnerability-ignore-file` | `.l9/image-scan-ignore.json` | Consumer-owned ignore file. Absent means no ignores. |
+| `vulnerability-ignore-file` | `.l9/image-scan-ignore.yaml` | Consumer-owned ignore file. Absent means no ignores. |
 
 Findings with no fix available are counted but never gated: the consumer can do
 nothing to clear them.
 
 ## Ignore file
 
-```json
-{
-  "schema": "l9.image-scan-ignore/v1",
-  "ignores": [
-    {
-      "id": "CVE-2026-5450",
-      "package": "libc6",
-      "reason": "no fixed glibc in the Debian 12 base yet; tracked in <issue>",
-      "expires": "2027-01-31"
-    }
-  ]
-}
+```yaml
+schema: l9.image-scan-ignore/v1
+ignores:
+  - id: CVE-2026-5450
+    package: libc6
+    reason: no fixed glibc in the Debian 12 base yet; tracked in <issue>
+    expires: 2027-01-31
 ```
 
 Every entry has exactly these four non-empty fields. The `id` is a CVE or GHSA
-id, and `expires` is a date no earlier than today and no more than 90 days
-ahead. An expired, malformed, duplicate or over-long entry fails the scan
+id, and `expires` is a date (`YYYY-MM-DD`, quoted or not; a timestamp is
+rejected) no earlier than today and no more than 90 days ahead. When the file
+exists, the action reads it with PyYAML at Core's pin (`requirements-ci.txt`)
+in a virtual environment of its own. An expired, malformed, duplicate or over-long entry fails the scan
 instead of being dropped: dropping it silently would turn an ignore into a
 surprise block, and keeping it would make it a permanent waiver. Ignored
 matches are counted in the summary.

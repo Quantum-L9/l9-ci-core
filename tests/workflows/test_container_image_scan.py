@@ -142,6 +142,40 @@ class IgnoreFileTests(unittest.TestCase):
                 2, len(scan.load_ignores(_ignore_file(Path(d), edge), TODAY))
             )
 
+    def test_yaml_file_with_unquoted_date(self) -> None:
+        text = (
+            "schema: l9.image-scan-ignore/v1\n"
+            "ignores:\n"
+            "  - id: CVE-2026-5450\n"
+            "    package: libc6\n"
+            "    reason: no fixed glibc in the Debian 12 base yet\n"
+            "    expires: {expires}\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "image-scan-ignore.yaml"
+            path.write_text(text.format(expires="2027-01-31"), encoding="utf-8")
+            ignores = scan.load_ignores(path, TODAY)
+            self.assertEqual("2027-01-31", ignores[0]["expires"])
+            for expires, message in (
+                ("2026-12-01", "expired"),
+                ("2027-01-31T00:00:00Z", "non-empty string"),
+            ):
+                with self.subTest(expires=expires):
+                    path.write_text(text.format(expires=expires), encoding="utf-8")
+                    with self.assertRaisesRegex(scan.ScanError, message):
+                        scan.load_ignores(path, TODAY)
+            path.write_text("ignores: [unclosed\n", encoding="utf-8")
+            with self.assertRaisesRegex(scan.ScanError, "unreadable YAML"):
+                scan.load_ignores(path, TODAY)
+
+    def test_action_reads_yaml_with_cores_pyyaml_pin(self) -> None:
+        run = _step("scan")["run"]
+        self.assertIn("^PyYAML==", run)
+        self.assertIn("requirements-ci.txt", run)
+        self.assertIn('python3 -m venv "$SCAN_DIR/venv"', run)
+        pins = (ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
+        self.assertRegex(pins, r"(?m)^PyYAML==[0-9][0-9A-Za-z.]*$")
+
     def test_malformed_files_fail_closed(self) -> None:
         bad_entry = {k: v for k, v in _entry().items() if k != "reason"}
         cases = {
@@ -376,7 +410,7 @@ class ActionWiringTests(unittest.TestCase):
         self.assertEqual("none", inputs["vulnerability-fail-on"]["default"])
         self.assertFalse(inputs["vulnerability-fail-on"]["required"])
         self.assertEqual(
-            ".l9/image-scan-ignore.json", inputs["vulnerability-ignore-file"]["default"]
+            ".l9/image-scan-ignore.yaml", inputs["vulnerability-ignore-file"]["default"]
         )
 
     def test_threshold_guard_accepts_only_two_values(self) -> None:
