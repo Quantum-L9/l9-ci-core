@@ -69,22 +69,6 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
 
 A merged proposal is reported as `merged`.
 
-**Settle one proposal (`settle --pr N`, CI-CONVERGENCE N).** The gate also
-runs alone, for one consumer and one pull request, with no planning and no
-proposals: `python3 -m tools.l9_bindings --workspace <consumer checkout>
---consumer <owner/name> --token <token> settle --pr <n>`. It accepts only the
-shape `converge` gives a proposal: a head branch in the consumer itself (never
-a fork) named `l9/binding/<id>/<version>` or `l9/binding/core-ref/<version>`,
-targeting `main`, opened by a bot. Its members are read from the consumer's own
-declaration on its default branch (a core-ref proposal's members are the
-core-ref bindings whose files it changes), so a pull request cannot opt itself
-in. Anything else is `ignored` and untouched. A proposal is then put through
-exactly the gate above (`_settle`): `merged`, or `proposed` with what it waits
-on (a behind one is brought current). It exists so a proposal can merge when
-its CI completes rather than at the next scheduled run; the schedule stays the
-recovery path. Exit codes as below: `0` merged or ignored, `3` still waiting,
-`2` unreadable.
-
 A later run against the same drift finds that branch on `origin` first. When
 its pull request is still open (held for review, or waiting on a gate), the
 binding is `proposed` with "already proposes" and nothing is written: no
@@ -364,6 +348,23 @@ consumer, and each consumer's job writes the event to a file and runs
 `converge --event` with that file as standard input, so only bindings that
 follow the deployed repository move. A duplicate delivery finds the proposal
 the first one opened and writes nothing (see the rerun rule above).
+
+## Settle one proposal: `settle --pr N`
+
+The [auto-merge gate](#auto-merge-mc-a545) also runs alone, for one consumer
+and one pull request, with no planning and no proposals (CI-CONVERGENCE N):
+`python3 -m tools.l9_bindings --workspace <consumer checkout> --consumer
+<owner/name> --token <token> settle --pr <n>`. It accepts only the shape
+`converge` gives a proposal: a head branch in the consumer itself (never a
+fork) named `l9/binding/<id>/<version>` or `l9/binding/core-ref/<version>`,
+targeting `main`, opened by a bot. Its members are read from the consumer's
+own declaration on its default branch (a core-ref proposal's members are the
+core-ref bindings whose files it changes), so a pull request cannot opt itself
+in. Anything else is `ignored` and untouched. A proposal is then put through
+exactly the gate (`_settle`): `merged`, or `proposed` with what it waits on (a
+behind one is brought current). It exists so a proposal can merge when its CI
+completes rather than at the next scheduled run; the schedule stays the
+recovery path.
 
 ## Exit codes
 
