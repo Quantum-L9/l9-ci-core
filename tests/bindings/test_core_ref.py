@@ -907,12 +907,11 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
                         encoding="utf-8",
                     )
                     binding = self.binding(consumer)
+                    surfaces = core_ref.narrowing(consumer, binding)
                     with self.assertRaisesRegex(
                         core_ref.CoreRefError, "not a permitted surface"
                     ):
-                        core_ref.edges(
-                            self.work, binding, core_ref.narrowing(consumer, binding)
-                        )
+                        core_ref.edges(self.work, binding, surfaces)
 
     def test_another_engine_workflow_is_refused(self) -> None:
         for consumer, workflow in (
@@ -922,8 +921,9 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
             (EIE, ".github/workflows/pr-pipeline.yml"),
         ):
             with self.subTest(consumer=consumer, workflow=workflow):
+                binding = self.binding(consumer, workflow)
                 with self.assertRaisesRegex(core_ref.CoreRefError, "only in"):
-                    core_ref.narrowing(consumer, self.binding(consumer, workflow))
+                    core_ref.narrowing(consumer, binding)
 
     def test_the_settings_caller_is_admitted_for_the_settings_runner_only(
         self,
