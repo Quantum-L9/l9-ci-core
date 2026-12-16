@@ -45,6 +45,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
@@ -1359,6 +1360,75 @@ def discover(org: str, token: str) -> list[str]:
     return found
 
 
+#: How often a bounded settle wait asks again (seconds).
+SETTLE_POLL_SECONDS = 30.0
+#: The longest settle wait accepted: inside the one-hour life of the App
+#: installation token the run minted before converging.
+MAX_SETTLE_WAIT = 2700.0
+
+
+def _settle_wait(text: str) -> float | None:
+    """``--settle-wait`` as seconds within 0..MAX_SETTLE_WAIT; else None."""
+    try:
+        seconds = float(text)
+    except ValueError:
+        return None
+    if not 0 <= seconds <= MAX_SETTLE_WAIT:
+        return None
+    return seconds
+
+
+#: The clock and sleep a settle wait uses (module-level so tests drive them).
+_clock = time.monotonic
+_sleep = time.sleep
+
+
+def _await_settle(
+    verdicts: list[Verdict],
+    waiting: list[tuple[list[int], int]],
+    bindings: Bindings,
+    token: str,
+    wait: float,
+) -> None:
+    """Settle this run's armed proposals once their CI completes (MC-A558).
+
+    A merge must not wait for the next scheduled run (CI-CONVERGENCE N), and no
+    CI-completion event reaches this identity without a new credential, so the
+    run that opened (or found) a proposal waits for it, bounded by ``wait``
+    seconds, asking the settle entry point (``settle``, the MC-A545/A557 gate)
+    every ``SETTLE_POLL_SECONDS``. A proposal that merges is ``merged``; one
+    the gate still refuses at the deadline (red, pending, behind, unreadable)
+    stays ``proposed`` for the next run, with the gate's last reason logged.
+    """
+    deadline = _clock() + wait
+    pending = list(waiting)
+    last: dict[int, str] = {}
+    while pending:
+        still: list[tuple[list[int], int]] = []
+        for positions, number in pending:
+            outcome = settle(bindings, token, number)
+            if outcome.state == MERGED:
+                _mirror(verdicts, positions, MERGED, outcome.detail)
+            elif outcome.state == IGNORED:
+                _mirror(verdicts, positions, PROPOSED, outcome.detail)
+            else:
+                last[number] = outcome.detail
+                still.append((positions, number))
+        pending = still
+        remaining = deadline - _clock()
+        if not pending or remaining <= 0:
+            break
+        _sleep(min(SETTLE_POLL_SECONDS, remaining))
+    for positions, number in pending:
+        _mirror(
+            verdicts,
+            positions,
+            PROPOSED,
+            f"#{number} not merged after waiting {wait:g}s for its CI: "
+            f"{last.get(number, 'no verdict')}; left for the next run",
+        )
+
+
 def converge(
     bindings: Bindings,
     workspace: pathlib.Path,
@@ -1369,13 +1439,19 @@ def converge(
     dispatch_token: str | None = None,
     deploy_repository: str = broker.DEPLOY_REPOSITORY,
     event: events.DeployedEvent | None = None,
+    settle_wait: float = 0.0,
 ) -> list[Verdict]:
     """Act on every binding, or, given an event, on exactly the ones it selects.
 
     An ``l9.deployed.v1`` event narrows the run to the bindings whose
     deployed-readiness source follows the deployed producer, and each of them
-    must find the event's version at its readiness endpoint.
+    must find the event's version at its readiness endpoint. With
+    ``settle_wait`` above zero, every armed proposal this run opened or found
+    unmerged is settled once its CI completes, within that many seconds
+    (``_await_settle``).
     """
+    waiting: list[tuple[list[int], int]] = []
+    armed_here = bindings.consumer.lower() not in model.HELD_REPOSITORIES
     verdicts = [
         evaluate(
             binding,
@@ -1505,6 +1581,8 @@ def converge(
                         )
                         state = MERGED if merged else PROPOSED
                         detail = why if merged else f"{detail}; {why}"
+                        if not merged and armed_here:
+                            waiting.append(([position, *riders], pull["number"]))
                     _mirror(verdicts, [position, *riders], state, detail)
                     continue
                 _mirror(
@@ -1716,8 +1794,12 @@ def converge(
                 f"opened #{pull.get('number')} for {verdict.identity.version} "
                 f"with {binding.id}",
             )
+            if armed and isinstance(pull.get("number"), int):
+                waiting.append(([position, *riders], pull["number"]))
         except (writer.ApplyError, locks.LockUnreadable) as error:
             _mirror(verdicts, [position, *riders], BLOCKED, str(error))
+    if settle_wait > 0 and waiting:
+        _await_settle(verdicts, waiting, bindings, token, settle_wait)
     return verdicts
 
 
@@ -1771,6 +1853,18 @@ def _parser() -> argparse.ArgumentParser:
         help=f"the repository that executes requests (default: {broker.DEPLOY_REPOSITORY})",
     )
     run.add_argument("--json", action="store_true")
+    run.add_argument(
+        "--settle-wait",
+        # Text, validated in main: the workflow passes "$SETTLE_WAIT", which
+        # tests/workflows/test_binding_converge_cli_args.py parses literally.
+        default="0",
+        metavar="SECONDS",
+        help=(
+            "after proposing, wait up to SECONDS for each armed proposal's CI "
+            "and merge it through the gate once it is clean (default 0: settle "
+            "only on a later run)"
+        ),
+    )
     settling = stages.add_parser(
         "settle",
         help=(
@@ -1861,6 +1955,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not token:
             print("bindings: converge needs a token", file=sys.stderr)
             return 2
+        settle_wait = _settle_wait(str(arguments.settle_wait))
+        if settle_wait is None:
+            print(
+                f"bindings: --settle-wait must be 0..{MAX_SETTLE_WAIT:g} seconds",
+                file=sys.stderr,
+            )
+            return 1
         verdicts = converge(
             bindings,
             arguments.workspace,
@@ -1870,6 +1971,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             dispatch_token=arguments.dispatch_token,
             deploy_repository=arguments.deploy_repository,
             event=event,
+            settle_wait=settle_wait,
         )
     if event is not None and not verdicts and not arguments.json:
         print(

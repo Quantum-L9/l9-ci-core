@@ -77,6 +77,18 @@ on:
         type: string
         required: false
         default: ""
+      settle-wait:
+        description: >-
+          Seconds a converge run waits for the CI of each auto-merge proposal
+          it opened or found, then merges it through the gate once GitHub
+          reports it clean (MC-A558: a binding PR merges when its CI completes,
+          not at the next scheduled run). 0 settles only on a later run. At
+          most 2700, inside the one-hour life of the App token. A proposal
+          still not clean at the deadline is left for the next run, with the
+          reason in the summary.
+        type: number
+        required: false
+        default: 1500
     secrets:
       BIRTH_APP_PRIVATE_KEY:
         description: >-
@@ -234,6 +246,7 @@ jobs:
           DISPATCH: ${{ inputs.dispatch }}
           DEPLOY_REPOSITORY: ${{ inputs.deploy-repository }}
           DRY_RUN: ${{ inputs.dry-run }}
+          SETTLE_WAIT: ${{ inputs.settle-wait }}
           # Untrusted data: it reaches the engine only as standard input, from
           # a file, never as shell text or an argument. event.py bounds and
           # validates it.
@@ -243,6 +256,8 @@ jobs:
           args=(--workspace "$WORKSPACE" --token "$TOKEN" --consumer "$CONSUMER" converge)
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
+          else
+            args+=(--settle-wait "$SETTLE_WAIT")
           fi
           if [ -n "$EVENT" ]; then
             printf '%s' "$EVENT" > "$RUNNER_TEMP/l9-deployed-event.json"
