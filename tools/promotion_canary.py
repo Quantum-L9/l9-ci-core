@@ -215,6 +215,14 @@ OPTIONAL_REPLACEMENTS = (
         "      - name: Judge pull-request test expense\n"
         "        if: github.event_name == 'canary-does-not-judge'\n",
     ),
+    # RECEIPT-REUSE (AGENTS.md §75): a leg verifies a consumer's main head
+    # inside a Core pull_request run; it has no pull request of its own to
+    # reuse, so the reuse step never runs there and the leg always verifies.
+    (
+        "          && (github.event_name == 'pull_request'"
+        " || github.event_name == 'merge_group')\n",
+        "          && github.event_name == 'canary-does-not-reuse'\n",
+    ),
 )
 TARGET_SHAPED = re.compile(
     r"github\.(repository|sha|ref|head_ref|base_ref|event\.(?!_)[a-z_.]+)\b"

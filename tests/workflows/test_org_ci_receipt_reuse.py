@@ -1,0 +1,156 @@
+"""RECEIPT-REUSE wiring in org-ci.yml (AGENTS.md §75, docs/receipt-reuse.md).
+
+The reuse step decides before any consumer code runs; it alone holds the job
+token; verification and the steps that only serve it skip only on its proof;
+the enforce step accepts a skipped verification only with a named source run;
+and the receipt step writes the reuse key beside the receipt.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
+REUSED = "steps.receipt_reuse.outputs.reused != 'true'"
+
+
+def _steps() -> list[dict]:
+    workflow = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
+    return workflow["jobs"]["analyze"]["steps"]
+
+
+def _index(steps: list[dict], key: str, value: str) -> int:
+    return next(i for i, step in enumerate(steps) if step.get(key) == value)
+
+
+class ReuseWiringTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.steps = _steps()
+        self.reuse_at = _index(self.steps, "id", "receipt_reuse")
+        self.reuse = self.steps[self.reuse_at]
+
+    def test_the_decision_precedes_every_consumer_step(self) -> None:
+        for step_id in (
+            "verification_python",
+            "verification_venv",
+            "apt_archive_cache_dir",
+            "apt_archive_cache",
+            "repository_verify",
+        ):
+            with self.subTest(step=step_id):
+                self.assertLess(self.reuse_at, _index(self.steps, "id", step_id))
+
+    def test_only_a_pull_request_or_merge_group_of_this_workflow_decides(self) -> None:
+        condition = str(self.reuse["if"])
+        self.assertIn("steps.pr_class.outputs.lean != 'true'", condition)
+        self.assertIn("inputs.event == ''", condition)
+        self.assertIn("github.event_name == 'pull_request'", condition)
+        self.assertIn("github.event_name == 'merge_group'", condition)
+
+    def test_the_token_is_the_reuse_steps_alone(self) -> None:
+        self.assertEqual("${{ github.token }}", self.reuse["env"]["GH_TOKEN"])
+        for step in self.steps:
+            if step is self.reuse:
+                continue
+            with self.subTest(step=step.get("name") or step.get("id")):
+                self.assertNotIn("GH_TOKEN", step.get("env") or {})
+
+    def test_the_tool_is_cores_at_the_workflow_revision_and_never_fails_the_job(
+        self,
+    ) -> None:
+        run = self.reuse["run"]
+        self.assertEqual("${{ github.workflow_sha }}", self.reuse["env"]["CORE_SHA"])
+        self.assertIn('fetch -q --depth=1 origin "${CORE_SHA}"', run)
+        self.assertIn('"${core}/tools/receipt_reuse.py" locate', run)
+        self.assertIn('no_reuse "the reuse tool did not finish"', run)
+        self.assertNotIn("continue-on-error", self.reuse)
+
+    def test_verification_and_its_setup_skip_only_on_the_proof(self) -> None:
+        for step_id in (
+            "verification_python",
+            "verification_venv",
+            "apt_archive_cache_dir",
+            "apt_archive_cache",
+            "repository_verify",
+        ):
+            with self.subTest(step=step_id):
+                step = self.steps[_index(self.steps, "id", step_id)]
+                self.assertTrue(str(step["if"]).endswith(" && " + REUSED))
+
+    def test_the_receipt_step_writes_the_key_beside_the_receipt(self) -> None:
+        receipt = self.steps[_index(self.steps, "id", "receipt")]
+        run = receipt["run"]
+        write = run.index('tools/analyze_receipt.py" write')
+        key = run.index('tools/receipt_reuse.py" key --out "${out}"')
+        self.assertLess(write, key)
+        self.assertIn("::warning title=Receipt reuse key::", run)
+
+
+class EnforceTests(unittest.TestCase):
+    """The enforce step's script, run for real with a stubbed environment."""
+
+    def setUp(self) -> None:
+        steps = _steps()
+        self.step = steps[_index(steps, "name", "Enforce repository verification")]
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def run_enforce(self, **env: str) -> subprocess.CompletedProcess[str]:
+        base = {
+            "PATH": "/usr/bin:/bin",
+            "RUNNER_TEMP": str(self.tmp),
+            "GITHUB_STEP_SUMMARY": str(self.tmp / "summary"),
+            "REPOSITORY_VERIFY_STATUS": "",
+            "REPOSITORY_VERIFY_MODE": "",
+            "REPOSITORY_VERIFY_FAILURE": "",
+            "REPOSITORY_VERIFY_OUTCOME": "skipped",
+            "PR_CLASS": "code",
+            "PR_CLASS_LEAN": "false",
+            "RECEIPT_REUSED": "",
+            "RECEIPT_REUSE_SOURCE": "",
+            "RECEIPT_REUSE_DIGEST": "",
+        }
+        base.update(env)
+        return subprocess.run(
+            ["bash", "-c", self.step["run"]],
+            env=base,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_a_proven_reuse_passes_and_names_its_source(self) -> None:
+        completed = self.run_enforce(
+            RECEIPT_REUSED="true", RECEIPT_REUSE_SOURCE="8000",
+            RECEIPT_REUSE_DIGEST="a" * 64,
+        )  # fmt: skip
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertIn("reused (run 8000", completed.stdout)
+        self.assertIn("8000", (self.tmp / "summary").read_text(encoding="utf-8"))
+
+    def test_a_skip_without_a_named_source_fails(self) -> None:
+        completed = self.run_enforce(RECEIPT_REUSED="true")
+        self.assertNotEqual(0, completed.returncode)
+
+    def test_a_skip_without_reuse_fails(self) -> None:
+        completed = self.run_enforce(RECEIPT_REUSE_SOURCE="8000")
+        self.assertNotEqual(0, completed.returncode)
+
+    def test_a_verification_that_ran_is_judged_as_before(self) -> None:
+        completed = self.run_enforce(
+            RECEIPT_REUSED="true", RECEIPT_REUSE_SOURCE="8000",
+            REPOSITORY_VERIFY_OUTCOME="failure", REPOSITORY_VERIFY_STATUS="fail",
+            REPOSITORY_VERIFY_MODE="required",
+        )  # fmt: skip
+        self.assertNotEqual(0, completed.returncode)
+
+
+if __name__ == "__main__":
+    unittest.main()

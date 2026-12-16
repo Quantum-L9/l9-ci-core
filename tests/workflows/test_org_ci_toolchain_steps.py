@@ -77,8 +77,10 @@ class ToolchainActivationTests(unittest.TestCase):
     def test_job_stays_read_only(self) -> None:
         document = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
         self.assertEqual({"contents": "read"}, document["permissions"])
+        # Read-only: actions:read is RECEIPT-REUSE's earlier-run lookup (§75).
         self.assertEqual(
-            {"contents": "read"}, document["jobs"]["analyze"]["permissions"]
+            {"contents": "read", "actions": "read"},
+            document["jobs"]["analyze"]["permissions"],
         )
 
     def test_alignment_runs_right_after_the_consumer_checkout(self) -> None:

@@ -24,6 +24,9 @@ jobs:
     # A caller grants what its callee's jobs request: contents: read only.
     permissions:
       contents: read
+      # org-ci.yml's analyze job reads earlier runs (RECEIPT-REUSE, AGENTS.md
+      # §75); a called workflow cannot hold more than its caller grants.
+      actions: read
     uses: ./.github/workflows/org-ci.yml
     with:
       event: push

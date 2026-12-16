@@ -138,8 +138,11 @@ class AptArchiveCacheTests(unittest.TestCase):
             with self.subTest(step=self.steps[index].get("name")):
                 self.assertNotIn("continue-on-error", self.steps[index])
         document = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
+        # Read-only, exactly: contents for the checkout, actions for
+        # RECEIPT-REUSE's earlier-run lookup (AGENTS.md §75). Never a write.
         self.assertEqual(
-            {"contents": "read"}, document["jobs"]["analyze"]["permissions"]
+            {"contents": "read", "actions": "read"},
+            document["jobs"]["analyze"]["permissions"],
         )
 
 

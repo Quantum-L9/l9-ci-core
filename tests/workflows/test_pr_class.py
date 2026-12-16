@@ -920,6 +920,7 @@ class WorkflowTests(unittest.TestCase):
                 "codeql_verdict",
             },
             "analyze": {
+                "receipt_reuse",
                 "verification_python",
                 "verification_venv",
                 "apt_archive_cache_dir",
@@ -927,6 +928,14 @@ class WorkflowTests(unittest.TestCase):
                 "repository_verify",
             },
         }
+        # RECEIPT-REUSE (AGENTS.md §75): the reuse step itself runs only where
+        # verification would, and the steps that only serve verification also
+        # skip when it reused a pass. Both conjuncts only narrow LEAN.
+        reuse_step = (
+            LEAN + " && inputs.event == '' && (github.event_name == 'pull_request'"
+            " || github.event_name == 'merge_group')"
+        )
+        reused = " && steps.receipt_reuse.outputs.reused != 'true'"
         for name in JOBS:
             steps = self.workflow["jobs"][name]["steps"]
             found = set()
@@ -945,6 +954,12 @@ class WorkflowTests(unittest.TestCase):
                 if step.get("id") in ("codeql_install", "codeql_analyze"):
                     # They also need a language the change touches (AGENTS.md §60).
                     expected += " && steps.codeql_scope.outputs.languages != ''"
+                if name == "analyze":
+                    expected = (
+                        reuse_step
+                        if step.get("id") == "receipt_reuse"
+                        else LEAN + reused
+                    )
                 self.assertEqual(expected, condition, (name, step.get("id")))
                 found.add(step.get("id"))
             self.assertEqual(gated.get(name, set()), found, name)
