@@ -13,7 +13,8 @@ handed and decides:
 * ``manifest-config``: the config digest of the image that was pushed.
 * ``compare``: the two are the same image, or the release stops.
 
-Standard library only: it runs on the runner's system python3.
+Standard library only, on the runner's system python3, except ``ignores``,
+which reads the YAML ignore file with PyYAML at Core's pin in a venv of its own.
 """
 
 from __future__ import annotations
@@ -53,6 +54,17 @@ def _load_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ScanError(f"{path}: unreadable JSON ({exc})") from exc
+
+
+def _load_yaml(path: Path) -> Any:
+    # PyYAML is imported only here: the ignores command runs in the action's
+    # own venv with Core's PyYAML pin; every other command is stdlib only.
+    import yaml
+
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ScanError(f"{path}: unreadable YAML ({exc})") from exc
 
 
 def _parse_time(value: object, what: str) -> datetime:
@@ -100,7 +112,7 @@ def load_ignores(path: Path, today: date) -> list[dict[str, str]]:
     """
     if not path.exists():
         return []
-    document = _load_json(path)
+    document = _load_yaml(path)
     if not isinstance(document, dict) or document.get("schema") != IGNORE_SCHEMA:
         raise ScanError(f"{path}: schema must be {IGNORE_SCHEMA}")
     if set(document) - {"schema", "ignores"}:
@@ -117,6 +129,10 @@ def load_ignores(path: Path, today: date) -> list[dict[str, str]]:
         where = f"{path}: ignores[{index}]"
         if not isinstance(entry, dict) or set(entry) != _ENTRY_KEYS:
             raise ScanError(f"{where} must have exactly {sorted(_ENTRY_KEYS)}")
+        entry = dict(entry)
+        # YAML reads an unquoted 2027-01-31 as a date; a timestamp stays wrong.
+        if type(entry["expires"]) is date:
+            entry["expires"] = entry["expires"].isoformat()
         if not all(
             isinstance(entry[key], str) and entry[key].strip() for key in _ENTRY_KEYS
         ):
