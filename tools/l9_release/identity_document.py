@@ -156,12 +156,16 @@ def validate(
                 f"{NAME} digest for {name} is {digest}, but SHA256SUMS says "
                 f"{sums[name]}"
             )
-    # package_digest is present exactly when the release attests a package
-    # tree, and then names that asset's digest; a document cannot claim one the
-    # assets do not carry, nor omit one they do.
-    expected_digest = package_digest(sums)
-    if document.get(PACKAGE_DIGEST) != expected_digest:
+    _validate_package_digest(document, sums)
+
+
+def _validate_package_digest(document: dict[str, object], sums: dict[str, str]) -> None:
+    """``package_digest`` is present exactly when the release attests a package
+    tree, and then names that asset's digest: a document cannot claim one the
+    assets do not carry, nor omit one they do."""
+    expected = package_digest(sums)
+    if document.get(PACKAGE_DIGEST) != expected:
         raise ReleaseRefused(
             f"{NAME} {PACKAGE_DIGEST} is {document.get(PACKAGE_DIGEST)!r}, but the "
-            f"release's package tree makes it {expected_digest!r}"
+            f"release's package tree makes it {expected!r}"
         )
