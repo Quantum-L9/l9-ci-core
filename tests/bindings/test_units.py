@@ -963,24 +963,24 @@ class ManifestPinTests(unittest.TestCase):
         )
         text, moved = self.move(line)
         self.assertEqual(
-            line.replace("e20f6c4ef71cd82f3a4cf6152b1090286e9970c4", self.COMMIT), text
+            text, line.replace("e20f6c4ef71cd82f3a4cf6152b1090286e9970c4", self.COMMIT)
         )
-        self.assertEqual(1, len(moved))
+        self.assertEqual(len(moved), 1)
 
     def test_a_direct_reference_with_user_information_keeps_its_url(self) -> None:
         # Codex review on #637: git+ssh://git@host/... carries an "@" before
         # the ref; only the ref after the LAST "@" may move.
         url = "git+ssh://git@github.com/Quantum-L9/Gate_SDK.git"
         text, moved = self.move(f'  "constellation-node-sdk @ {url}@{"e" * 40}",\n')
-        self.assertEqual(f'  "constellation-node-sdk @ {url}@{self.COMMIT}",\n', text)
-        self.assertEqual(1, len(moved))
+        self.assertEqual(text, f'  "constellation-node-sdk @ {url}@{self.COMMIT}",\n')
+        self.assertEqual(len(moved), 1)
         unpinned = f'  "constellation-node-sdk @ {url}",\n'
-        self.assertEqual((unpinned, []), self.move(unpinned))
+        self.assertEqual(self.move(unpinned), (unpinned, []))
 
     def test_a_wildcard_equality_is_a_range_and_is_left_alone(self) -> None:
         # Codex review on #637: ==1.2.* is a prefix match, not an exact pin.
         source = '  "constellation-node-sdk==1.2.*",\n'
-        self.assertEqual((source, []), self.move(source))
+        self.assertEqual(self.move(source), (source, []))
 
     def test_a_uv_source_tag_moves_to_the_release_tag(self) -> None:
         line = (
@@ -989,7 +989,7 @@ class ManifestPinTests(unittest.TestCase):
         )
         text, moved = self.move("[tool.uv.sources]\n" + line)
         self.assertIn('tag = "v1.3.4" }', text)
-        self.assertEqual(["uv source tag v1.0.1 -> v1.3.4"], moved)
+        self.assertEqual(moved, ["uv source tag v1.0.1 -> v1.3.4"])
 
     def test_a_uv_source_rev_moves_to_the_release_commit(self) -> None:
         text, _ = self.move(
@@ -1007,8 +1007,8 @@ class ManifestPinTests(unittest.TestCase):
             '    "l9-graphite-memory[postgres]==3.4.8",\n'
         )
         text, moved = self.move(source, package="l9_graphite.memory", version="3.4.10")
-        self.assertEqual(source.replace("3.4.8", "3.4.10"), text)
-        self.assertEqual(2, len(moved))
+        self.assertEqual(text, source.replace("3.4.8", "3.4.10"))
+        self.assertEqual(len(moved), 2)
 
     def test_what_the_refresh_already_follows_is_left_alone(self) -> None:
         unchanged = (
@@ -1019,26 +1019,24 @@ class ManifestPinTests(unittest.TestCase):
             '"constellation-node-sdk-extra==0.1"\n'
         )
         text, moved = self.move(unchanged)
-        self.assertEqual(unchanged, text)
-        self.assertEqual([], moved)
+        self.assertEqual(text, unchanged)
+        self.assertEqual(moved, [])
         branch = (
             "[tool.uv.sources]\n"
             'constellation-node-sdk = { git = "https://x/y.git", branch = "main" }\n'
         )
-        self.assertEqual((branch, []), self.move(branch))
+        self.assertEqual(self.move(branch), (branch, []))
 
     def test_no_manifest_moves_nothing(self) -> None:
         work = pathlib.Path(tempfile.mkdtemp(prefix="l9-manifest-"))
-        self.assertEqual(
-            [],
-            writer.pin_manifest(
-                work,
-                self.binding("constellation-node-sdk"),
-                tag="v1.3.4",
-                commit=self.COMMIT,
-                version="1.3.4",
-            ),
+        moved = writer.pin_manifest(
+            work,
+            self.binding("constellation-node-sdk"),
+            tag="v1.3.4",
+            commit=self.COMMIT,
+            version="1.3.4",
         )
+        self.assertEqual(moved, [])
 
     def test_a_release_commit_that_is_not_40_hex_is_refused(self) -> None:
         with self.assertRaises(writer.ApplyError):

@@ -332,75 +332,81 @@ def pin_manifest(
         raise ApplyError(
             f"binding {binding.id}: release commit {commit!r} is not 40-hex"
         )
-    name = _name_pattern(binding.package)
-    text = manifest.read_text(encoding="utf-8")
-    moved: list[str] = []
+    mover = _ManifestMove(
+        channel=binding.channel, tag=tag, commit=commit, version=version
+    )
+    text = mover.apply(
+        _name_pattern(binding.package), manifest.read_text(encoding="utf-8")
+    )
+    if mover.moved:
+        manifest.write_text(text, encoding="utf-8")
+    return mover.moved
 
-    def direct(match: re.Match[str]) -> str:
+
+# The ref is what follows the URL's LAST "@" (a URL may carry user information,
+# git+ssh://git@host/...), and it holds no "/" or "@".
+_DIRECT = (
+    r"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*@\s*git\+[^\"'\s;#]+@)"
+    r"(?P<ref>[^\"'\s;#@/]+)(?=[\"'\s;#]|$)"
+)
+_SOURCE = r"^[ \t]*[\"']?{name}[\"']?[ \t]*=[ \t]*\{{[^}}\n]*\}}"
+_SOURCE_KEY = r'(?P<lead>\b(?P<key>rev|tag)\s*=\s*)"(?P<value>[^"]*)"'
+_EXACT = r"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*==\s*)(?P<version>[0-9][^\"'\s,;]*)"
+
+
+class _ManifestMove:
+    """The three pin forms ``pin_manifest`` moves, one rule per method."""
+
+    def __init__(self, *, channel: str, tag: str, commit: str, version: str) -> None:
+        self.channel = channel
+        self.tag = tag
+        self.commit = commit
+        self.version = version
+        self.moved: list[str] = []
+
+    def apply(self, name: str, text: str) -> str:
+        text = re.sub(_DIRECT.format(name=name), self.direct, text, flags=re.IGNORECASE)
+        text = re.sub(
+            _SOURCE.format(name=name),
+            self.source,
+            text,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+        return re.sub(_EXACT.format(name=name), self.exact, text, flags=re.IGNORECASE)
+
+    def direct(self, match: re.Match[str]) -> str:
         ref = match.group("ref")
-        if ref == binding.channel:
+        if ref == self.channel:
             return match.group(0)
-        new = commit if _COMMIT.fullmatch(ref) else tag
+        new = self.commit if _COMMIT.fullmatch(ref) else self.tag
         if new != ref:
-            moved.append(f"direct reference {ref} -> {new}")
+            self.moved.append(f"direct reference {ref} -> {new}")
         return match.group("head") + new
 
-    def source(match: re.Match[str]) -> str:
+    def source(self, match: re.Match[str]) -> str:
         line = match.group(0)
         if "git" not in line:
             return line
+        return re.sub(_SOURCE_KEY, self.source_key, line)
 
-        def key(found: re.Match[str]) -> str:
-            field, old = found.group("key"), found.group("value")
-            if field == "rev":
-                new = commit
-            elif old == binding.channel:
-                return found.group(0)
-            else:
-                new = tag
-            if new != old:
-                moved.append(f"uv source {field} {old} -> {new}")
-            return f'{found.group("lead")}"{new}"'
+    def source_key(self, found: re.Match[str]) -> str:
+        field, old = found.group("key"), found.group("value")
+        if field == "tag" and old == self.channel:
+            return found.group(0)
+        new = self.commit if field == "rev" else self.tag
+        if new != old:
+            self.moved.append(f"uv source {field} {old} -> {new}")
+        return f'{found.group("lead")}"{new}"'
 
-        return re.sub(
-            r'(?P<lead>\b(?P<key>rev|tag)\s*=\s*)"(?P<value>[^"]*)"', key, line
-        )
-
-    def exact(match: re.Match[str]) -> str:
+    def exact(self, match: re.Match[str]) -> str:
         old = match.group("version")
         if "*" in old:
             # ``==1.2.*`` is a prefix match, a range: the refresh resolves
             # within it and the lock read-back decides, never a rewrite.
             return match.group(0)
-        if old != version:
-            moved.append(f"=={old} -> =={version}")
-        return match.group("head") + version
-
-    text = re.sub(
-        # The ref is what follows the URL's LAST "@" (a URL may carry user
-        # information, git+ssh://git@host/...), and it holds no "/" or "@".
-        rf"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*@\s*git\+[^\"'\s;#]+@)"
-        r"(?P<ref>[^\"'\s;#@/]+)(?=[\"'\s;#]|$)",
-        direct,
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        rf"^[ \t]*[\"']?{name}[\"']?[ \t]*=[ \t]*\{{[^}}\n]*\}}",
-        source,
-        text,
-        flags=re.IGNORECASE | re.MULTILINE,
-    )
-    text = re.sub(
-        rf"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*==\s*)"
-        r"(?P<version>[0-9][^\"'\s,;]*)",
-        exact,
-        text,
-        flags=re.IGNORECASE,
-    )
-    if moved:
-        manifest.write_text(text, encoding="utf-8")
-    return moved
+        if old != self.version:
+            self.moved.append(f"=={old} -> =={self.version}")
+        return match.group("head") + self.version
 
 
 def refresh(workspace: pathlib.Path, binding: Binding, version: str) -> str:

@@ -587,7 +587,7 @@ class ManifestPinConvergeTests(Fixture):
             ["pyproject.toml", "uv.lock"],
         )
         self.assertEqual(
-            "1", git(self.work, "rev-list", "--count", f"main..{branch}").strip()
+            git(self.work, "rev-list", "--count", f"main..{branch}").strip(), "1"
         )
         manifest = self.show(branch, "pyproject.toml")
         self.assertIn(f"Gate_SDK.git@{GATE_SDK_RELEASE}", manifest)
