@@ -22,7 +22,7 @@ at all, which reads exactly like "everything converged".
 | `library` | the lock, via the declared `refresh` (must name `{package}`), after the engine moves the consumer's own `pyproject.toml` pin on the package to the release (a direct-reference or `[tool.uv.sources]` commit to the release commit, a non-channel tag to the release tag, an exact `==` to the version; ranges, channel tags and branches are left to the refresh); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; `auto_merge` only when declared |
 | `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; never auto-merged |
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
-| `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; never auto-merged |
+| `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; never auto-merged, except a release-plane `auto_merge_consumers` entry under the MC-A543 opt-in |
 | `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; never auto-merged |
 
 A drifted `library`, `contract` or `core-ref` binding becomes one branch
@@ -179,8 +179,26 @@ bindings:
   it calls refuses a checkout that differs from it. That happens only when it
   is the same full SHA as that pin. A `core-ref:` with no Core pin above it, a
   different SHA, a short SHA or an expression blocks, and nothing is written.
-- **Never auto-merged.** `policy.auto_merge: true` is refused when the file is
-  loaded.
+- **Reviewed before use, with one narrow opt-in.** `policy.auto_merge: true`
+  is refused when the file is loaded (release-plane safeguard
+  `reviewed_consumer_change_before_use`), unless the consumer is listed in
+  Core's release plane `core_release.optional_integration_channel.auto_merge_consumers`
+  (MC-A543; Founder ruling 2026-12-16, verbatim: "Core version bumps for
+  Gate: no full pr scan / Automate merging these: true"; Constellation.Gate is
+  the only entry). For a listed consumer:
+  - every core-ref binding it declares must set `auto_merge: true`, or none
+    may (a split declaration is refused when loaded);
+  - the engine enables the merge, through its own `_auto_merge` and nothing
+    else, only when one proposal moves **every** core-ref pin of the consumer
+    to the same qualified revision;
+  - the pull request body carries a consistency proof listing every Core pin
+    and paired `core-ref:` literal at that revision, and the consumer's own
+    `consistency_test` (named in the entry), which asserts the same equality
+    under its required check, must be present in its checkout.
+
+  Anything short of that opens the proposal for review, as before, and the
+  report says what withheld the merge (safeguard
+  `auto_merge_only_grouped_equal_and_proven_for_listed_consumers`).
 
 The trigger is unchanged: the template's `binding-schedule.yml` (daily cron,
 and `repository_dispatch` `l9.deployed.v1`) runs the engine. A `core-ref`

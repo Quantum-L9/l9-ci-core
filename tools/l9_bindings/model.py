@@ -92,6 +92,80 @@ _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _CHANNEL = re.compile(r"^v[0-9]+$")
 _DOTTED = re.compile(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
 
+#: Core's release plane, read from this engine's own checkout (the list a run
+#: obeys is the one reviewed into the engine revision it runs; core_ref.py).
+RELEASE_PLANE = (
+    pathlib.Path(__file__).resolve().parents[2] / ".l9" / "release-plane.yaml"
+)
+#: The refusal every core-ref auto_merge receives unless its consumer is an
+#: allowlisted auto-merge consumer (MC-A543); the text predates the allowlist.
+CORE_REF_AUTO_MERGE_REFUSED = (
+    "a core-ref binding is never auto-merged: a Core pin change is "
+    "reviewed before use (release-plane safeguard "
+    "reviewed_consumer_change_before_use)"
+)
+_CONSISTENCY_TEST = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9_./-]+\.py$")
+
+
+@dataclass(frozen=True)
+class AutoMergeConsumer:
+    """A consumer whose core-ref proposal the engine may auto-merge (MC-A543).
+
+    Listed in Core's release plane
+    (``core_release.optional_integration_channel.auto_merge_consumers``) by a
+    Founder ruling. The engine still enables auto-merge only when one proposal
+    moves every core-ref pin of the consumer to the same revision and proves
+    them equal (converge.py), and the consumer's own ``consistency_test``, which
+    asserts the same equality, exists in its checkout.
+    """
+
+    repository: str
+    consistency_test: str
+
+
+def core_ref_auto_merge_consumers(
+    plane: pathlib.Path = RELEASE_PLANE,
+) -> dict[str, AutoMergeConsumer]:
+    """The allowlisted core-ref auto-merge consumers, by repository.
+
+    Fails closed: an unreadable plane, a missing list or a malformed entry
+    yields no consumer for that entry, so the auto_merge it would have allowed
+    is refused.
+    """
+    try:
+        document: Any = yaml.safe_load(plane.read_text(encoding="utf-8"))
+        entries = document["core_release"]["optional_integration_channel"].get(
+            "auto_merge_consumers", []
+        )
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
+        return {}
+    if not isinstance(entries, list):
+        return {}
+    allowed: dict[str, AutoMergeConsumer] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        repository = entry.get("repository")
+        test = entry.get("consistency_test")
+        ruling = entry.get("ruling")
+        if (
+            isinstance(repository, str)
+            and _REPO.match(repository)
+            and isinstance(test, str)
+            and _CONSISTENCY_TEST.match(test)
+            and isinstance(ruling, str)
+            and ruling.strip()
+        ):
+            allowed[repository] = AutoMergeConsumer(repository, test)
+    return allowed
+
 
 class BindingsInvalid(Exception):
     """The declared edge set cannot be trusted, so nothing may act on it."""
@@ -314,13 +388,8 @@ def _policy(raw: object, klass: str, where: str) -> Policy:
         )
     if klass == "deployed" and auto_pr:
         raise _fail(where, "a deployed binding has no pull request; it dispatches")
-    if klass == CORE_REF and auto_merge:
-        raise _fail(
-            where,
-            "a core-ref binding is never auto-merged: a Core pin change is "
-            "reviewed before use (release-plane safeguard "
-            "reviewed_consumer_change_before_use)",
-        )
+    # A core-ref auto_merge is judged with its consumer in parse()
+    # (_core_ref_auto_merge): only an allowlisted consumer may declare it.
     if klass == WORKFLOW_ENV and auto_merge:
         raise _fail(
             where,
@@ -619,7 +688,36 @@ def parse(document: object, source: str = "<memory>") -> Bindings:
         if binding.id in seen:
             raise _fail(source, f"declares binding {binding.id!r} twice")
         seen.add(binding.id)
+    _core_ref_auto_merge(consumer, bindings, source)
     return Bindings(consumer=consumer, bindings=bindings, opt_out=opt_out)
+
+
+def _core_ref_auto_merge(
+    consumer: str, bindings: tuple[Binding, ...], source: str
+) -> None:
+    """Refuse a core-ref auto_merge outside the MC-A543 opt-in.
+
+    Only a consumer Core's release plane lists in ``auto_merge_consumers`` may
+    declare it, and then on every core-ref binding it declares or on none: a
+    split declaration would auto-merge one Core pin while another waits, which
+    is the unequal state the consumer's consistency test refuses.
+    """
+    core_refs = [b for b in bindings if b.klass == CORE_REF]
+    merging = [b for b in core_refs if b.policy.auto_merge]
+    if not merging:
+        return
+    if consumer not in core_ref_auto_merge_consumers():
+        raise _fail(
+            f"{source}.bindings[{merging[0].id}].policy", CORE_REF_AUTO_MERGE_REFUSED
+        )
+    held = [b.id for b in core_refs if not b.policy.auto_merge]
+    if held:
+        raise _fail(
+            f"{source}.bindings",
+            "a core-ref binding is auto-merged only when every core-ref binding "
+            f"of the consumer is: {', '.join(b.id for b in merging)} declare "
+            f"auto_merge but {', '.join(held)} do not",
+        )
 
 
 def _opt_out(raw: object, where: str) -> tuple[str, ...]:

@@ -105,8 +105,17 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(binding.policy.auto_merge)
 
     def test_refusals(self) -> None:
+        # MC-A543: auto_merge is refused for every consumer outside the
+        # release plane's auto_merge_consumers (Gate is the only entry; its
+        # opt-in is held in test_core_ref_auto_merge.py).
+        with self.assertRaisesRegex(
+            model.BindingsInvalid, "reviewed_consumer_change_before_use"
+        ):
+            parse(
+                {**BINDING, "policy": {"auto_merge": True}},
+                consumer="Quantum-L9/l9-state",
+            )
         cases = {
-            "auto_merge": {**BINDING, "policy": {"auto_merge": True}},
             "producer": {**BINDING, "producer": "Quantum-L9/l9-ci-sdk"},
             "no source": {k: v for k, v in BINDING.items() if k != "version_source"},
             "readiness source": {
@@ -167,8 +176,15 @@ class SchemaTests(unittest.TestCase):
         parse(BINDING)
 
     def test_what_the_loader_refuses_the_schema_refuses(self) -> None:
+        # MC-A543: a non-allowlisted consumer's core-ref auto_merge is refused
+        # by both (Gate's opt-in: test_core_ref_auto_merge.py).
+        state = document(
+            {**BINDING, "policy": {"auto_merge": True}}, "Quantum-L9/l9-state"
+        )
+        self.assertTrue(list(self.validator.iter_errors(state)))
+        with self.assertRaises(model.BindingsInvalid):
+            model.parse(state)
         for name, binding in {
-            "auto_merge": {**BINDING, "policy": {"auto_merge": True}},
             "producer": {**BINDING, "producer": "Quantum-L9/l9-ci-sdk"},
             "no source": {k: v for k, v in BINDING.items() if k != "version_source"},
             "source key": {

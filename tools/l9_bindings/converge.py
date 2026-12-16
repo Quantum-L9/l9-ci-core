@@ -586,7 +586,89 @@ def _request(
         raise writer.ApplyError(f"{method} {url} failed: {error.reason}") from error
 
 
-def _body(verdict: Verdict, before: dict[str, str], after: dict[str, str]) -> str:
+def _core_ref_merge_gate(
+    workspace: pathlib.Path,
+    bindings: Bindings,
+    verdicts: list[Verdict],
+    group: list[int],
+    revision: str,
+) -> tuple[bool, list[str]]:
+    """Whether a core-ref proposal may be auto-merged, and the lines that say why.
+
+    The MC-A543 opt-in, re-judged on the tree the proposal holds. Auto-merge
+    is enabled only when every one of these holds; otherwise the proposal is
+    opened for review, as every core-ref proposal was before, and the first
+    line names what withheld it:
+
+    (a) the consumer is listed in Core's release plane
+        ``auto_merge_consumers`` and every member declares ``auto_merge``;
+    (b) this one proposal moves EVERY core-ref binding of the consumer, all to
+        ``revision`` (a split or partial group is never auto-merged);
+    (c) every Core pin and paired ``core-ref:`` literal in every core-ref
+        workflow equals ``revision`` after the rewrite (the consistency proof,
+        returned for the pull request body), and the consumer's own
+        consistency test, which asserts the same, is present in its checkout.
+    """
+    members = [verdicts[p] for p in group]
+    if not any(m.binding.policy.auto_merge for m in members):
+        return False, []
+    listed = model.core_ref_auto_merge_consumers().get(bindings.consumer)
+    if listed is None:
+        return False, [
+            f"auto-merge withheld: {bindings.consumer} is not a release-plane "
+            "auto_merge_consumers entry"
+        ]
+    every = [p for p, v in enumerate(verdicts) if v.binding.klass == model.CORE_REF]
+    if sorted(every) != sorted(group):
+        outside = sorted(verdicts[p].binding.id for p in set(every) - set(group))
+        return False, [
+            "auto-merge withheld: this proposal does not move every core-ref "
+            f"binding (not moved here: {', '.join(outside)})"
+        ]
+    for member in members:
+        if not member.binding.policy.auto_merge:
+            return False, [
+                f"auto-merge withheld: {member.binding.id} does not declare auto_merge"
+            ]
+        if member.identity is None or member.identity.commit != revision:
+            return False, [
+                f"auto-merge withheld: {member.binding.id} targets a different "
+                "Core revision than this proposal"
+            ]
+    proof = [f"Consistency proof: every Core pin equals `{revision}`."]
+    unequal: list[str] = []
+    for member in members:
+        try:
+            found = core_ref.pins(workspace, member.binding)
+        except core_ref.CoreRefError as error:
+            return False, [f"auto-merge withheld: {error}"]
+        if not found:
+            unequal.append(f"{member.binding.file} carries no Core pin")
+        for number, surface, value in found:
+            proof.append(f"- `{member.binding.file}:{number}` {surface} `{value}`")
+            if value != revision:
+                unequal.append(f"{member.binding.file}:{number} pins {value}")
+    if unequal:
+        return False, [
+            "auto-merge withheld: Core pins are not all equal ("
+            + "; ".join(unequal)
+            + ")"
+        ]
+    if not (workspace / listed.consistency_test).is_file():
+        return False, [
+            "auto-merge withheld: the consumer's consistency test "
+            f"{listed.consistency_test} is not in its checkout"
+        ]
+    proof.append(f"- Consumer test enforcing the same: `{listed.consistency_test}`")
+    return True, proof
+
+
+def _body(
+    verdict: Verdict,
+    before: dict[str, str],
+    after: dict[str, str],
+    proof: Sequence[str] = (),
+) -> str:
     binding = verdict.binding
     identity = verdict.identity
     assert identity is not None and verdict.head is not None
@@ -610,6 +692,8 @@ def _body(verdict: Verdict, before: dict[str, str], after: dict[str, str]) -> st
     ]
     if binding.proof:
         lines.append(f"- Proof: `{binding.proof}` must be green before merge")
+    if proof:
+        lines += ["", *proof]
     if identity.files:
         lines += ["", "```text"]
         lines += [
@@ -1100,6 +1184,8 @@ def converge(
             before: dict[str, str] = {}
             after: dict[str, str] = {}
             details: list[str] = []
+            core_ref_merge = False
+            proof: list[str] = []
             if binding.refresh is not None:
                 # A library binding, or a contract with coupled carriers. The
                 # lock moves first, so a refresh that fails or lands on the
@@ -1172,6 +1258,13 @@ def converge(
                     )
                     allowed.add(str(member.binding.file))
                 _only_changed(workspace, binding, allowed)
+                core_ref_merge, proof = _core_ref_merge_gate(
+                    workspace,
+                    bindings,
+                    verdicts,
+                    [position, *riders],
+                    verdict.identity.commit,
+                )
             if binding.klass == model.WORKFLOW_ENV:
                 # Every declared key moves in this one commit; the targets are
                 # located and checked again on the tree this branch holds.
@@ -1223,19 +1316,25 @@ def converge(
                 branch,
                 _BASE,
                 f"chore(binding): {label} -> {verdict.identity.version}",
-                _body(verdict, before, after),
+                _body(verdict, before, after, proof),
             )
-            if (
-                binding.policy.auto_merge
-                and binding.klass not in (model.CORE_REF, model.WORKFLOW_ENV)
-                and isinstance(pull.get("node_id"), str)
-            ):
+            merge = (
+                core_ref_merge
+                if binding.klass == model.CORE_REF
+                else binding.policy.auto_merge and binding.klass != model.WORKFLOW_ENV
+            )
+            if merge and isinstance(pull.get("node_id"), str):
                 _auto_merge(bindings.consumer, token, pull["node_id"])
             verdicts[position] = Verdict(
                 binding,
                 PROPOSED,
                 f"opened #{pull.get('number')} for {verdict.identity.version}"
-                + (" (auto-merge enabled)" if binding.policy.auto_merge else ""),
+                + (" (auto-merge enabled)" if merge else "")
+                + (
+                    f" ({proof[0]})"
+                    if binding.klass == model.CORE_REF and proof and not merge
+                    else ""
+                ),
                 current=verdict.current,
                 target=verdict.target,
                 head=verdict.head,

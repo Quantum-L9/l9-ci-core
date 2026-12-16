@@ -135,9 +135,34 @@ core_release:
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release
+    # MC-A543. Founder ruling (2026-12-16), verbatim: "Core version bumps for
+    # Gate: no full pr scan / Automate merging these: true". For the consumers
+    # listed here only, a core-ref binding may declare `auto_merge: true`
+    # (tools/l9_bindings/model.py), and the convergence engine enables the
+    # merge through its own path (converge.py _auto_merge) only when ALL hold:
+    # (a) the consumer is listed here and every one of its core-ref bindings
+    #     declares auto_merge (a split declaration is refused when loaded);
+    # (b) one proposal moves EVERY core-ref pin of the consumer to the same
+    #     Core revision;
+    # (c) the proposal carries a consistency proof that every Core pin and
+    #     paired core-ref literal equals that revision, and the consumer's own
+    #     `consistency_test`, which asserts the same equality under its
+    #     required check, is present in its checkout.
+    # Otherwise the proposal is opened for review as before. Every other
+    # consumer's core-ref auto_merge is refused when loaded.
+    auto_merge_consumers:
+      - repository: Quantum-L9/Constellation.Gate
+        decision: MC-A543
+        ruling: "Core version bumps for Gate: no full pr scan / Automate merging these: true"
+        consistency_test: constellation-gate/tests/config/test_release_scan_proof_workflow.py
+    # reviewed_consumer_change_before_use holds for every consumer except an
+    # auto_merge_consumers entry, whose Core pin change is merged without review
+    # only under (a)-(c) above
+    # (auto_merge_only_grouped_equal_and_proven_for_listed_consumers).
     safeguards:
       - human_reviewed_core_pin_file_change_before_retag
       - reviewed_consumer_change_before_use
+      - auto_merge_only_grouped_equal_and_proven_for_listed_consumers
       - source_revision_and_image_digest_are_release_evidence
       - never_organization_required_workflow
       - never_exact_core_release_alias

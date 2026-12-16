@@ -7,6 +7,36 @@
   "additionalProperties": false,
   "required": ["schema", "consumer"],
   "anyOf": [{ "required": ["bindings"] }, { "required": ["defaults"] }],
+  "allOf": [
+    {
+      "$comment": "MC-A543: a core-ref binding may declare auto_merge true only for a consumer Core's release plane lists in core_release.optional_integration_channel.auto_merge_consumers (the list's owner; this enum is its projection, held equal by tests/bindings/test_core_ref_auto_merge.py). model.py also refuses a split declaration, and converge.py enables the merge only for a grouped, equal, proven proposal.",
+      "if": {
+        "required": ["consumer"],
+        "properties": {
+          "consumer": { "enum": ["Quantum-L9/Constellation.Gate"] }
+        }
+      },
+      "else": {
+        "properties": {
+          "bindings": {
+            "items": {
+              "if": {
+                "required": ["class"],
+                "properties": { "class": { "const": "core-ref" } }
+              },
+              "then": {
+                "properties": {
+                  "policy": {
+                    "properties": { "auto_merge": { "const": false } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "defaults": {
       "type": "object",
@@ -61,7 +91,7 @@
         },
         "class": {
           "enum": ["library", "deployed", "contract", "core-ref", "workflow-env"],
-          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; never auto-merged. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; never auto-merged."
+          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; never auto-merged, except for a consumer the release plane lists in auto_merge_consumers (MC-A543), and then only when one proposal moves every core-ref pin of that consumer to the same revision and proves them equal. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; never auto-merged."
         },
         "env": {
           "type": "array",
@@ -188,9 +218,6 @@
               "producer": { "const": "Quantum-L9/l9-ci-core" },
               "version_source": {
                 "properties": { "kind": { "const": "core-qualified" } }
-              },
-              "policy": {
-                "properties": { "auto_merge": { "const": false } }
               }
             },
             "allOf": [
