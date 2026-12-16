@@ -30,8 +30,10 @@ A drifted `library`, `contract` or `core-ref` binding becomes one branch
 with several drifted `core-ref` bindings moving to the same qualified revision:
 they move together, in one commit on `l9/binding/core-ref/<revision>` and one
 pull request, because a consumer may require its Core pins equal across
-workflows (Constellation.Gate's release-scan proof must pin what
-`l9-release.yml` pins, so proposing them apart failed both pull requests).
+workflows (Constellation.Gate's release-scan proof had to pin what
+`l9-release.yml` pinned, so proposing them apart failed both pull requests;
+Gate has since folded that proof into `l9-release.yml`, and l9-state is the
+consumer that still pins Core in two workflows).
 
 A later run against the same drift finds that branch on `origin` first. When
 its pull request is still open (held for review, or waiting on a gate), the

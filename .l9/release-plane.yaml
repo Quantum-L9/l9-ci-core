@@ -110,13 +110,9 @@ core_release:
         workflow: .github/workflows/node-image-build-proof.yml
         permitted_surfaces:
           - .github/actions/container-release
-      # MC-A418: Constellation.Gate's non-publishing release-scan proof. It runs
-      # the release-profile analysis only (no image, no deploy), so it may pin
-      # analyze-semgrep.yml alone. The filename is fixed on both sides.
-      - repository: Quantum-L9/Constellation.Gate
-        workflow: .github/workflows/release-scan-proof.yml
-        permitted_surfaces:
-          - .github/workflows/analyze-semgrep.yml
+      # MC-A418 retired (2026-12-16): Constellation.Gate folded its release-scan
+      # proof into l9-release.yml (a pull request that changes it runs the
+      # release analysis and publishes nothing), so Gate carries one Core pin.
       # MC-A487 (lane H-relplane): the two engines' release workflows. Each
       # already pins both surfaces by full SHA (89c9bc4e) and publishes an
       # image: Cognitive.Engine.Graphs 8eaa4847 l9-release.yml:62

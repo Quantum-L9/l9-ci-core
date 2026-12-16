@@ -71,10 +71,7 @@ CHANNEL_CONSUMERS = {
     ("Quantum-L9/l9-state", ".github/workflows/node-image-build-proof.yml"): [
         ".github/actions/container-release"
     ],
-    # MC-A418: Gate's non-publishing release-scan proof pins the analysis only.
-    ("Quantum-L9/Constellation.Gate", ".github/workflows/release-scan-proof.yml"): [
-        ".github/workflows/analyze-semgrep.yml"
-    ],
+    # MC-A418 retired: Gate's release-scan proof is folded into l9-release.yml.
     # MC-A487: the two engines' release workflows, which already pin both.
     ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/l9-release.yml"): (
         CHANNEL_SURFACES

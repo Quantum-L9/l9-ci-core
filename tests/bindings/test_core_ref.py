@@ -1008,36 +1008,22 @@ class StateBuildProofTests(unittest.TestCase):
             {
                 **ADMITTED_BEFORE_MC_A390,
                 (STATE, BUILD_PROOF): (CONTAINER,),
-                (GATE, SCAN_PROOF): (ANALYZE,),
                 **ADMITTED_BY_MC_A487,
             },
             admitted,
         )
 
-    def test_gate_scan_proof_is_admitted_for_analyze_semgrep_only(self) -> None:
-        # MC-A418: Constellation.Gate's non-publishing release-scan proof.
+    def test_gate_scan_proof_is_retired(self) -> None:
+        # MC-A418 is retired: Gate folded its release-scan proof into
+        # l9-release.yml, so a Core pin in release-scan-proof.yml is refused and
+        # Core is not read.
         binding = parse(
             {**BINDING, "id": "core-scan-proof", "file": SCAN_PROOF}
         ).bindings[0]
-        self.assertEqual((ANALYZE,), core_ref.narrowing(GATE, binding))
-
-    def test_gate_scan_proof_may_not_pin_container_release(self) -> None:
-        work = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-gate-scan-"))
-        path = work / SCAN_PROOF
-        path.parent.mkdir(parents=True)
-        path.write_text(
-            "jobs:\n  scan:\n"
-            f"    uses: Quantum-L9/l9-ci-core/{ANALYZE}@{QUALIFIED}\n"
-            "  publish:\n    steps:\n"
-            f"      - uses: Quantum-L9/l9-ci-core/{CONTAINER}@{QUALIFIED}\n",
-            encoding="utf-8",
-        )
-        binding = parse(
-            {**BINDING, "id": "core-scan-proof", "file": SCAN_PROOF}
-        ).bindings[0]
-        surfaces = core_ref.narrowing(GATE, binding)
-        with self.assertRaisesRegex(core_ref.CoreRefError, "not a permitted surface"):
-            core_ref.edges(work, binding, surfaces)
+        with self.assertRaisesRegex(
+            core_ref.CoreRefError, "may carry Core pins only in"
+        ):
+            core_ref.narrowing(GATE, binding)
 
     def test_consumers_still_select_no_core_revision(self) -> None:
         plane = yaml.safe_load(
@@ -1049,12 +1035,14 @@ class StateBuildProofTests(unittest.TestCase):
 
 
 class GroupedProposalTests(unittest.TestCase):
-    """Constellation.Gate #141 / #142: coupled Core pins move in one proposal.
+    """Coupled Core pins of one consumer move in one proposal (#641).
 
-    Gate's test_release_scan_proof_workflow requires release-scan-proof.yml to
-    pin the Core revision l9-release.yml pins. Binding-schedule run 49723797336
-    proposed the two (`core`, `core-release-scan`) in two pull requests, so
-    each failed that invariant alone. Both now move in one commit and one PR.
+    Found on Constellation.Gate (#141 / #142): binding-schedule run 49723797336
+    proposed `core` and `core-release-scan` in two pull requests, and Gate's
+    equality test failed each alone. Gate has since folded that proof into
+    l9-release.yml (MC-A418 retired), so the worked case is l9-state, the
+    consumer that still pins Core in two admitted workflows (l9-release.yml and
+    node-image-build-proof.yml, MC-A390).
     """
 
     BRANCH = f"l9/binding/core-ref/{QUALIFIED}"
@@ -1062,7 +1050,7 @@ class GroupedProposalTests(unittest.TestCase):
     def setUp(self) -> None:
         base = pathlib.Path(tempfile.mkdtemp(prefix="l9-core-ref-group-"))
         self.origin = base / "origin.git"
-        self.work = base / "gate"
+        self.work = base / "state"
         run(
             base,
             "git",
@@ -1077,10 +1065,10 @@ class GroupedProposalTests(unittest.TestCase):
         (self.work / ".l9").mkdir()
         bindings = {
             "schema": model.SCHEMA,
-            "consumer": GATE,
+            "consumer": STATE,
             "bindings": [
                 BINDING,
-                {**BINDING, "id": "core-release-scan", "file": SCAN_PROOF},
+                {**BINDING, "id": "core-build-proof", "file": BUILD_PROOF},
             ],
         }
         (self.work / ".l9" / "bindings.yaml").write_text(
@@ -1088,12 +1076,13 @@ class GroupedProposalTests(unittest.TestCase):
         )
         (self.work / ".github" / "workflows").mkdir(parents=True)
         (self.work / WORKFLOW).write_bytes(GATE_BEFORE.read_bytes())
-        (self.work / SCAN_PROOF).write_text(
-            f"jobs:\n  scan:\n    uses: Quantum-L9/l9-ci-core/{ANALYZE}@{OLD}\n",
+        (self.work / BUILD_PROOF).write_text(
+            "jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            f"      - uses: Quantum-L9/l9-ci-core/{CONTAINER}@{OLD}\n",
             encoding="utf-8",
         )
         git(self.work, "add", "--all")
-        git(self.work, "commit", "--quiet", "-m", "gate")
+        git(self.work, "commit", "--quiet", "-m", "state")
         git(self.work, "push", "--quiet", "origin", "HEAD:refs/heads/main")
         self.bindings = model.load(self.work)
         assert self.bindings is not None
@@ -1122,17 +1111,17 @@ class GroupedProposalTests(unittest.TestCase):
         self.assertIn("with core", verdicts[1].detail)
         pull.assert_called_once()
         self.assertEqual(pull.call_args.args[2], self.BRANCH)
-        self.assertIn("core-ref (core, core-release-scan)", pull.call_args.args[4])
+        self.assertIn("core-ref (core, core-build-proof)", pull.call_args.args[4])
         tip = git(self.origin, "rev-parse", f"refs/heads/{self.BRANCH}").strip()
         self.assertEqual(
             "1", git(self.work, "rev-list", "--count", f"main..{tip}").strip()
         )
         self.assertEqual(
             sorted(git(self.work, "diff", "--name-only", "main", tip).split()),
-            sorted([WORKFLOW, SCAN_PROOF]),
+            sorted([WORKFLOW, BUILD_PROOF]),
         )
-        # Gate's invariant holds on the proposal: one Core revision everywhere.
-        for workflow in (WORKFLOW, SCAN_PROOF):
+        # One Core revision everywhere on the proposal.
+        for workflow in (WORKFLOW, BUILD_PROOF):
             shown = git(self.work, "show", f"{tip}:{workflow}")
             self.assertEqual(
                 {QUALIFIED},
