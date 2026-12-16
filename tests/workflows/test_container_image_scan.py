@@ -524,13 +524,57 @@ class ActionWiringTests(unittest.TestCase):
         self.assertIn("https://grype.anchore.io/databases/v6", db)
         self.assertIn('[[ "$actual" == "$expected" ]]', db)
 
-    def test_defaults_keep_existing_callers_unchanged(self) -> None:
+    def test_default_threshold_is_critical_and_optional(self) -> None:
+        # L-SCAN-FLIP: the default moved from report-only to `critical` once
+        # every consumer's base image carried no fixable Critical finding.
         inputs = _action()["inputs"]
-        self.assertEqual("none", inputs["vulnerability-fail-on"]["default"])
+        self.assertEqual("critical", inputs["vulnerability-fail-on"]["default"])
         self.assertFalse(inputs["vulnerability-fail-on"]["required"])
         self.assertEqual(
             ".l9/image-scan-ignore.yaml", inputs["vulnerability-ignore-file"]["default"]
         )
+
+    def _enforce(self, fail_on: str, match: dict) -> int:  # type: ignore[type-arg]
+        """Run the action's own enforcement step against one finding."""
+        enforce = _step("Enforce vulnerability threshold")
+        self.assertEqual(
+            "${{ inputs.vulnerability-fail-on }}", enforce["env"]["L9_VULN_FAIL_ON"]
+        )
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "evidence").mkdir()
+            (Path(d) / scan.REPORT).write_text(
+                json.dumps(_report(match)), encoding="utf-8"
+            )
+            env = {
+                **os.environ,
+                "SCAN_DIR": d,
+                "RUNNER_TEMP": d,
+                "GITHUB_ACTION_PATH": str(ACTION_DIR),
+                "GITHUB_STEP_SUMMARY": str(Path(d) / "summary.md"),
+                "GITHUB_SHA": "a" * 40,
+                "IMAGE_REPOSITORY": "ghcr.io/quantum-l9/example",
+                "L9_DB_BUILT": "2026-12-16T06:19:50+00:00",
+                "L9_VULN_FAIL_ON": fail_on,
+            }
+            result = subprocess.run(
+                ["bash", "-c", enforce["run"]],
+                cwd=d,
+                env=env,
+                check=False,
+                capture_output=True,
+                timeout=30,
+            )
+        return result.returncode
+
+    def test_a_fixable_critical_fails_the_release_by_default(self) -> None:
+        default = _action()["inputs"]["vulnerability-fail-on"]["default"]
+        self.assertEqual(1, self._enforce(default, _match("Critical", True)))
+        # Unfixable Criticals and fixable Highs stay report-only by default.
+        self.assertEqual(0, self._enforce(default, _match("Critical", False)))
+        self.assertEqual(0, self._enforce(default, _match("High", True)))
+
+    def test_an_explicit_none_still_opts_out(self) -> None:
+        self.assertEqual(0, self._enforce("none", _match("Critical", True)))
 
     def test_threshold_guard_accepts_only_two_values(self) -> None:
         guard = _step("Validate vulnerability threshold")

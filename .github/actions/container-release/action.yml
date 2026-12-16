@@ -67,11 +67,12 @@ inputs:
   vulnerability-fail-on:
     description: >-
       Threshold for the vulnerability scan of the built image, which always
-      runs before any push or attestation. "none" (the default) reports
-      only; "critical" fails the release on any Critical finding that has a
-      fix available, before anything is published. Any other value fails.
+      runs before any push or attestation. "critical" (the default) fails the
+      release on any Critical finding that has a fix available, before
+      anything is published; "none" opts out and reports only. Any other
+      value fails.
     required: false
-    default: "none"
+    default: "critical"
   vulnerability-ignore-file:
     description: >-
       Consumer-owned ignore file (schema l9.image-scan-ignore/v1). Every

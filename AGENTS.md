@@ -3039,3 +3039,27 @@ Tests: `tests/workflows/test_container_image_scan.py` (`GrypeLockTests`),
 `tests/tools/test_tool_ownership.py`,
 `tests/workflows/test_workflow_toolchain_pins.py`,
 `tests/actions/test_install_consumer_ci.py`.
+
+## 75. container-release fails on a fixable Critical by default (2026-12-16) — amends §74
+
+Lane L-SCAN-FLIP (campaign CI-CONVERGENCE-2026-12-13), the planned follow-up to
+MC-A346 (#650). `container-release` input `vulnerability-fail-on` now defaults
+to `critical`: a Critical finding with a fix available in the built image fails
+the release before any push, attestation or dispatch. `none` remains an
+explicit opt-out that reports only. Nothing else about the scan changes: the
+scanner and database pins (§74), the fixable-only rule, High staying
+report-only, the ignore file (`.l9/image-scan-ignore.yaml`, entries expire
+within 90 days) and the evidence artifact are as before.
+
+- **Why now:** the three consumer base-image digest pins merged
+  (Constellation.Gate#146, l9-cognitive-runtime#83, l9-graphiti-memory#380).
+  Their current runtime base images and runtime locks, and l9-state's, carry no
+  fixable Critical finding (grype 0.122.1 at the locked digest, offline, DB
+  built 2026-12-16).
+- **Reach:** no consumer sets the input. Every consumer pins a Core revision
+  older than #650 (`f0f679f`, `db7fc903`), so the scan, already at `critical`,
+  arrives with each consumer's next Core pin advance (§16).
+
+Tests: `tests/workflows/test_container_image_scan.py` (the default is
+`critical`; the action's enforcement step fails a fixable Critical by default
+and passes it under an explicit `none`).

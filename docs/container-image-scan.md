@@ -42,7 +42,7 @@ that holds that permission may upload `grype.sarif` itself.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `vulnerability-fail-on` | `none` | `none` reports and never fails. `critical` fails on any Critical finding that has a fix available. Any other value fails the run. |
+| `vulnerability-fail-on` | `critical` | `critical` fails on any Critical finding that has a fix available. `none` opts out: it reports and never fails. Any other value fails the run. The default was `none` until AGENTS.md §75 (2026-12-16). |
 | `vulnerability-ignore-file` | `.l9/image-scan-ignore.yaml` | Consumer-owned ignore file. Absent means no ignores. |
 
 Findings with no fix available are counted but never gated: the consumer can do
