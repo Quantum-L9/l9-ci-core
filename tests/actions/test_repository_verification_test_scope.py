@@ -68,6 +68,7 @@ class ScopeWiringCase(unittest.TestCase):
         self.budgets: list[tuple[str, int | None]] = []
         self.tool_calls: list[list[str]] = []
         self.argvs: list[list[str]] = []
+        self.signals: list[tuple[str, str | None]] = []
         self.decision: dict[str, object] = self.scoped()
         self.failures: list[Exception] = []
         environ = {
@@ -119,6 +120,9 @@ class ScopeWiringCase(unittest.TestCase):
         }
 
     def fake_phase(self, phase, argv, workspace, budget=None) -> None:
+        self.signals.append(
+            (" ".join(argv), os.environ.get(runner.CORE_TEST_SCOPE_ENV))
+        )
         self.calls.append((phase, os.environ.get("PYTEST_ADDOPTS")))
         self.argvs.append(list(argv))
         self.budgets.append((phase, budget))
@@ -209,6 +213,75 @@ class FullSuiteFailSafeTests(ScopeWiringCase):
         self.decision = {"mode": "full", "reason": "doubt"}
         self.run_v2("make-v1")
         self.assertEqual(["make", "test"], self.argvs[-1])
+
+
+class CoreTestScopeSignalTests(ScopeWiringCase):
+    """L9_CORE_TEST_SCOPE (docs/core-test-scope.md, MC-A487 item 6).
+
+    Core sets ``full`` on exactly the run it makes the facade's whole suite by
+    its own decision, so a consumer whose ``make test`` narrows itself on a
+    pull request can honour it. Every other run carries no signal, so a
+    consumer that ignores it is unchanged.
+    """
+
+    FULL = ("make test", runner.CORE_TEST_SCOPE_FULL)
+
+    def unsignalled(self, entries: list[tuple[str, str | None]]) -> None:
+        for argv, signal in entries:
+            with self.subTest(argv=argv):
+                self.assertIsNone(signal)
+
+    def test_the_contract_is_one_name_and_one_value(self) -> None:
+        self.assertEqual("L9_CORE_TEST_SCOPE", runner.CORE_TEST_SCOPE_ENV)
+        self.assertEqual("full", runner.CORE_TEST_SCOPE_FULL)
+        doc = (ROOT / "docs" / "core-test-scope.md").read_text(encoding="utf-8")
+        self.assertIn("`L9_CORE_TEST_SCOPE=full`", doc)
+
+    def test_an_unresolvable_scope_signals_its_whole_suite_run_only(self) -> None:
+        self.decision = {"mode": "full", "reason": "a lock change"}
+        self.run_v2()
+        self.assertEqual(self.FULL, self.signals[-1])
+        self.unsignalled(self.signals[:-1])
+        self.assertNotIn(runner.CORE_TEST_SCOPE_ENV, os.environ)
+
+    def test_a_misfire_signals_the_whole_suite_rerun_only(self) -> None:
+        self.failures = [
+            runner.PhaseError(
+                "test-fast", ["make", "test-fast"], 2, ["3 deselected in 0.10s\n"]
+            )
+        ]
+        self.run_v2()
+        self.assertEqual(("make test-fast", None), self.signals[-2])
+        self.assertEqual(self.FULL, self.signals[-1])
+
+    def test_no_other_run_carries_the_signal(self) -> None:
+        cases = {
+            "scoped": lambda: None,
+            "no affected test": lambda: setattr(
+                self, "decision", dict(self.scoped(), mode="none", selected=[])
+            ),
+            "shadow": lambda: (
+                self.set_policy("shadow"),
+                setattr(self, "decision", {"mode": "full", "reason": "doubt"}),
+            ),
+            "push": lambda: os.environ.__setitem__("GITHUB_EVENT_NAME", "push"),
+        }
+        for name, arrange in cases.items():
+            with self.subTest(name):
+                self.signals.clear()
+                arrange()
+                self.run_v2()
+                self.unsignalled(self.signals)
+        self.signals.clear()
+        self.decision = {"mode": "full", "reason": "doubt"}
+        self.run_v2("make-v1")
+        self.unsignalled(self.signals)
+
+    def test_an_inherited_signal_never_reaches_a_phase(self) -> None:
+        os.environ[runner.CORE_TEST_SCOPE_ENV] = runner.CORE_TEST_SCOPE_FULL
+        self.run_v2()
+        self.assertEqual(["make", "test-fast"], self.argvs[-1])
+        self.unsignalled(self.signals)
 
 
 class ScopeAppliedTests(ScopeWiringCase):
