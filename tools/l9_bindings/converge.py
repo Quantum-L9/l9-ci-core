@@ -41,6 +41,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
@@ -545,6 +546,73 @@ def _open_pull(repository: str, token: str, branch: str) -> dict | None:
     return None
 
 
+#: The branch every proposal targets (``_pr``'s base).
+_BASE = "main"
+
+
+def _live_main_converged(
+    workspace: pathlib.Path, verdict: Verdict, token: str, consumer: str | None
+) -> Verdict | None:
+    """A CONVERGED verdict when live ``main`` already pins the target, else None.
+
+    The run evaluates the tree it checked out, then proposes. A proposal that
+    merges in between (binding-schedule run 49703913803 planned before
+    template #131 merged, then opened #132 for the same pin) leaves main
+    converged while the verdict still says drifted. So: when ``origin``'s
+    main is no longer the checked-out commit, the binding is evaluated again
+    on live main, in a detached worktree that is removed afterwards; if it is
+    converged there, nothing is proposed.
+
+    A main that has not moved needs no second evaluation. A failure to read
+    or check out live main is not an answer: it returns None and the write
+    path goes on, where the push needs the same remote and fails closed.
+    """
+    try:
+        listing = _git(
+            workspace, "ls-remote", "--heads", "origin", f"refs/heads/{_BASE}"
+        )
+        live = next(
+            (
+                sha
+                for sha, _, ref in (
+                    line.partition("\t") for line in listing.splitlines()
+                )
+                if ref == f"refs/heads/{_BASE}" and sha
+            ),
+            None,
+        )
+        if live is None or live == _git(workspace, "rev-parse", "--verify", "HEAD"):
+            return None
+        _git(workspace, "fetch", "--quiet", "origin", live)
+        scratch = pathlib.Path(tempfile.mkdtemp(prefix="l9-live-main-"))
+        tree = scratch / "main"
+        _git(workspace, "worktree", "add", "--quiet", "--detach", str(tree), live)
+    except writer.ApplyError:
+        return None
+    try:
+        again = evaluate(verdict.binding, tree, token, consumer=consumer)
+    finally:
+        try:
+            _git(workspace, "worktree", "remove", "--force", str(tree))
+            scratch.rmdir()
+        except (writer.ApplyError, OSError):
+            # The scratch worktree is disposable and outside the consumer's
+            # tree; a failed cleanup changes no verdict.
+            pass
+    if again.state != CONVERGED:
+        return None
+    return Verdict(
+        verdict.binding,
+        CONVERGED,
+        f"{_BASE} moved to {live[:12]} after this run checked out and already "
+        f"pins {again.target or verdict.target}; nothing proposed ({again.detail})",
+        current=again.current,
+        target=again.target,
+        head=again.head,
+        identity=again.identity,
+    )
+
+
 def _remote_branch(workspace: pathlib.Path, branch: str) -> str | None:
     """The commit ``origin`` holds for ``branch``; None when it holds none.
 
@@ -796,6 +864,14 @@ def converge(
         branch = f"l9/binding/{binding.id}/{verdict.identity.version}"
         values = _values(verdict)
         try:
+            # The verdict was reached on the tree this run checked out. If
+            # main has moved since, the target may already be there (a
+            # proposal merged while this run was planning: template #131 /
+            # #132). Re-check on live main before proposing anything.
+            live = _live_main_converged(workspace, verdict, token, bindings.consumer)
+            if live is not None:
+                verdicts[position] = live
+                continue
             # A proposal for this release may already exist: an earlier run
             # pushed this branch and its pull request is still open (held for
             # review, or waiting on a gate). Rebuilding the branch from main
@@ -959,7 +1035,7 @@ def converge(
                 bindings.consumer,
                 token,
                 branch,
-                "main",
+                _BASE,
                 f"chore(binding): {binding.id} -> {verdict.identity.version}",
                 _body(verdict, before, after),
             )
