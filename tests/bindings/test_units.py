@@ -166,6 +166,7 @@ class SchemaTests(unittest.TestCase):
         "Cognitive.Engine.Graphs.bindings.yaml",
         "Enrichment.Inference.Engine.bindings.yaml",
         "Cursor-Governance.bindings.yaml",
+        "Cursor-Governance.coupled-memory.bindings.yaml",
     )
 
     @classmethod
@@ -909,6 +910,137 @@ def _git_lock(commit: str, version: str = "2.1.0") -> str:
         'source = { git = "https://github.com/Quantum-L9/l9-ci-sdk'
         f'?rev={commit}#{commit}" }}\n'
     )
+
+
+class ManifestPinTests(unittest.TestCase):
+    """writer.pin_manifest on the manifest shapes run 49703913803 met.
+
+    Each fixture line is the consumer's own: IdeaOS / Mack-5.0 (main,
+    pyproject.toml:13, a direct reference to a commit), l9-graphiti-memory
+    (main 0e917a6, pyproject.toml:201, a uv source tag) and Cursor-Governance
+    (main 6067eef5, pyproject.toml:32/36, exact pins).
+    """
+
+    COMMIT = "5c1cfc2049b7d8d762d6a08289b465929d6f732e"
+
+    def binding(self, package: str, channel: str = "v1") -> model.Binding:
+        document = {
+            "schema": model.SCHEMA,
+            "consumer": "Quantum-L9/Consumer",
+            "bindings": [
+                {
+                    "id": "lib",
+                    "producer": "Quantum-L9/Producer",
+                    "channel": channel,
+                    "class": "library",
+                    "lock": "uv.lock",
+                    "package": package,
+                    "refresh": "uv lock --upgrade-package {package}",
+                }
+            ],
+        }
+        (binding,) = model.parse(document).bindings
+        return binding
+
+    def move(
+        self, text: str, package: str = "constellation-node-sdk", **kwargs: str
+    ) -> tuple[str, list[str]]:
+        work = pathlib.Path(tempfile.mkdtemp(prefix="l9-manifest-"))
+        (work / "pyproject.toml").write_text(text, encoding="utf-8")
+        moved = writer.pin_manifest(
+            work,
+            self.binding(package, kwargs.pop("channel", "v1")),
+            tag=kwargs.pop("tag", "v1.3.4"),
+            commit=kwargs.pop("commit", self.COMMIT),
+            version=kwargs.pop("version", "1.3.4"),
+        )
+        return (work / "pyproject.toml").read_text(encoding="utf-8"), moved
+
+    def test_a_direct_reference_to_a_commit_moves_to_the_release_commit(self) -> None:
+        line = (
+            '  "constellation-node-sdk @ git+https://github.com/Quantum-L9/'
+            'Gate_SDK.git@e20f6c4ef71cd82f3a4cf6152b1090286e9970c4",\n'
+        )
+        text, moved = self.move(line)
+        self.assertEqual(
+            text, line.replace("e20f6c4ef71cd82f3a4cf6152b1090286e9970c4", self.COMMIT)
+        )
+        self.assertEqual(len(moved), 1)
+
+    def test_a_direct_reference_with_user_information_keeps_its_url(self) -> None:
+        # Codex review on #637: git+ssh://git@host/... carries an "@" before
+        # the ref; only the ref after the LAST "@" may move.
+        url = "git+ssh://git@github.com/Quantum-L9/Gate_SDK.git"
+        text, moved = self.move(f'  "constellation-node-sdk @ {url}@{"e" * 40}",\n')
+        self.assertEqual(text, f'  "constellation-node-sdk @ {url}@{self.COMMIT}",\n')
+        self.assertEqual(len(moved), 1)
+        unpinned = f'  "constellation-node-sdk @ {url}",\n'
+        self.assertEqual(self.move(unpinned), (unpinned, []))
+
+    def test_a_wildcard_equality_is_a_range_and_is_left_alone(self) -> None:
+        # Codex review on #637: ==1.2.* is a prefix match, not an exact pin.
+        source = '  "constellation-node-sdk==1.2.*",\n'
+        self.assertEqual(self.move(source), (source, []))
+
+    def test_a_uv_source_tag_moves_to_the_release_tag(self) -> None:
+        line = (
+            'constellation-node-sdk = { git = "https://github.com/Quantum-L9/'
+            'Gate_SDK.git", tag = "v1.0.1" }\n'
+        )
+        text, moved = self.move("[tool.uv.sources]\n" + line)
+        self.assertIn('tag = "v1.3.4" }', text)
+        self.assertEqual(moved, ["uv source tag v1.0.1 -> v1.3.4"])
+
+    def test_a_uv_source_rev_moves_to_the_release_commit(self) -> None:
+        text, _ = self.move(
+            '[tool.uv.sources]\nconstellation-node-sdk = { git = "https://x/y.git", '
+            'rev = "' + "a" * 40 + '" }\n'
+        )
+        self.assertIn(f'rev = "{self.COMMIT}"', text)
+
+    def test_exact_pins_with_and_without_extras_move_to_the_version(self) -> None:
+        # Cursor-Governance's own pins: uv lock --upgrade-package cannot move
+        # past them ("No solution found ... split (markers:
+        # python_full_version >= '3.15')").
+        source = (
+            '    "l9-graphite-memory==3.4.8",\n'
+            '    "l9-graphite-memory[postgres]==3.4.8",\n'
+        )
+        text, moved = self.move(source, package="l9_graphite.memory", version="3.4.10")
+        self.assertEqual(text, source.replace("3.4.8", "3.4.10"))
+        self.assertEqual(len(moved), 2)
+
+    def test_what_the_refresh_already_follows_is_left_alone(self) -> None:
+        unchanged = (
+            '[project]\ndependencies = ["constellation-node-sdk>=1.0,<2"]\n'
+            "[tool.uv.sources]\n"
+            'constellation-node-sdk = { git = "https://x/y.git", tag = "v1" }\n'
+            'other = { git = "https://x/z.git", rev = "' + "b" * 40 + '" }\n'
+            '"constellation-node-sdk-extra==0.1"\n'
+        )
+        text, moved = self.move(unchanged)
+        self.assertEqual(text, unchanged)
+        self.assertEqual(moved, [])
+        branch = (
+            "[tool.uv.sources]\n"
+            'constellation-node-sdk = { git = "https://x/y.git", branch = "main" }\n'
+        )
+        self.assertEqual(self.move(branch), (branch, []))
+
+    def test_no_manifest_moves_nothing(self) -> None:
+        work = pathlib.Path(tempfile.mkdtemp(prefix="l9-manifest-"))
+        moved = writer.pin_manifest(
+            work,
+            self.binding("constellation-node-sdk"),
+            tag="v1.3.4",
+            commit=self.COMMIT,
+            version="1.3.4",
+        )
+        self.assertEqual(moved, [])
+
+    def test_a_release_commit_that_is_not_40_hex_is_refused(self) -> None:
+        with self.assertRaises(writer.ApplyError):
+            self.move('"constellation-node-sdk==1.0"\n', commit="v1.3.4")
 
 
 class UvGitSourceTests(unittest.TestCase):

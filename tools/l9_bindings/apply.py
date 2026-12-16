@@ -284,6 +284,131 @@ def rewrite(
     return before, after
 
 
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def _name_pattern(package: str) -> str:
+    """A PEP 503 name as a regex: case-insensitive, any run of - _ . equal."""
+    return "[-_.]+".join(re.escape(part) for part in re.split(r"[-_.]+", package))
+
+
+def pin_manifest(
+    workspace: pathlib.Path,
+    binding: Binding,
+    *,
+    tag: str,
+    commit: str,
+    version: str,
+) -> list[str]:
+    """Move the consumer's own pins on the package to the release; list them.
+
+    ``uv lock --upgrade-package`` re-resolves within the manifest's
+    constraints and cannot move a pin the manifest itself fixes, so a library
+    refresh leaves such a lock where it was and the read-back blocks (run
+    49703913803: IdeaOS and Mack-5.0 pin Gate_SDK by a direct reference to a
+    commit, l9-graphiti-memory by a ``[tool.uv.sources]`` tag, and
+    Cursor-Governance pinned l9-graphite-memory ``==3.4.8``). The
+    ``pyproject.toml`` beside the lock is rewritten first, each pin in its own
+    form:
+
+    * a direct reference ``<package> @ git+<url>@<ref>``: a commit ref becomes
+      the release commit, any other ref the release tag;
+    * a ``[tool.uv.sources]`` git entry: ``rev`` becomes the release commit,
+      ``tag`` the release tag. A tag equal to the channel is the moving
+      channel tag the refresh already follows, and a ``branch`` is followed
+      by the refresh, so neither is touched;
+    * an exact ``<package>==<version>`` (extras allowed) becomes the version.
+
+    Ranges are left alone: the refresh resolves within them, and the lock's
+    read-back still decides whether the release was reached. Only the commit
+    and tag of the release identity are written, never a guessed value.
+    """
+    if binding.lock is None or binding.package is None:
+        raise ApplyError(f"binding {binding.id} is not a library binding")
+    manifest = (workspace / binding.lock).parent / "pyproject.toml"
+    if not manifest.is_file():
+        return []
+    if not _COMMIT.fullmatch(commit):
+        raise ApplyError(
+            f"binding {binding.id}: release commit {commit!r} is not 40-hex"
+        )
+    mover = _ManifestMove(
+        channel=binding.channel, tag=tag, commit=commit, version=version
+    )
+    text = mover.apply(
+        _name_pattern(binding.package), manifest.read_text(encoding="utf-8")
+    )
+    if mover.moved:
+        manifest.write_text(text, encoding="utf-8")
+    return mover.moved
+
+
+# The ref is what follows the URL's LAST "@" (a URL may carry user information,
+# git+ssh://git@host/...), and it holds no "/" or "@".
+_DIRECT = (
+    r"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*@\s*git\+[^\"'\s;#]+@)"
+    r"(?P<ref>[^\"'\s;#@/]+)(?=[\"'\s;#]|$)"
+)
+_SOURCE = r"^[ \t]*[\"']?{name}[\"']?[ \t]*=[ \t]*\{{[^}}\n]*\}}"
+_SOURCE_KEY = r'(?P<lead>\b(?P<key>rev|tag)\s*=\s*)"(?P<value>[^"]*)"'
+_EXACT = r"(?P<head>[\"']\s*{name}(?:\[[^\]]*\])?\s*==\s*)(?P<version>[0-9][^\"'\s,;]*)"
+
+
+class _ManifestMove:
+    """The three pin forms ``pin_manifest`` moves, one rule per method."""
+
+    def __init__(self, *, channel: str, tag: str, commit: str, version: str) -> None:
+        self.channel = channel
+        self.tag = tag
+        self.commit = commit
+        self.version = version
+        self.moved: list[str] = []
+
+    def apply(self, name: str, text: str) -> str:
+        text = re.sub(_DIRECT.format(name=name), self.direct, text, flags=re.IGNORECASE)
+        text = re.sub(
+            _SOURCE.format(name=name),
+            self.source,
+            text,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+        return re.sub(_EXACT.format(name=name), self.exact, text, flags=re.IGNORECASE)
+
+    def direct(self, match: re.Match[str]) -> str:
+        ref = match.group("ref")
+        if ref == self.channel:
+            return match.group(0)
+        new = self.commit if _COMMIT.fullmatch(ref) else self.tag
+        if new != ref:
+            self.moved.append(f"direct reference {ref} -> {new}")
+        return match.group("head") + new
+
+    def source(self, match: re.Match[str]) -> str:
+        line = match.group(0)
+        if "git" not in line:
+            return line
+        return re.sub(_SOURCE_KEY, self.source_key, line)
+
+    def source_key(self, found: re.Match[str]) -> str:
+        field, old = found.group("key"), found.group("value")
+        if field == "tag" and old == self.channel:
+            return found.group(0)
+        new = self.commit if field == "rev" else self.tag
+        if new != old:
+            self.moved.append(f"uv source {field} {old} -> {new}")
+        return f'{found.group("lead")}"{new}"'
+
+    def exact(self, match: re.Match[str]) -> str:
+        old = match.group("version")
+        if "*" in old:
+            # ``==1.2.*`` is a prefix match, a range: the refresh resolves
+            # within it and the lock read-back decides, never a rewrite.
+            return match.group(0)
+        if old != self.version:
+            self.moved.append(f"=={old} -> =={self.version}")
+        return match.group("head") + self.version
+
+
 def refresh(workspace: pathlib.Path, binding: Binding, version: str) -> str:
     """Run the declared refresh command; return it for the transcript."""
     if binding.refresh is None or binding.lock is None or binding.package is None:

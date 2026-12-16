@@ -229,6 +229,42 @@ class OverrideTests(unittest.TestCase):
             [binding.id for binding in bindings.bindings],
         )
 
+    def test_a_declared_contract_coupled_to_the_package_replaces_the_default(
+        self,
+    ) -> None:
+        # Cursor-Governance declares `memory` as a contract on its pin file,
+        # coupled to uv.lock / l9-graphite-memory (fixture: CG main 6067eef5,
+        # .l9/bindings.yaml at 0906e0f4). Run 49703913803 derived the
+        # graphite-memory library default beside it: two writers of one lock
+        # entry, and the second blocked. The declared contract owns the edge.
+        text = (FIXTURES / "Cursor-Governance.coupled-memory.bindings.yaml").read_text(
+            encoding="utf-8"
+        )
+        work = workspace({".l9/bindings.yaml": text, "uv.lock": MEMORY_LOCK})
+        bindings = defaults.resolve("Quantum-L9/Cursor-Governance", work)
+        assert bindings is not None
+        self.assertEqual(
+            [binding.id for binding in model.parse(yaml.safe_load(text)).bindings],
+            [binding.id for binding in bindings.bindings],
+        )
+        self.assertNotIn("graphite-memory", [b.id for b in bindings.bindings])
+
+    def test_a_contract_without_a_package_leaves_the_library_default(self) -> None:
+        document = yaml.safe_load(
+            (FIXTURES / "Cursor-Governance.coupled-memory.bindings.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        for binding in document["bindings"]:
+            for key in ("lock", "package", "refresh"):
+                binding.pop(key, None)
+        work = workspace(
+            {".l9/bindings.yaml": declared(document), "uv.lock": MEMORY_LOCK}
+        )
+        bindings = defaults.resolve("Quantum-L9/Cursor-Governance", work)
+        assert bindings is not None
+        self.assertIn("graphite-memory", [b.id for b in bindings.bindings])
+
     def test_opt_out_drops_a_derived_binding(self) -> None:
         work = workspace(
             {

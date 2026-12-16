@@ -10,6 +10,7 @@ taken at the commits listed below. They are regression data for
 | `Cognitive.Engine.Graphs.bindings.yaml` | `Quantum-L9/Cognitive.Engine.Graphs@c01fd5573ac584024d5e62437c9bcf6d69fe7eea:.l9/bindings.yaml` |
 | `Enrichment.Inference.Engine.bindings.yaml` | `Quantum-L9/Enrichment.Inference.Engine@54654027f9da525fa36ea79208b9e1ba9d48135a:.l9/bindings.yaml` |
 | `Cursor-Governance.bindings.yaml` | `Quantum-L9/Cursor-Governance@88d6a0fb96f60cb1294e4ac81ce3342835177371:.l9/bindings.yaml` |
+| `Cursor-Governance.coupled-memory.bindings.yaml` | `Quantum-L9/Cursor-Governance@6067eef5147649605b66a5136b0318c84c37e1d2:.l9/bindings.yaml` (the `memory` contract coupled to `uv.lock`, regression data for the default edge rule in `tools/l9_bindings/defaults.py`) |
 
 The Gate, CEG and EIE files declare `library` bindings with no `fields`. The schema used to
 require `artifact` for them even though the engine loader
