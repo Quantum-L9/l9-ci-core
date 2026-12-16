@@ -105,7 +105,7 @@ class Phase4WorkflowTests(unittest.TestCase):
                     "handoff-descriptor: ${{ inputs.artifact-handoff }}", text
                 )
                 self.assertIn(
-                    "retrieve-artifacts@5fdd4742e76e85cabb12aeff30a0ce1866ea3a3c",
+                    "retrieve-artifacts@c462afaccc71e46cae5343522ff11947d9cb961c",
                     text,
                 )
 

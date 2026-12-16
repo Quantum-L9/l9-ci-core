@@ -9,7 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "analyze-semgrep.yml"
-GOVERNANCE_RESOLVER_PIN = "5fdd4742e76e85cabb12aeff30a0ce1866ea3a3c"
+GOVERNANCE_RESOLVER_PIN = "c462afaccc71e46cae5343522ff11947d9cb961c"
 
 
 def _workflow() -> dict:
