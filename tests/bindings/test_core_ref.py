@@ -873,7 +873,9 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
                     (ANALYZE, CONTAINER),
                     core_ref.narrowing(consumer, self.binding(consumer)),
                 )
-                self.assertFalse(core_ref.engine_caller(consumer, self.binding(consumer)))
+                self.assertFalse(
+                    core_ref.engine_caller(consumer, self.binding(consumer))
+                )
 
     def test_the_engines_real_pins_are_exactly_the_admitted_surfaces(self) -> None:
         for consumer, fixture in ENGINE_RELEASES.items():

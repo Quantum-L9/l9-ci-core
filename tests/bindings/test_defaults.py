@@ -189,10 +189,14 @@ class CoreRefDerivationTests(unittest.TestCase):
         ):
             with self.subTest(consumer=consumer):
                 self.assertIn(consumer, defaults.release_plane_repositories())
-                bindings = defaults.resolve(consumer, workspace({RELEASE: "jobs: {}\n"}))
+                bindings = defaults.resolve(
+                    consumer, workspace({RELEASE: "jobs: {}\n"})
+                )
                 assert bindings is not None
                 (binding,) = bindings.bindings
-                self.assertEqual(("core-l9-release", RELEASE), (binding.id, binding.file))
+                self.assertEqual(
+                    ("core-l9-release", RELEASE), (binding.id, binding.file)
+                )
                 self.assertEqual(model.CORE_REF, binding.klass)
                 self.assertIs(False, binding.policy.auto_merge)
                 assert binding.version_source is not None
