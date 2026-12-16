@@ -5,7 +5,7 @@ against a real repository with a real bare ``origin``, so the branch, the
 commit, the push and the pull-request call are exercised the way
 ``binding-converge.yml`` exercises them. Only the two remote reads
 (``channel_head``, ``fetch_identity``) and the REST calls (``_pr``,
-``_auto_merge``, ``_optional``) are stubbed: the network is not under test,
+``_settle``, ``_optional``) are stubbed: the network is not under test,
 the write path is.
 
 What that buys, in the order the engine does it:
@@ -247,7 +247,9 @@ class ContractConvergeTests(Fixture):
             mock.patch.object(converge, "channel_head", return_value=self.head),
             mock.patch.object(converge, "fetch_identity", return_value=self.release),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge") as merge,
+            mock.patch.object(
+                converge, "_settle", return_value=(False, "required check(s) not green")
+            ) as merge,
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=kwargs.get("dry_run", False)
@@ -317,6 +319,107 @@ class ContractConvergeTests(Fixture):
         pull.assert_not_called()
 
 
+#: A refresh that also appends to a protected root file, as Cursor-Governance's
+#: memory pin refresh appends pin records to AGENTS.md (MC-A552).
+RELOCK_AND_RECORD = (
+    RELOCK
+    + """
+if len(sys.argv) > 3:
+    with open(sys.argv[3], "a", encoding="utf-8") as handle:
+        handle.write(f"- pin {package} {version}\\n")
+"""
+)
+ROOT_PROTECTION = json.dumps(
+    {
+        "pr_template": {"stamp": "<!-- L9_PROTECTED_ROOT_PR -->"},
+        "protected_files": [
+            {"path": "AGENTS.md", "rule": "additive_only"},
+            {"path": "CLAUDE.md", "rule": "managed"},
+        ],
+    }
+)
+STAMP = "<!-- L9_PROTECTED_ROOT_PR -->"
+
+
+class ProtectedRootStampTests(Fixture):
+    """MC-A552: a proposal touching an append-only root file carries the stamp.
+
+    The consumer's own ops/config/root-file-protection.json decides which paths
+    are additive_only and what the stamp is; only a proposal whose diff touches
+    one of those paths gets it.
+    """
+
+    binding = {
+        **LIBRARY_BINDING,
+        "refresh": "python3 relock.py {package} {version} AGENTS.md",
+    }
+    files = {
+        "uv.lock": 'version = 1\n\n[[package]]\nname = "l9-ci-sdk"\nversion = "1.3.3"\n',
+        "relock.py": RELOCK_AND_RECORD,
+        "AGENTS.md": "# Agents\n",
+        "CLAUDE.md": "# Claude\n",
+        "ops/config/root-file-protection.json": ROOT_PROTECTION,
+    }
+
+    def _body(self) -> str:
+        pull = mock.Mock(return_value={"number": 8, "node_id": "PR_NODE"})
+        with (
+            mock.patch.object(
+                converge,
+                "channel_head",
+                return_value=remote.ChannelHead(
+                    "v1", "v1.3.4", "1.3.4", "e" * 40, None
+                ),
+            ),
+            mock.patch.object(
+                converge, "fetch_identity", return_value=identity("1.3.4", "e" * 40, {})
+            ),
+            mock.patch.object(converge, "_pr", pull),
+            mock.patch.object(
+                converge, "_settle", mock.Mock(return_value=(False, "x"))
+            ),
+        ):
+            verdicts = converge.converge(
+                self.bindings, self.work, "token", dry_run=False
+            )
+        self.assertEqual([v.state for v in verdicts], [converge.PROPOSED])
+        pull.assert_called_once()
+        return str(pull.call_args.args[5])
+
+    def test_a_diff_touching_an_additive_only_root_file_is_stamped(self) -> None:
+        body = self._body()
+        self.assertTrue(body.startswith(STAMP), body[:200])
+        self.assertIn("`AGENTS.md`", body.split("\n\n")[1])
+        self.assertIn("binding on", body)
+
+    def test_any_other_diff_is_not_stamped(self) -> None:
+        # The same refresh, writing only a managed (not additive_only) file.
+        self.binding = {
+            **LIBRARY_BINDING,
+            "refresh": "python3 relock.py {package} {version} CLAUDE.md",
+        }
+        self.write(
+            ".l9/bindings.yaml",
+            yaml.safe_dump(
+                {
+                    "schema": "l9.bindings/v1",
+                    "consumer": CONSUMER,
+                    "bindings": [self.binding],
+                },
+                sort_keys=False,
+            ),
+        )
+        self.commit("chore: refresh into a managed file")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+        self.assertNotIn(STAMP, self._body())
+
+    def test_a_consumer_without_the_contract_is_not_stamped(self) -> None:
+        git(self.work, "rm", "--quiet", "ops/config/root-file-protection.json")
+        self.commit("chore: no root-file contract")
+        self.assertNotIn(STAMP, self._body())
+
+
 class LibraryConvergeTests(Fixture):
     binding = LIBRARY_BINDING
     files = {
@@ -333,24 +436,26 @@ class LibraryConvergeTests(Fixture):
 
     def _converge(self) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
         pull = mock.Mock(return_value={"number": 7, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(converge, "channel_head", return_value=self.head),
             mock.patch.object(converge, "fetch_identity", return_value=self.release),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
             )
         return verdicts, pull, merge
 
-    def test_the_declared_refresh_moves_the_lock_and_auto_merge_is_requested(
+    def test_the_declared_refresh_moves_the_lock_and_a_held_consumer_is_not_armed(
         self,
     ) -> None:
         verdicts, pull, merge = self._converge()
         self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
-        self.assertIn("auto-merge enabled", verdicts[0].detail)
+        # MC-A545: CONSUMER is Quantum-L9/Cursor-Governance, a held repository:
+        # its proposal is opened but never armed or merged by the engine.
+        self.assertNotIn("auto-merge armed", verdicts[0].detail)
 
         branch = "l9/binding/sdk/1.3.4"
         self.assertEqual(
@@ -371,7 +476,7 @@ class LibraryConvergeTests(Fixture):
         self.assertIn(
             "| `lock` | `1.3.3` | `l9-ci-sdk==1.3.4` |", pull.call_args.args[5]
         )
-        merge.assert_called_once_with(CONSUMER, "token", "PR_NODE")
+        merge.assert_not_called()
 
     def test_the_commit_carries_its_own_identity(self) -> None:
         # A hosted runner has no ``user.email``. The engine must not inherit
@@ -566,12 +671,12 @@ class ManifestPinConvergeTests(Fixture):
 
     def _converge(self) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
         pull = mock.Mock(return_value={"number": 9, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(converge, "channel_head", return_value=self.head),
             mock.patch.object(converge, "fetch_identity", return_value=self.release),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
@@ -658,13 +763,13 @@ class LiveMainRaceTests(Fixture):
             return verdict
 
         pull = mock.Mock(return_value={"number": 132, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(converge, "evaluate", side_effect=evaluate),
             mock.patch.object(converge, "channel_head", return_value=self.head),
             mock.patch.object(converge, "fetch_identity", return_value=self.release),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
@@ -719,12 +824,12 @@ class ExistingProposalTests(Fixture):
 
     def _converge(self) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
         pull = mock.Mock(return_value={"number": 7, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(converge, "channel_head", return_value=self.head),
             mock.patch.object(converge, "fetch_identity", return_value=self.release),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
@@ -771,12 +876,14 @@ class ExistingProposalTests(Fixture):
         self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
         self.assertEqual(
             verdicts[0].detail,
-            f"#160 already proposes 1.3.4 on {self.BRANCH}; nothing written",
+            f"#160 already proposes 1.3.4 on {self.BRANCH}; nothing written; "
+            "required check(s) not green",
         )
         self.lookup.assert_called_once_with(CONSUMER, "token", self.BRANCH)
         self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
         self.assertEqual(self.origin_refs(), refs)
-        # No commit, no local branch, no pull-request call, no auto-merge.
+        # No commit, no local branch, no pull-request call; the open proposal
+        # is offered to the MC-A545 merge gate, which finds it not yet green.
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
         self.assertEqual(git(self.work, "branch", "--show-current").strip(), "main")
         self.assertEqual(
@@ -784,7 +891,8 @@ class ExistingProposalTests(Fixture):
             git(self.work, "rev-parse", "origin/main").strip(),
         )
         pull.assert_not_called()
-        merge.assert_not_called()
+        merge.assert_called_once()
+        self.assertEqual(merge.call_args.args[2], 160)
 
     def test_a_branch_without_an_open_proposal_blocks_and_is_never_overwritten(
         self,
@@ -857,7 +965,9 @@ class CandidateIsolationTests(Fixture):
             mock.patch.object(
                 converge, "_pr", return_value={"number": 7, "node_id": "N"}
             ),
-            mock.patch.object(converge, "_auto_merge"),
+            mock.patch.object(
+                converge, "_settle", return_value=(False, "required check(s) not green")
+            ),
         ):
             return converge.converge(self.bindings, self.work, "token", dry_run=False)
 
@@ -1406,12 +1516,16 @@ class RestWriteTests(unittest.TestCase):
         self.assertEqual(payload["base"], "main")
         self.assertEqual(payload["title"], "title")
 
-    def test_auto_merge_asks_for_a_squash_on_the_pull_request_node(self) -> None:
+    def test_the_merge_is_a_squash_bound_to_the_live_head(self) -> None:
+        # MC-A545: the engine's own merge, never GitHub auto-merge; the sha
+        # makes GitHub refuse if the head moved after the gate read it.
         with mock.patch.object(converge, "_request", return_value=(200, {})) as request:
-            converge._auto_merge(CONSUMER, "token", "NODE")
-        payload = request.call_args.args[3]
-        self.assertIn("enablePullRequestAutoMerge", payload["query"])
-        self.assertEqual(payload["variables"], {"id": "NODE"})
+            converge._merge(CONSUMER, "token", 7, "a" * 40)
+        method, url, _token, payload = request.call_args.args
+        self.assertEqual(method, "PUT")
+        self.assertTrue(url.endswith(f"/repos/{CONSUMER}/pulls/7/merge"))
+        self.assertEqual(payload, {"sha": "a" * 40, "merge_method": "squash"})
+        self.assertFalse(hasattr(converge, "_auto_merge"))
 
     def test_optional_returns_404_as_an_answer(self) -> None:
         with mock.patch.object(
@@ -1830,12 +1944,12 @@ class CoupledContractConvergeTests(Fixture):
         self, *, dry_run: bool = False
     ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
         pull = mock.Mock(return_value={"number": 43, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(converge, "channel_head", return_value=self.head),
             mock.patch.object(converge, "fetch_identity", return_value=self.release),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=dry_run
@@ -2429,7 +2543,7 @@ class FollowDeployedConvergeTests(Fixture):
         if readyz is None:
             readyz = {"status": "ready", "package_version": "3.4.7"}
         pull = mock.Mock(return_value={"number": 44, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         head = mock.Mock(side_effect=AssertionError("channel head consulted"))
         fetch = (
             mock.patch.object(
@@ -2446,7 +2560,7 @@ class FollowDeployedConvergeTests(Fixture):
             mock.patch.object(converge, "channel_head", head),
             mock.patch.object(converge, "fetch_identity", side_effect=_identity_of),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings,

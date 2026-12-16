@@ -61,7 +61,7 @@
         },
         "class": {
           "enum": ["library", "deployed", "contract", "core-ref", "workflow-env"],
-          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; never auto-merged. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; never auto-merged."
+          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; auto-merged by default (MC-A545), all of a consumer's core-ref pins together at one revision. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; auto-merged by default (MC-A545)."
         },
         "env": {
           "type": "array",
@@ -158,7 +158,10 @@
           "additionalProperties": false,
           "properties": {
             "auto_pr": { "type": "boolean", "default": true },
-            "auto_merge": { "type": "boolean", "default": false },
+            "auto_merge": {
+              "type": "boolean",
+              "description": "MC-A545 (Founder ruling 2026-12-16, verbatim: \"Repo specific: false / Org wide: true / Reduce friction: true / Close autonomous dependency updating loop: true\"). Default true for library, core-ref and workflow-env (every class that opens a pull request); false is an explicit opt-out. A contract binding never auto-merges. The engine merges only when every required check is green on the live head and the pull request is current with its base, a required proof is green, a consumer's core-ref pins are equal, and never in Quantum-L9/Cursor-Governance or Quantum-L9/.github."
+            },
             "requires_proof": { "type": "boolean", "default": false }
           }
         }
@@ -174,7 +177,14 @@
         },
         {
           "if": { "properties": { "class": { "const": "contract" } } },
-          "then": { "required": ["file", "fields", "proof"] }
+          "then": {
+            "required": ["file", "fields", "proof"],
+            "properties": {
+              "policy": {
+                "properties": { "auto_merge": { "const": false } }
+              }
+            }
+          }
         },
         {
           "if": { "properties": { "class": { "enum": ["library", "deployed"] } } },
@@ -188,9 +198,6 @@
               "producer": { "const": "Quantum-L9/l9-ci-core" },
               "version_source": {
                 "properties": { "kind": { "const": "core-qualified" } }
-              },
-              "policy": {
-                "properties": { "auto_merge": { "const": false } }
               }
             },
             "allOf": [
@@ -211,7 +218,6 @@
               "properties": {
                 "policy": {
                   "properties": {
-                    "auto_merge": { "const": false },
                     "requires_proof": { "const": false }
                   }
                 }

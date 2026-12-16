@@ -238,3 +238,28 @@ Offline proof, before this change: `tools/pr_test_scope.py` at Core
 Like every policy entry, this one reaches the fleet only when the Core action
 pins in `org-ci.yml` advance past it (AGENTS.md §16). `on` follows only after
 the consumer's shadow lines agree with what its changes should run.
+
+## Amendment 2026-12-16: merge groups are scoped (correction)
+
+Four statements above predate #439 (CI-LAT-2) and are wrong for the pinned
+`run-repository-verification`:
+
+- the Decision table row "`merge_group` … exactly as before";
+- the Consequences item "the unscoped `merge_group` run";
+- the 2026-12-03 amendment "`merge_group` and the nightly full suite always run
+  it whole";
+- the 2026-12-12 amendment "`merge_group` and the nightly full suite are
+  unchanged".
+
+Since #439, `TEST_SCOPE_EVENTS` in
+`.github/actions/run-repository-verification/run.py` contains `merge_group`.
+A merge group is scoped by its own range, from `merge_group.base_sha` to
+`HEAD` (`scope_base`). The rules for `off`, `shadow`, `on` and the kill switch
+are the same as for a pull request. The pin advance in AGENTS.md §63
+(`f750d4b`) activated it. Only `push`, `schedule` and `workflow_dispatch`
+still run the test phase as before.
+
+This changes one Consequence. In a repository Core has `on`, a test that only
+dynamic reach selects is caught by neither the pull request nor the merge
+group. The nightly full suite (`docs/nightly-full-suite.md`) is the only
+backstop for such a test.

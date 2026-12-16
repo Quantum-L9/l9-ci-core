@@ -8,8 +8,9 @@ checkout shows:
 * **core-ref**: one binding per (repository, workflow) pair Core's release
   plane admits for the consumer, when that workflow exists in the checkout.
   The release plane stays the sole admission list (``core_ref.narrowing``
-  re-checks every surface), Core qualifies the revision, and a core-ref
-  proposal is never auto-merged.
+  re-checks every surface), Core qualifies the revision, and a derived
+  binding takes the MC-A545 default: its proposal auto-merges once the
+  engine's mechanical gate holds (converge.py ``_merge_ready``).
 * **library**: one binding per policy library whose package the consumer's
   lock file resolves. A producer never binds to itself.
 
@@ -172,7 +173,7 @@ def _core_ref_raw(policy: DefaultsPolicy, workflow: str) -> dict[str, Any]:
         "class": model.CORE_REF,
         "file": workflow,
         "version_source": {"kind": model.CORE_QUALIFIED},
-        "policy": {"auto_merge": False},
+        # No policy: the MC-A545 default (auto-merge, mechanically gated).
     }
 
 
@@ -186,7 +187,7 @@ def _library_raw(library: Library) -> dict[str, Any]:
         "lock": library.lock,
         "package": library.package,
         "refresh": library.refresh,
-        "policy": {"auto_merge": False},
+        # No policy: the MC-A545 default (auto-merge, mechanically gated).
     }
 
 

@@ -259,14 +259,14 @@ class ConvergeTests(unittest.TestCase):
         bindings = defaults.resolve(WEBSITE_BOT, self.work)
         assert bindings is not None
         pull = mock.Mock(return_value={"number": 1, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(converge, "channel_head", return_value=HEAD),
             mock.patch.object(
                 converge, "fetch_identity", return_value=identity_from(document)
             ),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(bindings, self.work, "token", dry_run=False)
         return verdicts, pull, merge

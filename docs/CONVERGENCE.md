@@ -19,11 +19,11 @@ at all, which reads exactly like "everything converged".
 
 | Class | What moves | Gate |
 |---|---|---|
-| `library` | the lock, via the declared `refresh` (must name `{package}`), after the engine moves the consumer's own `pyproject.toml` pin on the package to the release (a direct-reference or `[tool.uv.sources]` commit to the release commit, a non-channel tag to the release tag, an exact `==` to the version; ranges, channel tags and branches are left to the refresh); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; `auto_merge` only when declared |
+| `library` | the lock, via the declared `refresh` (must name `{package}`), after the engine moves the consumer's own `pyproject.toml` pin on the package to the release (a direct-reference or `[tool.uv.sources]` commit to the release commit, a non-channel tag to the release tag, an exact `==` to the version; ranges, channel tags and branches are left to the refresh); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
 | `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; never auto-merged |
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
-| `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; never auto-merged |
-| `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; never auto-merged |
+| `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545), all of the consumer's core-ref pins together |
+| `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
 
 A drifted `library`, `contract` or `core-ref` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request. The exception is a consumer
@@ -33,10 +33,64 @@ pull request, because a consumer may require its Core pins equal across
 workflows (Constellation.Gate's release-scan proof must pin what
 `l9-release.yml` pins, so proposing them apart failed both pull requests).
 
+### Auto-merge (MC-A545)
+
+Founder ruling 2026-12-16, verbatim: "Repo specific: false / Org wide: true /
+Reduce friction: true / Close autonomous dependency updating loop: true". Every
+binding bump the engine opens merges on its own once its required CI is green:
+producer moves, consumer pull request, green CI, merged. No per-repository
+allowlist, no audit and no human step. Mechanical safeguards replace review:
+
+- **Default on, opt-out per binding.** `auto_merge` defaults to true for every
+  class that opens a pull request (`library`, `core-ref`, `workflow-env`). A
+  binding keeps its proposal for review with an explicit `auto_merge: false`.
+  A `contract` binding never auto-merges: its pin carries prose invariants a
+  field rewrite cannot regenerate.
+- **Live head, current base.** The engine merges only its own open proposal,
+  on a later run, when the base branch's rules require at least one status
+  check, the pull request is current with its base, and GitHub reports it
+  `mergeable_state: clean` on the head it reads at that moment. Clean is
+  GitHub's own verdict that the head passes every status and the base's rules
+  (a failing or pending required check reads `blocked`); the engine relies on
+  it because its App holds no `checks` permission and cannot read check runs
+  (MC-A557, run 49890715009). Any other state, or any read that fails (a 403
+  included), refuses the merge and logs why. The merge is
+  `PUT /pulls/{n}/merge` with that head's `sha`, so a head that moved is
+  refused. A proposal that is behind is brought current
+  (`PUT /pulls/{n}/update-branch`, a merge, never a rebase) and merges on a
+  later run. The engine never enables GitHub auto-merge and never merges with
+  `--admin` (`converge._merge_ready`, `_settle`).
+- **Proof.** A binding with `requires_proof` merges only when its proof
+  workflow ran green on that head (read from the Actions runs API; a read the
+  App is refused leaves it unmerged).
+- **Core pins together.** A consumer with more than one core-ref binding
+  moves them all to the same revision in one pull request. The run refuses
+  (blocks) a move that would leave them split or unequal: a sibling that is
+  blocked or opens no proposal, targets that differ, or a pin that is not the
+  target on the proposal's tree. The pull request carries the consistency
+  proof (every Core pin and paired `core-ref:` literal at that revision).
+- **Held repositories.** Quantum-L9/Cursor-Governance and Quantum-L9/.github
+  are never merged by the engine, whatever a binding says: their merges are
+  reserved to the Founder, so a proposal there stops at green and waits.
+
+A merged proposal is reported as `merged`.
+
+A proposal whose own diff touches one of the consumer's append-only root files
+carries the consumer's protected-root stamp at the top of its body (MC-A552,
+`tools/l9_bindings/root_files.py`). The paths and the stamp come from the
+consumer's `ops/config/root-file-protection.json` (`protected_files` entries
+with `rule: additive_only`, and `pr_template.stamp`, e.g.
+`<!-- L9_PROTECTED_ROOT_PR -->`). Cursor-Governance's memory pin refresh
+appends pin records to `AGENTS.md` and `CANONICAL_LAW.md`, and without the
+stamp its required "Root-file append-only gate" fails every such proposal. A
+consumer with no such file, or a proposal touching no such path, gets no
+stamp; the consumer's gate still judges the body.
+
 A later run against the same drift finds that branch on `origin` first. When
 its pull request is still open (held for review, or waiting on a gate), the
 binding is `proposed` with "already proposes" and nothing is written: no
-commit, no push, no pull-request call. When the branch exists with no open
+commit, no push, no pull-request call; an auto-merging proposal is offered to
+the gate above, which merges it or says what it waits on. When the branch exists with no open
 pull request, the binding is `blocked` and names the branch; the engine never
 force-pushes, so it does not take that branch over.
 
@@ -179,8 +233,9 @@ bindings:
   it calls refuses a checkout that differs from it. That happens only when it
   is the same full SHA as that pin. A `core-ref:` with no Core pin above it, a
   different SHA, a short SHA or an expression blocks, and nothing is written.
-- **Never auto-merged.** `policy.auto_merge: true` is refused when the file is
-  loaded.
+- **Auto-merged through the gate.** By default (MC-A545) the proposal merges
+  once the [auto-merge gate](#auto-merge-mc-a545) holds, with every core-ref
+  pin of the consumer equal; `auto_merge: false` keeps it for review.
 
 The trigger is unchanged: the template's `binding-schedule.yml` (daily cron,
 and `repository_dispatch` `l9.deployed.v1`) runs the engine. A `core-ref`
@@ -211,7 +266,8 @@ same value in one commit on `l9/binding/<id>/<version>` and one pull request,
 and only the listed files may change. The value is the release's full commit
 (`form: commit`) or its tag (`form: tag`). The source is the channel head,
 `deployed-readiness`, or, for Core as producer, `core-qualified` (then
-required, with `form: commit`). The policy is never `auto_merge`.
+required, with `form: commit`). It auto-merges by default through the
+[MC-A545 gate](#auto-merge-mc-a545); `auto_merge: false` opts out.
 
 It **fails closed** without reading the producer when a declared key is
 missing, a value is not in the declared form, the key is also set at a scope
@@ -232,12 +288,12 @@ engine's own checkout) derives each consumer's bindings from its checkout:
 
 - **core-ref:** one binding, id `core-<workflow stem>`, for every
   (repository, workflow) pair the release plane admits, when that workflow
-  exists. It is core-qualified and never auto-merged, and `narrowing` still
+  exists. It is core-qualified, auto-merged by default (MC-A545), and `narrowing` still
   checks every surface.
 - **library:** one binding per policy library (Gate_SDK
   `constellation-node-sdk` on v1, l9-graphiti-memory `l9-graphite-memory` on
   v3) whose package the consumer's root `uv.lock` resolves. A producer never
-  binds to itself. A derived library binding is never auto-merged.
+  binds to itself. A derived library binding is auto-merged by default (MC-A545).
 - **contract:** one binding per policy contract whose JSON pin file the
   consumer carries (MC-A431: l9-semantic-compiler-engine in Website-Bot's
   `config/semantic-compiler.json`, channel v0). It is proof-gated by the
@@ -310,7 +366,37 @@ consumer, and each consumer's job writes the event to a file and runs
 follow the deployed repository move. A duplicate delivery finds the proposal
 the first one opened and writes nothing (see the rerun rule above).
 
+## Settle one proposal: `settle --pr N`
+
+The [auto-merge gate](#auto-merge-mc-a545) also runs alone, for one consumer
+and one pull request, with no planning and no proposals (CI-CONVERGENCE N):
+`python3 -m tools.l9_bindings --workspace <consumer checkout> --consumer
+<owner/name> --token <token> settle --pr <n>`. It accepts only the shape
+`converge` gives a proposal: a head branch in the consumer itself (never a
+fork) named `l9/binding/<id>/<version>` or `l9/binding/core-ref/<version>`,
+targeting `main`, opened by a bot. Its members are read from the consumer's
+own declaration on its default branch (a core-ref proposal's members are the
+core-ref bindings whose files it changes), so a pull request cannot opt itself
+in. Anything else is `ignored` and untouched. A proposal is then put through
+exactly the gate (`_settle`): `merged`, or `proposed` with what it waits on (a
+behind one is brought current). It exists so a proposal can merge when its CI
+completes rather than at the next scheduled run; the schedule stays the
+recovery path.
+
+**Merge when CI completes (`converge --settle-wait SECONDS`, MC-A558).** No
+CI-completion event reaches the engine's App identity without a new credential
+(a consumer's `workflow_run`/`check_suite` fires only in that consumer), so the
+run that opens or finds an auto-merge proposal waits for it instead: every 30
+seconds it calls the settle entry point above until the proposal merges or
+`SECONDS` pass (`converge._await_settle`). A proposal still not clean at the
+deadline (pending, red, behind, unreadable) stays `proposed` with the gate's
+last reason and is left for the next run. Held repositories and proposals that
+do not auto-merge are never waited on. `binding-converge.yml` passes its
+`settle-wait` input (default 1500, at most 2700, inside the one-hour App token)
+on every run that is not a dry run.
+
 ## Exit codes
 
-`0` converged or proposed, `3` drift remains, `2` blocked or remote failure,
-`1` invalid bindings or event.
+`0` converged, proposed, merged, or (for `settle`) not a binding proposal,
+`3` drift remains (for `settle`, a proposal still waiting on its gate), `2`
+blocked or remote failure, `1` invalid bindings or event.

@@ -114,7 +114,7 @@ def git(cwd: pathlib.Path, *arguments: str) -> str:
 
 
 class DeclarationTests(unittest.TestCase):
-    def test_core_declares_one_binding_per_producer_never_auto_merged(self) -> None:
+    def test_core_declares_one_binding_per_producer_auto_merged(self) -> None:
         bindings = model.load(ROOT)
         assert bindings is not None
         self.assertEqual(CORE, bindings.consumer)
@@ -128,7 +128,8 @@ class DeclarationTests(unittest.TestCase):
             with self.subTest(binding.id):
                 self.assertEqual(model.WORKFLOW_ENV, binding.klass)
                 self.assertEqual(model.FORM_COMMIT, binding.form)
-                self.assertFalse(binding.policy.auto_merge)
+                # MC-A545: workflow-env takes the auto-merge default.
+                self.assertTrue(binding.policy.auto_merge)
                 self.assertEqual(
                     {(FULL, key, "shadow"), (SINK, key, "shadow")},
                     {(t.file, t.key, t.job) for t in binding.env},
@@ -207,12 +208,12 @@ class AdvanceTests(unittest.TestCase):
         self,
     ) -> None:
         pull = mock.Mock(return_value={"number": 700, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             patched(("2.3.0", ADVANCED)),
             mock.patch.object(workflow_env, "releases", side_effect=releases),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
