@@ -791,7 +791,7 @@ class ExistingProposalTests(Fixture):
         )
         pull.assert_not_called()
         merge.assert_called_once()
-        self.assertEqual(160, merge.call_args.args[2])
+        self.assertEqual(merge.call_args.args[2], 160)
 
     def test_a_branch_without_an_open_proposal_blocks_and_is_never_overwritten(
         self,
@@ -1421,9 +1421,9 @@ class RestWriteTests(unittest.TestCase):
         with mock.patch.object(converge, "_request", return_value=(200, {})) as request:
             converge._merge(CONSUMER, "token", 7, "a" * 40)
         method, url, _token, payload = request.call_args.args
-        self.assertEqual("PUT", method)
+        self.assertEqual(method, "PUT")
         self.assertTrue(url.endswith(f"/repos/{CONSUMER}/pulls/7/merge"))
-        self.assertEqual({"sha": "a" * 40, "merge_method": "squash"}, payload)
+        self.assertEqual(payload, {"sha": "a" * 40, "merge_method": "squash"})
         self.assertFalse(hasattr(converge, "_auto_merge"))
 
     def test_optional_returns_404_as_an_answer(self) -> None:

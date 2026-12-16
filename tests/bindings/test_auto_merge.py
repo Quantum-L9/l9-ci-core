@@ -96,7 +96,7 @@ class GitHub:
     def __init__(
         self,
         *,
-        behind: int = 0,
+        behind: int | None = 0,
         required: tuple[str, ...] = (REQUIRED,),
         runs: dict[str, tuple[str, str | None]] | None = None,
         workflow_runs: list[dict] | None = None,
@@ -234,6 +234,15 @@ class GateTests(unittest.TestCase):
             ],
             github.writes(),
         )
+
+    def test_an_unknown_position_against_the_base_never_merges_or_updates(
+        self,
+    ) -> None:
+        github = GitHub(behind=None)
+        merged, detail = self.settle(github, [one(LIBRARY)])
+        self.assertFalse(merged)
+        self.assertIn("unknown", detail)
+        self.assertEqual([], github.writes())
 
     def test_a_base_without_a_required_check_never_merges(self) -> None:
         github = GitHub(required=())

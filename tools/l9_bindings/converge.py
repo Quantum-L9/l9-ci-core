@@ -906,20 +906,41 @@ class Readiness:
     behind: bool = False
 
 
+def _rule_contexts(rule: object) -> list[str]:
+    """The contexts one ``required_status_checks`` rule names (else none)."""
+    if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+        return []
+    checks = (rule.get("parameters") or {}).get("required_status_checks") or []
+    contexts = [c.get("context") for c in checks if isinstance(c, dict)]
+    return [c for c in contexts if isinstance(c, str) and c]
+
+
 def _required_contexts(repository: str, token: str, base: str) -> list[str]:
     """The status-check contexts the base branch's rules require."""
     _, rules = _request("GET", f"{API}/repos/{repository}/rules/branches/{base}", token)
-    contexts: list[str] = []
     listed: list[Any] = rules if isinstance(rules, list) else []
+    contexts: list[str] = []
     for rule in listed:
-        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
-            continue
-        parameters = rule.get("parameters") or {}
-        for check in parameters.get("required_status_checks") or []:
-            context = check.get("context") if isinstance(check, dict) else None
-            if isinstance(context, str) and context and context not in contexts:
-                contexts.append(context)
+        contexts += [c for c in _rule_contexts(rule) if c not in contexts]
     return contexts
+
+
+def _check_runs(repository: str, token: str, sha: str) -> list[dict[str, Any]]:
+    """Every check run on ``sha``, page by page."""
+    runs: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        _, listing = _request(
+            "GET",
+            f"{API}/repos/{repository}/commits/{sha}/check-runs"
+            f"?per_page=100&page={page}",
+            token,
+        )
+        batch = listing.get("check_runs", []) if isinstance(listing, dict) else []
+        runs += [run for run in batch if isinstance(run, dict)]
+        if len(batch) < 100:
+            return runs
+        page += 1
 
 
 def _green_contexts(repository: str, token: str, sha: str) -> dict[str, bool]:
@@ -929,26 +950,12 @@ def _green_contexts(repository: str, token: str, sha: str) -> dict[str, bool]:
     red in its newest run, is not green.
     """
     seen: dict[str, tuple[str, bool]] = {}
-    page = 1
-    while True:
-        _, listing = _request(
-            "GET",
-            f"{API}/repos/{repository}/commits/{sha}/check-runs"
-            f"?per_page=100&page={page}",
-            token,
-        )
-        runs = listing.get("check_runs", []) if isinstance(listing, dict) else []
-        for run in runs:
-            name = run.get("name")
-            if not isinstance(name, str):
-                continue
-            started = str(run.get("started_at") or "")
+    for run in _check_runs(repository, token, sha):
+        name = run.get("name")
+        started = str(run.get("started_at") or "")
+        if isinstance(name, str) and (name not in seen or started >= seen[name][0]):
             green = run.get("status") == "completed" and run.get("conclusion") in _GREEN
-            if name not in seen or started >= seen[name][0]:
-                seen[name] = (started, green)
-        if len(runs) < 100:
-            break
-        page += 1
+            seen[name] = (started, green)
     _, status = _request("GET", f"{API}/repos/{repository}/commits/{sha}/status", token)
     for entry in status.get("statuses", []) if isinstance(status, dict) else []:
         context = entry.get("context")
@@ -991,15 +998,9 @@ def _merge_ready(
       check is green on the LIVE head (the head this call reads);
     * every member that requires a proof has its proof workflow green there.
     """
-    if repository.lower() in model.HELD_REPOSITORIES:
-        return Readiness(
-            False,
-            f"{repository} is held: its merges are reserved to the Founder, so "
-            "the proposal stops at green and waits",
-        )
-    for binding in members:
-        if binding.klass == "contract" or not binding.policy.auto_merge:
-            return Readiness(False, f"{binding.id} does not auto-merge")
+    refusal = _policy_refusal(repository, members)
+    if refusal is not None:
+        return Readiness(False, refusal)
     _, pull = _request("GET", f"{API}/repos/{repository}/pulls/{number}", token)
     if pull.get("state") != "open" or pull.get("draft"):
         return Readiness(False, f"#{number} is not an open, ready pull request")
@@ -1010,33 +1011,58 @@ def _merge_ready(
     _, compare = _request(
         "GET", f"{API}/repos/{repository}/compare/{base}...{head}", token
     )
-    if not isinstance(compare.get("behind_by"), int) or compare["behind_by"] > 0:
+    behind = compare.get("behind_by")
+    if not isinstance(behind, int):
+        return Readiness(False, f"#{number}'s position against {base} is unknown", head)
+    if behind > 0:
         return Readiness(
             False, f"#{number} is behind {base}; it merges once current", head, True
         )
+    refusal = _checks_refusal(repository, token, base, head, number) or _proof_refusal(
+        repository, token, head, members
+    )
+    if refusal is not None:
+        return Readiness(False, refusal, head)
+    return Readiness(True, f"every required check is green on {head[:12]}", head)
+
+
+def _policy_refusal(repository: str, members: Sequence[Binding]) -> str | None:
+    """Why the engine may not merge here at all, before any read; else None."""
+    if repository.lower() in model.HELD_REPOSITORIES:
+        return (
+            f"{repository} is held: its merges are reserved to the Founder, so "
+            "the proposal stops at green and waits"
+        )
+    for binding in members:
+        if binding.klass == "contract" or not binding.policy.auto_merge:
+            return f"{binding.id} does not auto-merge"
+    return None
+
+
+def _checks_refusal(
+    repository: str, token: str, base: str, head: str, number: int
+) -> str | None:
+    """Why the required checks do not prove ``head`` green; else None."""
     required = _required_contexts(repository, token, base)
     if not required:
-        return Readiness(
-            False,
-            f"{base} requires no status check, so nothing proves #{number} green",
-            head,
-        )
+        return f"{base} requires no status check, so nothing proves #{number} green"
     green = _green_contexts(repository, token, head)
     waiting = [context for context in required if not green.get(context)]
     if waiting:
-        return Readiness(
-            False,
-            f"required check(s) not green on {head[:12]}: {', '.join(waiting)}",
-            head,
-        )
+        return f"required check(s) not green on {head[:12]}: {', '.join(waiting)}"
+    return None
+
+
+def _proof_refusal(
+    repository: str, token: str, head: str, members: Sequence[Binding]
+) -> str | None:
+    """Why a member's required proof is not green on ``head``; else None."""
     for binding in members:
         if binding.policy.requires_proof and not _proof_green(
             repository, token, head, str(binding.proof or "")
         ):
-            return Readiness(
-                False, f"{binding.id}'s proof {binding.proof} is not green", head
-            )
-    return Readiness(True, f"every required check is green on {head[:12]}", head)
+            return f"{binding.id}'s proof {binding.proof} is not green"
+    return None
 
 
 def _merge(repository: str, token: str, number: int, head: str) -> None:
