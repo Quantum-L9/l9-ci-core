@@ -1,0 +1,64 @@
+name: Settings apply
+
+# GitHub settings as code (campaign L9-GITHUB-PRIVATE-01, lane R). Thin caller
+# of Core's settings engine: the declaration is Quantum-L9/.github `settings/`
+# (org.yml, repos/<repository>.yml), the engine and every line of plan/apply
+# logic live in Quantum-L9/l9-ci-core (.github/workflows/settings-runner.yml,
+# tools/l9_settings). This factory only hosts the trigger because it is the one
+# repository that holds the organization's repo-birth App credential
+# (environment `repo-birth`, main only): no new App, secret or environment
+# exists for settings. Same credential pattern as release-schedule.yml: Core's
+# reusable workflow names `environment: repo-birth`, GitHub resolves it in this
+# caller, and exactly that one secret is passed by name (never inherit).
+#
+# The daily schedule is a dry run: it prints the plan and fails when live state
+# cannot be read or a declared secret is missing. TEMPORARY: the schedule only
+# plans, never applies, until the revert named at the `dry-run:` input below
+# (a scheduled apply would re-privatize Cursor-Governance from a stale
+# declaration). After that revert the schedule applies again: a setting that
+# has drifted converges without anyone remembering to dispatch it, and the
+# engine writes only the settings whose live value differs from the
+# declaration, re-planning from live state first. A manual dispatch still
+# defaults to a plan, so a human can inspect before writing. `uses:` and
+# `core-ref` name the same exact Core commit; Core refuses a checkout that
+# differs. Factory-only: excluded from every newborn
+# (new_repo_legacy.TEMPLATE_EXCLUDE_PATHS).
+
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the plan only. Settings are written only when false.
+        type: boolean
+        required: false
+        default: true
+      repo:
+        description: >-
+          Plan or apply only this declared repository (name or owner/name).
+          Empty covers every repository declared under .github settings/repos/.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: settings-apply
+  cancel-in-progress: false
+
+jobs:
+  settings:
+    if: github.ref == 'refs/heads/main'
+    uses: Quantum-L9/l9-ci-core/.github/workflows/settings-runner.yml@e0b464aa901529d3d86183606e01fa956d9fd987
+    with:
+      core-ref: e0b464aa901529d3d86183606e01fa956d9fd987
+      repository: ${{ inputs.repo || '' }}
+      # TEMPORARY: scheduled runs are plan-only (true); a dispatch passes its
+      # dry_run input, which defaults to true. revert when .github settings/repos/Cursor-Governance.yml is corrected (Foundation lane FND-L8)
+      dry-run: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run }}
+      environment: repo-birth
+    secrets:
+      BIRTH_APP_PRIVATE_KEY: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}

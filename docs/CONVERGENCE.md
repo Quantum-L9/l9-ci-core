@@ -145,7 +145,11 @@ bindings:
   same way. These are the factory workflows (l9-repo-template
   `binding-schedule.yml` and `release-schedule.yml`) that pin Core's binding
   and release engines, each a (repository, workflow) pair with its one
-  permitted engine surface (CICV-Q3, MC-A268).
+  permitted engine surface (CICV-Q3, MC-A268). MC-A487 adds the factory's
+  settings-engine caller (`settings-apply.yml`, `settings-runner.yml` only)
+  and the two engines' release workflows (Cognitive.Engine.Graphs and
+  Enrichment.Inference.Engine `l9-release.yml`, `analyze-semgrep.yml` and
+  `container-release` only).
 - **Core selects the revision.** `core-qualified` is the one full SHA that
   every Core pin in Core main's `.github/workflows/org-ci.yml` names. That is
   the revision Core main already runs the fleet on, and it is proven an

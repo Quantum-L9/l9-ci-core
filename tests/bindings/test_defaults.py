@@ -161,6 +161,47 @@ class CoreRefDerivationTests(unittest.TestCase):
             [binding.id for binding in bindings.bindings],
         )
 
+    def test_the_settings_caller_derives_a_never_auto_merged_core_ref(self) -> None:
+        # MC-A487: settings-apply.yml is the template's third engine caller.
+        work = workspace(
+            {
+                ".github/workflows/binding-schedule.yml": "jobs: {}\n",
+                ".github/workflows/release-schedule.yml": "jobs: {}\n",
+                ".github/workflows/settings-apply.yml": "jobs: {}\n",
+            }
+        )
+        bindings = defaults.resolve(TEMPLATE, work)
+        assert bindings is not None
+        self.assertEqual(
+            ["core-binding-schedule", "core-release-schedule", "core-settings-apply"],
+            [binding.id for binding in bindings.bindings],
+        )
+        self.assertEqual(
+            [False, False, False],
+            [binding.policy.auto_merge for binding in bindings.bindings],
+        )
+
+    def test_the_engines_derive_one_never_auto_merged_core_ref(self) -> None:
+        # MC-A487: Cognitive.Engine.Graphs and Enrichment.Inference.Engine.
+        for consumer in (
+            "Quantum-L9/Cognitive.Engine.Graphs",
+            "Quantum-L9/Enrichment.Inference.Engine",
+        ):
+            with self.subTest(consumer=consumer):
+                self.assertIn(consumer, defaults.release_plane_repositories())
+                bindings = defaults.resolve(
+                    consumer, workspace({RELEASE: "jobs: {}\n"})
+                )
+                assert bindings is not None
+                (binding,) = bindings.bindings
+                self.assertEqual(
+                    ("core-l9-release", RELEASE), (binding.id, binding.file)
+                )
+                self.assertEqual(model.CORE_REF, binding.klass)
+                self.assertIs(False, binding.policy.auto_merge)
+                assert binding.version_source is not None
+                self.assertEqual(model.CORE_QUALIFIED, binding.version_source.kind)
+
 
 class LibraryDerivationTests(unittest.TestCase):
     def test_a_lock_that_resolves_the_package_derives_the_library(self) -> None:
