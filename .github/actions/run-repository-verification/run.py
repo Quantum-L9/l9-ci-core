@@ -1012,6 +1012,16 @@ TEST_SCOPE_MODES = frozenset({"off", "shadow", "on"})
 TEST_SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
 TEST_SCOPE_TIMEOUT_SECONDS = 180
 TEST_SCOPE_ENV = "PYTEST_ADDOPTS"
+#: Core's test-scope signal (docs/core-test-scope.md). Set to
+#: ``CORE_TEST_SCOPE_FULL`` in the environment of the one run Core makes the
+#: facade's whole suite by its own decision (the CCVC L3 fail-safe: the scope
+#: could not be resolved, or a scoped run misfired), so a consumer whose ``make
+#: test`` narrows itself on a pull request can run the whole suite Core asked
+#: for. Core owns the name: it is removed from every other phase's environment,
+#: so it is never inherited from the caller. A consumer that does not read it
+#: behaves exactly as before.
+CORE_TEST_SCOPE_ENV = "L9_CORE_TEST_SCOPE"
+CORE_TEST_SCOPE_FULL = "full"
 #: The scope record's ``selection`` when the scope tool's decision is the test
 #: set itself (CCVC L3). The Analyze receipt fails an ``omitted`` run only for
 #: such a record (docs/analyze-receipt.md).
@@ -1730,7 +1740,7 @@ def run_test_phase(
                 "+ " + " ".join(full) + " (scope fail-safe: the whole suite)",
                 flush=True,
             )
-        run_phase(phase, full, workspace, budget=full_budget)
+        _run_full_phase(phase, full, argv, workspace, full_budget)
         return
     try:
         with _phase_environment(TEST_SCOPE_ENV, addopts):
@@ -1742,7 +1752,28 @@ def run_test_phase(
             f"pr-test-scope: the scoped {phase} failed because of the scope; "
             "running the full test phase"
         )
-        run_phase(phase, full, workspace, budget=full_budget)
+        _run_full_phase(phase, full, argv, workspace, full_budget)
+
+
+def _run_full_phase(
+    phase: str,
+    full: list[str],
+    argv: list[str],
+    workspace: Path,
+    budget: int | None,
+) -> None:
+    """Run the full phase; signal the whole suite when Core escalated to it.
+
+    ``full != argv`` only when :func:`full_suite_argv` chose the facade's whole
+    suite in place of the bounded phase. Only that run carries
+    ``L9_CORE_TEST_SCOPE=full``; a full phase that is the phase itself runs
+    without it, exactly as before.
+    """
+    if full == argv:
+        run_phase(phase, full, workspace, budget=budget)
+        return
+    with _phase_environment(CORE_TEST_SCOPE_ENV, CORE_TEST_SCOPE_FULL):
+        run_phase(phase, full, workspace, budget=budget)
 
 
 def full_suite_argv(facade: str, phase: str, record: dict[str, object]) -> list[str]:
@@ -1780,6 +1811,9 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     """
 
     materialize_inherited(workspace)
+    # Core owns L9_CORE_TEST_SCOPE: no phase inherits it from the caller's
+    # environment; only _run_full_phase sets it, for one run.
+    os.environ.pop(CORE_TEST_SCOPE_ENV, None)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name)
