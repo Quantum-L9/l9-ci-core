@@ -69,6 +69,17 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
 
 A merged proposal is reported as `merged`.
 
+A proposal whose own diff touches one of the consumer's append-only root files
+carries the consumer's protected-root stamp at the top of its body (MC-A552,
+`tools/l9_bindings/root_files.py`). The paths and the stamp come from the
+consumer's `ops/config/root-file-protection.json` (`protected_files` entries
+with `rule: additive_only`, and `pr_template.stamp`, e.g.
+`<!-- L9_PROTECTED_ROOT_PR -->`). Cursor-Governance's memory pin refresh
+appends pin records to `AGENTS.md` and `CANONICAL_LAW.md`, and without the
+stamp its required "Root-file append-only gate" fails every such proposal. A
+consumer with no such file, or a proposal touching no such path, gets no
+stamp; the consumer's gate still judges the body.
+
 A later run against the same drift finds that branch on `origin` first. When
 its pull request is still open (held for review, or waiting on a gate), the
 binding is `proposed` with "already proposes" and nothing is written: no

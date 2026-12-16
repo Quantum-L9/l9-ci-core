@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import apply as writer
-from . import core_ref, defaults
+from . import core_ref, defaults, root_files
 from . import dispatch as broker
 from . import event as events
 from . import locks, model, readiness, remote, workflow_env
@@ -1651,13 +1651,32 @@ def converge(
                 detail,
             )
             _git(workspace, "push", "-u", "origin", branch)
+            body = _body(verdict, before, after, proof)
+            # MC-A552: a refresh that appends to a consumer's append-only root
+            # file (Cursor-Governance's memory pin records in AGENTS.md and
+            # CANONICAL_LAW.md) needs the consumer's protected-root stamp in
+            # the body, or its root-file gate fails the proposal.
+            changed = _git(
+                workspace, "diff", "--name-only", start.commit, "HEAD"
+            ).splitlines()
+            stamp = root_files.stamp_for(workspace, changed)
+            if stamp is not None:
+                body = (
+                    f"{stamp}\n\nThis proposal appends to append-only root "
+                    "file(s): "
+                    + ", ".join(
+                        f"`{path}`" for path in root_files.touched(workspace, changed)
+                    )
+                    + ".\n\n"
+                    + body
+                )
             pull = _pr(
                 bindings.consumer,
                 token,
                 branch,
                 _BASE,
                 f"chore(binding): {label} -> {verdict.identity.version}",
-                _body(verdict, before, after, proof),
+                body,
             )
             armed = (
                 all(verdicts[p].binding.policy.auto_merge for p in (position, *riders))
