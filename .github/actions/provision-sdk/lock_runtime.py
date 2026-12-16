@@ -185,6 +185,9 @@ def build(
     pip_version: str,
     context: ssl.SSLContext,
 ) -> tuple[str, str]:
+    refusal = host_python_refusal(python)
+    if refusal is not None:
+        raise LockError(refusal)
     requirements_bytes = fetch_requirements(revision, context)
     requirements_sha256 = hashlib.sha256(requirements_bytes).hexdigest()
     with tempfile.TemporaryDirectory() as scratch:
@@ -218,6 +221,27 @@ def build(
             entries.append((project, pinned, [local]))
     entries.sort(key=lambda entry: entry[0])
     return requirements_sha256, render(revision, requirements_sha256, python, entries)
+
+
+def host_python_refusal(target: str, host: tuple[int, int] | None = None) -> str | None:
+    """Why this interpreter cannot lock ``target``, or ``None`` when it can.
+
+    pip evaluates a requirement's environment markers against the interpreter
+    running it, not against ``--python-version``. Run on 3.13, it drops
+    ``typing-extensions; python_version < "3.13"`` (required by referencing on
+    3.12), and the 3.12 runtime's ``--require-hashes`` install then fails. So
+    the lock is produced only by an interpreter of the target's minor version.
+    """
+    major, minor = (int(part) for part in target.split(".")[:2])
+    actual = host if host is not None else sys.version_info[:2]
+    if tuple(actual) == (major, minor):
+        return None
+    return (
+        f"run under CPython {major}.{minor} (this is {actual[0]}.{actual[1]}): "
+        "pip evaluates environment markers against the running interpreter, "
+        f"for example: uv run --no-project --python {major}.{minor} python "
+        "lock_runtime.py ..."
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
