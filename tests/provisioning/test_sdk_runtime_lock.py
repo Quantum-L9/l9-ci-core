@@ -17,6 +17,9 @@ spec.loader.exec_module(module)
 SDK_REVISION = "0ce94d7dff969cc0dc2c5474875ed33774ef796a"
 REQUIREMENTS_SHA256 = "96cad34733f60567c110bc9b7a25679ae5d2c76a3107dad8e118868ab59b70e3"
 LOCK_NAME = "cpython-3.12.14-linux-x86_64.txt"
+# l9-ci 2.4.0 (8d866bc0): requirements digest 9f172397..., its own keyed lock.
+KEYED_REVISION = "8d866bc06cb70da23cb52f30c1da92cafdda0216"
+KEYED_LOCK_NAME = "cpython-3.12.14-linux-x86_64-9f172397f3db.txt"
 
 
 class CompatibilityBootstrapTests(unittest.TestCase):
@@ -85,6 +88,33 @@ class RuntimeLockTests(unittest.TestCase):
         with (
             patch.object(module, "runtime_platform", return_value=LOCK_NAME[:-4]),
             self.assertRaises(module.ProvisioningError),
+        ):
+            module.select_runtime_lock(entry)
+
+    def test_a_digest_keyed_lock_is_selected_for_its_revision(self) -> None:
+        # l9-ci 2.4.0's requirements differ (PyYAML 6.0.4), so its entry names
+        # the lock keyed to its own digest while older entries keep the plain one.
+        entry = module.select_manifest_entry(KEYED_REVISION)
+        with patch.object(module, "runtime_platform", return_value=LOCK_NAME[:-4]):
+            lock = module.select_runtime_lock(entry)
+        self.assertEqual(KEYED_LOCK_NAME, lock.name)
+        self.assertIn("pyyaml==6.0.4 \\", lock.read_text(encoding="utf-8").splitlines())
+
+    def test_a_lock_keyed_to_another_digest_fails_closed(self) -> None:
+        entry = module.select_manifest_entry(KEYED_REVISION).copy()
+        entry["requirements_sha256"] = REQUIREMENTS_SHA256
+        with (
+            patch.object(module, "runtime_platform", return_value=LOCK_NAME[:-4]),
+            self.assertRaisesRegex(module.ProvisioningError, "another requirements"),
+        ):
+            module.select_runtime_lock(entry)
+
+    def test_two_locks_for_one_platform_fail_closed(self) -> None:
+        entry = module.select_manifest_entry(KEYED_REVISION).copy()
+        entry["runtime_locks"] = [LOCK_NAME, KEYED_LOCK_NAME]
+        with (
+            patch.object(module, "runtime_platform", return_value=LOCK_NAME[:-4]),
+            self.assertRaisesRegex(module.ProvisioningError, "exactly one"),
         ):
             module.select_runtime_lock(entry)
 
