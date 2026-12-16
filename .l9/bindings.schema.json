@@ -229,7 +229,7 @@
             "path": { "$ref": "#/$defs/dotted_paths" },
             "template": {
               "type": "string",
-              "description": "revision_note only. Tokens: {tag} {commit} {object} {version} {channel}."
+              "description": "revision_note (tokens {tag} {commit} {object} {version} {channel}) or digest (token {digest} only, e.g. \"sha256:{digest}\"). model.py enforces the per-field tokens."
             }
           }
         }

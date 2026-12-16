@@ -35,3 +35,30 @@ libraries:
     package: l9-graphite-memory
     lock: uv.lock
     refresh: uv lock --upgrade-package {package}=={version}
+
+# Contract pins: a consumer's JSON pin file the engine rewrites from the
+# producer's qualified release (MC-A431). Derived only where the consumer has
+# `file`; the consumer's own verifier is the proof; never auto-merged.
+#
+# semantic-compiler: Website-Bot pins l9-semantic-compiler-engine in
+# config/semantic-compiler.json (sha, version, package_digest). The compiler
+# publishes v0.<minor>.<patch> tags with a GitHub release carrying
+# l9-release.json (l9.release-identity/v1, channel v0) and SHA256SUMS, so the
+# engine qualifies the target from that release identity. package_digest is a
+# sha256 over the src/l9_semantic_compiler tree, which only the compiler's
+# release can attest: the release must publish it as the file entry the
+# artifact glob names (decision (A), MC-A431). Until it does, the binding blocks
+# with "artifact ... matches 0 published file(s)" and nothing is proposed.
+contracts:
+  - id: semantic-compiler
+    producer: Quantum-L9/l9-semantic-compiler-engine
+    channel: v0
+    file: config/semantic-compiler.json
+    fields:
+      version: version
+      revision: sha
+      digest:
+        path: package_digest
+        template: "sha256:{digest}"
+    artifact: l9_semantic_compiler-*.package-tree
+    proof: scripts/c11/verify-semantic-compiler.ts

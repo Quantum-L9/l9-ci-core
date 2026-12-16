@@ -652,6 +652,15 @@ def _uses_a_default_library(
             rf'(?m)^name = "{re.escape(library.package)}"$', text
         ):
             return True
+    # A contract default applies where the consumer carries its pin file.
+    for contract in policy.contracts:
+        if contract["producer"] == repository:
+            continue
+        status, _ = _optional(
+            f"{API}/repos/{repository}/contents/{contract['file']}", token
+        )
+        if status == 200:
+            return True
     return False
 
 

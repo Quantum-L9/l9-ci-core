@@ -182,6 +182,13 @@ engine's own checkout) derives each consumer's bindings from its checkout:
   `constellation-node-sdk` on v1, l9-graphiti-memory `l9-graphite-memory` on
   v3) whose package the consumer's root `uv.lock` resolves. A producer never
   binds to itself. A derived library binding is never auto-merged.
+- **contract:** one binding per policy contract whose JSON pin file the
+  consumer carries (MC-A431: l9-semantic-compiler-engine in Website-Bot's
+  `config/semantic-compiler.json`, channel v0). It is proof-gated by the
+  consumer's own verifier and never auto-merged. A `digest` field may frame the
+  release-published digest with a template that names `{digest}` alone, for
+  example `sha256:{digest}`. When the release publishes no file matching
+  `artifact`, the binding blocks.
 
 A declared binding wins over a derived one with the same id or the same edge
 (the same core-ref workflow, or the same library producer and package).
