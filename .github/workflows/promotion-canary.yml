@@ -2482,7 +2482,6 @@ jobs:
         name: Reuse a passing receipt
         if: >-
           steps.pr_class.outputs.lean != 'true'
-          && inputs.event == ''
           && github.event_name == 'canary-does-not-reuse'
         env:
           GH_TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}

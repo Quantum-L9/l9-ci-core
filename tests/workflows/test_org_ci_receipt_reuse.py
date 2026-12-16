@@ -92,6 +92,17 @@ class ReuseWiringTests(unittest.TestCase):
         self.assertIn("::warning title=Receipt reuse key::", run)
 
 
+class CanaryTests(unittest.TestCase):
+    def test_a_canary_leg_never_reuses(self) -> None:
+        """A leg verifies a consumer's main head inside a Core pull_request run:
+        its reuse step's condition names an event that never happens, and the
+        canary (which declares no inputs) carries no `inputs.event` read."""
+        canary = ROOT / ".github" / "workflows" / "promotion-canary.yml"
+        text = canary.read_text(encoding="utf-8")
+        self.assertIn("&& github.event_name == 'canary-does-not-reuse'", text)
+        self.assertNotIn("inputs.event == ''", text)
+
+
 class EnforceTests(unittest.TestCase):
     """The enforce step's script, run for real with a stubbed environment."""
 
