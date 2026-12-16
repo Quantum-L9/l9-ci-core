@@ -3,6 +3,8 @@ description: >
   Consumes one SDK-gated Core analysis artifact, publishes one immutable OCI
   image, emits canonical release evidence, and dispatches a bounded request to
   Quantum-L9/l9-deploy. The caller owns all write permissions and secrets.
+  Every build is first scanned for vulnerabilities (grype, pinned by digest,
+  offline) before any push or attestation; see docs/container-image-scan.md.
   With build-only "true" it only builds the image locally, optionally
   smoke-imports a module, and reports the local digest: nothing is published.
 inputs:
@@ -61,6 +63,22 @@ inputs:
       (`python -c "import <module>"`, no network). Empty skips the check.
     required: false
     default: ""
+  vulnerability-fail-on:
+    description: >-
+      Threshold for the vulnerability scan of the built image, which always
+      runs before any push or attestation. "none" (the default) reports
+      only; "critical" fails the release on any Critical finding that has a
+      fix available, before anything is published. Any other value fails.
+    required: false
+    default: "none"
+  vulnerability-ignore-file:
+    description: >-
+      Consumer-owned ignore file (schema l9.image-scan-ignore/v1). Every
+      entry names one vulnerability id and package, a reason, and an expiry
+      at most 90 days ahead; an expired or malformed entry fails the scan. A
+      missing file means no ignores.
+    required: false
+    default: .l9/image-scan-ignore.json
 outputs:
   image-digest:
     value: ${{ steps.build.outputs.image-digest }}
@@ -77,6 +95,11 @@ outputs:
     value: .l9/release/deployment-request.json
   release-evidence-artifact:
     value: ${{ steps.evidence.outputs.artifact-name }}
+  vulnerability-scan-artifact:
+    description: >-
+      Artifact holding the grype JSON and SARIF reports, the verdict, and the
+      scanned config digest of the built image.
+    value: ${{ steps.scan.outputs.artifact-name }}
 runs:
   using: composite
   steps:
@@ -89,6 +112,16 @@ runs:
         # Exactly "true" or "false": any other spelling must fail, never fall
         # through to the publishing path.
         [[ "$L9_BUILD_ONLY" == true || "$L9_BUILD_ONLY" == false ]]
+
+    - name: Validate vulnerability threshold
+      shell: bash
+      env:
+        L9_VULN_FAIL_ON: ${{ inputs.vulnerability-fail-on }}
+      run: |
+        set -euo pipefail
+        # Exactly "none" or "critical": a misspelt threshold must fail, never
+        # fall through to an unscanned or unenforced release.
+        [[ "$L9_VULN_FAIL_ON" == none || "$L9_VULN_FAIL_ON" == critical ]]
 
     - name: Download SDK-gated analysis artifact
       if: inputs.build-only != 'true'
@@ -110,6 +143,123 @@ runs:
         set -euo pipefail
         test -n "$GH_TOKEN"
         printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+    # Vulnerability scan (MC-A346): the image is built and scanned here, before
+    # any push, attestation or dispatch. The publishing build below reuses the
+    # same Buildx cache, and the verify step after it proves the shipped image
+    # config is the one scanned.
+    - id: scan-build
+      name: Build the image for the vulnerability scan
+      shell: bash
+      env:
+        IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        L9_BUILD_CONTEXT: ${{ inputs.docker-context }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
+      run: |
+        set -euo pipefail
+        [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
+        scan_dir="${RUNNER_TEMP}/l9-image-scan"
+        mkdir -p "$scan_dir"
+        # Same inputs as the publishing build, loaded locally: never a registry.
+        args=(
+          docker buildx build
+          --file "$DOCKERFILE"
+          --platform linux/amd64
+          --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+          --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
+          --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan"
+          --load
+        )
+        if [ -n "$SOURCE_REVISION_ARG" ]; then
+          [[ "$SOURCE_REVISION_ARG" =~ ^[A-Z][A-Z0-9_]*$ ]]
+          args+=(--build-arg "${SOURCE_REVISION_ARG}=${GITHUB_SHA}")
+        fi
+        args+=("$L9_BUILD_CONTEXT")
+        "${args[@]}"
+        docker save "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan" -o "$scan_dir/image.tar"
+        config=$(python3 "$GITHUB_ACTION_PATH/image_scan.py" archive-config \
+          --archive "$scan_dir/image.tar")
+        echo "config-digest=$config" >> "$GITHUB_OUTPUT"
+        echo "dir=$scan_dir" >> "$GITHUB_OUTPUT"
+
+    - id: scan-db
+      name: Fetch the vulnerability database
+      shell: bash
+      env:
+        SCAN_DIR: ${{ steps.scan-build.outputs.dir }}
+      run: |
+        set -euo pipefail
+        # Unauthenticated, checksum-verified; the scan itself runs offline.
+        base=https://grype.anchore.io/databases/v6
+        curl -fsSL --retry 3 -o "$SCAN_DIR/latest.json" "$base/latest.json"
+        python3 "$GITHUB_ACTION_PATH/image_scan.py" db-check \
+          --listing "$SCAN_DIR/latest.json" --output "$GITHUB_OUTPUT"
+        path=$(jq -er .path "$SCAN_DIR/latest.json")
+        expected=$(jq -er .checksum "$SCAN_DIR/latest.json")
+        curl -fsSL --retry 3 -o "$SCAN_DIR/db.tar.zst" "$base/$path"
+        actual="sha256:$(sha256sum "$SCAN_DIR/db.tar.zst" | cut -d' ' -f1)"
+        [[ "$actual" == "$expected" ]]
+
+    - id: scan
+      name: Scan the built image (grype, offline)
+      shell: bash
+      env:
+        # grype v0.122.1, pinned by digest.
+        L9_GRYPE_IMAGE: anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
+        SCAN_DIR: ${{ steps.scan-build.outputs.dir }}
+        L9_IGNORE_FILE: ${{ inputs.vulnerability-ignore-file }}
+        L9_SCANNED_CONFIG: ${{ steps.scan-build.outputs.config-digest }}
+      run: |
+        set -euo pipefail
+        name="l9-image-scan-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+        echo "artifact-name=${name//[^A-Za-z0-9._-]/-}" >> "$GITHUB_OUTPUT"
+        mkdir -p "$SCAN_DIR/evidence" "$SCAN_DIR/cache"
+        python3 "$GITHUB_ACTION_PATH/image_scan.py" ignores \
+          --file "$L9_IGNORE_FILE" --out "$SCAN_DIR/grype.yaml"
+        grype=(
+          docker run --rm --network none
+          -e GRYPE_DB_CACHE_DIR=/cache
+          -e GRYPE_DB_AUTO_UPDATE=false
+          -e GRYPE_CHECK_FOR_APP_UPDATE=false
+          -v "$SCAN_DIR/cache:/cache"
+          -v "$SCAN_DIR:/work"
+          "$L9_GRYPE_IMAGE"
+        )
+        "${grype[@]}" db import /work/db.tar.zst
+        "${grype[@]}" docker-archive:/work/image.tar -q \
+          -c /work/grype.yaml \
+          -o json=/work/evidence/grype.json \
+          -o sarif=/work/evidence/grype.sarif
+        cp "$SCAN_DIR/grype.yaml" "$SCAN_DIR/evidence/grype-config.yaml"
+        printf '%s\n' "$L9_SCANNED_CONFIG" > "$SCAN_DIR/evidence/scanned-config-digest.txt"
+
+    - name: Enforce vulnerability threshold
+      shell: bash
+      env:
+        SCAN_DIR: ${{ steps.scan-build.outputs.dir }}
+        L9_VULN_FAIL_ON: ${{ inputs.vulnerability-fail-on }}
+        IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        L9_DB_BUILT: ${{ steps.scan-db.outputs.built }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/image_scan.py" evaluate \
+          --report "$SCAN_DIR/evidence/grype.json" \
+          --fail-on "$L9_VULN_FAIL_ON" \
+          --image "${IMAGE_REPOSITORY}:${GITHUB_SHA}" \
+          --db-built "$L9_DB_BUILT" \
+          --verdict "$SCAN_DIR/evidence/verdict.json" \
+          --summary "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload vulnerability scan evidence
+      # Also when the threshold failed: the evidence is the reason.
+      if: always() && steps.scan.outcome == 'success'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ steps.scan.outputs.artifact-name }}
+        path: ${{ steps.scan-build.outputs.dir }}/evidence
+        if-no-files-found: error
+        retention-days: 90
 
     - id: build
       name: Build and publish one immutable OCI image
@@ -172,6 +322,36 @@ runs:
             echo "image-ref=${IMAGE_REPOSITORY}@${digest}"
           } >> "$GITHUB_OUTPUT"
         fi
+
+    - name: Verify the shipped image is the scanned image
+      shell: bash
+      env:
+        IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        L9_IMAGE_REF: ${{ steps.build.outputs.image-ref }}
+        L9_BUILD_ONLY: ${{ inputs.build-only }}
+        SCAN_DIR: ${{ steps.scan-build.outputs.dir }}
+        L9_SCANNED_CONFIG: ${{ steps.scan-build.outputs.config-digest }}
+      run: |
+        set -euo pipefail
+        scan="$GITHUB_ACTION_PATH/image_scan.py"
+        if [ "$L9_BUILD_ONLY" = true ]; then
+          docker save "${IMAGE_REPOSITORY}:${GITHUB_SHA}" -o "$SCAN_DIR/shipped.tar"
+          shipped=$(python3 "$scan" archive-config --archive "$SCAN_DIR/shipped.tar")
+        else
+          # The pushed reference is an index (image + attestations): select
+          # its linux/amd64 image manifest, then read that manifest's config.
+          docker buildx imagetools inspect --raw "$L9_IMAGE_REF" > "$SCAN_DIR/pushed.json"
+          platform=$(python3 "$scan" platform-manifest --document "$SCAN_DIR/pushed.json")
+          if [ -n "$platform" ]; then
+            docker buildx imagetools inspect --raw "${IMAGE_REPOSITORY}@${platform}" \
+              > "$SCAN_DIR/pushed-manifest.json"
+          else
+            cp "$SCAN_DIR/pushed.json" "$SCAN_DIR/pushed-manifest.json"
+          fi
+          shipped=$(python3 "$scan" manifest-config --document "$SCAN_DIR/pushed-manifest.json")
+        fi
+        python3 "$scan" compare --scanned "$L9_SCANNED_CONFIG" --shipped "$shipped"
+        echo "- shipped image config \`$shipped\` is the scanned image" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Smoke-import the built image
       if: inputs.build-only == 'true' && inputs.smoke-module != ''
