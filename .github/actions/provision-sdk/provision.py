@@ -457,10 +457,27 @@ def runtime_platform() -> str:
 
 
 def select_runtime_lock(entry: dict, lock_root: Path = RUNTIME_LOCKS) -> Path:
-    name = f"{runtime_platform()}.txt"
-    if name not in entry["runtime_locks"]:
+    """The entry's runtime lock for this platform, its digest checked.
+
+    A lock is named for the platform, ``<platform>.txt``, or for the platform
+    and the first 12 hex digits of the requirements digest it closes,
+    ``<platform>-<digest12>.txt``, so SDK revisions whose requirements differ
+    each keep their own lock. The entry must name exactly one lock for this
+    platform, and that lock must record exactly the entry's digest.
+    """
+    platform = runtime_platform()
+    keyed = re.compile(rf"{re.escape(platform)}(?:-[0-9a-f]{{12}})?\.txt")
+    names = [name for name in entry["runtime_locks"] if keyed.fullmatch(name)]
+    if len(names) != 1:
         raise ProvisioningError(
-            f"compatibility entry does not permit runtime lock {name!r}"
+            "compatibility entry must permit exactly one runtime lock for "
+            f"{platform!r}, found {names!r}"
+        )
+    name = names[0]
+    digest_suffix = name[len(platform) + 1 : -len(".txt")]
+    if digest_suffix and not entry["requirements_sha256"].startswith(digest_suffix):
+        raise ProvisioningError(
+            f"runtime lock {name!r} is keyed to another requirements digest"
         )
     path = lock_root / name
     if not path.is_file() or path.is_symlink():

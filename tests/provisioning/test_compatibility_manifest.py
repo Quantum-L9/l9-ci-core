@@ -89,13 +89,26 @@ class CompatibilityManifestTests(unittest.TestCase):
         data = self._load()
         for entry in data["supported"]:
             with self.subTest(revision=entry["revision"]):
-                self.assertRegex(entry["requirements_sha256"], r"^[0-9a-f]{64}$")
-                self.assertEqual(
-                    ["cpython-3.12.14-linux-x86_64.txt"],
-                    entry["runtime_locks"],
+                digest = entry["requirements_sha256"]
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+                # One lock for the one runtime platform, plain or keyed to
+                # the requirements digest it closes (provision-sdk's
+                # select_runtime_lock), and it records exactly that digest.
+                self.assertEqual(1, len(entry["runtime_locks"]))
+                (name,) = entry["runtime_locks"]
+                self.assertIn(
+                    name,
+                    (
+                        "cpython-3.12.14-linux-x86_64.txt",
+                        f"cpython-3.12.14-linux-x86_64-{digest[:12]}.txt",
+                    ),
                 )
-                for name in entry["runtime_locks"]:
-                    self.assertTrue((LOCKS / name).is_file())
+                lock = LOCKS / name
+                self.assertTrue(lock.is_file())
+                self.assertIn(
+                    f"# (sha256:{digest}) for CPython 3.12.14 on Linux x86_64.",
+                    lock.read_text(encoding="utf-8").splitlines(),
+                )
 
 
 class SdkAdmitE9407b71Tests(unittest.TestCase):

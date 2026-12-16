@@ -464,6 +464,29 @@ class LockRuntimeOutputTests(unittest.TestCase):
                 2,
             )
 
+    def test_a_host_of_another_minor_version_is_refused_before_fetching(
+        self,
+    ) -> None:
+        # pip evaluates environment markers against the running interpreter:
+        # locked from 3.13, the 3.12 closure silently loses
+        # `typing-extensions; python_version < "3.13"`.
+        self.assertIsNone(self.module.host_python_refusal("3.12.14", (3, 12)))
+        refusal = self.module.host_python_refusal("3.12.14", (3, 13))
+        self.assertIsNotNone(refusal)
+        self.assertIn("CPython 3.12", refusal)
+        with (
+            unittest.mock.patch.object(
+                self.module, "host_python_refusal", return_value="wrong host"
+            ),
+            unittest.mock.patch.object(
+                self.module,
+                "fetch_requirements",
+                side_effect=AssertionError("fetched"),
+            ),
+            self.assertRaisesRegex(self.module.LockError, "wrong host"),
+        ):
+            self.module.build("a" * 40, "3.12.14", "26.2.1", None)
+
     def test_output_in_the_temporary_directory_is_written(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "lock.txt"
