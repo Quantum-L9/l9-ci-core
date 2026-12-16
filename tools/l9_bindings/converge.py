@@ -892,7 +892,7 @@ def _pr(
     return created
 
 
-#: Check-run conclusions that count as green for a required check.
+#: Workflow-run conclusions that count as green for a required proof.
 _GREEN = frozenset({"success"})
 
 
@@ -925,43 +925,23 @@ def _required_contexts(repository: str, token: str, base: str) -> list[str]:
     return contexts
 
 
-def _check_runs(repository: str, token: str, sha: str) -> list[dict[str, Any]]:
-    """Every check run on ``sha``, page by page."""
-    runs: list[dict[str, Any]] = []
-    page = 1
-    while True:
-        _, listing = _request(
-            "GET",
-            f"{API}/repos/{repository}/commits/{sha}/check-runs"
-            f"?per_page=100&page={page}",
-            token,
-        )
-        batch = listing.get("check_runs", []) if isinstance(listing, dict) else []
-        runs += [run for run in batch if isinstance(run, dict)]
-        if len(batch) < 100:
-            return runs
-        page += 1
+#: GitHub's merge verdict for a pull request whose base requires checks: it is
+#: mergeable and every commit status on its head passes (GraphQL
+#: ``MergeStateStatus.CLEAN``). Every other value refuses: ``blocked`` (a
+#: required check failing or pending, or another base rule unmet), ``behind``,
+#: ``unstable`` (a non-required status not passing), ``dirty``, ``draft``,
+#: ``has_hooks``, ``unknown`` (not computed yet) or absent.
+_CLEAN = "clean"
 
-
-def _green_contexts(repository: str, token: str, sha: str) -> dict[str, bool]:
-    """Context name -> green, from the head's check runs and commit statuses.
-
-    The newest check run of a name decides it; a name seen only pending, or
-    red in its newest run, is not green.
-    """
-    seen: dict[str, tuple[str, bool]] = {}
-    for run in _check_runs(repository, token, sha):
-        name = run.get("name")
-        started = str(run.get("started_at") or "")
-        if isinstance(name, str) and (name not in seen or started >= seen[name][0]):
-            green = run.get("status") == "completed" and run.get("conclusion") in _GREEN
-            seen[name] = (started, green)
-    _, status = _request("GET", f"{API}/repos/{repository}/commits/{sha}/status", token)
-    for entry in status.get("statuses", []) if isinstance(status, dict) else []:
-        context = entry.get("context")
-        if isinstance(context, str) and context not in seen:
-            seen[context] = ("", entry.get("state") == "success")
-    return {name: green for name, (_, green) in seen.items()}
+#: Why a ``mergeable_state`` other than clean refuses, for the run's log.
+_UNCLEAN = {
+    "blocked": "a required check is failing or pending, or another base rule is unmet",
+    "behind": "it is behind its base",
+    "unstable": "a status on its head is not passing",
+    "dirty": "it conflicts with its base",
+    "draft": "it is a draft",
+    "unknown": "GitHub has not computed its mergeability yet",
+}
 
 
 def _proof_green(repository: str, token: str, sha: str, proof: str) -> bool:
@@ -994,8 +974,10 @@ def _merge_ready(
       Founder's: the proposal stops at green and waits);
     * every member binding auto-merges (none opted out) and none is a contract;
     * the pull request is open, not a draft, and current with its base;
-    * the base branch requires at least one status check, and every required
-      check is green on the LIVE head (the head this call reads);
+    * the base branch requires at least one status check (its rules), and
+      GitHub reports the pull request ``clean`` on the LIVE head this call
+      reads (MC-A557: its merge verdict, since the App cannot read check
+      runs); any other state, and any unreadable answer, refuses;
     * every member that requires a proof has its proof workflow green there.
     """
     refusal = _policy_refusal(repository, members)
@@ -1018,12 +1000,16 @@ def _merge_ready(
         return Readiness(
             False, f"#{number} is behind {base}; it merges once current", head, True
         )
-    refusal = _checks_refusal(repository, token, base, head, number) or _proof_refusal(
-        repository, token, head, members
-    )
+    refusal = _checks_refusal(
+        repository, token, base, head, number, pull.get("mergeable_state")
+    ) or _proof_refusal(repository, token, head, members)
     if refusal is not None:
         return Readiness(False, refusal, head)
-    return Readiness(True, f"every required check is green on {head[:12]}", head)
+    return Readiness(
+        True,
+        f"GitHub reports {head[:12]} clean against {base}'s required checks",
+        head,
+    )
 
 
 def _policy_refusal(repository: str, members: Sequence[Binding]) -> str | None:
@@ -1040,16 +1026,31 @@ def _policy_refusal(repository: str, members: Sequence[Binding]) -> str | None:
 
 
 def _checks_refusal(
-    repository: str, token: str, base: str, head: str, number: int
+    repository: str,
+    token: str,
+    base: str,
+    head: str,
+    number: int,
+    state: object,
 ) -> str | None:
-    """Why the required checks do not prove ``head`` green; else None."""
+    """Why the required checks do not prove ``head`` green; else None.
+
+    MC-A557: the engine's App cannot read check runs (``checks`` is not
+    granted; run 49890715009 got HTTP 403), so GitHub's own verdict decides:
+    the pull request's ``mergeable_state``, read in the same response that
+    bound ``head``. ``clean`` alone cannot tell a base that requires checks
+    from one that requires none, so the base's rules (readable) must name at
+    least one required check first.
+    """
     required = _required_contexts(repository, token, base)
     if not required:
         return f"{base} requires no status check, so nothing proves #{number} green"
-    green = _green_contexts(repository, token, head)
-    waiting = [context for context in required if not green.get(context)]
-    if waiting:
-        return f"required check(s) not green on {head[:12]}: {', '.join(waiting)}"
+    if state != _CLEAN:
+        why = _UNCLEAN.get(str(state), "its merge state is not clean")
+        return (
+            f"#{number} at {head[:12]} is {state or 'of unknown merge state'}, "
+            f"not clean: {why} (required: {', '.join(required)})"
+        )
     return None
 
 

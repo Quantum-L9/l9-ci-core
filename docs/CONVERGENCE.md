@@ -47,16 +47,22 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
   A `contract` binding never auto-merges: its pin carries prose invariants a
   field rewrite cannot regenerate.
 - **Live head, current base.** The engine merges only its own open proposal,
-  on a later run, when every status check the base branch's rules require is
-  green on the head it reads at that moment, the pull request is current with
-  its base, and the base requires at least one check. The merge is
+  on a later run, when the base branch's rules require at least one status
+  check, the pull request is current with its base, and GitHub reports it
+  `mergeable_state: clean` on the head it reads at that moment. Clean is
+  GitHub's own verdict that the head passes every status and the base's rules
+  (a failing or pending required check reads `blocked`); the engine relies on
+  it because its App holds no `checks` permission and cannot read check runs
+  (MC-A557, run 49890715009). Any other state, or any read that fails (a 403
+  included), refuses the merge and logs why. The merge is
   `PUT /pulls/{n}/merge` with that head's `sha`, so a head that moved is
   refused. A proposal that is behind is brought current
   (`PUT /pulls/{n}/update-branch`, a merge, never a rebase) and merges on a
   later run. The engine never enables GitHub auto-merge and never merges with
   `--admin` (`converge._merge_ready`, `_settle`).
 - **Proof.** A binding with `requires_proof` merges only when its proof
-  workflow ran green on that head.
+  workflow ran green on that head (read from the Actions runs API; a read the
+  App is refused leaves it unmerged).
 - **Core pins together.** A consumer with more than one core-ref binding
   moves them all to the same revision in one pull request. The run refuses
   (blocks) a move that would leave them split or unequal: a sibling that is
