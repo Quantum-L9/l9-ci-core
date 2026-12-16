@@ -36,9 +36,18 @@ IDENTITY = ACTION / "core-owned-tools.json"
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
+COMPOSITE_ACTIONS = ROOT / ".github" / "actions"
+
+
 def _steps(workflow: str, job: str) -> list[str]:
     document = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
     return [step.get("name", "") for step in document["jobs"][job].get("steps", [])]
+
+
+def _action_steps(action: str) -> list[str]:
+    path = COMPOSITE_ACTIONS / action / "action.yml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return [step.get("name", "") for step in document["runs"]["steps"]]
 
 
 class ManifestCurrencyTests(unittest.TestCase):
@@ -121,12 +130,42 @@ class ManifestGroundingTests(unittest.TestCase):
             with self.subTest(tool=name, step=run["step"]):
                 self.assertIn(run["step"], _steps(run["workflow"], run["job"]))
 
+    def test_every_action_run_names_a_real_composite_action_step(self) -> None:
+        action_runs = [
+            (tool["name"], run)
+            for tool in self.manifest["tools"]
+            for run in tool["action_runs"]
+        ]
+        self.assertTrue(action_runs)
+        for name, run in action_runs:
+            with self.subTest(tool=name, action=run["action"], step=run["step"]):
+                self.assertEqual({"action", "step"}, set(run))
+                self.assertIn(run["step"], _action_steps(run["action"]))
+
     def test_every_owned_tool_is_run_or_stamped(self) -> None:
         """'Do not add a tool nothing runs': an owned tool is executed by a
-        Core workflow step or configured by a stamped profile."""
+        Core workflow step or composite-action step, or configured by a
+        stamped profile."""
         for tool in self.manifest["tools"]:
             with self.subTest(tool=tool["name"]):
-                self.assertTrue(tool["runs"] or tool["profiles"])
+                self.assertTrue(tool["runs"] or tool["action_runs"] or tool["profiles"])
+
+    def test_grype_runs_in_container_release_before_any_publishing_step(self) -> None:
+        [grype] = [t for t in self.manifest["tools"] if t["name"] == "grype"]
+        self.assertEqual([], grype["runs"])
+        self.assertEqual([], grype["configs"])
+        self.assertEqual(
+            [
+                {
+                    "action": "container-release",
+                    "step": "Scan the built image (grype, offline)",
+                }
+            ],
+            grype["action_runs"],
+        )
+        steps = _action_steps("container-release")
+        scan = steps.index("Scan the built image (grype, offline)")
+        self.assertLess(scan, steps.index("Attest build provenance"))
 
     def test_mypy_is_the_only_type_checker(self) -> None:
         """Strict mypy is the single organization CI type gate (AGENTS.md §26);

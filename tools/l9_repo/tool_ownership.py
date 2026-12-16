@@ -57,7 +57,9 @@ NON_TOOL_FILES: tuple[str, ...] = (".l9/repo-workflow.json", "Makefile")
 
 #: Authored ownership facts. ``configs`` are Core-owned consumer paths written
 #: by the stamp; ``runs`` are ``(workflow, job, step name)`` triples that exist
-#: in Core's workflows (test-verified); ``formats`` / ``lints`` /
+#: in Core's workflows (test-verified); ``action_runs`` are optional
+#: ``(action, step name)`` pairs that exist in a Core composite action
+#: (test-verified); ``formats`` / ``lints`` /
 #: ``type_checks`` feed ``languages``.
 #: The central Semgrep scan (docs/semgrep-runs-nightly.md): Semgrep left the
 #: required check, so its locked Python and Semgrep runs live there.
@@ -88,6 +90,17 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
     "gitleaks": {
         "configs": (".gitleaks.toml",),
         "runs": (("security.yml", "security", "Secret scan (gitleaks)"),),
+    },
+    # The container-release image scan (docs/container-image-scan.md). It runs
+    # in a composite action, not a Core workflow: ``action_runs`` names the
+    # action and the step (AGENTS.md §74). Digest and provenance live in
+    # .github/actions/container-release/locks/grype-<version>.json.
+    "grype": {
+        "configs": (),
+        "runs": (),
+        "action_runs": (
+            ("container-release", "Scan the built image (grype, offline)"),
+        ),
     },
     "mypy": {
         "configs": ("mypy.ini",),
@@ -333,6 +346,12 @@ def build_manifest() -> dict[str, Any]:
                 "runs": [
                     {"workflow": workflow, "job": job, "step": step}
                     for workflow, job, step in entry["runs"]
+                ],
+                # Steps of Core composite actions (.github/actions/<action>)
+                # that run the tool; additive to ``runs`` (AGENTS.md §74).
+                "action_runs": [
+                    {"action": action, "step": step}
+                    for action, step in entry.get("action_runs", ())
                 ],
             }
         )

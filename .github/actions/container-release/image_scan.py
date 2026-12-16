@@ -4,6 +4,7 @@ Pure helpers for the container-release scan steps. The action does the I/O
 (build, docker save, grype, registry reads); this module validates what it is
 handed and decides:
 
+* ``grype-image``: the grype image reference Core's toolchain lock selects.
 * ``db-check``: the grype database listing is well-formed and fresh.
 * ``ignores``: the consumer's ignore file is valid and unexpired, rendered as a
   grype config.
@@ -339,6 +340,59 @@ def compare(scanned: str, shipped: str) -> None:
         )
 
 
+#: Core's toolchain lock and this action's digest locks, beside this file in the
+#: same pinned Core revision (GitHub materialises the whole revision for a
+#: ``uses:`` edge), never a consumer file (AGENTS.md §26, §74).
+ACTION_DIR = Path(__file__).resolve().parent
+TOOLCHAIN_LOCK = ACTION_DIR.parent / "install-consumer-ci" / "toolchain-lock.json"
+GRYPE_LOCK_SCHEMA = "l9.grype-image-lock/v1"
+_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+_LOCK_KEYS = {"schema", "version", "image", "tag", "digest", "release"}
+
+
+def grype_image(
+    toolchain_lock: Path = TOOLCHAIN_LOCK, action_dir: Path = ACTION_DIR
+) -> str:
+    """The grype image reference Core locks: ``image:tag@digest``.
+
+    The version is the toolchain lock's ``grype`` key; the digest and
+    provenance are ``locks/grype-<version>.json``. A missing, symlinked or
+    inconsistent lock fails closed: nothing unlocked is ever run.
+    """
+    if toolchain_lock.is_symlink() or not toolchain_lock.is_file():
+        raise ScanError(
+            f"Core toolchain lock missing beside the action ({toolchain_lock})"
+        )
+    lock = _load_json(toolchain_lock)
+    version = lock.get("grype") if isinstance(lock, dict) else None
+    if not isinstance(version, str) or not _VERSION.match(version):
+        raise ScanError(
+            f"toolchain lock grype must be an exact x.y.z version, got {version!r}"
+        )
+    path = action_dir / "locks" / f"grype-{version}.json"
+    if path.is_symlink() or not path.is_file():
+        raise ScanError(
+            f"no digest lock for grype {version} (expected locks/{path.name}); "
+            "add the lock to Core before selecting this version"
+        )
+    entry = _load_json(path)
+    if not isinstance(entry, dict) or set(entry) != _LOCK_KEYS:
+        raise ScanError(f"{path.name} must have exactly {sorted(_LOCK_KEYS)}")
+    expected = {
+        "schema": GRYPE_LOCK_SCHEMA,
+        "version": version,
+        "image": "anchore/grype",
+        "tag": f"v{version}",
+        "release": f"https://github.com/anchore/grype/releases/tag/v{version}",
+    }
+    for key, value in expected.items():
+        if entry[key] != value:
+            raise ScanError(f"{path.name}: {key} is {entry[key]!r}, expected {value!r}")
+    if not isinstance(entry["digest"], str) or not _DIGEST.match(entry["digest"]):
+        raise ScanError(f"{path.name}: digest must be sha256:<64 hex>")
+    return f"{entry['image']}:{entry['tag']}@{entry['digest']}"
+
+
 #: Every file the CLI touches has a fixed name under the scan directory; no
 #: path is ever taken from argv. The action sets ``L9_SCAN_DIR``.
 LISTING = "latest.json"
@@ -369,6 +423,7 @@ def _append_runner_file(variable: str, text: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("grype-image")
     sub.add_parser("db-check")
     sub.add_parser("ignores")
     ev = sub.add_parser("evaluate")
@@ -385,7 +440,9 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
-        if args.command == "db-check":
+        if args.command == "grype-image":
+            print(grype_image())
+        elif args.command == "db-check":
             listing = _load_json(scan_dir() / LISTING)
             result = check_db_listing(listing, datetime.now(UTC))
             text = "".join(f"{k}={v}\n" for k, v in result.items())

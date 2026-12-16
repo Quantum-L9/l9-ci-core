@@ -5,11 +5,11 @@
   "sources": [
     {
       "path": ".github/actions/install-consumer-ci/toolchain-lock.json",
-      "sha256": "sha256:e4b40cd5bc2f0128d90692f7a94da311866f0898a00ec4d852b4bc2d5010dcae"
+      "sha256": "sha256:8f45443d3c0475028b1e9c7f4fab8a5cf98b79bcf1024a6eee1dc4251c11e169"
     },
     {
       "path": ".github/actions/install-consumer-ci/core-owned-tools.json",
-      "sha256": "sha256:475b4fab77c61619ae47c17a1f162aa26b4b76f0f36924fb3b46974101336387"
+      "sha256": "sha256:2aa1f4a715027db8ee8a4a4e727c935243a6966a0c3b4f7929e70ec84cdeeda0"
     },
     {
       "path": "tools/l9_repo/stamp.py",
@@ -17,7 +17,7 @@
     },
     {
       "path": "tools/l9_repo/tool_ownership.py",
-      "sha256": "sha256:b9b3c3e06a57aed017a1a76d9b3a44a05cbf57bc382bcf8a037bcf4a94a49ec8"
+      "sha256": "sha256:5682ff9259532d1bedbbf145b207a4c06269595ab51b3dc70a587ac4936630c3"
     }
   ],
   "profiles": [
@@ -48,7 +48,8 @@
           "job": "scanners",
           "step": "Run actionlint (blocking)"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "bandit",
@@ -62,7 +63,8 @@
           "job": "security",
           "step": "Python static security scan (bandit)"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "biome",
@@ -88,7 +90,8 @@
           "job": "scanners",
           "step": "Run Biome check (blocking)"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "gitleaks",
@@ -107,6 +110,21 @@
           "workflow": "security.yml",
           "job": "security",
           "step": "Secret scan (gitleaks)"
+        }
+      ],
+      "action_runs": []
+    },
+    {
+      "name": "grype",
+      "version": "0.122.1",
+      "configs": [],
+      "profiles": [],
+      "pre_commit_hook_profiles": [],
+      "runs": [],
+      "action_runs": [
+        {
+          "action": "container-release",
+          "step": "Scan the built image (grype, offline)"
         }
       ]
     },
@@ -130,7 +148,8 @@
           "job": "lint",
           "step": "mypy"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "pip",
@@ -143,7 +162,8 @@
         "python+typescript"
       ],
       "pre_commit_hook_profiles": [],
-      "runs": []
+      "runs": [],
+      "action_runs": []
     },
     {
       "name": "pip-audit",
@@ -157,7 +177,8 @@
           "job": "security",
           "step": "Python dependency audit (pip-audit)"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "pre-commit",
@@ -170,7 +191,8 @@
         "python+typescript"
       ],
       "pre_commit_hook_profiles": [],
-      "runs": []
+      "runs": [],
+      "action_runs": []
     },
     {
       "name": "pytest",
@@ -183,7 +205,8 @@
         "python+typescript"
       ],
       "pre_commit_hook_profiles": [],
-      "runs": []
+      "runs": [],
+      "action_runs": []
     },
     {
       "name": "python",
@@ -202,7 +225,8 @@
           "job": "analyze",
           "step": "Set up locked Python for the central toolchain"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "ruff",
@@ -229,7 +253,8 @@
           "job": "lint",
           "step": "ruff format --check"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "semgrep",
@@ -248,7 +273,8 @@
           "job": "analyze",
           "step": "Run + normalize Semgrep (SDK)"
         }
-      ]
+      ],
+      "action_runs": []
     },
     {
       "name": "uv",
@@ -261,7 +287,8 @@
         "python+typescript"
       ],
       "pre_commit_hook_profiles": [],
-      "runs": []
+      "runs": [],
+      "action_runs": []
     }
   ],
   "languages": {

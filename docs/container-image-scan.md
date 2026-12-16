@@ -14,9 +14,11 @@ lane I-imgscan). The scan runs in both modes: release and `build-only`.
    `https://grype.anchore.io/databases/v6/latest.json` (no authentication). The
    listing must be `active`, name a v6 archive, and have been built within 5 days.
    The archive is downloaded, and its sha256 must equal the listing's checksum.
-3. **Scan:** grype v0.122.1, pinned by digest
-   (`anchore/grype@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c`),
-   runs in a container with `--network none`. It imports the verified
+3. **Scan:** grype at the version Core's toolchain lock selects (`grype` in
+   `install-consumer-ci/toolchain-lock.json`) and the digest in
+   `locks/grype-<version>.json` (AGENTS.md §74), read by
+   `image_scan.py grype-image` from the same pinned Core revision, runs in a
+   container with `--network none`. It imports the verified
    database and scans the saved archive. Database auto-update and update checks are off.
 4. **Threshold:** `image_scan.py evaluate` counts findings by severity, writes
    the step summary, and fails at the configured threshold.

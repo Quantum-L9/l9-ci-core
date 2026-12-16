@@ -129,6 +129,8 @@ class LockBindingTests(unittest.TestCase):
         "bandit",
         "biome",
         "gitleaks",
+        # container-release runs it by digest (locks/grype-<version>.json, §74)
+        "grype",
         "mypy",
         "pip",
         "pip-audit",

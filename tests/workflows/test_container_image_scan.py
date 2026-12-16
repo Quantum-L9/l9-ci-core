@@ -104,6 +104,89 @@ def _entry(**overrides: str) -> dict[str, str]:
     return entry
 
 
+class GrypeLockTests(unittest.TestCase):
+    """grype's version is Core's toolchain lock; its digest and provenance are
+    locks/grype-<version>.json (AGENTS.md §26, §74)."""
+
+    LOCK_DIR = ACTION_DIR / "locks"
+
+    def _write_locks(self, root: Path, version: str, entry: dict) -> tuple[Path, Path]:  # type: ignore[type-arg]
+        lock = root / "toolchain-lock.json"
+        lock.write_text(json.dumps({"grype": version}), encoding="utf-8")
+        action = root / "action"
+        (action / "locks").mkdir(parents=True)
+        (action / "locks" / f"grype-{version}.json").write_text(
+            json.dumps(entry), encoding="utf-8"
+        )
+        return lock, action
+
+    def _entry(self, version: str = "0.122.1", **overrides: str) -> dict[str, str]:
+        entry = {
+            "schema": scan.GRYPE_LOCK_SCHEMA,
+            "version": version,
+            "image": "anchore/grype",
+            "tag": f"v{version}",
+            "digest": GRYPE_DIGEST,
+            "release": f"https://github.com/anchore/grype/releases/tag/v{version}",
+        }
+        entry.update(overrides)
+        return entry
+
+    def test_core_lock_selects_the_shipped_image(self) -> None:
+        self.assertEqual(f"anchore/grype:v0.122.1@{GRYPE_DIGEST}", scan.grype_image())
+        self.assertEqual(0, scan.main(["grype-image"]))
+
+    def test_every_lock_file_matches_its_name_and_one_is_selected(self) -> None:
+        lock = json.loads(scan.TOOLCHAIN_LOCK.read_text(encoding="utf-8"))
+        files = sorted(self.LOCK_DIR.glob("grype-*.json"))
+        names = [path.name for path in files]
+        self.assertIn(f"grype-{lock['grype']}.json", names)
+        for path in files:
+            with self.subTest(lock=path.name):
+                entry = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(f"grype-{entry['version']}.json", path.name)
+                self.assertEqual(scan.GRYPE_LOCK_SCHEMA, entry["schema"])
+                self.assertRegex(entry["digest"], r"^sha256:[a-f0-9]{64}$")
+
+    def test_drift_between_lock_and_digest_file_fails_closed(self) -> None:
+        cases = {
+            "no digest lock": (
+                "0.200.0",
+                self._entry("0.122.1"),
+                "no digest lock",
+            ),
+            "tag drift": ("0.122.1", self._entry(tag="v0.122.2"), "tag"),
+            "image drift": ("0.122.1", self._entry(image="evil/grype"), "image"),
+            "bad digest": ("0.122.1", self._entry(digest="sha256:short"), "digest"),
+            "release drift": (
+                "0.122.1",
+                self._entry(release="https://example.com/x"),
+                "release",
+            ),
+            "extra key": ("0.122.1", {**self._entry(), "platform": "x"}, "exactly"),
+            "not x.y.z": ("latest", self._entry("latest"), "x.y.z"),
+        }
+        for label, (version, entry, message) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as d:
+                if label == "no digest lock":
+                    lock, action = self._write_locks(Path(d), "0.122.1", entry)
+                    lock.write_text(json.dumps({"grype": version}), encoding="utf-8")
+                else:
+                    lock, action = self._write_locks(Path(d), version, entry)
+                with self.assertRaisesRegex(scan.ScanError, message):
+                    scan.grype_image(lock, action)
+
+    def test_missing_lock_key_or_file_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            lock, action = self._write_locks(Path(d), "0.122.1", self._entry())
+            lock.write_text(json.dumps({"ruff": "0.16.1"}), encoding="utf-8")
+            with self.assertRaisesRegex(scan.ScanError, "x.y.z"):
+                scan.grype_image(lock, action)
+            missing = Path(d) / "absent.json"
+            with self.assertRaisesRegex(scan.ScanError, "missing"):
+                scan.grype_image(missing, action)
+
+
 class IgnoreFileTests(unittest.TestCase):
     def test_missing_file_means_no_ignores(self) -> None:
         self.assertEqual([], scan.load_ignores(Path("/nonexistent/ignore.json"), TODAY))
@@ -429,8 +512,11 @@ class ActionWiringTests(unittest.TestCase):
 
     def test_scanner_is_pinned_and_offline(self) -> None:
         run = _step("scan")
-        image = run["env"]["L9_GRYPE_IMAGE"]
-        self.assertTrue(image.endswith("@" + GRYPE_DIGEST), image)
+        # The image comes from Core's lock, never a literal in the action.
+        self.assertNotIn("L9_GRYPE_IMAGE", run.get("env", {}))
+        self.assertNotIn(GRYPE_DIGEST, ACTION.read_text(encoding="utf-8"))
+        self.assertIn('image_scan.py" grype-image)"', run["run"])
+        self.assertIn('"$grype_image"', run["run"])
         self.assertIn("--network none", run["run"])
         self.assertIn("GRYPE_DB_AUTO_UPDATE=false", run["run"])
         self.assertIn("-o sarif=/work/evidence/grype.sarif", run["run"])
