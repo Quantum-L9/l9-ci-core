@@ -21,12 +21,12 @@ class Phase3WorkflowTests(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         self.assertIn(
             "uses: Quantum-L9/l9-ci-core/.github/workflows/"
-            "normalize-semgrep-report.yml@c462afaccc71e46cae5343522ff11947d9cb961c",
+            "normalize-semgrep-report.yml@3bdfdace38ca74294526ad8a6d239948103c05d6",
             text,
         )
         self.assertIn(
             "uses: Quantum-L9/l9-ci-core/.github/actions/"
-            "resolve-governance@c462afaccc71e46cae5343522ff11947d9cb961c",
+            "resolve-governance@3bdfdace38ca74294526ad8a6d239948103c05d6",
             text,
         )
         self.assertIn(
