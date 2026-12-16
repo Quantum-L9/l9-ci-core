@@ -1,5 +1,5 @@
 # Hash-locked install contract for the l9-ci-sdk source runtime.
-# Derived by lock_runtime.py from SDK 8d866bc06cb70da23cb52f30c1da92cafdda0216 requirements.txt
+# Derived by lock_runtime.py from SDK 8e25ffc322f4169cff7d270a829347c429254f24 requirements.txt
 # (sha256:9f172397f3dbd5ea118c30cd735cf20769d369f5ae64ec3c97cf40ebe78b41d4) for CPython 3.12.14 on Linux x86_64.
 # Every requirement is exact and wheel-only; provisioning installs this
 # Core-owned closure and never installs the checkout requirements file.

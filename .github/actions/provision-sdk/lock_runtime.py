@@ -10,7 +10,7 @@ operation where the lock and compatibility entry land before any workflow pin
 can select them.
 
     python3 .github/actions/provision-sdk/lock_runtime.py \
-      --revision 0ce94d7dff969cc0dc2c5474875ed33774ef796a
+      --revision 8d866bc06cb70da23cb52f30c1da92cafdda0216
 """
 
 from __future__ import annotations

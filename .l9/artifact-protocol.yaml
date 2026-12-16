@@ -5,7 +5,7 @@ metadata:
   status: authoritative
 sdk_contract:
   schema: l9.integration-contract/v1
-  revision: 0ce94d7dff969cc0dc2c5474875ed33774ef796a
+  revision: 8d866bc06cb70da23cb52f30c1da92cafdda0216
 workspace_layout:
   root: artifacts
   raw:
