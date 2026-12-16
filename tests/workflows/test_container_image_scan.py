@@ -357,8 +357,11 @@ class SameImageTests(unittest.TestCase):
                 with self.assertRaisesRegex(scan.ScanError, "outside"):
                     scan.confined(traversal)
                 argv = ["archive-config", "--archive", str(outside)]
-                with self.assertRaises(SystemExit):
-                    scan.main(argv)
+                self.assertEqual(2, scan.main(argv))
+                prefix = Path(d).name
+                sibling = Path(d).parent / f"{prefix}-sibling" / "x.json"
+                with self.assertRaisesRegex(scan.ScanError, "outside"):
+                    scan.confined(str(sibling))
 
     def test_platform_manifest_skips_attestations(self) -> None:
         index = {

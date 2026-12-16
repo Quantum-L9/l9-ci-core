@@ -51,20 +51,22 @@ class ScanError(ValueError):
     """Input the scan cannot judge; the step fails closed."""
 
 
-def _allowed_roots() -> list[Path]:
+def _allowed_roots() -> list[str]:
     """Directories the CLI may read and write: the job workspace, the runner
     temp dir, and the current directory. Nothing else on the runner."""
-    roots = [Path.cwd()]
-    roots += [Path(os.environ[n]) for n in _ROOT_VARS if os.environ.get(n)]
-    return [root.resolve() for root in roots]
+    roots = [os.getcwd()]
+    roots += [os.environ[n] for n in _ROOT_VARS if os.environ.get(n)]
+    return [os.path.realpath(root) for root in roots]
 
 
 def confined(value: str) -> Path:
-    """Resolve a CLI path and refuse it unless it lies under an allowed root."""
-    path = Path(value).resolve()
-    if not any(path == root or path.is_relative_to(root) for root in _allowed_roots()):
-        raise ScanError(f"{value}: outside the workspace and runner temp directories")
-    return path
+    """Resolve a CLI path (symlinks and ``..`` included) and refuse it unless
+    it lies under an allowed root."""
+    real = os.path.realpath(value)
+    for root in _allowed_roots():
+        if os.path.commonpath([root, real]) == root:
+            return Path(real)
+    raise ScanError(f"{value}: outside the workspace and runner temp directories")
 
 
 def _load_json(path: Path) -> Any:
@@ -348,29 +350,29 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     db = sub.add_parser("db-check")
-    db.add_argument("--listing", type=confined, required=True)
+    db.add_argument("--listing", required=True)
     db.add_argument("--output", default="", help="GITHUB_OUTPUT path")
 
     ign = sub.add_parser("ignores")
-    ign.add_argument("--file", type=confined, required=True)
-    ign.add_argument("--out", type=confined, required=True)
+    ign.add_argument("--file", required=True)
+    ign.add_argument("--out", required=True)
 
     ev = sub.add_parser("evaluate")
-    ev.add_argument("--report", type=confined, required=True)
+    ev.add_argument("--report", required=True)
     ev.add_argument("--fail-on", required=True)
     ev.add_argument("--image", required=True)
     ev.add_argument("--db-built", required=True)
-    ev.add_argument("--verdict", type=confined, required=True)
+    ev.add_argument("--verdict", required=True)
     ev.add_argument("--summary", default="", help="GITHUB_STEP_SUMMARY path")
 
     ac = sub.add_parser("archive-config")
-    ac.add_argument("--archive", type=confined, required=True)
+    ac.add_argument("--archive", required=True)
 
     pm = sub.add_parser("platform-manifest")
-    pm.add_argument("--document", type=confined, required=True)
+    pm.add_argument("--document", required=True)
 
     mc = sub.add_parser("manifest-config")
-    mc.add_argument("--document", type=confined, required=True)
+    mc.add_argument("--document", required=True)
 
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("--scanned", required=True)
@@ -379,20 +381,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "db-check":
-            result = check_db_listing(_load_json(args.listing), datetime.now(UTC))
+            result = check_db_listing(
+                _load_json(confined(args.listing)), datetime.now(UTC)
+            )
             _write(args.output, "".join(f"{k}={v}\n" for k, v in result.items()))
             print(json.dumps(result))
         elif args.command == "ignores":
-            ignores = load_ignores(args.file, datetime.now(UTC).date())
-            args.out.write_text(
+            ignores = load_ignores(confined(args.file), datetime.now(UTC).date())
+            confined(args.out).write_text(
                 json.dumps(grype_config(ignores), indent=2) + "\n", "utf-8"
             )
             print(
                 f"{len(ignores)} ignore entr{'y' if len(ignores) == 1 else 'ies'} from {args.file}"
             )
         elif args.command == "evaluate":
-            verdict = evaluate(_load_json(args.report), args.fail_on)
-            args.verdict.write_text(json.dumps(verdict, indent=2) + "\n", "utf-8")
+            verdict = evaluate(_load_json(confined(args.report)), args.fail_on)
+            confined(args.verdict).write_text(
+                json.dumps(verdict, indent=2) + "\n", "utf-8"
+            )
             text = summary_markdown(verdict, args.image, args.db_built)
             _write(args.summary, text)
             print(text)
@@ -404,11 +410,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 1
         elif args.command == "archive-config":
-            print(archive_config_digest(args.archive))
+            print(archive_config_digest(confined(args.archive)))
         elif args.command == "platform-manifest":
-            print(select_platform_manifest(_load_json(args.document)) or "")
+            print(select_platform_manifest(_load_json(confined(args.document))) or "")
         elif args.command == "manifest-config":
-            print(manifest_config_digest(_load_json(args.document)))
+            print(manifest_config_digest(_load_json(confined(args.document))))
         elif args.command == "compare":
             compare(args.scanned, args.shipped)
             print(f"shipped image config {args.shipped} is the scanned image")
