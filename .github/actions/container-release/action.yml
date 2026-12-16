@@ -192,12 +192,12 @@ runs:
         set -euo pipefail
         # Unauthenticated, checksum-verified; the scan itself runs offline.
         base=https://grype.anchore.io/databases/v6
-        curl -fsSL --retry 3 -o "$SCAN_DIR/latest.json" "$base/latest.json"
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$SCAN_DIR/latest.json" "$base/latest.json"
         python3 "$GITHUB_ACTION_PATH/image_scan.py" db-check \
           --listing "$SCAN_DIR/latest.json" --output "$GITHUB_OUTPUT"
         path=$(jq -er .path "$SCAN_DIR/latest.json")
         expected=$(jq -er .checksum "$SCAN_DIR/latest.json")
-        curl -fsSL --retry 3 -o "$SCAN_DIR/db.tar.zst" "$base/$path"
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$SCAN_DIR/db.tar.zst" "$base/$path"
         actual="sha256:$(sha256sum "$SCAN_DIR/db.tar.zst" | cut -d' ' -f1)"
         [[ "$actual" == "$expected" ]]
 

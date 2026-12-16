@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tarfile
@@ -40,13 +41,30 @@ SEVERITIES = ("Critical", "High", "Medium", "Low", "Negligible", "Unknown")
 
 _DIGEST = re.compile(r"^sha256:[a-f0-9]{64}$")
 _VULN_ID = re.compile(r"^(CVE-\d{4}-\d{4,}|GHSA(-[23456789cfghjmpqrvwx]{4}){3})$")
-_DB_PATH = re.compile(r"^vulnerability-db_v6\.[0-9.]+_[0-9TZ:-]+_[0-9]+\.tar\.zst$")
+_DB_PATH = re.compile(r"^vulnerability-db_v6\.[\d.]+_[\dTZ:-]+_\d+\.tar\.zst$")
 _ENTRY_KEYS = {"id", "package", "reason", "expires"}
 _AMD64 = {"architecture": "amd64", "os": "linux"}
+_ROOT_VARS = ("GITHUB_WORKSPACE", "RUNNER_TEMP")
 
 
 class ScanError(ValueError):
     """Input the scan cannot judge; the step fails closed."""
+
+
+def _allowed_roots() -> list[Path]:
+    """Directories the CLI may read and write: the job workspace, the runner
+    temp dir, and the current directory. Nothing else on the runner."""
+    roots = [Path.cwd()]
+    roots += [Path(os.environ[n]) for n in _ROOT_VARS if os.environ.get(n)]
+    return [root.resolve() for root in roots]
+
+
+def confined(value: str) -> Path:
+    """Resolve a CLI path and refuse it unless it lies under an allowed root."""
+    path = Path(value).resolve()
+    if not any(path == root or path.is_relative_to(root) for root in _allowed_roots()):
+        raise ScanError(f"{value}: outside the workspace and runner temp directories")
+    return path
 
 
 def _load_json(path: Path) -> Any:
@@ -102,6 +120,36 @@ def check_db_listing(listing: object, now: datetime) -> dict[str, str]:
     return {"path": path, "checksum": checksum, "built": built.isoformat()}
 
 
+def _validate_entry(raw: object, where: str, today: date) -> dict[str, str]:
+    """One ignore entry: exactly four non-empty strings, a CVE/GHSA id, and an
+    expiry from today to ``MAX_IGNORE_DAYS`` ahead."""
+    if not isinstance(raw, dict) or set(raw) != _ENTRY_KEYS:
+        raise ScanError(f"{where} must have exactly {sorted(_ENTRY_KEYS)}")
+    entry = dict(raw)
+    # YAML reads an unquoted 2027-01-31 as a date; a timestamp stays wrong.
+    if type(entry["expires"]) is date:
+        entry["expires"] = entry["expires"].isoformat()
+    if not all(isinstance(v, str) and v.strip() for v in entry.values()):
+        raise ScanError(f"{where}: every field is a non-empty string")
+    if not _VULN_ID.match(entry["id"]):
+        raise ScanError(f"{where}: id {entry['id']!r} is not a CVE or GHSA id")
+    try:
+        expires = date.fromisoformat(entry["expires"])
+    except ValueError as exc:
+        raise ScanError(
+            f"{where}: expires {entry['expires']!r} is not YYYY-MM-DD"
+        ) from exc
+    latest = today + timedelta(days=MAX_IGNORE_DAYS)
+    if expires < today:
+        raise ScanError(f"{where}: {entry['id']} expired on {expires}")
+    if expires > latest:
+        raise ScanError(
+            f"{where}: {entry['id']} expires {expires}, past the "
+            f"{MAX_IGNORE_DAYS}-day limit ({latest})"
+        )
+    return entry
+
+
 def load_ignores(path: Path, today: date) -> list[dict[str, str]]:
     """Validate the consumer ignore file. A missing file means no ignores.
 
@@ -122,41 +170,16 @@ def load_ignores(path: Path, today: date) -> list[dict[str, str]]:
     entries = document.get("ignores")
     if not isinstance(entries, list):
         raise ScanError(f"{path}: ignores must be a list")
-    latest = today + timedelta(days=MAX_IGNORE_DAYS)
     seen: set[tuple[str, str]] = set()
     result: list[dict[str, str]] = []
-    for index, entry in enumerate(entries):
+    for index, raw in enumerate(entries):
         where = f"{path}: ignores[{index}]"
-        if not isinstance(entry, dict) or set(entry) != _ENTRY_KEYS:
-            raise ScanError(f"{where} must have exactly {sorted(_ENTRY_KEYS)}")
-        entry = dict(entry)
-        # YAML reads an unquoted 2027-01-31 as a date; a timestamp stays wrong.
-        if type(entry["expires"]) is date:
-            entry["expires"] = entry["expires"].isoformat()
-        if not all(
-            isinstance(entry[key], str) and entry[key].strip() for key in _ENTRY_KEYS
-        ):
-            raise ScanError(f"{where}: every field is a non-empty string")
-        if not _VULN_ID.match(entry["id"]):
-            raise ScanError(f"{where}: id {entry['id']!r} is not a CVE or GHSA id")
-        try:
-            expires = date.fromisoformat(entry["expires"])
-        except ValueError as exc:
-            raise ScanError(
-                f"{where}: expires {entry['expires']!r} is not YYYY-MM-DD"
-            ) from exc
-        if expires < today:
-            raise ScanError(f"{where}: {entry['id']} expired on {expires}")
-        if expires > latest:
-            raise ScanError(
-                f"{where}: {entry['id']} expires {expires}, past the "
-                f"{MAX_IGNORE_DAYS}-day limit ({latest})"
-            )
+        entry = _validate_entry(raw, where, today)
         key = (entry["id"], entry["package"])
         if key in seen:
             raise ScanError(f"{where}: duplicate entry for {key}")
         seen.add(key)
-        result.append(dict(entry))
+        result.append(entry)
     return result
 
 
@@ -316,7 +339,7 @@ def compare(scanned: str, shipped: str) -> None:
 
 def _write(path: str, text: str) -> None:
     if path:
-        with open(path, "a", encoding="utf-8") as handle:
+        with confined(path).open("a", encoding="utf-8") as handle:
             handle.write(text)
 
 
@@ -325,29 +348,29 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     db = sub.add_parser("db-check")
-    db.add_argument("--listing", type=Path, required=True)
+    db.add_argument("--listing", type=confined, required=True)
     db.add_argument("--output", default="", help="GITHUB_OUTPUT path")
 
     ign = sub.add_parser("ignores")
-    ign.add_argument("--file", type=Path, required=True)
-    ign.add_argument("--out", type=Path, required=True)
+    ign.add_argument("--file", type=confined, required=True)
+    ign.add_argument("--out", type=confined, required=True)
 
     ev = sub.add_parser("evaluate")
-    ev.add_argument("--report", type=Path, required=True)
+    ev.add_argument("--report", type=confined, required=True)
     ev.add_argument("--fail-on", required=True)
     ev.add_argument("--image", required=True)
     ev.add_argument("--db-built", required=True)
-    ev.add_argument("--verdict", type=Path, required=True)
+    ev.add_argument("--verdict", type=confined, required=True)
     ev.add_argument("--summary", default="", help="GITHUB_STEP_SUMMARY path")
 
     ac = sub.add_parser("archive-config")
-    ac.add_argument("--archive", type=Path, required=True)
+    ac.add_argument("--archive", type=confined, required=True)
 
     pm = sub.add_parser("platform-manifest")
-    pm.add_argument("--document", type=Path, required=True)
+    pm.add_argument("--document", type=confined, required=True)
 
     mc = sub.add_parser("manifest-config")
-    mc.add_argument("--document", type=Path, required=True)
+    mc.add_argument("--document", type=confined, required=True)
 
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("--scanned", required=True)

@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -26,7 +27,8 @@ ACTION = ACTION_DIR / "action.yml"
 spec = importlib.util.spec_from_file_location(
     "image_scan", ACTION_DIR / "image_scan.py"
 )
-assert spec and spec.loader
+assert spec
+assert spec.loader
 scan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scan)
 
@@ -131,8 +133,9 @@ class IgnoreFileTests(unittest.TestCase):
         }
         for label, (entry, message) in cases.items():
             with self.subTest(label), tempfile.TemporaryDirectory() as d:
+                path = _ignore_file(Path(d), [entry])
                 with self.assertRaisesRegex(scan.ScanError, message):
-                    scan.load_ignores(_ignore_file(Path(d), [entry]), TODAY)
+                    scan.load_ignores(path, TODAY)
         with tempfile.TemporaryDirectory() as d:
             edge = [
                 _entry(expires="2026-12-16"),
@@ -192,8 +195,9 @@ class IgnoreFileTests(unittest.TestCase):
         }
         for label, (entries, schema, message) in cases.items():
             with self.subTest(label), tempfile.TemporaryDirectory() as d:
+                path = _ignore_file(Path(d), entries, schema)
                 with self.assertRaisesRegex(scan.ScanError, message):
-                    scan.load_ignores(_ignore_file(Path(d), entries, schema), TODAY)
+                    scan.load_ignores(path, TODAY)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "ignore.json"
             path.write_text("{not json", encoding="utf-8")
@@ -240,9 +244,10 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(3, verdict["ignored"])
 
     def test_unknown_threshold_or_report_shape_fails_closed(self) -> None:
+        empty = _report()
         for fail_on in ("high", "Critical", ""):
             with self.subTest(fail_on=fail_on), self.assertRaises(scan.ScanError):
-                scan.evaluate(_report(), fail_on)
+                scan.evaluate(empty, fail_on)
         for report in ({}, {"matches": []}, {"matches": {}, "source": {}}, []):
             with self.subTest(report=report), self.assertRaises(scan.ScanError):
                 scan.evaluate(report, "none")
@@ -257,6 +262,7 @@ class ThresholdTests(unittest.TestCase):
             with (
                 self.subTest(fail_on=fail_on, code=code),
                 tempfile.TemporaryDirectory() as d,
+                mock.patch.dict(os.environ, {"RUNNER_TEMP": d}),
             ):
                 report = Path(d) / "grype.json"
                 report.write_text(json.dumps(_report(match)), encoding="utf-8")
@@ -333,8 +339,26 @@ class SameImageTests(unittest.TestCase):
                 self.assertEqual(
                     CONFIG, scan.archive_config_digest(_archive(Path(d), config))
                 )
-        with tempfile.TemporaryDirectory() as d, self.assertRaises(scan.ScanError):
-            scan.archive_config_digest(_archive(Path(d), "blobs/sha256/short"))
+        with tempfile.TemporaryDirectory() as d:
+            short = _archive(Path(d), "blobs/sha256/short")
+            with self.assertRaises(scan.ScanError):
+                scan.archive_config_digest(short)
+
+    def test_cli_paths_are_confined_to_workspace_and_runner_temp(self) -> None:
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as other:
+            inside = Path(d) / "x.json"
+            outside = Path(other) / "x.json"
+            env = {"RUNNER_TEMP": d, "GITHUB_WORKSPACE": d}
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(inside.resolve(), scan.confined(str(inside)))
+                with self.assertRaisesRegex(scan.ScanError, "outside"):
+                    scan.confined(str(outside))
+                traversal = f"{d}/../{Path(other).name}/x.json"
+                with self.assertRaisesRegex(scan.ScanError, "outside"):
+                    scan.confined(traversal)
+                argv = ["archive-config", "--archive", str(outside)]
+                with self.assertRaises(SystemExit):
+                    scan.main(argv)
 
     def test_platform_manifest_skips_attestations(self) -> None:
         index = {
