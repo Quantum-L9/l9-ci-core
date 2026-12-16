@@ -171,6 +171,15 @@ def _file_occurrences(binding: Binding, file: str, text: str) -> list[Occurrence
                     f"(form {binding.form}); only a value in the declared form moves"
                 )
             start, end = _span(text, node, label)
+            if any(other.start == start for other in found):
+                # An anchored env mapping (`env: &pins` / `env: *pins`) gives
+                # two declared targets one node and one span; splicing it once
+                # per target would corrupt the value, so a shared value never
+                # moves.
+                raise WorkflowEnvError(
+                    f"{label} shares its value with another target through a "
+                    "YAML anchor or alias; only a literal value per key moves"
+                )
             found.append(
                 Occurrence(
                     target=declared[job],

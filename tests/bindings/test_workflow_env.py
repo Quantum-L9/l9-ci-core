@@ -385,6 +385,29 @@ class LocateTests(unittest.TestCase):
         self.both(workflow(OLD, extra=f"      L9_ASSURANCE_RELEASE: {OLD}\n"))
         self.refused(BINDING, "set twice")
 
+    def test_a_value_shared_through_an_anchor_blocks(self) -> None:
+        # Two declared jobs sharing one anchored env mapping are one node and
+        # one span: a rewrite per target would splice it twice (v0.10.00).
+        path = TAG_BINDING["env"][0]["file"]
+        text = (
+            "on: push\njobs:\n"
+            "  a:\n    env: &pins\n      L9_SCE_RELEASE: v0.9.0\n"
+            "    runs-on: x\n"
+            "  b:\n    env: *pins\n    runs-on: x\n"
+        )
+        self.write(path, text)
+        shared = {
+            **TAG_BINDING,
+            "env": [
+                {"file": path, "key": "L9_SCE_RELEASE", "job": "a"},
+                {"file": path, "key": "L9_SCE_RELEASE", "job": "b"},
+            ],
+        }
+        self.refused(shared, "anchor or alias")
+        with self.assertRaises(workflow_env.WorkflowEnvError):
+            workflow_env.rewrite(self.work, parse(shared), "v0.10.0")
+        self.assertEqual(text.encode(), (self.work / path).read_bytes())
+
     def test_targets_that_disagree_block(self) -> None:
         self.both(workflow(OLD), workflow(NEW))
         self.refused(BINDING, "disagree")
