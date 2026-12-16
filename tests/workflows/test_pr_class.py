@@ -928,7 +928,7 @@ class WorkflowTests(unittest.TestCase):
                 "repository_verify",
             },
         }
-        # RECEIPT-REUSE (AGENTS.md §75): the reuse step itself runs only where
+        # RECEIPT-REUSE (AGENTS.md §76): the reuse step itself runs only where
         # verification would, and the steps that only serve verification also
         # skip when it reused a pass. Both conjuncts only narrow LEAN.
         reuse_step = (

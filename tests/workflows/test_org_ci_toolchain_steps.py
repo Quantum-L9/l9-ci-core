@@ -77,7 +77,7 @@ class ToolchainActivationTests(unittest.TestCase):
     def test_job_stays_read_only(self) -> None:
         document = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
         self.assertEqual({"contents": "read"}, document["permissions"])
-        # Read-only: actions:read is RECEIPT-REUSE's earlier-run lookup (§75).
+        # Read-only: actions:read is RECEIPT-REUSE's earlier-run lookup (§76).
         self.assertEqual(
             {"contents": "read", "actions": "read"},
             document["jobs"]["analyze"]["permissions"],

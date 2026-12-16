@@ -1,7 +1,7 @@
 # Receipt reuse (RECEIPT-REUSE)
 
 Compute once, publish immutable evidence, let a bounded consumer reuse it.
-Authority: AGENTS.md §75. Code: `tools/receipt_reuse.py`; wiring:
+Authority: AGENTS.md §76. Code: `tools/receipt_reuse.py`; wiring:
 `.github/workflows/org-ci.yml` (`analyze` job). Tests:
 `tests/tools/test_receipt_reuse.py`, `tests/workflows/test_org_ci_receipt_reuse.py`.
 

@@ -1,4 +1,4 @@
-"""RECEIPT-REUSE wiring in org-ci.yml (AGENTS.md §75, docs/receipt-reuse.md).
+"""RECEIPT-REUSE wiring in org-ci.yml (AGENTS.md §76, docs/receipt-reuse.md).
 
 The reuse step decides before any consumer code runs; it alone holds the job
 token; verification and the steps that only serve it skip only on its proof;

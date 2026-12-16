@@ -1,4 +1,4 @@
-"""RECEIPT-REUSE (AGENTS.md §75): reuse a pull request's own passing receipt.
+"""RECEIPT-REUSE (AGENTS.md §76): reuse a pull request's own passing receipt.
 
 ``tools/receipt_reuse.py`` decides whether an Analyze job may skip repository
 verification because an earlier run of the same pull request already passed

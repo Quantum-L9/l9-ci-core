@@ -336,7 +336,7 @@ jobs:
           fi
           git -C "${core}" checkout -q --detach FETCH_HEAD
           python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
-          # RECEIPT-REUSE (AGENTS.md §75): this job's reuse key beside the
+          # RECEIPT-REUSE (AGENTS.md §76): this job's reuse key beside the
           # receipt, so a later run of the same pull request can prove it
           # verifies the same thing. A job that reused evidence records its
           # source and is never a source itself. No key only means this run is

@@ -2103,7 +2103,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      # RECEIPT-REUSE (AGENTS.md §75, docs/receipt-reuse.md): read-only, held
+      # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): read-only, held
       # by the "Reuse a passing receipt" step alone, before any consumer code
       # runs; it lists this repository's earlier runs and reads their receipt
       # artifacts. Nothing here can write.
@@ -2481,7 +2481,7 @@ jobs:
               raise SystemExit(f"::error::consumer waiver_refs are not centrally applicable: {unknown}")
           PY
 
-      # RECEIPT-REUSE (AGENTS.md §75, docs/receipt-reuse.md): compute once.
+      # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): compute once.
       # A pull request's own earlier run that already verified this exact tree
       # (same Core revision, matrix leg and runner image) and passed is reused,
       # and repository verification is skipped for this job: a merge-queue
@@ -2760,7 +2760,7 @@ jobs:
           RECEIPT_REUSE_DIGEST: ${{ steps.receipt_reuse.outputs.source-receipt-sha256 }}
         run: |
           set -euo pipefail
-          # RECEIPT-REUSE (AGENTS.md §75): accepted only when the reuse step
+          # RECEIPT-REUSE (AGENTS.md §76): accepted only when the reuse step
           # proved a source run and verification was therefore skipped, never
           # ran; a run that verified is judged below as before.
           if [ "${RECEIPT_REUSED:-}" = "true" ] && [ -n "${RECEIPT_REUSE_SOURCE:-}" ] \
@@ -2936,7 +2936,7 @@ jobs:
           fi
           git -C "${core}" checkout -q --detach FETCH_HEAD
           python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
-          # RECEIPT-REUSE (AGENTS.md §75): this job's reuse key beside the
+          # RECEIPT-REUSE (AGENTS.md §76): this job's reuse key beside the
           # receipt, so a later run of the same pull request can prove it
           # verifies the same thing. A job that reused evidence records its
           # source and is never a source itself. No key only means this run is

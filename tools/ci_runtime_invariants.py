@@ -258,7 +258,7 @@ READ_ONLY_PERMISSIONS = {"contents": "read"}
 # Job-scoped reads beyond contents, by job name. The CodeQL job's
 # `actions: read` (CODEQL-BASE-REUSE, 2026-12-02) went with its base analysis
 # (AGENTS.md §60, 2026-12-03). The analyze job reads earlier runs of the same
-# pull request (RECEIPT-REUSE, AGENTS.md §75, operator decision 2026-12-16):
+# pull request (RECEIPT-REUSE, AGENTS.md §76, operator decision 2026-12-16):
 # held by its reuse step alone, before any consumer code runs.
 JOB_READ_ONLY_PERMISSIONS: dict[str, dict[str, str]] = {
     "analyze": {"actions": "read"},
