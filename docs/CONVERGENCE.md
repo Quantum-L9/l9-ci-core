@@ -25,7 +25,12 @@ at all, which reads exactly like "everything converged".
 | `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; never auto-merged |
 
 A drifted `library`, `contract` or `core-ref` binding becomes one branch
-`l9/binding/<id>/<version>` and one pull request.
+`l9/binding/<id>/<version>` and one pull request. The exception is a consumer
+with several drifted `core-ref` bindings moving to the same qualified revision:
+they move together, in one commit on `l9/binding/core-ref/<revision>` and one
+pull request, because a consumer may require its Core pins equal across
+workflows (Constellation.Gate's release-scan proof must pin what
+`l9-release.yml` pins, so proposing them apart failed both pull requests).
 
 A later run against the same drift finds that branch on `origin` first. When
 its pull request is still open (held for review, or waiting on a gate), the
