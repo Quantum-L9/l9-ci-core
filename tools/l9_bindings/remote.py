@@ -29,10 +29,12 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 API = "https://api.github.com"
 _VERSION = re.compile(r"^v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)$")
+# A digest the release identity document attests in a top-level field.
+_ATTESTED = re.compile(r"sha256:(?P<hex>[0-9a-f]{64})")
 # The *name* of the environment variable that carries the token, never a
 # token. Named for what it is: an assignment to a variable called ``_TOKEN``
 # reads to a credential scanner as a hardcoded secret, and Core's required
@@ -74,6 +76,11 @@ class ReleaseIdentity:
     files: dict[str, str]
     source: str
     release_url: str | None
+    #: Digests the release identity document attests beyond its files: each
+    #: top-level ``l9-release.json`` field whose value is ``sha256:<64 hex>``
+    #: (for example the semantic compiler's ``package_digest``, a digest over
+    #: its source tree at the release commit), keyed by field name, bare hex.
+    attestations: dict[str, str] = field(default_factory=dict)
 
 
 def _git(
@@ -309,6 +316,13 @@ def fetch_identity(
         files = document.get("files")
         if not isinstance(files, dict) or not files:
             raise RemoteError(f"l9-release.json of {head.tag} names no artifact")
+        attestations = {
+            str(name): match.group("hex")
+            for name, value in document.items()
+            if name not in expected
+            and isinstance(value, str)
+            and (match := _ATTESTED.fullmatch(value)) is not None
+        }
         return ReleaseIdentity(
             repository=repository,
             channel=head.channel,
@@ -318,6 +332,7 @@ def fetch_identity(
             files={str(name): str(digest) for name, digest in files.items()},
             source="document",
             release_url=url,
+            attestations=attestations,
         )
     sums_bytes = _asset(release, "SHA256SUMS", token)
     return ReleaseIdentity(
