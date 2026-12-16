@@ -42,6 +42,26 @@ _FIELDS = (
     "files",
 )
 
+#: Emitted only when the release attests a package tree; see package_digest().
+PACKAGE_DIGEST = "package_digest"
+PACKAGE_TREE_SUFFIX = ".package-tree"
+
+
+def package_digest(sums: dict[str, str]) -> str | None:
+    """``sha256:<hex>`` of the one ``.package-tree`` asset, or ``None``.
+
+    Derived from SHA256SUMS like every other field: a release whose
+    ``.l9/release.json`` declares ``package_digest_path`` publishes that tree
+    as an asset (``build.package_tree``), and its digest is the package digest.
+    More than one tree is ambiguous and refused.
+    """
+    trees = sorted(name for name in sums if name.endswith(PACKAGE_TREE_SUFFIX))
+    if not trees:
+        return None
+    if len(trees) > 1:
+        raise ReleaseRefused(f"the release names more than one package tree: {trees}")
+    return f"sha256:{sums[trees[0]]}"
+
 
 def identity_document(
     repository: str,
@@ -61,7 +81,7 @@ def identity_document(
     published = datetime.datetime.fromtimestamp(
         source_date_epoch, tz=datetime.UTC
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {
+    document: dict[str, object] = {
         "schema": SCHEMA,
         "repository": repository,
         "version": version,
@@ -73,12 +93,18 @@ def identity_document(
         "published_at": published,
         "files": dict(sorted(sums.items())),
     }
+    attested = package_digest(sums)
+    if attested is not None:
+        document[PACKAGE_DIGEST] = attested
+    return document
 
 
 def encode(document: dict[str, object]) -> bytes:
     """Stable bytes: fixed key order, two-space indent, one trailing newline."""
-    ordered = {name: document[name] for name in _FIELDS if name in document}
-    unknown = sorted(set(document) - set(_FIELDS))
+    ordered = {
+        name: document[name] for name in (*_FIELDS, PACKAGE_DIGEST) if name in document
+    }
+    unknown = sorted(set(document) - set(_FIELDS) - {PACKAGE_DIGEST})
     if unknown:
         raise ReleaseRefused(f"identity document holds unknown fields {unknown}")
     return (json.dumps(ordered, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
@@ -98,7 +124,7 @@ def validate(
     if not isinstance(document, dict):
         raise ReleaseRefused(f"{NAME} is not a JSON object")
     missing = sorted(set(_FIELDS) - set(document))
-    unknown = sorted(set(document) - set(_FIELDS))
+    unknown = sorted(set(document) - set(_FIELDS) - {PACKAGE_DIGEST})
     if missing or unknown:
         raise ReleaseRefused(
             f"{NAME} fields disagree with the schema: missing {missing}, "
@@ -130,3 +156,16 @@ def validate(
                 f"{NAME} digest for {name} is {digest}, but SHA256SUMS says "
                 f"{sums[name]}"
             )
+    _validate_package_digest(document, sums)
+
+
+def _validate_package_digest(document: dict[str, object], sums: dict[str, str]) -> None:
+    """``package_digest`` is present exactly when the release attests a package
+    tree, and then names that asset's digest: a document cannot claim one the
+    assets do not carry, nor omit one they do."""
+    expected = package_digest(sums)
+    if document.get(PACKAGE_DIGEST) != expected:
+        raise ReleaseRefused(
+            f"{NAME} {PACKAGE_DIGEST} is {document.get(PACKAGE_DIGEST)!r}, but the "
+            f"release's package tree makes it {expected!r}"
+        )

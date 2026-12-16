@@ -47,6 +47,7 @@ from .config import (
 )
 from .errors import ReleaseInfrastructureError, ReleaseRefused
 from .identity import release_identity
+from .identity_document import PACKAGE_TREE_SUFFIX
 
 SUMS = "SHA256SUMS"
 BUILD_RECORD = "build-record.json"
@@ -273,6 +274,78 @@ def sums_text(files: dict[str, bytes]) -> str:
     return "".join(f"{sha256(files[name])}  {name}\n" for name in sorted(files))
 
 
+def _package_noise(path: str) -> bool:
+    return "__pycache__" in path.split("/") or path.endswith(".pyc")
+
+
+def package_tree(workspace: pathlib.Path, commit: str, path: str) -> bytes:
+    """The package-tree asset: the bytes whose sha256 is the package digest.
+
+    One line ``<path>\\0<sha256 hex>\\0<bytes>\\n`` per regular file under
+    ``path`` at ``commit`` (what ``git archive`` would hold), path relative to
+    ``path``, ``__pycache__`` and ``*.pyc`` excluded, lines in UTF-8 byte order
+    of the path (L8-PKGDIGEST option (a)). Its sha256 is the package digest a
+    consumer recomputes over the installed package. A symlink or submodule in
+    the tree has no single content to attest and is refused, as is a path that
+    is not a non-empty directory at the commit.
+    """
+    listing = subprocess.run(
+        ["git", "-C", str(workspace), "ls-tree", "-r", "-z", commit, "--", f"{path}/"],
+        capture_output=True,
+        check=False,
+    )
+    if listing.returncode != 0:
+        raise ReleaseInfrastructureError(
+            f"git ls-tree {commit} {path} failed: {listing.stderr.decode(errors='replace')}"
+        )
+    lines: list[tuple[bytes, bytes]] = []
+    prefix = f"{path}/"
+    for record in listing.stdout.split(b"\0"):
+        if not record:
+            continue
+        meta, _, raw_name = record.partition(b"\t")
+        mode, kind, oid = meta.decode("ascii").split(" ")
+        name = raw_name.decode("utf-8")
+        if not name.startswith(prefix):
+            raise ReleaseRefused(f"package_digest_path {path}: unexpected entry {name}")
+        relative = name[len(prefix) :]
+        if _package_noise(relative):
+            continue
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ReleaseRefused(
+                f"package_digest_path {path}: {relative} is a {kind} (mode {mode}), "
+                "not a regular file; a package tree must hold regular files only"
+            )
+        content = subprocess.run(
+            ["git", "-C", str(workspace), "cat-file", "blob", oid],
+            capture_output=True,
+            check=False,
+        )
+        if content.returncode != 0:
+            raise ReleaseInfrastructureError(f"git cat-file blob {oid} failed")
+        encoded = relative.encode("utf-8")
+        lines.append(
+            (
+                encoded,
+                encoded
+                + b"\0"
+                + sha256(content.stdout).encode("ascii")
+                + b"\0"
+                + str(len(content.stdout)).encode("ascii")
+                + b"\n",
+            )
+        )
+    if not lines:
+        raise ReleaseRefused(
+            f"package_digest_path {path} holds no regular file at {commit}"
+        )
+    return b"".join(line for _, line in sorted(lines))
+
+
+def package_tree_name(path: str, version: str) -> str:
+    return f"{pathlib.PurePosixPath(path).name}-{version}{PACKAGE_TREE_SUFFIX}"
+
+
 @dataclass(frozen=True)
 class BuildResult:
     version: str
@@ -327,6 +400,14 @@ def build(
         ]
         raise ReleaseRefused("build is not reproducible:\n" + "\n".join(lines))
 
+    if config.package_digest_path is not None:
+        # The package digest is attested as one more asset, named in SHA256SUMS
+        # like every other, so publish uploads it and verify checks it.
+        tree = package_tree(workspace, commit, config.package_digest_path)
+        name = package_tree_name(config.package_digest_path, version)
+        if name in first:
+            raise ReleaseRefused(f"the build already produced an asset named {name}")
+        first = {**first, name: tree}
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, data in first.items():
         (out_dir / name).write_bytes(data)

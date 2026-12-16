@@ -10,16 +10,23 @@ import pathlib
 import re
 import sys
 import tarfile
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from support import ROOT  # noqa: E402
 
-from l9_release.build import normalise_sdist, sums_text
+from l9_release.build import (
+    normalise_sdist,
+    package_tree,
+    package_tree_name,
+    sums_text,
+)
 from l9_release.config import (
     ADAPTER_VERSION_AUTHORITY,
     FIELDS,
+    OPTIONAL_FIELDS,
     SCHEMA_PATH,
     VersionPathRefused,
     parse_config,
@@ -28,7 +35,11 @@ from l9_release.config import (
 from l9_release.errors import ReleaseRefused
 from l9_release.identity import changelog_section, read_version, release_identity
 from l9_release.plan import Observed, decide
+from l9_release.identity_document import encode as encode_identity
+from l9_release.identity_document import identity_document
+from l9_release.identity_document import validate as validate_identity
 from l9_release.publish import parse_sums
+from support import git  # noqa: E402
 
 HEAD = "a" * 40
 OTHER = "b" * 40
@@ -84,7 +95,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual("l9.release/v1", schema["title"])
         self.assertFalse(schema["additionalProperties"])
         self.assertEqual(set(FIELDS), set(schema["required"]))
-        self.assertEqual(set(FIELDS), set(schema["properties"]))
+        self.assertEqual(set(FIELDS) | set(OPTIONAL_FIELDS), set(schema["properties"]))
         self.assertEqual(
             set(ADAPTER_VERSION_AUTHORITY), set(schema["properties"]["adapter"]["enum"])
         )
@@ -334,6 +345,153 @@ class SumsTests(unittest.TestCase):
         ):
             with self.subTest(text=bad), self.assertRaises(ReleaseRefused):
                 parse_sums(bad)
+
+
+class PackageDigestTests(unittest.TestCase):
+    """MC-A449(b): an optional, derived package_digest (L8-PKGDIGEST (a))."""
+
+    SUMS = {"pkg-1.0.0-py3-none-any.whl": "1" * 64, "pkg-1.0.0.tar.gz": "2" * 64}
+    ARGS = ("Quantum-L9/p", "1.0.0", "v1.0.0", "v1", "c" * 40, "python-uv")
+
+    def document(self, sums: dict[str, str]) -> dict[str, object]:
+        return identity_document(*self.ARGS, sums, 1797308004)
+
+    def test_nothing_declared_is_byte_identical_to_the_document_before(self) -> None:
+        # The exact bytes encode() wrote before package_digest existed.
+        expected = (
+            "{\n"
+            '  "schema": "l9.release-identity/v1",\n'
+            '  "repository": "Quantum-L9/p",\n'
+            '  "version": "1.0.0",\n'
+            '  "tag": "v1.0.0",\n'
+            '  "channel": "v1",\n'
+            f'  "commit": "{"c" * 40}",\n'
+            '  "adapter": "python-uv",\n'
+            '  "source_date_epoch": 1797308004,\n'
+            '  "published_at": "2026-12-15T04:13:24Z",\n'
+            '  "files": {\n'
+            f'    "pkg-1.0.0-py3-none-any.whl": "{"1" * 64}",\n'
+            f'    "pkg-1.0.0.tar.gz": "{"2" * 64}"\n'
+            "  }\n"
+            "}\n"
+        ).encode("utf-8")
+        self.assertEqual(expected, encode_identity(self.document(self.SUMS)))
+        self.assertIsNone(parse_config(dict(VALID)).package_digest_path)
+
+    def test_a_package_tree_asset_becomes_the_package_digest(self) -> None:
+        sums = {**self.SUMS, "pkg-1.0.0.package-tree": "3" * 64}
+        document = self.document(sums)
+        self.assertEqual(f"sha256:{'3' * 64}", document["package_digest"])
+        encoded = encode_identity(document).decode("utf-8")
+        self.assertTrue(
+            encoded.endswith(f'  "package_digest": "sha256:{"3" * 64}"\n}}\n')
+        )
+        validate_identity(
+            json.loads(encoded),
+            repository="Quantum-L9/p",
+            tag="v1.0.0",
+            version="1.0.0",
+            commit="c" * 40,
+            channel="v1",
+            sums=sums,
+        )
+
+    def test_validate_refuses_a_digest_the_assets_do_not_carry(self) -> None:
+        sums = {**self.SUMS, "pkg-1.0.0.package-tree": "3" * 64}
+        claims = {
+            "tampered": dict(self.document(sums), package_digest=f"sha256:{'4' * 64}"),
+            "omitted": {
+                k: v for k, v in self.document(sums).items() if k != "package_digest"
+            },
+            "invented": dict(
+                self.document(self.SUMS), package_digest=f"sha256:{'3' * 64}"
+            ),
+        }
+        for label, document in claims.items():
+            with (
+                self.subTest(label),
+                self.assertRaisesRegex(ReleaseRefused, "package_digest"),
+            ):
+                validate_identity(
+                    document,
+                    repository="Quantum-L9/p",
+                    tag="v1.0.0",
+                    version="1.0.0",
+                    commit="c" * 40,
+                    channel="v1",
+                    sums=sums if label != "invented" else self.SUMS,
+                )
+
+    def test_two_package_trees_are_refused(self) -> None:
+        sums = {**self.SUMS, "a-1.package-tree": "3" * 64, "b-1.package-tree": "4" * 64}
+        with self.assertRaisesRegex(ReleaseRefused, "more than one package tree"):
+            self.document(sums)
+
+    def test_the_declaration_is_optional_and_contained(self) -> None:
+        config = parse_config({**VALID, "package_digest_path": "src/pkg"})
+        self.assertEqual("src/pkg", config.package_digest_path)
+        for bad in ("", "/src/pkg", "../pkg", "src/../pkg", "src//pkg", "src\\pkg", 1):
+            with self.subTest(bad=bad), self.assertRaises(ReleaseRefused):
+                parse_config({**VALID, "package_digest_path": bad})
+
+    def tree(
+        self, files: dict[str, bytes], commit_extra=None
+    ) -> tuple[pathlib.Path, str]:
+        directory = pathlib.Path(tempfile.mkdtemp(prefix="l9-package-tree-"))
+        git(directory, "init", "--quiet", "--initial-branch=main")
+        for name, data in files.items():
+            path = directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        if commit_extra is not None:
+            commit_extra(directory)
+        git(directory, "add", "--force", "--", ".")
+        git(directory, "commit", "--quiet", "-m", "tree")
+        return directory, git(directory, "rev-parse", "HEAD").strip()
+
+    def test_the_tree_is_regular_files_in_utf8_byte_order(self) -> None:
+        files = {
+            "src/pkg/a.py": b"a = 1\n",
+            "src/pkg/B.py": b"B = 1\n",
+            "src/pkg/_x.py": b"x = 1\n",
+            "src/pkg/sub/c.py": b"",
+            "src/pkg/__pycache__/a.cpython-312.pyc": b"\x00",
+            "src/pkg/sub/d.pyc": b"\x01",
+            "src/other.py": b"outside\n",
+        }
+        work, commit = self.tree(files)
+        tree = package_tree(work, commit, "src/pkg")
+        # "B.py" < "_x.py" < "a.py" < "sub/c.py" by bytes; a locale collation
+        # would order the first three otherwise.
+        expected = b"".join(
+            name.encode()
+            + b"\0"
+            + hashlib.sha256(data).hexdigest().encode()
+            + b"\0"
+            + str(len(data)).encode()
+            + b"\n"
+            for name, data in (
+                ("B.py", b"B = 1\n"),
+                ("_x.py", b"x = 1\n"),
+                ("a.py", b"a = 1\n"),
+                ("sub/c.py", b""),
+            )
+        )
+        self.assertEqual(expected, tree)
+        self.assertEqual(
+            "pkg-2.0.0.package-tree", package_tree_name("src/pkg", "2.0.0")
+        )
+
+    def test_a_tree_without_regular_files_or_with_a_symlink_is_refused(self) -> None:
+        work, commit = self.tree({"src/pkg/a.py": b"a\n"})
+        with self.assertRaisesRegex(ReleaseRefused, "holds no regular file"):
+            package_tree(work, commit, "src/absent")
+        work, commit = self.tree(
+            {"src/pkg/a.py": b"a\n"},
+            lambda root: (root / "src/pkg/link.py").symlink_to("a.py"),
+        )
+        with self.assertRaisesRegex(ReleaseRefused, "not a regular file"):
+            package_tree(work, commit, "src/pkg")
 
 
 class VersionPathConfigTests(unittest.TestCase):

@@ -46,8 +46,9 @@ repository-execution runtime exposes no publication command (AGENTS.md §11 and
 | `version_authority` | Must be the adapter's one version source: `pyproject.toml` (`[project].version`, static) or `package.json` (`version`). A consistency assertion, not a choice. |
 | `changelog` | Repository-relative path to the CHANGELOG. Each release needs a dated `## X.Y.Z - YYYY-MM-DD` section; `## [X.Y.Z] - …` is also accepted. |
 | `major_tag` | `true` maintains `vMAJOR`, moving it forward only |
+| `package_digest_path` | Optional. A repository-relative package source directory (for example `src/l9_semantic_compiler`) whose digest the release attests. The build adds the asset `<name>-<version>.package-tree`: one `path NUL sha256 NUL bytes LF` line per regular file under that directory at the release commit, `__pycache__` and `*.pyc` excluded, paths in UTF-8 byte order. It is named in `SHA256SUMS` like every asset, and `l9-release.json` carries `package_digest: "sha256:<that asset's digest>"`, the digest a consumer recomputes over the installed package. A symlink or submodule in the tree is refused. Absent, the release is byte-identical to one without it. |
 
-The document is closed: every field is required, and an unknown field, another
+The document is closed: every required field must be present, and an unknown field, another
 schema, or a mismatched authority fails closed. It never carries a token, a
 command, a tool version, a workflow, or a Core revision.
 
