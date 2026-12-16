@@ -1,0 +1,43 @@
+# Core as a consumer of itself (CI-CONVERGENCE-2026-12-13, MC-A487 item 1).
+#
+# The nightly shadow jobs check l9-assurance and l9-harness out at a release
+# commit held in a workflow env value (hand-edited in #635). These workflow-env
+# bindings let the converge engine move them instead. Each binding names every
+# copy of its pin, so both workflows move in one commit and one pull request:
+#   * nightly-full-suite.yml carries the pins by hand;
+#   * nightly-sink.yml is rendered by tools/nightly_sink.py, which reads the
+#     pins from nightly-full-suite.yml, so the moved sink stays the rendered one.
+# Never auto-merged (model.py refuses it for the workflow-env class).
+schema: l9.bindings/v1
+consumer: Quantum-L9/l9-ci-core
+bindings:
+  - id: shadow-assurance
+    description: l9-assurance release the nightly shadow evaluation runs.
+    producer: Quantum-L9/l9-assurance
+    channel: v2
+    class: workflow-env
+    form: commit
+    env:
+      - file: .github/workflows/nightly-full-suite.yml
+        key: L9_ASSURANCE_RELEASE
+        job: shadow
+      - file: .github/workflows/nightly-sink.yml
+        key: L9_ASSURANCE_RELEASE
+        job: shadow
+    policy:
+      auto_merge: false
+  - id: shadow-harness
+    description: l9-harness release the nightly shadow evaluation runs.
+    producer: Quantum-L9/l9-harness
+    channel: v2
+    class: workflow-env
+    form: commit
+    env:
+      - file: .github/workflows/nightly-full-suite.yml
+        key: L9_HARNESS_PIN
+        job: shadow
+      - file: .github/workflows/nightly-sink.yml
+        key: L9_HARNESS_PIN
+        job: shadow
+    policy:
+      auto_merge: false

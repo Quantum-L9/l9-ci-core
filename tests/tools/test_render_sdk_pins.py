@@ -30,7 +30,31 @@ NEW = "0123456789abcdef0123456789abcdef01234567"
 def _inputs() -> list[Path]:
     paths = {mirror.path for mirror in pins.MIRRORS}
     paths |= {pins.MANIFEST, pins.ORG_CI, pins.SINK, pins.CANARY}
+    # The sink's shadow pins are rendered from the target tree's own
+    # nightly-full-suite.yml (nightly_sink.read_shadow_pins).
+    paths.add(pins.nightly_sink.FULL_SUITE)
     return sorted(paths)
+
+
+class TargetPinsTests(unittest.TestCase):
+    """The sink is rendered with the target tree's shadow pins (Codex, #648)."""
+
+    def test_the_targets_pins_are_kept_not_the_tools(self) -> None:
+        moved = "b" * 39 + "c"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in _inputs():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / path, root / path)
+            current = pins.nightly_sink.read_shadow_pins(ROOT)
+            for path in (pins.nightly_sink.FULL_SUITE, pins.SINK):
+                text = (root / path).read_text(encoding="utf-8")
+                (root / path).write_text(
+                    text.replace(current[0], moved), encoding="utf-8"
+                )
+            rendered = pins.expected(root)[pins.SINK]
+        self.assertIn(f"L9_ASSURANCE_RELEASE: {moved}", rendered)
+        self.assertNotIn(current[0], rendered)
 
 
 class RenderSdkPinsTests(unittest.TestCase):

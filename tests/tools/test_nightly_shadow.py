@@ -791,7 +791,7 @@ def shadow_pins() -> tuple[str, str]:
     sys.path.insert(0, str(ROOT / "tools"))
     import nightly_sink
 
-    return nightly_sink.SHADOW_ASSURANCE, nightly_sink.SHADOW_HARNESS
+    return nightly_sink.read_shadow_pins()
 
 
 if __name__ == "__main__":

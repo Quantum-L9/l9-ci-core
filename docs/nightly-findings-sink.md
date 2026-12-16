@@ -109,10 +109,14 @@ with `contents: read` and no token, scan or schedule of its own.
   `l9-assurance-observations-shadow-nightly-*` artifacts from the same run.
   It binds each subject (repository and revision) from the run's own plan,
   never from the observations.
-- **Tools.** It installs the released evaluator (`l9-assurance` v2.2.0,
-  `58d78b65…`, from its own `uv.lock`, no source builds) and Harness
-  (v2.0.4, `2849072d…`, no dependencies), both pinned by
-  full SHA in `tools/nightly_sink.py`.
+- **Tools.** It installs the released evaluator (`l9-assurance`, from its own
+  `uv.lock`, no source builds) and Harness (no dependencies), both pinned by
+  full release-commit SHA in the shadow job's `env:` of
+  `nightly-full-suite.yml`. `tools/nightly_sink.py` reads those pins from
+  there when it renders this workflow; the binding engine moves both copies
+  together (Core's own `.l9/bindings.yaml`, workflow-env bindings
+  `shadow-assurance` and `shadow-harness`), so a new release is a proposed
+  pull request, never a hand edit.
 - **Per subject** (`tools/nightly_shadow.py`):
   1. Harness collects twice, replays and packages twice; the packages must be
      byte-identical.
