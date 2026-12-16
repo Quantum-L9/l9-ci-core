@@ -207,12 +207,12 @@ class AdvanceTests(unittest.TestCase):
         self,
     ) -> None:
         pull = mock.Mock(return_value={"number": 700, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             patched(("2.3.0", ADVANCED)),
             mock.patch.object(workflow_env, "releases", side_effect=releases),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False

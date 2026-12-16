@@ -426,6 +426,22 @@ def edges(
     return found
 
 
+def pins(workspace: pathlib.Path, binding: Binding) -> list[tuple[int, str, str]]:
+    """Every Core pin and paired ``core-ref:`` literal in the binding's workflow.
+
+    ``(line, surface, revision)``; a paired literal's surface is ``core-ref``.
+    Read from the tree as it stands, so after a rewrite it is the evidence of
+    what a proposal pins (the consistency proof, converge.py).
+    """
+    text = _read(_workflow(workspace, binding))
+    found = [(number, surface, ref) for number, surface, ref in PINS.edges(text)]
+    found += [
+        (number, "core-ref", value)
+        for number, value in _paired_core_refs(text, str(binding.file))
+    ]
+    return sorted(found)
+
+
 def rewrite(workspace: pathlib.Path, binding: Binding, revision: str) -> int:
     """Move every Core pin, and each paired ``core-ref:`` literal, to ``revision``.
 

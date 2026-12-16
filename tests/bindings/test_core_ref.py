@@ -97,16 +97,18 @@ def git(cwd: pathlib.Path, *arguments: str) -> str:
 
 
 class ModelTests(unittest.TestCase):
-    def test_a_core_ref_binding_parses_and_is_never_auto_merged(self) -> None:
+    def test_a_core_ref_binding_parses_and_auto_merges_by_default(self) -> None:
+        # MC-A545: default on, gated in converge._merge_ready; opt-out honoured.
         binding = parse(BINDING).bindings[0]
         self.assertEqual(model.CORE_REF, binding.klass)
         self.assertEqual(model.CORE_QUALIFIED, binding.version_source.kind)
         self.assertTrue(binding.policy.auto_pr)
-        self.assertFalse(binding.policy.auto_merge)
+        self.assertTrue(binding.policy.auto_merge)
+        opted_out = parse({**BINDING, "policy": {"auto_merge": False}}).bindings[0]
+        self.assertFalse(opted_out.policy.auto_merge)
 
     def test_refusals(self) -> None:
         cases = {
-            "auto_merge": {**BINDING, "policy": {"auto_merge": True}},
             "producer": {**BINDING, "producer": "Quantum-L9/l9-ci-sdk"},
             "no source": {k: v for k, v in BINDING.items() if k != "version_source"},
             "readiness source": {
@@ -168,7 +170,6 @@ class SchemaTests(unittest.TestCase):
 
     def test_what_the_loader_refuses_the_schema_refuses(self) -> None:
         for name, binding in {
-            "auto_merge": {**BINDING, "policy": {"auto_merge": True}},
             "producer": {**BINDING, "producer": "Quantum-L9/l9-ci-sdk"},
             "no source": {k: v for k, v in BINDING.items() if k != "version_source"},
             "source key": {
@@ -537,11 +538,11 @@ class ConvergeTests(unittest.TestCase):
             else mock.Mock(return_value=core_ref.Qualified(QUALIFIED, MAIN))
         )
         pull = mock.Mock(return_value={"number": 133, "node_id": "PR_NODE"})
-        merge = mock.Mock()
+        merge = mock.Mock(return_value=(False, "required check(s) not green"))
         with (
             mock.patch.object(core_ref, "qualified_revision", answer),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", merge),
+            mock.patch.object(converge, "_settle", merge),
             mock.patch.object(converge, "channel_head") as head,
         ):
             verdicts = converge.converge(
@@ -607,7 +608,10 @@ class ConvergeTests(unittest.TestCase):
         self.assertIn("nothing written", verdicts[0].detail)
         self.assertEqual(first, self.origin_branch())
         pull.assert_not_called()
-        merge.assert_not_called()
+        # MC-A545: the open proposal is offered to the merge gate (not yet
+        # green here); nothing is written either way.
+        merge.assert_called_once()
+        self.assertEqual(133, merge.call_args.args[2])
 
     def test_an_unqualified_revision_is_never_proposed(self) -> None:
         self.start(GATE_BEFORE)
@@ -1107,7 +1111,11 @@ class GroupedProposalTests(unittest.TestCase):
                 mock.Mock(return_value=core_ref.Qualified(QUALIFIED, MAIN)),
             ),
             mock.patch.object(converge, "_pr", pull),
-            mock.patch.object(converge, "_auto_merge", mock.Mock()),
+            mock.patch.object(
+                converge,
+                "_settle",
+                mock.Mock(return_value=(False, "required check(s) not green")),
+            ),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
