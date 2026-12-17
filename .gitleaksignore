@@ -31,3 +31,9 @@ c5ec555a43838212a88ac114450f5ed1e5a36742:tests/fixtures/service-tier/ceg-deep-pl
 # M-CI-064) names exactly these two fingerprints.
 bb9e2485ca6c5243fb9b1d441d40b1c3b08a2fb6:tests/workflows/test_gitleaks_core_rules.py:l9-neo4j-password-assignment:418
 39bc13e9984449f43272b3c116ad7fe0f45d502f:tests/workflows/test_gitleaks_core_rules.py:l9-neo4j-password-assignment:419
+# Reviewed false positive (2026-12-17): a test call passing the placeholder
+# constant CONSUMER_TOKEN ("ghs_consumer_write_token_never_for_producers"), a
+# synthetic sentinel, in the first commit of #666. 9cde922 renames the
+# constants to *_SENTINEL, and the tip does not contain it. Founder approved
+# this entry in the session that opened #666.
+33fb8c72a86565fb0f5ce1795f16507e7f6d16f7:tests/bindings/test_workflow_ref.py:generic-api-key:731

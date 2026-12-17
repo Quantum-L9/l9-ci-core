@@ -22,7 +22,8 @@ converge engine propose that change instead, under three narrowings:
   that disagree, a floating pin, a missing workflow or an unreachable Core all
   block; the engine never falls back to a channel head or to main itself. The
   consumer never chooses (release plane ``core_revision_selection_allowed:
-  false`` stays false), and the proposal is never auto-merged (model.py).
+  false`` stays false), and the proposal auto-merges by default through the
+  MC-A545 gate (model.py ``AUTO_MERGE_DEFAULT_CLASSES``).
 * **One coherent SHA per file.** Every Core pin in the workflow moves to the
   same revision in one commit, and only that file may change. A ``core-ref:``
   literal (the Core commit an engine checks out) moves with the ``uses:`` pin

@@ -16,6 +16,8 @@ so the fixture is shaped like it. What these tests hold:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import shutil
@@ -583,6 +585,208 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual([converge.CONVERGED], [v.state for v in verdicts])
         self.assertIsNone(self.origin_branch())
         pull.assert_not_called()
+
+
+CONSUMER_SENTINEL = "consumer-write-sentinel-never-for-producers"
+PRODUCER_SENTINEL = "producer-read-sentinel-contents-read-only"
+
+
+class ProducerTokenTests(unittest.TestCase):
+    """The producer is read with the producer read token, and only with it.
+
+    binding-converge.yml mints the consumer token for the consumer alone, so a
+    private producer (l9-constellation-topology) is unreadable with it. A
+    second, contents:read token scoped to the admitted producers reaches the
+    engine as ``L9_PRODUCER_READ_TOKEN``; it is the only credential offered to
+    the producer's ls-remote and clone, and it is never printed.
+    """
+
+    def producer(self) -> tuple[str, list[str]]:
+        base = pathlib.Path(tempfile.mkdtemp(prefix="l9-workflow-ref-public-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        run(base, "git", "init", "--quiet", "--initial-branch=main", "producer")
+        producer = base / "producer"
+        shas = []
+        for number in range(2):
+            git(producer, "commit", "--quiet", "--allow-empty", "-m", str(number))
+            shas.append(git(producer, "rev-parse", "HEAD").strip())
+        return f"file://{producer}", shas
+
+    def recorded(self) -> tuple[mock.Mock, mock.Mock]:
+        observe = mock.Mock(return_value=NEW)
+        forward = mock.Mock()
+        return observe, forward
+
+    def test_the_producer_token_reads_the_producer(self) -> None:
+        observe, forward = self.recorded()
+        with (
+            mock.patch.object(workflow_ref, "observe", observe),
+            mock.patch.object(workflow_ref, "forward", forward),
+        ):
+            verdict = converge.evaluate(
+                parse(BINDING),
+                workspace(self, release(OLD, OLD)),
+                CONSUMER_SENTINEL,
+                consumer=CONSUMER,
+                producer_token=PRODUCER_SENTINEL,
+            )
+        self.assertEqual(converge.DRIFTED, verdict.state)
+        self.assertEqual(PRODUCER_SENTINEL, observe.call_args.args[1])
+        self.assertEqual(PRODUCER_SENTINEL, forward.call_args.args[3])
+
+    def test_the_consumer_token_never_reaches_the_producer(self) -> None:
+        calls: list[list[str]] = []
+        tokens: list[str] = []
+
+        def fake(arguments, token, cwd=None):
+            calls.append(list(arguments))
+            tokens.append(token)
+            if arguments[0] == "ls-remote":
+                return subprocess.CompletedProcess(
+                    [], 0, f"{NEW}\trefs/heads/main\n", ""
+                )
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        for producer_token in (PRODUCER_SENTINEL, None):
+            with self.subTest(producer_token=producer_token):
+                calls.clear()
+                tokens.clear()
+                with mock.patch.object(workflow_ref.remote, "_git", fake):
+                    verdict = converge.evaluate(
+                        parse(BINDING),
+                        workspace(self, release(OLD, OLD)),
+                        CONSUMER_SENTINEL,
+                        consumer=CONSUMER,
+                        producer_token=producer_token,
+                    )
+                self.assertEqual(converge.DRIFTED, verdict.state)
+                # ls-remote, clone, merge-base: every producer read.
+                self.assertEqual(
+                    ["ls-remote", "clone", "merge-base"], [c[0] for c in calls]
+                )
+                self.assertEqual([producer_token] * 3, tokens)
+                self.assertNotIn(CONSUMER_SENTINEL, tokens)
+
+    def test_the_token_is_in_no_argument_and_no_output(self) -> None:
+        url, shas = self.producer()
+        seen: list[subprocess.CompletedProcess] = []
+        real = subprocess.run
+
+        def spy(command, **kwargs):
+            completed = real(command, **kwargs)
+            seen.append(completed)
+            self.assertNotIn(PRODUCER_SENTINEL, " ".join(command))
+            return completed
+
+        binding = parse(BINDING)
+        with (
+            mock.patch.object(
+                model.Binding, "producer_url", mock.PropertyMock(return_value=url)
+            ),
+            mock.patch.object(workflow_ref.remote.subprocess, "run", spy),
+        ):
+            self.assertEqual(shas[1], workflow_ref.observe(binding, PRODUCER_SENTINEL))
+            workflow_ref.forward(binding, shas[0], shas[1], PRODUCER_SENTINEL)
+            with self.assertRaises(workflow_ref.WorkflowRefError) as refused:
+                workflow_ref.forward(binding, shas[1], shas[0], PRODUCER_SENTINEL)
+        self.assertNotIn(PRODUCER_SENTINEL, str(refused.exception))
+        self.assertTrue(seen)
+        for completed in seen:
+            self.assertNotIn(PRODUCER_SENTINEL, completed.stdout or "")
+            self.assertNotIn(PRODUCER_SENTINEL, completed.stderr or "")
+
+    def test_the_cli_reads_the_variable_and_prints_no_token(self) -> None:
+        root = workspace(self, release(OLD, OLD))
+        (root / ".l9").mkdir()
+        (root / ".l9" / "bindings.yaml").write_text(
+            yaml.safe_dump(document(BINDING), sort_keys=False), encoding="utf-8"
+        )
+        observe, forward = self.recorded()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(
+                "os.environ", {converge.PRODUCER_TOKEN_VARIABLE: PRODUCER_SENTINEL}
+            ),
+            mock.patch.object(workflow_ref, "observe", observe),
+            mock.patch.object(workflow_ref, "forward", forward),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = converge.main(
+                [
+                    "--workspace",
+                    str(root),
+                    "--token",
+                    CONSUMER_SENTINEL,
+                    "plan",
+                    "--json",
+                ]
+            )
+        self.assertEqual(3, code)
+        self.assertEqual(PRODUCER_SENTINEL, observe.call_args.args[1])
+        for text in (out.getvalue(), err.getvalue()):
+            self.assertNotIn(PRODUCER_SENTINEL, text)
+            self.assertNotIn(CONSUMER_SENTINEL, text)
+
+    def test_no_token_still_reads_a_public_producer(self) -> None:
+        url, shas = self.producer()
+        root = workspace(self, release(shas[0], shas[0]))
+        with mock.patch.object(
+            model.Binding, "producer_url", mock.PropertyMock(return_value=url)
+        ):
+            verdict = converge.evaluate(
+                parse(BINDING), root, CONSUMER_SENTINEL, consumer=CONSUMER
+            )
+        self.assertEqual(converge.DRIFTED, verdict.state, verdict.detail)
+        self.assertEqual((shas[0], shas[1]), (verdict.current, verdict.target))
+
+
+class ProducersTests(unittest.TestCase):
+    """``producers`` is the whole scope of the producer read token."""
+
+    def test_only_admitted_workflow_ref_producers_are_listed(self) -> None:
+        library = {
+            "id": "sdk",
+            "producer": "Quantum-L9/Gate_SDK",
+            "channel": "v1",
+            "class": "library",
+            "lock": "uv.lock",
+            "package": "l9-ci-sdk",
+            "refresh": "uv lock --upgrade-package {package}",
+        }
+        stranger = {
+            **BINDING,
+            "id": "elsewhere",
+            "producer": "Quantum-L9/l9-state",
+        }
+        bindings = model.parse(
+            {
+                "schema": "l9.bindings/v1",
+                "consumer": CONSUMER,
+                "bindings": [BINDING, library, stranger],
+            }
+        )
+        self.assertEqual([TOPOLOGY], workflow_ref.producers(bindings))
+
+    def test_the_cli_prints_json_and_an_empty_list_without_bindings(self) -> None:
+        root = workspace(self, release(OLD, OLD))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(
+                0,
+                converge.main(
+                    ["--workspace", str(root), "--consumer", CONSUMER, "producers"]
+                ),
+            )
+        self.assertEqual([], json.loads(out.getvalue()))
+        (root / ".l9").mkdir()
+        (root / ".l9" / "bindings.yaml").write_text(
+            yaml.safe_dump(document(BINDING), sort_keys=False), encoding="utf-8"
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(0, converge.main(["--workspace", str(root), "producers"]))
+        self.assertEqual([TOPOLOGY], json.loads(out.getvalue()))
 
 
 if __name__ == "__main__":
