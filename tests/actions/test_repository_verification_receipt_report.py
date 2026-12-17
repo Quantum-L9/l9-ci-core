@@ -817,9 +817,7 @@ class CoverageExportPluginTests(unittest.TestCase):
             plugin, "_start_own_coverage", return_value=own
         ) as start:
             plugin.pytest_load_initial_conftests(
-                early_config=types.SimpleNamespace(known_args_namespace=namespace),
-                parser=None,
-                args=[],
+                early_config=types.SimpleNamespace(known_args_namespace=namespace)
             )
             plugin.pytest_configure(
                 types.SimpleNamespace(pluginmanager=Manager(cov_plugin))
@@ -933,8 +931,7 @@ class RealCoverageExportTests(unittest.TestCase):
         namespace = types.SimpleNamespace(cov_source=None, no_cov=False, dist="no",
                                           numprocesses=None)
         plugin.pytest_load_initial_conftests(
-            early_config=types.SimpleNamespace(known_args_namespace=namespace),
-            parser=None, args=[])
+            early_config=types.SimpleNamespace(known_args_namespace=namespace))
         import measured
         measured.covered()
         plugin.pytest_sessionfinish(exitstatus=0)

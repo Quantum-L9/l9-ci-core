@@ -196,7 +196,8 @@ class _CoverageExport:
                 return
             os.makedirs(self.directory, exist_ok=True)
             cov.xml_report(outfile=path, ignore_errors=True)
-        except Exception:  # noqa: BLE001 - the export never fails a session
+        except Exception:
+            # Any error: the export never fails a session.
             try:
                 os.unlink(path)
             except OSError:
@@ -215,13 +216,18 @@ def _start_own_coverage() -> Any:
         coverage = importlib.import_module("coverage")
         cov = coverage.Coverage(data_file=None)
         cov.start()
-    except Exception:  # noqa: BLE001 - no coverage.py, or a config it rejects
+    except Exception:
+        # No coverage.py, or a configuration it rejects: nothing is exported.
         return None
     return cov
 
 
-def pytest_load_initial_conftests(early_config: Any, parser: Any, args: Any) -> None:
-    """Decide the coverage export before any conftest or test module imports."""
+def pytest_load_initial_conftests(early_config: Any) -> None:
+    """Decide the coverage export before any conftest or test module imports.
+
+    pluggy passes a hook only the arguments it names, so ``parser`` and
+    ``args`` are not taken: the decision reads the parsed options alone.
+    """
 
     global _COVERAGE
     _COVERAGE = None
