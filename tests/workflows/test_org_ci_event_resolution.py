@@ -87,6 +87,10 @@ def resolver_source() -> str:
 GATE_TERM = re.compile(
     r"^(?P<left>[A-Za-z0-9_.]+|'[^']*')\s*(?P<op>==|!=)\s*(?P<right>[A-Za-z0-9_.]+|'[^']*')$"
 )
+# `!startsWith(<context>, '<literal>')`: the engine auto-pin skip (PIN-DIRECT).
+NOT_STARTS_WITH = re.compile(
+    r"^!startsWith\((?P<path>[A-Za-z0-9_.]+),\s*'(?P<prefix>[^']*)'\)$"
+)
 
 
 NOT_CANCELLED = "!cancelled() && ("
@@ -99,11 +103,14 @@ def evaluate_gate(
     ref_name: str,
     inputs_event: str,
     default_branch: str,
+    head_ref: str = "",
 ) -> bool:
     """Evaluate the job gate against a modelled event context.
 
     A deliberately small evaluator for the one expression shape this gate uses:
-    `||`-joined `==` / `!=` comparisons over context paths and string literals.
+    `||`-joined terms, each an `&&`-joined run of `==` / `!=` comparisons over
+    context paths and string literals or `!startsWith(<path>, '<literal>')`.
+    `&&` binds tighter than `||`, as in GitHub's expression grammar.
     It is a model of GitHub's evaluation, not GitHub's evaluator, so it is kept
     narrow enough to read: an expression it cannot parse raises rather than
     quietly returning a passing result. Ground truth for the gate remains a
@@ -111,6 +118,9 @@ def evaluate_gate(
 
     An absent `inputs.event` is modelled as GitHub does: a missing context
     property is null, and null compares equal to the empty string.
+
+    `github.head_ref` is the pull request's head branch and empty on any other
+    event, as GitHub sets it; `head_ref` defaults to that empty value.
 
     The required job also waits for `security` and must run whatever that job
     concluded, so its gate is `!cancelled() && (<ref gate>)`. The modelled run
@@ -128,6 +138,7 @@ def evaluate_gate(
         "github.event.repository.default_branch": default_branch,
         # A native push has no inputs context; the property resolves to null.
         "inputs.event": inputs_event if inputs_event else None,
+        "github.head_ref": head_ref,
     }
 
     def operand(token: str) -> str | None:
@@ -137,16 +148,25 @@ def evaluate_gate(
             raise AssertionError(f"gate references unmodelled context {token!r}")
         return context[token]
 
-    for term in expression.split("||"):
-        match = GATE_TERM.match(term.strip())
+    def factor(text: str) -> bool:
+        skip = NOT_STARTS_WITH.match(text)
+        if skip is not None:
+            value = operand(skip.group("path"))
+            return not ("" if value is None else value).startswith(skip.group("prefix"))
+        match = GATE_TERM.match(text)
         if match is None:
-            raise AssertionError(f"unparsable gate term: {term.strip()!r}")
+            raise AssertionError(f"unparsable gate term: {text!r}")
         left = operand(match.group("left"))
         right = operand(match.group("right"))
         # GitHub coerces null and '' to the same value in a comparison.
         left = "" if left is None else left
         right = "" if right is None else right
-        if (left == right) if match.group("op") == "==" else (left != right):
+        return (left == right) if match.group("op") == "==" else (left != right)
+
+    for term in expression.split("||"):
+        # Every factor is parsed, so an unparsable one raises even when an
+        # earlier factor already decided the term.
+        if all([factor(part.strip()) for part in term.split("&&")]):
             return True
     return False
 
@@ -488,6 +508,77 @@ class PushRefGateTests(unittest.TestCase):
                         default_branch=default_branch,
                     ),
                 )
+
+
+class BindingProposalSkipTests(unittest.TestCase):
+    """PIN-DIRECT (Founder order 2026-12-17): an auto-pin proposal costs no minutes.
+
+    The binding engine delivers a pin straight to the default branch with
+    `[skip ci]`; a proposal still open on an `l9/binding/...` head claims no
+    runner in any job the organization ruleset requires. The skip is on the
+    head branch, never on the actor: a condition on who opened the pull request
+    could skip CodeQL for dependabot[bot].
+    """
+
+    JOBS = ("analyze", "scanners", "codeql")
+
+    def gate(self, job: str) -> str:
+        return " ".join(load_workflow()["jobs"][job]["if"].split())
+
+    def test_every_required_job_skips_a_binding_head_and_runs_any_other(self) -> None:
+        cases = (
+            # (event_name, inputs.event, head_ref, expected)
+            ("pull_request", "", "l9/binding/topology-acceptance/v1.2.3", False),
+            # The consumer's caller workflow passes its own event through.
+            ("pull_request", "pull_request", "l9/binding/core-ref/v9", False),
+            ("pull_request", "", "feature/l9/binding/x", True),
+            ("pull_request", "", "feature/x", True),
+            ("pull_request", "pull_request", "feature/x", True),
+            ("merge_group", "", "", True),
+            ("workflow_dispatch", "nightly", "", True),
+        )
+        for job in self.JOBS:
+            for event_name, called_event, head_ref, expected in cases:
+                with self.subTest(job=job, event=event_name, head=head_ref):
+                    self.assertEqual(
+                        expected,
+                        evaluate_gate(
+                            self.gate(job),
+                            event_name=event_name,
+                            ref_name="123/merge",
+                            inputs_event=called_event,
+                            default_branch="main",
+                            head_ref=head_ref,
+                        ),
+                    )
+
+    def test_a_default_branch_push_is_never_skipped(self) -> None:
+        for job in self.JOBS:
+            with self.subTest(job=job):
+                self.assertTrue(
+                    evaluate_gate(
+                        self.gate(job),
+                        event_name="push",
+                        ref_name="main",
+                        inputs_event="",
+                        default_branch="main",
+                    )
+                )
+
+    def test_the_skip_is_job_level_so_it_claims_no_runner(self) -> None:
+        for job in self.JOBS:
+            with self.subTest(job=job):
+                self.assertIn("startsWith(github.head_ref, 'l9/binding/')", self.gate(job))
+
+    def test_the_evaluator_refuses_an_unmodelled_factor(self) -> None:
+        with self.assertRaises(AssertionError):
+            evaluate_gate(
+                "github.event_name != 'push' && contains(github.head_ref, 'x')",
+                event_name="pull_request",
+                ref_name="1/merge",
+                inputs_event="",
+                default_branch="main",
+            )
 
 
 class PushCarriesNoLifecycleAuthorityTests(unittest.TestCase):
