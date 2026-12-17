@@ -81,6 +81,10 @@ class ReleaseIdentity:
     #: (for example the semantic compiler's ``package_digest``, a digest over
     #: its source tree at the release commit), keyed by field name, bare hex.
     attestations: dict[str, str] = field(default_factory=dict)
+    #: Every asset of the GitHub release, by name, with the bare sha256 hex
+    #: GitHub computed for it, or ``None`` when GitHub reports no digest.
+    #: Empty for a tag with no release object.
+    assets: dict[str, str | None] = field(default_factory=dict)
 
 
 def _git(
@@ -244,6 +248,17 @@ def _asset(release: dict, name: str, token: str | None) -> bytes | None:
     return None
 
 
+def _assets(release: dict) -> dict[str, str | None]:
+    assets: dict[str, str | None] = {}
+    for asset in release.get("assets") or []:
+        if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+            continue
+        digest = asset.get("digest")
+        match = _ATTESTED.fullmatch(digest) if isinstance(digest, str) else None
+        assets[asset["name"]] = match.group("hex") if match else None
+    return assets
+
+
 def _sums(body: bytes, tag: str) -> dict[str, str]:
     entries: dict[str, str] = {}
     for line in body.decode("utf-8").splitlines():
@@ -333,6 +348,7 @@ def fetch_identity(
             source="document",
             release_url=url,
             attestations=attestations,
+            assets=_assets(release),
         )
     sums_bytes = _asset(release, "SHA256SUMS", token)
     return ReleaseIdentity(
@@ -344,4 +360,46 @@ def fetch_identity(
         files=_sums(sums_bytes, head.tag) if sums_bytes else {},
         source="derived",
         release_url=url,
+        assets=_assets(release),
     )
+
+
+def workflow_run(
+    repository: str, workflow: str, commit: str, tag: str, token: str | None
+) -> int:
+    """The one successful run of ``workflow`` at ``commit``: the release's run.
+
+    Read from the producer's own Actions history, never from prose. Runs on the
+    release tag are preferred over runs of the same commit on a branch; zero
+    runs, or more than one after that preference, is a refusal naming the
+    count, because picking one would be a guess.
+    """
+    name = workflow.rsplit("/", 1)[-1]
+    url = (
+        f"{API}/repos/{repository}/actions/workflows/{name}/runs"
+        f"?head_sha={commit}&status=success&per_page=100"
+    )
+    status, body = _request(url, token)
+    if status == 404:
+        raise RemoteError(f"{repository} has no workflow {workflow}")
+    try:
+        document = json.loads(body)
+    except json.JSONDecodeError as error:
+        raise RemoteError(f"the runs of {workflow} are not JSON") from error
+    runs = [
+        run
+        for run in (document.get("workflow_runs") or [])
+        if isinstance(run, dict)
+        and run.get("path") == workflow
+        and run.get("head_sha") == commit
+        and run.get("conclusion") == "success"
+        and isinstance(run.get("id"), int)
+    ]
+    on_tag = [run for run in runs if run.get("head_branch") == tag]
+    chosen = on_tag or runs
+    if len(chosen) != 1:
+        raise RemoteError(
+            f"{repository} {workflow} has {len(chosen)} successful run(s) at "
+            f"{commit[:8]} ({tag}); exactly one is the release's run"
+        )
+    return int(chosen[0]["id"])

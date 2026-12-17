@@ -110,6 +110,47 @@ reach another binding's pull request. A workspace that already had
 uncommitted changes when the first write began blocks every write and is left
 untouched.
 
+## Release evidence: `evidence`
+
+A contract pin often carries a `release_evidence` block beside the version,
+revision and digest the `fields` move: the artifact's file name, the sdist and
+its digest, the annotated tag object, the publish run, the build recipe at the
+release commit. Left to a person, those values go stale on every bump while
+the fields beside them move, and the consumer's proof then fails on the half
+the engine did not write (Cursor-Governance #2174:
+`release_evidence.artifact` still named the 3.4.8 wheel on a 3.4.10 pin). A
+contract binding declares each such value under `evidence`, keyed by its
+dotted path in `file`, with the release fact it is read from
+(`tools/l9_bindings/evidence.py`):
+
+| `source` | Value | Read from |
+|---|---|---|
+| `file.name` | the one published file `match` selects (default: the binding's `artifact`) | `SHA256SUMS` or `l9-release.json` `files`; the file must also be a release asset, and its GitHub digest, when GitHub reports one, must equal the listed one |
+| `file.digest` | that file's sha256 | the same |
+| `tag.object` | the annotated tag object the release tag names | `git ls-remote`; a lightweight tag has none and blocks |
+| `run.id` | the one successful run of `workflow` at the release commit (runs on the release tag preferred), written as a JSON integer | the producer's Actions history; zero runs, or more than one, blocks |
+| `template` | a string framing release tokens (`{tag}`, `{commit}`, `{object}`, `{version}`, `{channel}`); a template with no token is refused, because a constant moves with no release | the release identity |
+
+```yaml
+    evidence:
+      release_evidence.artifact: {source: file.name}
+      release_evidence.sdist: {source: file.name, match: "*.tar.gz"}
+      release_evidence.sdist_sha256: {source: file.digest, match: "*.tar.gz"}
+      release_evidence.memory_tag_object_sha: {source: tag.object}
+      release_evidence.publish_run: {source: run.id, workflow: .github/workflows/publish.yml}
+```
+
+Every value is derived from the target release before the binding is judged,
+and all of them or none: one value the release cannot establish blocks the
+binding with its path and reason, so no proposal carries evidence for two
+releases. Each destination must already exist in the document (nothing is
+invented), a path has one source (a path a field writes is refused), and only
+a `contract` binding takes the key. A pin whose fields name the release but
+whose evidence does not is `drifted`, so the next run writes the evidence. A
+binding without `evidence` behaves exactly as before and makes no extra call.
+Prose that no release fact derives (a `description`, a `ref_note`) stays the
+consumer's human statement.
+
 ## Target version: `version_source`
 
 By default a binding's target is the **newest release in its channel** (the
