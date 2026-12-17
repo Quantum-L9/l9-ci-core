@@ -23,11 +23,12 @@ answer, under the policy the binding declares:
   ``plan`` can never deploy.
 * ``core-ref`` — move every Core pin in one listed consumer workflow to the
   revision Core main qualified (``core_ref.py``): only consumers and surfaces
-  Core's release plane names, one SHA per file, only that file changed, never
-  auto-merged.
+  Core's release plane names, one SHA per file, only that file changed;
+  auto-merged by default through the MC-A545 gate.
 * ``workflow-env`` — move every declared workflow ``env:`` key to the release
   commit or tag (``workflow_env.py``): all keys of the binding in one commit
-  and one pull request, only those files changed, never auto-merged.
+  and one pull request, only those files changed; auto-merged by default
+  through the MC-A545 gate.
 * ``workflow-ref`` — move one non-Core reusable-workflow ``uses:`` pin and its
   same-revision input to the producer branch head observed at converge time
   (``workflow_ref.py``): only edges Core's policy admits, both values in one
@@ -86,6 +87,10 @@ REQUESTED = "requested"
 # attribute a machine-generated lock refresh to whoever happens to own the
 # host. ``core <core@invalid>`` is the identity the org's workflows already use.
 IDENTITY = ("-c", "user.name=core", "-c", "user.email=core@invalid")
+
+#: The environment variable binding-converge.yml sets to the read-only token it
+#: mints for exactly the admitted workflow-ref producers (contents: read).
+PRODUCER_TOKEN_VARIABLE = "L9_PRODUCER_READ_TOKEN"
 
 
 @dataclass(frozen=True)
@@ -499,18 +504,27 @@ def _evaluate_workflow_env(
 
 
 def _evaluate_workflow_ref(
-    binding: Binding, workspace: pathlib.Path, token: str | None, consumer: str | None
+    binding: Binding,
+    workspace: pathlib.Path,
+    consumer: str | None,
+    producer_token: str | None,
 ) -> Verdict:
     """Compare a job's producer pin with the producer branch head observed now.
 
     Admission and the pin pair are checked before the producer is read, so an
     edge Core does not admit, or a pair that disagrees, blocks offline.
+
+    The producer is read with ``producer_token`` alone: the read-only token
+    binding-converge.yml mints for exactly the admitted producers
+    (``L9_PRODUCER_READ_TOKEN``). The consumer's write token is never offered
+    to the producer; without a producer token the read is anonymous, which
+    reaches a public producer and fails closed (``blocked``) on a private one.
     """
     if consumer is None:
         return Verdict(binding, BLOCKED, "a workflow-ref binding needs its consumer")
     workflow_ref.admitted(consumer, binding)
     pin = workflow_ref.locate(workspace, binding)
-    observed = workflow_ref.observe(binding, token)
+    observed = workflow_ref.observe(binding, producer_token)
     source = binding.version_source
     assert source is not None and binding.call is not None
     tag = f"refs/heads/{source.branch}"
@@ -537,7 +551,7 @@ def _evaluate_workflow_ref(
             head=head,
             identity=identity,
         )
-    workflow_ref.forward(binding, pin.revision, observed, token)
+    workflow_ref.forward(binding, pin.revision, observed, producer_token)
     return Verdict(
         binding,
         DRIFTED,
@@ -556,6 +570,7 @@ def evaluate(
     *,
     expected_version: str | None = None,
     consumer: str | None = None,
+    producer_token: str | None = None,
 ) -> Verdict:
     if binding.klass == model.CORE_REF:
         try:
@@ -564,7 +579,7 @@ def evaluate(
             return Verdict(binding, BLOCKED, str(error))
     if binding.klass == model.WORKFLOW_REF:
         try:
-            return _evaluate_workflow_ref(binding, workspace, token, consumer)
+            return _evaluate_workflow_ref(binding, workspace, consumer, producer_token)
         except workflow_ref.WorkflowRefError as error:
             return Verdict(binding, BLOCKED, str(error))
     if binding.klass == model.WORKFLOW_ENV:
@@ -882,7 +897,11 @@ def _mirror(
 
 
 def _live_main_converged(
-    workspace: pathlib.Path, verdict: Verdict, token: str, consumer: str | None
+    workspace: pathlib.Path,
+    verdict: Verdict,
+    token: str,
+    consumer: str | None,
+    producer_token: str | None = None,
 ) -> Verdict | None:
     """A CONVERGED verdict when live ``main`` already pins the target, else None.
 
@@ -921,7 +940,13 @@ def _live_main_converged(
     except writer.ApplyError:
         return None
     try:
-        again = evaluate(verdict.binding, tree, token, consumer=consumer)
+        again = evaluate(
+            verdict.binding,
+            tree,
+            token,
+            consumer=consumer,
+            producer_token=producer_token,
+        )
     finally:
         try:
             _git(workspace, "worktree", "remove", "--force", str(tree))
@@ -944,14 +969,60 @@ def _live_main_converged(
     )
 
 
+#: ``_engine_owned`` verdicts: the remote branch holds no commit beyond the
+#: start (the new commit fast-forwards it), or exactly one engine proposal.
+_OWNED_BEHIND = "behind"
+_OWNED_STALE = "proposal"
+
+
+def _engine_owned(
+    workspace: pathlib.Path, branch: str, tip: str, start: str
+) -> str | None:
+    """Whether ``origin``'s ``branch`` at ``tip`` is provably the engine's own.
+
+    The name alone proves nothing (anyone can push ``l9/binding/...``), so the
+    commits decide. ``_OWNED_BEHIND`` when ``tip`` holds no commit ``start``
+    lacks (a proposal that merged, or a branch left at main): the new commit
+    fast-forwards it. ``_OWNED_STALE`` when it holds exactly one, and that
+    commit is the engine's (author and committer ``IDENTITY``, subject
+    ``chore(binding): ``): it may be reused or replaced. Anything else, and
+    any failure to read the branch, is None: foreign or unknown work is never
+    touched.
+    """
+    if not branch.startswith("l9/binding/"):
+        return None
+    try:
+        _git(workspace, "fetch", "--quiet", "--no-tags", "origin", tip)
+        listing = _git(
+            workspace,
+            "log",
+            "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s",
+            f"{start}..{tip}",
+        )
+    except writer.ApplyError:
+        return None
+    commits = [line.split("\x1f") for line in listing.splitlines() if line]
+    if not commits:
+        return _OWNED_BEHIND
+    if len(commits) != 1 or len(commits[0]) != 6:
+        return None
+    _, author, author_email, committer, committer_email, subject = commits[0]
+    engine = (IDENTITY[1].partition("=")[2], IDENTITY[3].partition("=")[2])
+    if (author, author_email) != engine or (committer, committer_email) != engine:
+        return None
+    if not subject.startswith("chore(binding): "):
+        return None
+    return _OWNED_STALE
+
+
 def _remote_branch(workspace: pathlib.Path, branch: str) -> str | None:
     """The commit ``origin`` holds for ``branch``; None when it holds none.
 
     A failure to ask is not an answer either way, and it is not hidden: it
     returns None so the write path goes on to the push, which needs the same
     remote and fails closed (a ``blocked`` verdict naming ``git push``) when it
-    cannot be reached, and which can never overwrite a branch, because it is
-    never forced.
+    cannot be reached. The push replaces a branch only when ``_engine_owned``
+    proved it the engine's, and then under a lease on the tip read here.
     """
     try:
         listing = _git(
@@ -1528,6 +1599,7 @@ def converge(
     deploy_repository: str = broker.DEPLOY_REPOSITORY,
     event: events.DeployedEvent | None = None,
     settle_wait: float = 0.0,
+    producer_token: str | None = None,
 ) -> list[Verdict]:
     """Act on every binding, or, given an event, on exactly the ones it selects.
 
@@ -1547,6 +1619,7 @@ def converge(
             token,
             expected_version=event.version if event is not None else None,
             consumer=bindings.consumer,
+            producer_token=producer_token,
         )
         for binding in (
             event.select(bindings) if event is not None else bindings.bindings
@@ -1618,7 +1691,9 @@ def converge(
             # main has moved since, the target may already be there (a
             # proposal merged while this run was planning: template #131 /
             # #132). Re-check on live main before proposing anything.
-            live = _live_main_converged(workspace, verdict, token, bindings.consumer)
+            live = _live_main_converged(
+                workspace, verdict, token, bindings.consumer, producer_token
+            )
             if live is not None:
                 verdicts[position] = live
                 for rider in riders:
@@ -1626,7 +1701,11 @@ def converge(
                     # a member that did not is left for the next run to
                     # propose, visibly, rather than written without its group.
                     again = _live_main_converged(
-                        workspace, verdicts[rider], token, bindings.consumer
+                        workspace,
+                        verdicts[rider],
+                        token,
+                        bindings.consumer,
+                        producer_token,
                     )
                     verdicts[rider] = again or Verdict(
                         verdicts[rider].binding,
@@ -1647,9 +1726,12 @@ def converge(
             # that is already proposed. The existing proposal is the answer:
             # report it and write nothing — no commit, no push, no pull
             # request. A branch with no open pull request is not one the
-            # engine may take over (it never force-pushes), so it blocks and
-            # names the branch instead of failing at the push.
+            # engine may take over blindly, so unless the branch is provably the
+            # engine's own (``_engine_owned``) it blocks and names the branch
+            # instead of failing at the push. An engine-owned branch is reused
+            # or replaced below, under a lease on the tip read here.
             tip = _remote_branch(workspace, branch)
+            owned: str | None = None
             if tip is not None:
                 pull = _open_pull(bindings.consumer, token, branch)
                 if pull is not None:
@@ -1673,15 +1755,21 @@ def converge(
                             waiting.append(([position, *riders], pull["number"]))
                     _mirror(verdicts, [position, *riders], state, detail)
                     continue
-                _mirror(
-                    verdicts,
-                    [position, *riders],
-                    BLOCKED,
-                    f"origin already holds {branch} at {tip[:12]} with no open "
-                    "pull request; the engine never force-pushes, so that "
-                    "branch must be removed or its pull request reopened",
-                )
-                continue
+                if start is None:
+                    start = _start(workspace)
+                owned = _engine_owned(workspace, branch, tip, start.commit)
+                if owned is None:
+                    _mirror(
+                        verdicts,
+                        [position, *riders],
+                        BLOCKED,
+                        f"origin already holds {branch} at {tip[:12]} with no "
+                        "open pull request, and it carries a commit the engine "
+                        "did not make; the engine never overwrites foreign "
+                        "work, so that branch must be removed or its pull "
+                        "request reopened",
+                    )
+                    continue
             # Every proposal starts from the commit the run checked out, in a
             # tree holding nothing but what that commit holds. Without a start
             # point, the second binding's branch began at the first binding's
@@ -1846,7 +1934,30 @@ def converge(
                 "-m",
                 detail,
             )
-            _git(workspace, "push", "-u", "origin", branch)
+            reused = False
+            if tip is None or owned == _OWNED_BEHIND:
+                # No branch, or one the new commit fast-forwards: a plain push.
+                _git(workspace, "push", "-u", "origin", branch)
+            elif (
+                _git(workspace, "rev-parse", f"{tip}^{{tree}}")
+                == _git(workspace, "rev-parse", "HEAD^{tree}")
+                and _git(workspace, "rev-parse", f"{tip}^") == start.commit
+            ):
+                # The engine's own proposal of exactly this change on exactly
+                # this base: reuse it as pushed, write nothing to origin.
+                reused = True
+            else:
+                # The engine's own proposal, stale (another base or content):
+                # replace it, leased on the tip read above, so a branch that
+                # moved since (anyone's push) refuses instead of being lost.
+                _git(
+                    workspace,
+                    "push",
+                    f"--force-with-lease=refs/heads/{branch}:{tip}",
+                    "-u",
+                    "origin",
+                    branch,
+                )
             body = _body(verdict, before, after, proof)
             # MC-A552: a refresh that appends to a consumer's append-only root
             # file (Cursor-Governance's memory pin records in AGENTS.md and
@@ -1883,6 +1994,15 @@ def converge(
                 PROPOSED,
                 f"opened #{pull.get('number')} for {verdict.identity.version}"
                 + (
+                    f" from the engine's existing {branch} at {tip[:12]}"
+                    if reused and tip is not None
+                    else (
+                        f" (replaced the engine's stale {branch} at {tip[:12]})"
+                        if tip is not None and owned == _OWNED_STALE
+                        else ""
+                    )
+                )
+                + (
                     " (auto-merge armed: the engine merges it once every "
                     "required check is green on its live head and it is "
                     "current with its base)"
@@ -1915,6 +2035,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace", type=pathlib.Path, default=pathlib.Path.cwd())
     parser.add_argument(
         "--token", default=None, help="GitHub token (default: $GITHUB_TOKEN)"
+    )
+    parser.add_argument(
+        "--producer-token",
+        default=None,
+        help=(
+            f"read-only token for workflow-ref producers (default: "
+            f"${PRODUCER_TOKEN_VARIABLE}); used only to read the producer, "
+            "never for a consumer write. Absent, the producer is read "
+            "anonymously"
+        ),
     )
     parser.add_argument(
         "--consumer",
@@ -1988,12 +2118,23 @@ def _parser() -> argparse.ArgumentParser:
     )
     found.add_argument("--org", required=True)
     stages.add_parser("validate", help="parse and validate the declared bindings")
+    stages.add_parser(
+        "producers",
+        help=(
+            "list, as JSON, the producer repositories of this consumer's "
+            "Core-admitted workflow-ref bindings (the scope of the producer "
+            "read token)"
+        ),
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     token = arguments.token or os.environ.get("GITHUB_TOKEN") or ""
+    producer_token = (
+        arguments.producer_token or os.environ.get(PRODUCER_TOKEN_VARIABLE) or None
+    )
     if arguments.stage == "discover":
         if not token:
             print("bindings: discover needs a token", file=sys.stderr)
@@ -2009,6 +2150,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except model.BindingsInvalid as error:
         print(f"bindings: {error}", file=sys.stderr)
         return 1
+    if bindings is None and arguments.stage == "producers":
+        print("[]")
+        return 0
     if bindings is None:
         print(
             "bindings: none declared or derived (.l9/bindings.yaml is absent "
@@ -2017,6 +2161,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.stage == "validate":
         print(f"bindings: {len(bindings.bindings)} declared for {bindings.consumer}")
+        return 0
+    if arguments.stage == "producers":
+        print(json.dumps(workflow_ref.producers(bindings)))
         return 0
     if arguments.stage == "settle":
         if not token:
@@ -2054,6 +2201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 token,
                 expected_version=event.version if event is not None else None,
                 consumer=bindings.consumer,
+                producer_token=producer_token,
             )
             for b in selected
         ]
@@ -2079,6 +2227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             deploy_repository=arguments.deploy_repository,
             event=event,
             settle_wait=settle_wait,
+            producer_token=producer_token,
         )
     if event is not None and not verdicts and not arguments.json:
         print(

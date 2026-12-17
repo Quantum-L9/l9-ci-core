@@ -180,11 +180,16 @@ jobs:
           # finds and opens the proposal (and enables auto-merge where policy
           # allows); workflows lets a core-ref proposal change a file under
           # .github/workflows/, which GitHub refuses an App push without
-          # (run 49671337812, CI-B15). Each must be granted to the installation:
-          # requesting one it lacks fails the mint.
+          # (run 49671337812, CI-B15); actions:read lets the MC-A545 merge gate
+          # read the proof workflow's runs on the proposal head (converge.py
+          # _proof_green, GET /actions/runs) for a binding that requires_proof.
+          # Check runs are not read (_checks_refusal uses the pull request's
+          # mergeable_state), so no checks permission is requested. Each must be
+          # granted to the installation: requesting one it lacks fails the mint.
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
+          permission-actions: read
       - name: Check out the consumer
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -234,9 +239,51 @@ jobs:
         run: >-
           python -m pip install --quiet --disable-pip-version-check
           --require-hashes --only-binary :all: --requirement requirements-settings.txt
+      # A workflow-ref binding reads a non-Core producer (git ls-remote, and a
+      # bare clone for the ancestry check), which may be private. The consumer
+      # token above is scoped to the consumer alone and is never widened, so
+      # the producers get their own token: contents:read, and only the
+      # repositories this consumer's Core-admitted workflow-ref bindings name
+      # (`producers`, tools/l9_bindings/workflow_ref.py). No such binding, no
+      # token. A failed mint fails the job with the action's own error.
+      - name: Name the workflow-ref producers
+        id: producers
+        env:
+          WORKSPACE: ${{ github.workspace }}/consumer
+          CONSUMER: ${{ matrix.consumer }}
+          OWNER: ${{ github.repository_owner }}
+        working-directory: core
+        run: |
+          python3 -m tools.l9_bindings --workspace "$WORKSPACE" \
+            --consumer "$CONSUMER" producers > "$RUNNER_TEMP/l9-producers.json"
+          python3 - "$RUNNER_TEMP/l9-producers.json" <<'PY'
+          import json, os, sys
+          owner = os.environ["OWNER"].lower()
+          names = json.load(open(sys.argv[1], encoding="utf-8"))
+          foreign = [n for n in names if n.partition("/")[0].lower() != owner]
+          if foreign:
+              print(f"::error::workflow-ref producers outside {owner}: {foreign}")
+              sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("repositories=" + ",".join(n.partition("/")[2] for n in names) + "\n")
+          PY
+          cat "$RUNNER_TEMP/l9-producers.json"
+      - name: Mint a producer read token
+        id: producer
+        if: steps.producers.outputs.repositories != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BIRTH_APP_ID }}
+          private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.producers.outputs.repositories }}
+          permission-contents: read
       - name: Converge
         env:
           TOKEN: ${{ steps.app.outputs.token }}
+          # Read-only, producers only; empty when no workflow-ref binding is
+          # admitted (converge.py PRODUCER_TOKEN_VARIABLE).
+          L9_PRODUCER_READ_TOKEN: ${{ steps.producer.outputs.token }}
           WORKSPACE: ${{ github.workspace }}/consumer
           # The matrix entry the plan job listed (owner/name), so organization
           # defaults (.l9/binding-defaults.yaml) apply to a consumer that

@@ -894,17 +894,85 @@ class ExistingProposalTests(Fixture):
         merge.assert_called_once()
         self.assertEqual(merge.call_args.args[2], 160)
 
-    def test_a_branch_without_an_open_proposal_blocks_and_is_never_overwritten(
+    def test_the_engines_own_branch_without_a_proposal_is_reused_as_pushed(
         self,
     ) -> None:
+        # The engine's earlier proposal of exactly this change on this base,
+        # whose pull request was closed: it is reopened as a pull request from
+        # the branch as pushed, and nothing is written to origin.
         tip = self._first_run()
+        refs = self.origin_refs()
+        verdicts, pull, _ = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        self.assertIn(
+            f"from the engine's existing {self.BRANCH} at {tip[:12]}",
+            verdicts[0].detail,
+        )
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        self.assertEqual(self.origin_refs(), refs)
+        pull.assert_called_once()
+        self.assertEqual(pull.call_args.args[2], self.BRANCH)
+
+    def test_a_stale_engine_branch_is_replaced_under_a_lease(self) -> None:
+        tip = self._first_run()
+        # main moves on after the engine pushed its proposal.
+        git(self.work, "switch", "--quiet", "main")
+        self.write("NOTES.md", "main moved\n")
+        moved = self.commit("docs: main moves")
+        verdicts, pull, _ = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        self.assertIn(f"replaced the engine's stale {self.BRANCH}", verdicts[0].detail)
+        replaced = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        self.assertNotEqual(replaced, tip)
+        self.assertEqual(git(self.origin, "rev-parse", f"{replaced}^").strip(), moved)
+        pull.assert_called_once()
+
+    def test_a_branch_main_already_holds_is_fast_forwarded(self) -> None:
+        main = git(self.work, "rev-parse", "HEAD").strip()
+        git(self.work, "push", "--quiet", "origin", f"{main}:refs/heads/{self.BRANCH}")
+        verdicts, pull, _ = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        self.assertEqual(git(self.origin, "rev-parse", f"{tip}^").strip(), main)
+        pull.assert_called_once()
+
+    def test_a_branch_with_a_foreign_commit_blocks_and_is_never_overwritten(
+        self,
+    ) -> None:
+        self._first_run()
+        # Someone else adds a commit on top of the engine's proposal.
+        helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-foreign-")) / "c"
+        run(helper.parent, "git", "clone", "--quiet", str(self.origin), str(helper))
+        git(helper, "switch", "--quiet", self.BRANCH)
+        (helper / "NOTES.md").write_text("a person's work\n", encoding="utf-8")
+        git(helper, "add", "NOTES.md")
+        git(helper, "commit", "--quiet", "-m", "chore(binding): looks like ours")
+        git(helper, "push", "--quiet", "origin", self.BRANCH)
+        tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
         verdicts, pull, merge = self._later_run(None)
         self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
         self.assertIn(f"origin already holds {self.BRANCH}", verdicts[0].detail)
-        self.assertIn("never force-pushes", verdicts[0].detail)
+        self.assertIn("never overwrites foreign work", verdicts[0].detail)
         self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
         pull.assert_not_called()
         merge.assert_not_called()
+
+    def test_a_single_commit_by_someone_else_is_foreign(self) -> None:
+        # The branch name alone is not ownership: one commit by a person,
+        # even with the engine's subject, blocks.
+        helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-foreign-")) / "c"
+        run(helper.parent, "git", "clone", "--quiet", str(self.origin), str(helper))
+        git(helper, "switch", "--quiet", "-c", self.BRANCH)
+        (helper / "NOTES.md").write_text("a person's work\n", encoding="utf-8")
+        git(helper, "add", "NOTES.md")
+        git(helper, "commit", "--quiet", "-m", "chore(binding): sdk -> 1.3.4")
+        git(helper, "push", "--quiet", "origin", self.BRANCH)
+        tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        verdicts, pull, _ = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertIn("never overwrites foreign work", verdicts[0].detail)
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        pull.assert_not_called()
 
     def test_an_unanswerable_proposal_lookup_blocks_rather_than_pushing(self) -> None:
         tip = self._first_run()

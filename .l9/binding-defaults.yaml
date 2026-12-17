@@ -11,8 +11,10 @@ schema: l9.binding-defaults/v1
 # Core pins. One core-ref binding per (repository, workflow) pair Core's
 # release plane admits (core_release.optional_integration_channel.consumers and
 # consumer_release_engine.engine_callers), derived only when that workflow
-# exists in the consumer. Core qualifies the revision; nothing here selects it,
-# and a core-ref proposal is never auto-merged.
+# exists in the consumer. Core qualifies the revision; nothing here selects it.
+# A core-ref proposal auto-merges by default through the MC-A545 gate (all of
+# the consumer's core-ref pins together; docs/CONVERGENCE.md), unless the
+# consumer is held or the binding opts out with `auto_merge: false`.
 core_ref:
   channel: v2
   id_prefix: core
