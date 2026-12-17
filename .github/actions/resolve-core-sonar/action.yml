@@ -1,0 +1,57 @@
+name: Resolve the Core Sonar scan (CORE-SONAR)
+description: >
+  DORMANT until the CORE-SONAR wiring PR adds the `sonar` job to org-ci.yml
+  (docs/campaigns/cg-drain-12-16/lanes/CORE-SONAR.md). Decides whether Core runs this consumer's SonarQube Cloud scan and with which
+  settings. The opt-in (.l9/core-sonar.json, l9.core-sonar/v1), the host,
+  organization, project key and quality gate, and the base
+  sonar-project.properties are read only at the default branch's tip
+  (`default-ref`), never at the revision under analysis; Core strips every
+  property that could redirect the scanner or name a credential and writes the
+  result to `settings`. A pull request from a fork and any Dependabot-triggered
+  run are never eligible, decided from the event payload. A missing or
+  malformed opt-in disables the scan and never fails the step. The step reads
+  no secret and fetches nothing: the caller's checkout supplies `default-ref`.
+inputs:
+  workspace:
+    description: Consumer checkout holding `default-ref`.
+    required: false
+    default: .
+  default-ref:
+    description: >
+      A ref in `workspace` naming the default branch's tip, for example
+      `refs/remotes/origin/main` after the caller fetched it.
+    required: true
+outputs:
+  enabled:
+    description: "`true` only when the consumer opted in and this event may be scanned."
+    value: ${{ steps.resolve.outputs.enabled }}
+  reason:
+    description: Why the scan runs or does not.
+    value: ${{ steps.resolve.outputs.reason }}
+  host-url:
+    value: ${{ steps.resolve.outputs.host-url }}
+  organization:
+    value: ${{ steps.resolve.outputs.organization }}
+  project-key:
+    value: ${{ steps.resolve.outputs.project-key }}
+  quality-gate:
+    description: "`advisory` or `blocking`, from the default branch."
+    value: ${{ steps.resolve.outputs.quality-gate }}
+  settings:
+    description: Path of the Core-written scanner settings file.
+    value: ${{ steps.resolve.outputs.settings }}
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      name: Resolve the Core Sonar scan
+      shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        DEFAULT_REF: ${{ inputs.default-ref }}
+      run: |
+        set -euo pipefail
+        python3 -I "${GITHUB_ACTION_PATH}/core_sonar.py" \
+          --workspace "${WORKSPACE}" \
+          --default-ref "${DEFAULT_REF}" \
+          --settings-dir "${RUNNER_TEMP}/l9-core-sonar"
