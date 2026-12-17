@@ -100,13 +100,20 @@ retired before CURSOR_CANARY_PASS.**
 ### Quantum-L9/Enrichment.Inference.Engine (admitted, `eie-deep/v1`)
 
 - Entry point `.github/workflows/ci.yml` (`deep-admit` → `integration`).
-  It does not conform yet:
-  - no `run-name`, so history reads as unknown and it is never dispatched;
-  - the deep path shares `concurrency: ci-${{ github.ref }}` with
-    `cancel-in-progress: true`, so a push to main cancels a running deep job;
-  - its inputs are optional and `mode` is free text.
+  Observed 2026-12-17 (EIE main `bf904a5`; Core dispatch run 49742600709):
+  - it is dispatched and its deep apply runs, the converge e2e included (EIE
+    run 49742645652, `Run converge e2e`: success);
+  - it had no `run-name`, so `history_from_runs` (`tools/nightly_apply.py`)
+    found no successful `apply` and the unchanged head was dispatched every
+    night (2026-12-12 to 2026-12-16, reason `code_push`).
+    Quantum-L9/Enrichment.Inference.Engine#595 adds the title on
+    `workflow_dispatch`;
+  - concurrency is keyed on the event and, for a dispatch, the run id, with
+    `cancel-in-progress` off for dispatches, so a push no longer cancels a
+    deep run;
+  - still open: its inputs are optional and `mode` is free text.
 
-  Moving the deep path into its own `deep-plan.yml` resolves all three.
+  A separate `deep-plan.yml` remains the way to close the last item.
 - Replaces:
   - `codeql.yml`, weekly Mon 04:00. It has no `workflow_dispatch` today.
   - `supply-chain.yml` schedule, weekly Mon 03:00: licences, SBOM and the
