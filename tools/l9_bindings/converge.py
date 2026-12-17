@@ -28,6 +28,10 @@ answer, under the policy the binding declares:
 * ``workflow-env`` — move every declared workflow ``env:`` key to the release
   commit or tag (``workflow_env.py``): all keys of the binding in one commit
   and one pull request, only those files changed, never auto-merged.
+* ``workflow-ref`` — move one non-Core reusable-workflow ``uses:`` pin and its
+  same-revision input to the producer branch head observed at converge time
+  (``workflow_ref.py``): only edges Core's policy admits, both values in one
+  commit, only that file changed.
 
 A blocked binding is never a silent pass: an unreachable producer, a channel
 with no release, a release whose identity disagrees with its tag, or a lock
@@ -56,7 +60,7 @@ from . import apply as writer
 from . import core_ref, defaults, root_files
 from . import dispatch as broker
 from . import event as events
-from . import locks, model, readiness, remote, workflow_env
+from . import locks, model, readiness, remote, workflow_env, workflow_ref
 from .model import Binding, Bindings
 from .remote import (
     API,
@@ -467,6 +471,57 @@ def _evaluate_workflow_env(
     )
 
 
+def _evaluate_workflow_ref(
+    binding: Binding, workspace: pathlib.Path, token: str | None, consumer: str | None
+) -> Verdict:
+    """Compare a job's producer pin with the producer branch head observed now.
+
+    Admission and the pin pair are checked before the producer is read, so an
+    edge Core does not admit, or a pair that disagrees, blocks offline.
+    """
+    if consumer is None:
+        return Verdict(binding, BLOCKED, "a workflow-ref binding needs its consumer")
+    workflow_ref.admitted(consumer, binding)
+    pin = workflow_ref.locate(workspace, binding)
+    observed = workflow_ref.observe(binding, token)
+    source = binding.version_source
+    assert source is not None and binding.call is not None
+    tag = f"refs/heads/{source.branch}"
+    head = ChannelHead(binding.channel, tag, observed, observed, None)
+    identity = ReleaseIdentity(
+        repository=binding.producer,
+        channel=binding.channel,
+        tag=tag,
+        version=observed,
+        commit=observed,
+        files={},
+        source=model.PRODUCER_HEAD,
+        release_url=None,
+    )
+    where = f"{binding.file}:{pin.line} jobs.{binding.call.job}"
+    seen = f"{binding.producer} {tag} observed at {observed}"
+    if pin.revision == observed:
+        return Verdict(
+            binding,
+            CONVERGED,
+            f"{where} and with.{binding.call.input} pin {observed[:12]}; {seen}",
+            current=pin.revision,
+            target=observed,
+            head=head,
+            identity=identity,
+        )
+    workflow_ref.forward(binding, pin.revision, observed, token)
+    return Verdict(
+        binding,
+        DRIFTED,
+        f"{where} pins {pin.revision[:12]}; {seen}",
+        current=pin.revision,
+        target=observed,
+        head=head,
+        identity=identity,
+    )
+
+
 def evaluate(
     binding: Binding,
     workspace: pathlib.Path,
@@ -479,6 +534,11 @@ def evaluate(
         try:
             return _evaluate_core_ref(binding, workspace, consumer)
         except core_ref.CoreRefError as error:
+            return Verdict(binding, BLOCKED, str(error))
+    if binding.klass == model.WORKFLOW_REF:
+        try:
+            return _evaluate_workflow_ref(binding, workspace, token, consumer)
+        except workflow_ref.WorkflowRefError as error:
             return Verdict(binding, BLOCKED, str(error))
     if binding.klass == model.WORKFLOW_ENV:
         try:
@@ -1712,6 +1772,23 @@ def converge(
                 _only_changed(
                     workspace, binding, {target.file for target in binding.env}
                 )
+            if binding.klass == model.WORKFLOW_REF:
+                # The call and its paired input move together, located and
+                # checked again on the tree this branch holds.
+                assert verdict.target is not None and binding.call is not None
+                try:
+                    workflow_ref.rewrite(workspace, binding, verdict.target)
+                except workflow_ref.WorkflowRefError as error:
+                    raise writer.ApplyError(str(error)) from error
+                label_uses = f"{binding.file} jobs.{binding.call.job}"
+                for name in ("uses", f"with.{binding.call.input}"):
+                    before[f"{label_uses}.{name}"] = verdict.current or ""
+                    after[f"{label_uses}.{name}"] = verdict.target
+                details.append(
+                    f"moved {label_uses} to {binding.producer} "
+                    f"{verdict.identity.tag} {verdict.target}"
+                )
+                _only_changed(workspace, binding, {str(binding.file)})
             detail = "; ".join(details)
             if not _git(workspace, "status", "--porcelain"):
                 _mirror(

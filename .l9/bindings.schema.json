@@ -60,8 +60,22 @@
           "description": "Moving major channel. The head is the newest vMAJOR.MINOR.PATCH in it."
         },
         "class": {
-          "enum": ["library", "deployed", "contract", "core-ref", "workflow-env"],
-          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; auto-merged by default (MC-A545), all of a consumer's core-ref pins together at one revision. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; auto-merged by default (MC-A545)."
+          "enum": ["library", "deployed", "contract", "core-ref", "workflow-env", "workflow-ref"],
+          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; auto-merged by default (MC-A545), all of a consumer's core-ref pins together at one revision. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; auto-merged by default (MC-A545). workflow-ref: one non-Core reusable-workflow uses: pin in one job of file, and the same-revision input it passes (call), move together to the producer branch head observed at converge time (version_source producer-head), only for edges Core's .l9/binding-defaults.yaml workflow_refs admits; auto-merges only when the binding declares auto_merge true."
+        },
+        "call": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["job", "workflow", "input"],
+          "description": "workflow-ref class: the consumer job whose uses: calls <producer>/<workflow>@<40-hex>, and the with: input that must hold the same SHA. A missing or doubled job, call or input, a floating ref, a pair that disagrees, or another job calling the same producer workflow blocks.",
+          "properties": {
+            "job": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+            "workflow": {
+              "type": "string",
+              "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$"
+            },
+            "input": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" }
+          }
         },
         "env": {
           "type": "array",
@@ -89,7 +103,7 @@
         "description": { "type": "string" },
         "file": {
           "type": "string",
-          "description": "Repository-relative path of the JSON document holding the pin (contract class), or of the workflow whose Core uses: pins move (core-ref class)."
+          "description": "Repository-relative path of the JSON document holding the pin (contract class), of the workflow whose Core uses: pins move (core-ref class), or of the workflow whose call moves (workflow-ref class)."
         },
         "fields": {
           "type": "object",
@@ -118,13 +132,13 @@
         },
         "proof": {
           "type": "string",
-          "description": "The consumer's proof workflow that must be green before a contract pin may merge."
+          "description": "The consumer's proof workflow that must be green before a contract pin may merge, or (workflow-ref, with policy.requires_proof) the workflow whose run on the proposal's live head must be green before the MC-A545 gate merges it."
         },
         "version_source": {
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
-          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one. core-qualified: the one full SHA every Core pin in Core main's org-ci.yml names, proven an ancestor of main; takes no other key and is the version source of a core-ref binding, or of a workflow-env binding whose producer is Quantum-L9/l9-ci-core (form commit), only.",
+          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one. core-qualified: the one full SHA every Core pin in Core main's org-ci.yml names, proven an ancestor of main; takes no other key and is the version source of a core-ref binding, or of a workflow-env binding whose producer is Quantum-L9/l9-ci-core (form commit), only. producer-head: the full SHA the producer's branch (branch) names when the engine runs, observed by git ls-remote and recorded in the verdict and pull request; the current pin must be its ancestor; the version source of a workflow-ref binding only.",
           "allOf": [
             {
               "if": { "properties": { "kind": { "const": "deployed-readiness" } } },
@@ -133,10 +147,21 @@
             {
               "if": { "properties": { "kind": { "const": "core-qualified" } } },
               "then": { "maxProperties": 1 }
+            },
+            {
+              "if": { "properties": { "kind": { "const": "producer-head" } } },
+              "then": { "required": ["branch"], "maxProperties": 2 },
+              "else": { "not": { "required": ["branch"] } }
             }
           ],
           "properties": {
-            "kind": { "enum": ["deployed-readiness", "core-qualified"] },
+            "kind": { "enum": ["deployed-readiness", "core-qualified", "producer-head"] },
+            "branch": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*$",
+              "not": { "pattern": "\\.\\." },
+              "description": "producer-head: the producer branch whose head is the target, e.g. main."
+            },
             "url": {
               "type": "string",
               "pattern": "^https://[^/@]+(/.*)?$",
@@ -271,6 +296,49 @@
                 "version_source": {
                   "properties": { "kind": { "not": { "const": "core-qualified" } } }
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "class": { "const": "workflow-ref" } } },
+          "then": {
+            "required": ["file", "call", "version_source"],
+            "properties": {
+              "producer": { "not": { "const": "Quantum-L9/l9-ci-core" } },
+              "file": { "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$" },
+              "version_source": {
+                "properties": { "kind": { "const": "producer-head" } }
+              },
+              "proof": { "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$" }
+            },
+            "allOf": [
+              { "not": { "required": ["fields"] } },
+              { "not": { "required": ["lock"] } },
+              { "not": { "required": ["package"] } },
+              { "not": { "required": ["refresh"] } },
+              { "not": { "required": ["environment"] } },
+              { "not": { "required": ["artifact"] } },
+              {
+                "if": {
+                  "required": ["policy"],
+                  "properties": {
+                    "policy": {
+                      "required": ["requires_proof"],
+                      "properties": { "requires_proof": { "const": true } }
+                    }
+                  }
+                },
+                "then": { "required": ["proof"] },
+                "else": { "not": { "required": ["proof"] } }
+              }
+            ]
+          },
+          "else": {
+            "not": { "required": ["call"] },
+            "properties": {
+              "version_source": {
+                "properties": { "kind": { "not": { "const": "producer-head" } } }
               }
             }
           }
