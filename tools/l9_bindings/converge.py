@@ -81,6 +81,18 @@ MERGED = "merged"
 BLOCKED = "blocked"
 DELEGATED = "delegated"
 REQUESTED = "requested"
+#: Direct delivery: the engine wrote the change as one commit on the consumer's
+#: default branch (no branch, no pull request): the binding is converged there.
+DELIVERED = "delivered"
+
+#: Delivery modes (``defaults.delivery``, ``.l9/binding-defaults.yaml``).
+DIRECT = "direct"
+PULL = "pull"
+#: How often a direct delivery re-reads, re-plans and retries when the default
+#: branch moved under it. It never forces.
+DIRECT_ATTEMPTS = 3
+#: Ends every direct delivery's subject: the consumer runs no CI for a pin move.
+SKIP_CI = "[skip ci]"
 
 # The engine authors its own commits, so it carries the identity to make them.
 # A hosted runner has no ``user.email`` configured, and inheriting one would
@@ -1588,6 +1600,151 @@ def _await_settle(
         )
 
 
+def _write_change(
+    workspace: pathlib.Path,
+    verdicts: list[Verdict],
+    position: int,
+    riders: list[int],
+    bindings: Bindings,
+    base: str,
+    branch: str,
+) -> tuple[str, str, dict[str, str], dict[str, str], list[str]] | None:
+    """Write one binding's (or one core-ref group's) change on ``base``.
+
+    The workspace is switched to ``branch`` at ``base`` in a tree holding
+    nothing but what ``base`` holds, then the binding's own rewrite runs and is
+    checked on that tree, exactly as a proposal always was. Returns the label,
+    detail, before/after values and proof lines, or None when the rewrite left
+    the tree unchanged. Nothing is committed here; both deliveries (a pull
+    request, or a direct commit) commit what this wrote.
+    """
+    verdict = verdicts[position]
+    binding = verdict.binding
+    assert verdict.identity is not None
+    values = _values(verdict)
+    _git(workspace, "switch", "--discard-changes", "-C", branch, base)
+    _git(workspace, "clean", "-d", "--force", "--quiet")
+    before: dict[str, str] = {}
+    after: dict[str, str] = {}
+    proof: list[str] = []
+    details: list[str] = []
+    if binding.refresh is not None:
+        # A library binding, or a contract with coupled carriers. The
+        # lock moves first, so a refresh that fails or lands on the
+        # wrong release blocks before any document field claims it.
+        assert binding.lock is not None and binding.package is not None
+        if binding.klass == "library":
+            locked_before = verdict.current
+            # A manifest pin caps the refresh: move it to the
+            # release first (writer.pin_manifest). A contract's
+            # declared refresh owns its own manifest pins.
+            assert verdict.head is not None
+            manifest_moves = writer.pin_manifest(
+                workspace,
+                binding,
+                tag=verdict.head.tag,
+                commit=verdict.identity.commit,
+                version=verdict.identity.version,
+            )
+            if manifest_moves:
+                details.append(
+                    "moved the pyproject.toml pin (" + "; ".join(manifest_moves) + ")"
+                )
+        else:
+            locked_before = locks.pinned(workspace, binding.lock, binding.package)
+        command = writer.refresh(workspace, binding, verdict.identity.version)
+        # The refresh is a declared command, not a guaranteed one. Read
+        # the lock back: a command that moved the wrong package, or
+        # followed a tag that has not moved, must not produce a pull
+        # request claiming a version the lock does not pin.
+        pinned = locks.pinned(workspace, binding.lock, binding.package)
+        if not _satisfied(pinned, verdict.identity):
+            raise writer.ApplyError(
+                f"binding {binding.id}: {command!r} left {binding.lock} "
+                f"pinning {pinned or 'nothing'}, not "
+                f"{verdict.identity.version}"
+            )
+        before["lock"] = locked_before or ""
+        after["lock"] = f"{binding.package}=={verdict.identity.version}"
+        details.append(f"`{command}`")
+    if binding.klass == "contract":
+        fields_before, fields_after = writer.rewrite(
+            workspace, binding, values, verdict.evidence
+        )
+        before.update(fields_before)
+        after.update(fields_after)
+        details.append(f"rewrote {binding.file}")
+    if binding.klass == model.CORE_REF:
+        # The revision moved to is the one evaluate qualified; the
+        # narrowing is re-checked against the tree this branch holds.
+        # A group moves every member's workflow in this one commit.
+        members = [verdicts[p] for p in (position, *riders)]
+        allowed: set[str] = set()
+        for member in members:
+            core_ref.edges(
+                workspace,
+                member.binding,
+                core_ref.narrowing(bindings.consumer, member.binding),
+            )
+            moved = core_ref.rewrite(workspace, member.binding, verdict.identity.commit)
+            key = "core" if not riders else f"core ({member.binding.file})"
+            before[key] = member.current or ""
+            after[key] = verdict.identity.commit
+            details.append(
+                f"advanced {moved} Core pin(s) in {member.binding.file} "
+                f"to {verdict.identity.commit}"
+            )
+            allowed.add(str(member.binding.file))
+        _only_changed(workspace, binding, allowed)
+        # MC-A545 (b): on the tree this proposal holds, every core-ref
+        # pin of the consumer equals the target, or nothing is proposed.
+        proof = _core_ref_proof(
+            workspace,
+            [v.binding for v in verdicts if v.binding.klass == model.CORE_REF],
+            verdict.identity.commit,
+        )
+    if binding.klass == model.WORKFLOW_ENV:
+        # Every declared key moves in this one commit; the targets are
+        # located and checked again on the tree this branch holds.
+        assert verdict.target is not None
+        try:
+            moved_keys = workflow_env.rewrite(workspace, binding, verdict.target)
+        except workflow_env.WorkflowEnvError as error:
+            raise writer.ApplyError(str(error)) from error
+        for target in binding.env:
+            before[target.label] = verdict.current or ""
+            after[target.label] = verdict.target
+        details.append(f"moved {moved_keys} env value(s) to {verdict.target}")
+        _only_changed(workspace, binding, {target.file for target in binding.env})
+    if binding.klass == model.WORKFLOW_REF:
+        # The call and its paired input move together, located and
+        # checked again on the tree this branch holds.
+        assert verdict.target is not None and binding.call is not None
+        try:
+            workflow_ref.rewrite(workspace, binding, verdict.target)
+        except workflow_ref.WorkflowRefError as error:
+            raise writer.ApplyError(str(error)) from error
+        label_uses = f"{binding.file} jobs.{binding.call.job}"
+        for name in ("uses", f"with.{binding.call.input}"):
+            before[f"{label_uses}.{name}"] = verdict.current or ""
+            after[f"{label_uses}.{name}"] = verdict.target
+        details.append(
+            f"moved {label_uses} to {binding.producer} "
+            f"{verdict.identity.tag} {verdict.target}"
+        )
+        _only_changed(workspace, binding, {str(binding.file)})
+    if not _git(workspace, "status", "--porcelain"):
+        return None
+    label = (
+        "core-ref ("
+        + ", ".join(verdicts[p].binding.id for p in (position, *riders))
+        + ")"
+        if riders
+        else binding.id
+    )
+    return label, "; ".join(details), before, after, proof
+
+
 def converge(
     bindings: Bindings,
     workspace: pathlib.Path,
@@ -1685,7 +1842,6 @@ def converge(
             if riders
             else f"l9/binding/{binding.id}/{verdict.identity.version}"
         )
-        values = _values(verdict)
         try:
             # The verdict was reached on the tree this run checked out. If
             # main has moved since, the target may already be there (a
@@ -1786,129 +1942,10 @@ def converge(
                     f"was written ({start.dirty}); a proposal carries only its "
                     "own change"
                 )
-            _git(workspace, "switch", "--discard-changes", "-C", branch, start.commit)
-            _git(workspace, "clean", "-d", "--force", "--quiet")
-            before: dict[str, str] = {}
-            after: dict[str, str] = {}
-            proof: list[str] = []
-            details: list[str] = []
-            if binding.refresh is not None:
-                # A library binding, or a contract with coupled carriers. The
-                # lock moves first, so a refresh that fails or lands on the
-                # wrong release blocks before any document field claims it.
-                assert binding.lock is not None and binding.package is not None
-                if binding.klass == "library":
-                    locked_before = verdict.current
-                    # A manifest pin caps the refresh: move it to the
-                    # release first (writer.pin_manifest). A contract's
-                    # declared refresh owns its own manifest pins.
-                    assert verdict.head is not None
-                    manifest_moves = writer.pin_manifest(
-                        workspace,
-                        binding,
-                        tag=verdict.head.tag,
-                        commit=verdict.identity.commit,
-                        version=verdict.identity.version,
-                    )
-                    if manifest_moves:
-                        details.append(
-                            "moved the pyproject.toml pin ("
-                            + "; ".join(manifest_moves)
-                            + ")"
-                        )
-                else:
-                    locked_before = locks.pinned(
-                        workspace, binding.lock, binding.package
-                    )
-                command = writer.refresh(workspace, binding, verdict.identity.version)
-                # The refresh is a declared command, not a guaranteed one. Read
-                # the lock back: a command that moved the wrong package, or
-                # followed a tag that has not moved, must not produce a pull
-                # request claiming a version the lock does not pin.
-                pinned = locks.pinned(workspace, binding.lock, binding.package)
-                if not _satisfied(pinned, verdict.identity):
-                    raise writer.ApplyError(
-                        f"binding {binding.id}: {command!r} left {binding.lock} "
-                        f"pinning {pinned or 'nothing'}, not "
-                        f"{verdict.identity.version}"
-                    )
-                before["lock"] = locked_before or ""
-                after["lock"] = f"{binding.package}=={verdict.identity.version}"
-                details.append(f"`{command}`")
-            if binding.klass == "contract":
-                fields_before, fields_after = writer.rewrite(
-                    workspace, binding, values, verdict.evidence
-                )
-                before.update(fields_before)
-                after.update(fields_after)
-                details.append(f"rewrote {binding.file}")
-            if binding.klass == model.CORE_REF:
-                # The revision moved to is the one evaluate qualified; the
-                # narrowing is re-checked against the tree this branch holds.
-                # A group moves every member's workflow in this one commit.
-                members = [verdicts[p] for p in (position, *riders)]
-                allowed: set[str] = set()
-                for member in members:
-                    core_ref.edges(
-                        workspace,
-                        member.binding,
-                        core_ref.narrowing(bindings.consumer, member.binding),
-                    )
-                    moved = core_ref.rewrite(
-                        workspace, member.binding, verdict.identity.commit
-                    )
-                    key = "core" if not riders else f"core ({member.binding.file})"
-                    before[key] = member.current or ""
-                    after[key] = verdict.identity.commit
-                    details.append(
-                        f"advanced {moved} Core pin(s) in {member.binding.file} "
-                        f"to {verdict.identity.commit}"
-                    )
-                    allowed.add(str(member.binding.file))
-                _only_changed(workspace, binding, allowed)
-                # MC-A545 (b): on the tree this proposal holds, every core-ref
-                # pin of the consumer equals the target, or nothing is proposed.
-                proof = _core_ref_proof(
-                    workspace,
-                    [v.binding for v in verdicts if v.binding.klass == model.CORE_REF],
-                    verdict.identity.commit,
-                )
-            if binding.klass == model.WORKFLOW_ENV:
-                # Every declared key moves in this one commit; the targets are
-                # located and checked again on the tree this branch holds.
-                assert verdict.target is not None
-                try:
-                    moved_keys = workflow_env.rewrite(
-                        workspace, binding, verdict.target
-                    )
-                except workflow_env.WorkflowEnvError as error:
-                    raise writer.ApplyError(str(error)) from error
-                for target in binding.env:
-                    before[target.label] = verdict.current or ""
-                    after[target.label] = verdict.target
-                details.append(f"moved {moved_keys} env value(s) to {verdict.target}")
-                _only_changed(
-                    workspace, binding, {target.file for target in binding.env}
-                )
-            if binding.klass == model.WORKFLOW_REF:
-                # The call and its paired input move together, located and
-                # checked again on the tree this branch holds.
-                assert verdict.target is not None and binding.call is not None
-                try:
-                    workflow_ref.rewrite(workspace, binding, verdict.target)
-                except workflow_ref.WorkflowRefError as error:
-                    raise writer.ApplyError(str(error)) from error
-                label_uses = f"{binding.file} jobs.{binding.call.job}"
-                for name in ("uses", f"with.{binding.call.input}"):
-                    before[f"{label_uses}.{name}"] = verdict.current or ""
-                    after[f"{label_uses}.{name}"] = verdict.target
-                details.append(
-                    f"moved {label_uses} to {binding.producer} "
-                    f"{verdict.identity.tag} {verdict.target}"
-                )
-                _only_changed(workspace, binding, {str(binding.file)})
-            detail = "; ".join(details)
-            if not _git(workspace, "status", "--porcelain"):
+            written = _write_change(
+                workspace, verdicts, position, riders, bindings, start.commit, branch
+            )
+            if written is None:
                 _mirror(
                     verdicts,
                     [position, *riders],
@@ -1916,13 +1953,7 @@ def converge(
                     "the refresh produced no change, so the lock still drifts",
                 )
                 continue
-            label = (
-                "core-ref ("
-                + ", ".join(verdicts[p].binding.id for p in (position, *riders))
-                + ")"
-                if riders
-                else binding.id
-            )
+            label, detail, before, after, proof = written
             _git(workspace, "add", "--all")
             _git(
                 workspace,
