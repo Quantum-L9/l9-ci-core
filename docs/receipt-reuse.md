@@ -121,3 +121,43 @@ Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
 and the fetch. The selection itself is in `run-repository-verification`, so it
 acts only after Core's action pins advance (AGENTS.md §16, §34). Rollback is
 reverting that pin advance.
+
+## Push: Core's own default-branch push (2026-12-17)
+
+Only Core verifies its pushes: `org-ci-default-branch-push.yml` calls
+`org-ci.yml` with `event: push` on every push to main. A consumer's ruleset
+runs `org-ci.yml` on `pull_request` and `merge_group` only
+(`.l9/org-runtime-contract.yaml`), so a consumer has no post-merge run to
+skip.
+
+Under strict up-to-date (org ruleset), the pushed commit's tree is the tree the
+merged pull request's last `pull_request` run tested; #672 is an example
+(tree `3575576c`, both runs). The push run reuses that run when:
+
+- the push is to the default branch, from the push caller
+  (`REUSE_INPUT_EVENT=push`), and `GITHUB_SHA` is the pushed revision;
+- GitHub's `commits/{sha}/pulls` names exactly one merged pull request of this
+  repository whose merge commit is that revision, from a head in this
+  repository;
+- a successful `pull_request` run at that pull request's head, of
+  `.github/workflows/org-ci.yml`, passes every R1 check;
+- Core: the push run's `workflow_sha` is the pushed commit and the source's is
+  its merge ref, so the two can never be equal. GitHub's git database must give
+  both the same tree instead.
+
+`push` and `merge_group` both run the `merge` profile, and R1 already accepts a
+`pr_fast` receipt for a `merge_group`; the push relies on the same equivalence.
+A push run is never a source: sources are `pull_request` runs only. Promotion
+canary legs never reuse.
+
+## A canary leg as a consumer's delta base: not possible today (2026-12-17)
+
+A promotion-canary leg could seed a consumer's R2 delta only from a
+`merge_group` canary run: a `pull_request` canary run executes the pull
+request's own copy of the canary. Core's `main` has no merge-queue rule
+(`rules/branches/main`: deletion, non_fast_forward, pull_request,
+required_status_checks, workflows), and Core has no `merge_group` runs. No
+trusted canary source exists. If Core adopts a merge queue, this becomes
+buildable as designed in the 2026-12-17 plan (source a successful
+`merge_group` canary run whose head is on main; leg record pass; steps digest
+equal to this run's Core `org-ci.yml`; offered only as an R2 delta).

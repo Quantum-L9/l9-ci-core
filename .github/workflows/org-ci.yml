@@ -2491,14 +2491,20 @@ jobs:
       # before. The token is this step's alone and no consumer code has run.
       - id: receipt_reuse
         name: Reuse a passing receipt
+        # A push decides only through Core's own push caller (inputs.event
+        # push, org-ci-default-branch-push.yml): the merged pull request's run
+        # on the identical tree is the source (AGENTS.md §78).
         if: >-
           steps.pr_class.outputs.lean != 'true'
           && inputs.event == ''
           && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+          || steps.pr_class.outputs.lean != 'true'
+          && inputs.event == 'push' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_SHA: ${{ github.workflow_sha }}
           REUSE_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+          REUSE_INPUT_EVENT: ${{ inputs.event || '' }}
         run: |
           set -euo pipefail
           no_reuse() {

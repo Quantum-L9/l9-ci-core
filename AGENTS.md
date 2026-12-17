@@ -3131,3 +3131,24 @@ Tests: `tests/tools/test_receipt_reuse.py` (`DeltaTests`),
 `tests/tools/test_pr_test_scope.py` (`TreeDiffTests`),
 `tests/actions/test_repository_verification_reuse_delta.py`,
 `tests/workflows/test_org_ci_receipt_reuse.py`.
+
+## 78. RECEIPT-REUSE push: Core's default-branch push reuses its merged pull request's run (2026-12-17) — amends §76
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 1 "Core-only push
+reuse"): the `receipt_reuse` step also runs for Core's push caller
+(`inputs.event: push` on a native `push`). `tools/receipt_reuse.py` binds the
+push to the one merged pull request GitHub names for the pushed revision and
+reuses that pull request's `pull_request` run of `.github/workflows/org-ci.yml`
+on the identical tree. Core is compared by tree, since a push's `workflow_sha`
+is the pushed commit. Details: `docs/receipt-reuse.md` § Push.
+
+- No consumer is affected: the ruleset never runs `org-ci.yml` on a push.
+- `tools/promotion_canary.py` rewrites the push branch of the condition so a
+  leg never reuses.
+- Step 4 of that plan (a canary leg as a consumer's delta base) is recorded as
+  not possible while Core has no merge queue.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
+`tests/workflows/test_org_ci_receipt_reuse.py`,
+`tests/workflows/test_promotion_canary.py`.
+

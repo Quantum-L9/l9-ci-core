@@ -64,6 +64,7 @@ image), and the runner's own ``GITHUB_REPOSITORY``, ``GITHUB_RUN_ID``,
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -91,9 +92,14 @@ DECISION_FILE = "l9-receipt-reuse.json"
 DELTA_USED_FILE = "l9-receipt-reuse-delta-used.json"
 RECEIPT_FILE = "l9-core-analyze-receipt.json"
 RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
-#: Events whose job may reuse. A push or a scheduled run verifies a branch head
-#: with no pull request to bind to.
-REUSE_EVENTS = frozenset({"pull_request", "merge_group"})
+#: Events whose job may reuse. A scheduled run verifies a branch head with no
+#: pull request to bind to. A push binds only on its default branch, to the one
+#: pull request GitHub says it merged (RECEIPT-REUSE push, AGENTS.md §78).
+REUSE_EVENTS = frozenset({"pull_request", "merge_group", "push"})
+PUSH_EVENT = "push"
+#: The workflow a push's source run must have run: Core's org-ci.yml itself,
+#: not the push caller (whose run has another workflow id).
+SOURCE_WORKFLOW_PATH = ".github/workflows/org-ci.yml"
 #: The only event a source run may have: a pull request's own verification.
 SOURCE_EVENT = "pull_request"
 #: A merge group's head ref names the pull request it was built for.
@@ -169,6 +175,9 @@ def pull_request_number(
         return _pull_request(payload, repository)
     if event_name == "merge_group":
         return _merge_group_pull_request(payload)
+    if event_name == PUSH_EVENT:
+        # Bound from GitHub in decide() (:func:`bind_push`); 0 until then.
+        return 0, ""
     return None, f"event {event_name or 'unknown'} is never reused"
 
 
@@ -213,6 +222,12 @@ class Key:
     core_sha: str
     matrix_id: str
     runner_image: str
+    #: A push only: Core's tree at ``core_sha``. A push run's workflow_sha is
+    #: the pushed commit and its pull request's run had the merge ref, so the
+    #: two Core revisions never match; their trees must.
+    core_tree: str | None = None
+    #: A push only: the merged pull request's head, whose runs are the sources.
+    source_head_sha: str | None = None
 
 
 def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, str]:
@@ -224,6 +239,10 @@ def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, st
     event_name = env.get("GITHUB_EVENT_NAME", "").strip()
     if event_name not in REUSE_EVENTS:
         return None, f"event {event_name or 'unknown'} is never reused"
+    if event_name == PUSH_EVENT:
+        reason = _push_admissible(env)
+        if reason:
+            return None, reason
     number, reason = pull_request_number(event_name, _event(env), repository)
     if number is None:
         return None, reason
@@ -240,6 +259,92 @@ def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, st
     if tree is None:
         return None, f"the workspace {workspace} has no readable HEAD tree"
     return Key(repository, number, tree, core_sha, matrix_id, image), ""
+
+
+def _push_admissible(env: Mapping[str, str]) -> str:
+    """Why this push is never reused, or ``""``.
+
+    Only the push caller's call (``inputs.event: push``) of a push to the
+    repository's default branch, verifying the pushed commit itself."""
+
+    if env.get("REUSE_INPUT_EVENT", "").strip() != PUSH_EVENT:
+        return "a push reuses only through the push caller (inputs.event push)"
+    payload = _event(env)
+    repository = payload.get("repository")
+    branch = repository.get("default_branch") if isinstance(repository, dict) else None
+    if not isinstance(branch, str) or not branch:
+        return "the push payload names no default branch"
+    if payload.get("ref") != f"refs/heads/{branch}":
+        return "a push off the default branch is never reused"
+    after = payload.get("after")
+    if not isinstance(after, str) or not SHA.match(after):
+        return "the push payload names no pushed revision"
+    if env.get("GITHUB_SHA", "").strip() != after:
+        return "GITHUB_SHA is not the pushed revision"
+    return ""
+
+
+def bind_push(api: Api, key: Key, env: Mapping[str, str]) -> Key:
+    """The push's key bound to the one pull request it merged, or raise.
+
+    GitHub's ``commits/{sha}/pulls`` must name exactly one merged pull request
+    of this repository whose merge commit is the pushed revision, from a head
+    in this repository. Core's tree at ``core_sha`` is read for the comparison
+    with the source's Core."""
+
+    sha = env.get("GITHUB_SHA", "").strip()
+    pulls = api.json(f"repos/{key.repository}/commits/{sha}/pulls")
+    merged = [
+        pull
+        for pull in (pulls if isinstance(pulls, list) else [])
+        if isinstance(pull, dict)
+        and pull.get("merged_at")
+        and pull.get("merge_commit_sha") == sha
+        and str(
+            ((pull.get("base") or {}).get("repo") or {}).get("full_name", "")
+        ).lower()
+        == key.repository.lower()
+    ]
+    if len(merged) != 1:
+        raise ReuseRefused(
+            f"the pushed revision merged {len(merged)} pull requests, not one"
+        )
+    pull = merged[0]
+    if str(_head_repository(pull) or "").lower() != key.repository.lower():
+        raise ReuseRefused("the merged pull request's head is not in this repository")
+    number = pull.get("number")
+    head = (pull.get("head") or {}).get("sha")
+    if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+        raise ReuseRefused("the merged pull request has no number")
+    if not isinstance(head, str) or not SHA.match(head):
+        raise ReuseRefused("the merged pull request has no head revision")
+    return dataclasses.replace(
+        key,
+        pull_request=number,
+        core_tree=_commit_tree(api, key.repository, key.core_sha),
+        source_head_sha=head,
+    )
+
+
+def _commit_tree(api: Api, repository: str, revision: str) -> str:
+    commit = api.json(f"repos/{repository}/git/commits/{revision}")
+    tree = commit.get("tree") if isinstance(commit, dict) else None
+    sha = tree.get("sha") if isinstance(tree, dict) else None
+    if not isinstance(sha, str) or not SHA.match(sha):
+        raise ReuseRefused(f"GitHub records no tree for {revision}")
+    return sha
+
+
+def _check_core(api: Api, key: Key, source_core: Any) -> None:
+    """A push's source ran the same Core tree; otherwise the same Core sha
+    was compared with the other fields."""
+
+    if key.core_tree is None:
+        return
+    if not isinstance(source_core, str) or not SHA.match(source_core):
+        raise ReuseRefused("the source names no full Core revision")
+    if _commit_tree(api, key.repository, source_core) != key.core_tree:
+        raise ReuseRefused("the source ran another Core tree")
 
 
 # --- GitHub reads --------------------------------------------------------------
@@ -347,8 +452,9 @@ def check_receipt(
         "run_attempt": run.get("run_attempt"),
         "event": SOURCE_EVENT,
         "matrix_id": key.matrix_id,
-        "core_sha": key.core_sha,
     }
+    if key.core_tree is None:
+        expected["core_sha"] = key.core_sha
     _require_fields(receipt, expected, "receipt")
     verdict = receipt.get("verdict")
     if not isinstance(verdict, dict) or verdict.get("result") != "pass":
@@ -397,11 +503,14 @@ def check_source_key(
     expected = {
         "repository": key.repository,
         "pull_request": key.pull_request,
-        "core_sha": key.core_sha,
         "matrix_id": key.matrix_id,
         "runner_image": key.runner_image,
         "tested_revision": receipt.get("tested_revision"),
     }
+    if key.core_tree is None:
+        expected["core_sha"] = key.core_sha
+    elif source.get("core_sha") != receipt.get("core_sha"):
+        raise ReuseRefused("the source's key and receipt name another Core")
     _require_fields(source, expected, "reuse key")
 
 
@@ -452,6 +561,7 @@ def load_source(
     check_receipt(receipt, run, key, archive, validate)
     source_key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
     check_source_key(source_key, receipt, key)
+    _check_core(api, key, receipt.get("core_sha"))
     revision = receipt.get("tested_revision")
     source_tree = source_key.get("tree")
     if not isinstance(revision, str) or not SHA.match(revision):
@@ -491,15 +601,18 @@ def verify_source(
 
 
 def source_runs(
-    api: Api, key: Key, workflow_id: int, current_run: int
+    api: Api, key: Key, workflow_id: int | None, current_run: int
 ) -> list[dict[str, Any]]:
     """This required workflow's successful pull_request runs for this pull
-    request, newest first, at most :data:`MAX_SOURCES`."""
+    request, newest first, at most :data:`MAX_SOURCES`.
 
-    listing = api.json(
-        f"repos/{key.repository}/actions/runs"
-        f"?event={SOURCE_EVENT}&status=success&per_page={RUNS_PAGE}"
-    )
+    A push (``workflow_id`` None) reads its merged pull request's runs at that
+    pull request's head, of the workflow at :data:`SOURCE_WORKFLOW_PATH`."""
+
+    query = f"?event={SOURCE_EVENT}&status=success&per_page={RUNS_PAGE}"
+    if workflow_id is None:
+        query += f"&head_sha={key.source_head_sha}"
+    listing = api.json(f"repos/{key.repository}/actions/runs{query}")
     runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
     found: list[dict[str, Any]] = []
     for run in runs or []:
@@ -507,8 +620,14 @@ def source_runs(
             continue
         head = run.get("head_repository")
         pulls = run.get("pull_requests")
+        same_workflow = (
+            run.get("path") == SOURCE_WORKFLOW_PATH
+            and run.get("head_sha") == key.source_head_sha
+            if workflow_id is None
+            else run.get("workflow_id") == workflow_id
+        )
         if (
-            run.get("workflow_id") == workflow_id
+            same_workflow
             and run.get("event") == SOURCE_EVENT
             and run.get("conclusion") == "success"
             and isinstance(head, dict)
@@ -553,12 +672,16 @@ def decide(
     try:
         current = int(env.get("GITHUB_RUN_ID", "").strip())
         validate = validate_loader()
-        this_run = api.json(f"repos/{key.repository}/actions/runs/{current}")
-        workflow_id = (
-            this_run.get("workflow_id") if isinstance(this_run, dict) else None
-        )
-        if not isinstance(workflow_id, int):
-            raise ReuseRefused("this run's workflow_id is unreadable")
+        workflow_id: int | None = None
+        if env.get("GITHUB_EVENT_NAME", "").strip() == PUSH_EVENT:
+            key = bind_push(api, key, env)
+            decision["key"] = key.__dict__
+        else:
+            this_run = api.json(f"repos/{key.repository}/actions/runs/{current}")
+            found = this_run.get("workflow_id") if isinstance(this_run, dict) else None
+            if not isinstance(found, int):
+                raise ReuseRefused("this run's workflow_id is unreadable")
+            workflow_id = found
         sources = source_runs(api, key, workflow_id, current)
     except (ReuseRefused, ValueError) as error:
         decision["reason"] = str(error)
@@ -714,7 +837,8 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
         "schema": KEY_SCHEMA,
         "repository": repository,
         "event": event_name,
-        "pull_request": number,
+        # A push names its pull request only in the reuse decision (bind_push).
+        "pull_request": number or None,
         "tested_revision": _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD"),
         "tree": tested_tree(workspace),
         "core_sha": core_sha if SHA.match(core_sha) else None,

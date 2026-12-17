@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 5521447882f5d114c0f2af8b13a74f2ec32cdf700237ed0143e6bf28bf8bc30f
+# worse. Head steps digest: dd496c5fe5cd6828a5744d2decc155553ba10dd5ec11efca37cf5d09f81080c9
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2480,13 +2480,19 @@ jobs:
       # before. The token is this step's alone and no consumer code has run.
       - id: receipt_reuse
         name: Reuse a passing receipt
+        # A push decides only through Core's own push caller (inputs.event
+        # push, org-ci-default-branch-push.yml): the merged pull request's run
+        # on the identical tree is the source (AGENTS.md §78).
         if: >-
           steps.pr_class.outputs.lean != 'true'
+          && github.event_name == 'canary-does-not-reuse'
+          || steps.pr_class.outputs.lean != 'true'
           && github.event_name == 'canary-does-not-reuse'
         env:
           GH_TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}
           CORE_SHA: ${{ github.workflow_sha }}
           REUSE_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+          REUSE_INPUT_EVENT: ""
         run: |
           set -euo pipefail
           no_reuse() {
@@ -3027,7 +3033,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 5521447882f5d114c0f2af8b13a74f2ec32cdf700237ed0143e6bf28bf8bc30f
+          DIGEST: dd496c5fe5cd6828a5744d2decc155553ba10dd5ec11efca37cf5d09f81080c9
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4022,7 +4028,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 5521447882f5d114c0f2af8b13a74f2ec32cdf700237ed0143e6bf28bf8bc30f
+          DIGEST: dd496c5fe5cd6828a5744d2decc155553ba10dd5ec11efca37cf5d09f81080c9
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4327,7 +4333,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 5521447882f5d114c0f2af8b13a74f2ec32cdf700237ed0143e6bf28bf8bc30f
+          DIGEST: dd496c5fe5cd6828a5744d2decc155553ba10dd5ec11efca37cf5d09f81080c9
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

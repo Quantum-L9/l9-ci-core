@@ -53,6 +53,28 @@ class ReuseWiringTests(unittest.TestCase):
         self.assertIn("github.event_name == 'pull_request'", condition)
         self.assertIn("github.event_name == 'merge_group'", condition)
 
+    def test_a_push_decides_only_through_the_push_caller(self) -> None:
+        """RECEIPT-REUSE push (AGENTS.md §78): only Core's push caller's call
+        (inputs.event push) of a native push reaches the decision; the tool
+        refuses any other push itself."""
+
+        condition = " ".join(str(self.reuse["if"]).split())
+        self.assertIn(
+            "|| steps.pr_class.outputs.lean != 'true' && inputs.event == 'push'"
+            " && github.event_name == 'push'",
+            condition,
+        )
+        self.assertEqual(
+            "${{ inputs.event || '' }}", self.reuse["env"]["REUSE_INPUT_EVENT"]
+        )
+        caller = yaml.safe_load(
+            (
+                ROOT / ".github" / "workflows" / "org-ci-default-branch-push.yml"
+            ).read_text(encoding="utf-8")
+        )["jobs"]["call"]
+        self.assertEqual("push", caller["with"]["event"])
+        self.assertEqual("read", caller["permissions"]["actions"])
+
     def test_the_token_is_the_reuse_steps_alone(self) -> None:
         self.assertEqual("${{ github.token }}", self.reuse["env"]["GH_TOKEN"])
         for step in self.steps:
