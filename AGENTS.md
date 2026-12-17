@@ -3151,4 +3151,3 @@ is the pushed commit. Details: `docs/receipt-reuse.md` § Push.
 Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
 `tests/workflows/test_org_ci_receipt_reuse.py`,
 `tests/workflows/test_promotion_canary.py`.
-
