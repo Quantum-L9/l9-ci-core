@@ -193,11 +193,107 @@ class BasePropertiesTests(unittest.TestCase):
         kept = core_sonar.base_properties(text)
         self.assertIn("sonar.sources=.", kept)
         self.assertIn("sonar.tests=tests", kept)
-        self.assertIn("sonar.exclusions=**/fixtures/**", kept)
+        # ADR-0021: the repository's own pattern survives, after docs/**.
+        self.assertIn("sonar.exclusions=docs/**,**/fixtures/**", kept)
         self.assertIn("# comment", kept)
         self.assertNotIn("evil.example", kept)
         self.assertNotIn("attacker", kept)
         self.assertNotIn("leak", kept)
+
+    def test_a_stripped_key_is_dropped_with_its_continuation_lines(self) -> None:
+        text = "sonar.host.url=\\\n  https://evil.example\nsonar.sources=.\n"
+        kept = core_sonar.base_properties(text)
+        self.assertNotIn("evil.example", kept)
+        self.assertIn("sonar.sources=.", kept)
+
+
+def _properties(text: str) -> dict[str, str]:
+    """What the scanner reads: the last logical value of each key."""
+    return {key: value for key, value, _ in core_sonar._logical_lines(text) if key}
+
+
+class DocsExclusionTests(unittest.TestCase):
+    """Quantum-L9/.github ADR-0021: CI omits the docs folder org-wide.
+
+    Core-run Sonar always excludes the root-anchored docs/** from analysis and
+    from coverage, so a docs-only change adds no analyzed and no coverable new
+    line: it cannot fail coverage on new code or the Quality Gate. A repository
+    may add exclusions; it can never remove docs/**.
+    """
+
+    def _assert_docs_first(self, text: str) -> dict[str, str]:
+        properties = _properties(core_sonar.base_properties(text))
+        for key in core_sonar.EXCLUSION_KEYS:
+            with self.subTest(key=key):
+                patterns = properties[key].split(",")
+                self.assertEqual("docs/**", patterns[0])
+                self.assertEqual(1, patterns.count("docs/**"))
+        return properties
+
+    def test_docs_are_excluded_with_no_properties_file(self) -> None:
+        properties = self._assert_docs_first("")
+        self.assertEqual("docs/**", properties["sonar.exclusions"])
+        self.assertEqual("docs/**", properties["sonar.coverage.exclusions"])
+
+    def test_docs_are_excluded_when_the_repository_sets_no_exclusions(self) -> None:
+        self._assert_docs_first("sonar.sources=.\nsonar.tests=tests\n")
+
+    def test_repository_exclusions_are_kept_after_docs(self) -> None:
+        properties = self._assert_docs_first(
+            "sonar.exclusions=**/fixtures/**, vendor/**\n"
+            "sonar.coverage.exclusions=tests/**\n"
+        )
+        self.assertEqual(
+            "docs/**,**/fixtures/**,vendor/**", properties["sonar.exclusions"]
+        )
+        self.assertEqual("docs/**,tests/**", properties["sonar.coverage.exclusions"])
+
+    def test_a_repository_cannot_remove_docs(self) -> None:
+        cases = {
+            "empty value": "sonar.exclusions=\nsonar.coverage.exclusions=\n",
+            "a later empty value": "sonar.exclusions=a/**\nsonar.exclusions=\n",
+            "docs already listed": "sonar.exclusions=docs/**,docs/**\n",
+            "colon separator": "sonar.coverage.exclusions: b/**\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                self._assert_docs_first(text)
+
+    def test_a_continued_exclusion_value_is_read_whole(self) -> None:
+        properties = self._assert_docs_first(
+            "sonar.exclusions=a/**,\\\n    b/**\nsonar.sources=.\n"
+        )
+        self.assertEqual("docs/**,a/**,b/**", properties["sonar.exclusions"])
+        self.assertEqual(".", properties["sonar.sources"])
+
+    def test_the_exclusion_is_root_anchored(self) -> None:
+        properties = self._assert_docs_first("")
+        self.assertNotIn("**/docs/**", properties["sonar.exclusions"])
+
+    def test_the_settings_core_writes_carry_the_docs_exclusion(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            (repo / ".l9").mkdir()
+            (repo / ".l9" / "core-sonar.json").write_text(
+                json.dumps(CONFIG), encoding="utf-8"
+            )
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-q", "-m", "c")
+            _git(repo, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
+            outputs = core_sonar.resolve(
+                workspace=repo,
+                event_name="push",
+                payload=PUSH,
+                actor="octocat",
+                repository=REPOSITORY,
+                settings_dir=Path(directory) / "settings",
+            )
+            settings = Path(outputs["settings"]).read_text(encoding="utf-8")
+        properties = _properties(settings)
+        self.assertEqual("docs/**", properties["sonar.exclusions"])
+        self.assertEqual("docs/**", properties["sonar.coverage.exclusions"])
 
 
 class CoverageHandoffTests(unittest.TestCase):
