@@ -22,10 +22,17 @@ The token is checked for presence only and never printed: a blank token fails
 here, with its name, instead of as an opaque scanner error.
 
     python3 check_coverage.py --reports "coverage.xml,cov/other.xml" [--base-dir DIR] [--workspace DIR]
+    python3 check_coverage.py --report-dir .l9-core-coverage [--base-dir DIR] [--workspace DIR]
 
 Report paths are relative to ``--base-dir`` (the scanner's ``projectBaseDir``),
 which must itself be a plain path inside ``--workspace`` (default: the current
 directory, which is ``GITHUB_WORKSPACE`` in a composite step).
+
+``--report-dir`` (CORE-COV) names, relative to ``--base-dir``, the directory the
+action downloaded the Analyze job's ``l9-core-coverage-*`` artifact into: every
+``*.xml`` directly inside it is a report, each admitted as above, and a
+directory with none fails closed (the Analyze run exported no coverage). When
+it is given, ``--reports`` is not read.
 
 On success prints the admitted paths, comma-joined, on stdout and exits ``0``.
 Exit ``1`` is a missing, empty or malformed report or a blank token; exit ``2``
@@ -126,8 +133,36 @@ def admit(report: str, base: Path, workspace: Path) -> str:
     return report
 
 
+def directory_reports(report_dir: str, base: Path, workspace: Path) -> list[str]:
+    """The ``*.xml`` reports directly inside ``report_dir``, base-relative and sorted."""
+
+    directory = contained(report_dir, base, workspace, "coverage report directory")
+    if not directory.is_dir():
+        raise Refused(
+            1,
+            f"coverage report directory {report_dir} is missing: "
+            "the Analyze coverage artifact was not downloaded",
+        )
+    names = sorted(
+        entry.name
+        for entry in directory.iterdir()
+        if entry.name.endswith(".xml") and entry.is_file()
+    )
+    if not names:
+        raise Refused(
+            1,
+            f"coverage report directory {report_dir} holds no report: "
+            "the Analyze run exported no coverage",
+        )
+    return [f"{report_dir.rstrip('/')}/{name}" for name in names]
+
+
 def run(
-    reports_arg: str, base_dir: str, workspace: Path, environ: dict[str, str]
+    reports_arg: str,
+    base_dir: str,
+    workspace: Path,
+    environ: dict[str, str],
+    report_dir: str = "",
 ) -> str:
     if not environ.get(TOKEN_ENV, "").strip():
         raise Refused(
@@ -138,19 +173,28 @@ def run(
     base = contained(base_dir, workspace, workspace, "project base directory")
     if not base.is_dir():
         raise Refused(2, f"project base directory {base_dir!r} does not exist")
-    return ",".join(
-        admit(report, base, workspace) for report in split_reports(reports_arg)
-    )
+    if report_dir.strip():
+        reports = directory_reports(report_dir.strip(), base, workspace)
+    else:
+        reports = split_reports(reports_arg)
+    return ",".join(admit(report, base, workspace) for report in reports)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--reports", required=True)
+    parser.add_argument("--reports", default="")
+    parser.add_argument("--report-dir", default="")
     parser.add_argument("--base-dir", default=".")
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
     try:
-        admitted = run(args.reports, args.base_dir, args.workspace, dict(os.environ))
+        admitted = run(
+            args.reports,
+            args.base_dir,
+            args.workspace,
+            dict(os.environ),
+            report_dir=args.report_dir,
+        )
     except Refused as exc:
         print(f"::error title=Core Sonar step::{exc}", file=sys.stderr)
         return exc.code

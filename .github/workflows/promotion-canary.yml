@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
+# worse. Head steps digest: cb412e7f2d47ccad5c822ef731446ed9f97130a947f3e656320fb7c48daab6b4
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2478,7 +2478,8 @@ jobs:
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.
-      - id: receipt_reuse
+      - &c431a28ea5a4a
+        id: receipt_reuse
         name: Reuse a passing receipt
         if: >-
           steps.pr_class.outputs.lean != 'true'
@@ -2528,14 +2529,16 @@ jobs:
       # code runs; its bin leads PATH, so `python3` and `pip` in every later
       # step, the consumer's make phases included, are the venv's. Core's
       # own later steps run `python3 -I` on the standard library only.
-      - id: verification_python
+      - &c3051d73a3ff3
+        id: verification_python
         name: Set up Core's locked Python for repository verification
         if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.14"
 
-      - id: verification_venv
+      - &ce554424756d9
+        id: verification_venv
         name: Isolate repository verification in a venv
         if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         shell: bash
@@ -2606,7 +2609,8 @@ jobs:
       # image family; the save key is a digest of the archive set kept after
       # verification, so only a changed set stores a new entry.
       # Cache-service errors only warn, so this can never fail verification.
-      - id: apt_archive_cache_dir
+      - &c0285c16d9828
+        id: apt_archive_cache_dir
         name: Route apt package archives to the verification cache
         if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         shell: bash
@@ -2630,7 +2634,8 @@ jobs:
             echo "image=${image}"
           } >> "$GITHUB_OUTPUT"
 
-      - id: apt_archive_cache
+      - &cf713d51ca01d
+        id: apt_archive_cache
         name: Restore cached apt package archives
         if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2642,7 +2647,8 @@ jobs:
             ${{ steps.apt_archive_cache_dir.outputs.image }}
             ${{ steps.apt_archive_cache_dir.outputs.family }}
 
-      - id: repository_verify
+      - &cb58db9dfa827
+        id: repository_verify
         name: Run repository verification contract
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
         # RECEIPT-REUSE: neither does a job whose exact verification an earlier
@@ -2735,7 +2741,8 @@ jobs:
             echo "- Semgrep: not run on pull requests; central-semgrep.yml runs it nightly (docs/semgrep-runs-nightly.md)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Enforce repository verification
+      - &ce469e65bf741
+        name: Enforce repository verification
         # Contract and infrastructure failures are fatal on every profile,
         # including advisory nightly, release, and supply_chain (AGENTS.md §9).
         # Finding mode stays on the technical-gate step below.
@@ -2864,6 +2871,24 @@ jobs:
       # the receipt's schema is unchanged). Named like the receipt, one per job
       # and attempt. Telemetry, not a gate: no file means no phase ran (no V2
       # contract), or the pinned action predates the record.
+      # CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the Cobertura
+      # XML the final test phase wrote from its own run, for a repository that
+      # uses pytest-cov (run-repository-verification COVERAGE_DIR). A consumer's
+      # Sonar step imports it with .github/actions/run-sonar `coverage-artifact`
+      # and `coverage-run-id`, so Sonar reads the coverage of this one test run
+      # and never runs a second one. Named like the receipt, one per job and
+      # attempt. Telemetry, not a gate: no file means no pytest-cov repository,
+      # a phase that did not run, or a pinned action that predates the export.
+      - id: coverage_upload
+        name: Upload the test phase coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-core-coverage-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.runtime.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-analyze-coverage/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - &c7d49e7955147
         id: durations_upload
         name: Upload the phase durations
@@ -2887,7 +2912,8 @@ jobs:
       # step fails (::error) when Core at the workflow's revision cannot be
       # fetched, and when an authoritative selection omitted a test (v4, CCVC
       # L3: exits 1 after writing). The job fails when no artifact uploads.
-      - id: receipt
+      - &c99e7c58f4d45
+        id: receipt
         name: Write the Analyze receipt
         if: always()
         env:
@@ -2974,7 +3000,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
+          DIGEST: cb412e7f2d47ccad5c822ef731446ed9f97130a947f3e656320fb7c48daab6b4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -3969,7 +3995,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
+          DIGEST: cb412e7f2d47ccad5c822ef731446ed9f97130a947f3e656320fb7c48daab6b4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4274,7 +4300,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
+          DIGEST: cb412e7f2d47ccad5c822ef731446ed9f97130a947f3e656320fb7c48daab6b4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4678,6 +4704,16 @@ jobs:
 
       - *ca450ca0cdf96
 
+      # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): compute once.
+      # A pull request's own earlier run that already verified this exact tree
+      # (same Core revision, matrix leg and runner image) and passed is reused,
+      # and repository verification is skipped for this job: a merge-queue
+      # entry whose base did not move, or a re-run on an unchanged tree. Core's
+      # tools/receipt_reuse.py proves every element of the key from this run's
+      # own reads; anything unproven is no reuse and the job verifies as
+      # before. The token is this step's alone and no consumer code has run.
+      - *c431a28ea5a4a
+
       # Consumer phases run on Core's locked Python in an isolated venv
       # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/
       # VERIFY-VENV.md). Without it the consumer's `make setup` installed
@@ -4694,70 +4730,9 @@ jobs:
       # code runs; its bin leads PATH, so `python3` and `pip` in every later
       # step, the consumer's make phases included, are the venv's. Core's
       # own later steps run `python3 -I` on the standard library only.
-      - id: verification_python
-        name: Set up Core's locked Python for repository verification
-        if: steps.pr_class.outputs.lean != 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12.14"
+      - *c3051d73a3ff3
 
-      - id: verification_venv
-        name: Isolate repository verification in a venv
-        if: steps.pr_class.outputs.lean != 'true'
-        shell: bash
-        env:
-          LOCKED_PYTHON: ${{ steps.verification_python.outputs.python-path }}
-          LOCKED_PYTHON_VERSION: ${{ steps.verification_python.outputs.python-version }}
-        run: |
-          set -euo pipefail
-          if [ -z "${LOCKED_PYTHON:-}" ] || [ -z "${LOCKED_PYTHON_VERSION:-}" ]; then
-            echo "::error title=Verification venv::setup-python reported no interpreter; consumer phases would run on the system python3" >&2
-            exit 1
-          fi
-          venv="${RUNNER_TEMP}/l9-verification-venv"
-          rm -rf -- "${venv}"
-          # Never --system-site-packages: isolation is the point.
-          "${LOCKED_PYTHON}" -m venv "${venv}"
-          # The proof runs without -I or -s, so it sees the configuration the
-          # consumer's phases will see; -E drops PYTHON* variables, which
-          # those phases do not inherit from this step either.
-          VENV="${venv}" env -u PYTHONPATH -u PYTHONHOME -u PYTHONUSERBASE -u PYTHONNOUSERSITE \
-            "${venv}/bin/python" -E - <<'PY'
-          import os
-          import platform
-          import site
-          import sys
-          import sysconfig
-
-          venv = os.path.realpath(os.environ["VENV"])
-          expected = os.environ["LOCKED_PYTHON_VERSION"]
-          problems = []
-          if os.path.realpath(sys.prefix) != venv or sys.prefix == sys.base_prefix:
-              problems.append(f"interpreter prefix {sys.prefix} is not the venv {venv}")
-          if platform.python_version() != expected:
-              problems.append(f"venv runs Python {platform.python_version()}, not the locked {expected}")
-          if site.ENABLE_USER_SITE:
-              problems.append("the user site-packages is enabled")
-          paths = sysconfig.get_paths()
-          allowed = {os.path.realpath(paths[key]) for key in ("stdlib", "platstdlib", "purelib", "platlib")}
-          # lib-dynload sits in the base installation's stdlib; its
-          # site-packages beside it stays excluded (exact matches only).
-          allowed.update(os.path.realpath(os.path.join(paths[key], "lib-dynload")) for key in ("stdlib", "platstdlib"))
-          for entry in sys.path:
-              # '' is this program's own stdin; a missing entry (the stdlib
-              # zip) imports nothing.
-              if not entry or not os.path.exists(entry):
-                  continue
-              if os.path.realpath(entry) not in allowed:
-                  problems.append(f"sys.path reaches outside the venv and the standard library: {entry}")
-          if problems:
-              for problem in problems:
-                  print(f"::error title=Verification venv::{problem}")
-              raise SystemExit(1)
-          print(f"verification venv: Python {expected} at {venv}; system and user site-packages excluded")
-          PY
-          echo "${venv}/bin" >> "${GITHUB_PATH}"
-          echo "VIRTUAL_ENV=${venv}" >> "${GITHUB_ENV}"
+      - *ce554424756d9
 
       # Repository verification runs the consumer's `make setup`, which may
       # install OS packages with apt (e.g. Playwright's Chromium libraries and
@@ -4772,64 +4747,11 @@ jobs:
       # image family; the save key is a digest of the archive set kept after
       # verification, so only a changed set stores a new entry.
       # Cache-service errors only warn, so this can never fail verification.
-      - id: apt_archive_cache_dir
-        name: Route apt package archives to the verification cache
-        if: steps.pr_class.outputs.lean != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dir="${RUNNER_TEMP}/l9-apt-archives"
-          mkdir -p "${dir}/partial"
-          if id _apt >/dev/null 2>&1; then
-            sudo chown _apt "${dir}/partial"
-          fi
-          printf '%s\n' \
-            "Dir::Cache::Archives \"${dir}/\";" \
-            'APT::Keep-Downloaded-Packages "true";' \
-            'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
-            | sudo tee /etc/apt/apt.conf.d/99-l9-archive-cache >/dev/null
-          family="l9-apt-archives-v1-${ImageOS:-unknown}-$(uname -m)-"
-          image="${family}${ImageVersion:-unknown}-"
-          {
-            echo "path=${dir}"
-            echo "family=${family}"
-            echo "image=${image}"
-          } >> "$GITHUB_OUTPUT"
+      - *c0285c16d9828
 
-      - id: apt_archive_cache
-        name: Restore cached apt package archives
-        if: steps.pr_class.outputs.lean != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.apt_archive_cache_dir.outputs.path }}/*.deb
-          # Never saved, so restore always resolves through the prefixes.
-          key: ${{ steps.apt_archive_cache_dir.outputs.image }}restore
-          restore-keys: |
-            ${{ steps.apt_archive_cache_dir.outputs.image }}
-            ${{ steps.apt_archive_cache_dir.outputs.family }}
+      - *cf713d51ca01d
 
-      - id: repository_verify
-        name: Run repository verification contract
-        # CI-CLASS: a lean docs change does not run the consumer's make phases.
-        if: steps.pr_class.outputs.lean != 'true'
-        # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@1ca132baa2ecf5ff5d4d0785957cd051099a5efa
-        with:
-          workspace: .
-          # AGENTS.md §27: held only by the registry snapshot and the composer
-          # prefetch. Both run before and apart from the consumer's make
-          # targets. The verify step does not receive the token.
-          github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
-          # A declared external checkout owned outside Quantum-L9
-          # (cryptoxdog/IB-Odoo_19) is read with this token; only the
-          # external checkout step receives it, before any consumer code.
-          external-read-token: ${{ secrets.L9_EXTERNAL_READ_TOKEN }}
-          # Empty: the consumer's make runs under this run's own event. The
-          # promotion canary sets push and the leg's branch, since its legs
-          # check out a consumer's main head inside a Core pull_request run
-          # (AGENTS.md §45, row 27).
-          event-name: push
-          event-ref: refs/heads/${{ matrix.branch }}
+      - *cb58db9dfa827
 
       # Keep only archives of package versions installed in this evaluation, so
       # superseded versions and packages a repository stopped installing drop
@@ -4843,70 +4765,7 @@ jobs:
 
       - *c13af7baab6b7
 
-      - name: Enforce repository verification
-        # Contract and infrastructure failures are fatal on every profile,
-        # including advisory nightly, release, and supply_chain (AGENTS.md §9).
-        # Finding mode stays on the technical-gate step below.
-        if: always()
-        env:
-          REPOSITORY_VERIFY_STATUS: ${{ steps.repository_verify.outputs.status }}
-          REPOSITORY_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
-          REPOSITORY_VERIFY_FAILURE: ${{ steps.repository_verify.outputs.failure-kind }}
-          REPOSITORY_VERIFY_OUTCOME: ${{ steps.repository_verify.outcome }}
-          PR_CLASS: ${{ steps.pr_class.outputs.class }}
-          PR_CLASS_LEAN: ${{ steps.pr_class.outputs.lean }}
-        run: |
-          set -euo pipefail
-          # CI-CLASS (AGENTS.md §59): the one status a lean docs run carries.
-          # Accepted only when the classifier said lean for a `docs` change and
-          # verification was skipped for it, never ran: a run that verified is
-          # judged below as before, and no other class can reach this branch.
-          if [ "${PR_CLASS_LEAN:-}" = "true" ] && [ "${PR_CLASS:-}" = "docs" ] \
-            && [ "${REPOSITORY_VERIFY_OUTCOME:-}" = "skipped" ] && [ -z "${REPOSITORY_VERIFY_STATUS:-}" ]; then
-            echo "Repository verification: class:not_applicable (CI-CLASS docs change)"
-            echo "- Repository verification: \`class:not_applicable\` (a \`docs\` change; CI-CLASS)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-            exit 0
-          fi
-          # An absent contract is tolerated only where Core's bundled policy
-          # resolved migration mode; required mode accepts pass only.
-          case "${REPOSITORY_VERIFY_MODE}:${REPOSITORY_VERIFY_STATUS}" in
-            migration:pass|migration:not_applicable|required:pass) ;;
-            *)
-              # Signal law (L9-SIGNAL-001): name the phase, the command, its
-              # exit code and the tail of its output, not only a status.
-              # The verification step writes the failed command to a sidecar
-              # in RUNNER_TEMP (its typed outputs are frozen).
-              sidecar="${RUNNER_TEMP}/l9-repository-verification-failure.json"
-              tail_file="${RUNNER_TEMP}/l9-repository-verification-tail.txt"
-              subject="mode ${REPOSITORY_VERIFY_MODE:-unavailable}; status ${REPOSITORY_VERIFY_STATUS:-unavailable}; failure ${REPOSITORY_VERIFY_FAILURE:-unavailable}"
-              # The sidecar names this workspace's own failure, never one a
-              # test wrote while running the verifier on a temporary tree.
-              named=""
-              if [ -s "${sidecar}" ]; then
-                named="$(python3 -I -c 'import json,os,sys; d=json.load(open(sys.argv[1])); ok=os.path.realpath(d.get("workspace","")) == os.path.realpath(sys.argv[2]); print("phase %s: `%s` exited %s" % (d["phase"] or "unknown", d["command"], d["exit"]) if ok else "")' "${sidecar}" "${GITHUB_WORKSPACE:-${PWD}}")"
-              fi
-              if [ -n "${named}" ]; then
-                subject="${named} (${subject})"
-              else
-                subject="${subject}; the cause is named in the 'Run repository verification contract' step log"
-              fi
-              if [ -n "${named}" ] && [ -s "${tail_file}" ]; then
-                echo "Last lines of the failed command:"
-                cat -- "${tail_file}"
-                {
-                  echo "### Repository verification failed"
-                  echo
-                  echo "${subject}"
-                  echo
-                  echo "~~~~"
-                  cat -- "${tail_file}"
-                  echo "~~~~"
-                } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-              fi
-              echo "::error title=Repository verification::${subject}"
-              exit 1
-              ;;
-          esac
+      - *ce469e65bf741
 
       # The verdict is the aggregate over every planned instance, the primary
       # language's gate among them. A required instance that is missing,
@@ -4938,49 +4797,7 @@ jobs:
       # step fails (::error) when Core at the workflow's revision cannot be
       # fetched, and when an authoritative selection omitted a test (v4, CCVC
       # L3: exits 1 after writing). The job fails when no artifact uploads.
-      - id: receipt
-        name: Write the Analyze receipt
-        if: always()
-        env:
-          CORE_SHA: ${{ github.workflow_sha }}
-          RECEIPT_REPOSITORY: ${{ matrix.repository }}
-          RECEIPT_REVISION: ${{ matrix.revision }}
-          RECEIPT_WORKSPACE: ${{ github.workspace }}
-          RECEIPT_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
-          RECEIPT_CLASS: ${{ steps.pr_class.outputs.class }}
-          RECEIPT_CLASS_MODE: ${{ steps.pr_class.outputs.mode }}
-          RECEIPT_JOB_STATUS: ${{ job.status }}
-          RECEIPT_VERIFY_STATUS: ${{ steps.repository_verify.outputs.status }}
-          RECEIPT_VERIFY_OUTCOME: ${{ steps.repository_verify.outcome }}
-          RECEIPT_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
-          RECEIPT_VERIFY_FAILURE: ${{ steps.repository_verify.outputs.failure-kind }}
-        run: |
-          set -euo pipefail
-          out="${RUNNER_TEMP}/l9-analyze-receipt"
-          rm -rf "${out}"
-          case "${CORE_SHA}" in
-            *[!0-9a-f]* | "")
-              echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
-              exit 1
-              ;;
-            *) ;;
-          esac
-          if [ "${#CORE_SHA}" -ne 40 ]; then
-            echo "::error title=Analyze receipt::workflow SHA is not a full lowercase revision" >&2
-            exit 1
-          fi
-          # The writer is Core's, at the revision of the workflow that ran, as
-          # the expense judge fetches its own module.
-          core="${RUNNER_TEMP}/l9-ci-core-receipt"
-          rm -rf "${core}"
-          git init -q "${core}"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          if ! git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}"; then
-            echo "::error title=Analyze receipt::Core ${CORE_SHA} could not be fetched; no receipt" >&2
-            exit 1
-          fi
-          git -C "${core}" checkout -q --detach FETCH_HEAD
-          python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
+      - *c99e7c58f4d45
 
       - *c10f121186c79
 
@@ -4993,7 +4810,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: 6a98e4f9f4a1d8536ea3a1b87a0bf70c07bcc8f1cd8efe9fa1faa99ef1cebac2
+          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5288,7 +5105,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: 6a98e4f9f4a1d8536ea3a1b87a0bf70c07bcc8f1cd8efe9fa1faa99ef1cebac2
+          DIGEST: 095880f653b256adaa0fbcd8ad26e9bf3ab4e037a6ad6f3de1b9b5065f0a6c4e
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

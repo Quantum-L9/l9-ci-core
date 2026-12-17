@@ -227,6 +227,29 @@ class KnownBadCases(unittest.TestCase):
         decision = judge(self.root)
         self.assert_static(decision, "SONAR_PYTEST")
 
+    def test_sonar_importing_analyze_coverage_runs_no_test(self) -> None:
+        # CORE-COV: a Sonar job that imports the coverage Analyze's own test
+        # run exported is not a second run; a pytest beside it still is.
+        pin = "0" * 40
+        sonar = (
+            "  sonar:\n"
+            "    name: Sonar analysis\n"
+            "    steps:\n"
+            f"      - uses: Quantum-L9/l9-ci-core/.github/actions/run-sonar@{pin}\n"
+            "        with:\n"
+            "          sonar-token: ${{ secrets.SONAR_TOKEN }}\n"
+            "          coverage-artifact: l9-core-coverage-1-1-org-semgrep\n"
+            "          coverage-run-id: '1'\n"
+        )
+        write(self.root, ".github/workflows/sonar.yml", workflow(sonar))
+        self.assertNotEqual("SONAR_PYTEST", judge(self.root).status)
+        write(
+            self.root,
+            ".github/workflows/sonar.yml",
+            workflow(sonar + "      - run: pytest tests/\n"),
+        )
+        self.assert_static(judge(self.root), "SONAR_PYTEST")
+
     def test_unknown_nested_script_blocks(self) -> None:
         write(self.root, "scripts/outer.sh", "#!/bin/bash\nbash scripts/inner.sh\n")
         text = workflow("  fast:\n    steps:\n      - run: bash scripts/outer.sh\n")

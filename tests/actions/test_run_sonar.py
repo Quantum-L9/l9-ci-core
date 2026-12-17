@@ -191,6 +191,61 @@ class CoverageAdmissionTests(unittest.TestCase):
         self.assertEqual(2, self._run(" , ").returncode)
         self.assertEqual(2, self._run("coverage.xml,coverage.xml").returncode)
 
+    def _run_dir(self, report_dir: str, *, base_dir: str = ".") -> Result:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"SONAR_TOKEN": "token"}, clear=True),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = check.main(
+                [
+                    "--reports",
+                    "coverage.xml",
+                    "--report-dir",
+                    report_dir,
+                    "--base-dir",
+                    base_dir,
+                    "--workspace",
+                    str(self.workspace),
+                ]
+            )
+        return Result(code, stdout.getvalue(), stderr.getvalue())
+
+    def test_a_downloaded_artifact_admits_every_report_it_holds(self) -> None:
+        # CORE-COV: one Cobertura report per pytest session of Analyze's test
+        # phase; --reports (here a missing coverage.xml) is not read.
+        self._write(".l9-core-coverage/coverage-11-b.xml")
+        self._write(".l9-core-coverage/coverage-10-a.xml")
+        self._write(".l9-core-coverage/notes.txt", "not a report")
+        result = self._run_dir(".l9-core-coverage")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            ".l9-core-coverage/coverage-10-a.xml,.l9-core-coverage/coverage-11-b.xml",
+            result.stdout.strip(),
+        )
+        self._write("service/.l9-core-coverage/coverage-1-a.xml")
+        nested = self._run_dir(".l9-core-coverage", base_dir="service")
+        self.assertEqual(".l9-core-coverage/coverage-1-a.xml", nested.stdout.strip())
+
+    def test_an_artifact_without_a_report_fails_closed(self) -> None:
+        missing = self._run_dir(".l9-core-coverage")
+        self.assertEqual(1, missing.returncode)
+        self.assertIn("was not downloaded", missing.stderr)
+        (self.workspace / ".l9-core-coverage").mkdir()
+        empty = self._run_dir(".l9-core-coverage")
+        self.assertEqual(1, empty.returncode)
+        self.assertIn("the Analyze run exported no coverage", empty.stderr)
+        self._write(".l9-core-coverage/coverage-1-a.xml", "<report/>")
+        foreign = self._run_dir(".l9-core-coverage")
+        self.assertEqual(1, foreign.returncode)
+        self.assertIn("not Cobertura XML", foreign.stderr)
+
+    def test_an_artifact_directory_outside_the_workspace_is_refused(self) -> None:
+        for report_dir in ("../elsewhere", "/tmp", "a b"):
+            with self.subTest(report_dir=report_dir):
+                self.assertEqual(2, self._run_dir(report_dir).returncode)
+
 
 class RunSonarActionTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -208,32 +263,72 @@ class RunSonarActionTests(unittest.TestCase):
         for reference in re.findall(r"uses:\s*(\S+)", self.text):
             self.assertRegex(reference, r"^[^@]+@[0-9a-f]{40}$")
 
+    def step(self, step_id: str) -> dict:
+        return next(s for s in self.action["runs"]["steps"] if s.get("id") == step_id)
+
     def test_coverage_is_admitted_before_the_scan(self) -> None:
         steps = self.action["runs"]["steps"]
         self.assertEqual("composite", self.action["runs"]["using"])
-        self.assertEqual(["coverage", None], [step.get("id") for step in steps])
-        self.assertIn("check_coverage.py", steps[0]["run"])
-        self.assertEqual(SCAN_ACTION, steps[1]["uses"])
+        self.assertEqual(
+            ["download", "coverage", None], [step.get("id") for step in steps]
+        )
+        self.assertIn("check_coverage.py", steps[1]["run"])
+        self.assertEqual(SCAN_ACTION, steps[2]["uses"])
         self.assertIn(
             "-Dsonar.python.coverage.reportPaths=${{ steps.coverage.outputs.reports }}",
-            steps[1]["with"]["args"],
+            steps[2]["with"]["args"],
         )
 
     def test_token_is_an_input_reaching_only_the_check_and_the_scanner(self) -> None:
         self.assertTrue(self.action["inputs"]["sonar-token"]["required"])
         self.assertEqual(2, self.text.count("${{ inputs.sonar-token }}"))
-        for step in self.action["runs"]["steps"]:
+        steps = self.action["runs"]["steps"]
+        for step in steps[1:]:
             self.assertEqual("${{ inputs.sonar-token }}", step["env"]["SONAR_TOKEN"])
             self.assertNotIn("inputs.sonar-token", str(step.get("run", "")))
             self.assertNotIn("inputs.sonar-token", str(step.get("with", "")))
+        # The artifact download never sees the Sonar token.
+        self.assertNotIn("sonar-token", str(self.step("download")))
 
     def test_inputs_reach_shell_through_env_only(self) -> None:
-        run = self.action["runs"]["steps"][0]["run"]
+        run = self.step("coverage")["run"]
         self.assertNotIn("${{", run)
+
+    def test_the_analyze_coverage_artifact_is_downloaded_only_when_named(self) -> None:
+        # CORE-COV: the artifact org-ci.yml's coverage_upload step writes.
+        inputs = self.action["inputs"]
+        self.assertEqual("", inputs["coverage-artifact"]["default"])
+        self.assertEqual("", inputs["coverage-run-id"]["default"])
+        self.assertIn("l9-core-coverage-<run_id>-<run_attempt>-<matrix_id>",
+                      inputs["coverage-artifact"]["description"])  # fmt: skip
+        download = self.step("download")
+        self.assertEqual("inputs.coverage-artifact != ''", download["if"])
+        self.assertTrue(
+            download["uses"].startswith(
+                "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
+            )
+        )
+        settings = download["with"]
+        self.assertEqual("${{ inputs.coverage-artifact }}", settings["name"])
+        self.assertEqual(
+            "${{ inputs.project-base-dir }}/.l9-core-coverage", settings["path"]
+        )
+        self.assertEqual("${{ inputs.coverage-run-id }}", settings["run-id"])
+        # Only a cross-run download carries a token; this run's needs none.
+        self.assertEqual(
+            "${{ inputs.coverage-run-id != '' && inputs.github-token || '' }}",
+            settings["github-token"],
+        )
+        coverage = self.step("coverage")
+        self.assertEqual(
+            "${{ inputs.coverage-artifact }}", coverage["env"]["L9_SONAR_ARTIFACT"]
+        )
+        self.assertIn('report_dir=".l9-core-coverage"', coverage["run"])
+        self.assertIn('--report-dir "${report_dir}"', coverage["run"])
 
     def test_quality_gate_is_advisory_unless_the_caller_blocks(self) -> None:
         self.assertEqual("advisory", self.action["inputs"]["quality-gate"]["default"])
-        run = self.action["runs"]["steps"][0]["run"]
+        run = self.step("coverage")["run"]
         self.assertIn("advisory) wait=false", run)
         self.assertIn("blocking) wait=true", run)
         self.assertIn("exit 2", run)

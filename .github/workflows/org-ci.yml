@@ -2872,6 +2872,24 @@ jobs:
       # the receipt's schema is unchanged). Named like the receipt, one per job
       # and attempt. Telemetry, not a gate: no file means no phase ran (no V2
       # contract), or the pinned action predates the record.
+      # CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the Cobertura
+      # XML the final test phase wrote from its own run, for a repository that
+      # uses pytest-cov (run-repository-verification COVERAGE_DIR). A consumer's
+      # Sonar step imports it with .github/actions/run-sonar `coverage-artifact`
+      # and `coverage-run-id`, so Sonar reads the coverage of this one test run
+      # and never runs a second one. Named like the receipt, one per job and
+      # attempt. Telemetry, not a gate: no file means no pytest-cov repository,
+      # a phase that did not run, or a pinned action that predates the export.
+      - id: coverage_upload
+        name: Upload the test phase coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-core-coverage-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.runtime.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-analyze-coverage/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - id: durations_upload
         name: Upload the phase durations
         if: always()

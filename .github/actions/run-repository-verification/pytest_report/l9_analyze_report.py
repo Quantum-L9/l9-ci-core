@@ -27,12 +27,36 @@ A pytest started from inside another one (a test that runs pytest in a
 subprocess) inherits the environment; it is recognised by
 ``L9_ANALYZE_REPORT_OWNER`` naming another process and records nothing, so a
 suite's own fixtures never inflate its counts.
+
+Coverage export (CORE-COV, docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md).
+When ``L9_ANALYZE_COVERAGE`` names a directory, which ``run.py`` sets for the
+final test phase of a repository that uses pytest-cov, the phase's own pytest
+session writes one Cobertura report there (``coverage-<pid>-<n>.xml``). The
+consumer's Sonar step imports it, so no second test run exists. The export is
+observational, like the counts: it never changes an option, an outcome, the
+exit status or a coverage threshold, and any error writing it is swallowed.
+
+* When the session already measures (pytest-cov's ``--cov``), the report is
+  written from pytest-cov's combined data after its own reporting, so the
+  repository's ``--cov-fail-under`` and reports are untouched.
+* When the session does not measure, the plugin starts coverage.py itself with
+  the repository's own configuration (``source``, ``omit``) and no data file,
+  and writes only the XML report. It never calls ``report()``, so a configured
+  ``fail_under`` cannot fail a run that did not ask for coverage.
+* ``--no-cov`` (PR-TEST-SCOPE turns coverage off on a scoped pull request) is
+  respected: nothing is measured or written.
+* pytest-xdist: pytest-cov combines the workers' data in the controller, which
+  writes the one report. Without pytest-cov, a distributing session is not
+  measured (its tests run in the workers), so nothing is written rather than a
+  report that reads as almost nothing covered.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
+import uuid
 from typing import Any
 
 SCHEMA = "l9.analyze-pytest-session/v2"
@@ -40,6 +64,11 @@ REPORT_ENV = "L9_ANALYZE_REPORT"
 OWNER_ENV = "L9_ANALYZE_REPORT_OWNER"
 PLUGINS_ENV = "PYTEST_PLUGINS"
 PLUGIN_NAME = "l9_analyze_report"
+COVERAGE_ENV = "L9_ANALYZE_COVERAGE"
+#: pytest-xdist sets this in every worker before the worker's pytest starts.
+XDIST_WORKER_ENV = "PYTEST_XDIST_WORKER"
+#: The name pytest-cov registers its plugin under when ``--cov`` is given.
+PYTEST_COV_PLUGIN = "_cov"
 
 
 def _forget_plugin(config: Any) -> None:
@@ -134,8 +163,100 @@ class _Recorder:
 _RECORDER: _Recorder | None = None
 
 
+class _CoverageExport:
+    """One session's Cobertura export: ``own`` is the coverage.py this plugin
+    started, or ``None`` when pytest-cov measures the session."""
+
+    def __init__(self, directory: str, own: Any) -> None:
+        self.directory = directory
+        self.own = own
+        self.config: Any = None
+
+    def measured(self) -> Any:
+        """The Coverage object holding the session's data, or ``None``."""
+
+        if self.own is not None:
+            return self.own
+        manager = getattr(self.config, "pluginmanager", None)
+        if manager is None:
+            return None
+        cov_plugin = manager.getplugin(PYTEST_COV_PLUGIN)
+        controller = getattr(cov_plugin, "cov_controller", None)
+        return getattr(controller, "cov", None)
+
+    def write(self) -> None:
+        path = os.path.join(
+            self.directory, f"coverage-{os.getpid()}-{uuid.uuid4().hex[:12]}.xml"
+        )
+        try:
+            if self.own is not None:
+                self.own.stop()
+            cov = self.measured()
+            if cov is None:
+                return
+            os.makedirs(self.directory, exist_ok=True)
+            cov.xml_report(outfile=path, ignore_errors=True)
+        except Exception:
+            # Any error: the export never fails a session.
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+_COVERAGE: _CoverageExport | None = None
+
+
+def _start_own_coverage() -> Any:
+    """coverage.py with the repository's configuration and no data file."""
+
+    try:
+        # The consumer's coverage.py (pytest-cov's dependency), resolved at run
+        # time: it is not a dependency of Core, which loads this plugin only.
+        coverage = importlib.import_module("coverage")
+        cov = coverage.Coverage(data_file=None)
+        cov.start()
+    except Exception:
+        # No coverage.py, or a configuration it rejects: nothing is exported.
+        return None
+    return cov
+
+
+def pytest_load_initial_conftests(early_config: Any) -> None:
+    """Decide the coverage export before any conftest or test module imports.
+
+    pluggy passes a hook only the arguments it names, so ``parser`` and
+    ``args`` are not taken: the decision reads the parsed options alone.
+    """
+
+    global _COVERAGE
+    _COVERAGE = None
+    directory = os.environ.get(COVERAGE_ENV, "").strip()
+    if not directory or os.environ.get(XDIST_WORKER_ENV):
+        return
+    owner = os.environ.get(OWNER_ENV, "").strip()
+    if owner and owner != str(os.getpid()):
+        return  # a pytest run by a test, not the phase's own session
+    options = getattr(early_config, "known_args_namespace", None)
+    if getattr(options, "no_cov", False):
+        return  # coverage is off for this session (the pull-request scope)
+    if getattr(options, "cov_source", None):
+        _COVERAGE = _CoverageExport(directory, None)
+        return
+    distributing = getattr(options, "dist", "no") not in (None, "no") or bool(
+        getattr(options, "numprocesses", None)
+    )
+    if distributing:
+        return
+    own = _start_own_coverage()
+    if own is not None:
+        _COVERAGE = _CoverageExport(directory, own)
+
+
 def pytest_configure(config: Any) -> None:
     global _RECORDER
+    if _COVERAGE is not None:
+        _COVERAGE.config = config
     _forget_plugin(config)
     path = os.environ.get(REPORT_ENV, "").strip()
     if not path:
@@ -180,8 +301,12 @@ def pytest_runtest_logreport(report: Any) -> None:
 
 def pytest_sessionfinish(exitstatus: Any) -> None:
     # pluggy passes a hook only the arguments it names.
+    global _COVERAGE
     if _RECORDER is not None:
         _RECORDER.write(exitstatus)
+    if _COVERAGE is not None:
+        export, _COVERAGE = _COVERAGE, None
+        export.write()
 
 
 class _XdistHooks:

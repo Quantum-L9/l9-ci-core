@@ -8,7 +8,9 @@ description: >
   a scan can never read as 0% covered because coverage never arrived. The
   scanner action and the scanner CLI are pinned by Core, at the same revision
   as Core's own self-sonar.yml. Run it after checkout with fetch-depth 0 and
-  after the coverage report is in the workspace. Skip it on fork pull
+  after the coverage report is in the workspace, or name the Analyze job's
+  coverage artifact (`coverage-artifact`, CORE-COV) and the step downloads
+  the Cobertura reports that job's own test run wrote. Skip it on fork pull
   requests, which have no token.
 inputs:
   sonar-token:
@@ -20,6 +22,29 @@ inputs:
       Every one must exist and be non-empty.
     required: false
     default: coverage.xml
+  coverage-artifact:
+    description: >
+      CORE-COV: the required Analyze job's coverage artifact to import, named
+      `l9-core-coverage-<run_id>-<run_attempt>-<matrix_id>` (org-ci.yml step
+      `coverage_upload`; the default matrix id is `org-semgrep`). It holds the
+      Cobertura XML that Analyze's own `make test` run wrote, so no test runs
+      here. When set, every report in it is imported and `coverage-reports` is
+      not read; an artifact with no report fails closed.
+    required: false
+    default: ''
+  coverage-run-id:
+    description: >
+      The workflow run that uploaded `coverage-artifact`, when it is not this
+      run (for example `github.event.workflow_run.id` in a workflow triggered
+      by the Analyze run). Empty means this run.
+    required: false
+    default: ''
+  github-token:
+    description: >
+      A token with `actions: read` on this repository, used only to download
+      `coverage-artifact` from another run (`coverage-run-id`).
+    required: false
+    default: ${{ github.token }}
   project-base-dir:
     description: Directory holding sonar-project.properties, relative to the workspace.
     required: false
@@ -38,12 +63,24 @@ outputs:
 runs:
   using: composite
   steps:
+    - id: download
+      name: Download the Analyze coverage artifact
+      if: inputs.coverage-artifact != ''
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ${{ inputs.coverage-artifact }}
+        path: ${{ inputs.project-base-dir }}/.l9-core-coverage
+        run-id: ${{ inputs.coverage-run-id }}
+        # Only a download from another run needs a token; this run's own
+        # artifacts are read with the runner's.
+        github-token: ${{ inputs.coverage-run-id != '' && inputs.github-token || '' }}
     - id: coverage
       name: Require the coverage the test run wrote
       shell: bash
       env:
         SONAR_TOKEN: ${{ inputs.sonar-token }}
         L9_SONAR_REPORTS: ${{ inputs.coverage-reports }}
+        L9_SONAR_ARTIFACT: ${{ inputs.coverage-artifact }}
         L9_SONAR_BASE_DIR: ${{ inputs.project-base-dir }}
         L9_SONAR_QUALITY_GATE: ${{ inputs.quality-gate }}
       run: |
@@ -53,8 +90,13 @@ runs:
           blocking) wait=true ;;
           *) echo "::error title=Core Sonar step::quality-gate must be advisory or blocking, not '${L9_SONAR_QUALITY_GATE}'" >&2; exit 2 ;;
         esac
+        report_dir=""
+        if [ -n "${L9_SONAR_ARTIFACT}" ]; then
+          report_dir=".l9-core-coverage"
+        fi
         reports="$(python3 -I "${GITHUB_ACTION_PATH}/check_coverage.py" \
-          --reports "${L9_SONAR_REPORTS}" --base-dir "${L9_SONAR_BASE_DIR}")"
+          --reports "${L9_SONAR_REPORTS}" --report-dir "${report_dir}" \
+          --base-dir "${L9_SONAR_BASE_DIR}")"
         echo "reports=${reports}" >> "$GITHUB_OUTPUT"
         echo "wait=${wait}" >> "$GITHUB_OUTPUT"
     - name: SonarQube Cloud scan

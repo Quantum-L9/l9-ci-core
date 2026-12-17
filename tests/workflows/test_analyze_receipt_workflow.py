@@ -44,10 +44,32 @@ class AnalyzeReceiptWorkflowTests(unittest.TestCase):
         self.assertEqual("receipt_upload", self.upload.get("id"))
         self.assertEqual("Confirm the Analyze receipt artifact", self.confirm["name"])
         uploads = [s for s in self.steps if "upload-artifact" in str(s.get("uses", ""))]
-        # The receipt, and the phase durations beside it (CICV-M62 A-1).
-        self.assertEqual(["durations_upload", "receipt_upload"],
+        # The receipt, the phase durations beside it (CICV-M62 A-1), and the
+        # test phase coverage (CORE-COV).
+        self.assertEqual(["coverage_upload", "durations_upload", "receipt_upload"],
                          [s.get("id") for s in uploads])  # fmt: skip
         self.assertEqual(self.upload, uploads[-1])
+
+    def test_the_test_phase_coverage_is_exported_as_telemetry(self) -> None:
+        # CORE-COV: Analyze's own `make test` coverage, for the consumer's
+        # Sonar step (run-sonar `coverage-artifact`); no second test run.
+        coverage = next(s for s in self.steps if s.get("id") == "coverage_upload")
+        self.assertIs(coverage, self.steps[-5])
+        self.assertEqual("always()", str(coverage["if"]))
+        self.assertEqual(self.upload["uses"], coverage["uses"])
+        settings = coverage["with"]
+        self.assertEqual(
+            "l9-core-coverage-${{ github.run_id }}-${{ github.run_attempt }}-"
+            "${{ steps.runtime.outputs.matrix-id }}",
+            settings["name"],
+        )
+        # run-repository-verification's COVERAGE_DIR.
+        self.assertEqual("${{ runner.temp }}/l9-analyze-coverage/", settings["path"])
+        # Telemetry, never a gate: a repository without pytest-cov exports none.
+        self.assertEqual("ignore", settings["if-no-files-found"])
+        self.assertNotIn("continue-on-error", coverage)
+        for other in ("l9-analyze-receipt", "l9-phase-durations"):
+            self.assertNotIn(other, settings["path"])
 
     def test_the_durations_artifact_sits_beside_the_receipt(self) -> None:
         durations = next(s for s in self.steps if s.get("id") == "durations_upload")
