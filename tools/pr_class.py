@@ -98,6 +98,12 @@ PIN_PATTERN = re.compile(
     r"|bun\.lockb?|Cargo\.(toml|lock)|Gemfile(\.lock)?|go\.(mod|sum))$"
 )
 CORE_CODE_GLOBS = ("generated/**", "tools/pr_class.py")
+# DOC-CLASS (cg-drain-12-16): an allowlisted path is docs only when it is a
+# document a person reads: prose or an image. Data, source, archives and
+# patches under a docs directory are read by formatters, tools and tests
+# (Biome formatted docs/**/*.json in Cursor-Governance run 48206228780), so
+# they are code. The suffix never grants docs: the allowlist still must match.
+DOC_FILE = re.compile(r"\.(?:md|markdown|rst|txt|adoc|png|jpe?g|gif|webp)$", re.I)
 # Files whose text names the paths they run; a docs path one of them names is code.
 REFERENCE_GLOBS = (
     ".github/workflows/*.yml",
@@ -607,6 +613,8 @@ def path_class(entry: Entry, policy: Policy) -> tuple[str, str]:
     if _matches(path, policy.test_roots):
         return "tests", "declared test root"
     if _matches(path, policy.docs_allowlist):
+        if not DOC_FILE.search(path):
+            return "code", "not a documentation file type"
         return "docs", "docs allowlist"
     return "code", "not on the docs allowlist"
 

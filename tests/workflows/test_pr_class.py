@@ -298,6 +298,72 @@ class AbuseCaseTests(ClassifierCase):
         self.repo.commit("md")
         self.assert_full(self.classify())
 
+    # DOC-CLASS (cg-drain-12-16, l9-ci-core #421): the shadow counter's
+    # Cursor-Governance mismatches came from allowlisted docs directories
+    # holding files that are not documents.
+
+    def test_data_under_a_docs_directory_is_code(self) -> None:
+        # Run 48206228780: Biome formatted docs/**/compiler-queue.json and the
+        # full run failed; lean would have skipped Biome's verdict on it.
+        self.repo.write("docs/handover/compiler-queue.json", '{"a":1}\n')
+        self.repo.commit("json")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertEqual(
+            "docs/handover/compiler-queue.json: not a documentation file type",
+            result.reason,
+        )
+
+    def test_non_documents_under_a_docs_directory_are_code(self) -> None:
+        # Archives (#2074, #2136), patches (#1945), source, scripts and
+        # configuration were all classed docs by a bare docs/** allowlist.
+        for path in (
+            "docs/briefs/cto-briefs.zip",
+            "docs/lanes/rebind.patch",
+            "docs/lanes/change.diff",
+            "docs/campaign/decisions.json",
+            "docs/campaign/state.yaml",
+            "docs/campaign/rows.csv",
+            "docs/tools/helper.py",
+            "docs/tools/run.sh",
+            "docs/LICENSE",
+        ):
+            with self.subTest(path=path):
+                self.repo.write(path, "x\n")
+                head = self.repo.commit(path)
+                result = self.classify(
+                    head, base=_git(self.repo.root, "rev-parse", "HEAD~1")
+                )
+                self.assert_full(result)
+                self.assertIn("not a documentation file type", result.reason)
+
+    def test_documents_under_a_docs_directory_stay_docs(self) -> None:
+        for path in (
+            "docs/guide.md",
+            "docs/GUIDE.MD",
+            "docs/notes/decisions.txt",
+            "docs/manual.rst",
+            "docs/manual.adoc",
+            "docs/img/flow.png",
+            "docs/img/photo.jpeg",
+        ):
+            with self.subTest(path=path):
+                self.repo.write(path, "x\n")
+                head = self.repo.commit(path)
+                result = self.classify(
+                    head, base=_git(self.repo.root, "rev-parse", "HEAD~1")
+                )
+                self.assertEqual("docs", result.pr_class, result.reason)
+
+    def test_a_document_beside_data_is_code(self) -> None:
+        # #2136: Markdown alongside campaign.json, decisions.json and a zip.
+        self.repo.write("docs/campaign/STATE.md", "# state\n")
+        self.repo.write("docs/campaign/campaign.json", "{}\n")
+        self.repo.commit("mixed")
+        result = self.classify()
+        self.assert_full(result)
+        self.assertEqual("docs/campaign/campaign.json", result.decisive)
+
     def test_rename_code_to_docs_is_code(self) -> None:
         (self.repo.root / "docs").mkdir()
         _git(self.repo.root, "mv", "src/app.py", "docs/app.md")
