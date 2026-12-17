@@ -2103,6 +2103,11 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): read-only, held
+      # by the "Reuse a passing receipt" step alone, before any consumer code
+      # runs; it lists this repository's earlier runs and reads their receipt
+      # artifacts. Nothing here can write.
+      actions: read
     outputs:
       event-class: ${{ steps.runtime.outputs.event-class }}
       profile: ${{ steps.runtime.outputs.profile }}
@@ -2476,6 +2481,49 @@ jobs:
               raise SystemExit(f"::error::consumer waiver_refs are not centrally applicable: {unknown}")
           PY
 
+      # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): compute once.
+      # A pull request's own earlier run that already verified this exact tree
+      # (same Core revision, matrix leg and runner image) and passed is reused,
+      # and repository verification is skipped for this job: a merge-queue
+      # entry whose base did not move, or a re-run on an unchanged tree. Core's
+      # tools/receipt_reuse.py proves every element of the key from this run's
+      # own reads; anything unproven is no reuse and the job verifies as
+      # before. The token is this step's alone and no consumer code has run.
+      - id: receipt_reuse
+        name: Reuse a passing receipt
+        if: >-
+          steps.pr_class.outputs.lean != 'true'
+          && inputs.event == ''
+          && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_SHA: ${{ github.workflow_sha }}
+          REUSE_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+        run: |
+          set -euo pipefail
+          no_reuse() {
+            echo "reused=false" >> "${GITHUB_OUTPUT}"
+            echo "reason=$1" >> "${GITHUB_OUTPUT}"
+            echo "Receipt reuse: none ($1)"
+            exit 0
+          }
+          case "${CORE_SHA}" in
+            *[!0-9a-f]* | "") no_reuse "workflow SHA is not a full lowercase revision" ;;
+            *) ;;
+          esac
+          [ "${#CORE_SHA}" -eq 40 ] || no_reuse "workflow SHA is not a full lowercase revision"
+          core="${RUNNER_TEMP}/l9-ci-core-reuse"
+          rm -rf "${core}"
+          git init -q "${core}"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}" \
+            || no_reuse "Core ${CORE_SHA} could not be fetched"
+          git -C "${core}" checkout -q --detach FETCH_HEAD
+          # The tool reads its paths from the runner: GITHUB_WORKSPACE, and Core
+          # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
+          python3 -I "${core}/tools/receipt_reuse.py" locate \
+            || no_reuse "the reuse tool did not finish"
+
       # Consumer phases run on Core's locked Python in an isolated venv
       # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/
       # VERIFY-VENV.md). Without it the consumer's `make setup` installed
@@ -2494,14 +2542,14 @@ jobs:
       # own later steps run `python3 -I` on the standard library only.
       - id: verification_python
         name: Set up Core's locked Python for repository verification
-        if: steps.pr_class.outputs.lean != 'true'
+        if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.14"
 
       - id: verification_venv
         name: Isolate repository verification in a venv
-        if: steps.pr_class.outputs.lean != 'true'
+        if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         shell: bash
         env:
           LOCKED_PYTHON: ${{ steps.verification_python.outputs.python-path }}
@@ -2572,7 +2620,7 @@ jobs:
       # Cache-service errors only warn, so this can never fail verification.
       - id: apt_archive_cache_dir
         name: Route apt package archives to the verification cache
-        if: steps.pr_class.outputs.lean != 'true'
+        if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -2596,7 +2644,7 @@ jobs:
 
       - id: apt_archive_cache
         name: Restore cached apt package archives
-        if: steps.pr_class.outputs.lean != 'true'
+        if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.apt_archive_cache_dir.outputs.path }}/*.deb
@@ -2609,7 +2657,9 @@ jobs:
       - id: repository_verify
         name: Run repository verification contract
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
-        if: steps.pr_class.outputs.lean != 'true'
+        # RECEIPT-REUSE: neither does a job whose exact verification an earlier
+        # run of this pull request already passed (step receipt_reuse).
+        if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         # CORE_ACTIONS_PIN
         uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@1ca132baa2ecf5ff5d4d0785957cd051099a5efa
         with:
@@ -2706,8 +2756,20 @@ jobs:
           REPOSITORY_VERIFY_OUTCOME: ${{ steps.repository_verify.outcome }}
           PR_CLASS: ${{ steps.pr_class.outputs.class }}
           PR_CLASS_LEAN: ${{ steps.pr_class.outputs.lean }}
+          RECEIPT_REUSED: ${{ steps.receipt_reuse.outputs.reused }}
+          RECEIPT_REUSE_SOURCE: ${{ steps.receipt_reuse.outputs.source-run-id }}
+          RECEIPT_REUSE_DIGEST: ${{ steps.receipt_reuse.outputs.source-receipt-sha256 }}
         run: |
           set -euo pipefail
+          # RECEIPT-REUSE (AGENTS.md §76): accepted only when the reuse step
+          # proved a source run and verification was therefore skipped, never
+          # ran; a run that verified is judged below as before.
+          if [ "${RECEIPT_REUSED:-}" = "true" ] && [ -n "${RECEIPT_REUSE_SOURCE:-}" ] \
+            && [ "${REPOSITORY_VERIFY_OUTCOME:-}" = "skipped" ] && [ -z "${REPOSITORY_VERIFY_STATUS:-}" ]; then
+            echo "Repository verification: reused (run ${RECEIPT_REUSE_SOURCE} passed this exact tree; receipt sha256:${RECEIPT_REUSE_DIGEST})"
+            echo "- Repository verification: \`reused\` from run ${RECEIPT_REUSE_SOURCE} (receipt sha256:${RECEIPT_REUSE_DIGEST}; RECEIPT-REUSE)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          fi
           # CI-CLASS (AGENTS.md §59): the one status a lean docs run carries.
           # Accepted only when the classifier said lean for a `docs` change and
           # verification was skipped for it, never ran: a run that verified is
@@ -2875,6 +2937,13 @@ jobs:
           fi
           git -C "${core}" checkout -q --detach FETCH_HEAD
           python3 -I "${core}/tools/analyze_receipt.py" write --out "${out}" --core "${core}"
+          # RECEIPT-REUSE (AGENTS.md §76): this job's reuse key beside the
+          # receipt, so a later run of the same pull request can prove it
+          # verifies the same thing. A job that reused evidence records its
+          # source and is never a source itself. No key only means this run is
+          # never reused, so a key that cannot be written warns, never fails.
+          python3 -I "${core}/tools/receipt_reuse.py" key \
+            || echo "::warning title=Receipt reuse key::no reuse key was written; this run is never reused"
 
       - id: receipt_upload
         name: Upload the Analyze receipt

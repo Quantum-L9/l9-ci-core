@@ -3063,3 +3063,47 @@ within 90 days) and the evidence artifact are as before.
 Tests: `tests/workflows/test_container_image_scan.py` (the default is
 `critical`; the action's enforcement step fails a fixable Critical by default
 and passes it under an explicit `none`).
+
+## 76. RECEIPT-REUSE: a pull request's own passing receipt is reused on an identical tree (2026-12-16) — amends §59 and §64
+
+Operator decision (2026-12-16, org CI efficiency): compute once, publish
+immutable evidence, let a bounded consumer reuse it. The `analyze` job of
+`org-ci.yml` gains one read-only permission and one step; details are in
+`docs/receipt-reuse.md`.
+
+- **Permission:** the `analyze` job holds `actions: read` beside `contents:
+  read` (approved by the operator for this change). Only the new step
+  "Reuse a passing receipt" uses it, through `GH_TOKEN`, before any consumer
+  code runs. `org-ci-default-branch-push.yml` grants it to its call, since a
+  called workflow cannot hold more than its caller.
+- **Decision:** on `pull_request` and `merge_group` (never a reusable call,
+  never a lean change), `tools/receipt_reuse.py locate`, fetched from Core at
+  `github.workflow_sha`, looks for an earlier successful run of this same
+  required workflow for the same pull request whose receipt proves a `pass`
+  of the exact key `(repository, pull request, tree, core_sha, matrix id,
+  runner image)`. The tree is re-derived from GitHub's git database, never
+  taken from the source. Anything unproven is no reuse; the step never fails.
+- **Effect:** on a proof, repository verification and the steps that only
+  serve it (`verification_python`, `verification_venv`,
+  `apt_archive_cache_dir`, `apt_archive_cache`) are skipped. The enforce step
+  accepts that skip only with a named source run, and writes it to the job
+  summary (amends §59: the CI-CLASS lean branch is no longer the only skip it
+  accepts).
+- **Key (amends §64):** `Write the Analyze receipt` (and its byte-identical
+  mirror in `nightly-full-suite.yml`, whose scheduled keys bind no pull
+  request and are never a source) also writes
+  `l9-core-reuse-key.json` (`l9.core-reuse-key/v1`) into the receipt artifact.
+  The receipt schema (`l9.core-analyze-receipt/v4`) is unchanged. A job that
+  reused evidence records `reused_from` and is never a source. A key that
+  cannot be written only warns.
+- **Canary:** `tools/promotion_canary.py` rewrites the step's event condition
+  to `canary-does-not-reuse`, so a leg always verifies.
+- **Activation:** live with this change. The new step and the tool run from
+  `github.workflow_sha`, not from a `CORE_ACTIONS_PIN` action, so no §16 pin
+  advance is needed.
+
+Tests: `tests/tools/test_receipt_reuse.py`,
+`tests/workflows/test_org_ci_receipt_reuse.py`; the read-only permission pins
+in `tests/workflows/test_org_ci_apt_archive_cache.py`,
+`test_org_ci_base_retarget.py`, `test_org_ci_event_resolution.py` and
+`test_org_ci_toolchain_steps.py` now name `actions: read`.
