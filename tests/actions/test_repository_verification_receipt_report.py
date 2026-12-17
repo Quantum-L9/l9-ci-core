@@ -739,3 +739,408 @@ class InvokedPhaseDurationTests(unittest.TestCase):
                 ).read_text()
             )
             self.assertEqual("not_run", scope["phase_status"])
+
+
+# CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the final test
+# phase of a repository that uses pytest-cov exports Cobertura XML from that
+# same run, through the report plugin, for the consumer's Sonar step.
+HAS_COVERAGE = importlib.util.find_spec("coverage") is not None
+COBERTURA = '<?xml version="1.0" ?>\n<coverage version="7"><packages/></coverage>\n'
+
+
+class FakeCoverage:
+    """coverage.Coverage's export surface: it records every call it receives."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[str] = []
+        self.fail = fail
+
+    def stop(self) -> None:
+        self.calls.append("stop")
+
+    def xml_report(self, outfile: str, ignore_errors: bool = False) -> float:
+        self.calls.append(f"xml_report ignore_errors={ignore_errors}")
+        Path(outfile).write_text(COBERTURA, encoding="utf-8")
+        if self.fail:
+            raise RuntimeError("no source for a measured file")
+        return 50.0
+
+    def report(self, *args: Any, **kwargs: Any) -> float:  # pragma: no cover
+        self.calls.append("report")  # a threshold check: must never happen
+        return 0.0
+
+
+class Manager:
+    def __init__(self, cov_plugin: Any = None) -> None:
+        self.cov_plugin = cov_plugin
+
+    def hasplugin(self, name: str) -> bool:
+        return False
+
+    def register(self, plugin_object: Any, name: str) -> None:
+        pass
+
+    def getplugin(self, name: str) -> Any:
+        return self.cov_plugin if name == plugin.PYTEST_COV_PLUGIN else None
+
+
+def options(**values: Any) -> types.SimpleNamespace:
+    defaults: dict[str, Any] = {"cov_source": None, "no_cov": False, "dist": "no",
+                                "numprocesses": None}  # fmt: skip
+    defaults.update(values)
+    return types.SimpleNamespace(**defaults)
+
+
+class CoverageExportPluginTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name) / "l9-analyze-coverage"
+        patcher = unittest.mock.patch.dict(
+            os.environ, {plugin.COVERAGE_ENV: str(self.directory)}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in (plugin.OWNER_ENV, plugin.XDIST_WORKER_ENV, plugin.REPORT_ENV,
+                     "PYTEST_PLUGINS"):  # fmt: skip
+            os.environ.pop(name, None)
+        for name in ("_COVERAGE", "_RECORDER"):
+            self.addCleanup(setattr, plugin, name, None)
+            setattr(plugin, name, None)
+
+    def session(
+        self, namespace: types.SimpleNamespace, own: Any = None, cov_plugin: Any = None
+    ) -> unittest.mock.MagicMock:
+        """One pytest session through the plugin's hooks, in pytest's order."""
+
+        with unittest.mock.patch.object(
+            plugin, "_start_own_coverage", return_value=own
+        ) as start:
+            plugin.pytest_load_initial_conftests(
+                early_config=types.SimpleNamespace(known_args_namespace=namespace),
+                parser=None,
+                args=[],
+            )
+            plugin.pytest_configure(
+                types.SimpleNamespace(pluginmanager=Manager(cov_plugin))
+            )
+            plugin.pytest_sessionfinish(exitstatus=1)
+        return start
+
+    def reports(self) -> list[Path]:
+        return (
+            sorted(self.directory.glob("coverage-*.xml"))
+            if self.directory.is_dir()
+            else []
+        )
+
+    def test_a_session_without_pytest_cov_is_measured_and_never_thresholded(
+        self,
+    ) -> None:
+        own = FakeCoverage()
+        start = self.session(options(), own=own)
+        start.assert_called_once_with()
+        [report] = self.reports()
+        self.assertRegex(report.name, rf"^coverage-{os.getpid()}-[0-9a-f]{{12}}\.xml$")
+        self.assertEqual(COBERTURA, report.read_text(encoding="utf-8"))
+        # Stopped, then only the XML: no report(), so no fail_under can apply.
+        self.assertEqual(["stop", "xml_report ignore_errors=True"], own.calls)
+
+    def test_a_pytest_cov_session_exports_pytest_covs_own_data(self) -> None:
+        measured = FakeCoverage()
+        cov_plugin = types.SimpleNamespace(
+            cov_controller=types.SimpleNamespace(cov=measured)
+        )
+        start = self.session(options(cov_source=[True]), cov_plugin=cov_plugin)
+        start.assert_not_called()  # one tracer: pytest-cov's
+        self.assertEqual(1, len(self.reports()))
+        # pytest-cov already stopped and combined it; its thresholds are its own.
+        self.assertEqual(["xml_report ignore_errors=True"], measured.calls)
+
+    def test_no_cov_is_respected(self) -> None:
+        # PR-TEST-SCOPE adds --no-cov to a scoped pull request.
+        for namespace in (
+            options(no_cov=True),
+            options(no_cov=True, cov_source=[True]),
+        ):
+            with self.subTest(namespace=namespace):
+                start = self.session(namespace, own=FakeCoverage())
+                start.assert_not_called()
+                self.assertEqual([], self.reports())
+
+    def test_a_distributing_session_without_pytest_cov_writes_nothing(self) -> None:
+        # Its tests run in the workers; a controller report would read as
+        # almost nothing covered.
+        for namespace in (options(numprocesses=2), options(dist="load")):
+            with self.subTest(namespace=namespace):
+                start = self.session(namespace, own=FakeCoverage())
+                start.assert_not_called()
+                self.assertEqual([], self.reports())
+
+    def test_workers_and_nested_sessions_write_nothing(self) -> None:
+        os.environ[plugin.XDIST_WORKER_ENV] = "gw0"
+        self.session(options(cov_source=[True]), own=FakeCoverage()).assert_not_called()
+        del os.environ[plugin.XDIST_WORKER_ENV]
+        os.environ[plugin.OWNER_ENV] = str(os.getpid() + 1)
+        self.session(options(), own=FakeCoverage()).assert_not_called()
+        self.assertEqual([], self.reports())
+
+    def test_without_the_export_directory_nothing_is_measured(self) -> None:
+        del os.environ[plugin.COVERAGE_ENV]
+        self.session(options(), own=FakeCoverage()).assert_not_called()
+        self.assertIsNone(plugin._COVERAGE)
+        self.assertFalse(self.directory.exists())
+
+    def test_an_export_error_never_fails_the_session_or_leaves_a_partial_report(
+        self,
+    ) -> None:
+        own = FakeCoverage(fail=True)
+        self.session(options(), own=own)  # no exception
+        self.assertEqual([], self.reports())
+        self.assertIn("stop", own.calls)
+
+    def test_no_coverage_module_or_no_pytest_cov_data_writes_nothing(self) -> None:
+        self.session(options(), own=None)
+        self.session(options(cov_source=[True]), cov_plugin=None)
+        self.session(
+            options(cov_source=[True]),
+            cov_plugin=types.SimpleNamespace(cov_controller=None),
+        )
+        self.assertEqual([], self.reports())
+
+    def test_the_export_runs_once_per_session(self) -> None:
+        own = FakeCoverage()
+        self.session(options(), own=own)
+        plugin.pytest_sessionfinish(exitstatus=0)  # a second call is a no-op
+        self.assertEqual(1, len(self.reports()))
+
+
+# Exception (95-test-fix-policy): skipped only where coverage.py is absent.
+# Condition: a developer interpreter without coverage.py; Core's unit job
+# installs it (requirements-coverage.txt), so CI runs this test. The contract
+# itself runs everywhere through CoverageExportPluginTests above.
+@unittest.skipUnless(HAS_COVERAGE, "coverage.py is not installed in this interpreter")
+class RealCoverageExportTests(unittest.TestCase):
+    SCRIPT = textwrap.dedent(
+        """
+        import importlib.util
+        import sys
+        import types
+
+        spec = importlib.util.spec_from_file_location("l9_plugin", sys.argv[1])
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        namespace = types.SimpleNamespace(cov_source=None, no_cov=False, dist="no",
+                                          numprocesses=None)
+        plugin.pytest_load_initial_conftests(
+            early_config=types.SimpleNamespace(known_args_namespace=namespace),
+            parser=None, args=[])
+        import measured
+        measured.covered()
+        plugin.pytest_sessionfinish(exitstatus=0)
+        """
+    )
+
+    def test_real_coverage_writes_cobertura_and_ignores_fail_under(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / "measured.py").write_text(
+                "def covered():\n    return 1\n\n\ndef missed():\n    return 2\n",
+                encoding="utf-8",
+            )
+            # The repository's own threshold: a run that never asked for coverage
+            # must not fail on it.
+            (workspace / "pyproject.toml").write_text(
+                '[tool.coverage.run]\nsource = ["measured"]\n\n'
+                "[tool.coverage.report]\nfail_under = 100\n",
+                encoding="utf-8",
+            )
+            (workspace / "drive.py").write_text(self.SCRIPT, encoding="utf-8")
+            export = workspace / "export"
+            env = {
+                **os.environ,
+                plugin.COVERAGE_ENV: str(export),
+                "PYTHONPATH": str(workspace),
+            }
+            for name in (
+                plugin.OWNER_ENV,
+                plugin.XDIST_WORKER_ENV,
+                "COVERAGE_PROCESS_START",
+            ):
+                env.pop(name, None)
+            result = subprocess.run(
+                [sys.executable, "drive.py", str(PLUGIN)],
+                cwd=workspace,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            [report] = sorted(export.glob("coverage-*.xml"))
+            text = report.read_text(encoding="utf-8")
+            self.assertIn("<coverage ", text)
+            self.assertIn('filename="measured.py"', text)
+            self.assertFalse((workspace / ".coverage").exists(), "no data file")
+
+
+HAS_PYTEST_COV = HAS_PYTEST and importlib.util.find_spec("pytest_cov") is not None
+
+
+# Exception (95-test-fix-policy), as for RealPytestTests: skipped only where
+# pytest and pytest-cov are not installed (Core's CI interpreter has neither;
+# adding them is outside this lane). The contract runs everywhere through
+# CoverageExportPluginTests; this proves it end to end through run.py's own
+# phase runner wherever the consumer's tools exist. Removal trigger: pytest and
+# pytest-cov in Core's CI lock.
+@unittest.skipUnless(HAS_PYTEST_COV, "pytest or pytest-cov is not installed")
+class RealPytestCoverageExportTests(ReportedPhaseCase):
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ.pop("PYTEST_ADDOPTS", None)
+        os.environ.pop(runner.COVERAGE_ENV, None)
+        (self.workspace / "app").mkdir()
+        (self.workspace / "app" / "__init__.py").write_text(
+            "def covered():\n    return 1\n\n\ndef missed():\n    return 2\n",
+            encoding="utf-8",
+        )
+        (self.workspace / "test_app.py").write_text(
+            "from app import covered\n\n\ndef test_covered():\n    assert covered() == 1\n",
+            encoding="utf-8",
+        )
+        # The repository's threshold, which pytest-cov applies to a --cov run.
+        (self.workspace / "pyproject.toml").write_text(
+            '[tool.coverage.run]\nsource = ["app"]\n\n'
+            "[tool.coverage.report]\nfail_under = 90\n",
+            encoding="utf-8",
+        )
+        (self.workspace / "Makefile").write_text(
+            "repo-test-deep:\n\tpytest --cov=app\n", encoding="utf-8"
+        )
+        self.export = self.runner_temp / runner.COVERAGE_DIR
+
+    def exported(self) -> list[str]:
+        return [
+            path.read_text(encoding="utf-8")
+            for path in sorted(self.export.glob("coverage-*.xml"))
+        ]
+
+    def pytest(self, *args: str) -> list[str]:
+        return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args]
+
+    def test_a_run_without_cov_exports_and_is_not_held_to_fail_under(self) -> None:
+        record, error = self.run_phase(self.pytest())
+        self.assertIsNone(error, "the export added no threshold to the run")
+        [report] = self.exported()
+        self.assertIn('filename="__init__.py"', report)
+        self.assertIn('line-rate="0.75"', report)  # 3 of 4 statements
+        self.assertFalse((self.workspace / ".coverage").exists(), "no data file")
+        self.assertEqual("pass", record["phase_status"])
+
+    def test_a_cov_run_exports_pytest_covs_data_and_keeps_its_threshold(self) -> None:
+        _record, error = self.run_phase(self.pytest("--cov=app"))
+        # The repository's own fail_under=90 still fails its own --cov run.
+        self.assertIsInstance(error, runner.PhaseError)
+        [report] = self.exported()
+        self.assertIn('line-rate="0.75"', report)
+
+    def test_a_no_cov_run_exports_nothing(self) -> None:
+        _record, error = self.run_phase(self.pytest("--cov=app", "--no-cov"))
+        self.assertIsNone(error)
+        self.assertEqual([], self.exported())
+
+
+class CoverageEnvironmentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.temp = Path(directory.name)
+        self.workspace = self.temp / "consumer"
+        self.workspace.mkdir()
+        self.runner_temp = self.temp / "runner"
+        self.runner_temp.mkdir()
+        self.seen = self.temp / "seen.json"
+        self.probe = self.temp / "probe.py"
+        self.probe.write_text(
+            "import json, os, sys\n"
+            "with open(sys.argv[1], 'a', encoding='utf-8') as stream:\n"
+            "    stream.write(json.dumps(os.environ.get('L9_ANALYZE_COVERAGE')) + '\\n')\n",
+            encoding="utf-8",
+        )
+        environ = {
+            "RUNNER_TEMP": str(self.runner_temp),
+            "GITHUB_STEP_SUMMARY": str(self.temp / "summary.md"),
+        }
+        patcher = unittest.mock.patch.dict(os.environ, environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in (runner.COVERAGE_ENV, runner.REPORT_ENV, "PYTEST_PLUGINS",
+                     "GITHUB_EVENT_NAME"):  # fmt: skip
+            os.environ.pop(name, None)
+        self.export = self.runner_temp / runner.COVERAGE_DIR
+
+    def use_pytest_cov(self) -> None:
+        (self.workspace / "Makefile").write_text(
+            "repo-test:\n\tpytest --cov=app tests/\n", encoding="utf-8"
+        )
+
+    def run_test_phase(self) -> list[object]:
+        record: dict[str, object] = {"action": "full", "scope_mode": "off"}
+        argv = [sys.executable, str(self.probe), str(self.seen)]
+        runner.run_reported_test_phase(
+            "test", argv, self.workspace, None, ("full", ""), record
+        )
+        return [json.loads(line) for line in self.seen.read_text().splitlines()]
+
+    def test_the_final_test_phase_of_a_pytest_cov_repository_exports(self) -> None:
+        self.use_pytest_cov()
+        self.assertEqual([str(self.export)], self.run_test_phase())
+        self.assertNotIn(runner.COVERAGE_ENV, os.environ, "restored after the phase")
+        self.assertIn(
+            "analyze coverage: Cobertura XML", (self.temp / "summary.md").read_text()
+        )
+
+    def test_a_repository_without_pytest_cov_exports_nothing(self) -> None:
+        self.assertEqual([None], self.run_test_phase())
+        # Its run and its job summary are exactly as before.
+        summary = self.temp / "summary.md"
+        text = summary.read_text() if summary.exists() else ""
+        self.assertNotIn("analyze coverage", text)
+
+    def test_outside_a_runner_nothing_is_exported(self) -> None:
+        self.use_pytest_cov()
+        del os.environ["RUNNER_TEMP"]
+        self.assertEqual([None], self.run_test_phase())
+        self.assertIsNone(runner.analyze_coverage_dir())
+
+    def test_each_verification_starts_without_a_previous_export(self) -> None:
+        self.export.mkdir()
+        stale = self.export / "coverage-1-aaaaaaaaaaaa.xml"
+        stale.write_text(COBERTURA, encoding="utf-8")
+        keep = self.export / "README"
+        keep.write_text("not a report", encoding="utf-8")
+        runner.reset_analyze_report()
+        self.assertFalse(stale.exists())
+        self.assertTrue(keep.exists())
+
+    def test_only_the_final_test_phase_sees_the_export_never_a_callers_value(
+        self,
+    ) -> None:
+        self.use_pytest_cov()
+        os.environ[runner.COVERAGE_ENV] = "/caller/chosen"
+        seen: dict[str, object] = {}
+
+        def run_phase(phase, argv, workspace, budget=None):
+            seen[phase] = os.environ.get(runner.COVERAGE_ENV)
+
+        with (
+            unittest.mock.patch.object(
+                runner, "materialize_inherited", return_value=None
+            ),
+            unittest.mock.patch.object(
+                runner, "v2_run_phases", return_value=("setup", "test")
+            ),
+            unittest.mock.patch.object(runner, "run_phase", run_phase),
+        ):
+            runner.run_v2(self.workspace)
+        self.assertEqual({"setup": None, "test": str(self.export)}, seen)

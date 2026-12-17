@@ -1070,6 +1070,14 @@ REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
 REPORT_PLUGIN_PTH = "l9-analyze-report.pth"
 REPORT_ENV = "L9_ANALYZE_REPORT"
 PLUGINS_ENV = "PYTEST_PLUGINS"
+# CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the final test
+# phase of a repository that uses pytest-cov writes Cobertura XML from that same
+# run into this RUNNER_TEMP directory, through the report plugin above. org-ci.yml
+# uploads it as `l9-core-coverage-<run_id>-<run_attempt>-<matrix_id>`, and the
+# consumer's Sonar step (.github/actions/run-sonar, input `coverage-artifact`)
+# imports it. There is no second test run, and no option or threshold changes.
+COVERAGE_DIR = "l9-analyze-coverage"
+COVERAGE_ENV = "L9_ANALYZE_COVERAGE"
 _REPORT_PLUGIN_UNLOADABLE = re.compile(
     rf"Error importing plugin \"{REPORT_PLUGIN}\"|No module named '{REPORT_PLUGIN}'"
 )
@@ -1091,9 +1099,49 @@ def analyze_report_dir() -> Path | None:
     return Path(temp, ANALYZE_REPORT_DIR) if temp else None
 
 
+def analyze_coverage_dir() -> Path | None:
+    """The coverage export directory in ``RUNNER_TEMP``, or ``None`` outside a runner."""
+
+    temp = os.environ.get("RUNNER_TEMP", "").strip()
+    return Path(temp, COVERAGE_DIR) if temp else None
+
+
+def exports_coverage(workspace: Path) -> bool:
+    """True when the repository uses pytest-cov, read statically as the
+    pull-request scope reads it (``tools/pr_test_scope.py`` ``uses_pytest_cov``).
+    The repository already installs coverage.py, so the export adds no tool."""
+
+    try:
+        from pr_test_scope import uses_pytest_cov
+    except ImportError:
+        return False
+    return uses_pytest_cov(workspace)
+
+
+@contextlib.contextmanager
+def _coverage_environment(workspace: Path) -> Iterator[bool]:
+    """The final test phase's environment with the coverage export, when it applies."""
+
+    directory = analyze_coverage_dir()
+    if directory is None or not exports_coverage(workspace):
+        # Silent: a repository without pytest-cov runs and reports exactly as before.
+        yield False
+        return
+    _summary(
+        f"analyze coverage: Cobertura XML from the test phase into {COVERAGE_DIR}/"
+    )
+    with _phase_environment(COVERAGE_ENV, str(directory)):
+        yield True
+
+
 def reset_analyze_report() -> None:
     """Start each verification with an empty report directory."""
 
+    coverage = analyze_coverage_dir()
+    if coverage is not None:
+        with contextlib.suppress(OSError):
+            for entry in coverage.glob("coverage-*.xml"):
+                entry.unlink()
     directory = analyze_report_dir()
     if directory is None:
         return
@@ -1294,7 +1342,8 @@ def run_reported_test_phase(
         )
 
     try:
-        run_reported_phase(phase, run, record, workspace)
+        with _coverage_environment(workspace):
+            run_reported_phase(phase, run, record, workspace)
         if scope[0] == "none" and record.get("phase_status") == "pass":
             # A skipped phase did not run. It stays not_run and is never pass.
             record["phase_status"] = "not_run"
@@ -1814,6 +1863,8 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     # Core owns L9_CORE_TEST_SCOPE: no phase inherits it from the caller's
     # environment; only _run_full_phase sets it, for one run.
     os.environ.pop(CORE_TEST_SCOPE_ENV, None)
+    # Core owns L9_ANALYZE_COVERAGE too: only the final test phase sets it.
+    os.environ.pop(COVERAGE_ENV, None)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name)
