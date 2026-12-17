@@ -79,6 +79,7 @@ _BINDING_KEYS = {
     "env",
     "form",
     "call",
+    "evidence",
 }
 _POLICY_KEYS = {"auto_pr", "auto_merge", "requires_proof"}
 
@@ -128,6 +129,35 @@ class Field:
     """
 
     paths: tuple[str, ...]
+    template: str | None = None
+
+
+#: Where a ``release_evidence`` value is read (``evidence.py``). Every source
+#: is a fact the producer's release itself publishes; a value no source can
+#: establish blocks the proposal, it is never guessed.
+#:
+#: * ``file.name`` / ``file.digest`` — the one published file ``match`` selects
+#:   (default: the binding's ``artifact``) from the release's ``SHA256SUMS`` or
+#:   ``l9-release.json`` ``files``, which must also be a release asset whose
+#:   GitHub digest, when GitHub reports one, is the same.
+#: * ``tag.object`` — the annotated tag object the release tag names.
+#: * ``run.id`` — the one successful run of the producer's ``workflow`` at the
+#:   release commit.
+#: * ``template`` — a string framing release facts (tag, commit, object,
+#:   version, channel); it must name at least one.
+EVIDENCE_SOURCES = ("file.name", "file.digest", "tag.object", "run.id", "template")
+_EVIDENCE_KEYS = {"source", "match", "workflow", "template"}
+_TEMPLATE_TOKENS = {"tag", "commit", "object", "version", "channel"}
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """One derived ``release_evidence`` value: where it is written, where read."""
+
+    path: str
+    source: str
+    match: str | None = None
+    workflow: str | None = None
     template: str | None = None
 
 
@@ -207,6 +237,8 @@ class Binding:
     form: str | None = None
     #: workflow-ref only: the reusable-workflow call and its paired input.
     call: Call | None = None
+    #: contract only: release evidence derived beside the pin (``evidence.py``).
+    evidence: tuple[Evidence, ...] = ()
 
     @property
     def producer_url(self) -> str:
@@ -283,6 +315,63 @@ def _fields(raw: object, where: str) -> dict[str, Field]:
                 raise _fail(at, "template names no known token")
         parsed[name] = Field(paths=paths, template=template)
     return parsed
+
+
+def _evidence(raw: object, where: str) -> tuple[Evidence, ...]:
+    """``{dotted path: {source, match?, workflow?, template?}}``, in order."""
+    if not isinstance(raw, dict) or not raw:
+        raise _fail(where, "must be a non-empty mapping of dotted path to source")
+    parsed: list[Evidence] = []
+    for path, value in raw.items():
+        at = f"{where}.{path}"
+        if not isinstance(path, str) or not _DOTTED.match(path):
+            raise _fail(at, "is not a dotted path")
+        if not isinstance(value, dict):
+            raise _fail(at, "must be a mapping with source (or template)")
+        extra = sorted(set(value) - _EVIDENCE_KEYS)
+        if extra:
+            raise _fail(at, f"names unknown key(s) {extra}")
+        template = value.get("template")
+        source = value.get("source", "template" if template is not None else None)
+        source = _string(source, f"{at}.source")
+        if source not in EVIDENCE_SOURCES:
+            raise _fail(f"{at}.source", f"must be one of {list(EVIDENCE_SOURCES)}")
+        match = _string(value["match"], f"{at}.match") if "match" in value else None
+        workflow = (
+            _string(value["workflow"], f"{at}.workflow")
+            if "workflow" in value
+            else None
+        )
+        if match is not None and not source.startswith("file."):
+            raise _fail(f"{at}.match", "only a file.name or file.digest source matches")
+        if (workflow is None) != (source != "run.id"):
+            raise _fail(at, "a run.id source, and only it, names a workflow")
+        if workflow is not None and not _WORKFLOW_FILE.match(workflow):
+            raise _fail(f"{at}.workflow", "must be a .github/workflows/*.yml path")
+        if (template is None) != (source != "template"):
+            raise _fail(at, "a template source, and only it, names a template")
+        if template is not None:
+            template = _string(template, f"{at}.template")
+            tokens = set(re.findall(r"\{([a-z_]+)\}", template))
+            if tokens - _TEMPLATE_TOKENS:
+                raise _fail(
+                    f"{at}.template",
+                    f"names unknown token(s) {sorted(tokens - _TEMPLATE_TOKENS)}",
+                )
+            if not tokens:
+                # A constant is a consumer's statement, not release evidence:
+                # nothing would move it when the release does.
+                raise _fail(f"{at}.template", "names no release token")
+        parsed.append(
+            Evidence(
+                path=path,
+                source=source,
+                match=match,
+                workflow=workflow,
+                template=template,
+            )
+        )
+    return tuple(parsed)
 
 
 def _paths(raw: object, where: str) -> tuple[str, ...]:
@@ -425,6 +514,9 @@ def _binding(raw: object, position: int) -> Binding:
         env=_env_targets(raw["env"], f"{where}.env") if "env" in raw else (),
         form=_form(raw["form"], f"{where}.form") if "form" in raw else None,
         call=_call(raw["call"], f"{where}.call") if "call" in raw else None,
+        evidence=_evidence(raw["evidence"], f"{where}.evidence")
+        if "evidence" in raw
+        else (),
     )
     _check_class(binding, where)
     return binding
@@ -613,7 +705,31 @@ def _check_core_ref(binding: Binding, where: str) -> None:
         )
 
 
+def _check_evidence(binding: Binding, where: str) -> None:
+    if not binding.evidence:
+        return
+    if binding.klass != "contract":
+        raise _fail(where, "evidence is a key of a contract binding only")
+    pinned = {path for entry in binding.fields.values() for path in entry.paths}
+    for item in binding.evidence:
+        if item.path in pinned:
+            raise _fail(
+                f"{where}.evidence.{item.path}",
+                "is already written by a field; one path has one source",
+            )
+        if (
+            item.source.startswith("file.")
+            and item.match is None
+            and not binding.artifact
+        ):
+            raise _fail(
+                f"{where}.evidence.{item.path}",
+                "a file source needs match, or the binding's artifact",
+            )
+
+
 def _check_class(binding: Binding, where: str) -> None:
+    _check_evidence(binding, where)
     source = binding.version_source
     if binding.klass != WORKFLOW_ENV and (binding.env or binding.form is not None):
         raise _fail(where, "env and form are keys of a workflow-env binding only")

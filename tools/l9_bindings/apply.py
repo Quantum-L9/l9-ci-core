@@ -247,9 +247,18 @@ def render(template: str, values: dict[str, str]) -> str:
 
 
 def rewrite(
-    workspace: pathlib.Path, binding: Binding, values: dict[str, str]
+    workspace: pathlib.Path,
+    binding: Binding,
+    values: dict[str, str],
+    evidence: dict[str, str | int] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Apply the declared fields; return ``(before, after)`` for the PR body."""
+    """Apply the declared fields and evidence; return ``(before, after)``.
+
+    ``evidence`` is the binding's derived release evidence by destination
+    path (``evidence.derive``). A binding that declares evidence must receive
+    every value of it: a partial set would leave the document describing two
+    releases, so it is refused before anything is written.
+    """
     if binding.file is None:
         raise ApplyError(f"binding {binding.id} names no file")
     path = workspace / binding.file
@@ -278,6 +287,23 @@ def rewrite(
             if set_dotted(document, destination, value):
                 changes[destination] = value
         after[name] = value
+    declared = [item.path for item in binding.evidence]
+    missing = sorted(set(declared) - set(evidence or {}))
+    if missing:
+        raise ApplyError(
+            f"binding {binding.id} declares evidence {missing} but no value was "
+            "derived for it"
+        )
+    for destination in declared:
+        derived = (evidence or {})[destination]
+        try:
+            previous_value: object = get_dotted(document, destination)
+        except ApplyError:
+            previous_value = "<absent>"
+        if set_dotted(document, destination, derived):
+            changes[destination] = derived
+        before[destination] = str(previous_value)
+        after[destination] = str(derived)
     if changes:
         text = path.read_text(encoding="utf-8")
         path.write_text(splice(text, changes, document), encoding="utf-8")
