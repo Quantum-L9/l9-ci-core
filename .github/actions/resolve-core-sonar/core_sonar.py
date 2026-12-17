@@ -40,8 +40,16 @@ QUALITY_GATES = ("advisory", "blocking")
 DEPENDABOT = "dependabot[bot]"
 SCANNED_EVENTS = ("pull_request", "merge_group", "push")
 _KEYS = {"schema", "host_url", "organization", "project_key", "quality_gate"}
-_HOST = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?")
+_HOST = re.compile(r"https://[A-Za-z0-9.-]+(?::\d{1,5})?/?")
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,399}")
+#: The default-branch ref the caller fetched: a branch or remote-tracking ref,
+#: never an option, a revision expression or a path outside refs/.
+_DEFAULT_REF = re.compile(
+    r"refs/(?:heads|remotes/origin)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*"
+)
+#: A properties key ends at the first separator: whitespace, ``=`` or ``:``.
+_PROPERTY_KEY = re.compile(r"[^\s=:]+")
+SETTINGS_DIRNAME = "l9-core-sonar"
 #: Properties Core owns or never forwards: the scanner's destination, its
 #: credentials, and anything that reroutes its traffic.
 _STRIPPED = re.compile(
@@ -121,8 +129,8 @@ def base_properties(text: str) -> str:
     for line in text.splitlines():
         stripped = line.strip()
         if stripped and not stripped.startswith(("#", "!")):
-            key = re.split(r"\s*[=:]\s*|\s+", stripped, maxsplit=1)[0]
-            if _STRIPPED.fullmatch(key):
+            match = _PROPERTY_KEY.match(stripped)
+            if match is not None and _STRIPPED.fullmatch(match.group(0)):
                 continue
         kept.append(line)
     return "\n".join(kept) + "\n"
@@ -133,9 +141,27 @@ def coverage_artifact(run_id: str, run_attempt: str, matrix_id: str) -> str:
     return f"l9-core-coverage-{run_id}-{run_attempt}-{matrix_id}"
 
 
+def default_ref(value: str) -> str:
+    """The caller's default-branch ref, refused unless it is a plain branch ref."""
+    if not _DEFAULT_REF.fullmatch(value) or ".." in value or value.endswith(".lock"):
+        raise ConfigError(
+            f"default ref {value!r} is not refs/heads/<b> or refs/remotes/origin/<b>"
+        )
+    return value
+
+
 def _show(workspace: Path, ref: str, path: str) -> str | None:
+    # The ref is validated by default_ref() and the path is one of this
+    # module's constants; --end-of-options keeps either from reading as a flag.
     completed = subprocess.run(
-        ["git", "-C", str(workspace), "show", f"{ref}:{path}"],
+        [
+            "git",
+            "-C",
+            str(workspace),
+            "show",
+            "--end-of-options",
+            f"{default_ref(ref)}:{path}",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -199,9 +225,14 @@ def resolve(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path, default=Path("."))
-    parser.add_argument("--default-ref", required=True)
-    parser.add_argument("--settings-dir", type=Path, required=True)
+    parser.add_argument("--default-ref", required=True, type=default_ref)
     arguments = parser.parse_args(argv)
+    # The settings file is written only under the runner's own temporary
+    # directory; no argument names a path to write.
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if not runner_temp:
+        parser.error("RUNNER_TEMP is not set")
+    settings_dir = Path(runner_temp).resolve() / SETTINGS_DIRNAME
     event_path = os.environ.get("GITHUB_EVENT_PATH", "")
     payload = (
         json.loads(Path(event_path).read_text(encoding="utf-8")) if event_path else {}
@@ -213,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         payload=payload,
         actor=os.environ.get("GITHUB_ACTOR", ""),
         repository=os.environ.get("GITHUB_REPOSITORY", ""),
-        settings_dir=arguments.settings_dir,
+        settings_dir=settings_dir,
     )
     print(
         f"Core Sonar: {'scan' if outputs['enabled'] == 'true' else 'no scan'} ({outputs['reason']})"

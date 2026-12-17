@@ -32,7 +32,8 @@ ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 _spec = importlib.util.spec_from_file_location(
     "core_sonar", ACTION_DIR / "core_sonar.py"
 )
-assert _spec is not None and _spec.loader is not None
+assert _spec is not None
+assert _spec.loader is not None
 core_sonar = importlib.util.module_from_spec(_spec)
 # A dataclass resolves its module through sys.modules while the class is built.
 sys.modules["core_sonar"] = core_sonar
@@ -178,6 +179,8 @@ class BasePropertiesTests(unittest.TestCase):
                 "sonar.scanner.proxyHost=evil.example",
                 "SONAR.HOST.URL=https://evil.example",
                 "http.proxyHost=evil.example",
+                "sonar.host.url    https://evil.example",
+                "  sonar.host.url:https://evil.example",
                 "sonar.exclusions=**/fixtures/**",
             ]
         )
@@ -317,25 +320,96 @@ class ResolveFromTheDefaultBranchTests(unittest.TestCase):
             "GITHUB_ACTOR": "octocat",
             "GITHUB_REPOSITORY": REPOSITORY,
             "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(self.root / "runner-temp"),
         }
         with mock.patch.dict(os.environ, environment):
             self.assertEqual(
                 0,
                 core_sonar.main(
-                    [
-                        "--workspace",
-                        str(self.repo),
-                        "--default-ref",
-                        "refs/heads/main",
-                        "--settings-dir",
-                        str(self.root / "settings"),
-                    ]
+                    ["--workspace", str(self.repo), "--default-ref", "refs/heads/main"]
                 ),
             )
         lines = output.read_text(encoding="utf-8").splitlines()
         self.assertEqual(7, len(lines))
         self.assertIn("enabled=false", lines)
         self.assertFalse(any(line.startswith("key=") for line in lines))
+
+    def test_main_writes_settings_only_under_runner_temp(self) -> None:
+        self._commit({".l9/core-sonar.json": json.dumps(CONFIG)})
+        event = self.root / "event.json"
+        event.write_text(json.dumps({}), encoding="utf-8")
+        output = self.root / "output"
+        runner_temp = self.root / "runner-temp"
+        environment = {
+            "GITHUB_EVENT_PATH": str(event),
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_ACTOR": "octocat",
+            "GITHUB_REPOSITORY": REPOSITORY,
+            "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(runner_temp),
+        }
+        with mock.patch.dict(os.environ, environment):
+            core_sonar.main(
+                ["--workspace", str(self.repo), "--default-ref", "refs/heads/main"]
+            )
+        settings = (
+            runner_temp.resolve()
+            / core_sonar.SETTINGS_DIRNAME
+            / "core-sonar.properties"
+        )
+        self.assertIn(
+            f"settings={settings}", output.read_text(encoding="utf-8").splitlines()
+        )
+        self.assertTrue(settings.is_file())
+
+    def test_main_refuses_to_run_without_runner_temp(self) -> None:
+        environment = {"GITHUB_EVENT_PATH": "", "RUNNER_TEMP": ""}
+        with mock.patch.dict(os.environ, environment), self.assertRaises(SystemExit):
+            core_sonar.main(
+                ["--workspace", str(self.repo), "--default-ref", "refs/heads/main"]
+            )
+
+
+class DefaultRefTests(unittest.TestCase):
+    def test_branch_and_remote_tracking_refs_are_accepted(self) -> None:
+        for ref in (
+            "refs/heads/main",
+            "refs/remotes/origin/main",
+            "refs/heads/release/v2.x",
+        ):
+            with self.subTest(ref):
+                self.assertEqual(ref, core_sonar.default_ref(ref))
+
+    def test_options_expressions_and_paths_are_refused(self) -> None:
+        for ref in (
+            "--output=/tmp/x",
+            "-p",
+            "main",
+            "HEAD",
+            "refs/heads/main~1",
+            "refs/heads/main:secret",
+            "refs/heads/../../etc",
+            "refs/heads/main.lock",
+            "refs/tags/v1",
+            "refs/remotes/upstream/main",
+            "",
+        ):
+            with self.subTest(ref), self.assertRaises(core_sonar.ConfigError):
+                core_sonar.default_ref(ref)
+
+    def test_resolve_refuses_an_invalid_ref_before_running_git(self) -> None:
+        with mock.patch.object(core_sonar.subprocess, "run") as run:
+            with self.assertRaises(core_sonar.ConfigError):
+                core_sonar.resolve(
+                    workspace=Path("."),
+                    default_ref="--upload-pack=evil",
+                    event_name="push",
+                    payload={},
+                    actor="octocat",
+                    repository=REPOSITORY,
+                    settings_dir=Path("unused"),
+                )
+        run.assert_not_called()
 
 
 class ActionContractTests(unittest.TestCase):

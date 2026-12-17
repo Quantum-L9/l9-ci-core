@@ -53,5 +53,4 @@ runs:
         set -euo pipefail
         python3 -I "${GITHUB_ACTION_PATH}/core_sonar.py" \
           --workspace "${WORKSPACE}" \
-          --default-ref "${DEFAULT_REF}" \
-          --settings-dir "${RUNNER_TEMP}/l9-core-sonar"
+          --default-ref "${DEFAULT_REF}"
