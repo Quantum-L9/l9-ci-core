@@ -3165,4 +3165,3 @@ base.
 Tests: `tests/tools/test_receipt_reuse.py` (`BaseProofTests`),
 `tests/actions/test_repository_verification_reuse_delta.py`
 (`BaseProofRecordTests`).
-
