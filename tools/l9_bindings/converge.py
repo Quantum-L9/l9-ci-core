@@ -1600,6 +1600,248 @@ def _await_settle(
         )
 
 
+def _live_head(workspace: pathlib.Path) -> str | None:
+    """The commit ``origin``'s default branch names now; None when unreadable."""
+    try:
+        listing = _git(
+            workspace, "ls-remote", "--heads", "origin", f"refs/heads/{_BASE}"
+        )
+    except writer.ApplyError:
+        return None
+    for line in listing.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref == f"refs/heads/{_BASE}" and sha:
+            return sha
+    return None
+
+
+def _blob(workspace: pathlib.Path, revision: str, path: str) -> bytes:
+    """The exact bytes ``path`` holds at ``revision`` (binary-safe)."""
+    result = subprocess.run(
+        ["git", "show", f"{revision}:{path}"],
+        cwd=workspace,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise writer.ApplyError(
+            f"git show {revision}:{path} failed: "
+            f"{result.stderr.decode('utf-8', 'replace').strip()[:400]}"
+        )
+    return result.stdout
+
+
+def _tree_entry(workspace: pathlib.Path, revision: str, path: str) -> tuple[str, str]:
+    """``(mode, object)`` of ``path`` at ``revision``; refuses anything not a file."""
+    listing = _git(workspace, "ls-tree", revision, "--", path)
+    meta, _, name = listing.partition("\t")
+    parts = meta.split()
+    if name != path or len(parts) != 3 or parts[1] != "blob":
+        raise writer.ApplyError(
+            f"{path} at {revision[:12]} is not a single file ({listing!r}); a "
+            "direct delivery writes files only"
+        )
+    return parts[0], parts[2]
+
+
+def _api_commit(
+    repository: str,
+    token: str,
+    workspace: pathlib.Path,
+    base: str,
+    message: str,
+) -> str:
+    """Create on GitHub, by the Git Data API, the commit local ``HEAD`` holds.
+
+    ``HEAD`` is the engine's one local commit on ``base``. Each changed file is
+    uploaded as a blob, a tree is built on ``base``'s tree, and a commit with
+    the single parent ``base`` is created. Each object GitHub returns must be
+    the object git computed locally (the same blob, the same tree), so what
+    lands is byte-exact what the rewrite wrote; anything else refuses.
+    """
+    status = _git(workspace, "diff", "--no-renames", "--name-status", base, "HEAD")
+    entries: list[dict[str, object]] = []
+    for line in status.splitlines():
+        change, _, path = line.partition("\t")
+        if not path or path.startswith('"'):
+            raise writer.ApplyError(
+                f"cannot deliver {line!r} directly: an unusual path is never guessed"
+            )
+        if change == "D":
+            mode, _ = _tree_entry(workspace, base, path)
+            entries.append({"path": path, "mode": mode, "type": "blob", "sha": None})
+            continue
+        if change not in {"A", "M", "T"}:
+            raise writer.ApplyError(f"cannot deliver change {change!r} on {path}")
+        mode, local = _tree_entry(workspace, "HEAD", path)
+        content = base64.b64encode(_blob(workspace, "HEAD", path)).decode("ascii")
+        _, blob = _request(
+            "POST",
+            f"{API}/repos/{repository}/git/blobs",
+            token,
+            {"content": content, "encoding": "base64"},
+        )
+        if blob.get("sha") != local:
+            raise writer.ApplyError(
+                f"GitHub stored {path} as {blob.get('sha')}, not the local "
+                f"blob {local}; nothing delivered"
+            )
+        entries.append({"path": path, "mode": mode, "type": "blob", "sha": local})
+    if not entries:
+        raise writer.ApplyError("the local commit changes nothing; nothing delivered")
+    base_tree = _git(workspace, "rev-parse", f"{base}^{{tree}}")
+    want_tree = _git(workspace, "rev-parse", "HEAD^{tree}")
+    _, tree = _request(
+        "POST",
+        f"{API}/repos/{repository}/git/trees",
+        token,
+        {"base_tree": base_tree, "tree": entries},
+    )
+    if tree.get("sha") != want_tree:
+        raise writer.ApplyError(
+            f"GitHub built tree {tree.get('sha')}, not the local tree "
+            f"{want_tree}; nothing delivered"
+        )
+    _, commit = _request(
+        "POST",
+        f"{API}/repos/{repository}/git/commits",
+        token,
+        {"message": message, "tree": want_tree, "parents": [base]},
+    )
+    sha = commit.get("sha")
+    if not isinstance(sha, str) or not sha:
+        raise writer.ApplyError(f"GitHub returned no commit for {repository}")
+    return sha
+
+
+def _advance(repository: str, token: str, sha: str) -> str | None:
+    """Move the default branch to ``sha``, never forced; None when it moved.
+
+    ``force: false`` makes GitHub refuse anything that is not a fast-forward,
+    so the branch moves only if it still names ``sha``'s parent. A refusal
+    (HTTP 409 or 422) is returned as its message for the caller to judge; any
+    other failure raises.
+    """
+    try:
+        _request(
+            "PATCH",
+            f"{API}/repos/{repository}/git/refs/heads/{_BASE}",
+            token,
+            {"sha": sha, "force": False},
+        )
+    except writer.ApplyError as error:
+        text = str(error)
+        if "HTTP 409" in text or "HTTP 422" in text:
+            return text
+        raise
+    return None
+
+
+def _deliver_direct(
+    workspace: pathlib.Path,
+    verdicts: list[Verdict],
+    position: int,
+    riders: list[int],
+    bindings: Bindings,
+    token: str,
+    producer_token: str | None,
+    base: str,
+    branch: str,
+) -> str:
+    """Deliver one binding (or group) as one commit on the default branch.
+
+    The plan is the one ``evaluate`` reached and ``_write_change`` writes; only
+    the delivery differs from a proposal: no branch is pushed and no pull
+    request is opened. When the default branch moved under the write, it is
+    read again, every member is evaluated again on it (a binding already
+    converged there stops), and the change is rewritten on it, at most
+    ``DIRECT_ATTEMPTS`` times. It is never forced. Returns the commit the
+    default branch names afterwards, for the next binding to start from.
+    """
+    positions = [position, *riders]
+    for attempt in range(1, DIRECT_ATTEMPTS + 1):
+        written = _write_change(
+            workspace, verdicts, position, riders, bindings, base, branch
+        )
+        if written is None:
+            _mirror(
+                verdicts,
+                positions,
+                BLOCKED,
+                "the refresh produced no change, so the lock still drifts",
+            )
+            return base
+        label, detail, _, _, _ = written
+        verdict = verdicts[position]
+        assert verdict.identity is not None
+        subject = f"chore(binding): {label} -> {verdict.identity.version} {SKIP_CI}"
+        _git(workspace, "add", "--all")
+        _git(workspace, *IDENTITY, "commit", "-m", subject, "-m", detail)
+        sha = _api_commit(
+            bindings.consumer, token, workspace, base, f"{subject}\n\n{detail}"
+        )
+        refused = _advance(bindings.consumer, token, sha)
+        if refused is None:
+            _git(workspace, "fetch", "--quiet", "--no-tags", "origin", _BASE)
+            _mirror(
+                verdicts,
+                positions,
+                DELIVERED,
+                f"committed {sha[:12]} to {_BASE} for {verdict.identity.version} "
+                f"(direct delivery, no pull request, {SKIP_CI}): {detail}",
+            )
+            return sha
+        live = _live_head(workspace)
+        if live is None or live == base:
+            # The branch did not move: GitHub refused the commit itself (a
+            # ruleset without the engine's bypass, for one). Report it as is.
+            _mirror(
+                verdicts,
+                positions,
+                BLOCKED,
+                f"{_BASE} refused the direct commit {sha[:12]} without moving: "
+                f"{refused}",
+            )
+            return base
+        # Re-read, re-plan: evaluate every member again on the live branch.
+        _git(workspace, "fetch", "--quiet", "--no-tags", "origin", live)
+        _git(workspace, "switch", "--discard-changes", "-C", branch, live)
+        _git(workspace, "clean", "-d", "--force", "--quiet")
+        for member in positions:
+            verdicts[member] = evaluate(
+                verdicts[member].binding,
+                workspace,
+                token,
+                consumer=bindings.consumer,
+                producer_token=producer_token,
+            )
+        base = live
+        lead = verdicts[position]
+        if lead.state != DRIFTED:
+            # Converged on the moved branch (or blocked there): its own
+            # verdict is the answer, and nothing is written.
+            return base
+        if any(verdicts[rider].state != DRIFTED for rider in riders):
+            _mirror(
+                verdicts,
+                positions,
+                BLOCKED,
+                f"{_BASE} moved to {live[:12]} and the core-ref group no longer "
+                "drifts together; the next run delivers it",
+            )
+            return base
+        if attempt == DIRECT_ATTEMPTS:
+            break
+    _mirror(
+        verdicts,
+        positions,
+        BLOCKED,
+        f"{_BASE} moved under each of {DIRECT_ATTEMPTS} direct deliveries; "
+        "nothing written, never forced; the next run delivers it",
+    )
+    return base
+
+
 def _write_change(
     workspace: pathlib.Path,
     verdicts: list[Verdict],
@@ -1757,8 +1999,15 @@ def converge(
     event: events.DeployedEvent | None = None,
     settle_wait: float = 0.0,
     producer_token: str | None = None,
+    delivery: dict[str, str] | None = None,
 ) -> list[Verdict]:
     """Act on every binding, or, given an event, on exactly the ones it selects.
+
+    ``delivery`` maps a binding class to ``direct`` or ``pull``
+    (``defaults.delivery``; the CLI passes the organization policy). Absent,
+    every class takes the pull path. A held repository always does. A direct
+    binding is delivered whatever its ``auto_pr``, ``auto_merge`` or
+    ``requires_proof`` say; an open proposal it already has is still settled.
 
     An ``l9.deployed.v1`` event narrows the run to the bindings whose
     deployed-readiness source follows the deployed producer, and each of them
@@ -1829,7 +2078,14 @@ def converge(
     groups = _core_ref_groups(verdicts)
     carried = {rider for riders in groups.values() for rider in riders}
     for position, verdict in enumerate(list(verdicts)):
-        if verdict.state != DRIFTED or not verdict.binding.policy.auto_pr:
+        if verdict.state != DRIFTED:
+            continue
+        direct = (
+            armed_here
+            and delivery is not None
+            and delivery.get(verdict.binding.klass) == DIRECT
+        )
+        if not direct and not verdict.binding.policy.auto_pr:
             continue
         if position in carried:
             # Proposed with its group's leading binding, below.
@@ -1913,7 +2169,14 @@ def converge(
                     continue
                 if start is None:
                     start = _start(workspace)
-                owned = _engine_owned(workspace, branch, tip, start.commit)
+                # A direct delivery writes no branch, so a leftover proposal
+                # branch with no open pull request is neither reused nor
+                # touched; only the pull path must own it first.
+                owned = (
+                    _OWNED_BEHIND
+                    if direct
+                    else _engine_owned(workspace, branch, tip, start.commit)
+                )
                 if owned is None:
                     _mirror(
                         verdicts,
@@ -1942,6 +2205,22 @@ def converge(
                     f"was written ({start.dirty}); a proposal carries only its "
                     "own change"
                 )
+            if direct:
+                # PIN-DIRECT: one commit on the default branch, no branch and
+                # no pull request; the next binding starts from where it landed.
+                landed = _deliver_direct(
+                    workspace,
+                    verdicts,
+                    position,
+                    riders,
+                    bindings,
+                    token,
+                    producer_token,
+                    start.commit,
+                    branch,
+                )
+                start = _Start(landed, start.dirty)
+                continue
             written = _write_change(
                 workspace, verdicts, position, riders, bindings, start.commit, branch
             )
@@ -2259,6 +2538,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             event=event,
             settle_wait=settle_wait,
             producer_token=producer_token,
+            # The organization's delivery policy, read from the engine's own
+            # checkout (.l9/binding-defaults.yaml `delivery`).
+            delivery=defaults.delivery(),
         )
     if event is not None and not verdicts and not arguments.json:
         print(
