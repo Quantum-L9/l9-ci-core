@@ -326,6 +326,93 @@ class RunSonarActionTests(unittest.TestCase):
         self.assertIn('report_dir=".l9-core-coverage"', coverage["run"])
         self.assertIn('--report-dir "${report_dir}"', coverage["run"])
 
+    def _coverage_step(self, workspace: Path, **inputs: str) -> Result:
+        """Run the real `coverage` step script, its inputs given as its env."""
+        (workspace / "coverage.xml").write_text(COBERTURA, encoding="utf-8")
+        output = workspace / "github-output"
+        env = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_ACTION_PATH": str(ACTION_DIR),
+            "GITHUB_OUTPUT": str(output),
+            "SONAR_TOKEN": "token",
+            "L9_SONAR_REPORTS": "coverage.xml",
+            "L9_SONAR_ARTIFACT": "",
+            "L9_SONAR_BASE_DIR": ".",
+            "L9_SONAR_QUALITY_GATE": "advisory",
+            "L9_SONAR_SETTINGS": inputs.get("settings", ""),
+            "L9_SONAR_ORGANIZATION": inputs.get("organization", ""),
+            "L9_SONAR_PROJECT_KEY": inputs.get("project_key", ""),
+            "L9_SONAR_HOST_URL": inputs.get("host", ""),
+        }
+        completed = subprocess.run(
+            ["bash", "-c", self.step("coverage")["run"]],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        written = output.read_text(encoding="utf-8") if output.exists() else ""
+        return Result(completed.returncode, written, completed.stderr)
+
+    def test_core_settings_become_scanner_arguments(self) -> None:
+        # CORE-SONAR: Core's default-branch settings replace the checkout's.
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            settings = workspace / "core-sonar.properties"
+            settings.write_text("sonar.sources=.\n", encoding="utf-8")
+            result = self._coverage_step(
+                workspace,
+                settings=str(settings),
+                organization="quantum-l9",
+                project_key="Quantum-L9_Cognitive.Engine.Graphs",
+                host="https://sonar.example.org/",
+            )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(
+            f"extra=-Dproject.settings={settings} -Dsonar.organization=quantum-l9"
+            " -Dsonar.projectKey=Quantum-L9_Cognitive.Engine.Graphs"
+            " -Dsonar.host.url=https://sonar.example.org\n",
+            result.stdout,
+        )
+
+    def test_sonarqube_cloud_is_never_passed_as_a_host(self) -> None:
+        # The scanner connects to SonarQube Cloud by default; SonarSource
+        # advises against setting sonar.host.url for it.
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._coverage_step(Path(directory), host="https://sonarcloud.io")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("extra=\n", result.stdout)
+
+    def test_no_core_settings_keep_the_existing_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._coverage_step(Path(directory))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("extra=\n", result.stdout)
+
+    def test_malformed_core_settings_fail_before_the_scan(self) -> None:
+        cases = {
+            "relative settings": {"settings": "core-sonar.properties"},
+            "missing settings": {"settings": "/nonexistent/core-sonar.properties"},
+            "settings with a space": {"settings": "/tmp/a -Dsonar.host.url=x"},
+            "key with an argument": {"project_key": "a -Dsonar.host.url=x"},
+            "organization with a space": {"organization": "a b"},
+            "plain http host": {"host": "http://sonar.example.org"},
+            "host with a path": {"host": "https://evil.example/x"},
+        }
+        for name, inputs in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                result = self._coverage_step(Path(directory), **inputs)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertNotIn("extra=", result.stdout)
+
+    def test_the_scan_receives_the_core_arguments(self) -> None:
+        scan = self.action["runs"]["steps"][2]
+        self.assertIn("${{ steps.coverage.outputs.extra }}", scan["with"]["args"])
+        for name in ("settings-file", "organization", "project-key", "host-url"):
+            with self.subTest(name):
+                self.assertEqual("", self.action["inputs"][name]["default"])
+
     def test_quality_gate_is_advisory_unless_the_caller_blocks(self) -> None:
         self.assertEqual("advisory", self.action["inputs"]["quality-gate"]["default"])
         run = self.step("coverage")["run"]
