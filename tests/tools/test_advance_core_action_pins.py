@@ -160,8 +160,10 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # ahead of it (3155); RECEIPT-REUSE (AGENTS.md §76) adds the head legs'
         # reuse step and key ahead of it (3214); CORE-COV adds the head legs'
         # coverage upload, and the render shares the steps the base leg now
-        # repeats as anchors, ahead of it (3240).
-        (PIN1_CANARY, 3240),
+        # repeats as anchors, ahead of it (3240); the CORE-COV §16 pin
+        # advance to 705ce837 re-renders the base pins leg's siblings ahead of
+        # it (3238).
+        (PIN1_CANARY, 3238),
     }
 )
 #: Test constants that held the default as a literal on main.
