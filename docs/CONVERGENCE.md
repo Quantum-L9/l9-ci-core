@@ -92,8 +92,16 @@ its pull request is still open (held for review, or waiting on a gate), the
 binding is `proposed` with "already proposes" and nothing is written: no
 commit, no push, no pull-request call; an auto-merging proposal is offered to
 the gate above, which merges it or says what it waits on. When the branch exists with no open
-pull request, the binding is `blocked` and names the branch; the engine never
-force-pushes, so it does not take that branch over.
+pull request, the engine reads its commits (`converge._engine_owned`). A
+branch holding nothing `main` lacks is fast-forwarded by the new proposal (a
+plain push). A branch holding exactly one commit that the engine made (author
+and committer `core <core@invalid>`, subject `chore(binding): `) is the
+engine's own: when that commit sits on the run's base with the same tree, the
+pull request is opened from it as pushed, writing nothing; otherwise it is
+replaced with `--force-with-lease` on the tip just read, so a branch that moved
+meanwhile refuses. Any other branch (a foreign or second commit, or one that
+cannot be read) is `blocked` and named: the engine never overwrites work it
+did not make.
 
 Before either check, the engine re-reads live `main`. When `origin`'s main has
 moved since the run checked out, the binding is evaluated again on live main
@@ -337,7 +345,22 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
   merge only when that workflow's newest run on the pull request's live head is
   completed and green (`converge._proof_refusal`). A run on another head, a red
   or pending run, or no run holds the merge. A workflow-ref binding declares
-  `proof` and `requires_proof` together or neither.
+  `proof` and `requires_proof` together or neither. Reading those runs is why
+  the consumer token carries `actions: read`.
+- **A producer read token, producers only.** The producer may be private
+  (l9-constellation-topology is), and the consumer token is scoped to the
+  consumer alone. So `binding-converge.yml` lists the producers of the
+  consumer's Core-admitted workflow-ref bindings (`l9-bindings producers`)
+  and mints a second App token with `permission-contents: read` and
+  `repositories:` exactly those producers. It reaches the engine as
+  `L9_PRODUCER_READ_TOKEN` (or `--producer-token`) and is used only for the
+  producer's `git ls-remote` and bare clone, through the credential helper's
+  environment, never a URL, argument or log line. The consumer token is
+  never offered to the producer. With no admitted workflow-ref binding no
+  producer token is minted; without one the producer is read anonymously,
+  which reaches a public producer and blocks on a private one. A failed mint
+  fails the job with the action's error. The repo-birth App installation must
+  cover each producer for the mint to succeed.
 
 **Admission scope (Master CTO, 2026-12-16).** `workflow-ref` follows a
 producer's `main` head for exactly one seeded entry: l9-meta-injector
