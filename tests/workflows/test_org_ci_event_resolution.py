@@ -568,7 +568,9 @@ class BindingProposalSkipTests(unittest.TestCase):
     def test_the_skip_is_job_level_so_it_claims_no_runner(self) -> None:
         for job in self.JOBS:
             with self.subTest(job=job):
-                self.assertIn("startsWith(github.head_ref, 'l9/binding/')", self.gate(job))
+                self.assertIn(
+                    "startsWith(github.head_ref, 'l9/binding/')", self.gate(job)
+                )
 
     def test_the_evaluator_refuses_an_unmodelled_factor(self) -> None:
         with self.assertRaises(AssertionError):
