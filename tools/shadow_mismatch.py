@@ -169,6 +169,7 @@ _COMPACT_KEYS = {
     "reasons": "s",
     "repository": "o",
     "fallback": "f",
+    "rules": "g",
 }
 _COMPACT_BY_KEY = {short: long for long, short in _COMPACT_KEYS.items()}
 
@@ -217,6 +218,16 @@ FALLBACK_REASONS = (
     ("head-unavailable", re.compile(r"^head [0-9a-f]{40} is not in this clone$")),
 )
 VERIFICATION_LINE = re.compile(r"repository verification: (?P<result>[A-Z_]+)")
+#: The rules digest the class step logs at the end of its outputs line
+#: (tools/pr_class.py ``rules_digest``); absent before DOC-CLASS.
+RULES_TOKEN = re.compile(r" rules=(?P<rules>[0-9a-f]{64})(?: |$)")
+#: org-ci "Enforce repository verification" under RECEIPT-REUSE (AGENTS.md
+#: §76): printed only when the reuse step proved a source run that passed this
+#: exact tree and verification was therefore skipped, never when it ran.
+REUSED_LINE = re.compile(
+    r"Repository verification: reused \(run (?P<source>\d+) passed this exact "
+    r"tree; receipt sha256:[0-9a-f]{64}\)"
+)
 #: The CodeQL job's verdict line (org-ci "Judge CodeQL results"), in each shape
 #: it has printed: "N new result(s)" before #422; "N result(s) on the changed
 #: lines" and "N result(s) at error / high" since; and the two that analysed
@@ -335,6 +346,9 @@ def class_record(log: str) -> dict[str, str] | None:
                 "lean": found["lean"],
                 "codeql": found["codeql"],
             }
+            rules = RULES_TOKEN.search(line)
+            if rules:
+                record["rules"] = rules["rules"]
             continue
         found = NO_FETCH_LINE.search(line)
         if found and record is None:
@@ -370,6 +384,17 @@ def verification_result(log: str) -> str | None:
         if match:
             found = match["result"]
     return found
+
+
+def verification_reused(log: str) -> str | None:
+    """The source run whose receipt ``analyze`` reused (§76), or None."""
+    for line in _clean(log):
+        if "[36;1m" in line:
+            continue
+        match = REUSED_LINE.search(line)
+        if match:
+            return match["source"]
+    return None
 
 
 def codeql_new_results(log: str) -> int | None:
@@ -414,9 +439,14 @@ def _skipped_step_findings(
         reasons.append("unknown: no readable analyze job")
     else:
         would = by_job["analyze"].get("would_lean")
-        result = verification_result(str(logs[int(analyze["id"])]))
+        log = str(logs[int(analyze["id"])])
+        result = verification_result(log)
         if would is None:
             reasons.append("unknown: analyze logs no would-be lean verdict")
+        elif result is None and verification_reused(log) is not None:
+            # RECEIPT-REUSE (§76): verification did not run because a run on
+            # this exact tree passed it. A valid non-run: no finding, no gap.
+            pass
         elif result is None:
             reasons.append("unknown: analyze reports no repository verification result")
         elif result != "PASS" and would == "true":
@@ -493,6 +523,10 @@ def judge_run(
         reasons.append("baseline: no job logs a CI-CLASS line (before CI-CLASS opt-in)")
         return record
     modes = {c["mode"] for c in classes.values()}
+    # The rules every job was classed under; "" when a job logs none (before
+    # DOC-CLASS) or the jobs disagree, which ``retire`` treats as other rules.
+    digests = {c.get("rules", "") for c in classes.values()}
+    record["rules"] = digests.pop() if len(digests) == 1 else ""
     if modes and modes <= {"off", "on"} and not unreadable:
         record["verdict"] = "not_shadow"
         record["mode"] = "/".join(sorted(modes))
@@ -819,7 +853,14 @@ def snapshot_of(body: str) -> dict[str, Any] | None:
 
 
 #: Every verdict a record can carry: each has a count in the tally.
-VERDICTS = (*COUNTED, "not_docs", "superseded", "fallback", "baseline")
+VERDICTS = (
+    *COUNTED,
+    "not_docs",
+    "superseded",
+    "fallback",
+    "baseline",
+    "prior_rules",
+)
 
 
 def _valid_aggregate(aggregate: object) -> bool:
@@ -838,6 +879,7 @@ def _valid_aggregate(aggregate: object) -> bool:
         and isinstance(aggregate.get("prs"), list)
         and all(isinstance(k, list) for k in aggregate["prs"])
         and isinstance(aggregate.get("through"), int)
+        and isinstance(aggregate.get("rules", ""), str)
         and (
             recent is None
             or (
@@ -861,6 +903,7 @@ def _entry() -> dict[str, Any]:
         "last": "",
         "fallback_by_reason": {},
         "prs": set(),
+        "rules": "",
     }
 
 
@@ -893,6 +936,7 @@ def _thaw(aggregate: Mapping[str, Any]) -> dict[str, Any]:
     entry["first"] = aggregate["first"]
     entry["last"] = aggregate["last"]
     entry["prs"] = {tuple(key) for key in aggregate["prs"]}
+    entry["rules"] = str(aggregate.get("rules", ""))
     return entry
 
 
@@ -905,12 +949,12 @@ def _freeze(
     counts = {
         verdict: count
         for verdict, count in entry.items()
-        if verdict not in ("first", "last", "fallback_by_reason", "prs")
+        if verdict not in ("first", "last", "fallback_by_reason", "prs", "rules")
     }
     recent_pairs = sorted(
         {tuple(pair) for pair in recent}, key=lambda pair: (pair[0], pair[1])
     )
-    return {
+    aggregate = {
         "counts": dict(sorted(counts.items())),
         "fallback_by_reason": dict(sorted(entry["fallback_by_reason"].items())),
         "first": entry["first"],
@@ -919,6 +963,9 @@ def _freeze(
         "through": through,
         "recent": [list(pair) for pair in recent_pairs],
     }
+    if entry.get("rules"):
+        aggregate["rules"] = entry["rules"]
+    return aggregate
 
 
 def fold(
@@ -968,7 +1015,12 @@ def _fold(
             window.append(dict(record))
             continue
         repository = str(record["repository"])
-        _add(entries.setdefault(repository, _entry()), record)
+        entry = entries.setdefault(repository, _entry())
+        _add(entry, record)
+        if record.get("verdict") in COUNTED and record.get("rules"):
+            # ``retire`` ran first, so a counted record is under the rules now
+            # measured: the aggregate it joins is measured under them too.
+            entry["rules"] = str(record["rules"])
         run_id = int(record["run"])
         if str(record["created"]) < floor:
             through[repository] = max(through.get(repository, 0), run_id)
@@ -979,6 +1031,69 @@ def _fold(
         for repo in sorted(entries)
     }
     return aggregate, window
+
+
+def current_rules(repositories: Iterable[str], path: Path = CONFIG) -> dict[str, str]:
+    """Per repository: ``pr_class.rules_digest`` of the rules now in force."""
+
+    import pr_class  # noqa: PLC0415 - the classifier sits beside this tool
+
+    config = pr_class.load_config(path)
+    return {
+        repository: pr_class.rules_digest(
+            pr_class.resolve_policy(config, repository)[0]
+        )
+        for repository in repositories
+    }
+
+
+def retire(
+    records: Sequence[Mapping[str, Any]],
+    folded: Mapping[str, Mapping[str, Any]],
+    rules: Mapping[str, str],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """(records, folded) with evidence from other rules set apart (DOC-CLASS).
+
+    The exit clock restarts at the rules being measured (spec section 8): a
+    clean, mismatch or unknown run classed under other rules, or under none
+    recorded, says nothing about these rules. Such a record becomes
+    ``prior_rules``, and its reasons say which rules classed it. A folded
+    aggregate built under other rules has its counted verdicts moved to
+    ``prior_rules`` too, and its clean pull requests and window cleared.
+    Nothing is deleted: every prior count stays visible in its own column.
+    A repository ``rules`` does not name is left as it was.
+    """
+
+    kept: list[dict[str, Any]] = []
+    for record in records:
+        record = dict(record)
+        want = rules.get(str(record.get("repository")))
+        have = str(record.get("rules") or "")
+        if want and record.get("verdict") in COUNTED and have != want:
+            record["reasons"] = [
+                *record.get("reasons", []),
+                f"prior_rules: {record['verdict']} under rules "
+                f"{have[:12] or 'unrecorded'}, not the {want[:12]} now measured",
+            ]
+            record["verdict"] = "prior_rules"
+        kept.append(record)
+    aggregates: dict[str, dict[str, Any]] = {}
+    for repository, aggregate in folded.items():
+        aggregate = json.loads(json.dumps(aggregate))
+        want = rules.get(repository)
+        if want and aggregate.get("rules", "") != want:
+            counts = aggregate["counts"]
+            moved = sum(counts.pop(verdict, 0) for verdict in COUNTED)
+            counts["prior_rules"] = counts.get("prior_rules", 0) + moved
+            for verdict in COUNTED:
+                counts[verdict] = 0
+            aggregate["counts"] = dict(sorted(counts.items()))
+            aggregate["prs"] = []
+            aggregate["first"] = ""
+            aggregate["last"] = ""
+            aggregate["rules"] = want
+        aggregates[repository] = aggregate
+    return kept, aggregates
 
 
 def tally(
@@ -997,6 +1112,7 @@ def tally(
     for record in records:
         _add(out.setdefault(str(record["repository"]), _entry()), record)
     for entry in out.values():
+        entry.pop("rules", None)
         entry["docs"] = sum(entry[v] for v in COUNTED)
         entry["docs_prs"] = len(entry.pop("prs"))
         entry["hours"] = _hours(entry["first"], entry["last"])
@@ -1033,6 +1149,7 @@ EMPTY_COUNTS: Mapping[str, Any] = {
     "superseded": 0,
     "fallback": 0,
     "baseline": 0,
+    "prior_rules": 0,
     "fallback_by_reason": {},
     "exit_met": False,
     "first": "",
@@ -1048,7 +1165,7 @@ def _repository_row(repository: str, counts: Mapping[str, Any] | None) -> str:
         f"| `{repository}` | {c['docs']} | {c['clean']} | {c['docs_prs']} | "
         f"**{c['mismatch']}** | "
         f"**{c['unknown']}** | {window} | {c['not_docs']} | {c['superseded']} | "
-        f"{c.get('baseline', 0)} | "
+        f"{c.get('baseline', 0)} | {c.get('prior_rules', 0)} | "
         f"{_by_reason(c['fallback_by_reason'])} | "
         f"{'met' if c['exit_met'] else 'not met'} |"
     )
@@ -1151,7 +1268,10 @@ def render(
         ),
         f"- Exit criterion: at least {EXIT_HOURS} h and at least {EXIT_DOCS} "
         "clean docs-classed pull requests (distinct; re-runs and merge-group "
-        "runs count once), with zero mismatches and zero unknowns.",
+        "runs count once), with zero mismatches and zero unknowns, counted "
+        "only under the classifier rules now in force: a change to "
+        "`tools/pr_class.py` or a repository's class policy restarts it, and "
+        "earlier runs are listed under Prior rules.",
     ]
     if point != scanned:
         lines.append(
@@ -1163,8 +1283,8 @@ def render(
         "",
         "| Repository | Docs-classed runs | Clean | Clean docs PRs | Mismatches "
         "| Unknown | Window (h) | Not docs | Superseded | Pre-shadow baseline "
-        "| Fallbacks by reason | Exit criterion |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Prior rules | Fallbacks by reason | Exit criterion |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines += [
         _repository_row(repository, counts.get(repository))
@@ -1390,8 +1510,13 @@ def run(
     run_budget: int = SCAN_RUN_BUDGET,
     seconds_budget: float = SCAN_SECONDS_BUDGET,
     checkpoint_every: int = CHECKPOINT_EVERY,
+    rules: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Read runs with ``read`` and ``read_log``; find and publish the issue with ``write``.
+
+    ``rules`` maps a repository to the rules digest now in force
+    (``current_rules``); evidence classed under other rules is ``retire``d
+    before every fold, so the exit criterion measures only these rules.
 
     ``evidence`` receives the run table (every run's url and reasons) of each
     run this scan holds a record for, before the snapshot that may fold that
@@ -1422,6 +1547,8 @@ def run(
     def checkpoint(point: str) -> tuple[int, str, str]:
         """Write the evidence, then post the scan point: (issue, body, detail)."""
         nonlocal folded, kept, target
+        if rules:
+            kept, folded = retire(kept, folded, rules)
         aggregate, window = fold(folded, kept, now)
         body, detail, aggregate, window = bounded(
             aggregate, window, now, run_url, repositories, read=held, scan_point=point
@@ -1562,6 +1689,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.run_url,
             write=write,
             evidence=job_summary_evidence(os.environ.get("GITHUB_STEP_SUMMARY")),
+            rules=current_rules(repositories),
         )
     except CounterError as error:
         print(f"::error title=shadow mismatch counter::{error}")
