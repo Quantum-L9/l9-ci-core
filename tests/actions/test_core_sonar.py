@@ -11,6 +11,7 @@ Analyze's ``coverage_upload`` step names.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -47,8 +48,13 @@ CONFIG = {
 }
 
 
+#: Every event payload names the default branch; the resolver reads only it.
+PUSH = {"repository": {"default_branch": "main"}, "sender": {"login": "octocat"}}
+
+
 def _pull_request(head: str = REPOSITORY, user: str = "octocat") -> dict[str, Any]:
     return {
+        "repository": {"default_branch": "main"},
         "pull_request": {
             "head": {"repo": {"full_name": head}},
             "user": {"login": user},
@@ -247,15 +253,31 @@ class ResolveFromTheDefaultBranchTests(unittest.TestCase):
     def _resolve(
         self, event: str = "pull_request", payload: dict[str, Any] | None = None
     ) -> dict[str, str]:
+        self._publish_main()
         return core_sonar.resolve(
             workspace=self.repo,
-            default_ref="refs/heads/main",
             event_name=event,
             payload=_pull_request() if payload is None else payload,
             actor="octocat",
             repository=REPOSITORY,
             settings_dir=self.root / "settings",
         )
+
+    def _publish_main(self) -> None:
+        # What the caller's checkout provides: the default branch as fetched.
+        _git(self.repo, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
+
+    def _main(self, payload: dict[str, Any], environment: dict[str, str]) -> int:
+        self._publish_main()
+        event = self.root / "event.json"
+        event.write_text(json.dumps(payload), encoding="utf-8")
+        cwd = Path.cwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.dict(
+            os.environ, {"GITHUB_EVENT_PATH": str(event), **environment}
+        ):
+            return core_sonar.main()
 
     def _pull_request_branch(self, files: dict[str, str]) -> None:
         _git(self.repo, "checkout", "-q", "-b", "feature")
@@ -311,24 +333,15 @@ class ResolveFromTheDefaultBranchTests(unittest.TestCase):
 
     def test_main_writes_one_line_per_output(self) -> None:
         self._commit({".l9/core-sonar.json": json.dumps({**CONFIG, "bad\nkey=1": 1})})
-        event = self.root / "event.json"
-        event.write_text(json.dumps(_pull_request()), encoding="utf-8")
         output = self.root / "output"
         environment = {
-            "GITHUB_EVENT_PATH": str(event),
             "GITHUB_EVENT_NAME": "pull_request",
             "GITHUB_ACTOR": "octocat",
             "GITHUB_REPOSITORY": REPOSITORY,
             "GITHUB_OUTPUT": str(output),
             "RUNNER_TEMP": str(self.root / "runner-temp"),
         }
-        with mock.patch.dict(os.environ, environment):
-            self.assertEqual(
-                0,
-                core_sonar.main(
-                    ["--workspace", str(self.repo), "--default-ref", "refs/heads/main"]
-                ),
-            )
+        self.assertEqual(0, self._main(_pull_request(), environment))
         lines = output.read_text(encoding="utf-8").splitlines()
         self.assertEqual(7, len(lines))
         self.assertIn("enabled=false", lines)
@@ -336,22 +349,16 @@ class ResolveFromTheDefaultBranchTests(unittest.TestCase):
 
     def test_main_writes_settings_only_under_runner_temp(self) -> None:
         self._commit({".l9/core-sonar.json": json.dumps(CONFIG)})
-        event = self.root / "event.json"
-        event.write_text(json.dumps({}), encoding="utf-8")
         output = self.root / "output"
         runner_temp = self.root / "runner-temp"
         environment = {
-            "GITHUB_EVENT_PATH": str(event),
             "GITHUB_EVENT_NAME": "push",
             "GITHUB_ACTOR": "octocat",
             "GITHUB_REPOSITORY": REPOSITORY,
             "GITHUB_OUTPUT": str(output),
             "RUNNER_TEMP": str(runner_temp),
         }
-        with mock.patch.dict(os.environ, environment):
-            core_sonar.main(
-                ["--workspace", str(self.repo), "--default-ref", "refs/heads/main"]
-            )
+        self.assertEqual(0, self._main(PUSH, environment))
         settings = (
             runner_temp.resolve()
             / core_sonar.SETTINGS_DIRNAME
@@ -363,48 +370,46 @@ class ResolveFromTheDefaultBranchTests(unittest.TestCase):
         self.assertTrue(settings.is_file())
 
     def test_main_refuses_to_run_without_runner_temp(self) -> None:
-        environment = {"GITHUB_EVENT_PATH": "", "RUNNER_TEMP": ""}
-        with mock.patch.dict(os.environ, environment), self.assertRaises(SystemExit):
-            core_sonar.main(
-                ["--workspace", str(self.repo), "--default-ref", "refs/heads/main"]
-            )
+        self._commit({".l9/core-sonar.json": json.dumps(CONFIG)})
+        self.assertEqual(2, self._main(PUSH, {"RUNNER_TEMP": ""}))
+
+    def test_main_takes_no_arguments(self) -> None:
+        # Nothing on the command line can reach git or name a path to write.
+        self.assertEqual([], list(inspect.signature(core_sonar.main).parameters))
 
 
 class DefaultRefTests(unittest.TestCase):
-    def test_branch_and_remote_tracking_refs_are_accepted(self) -> None:
-        for ref in (
-            "refs/heads/main",
-            "refs/remotes/origin/main",
-            "refs/heads/release/v2.x",
-        ):
-            with self.subTest(ref):
-                self.assertEqual(ref, core_sonar.default_ref(ref))
+    def test_plain_branch_names_map_to_the_fetched_remote_tracking_ref(self) -> None:
+        for branch in ("main", "trunk", "release/v2.x", "my_branch-1"):
+            with self.subTest(branch):
+                self.assertEqual(
+                    f"refs/remotes/origin/{branch}", core_sonar.default_ref(branch)
+                )
 
     def test_options_expressions_and_paths_are_refused(self) -> None:
-        for ref in (
+        for branch in (
             "--output=/tmp/x",
             "-p",
-            "main",
-            "HEAD",
-            "refs/heads/main~1",
-            "refs/heads/main:secret",
-            "refs/heads/../../etc",
-            "refs/heads/main.lock",
-            "refs/tags/v1",
-            "refs/remotes/upstream/main",
+            "main~1",
+            "main^",
+            "main:secret",
+            "../../etc",
+            "main/../x",
+            "main.lock",
+            "a b",
+            ".hidden",
             "",
         ):
-            with self.subTest(ref), self.assertRaises(core_sonar.ConfigError):
-                core_sonar.default_ref(ref)
+            with self.subTest(branch), self.assertRaises(core_sonar.ConfigError):
+                core_sonar.default_ref(branch)
 
-    def test_resolve_refuses_an_invalid_ref_before_running_git(self) -> None:
+    def test_resolve_refuses_an_invalid_default_branch_before_running_git(self) -> None:
         with mock.patch.object(core_sonar.subprocess, "run") as run:
             with self.assertRaises(core_sonar.ConfigError):
                 core_sonar.resolve(
                     workspace=Path("."),
-                    default_ref="--upload-pack=evil",
                     event_name="push",
-                    payload={},
+                    payload={"repository": {"default_branch": "--upload-pack=evil"}},
                     actor="octocat",
                     repository=REPOSITORY,
                     settings_dir=Path("unused"),
@@ -430,11 +435,11 @@ class ActionContractTests(unittest.TestCase):
             repo = Path(directory)
             _git(repo, "init", "-q", "-b", "main")
             _git(repo, "commit", "-q", "--allow-empty", "-m", "c")
+            _git(repo, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
             outputs = core_sonar.resolve(
                 workspace=repo,
-                default_ref="refs/heads/main",
                 event_name="push",
-                payload={},
+                payload=PUSH,
                 actor="octocat",
                 repository=REPOSITORY,
                 settings_dir=repo / "s",

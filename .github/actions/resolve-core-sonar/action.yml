@@ -1,26 +1,25 @@
 name: Resolve the Core Sonar scan (CORE-SONAR)
 description: >
   DORMANT until the CORE-SONAR wiring PR adds the `sonar` job to org-ci.yml
-  (docs/campaigns/cg-drain-12-16/lanes/CORE-SONAR.md). Decides whether Core runs this consumer's SonarQube Cloud scan and with which
-  settings. The opt-in (.l9/core-sonar.json, l9.core-sonar/v1), the host,
-  organization, project key and quality gate, and the base
-  sonar-project.properties are read only at the default branch's tip
-  (`default-ref`), never at the revision under analysis; Core strips every
-  property that could redirect the scanner or name a credential and writes the
-  result to `settings`. A pull request from a fork and any Dependabot-triggered
-  run are never eligible, decided from the event payload. A missing or
-  malformed opt-in disables the scan and never fails the step. The step reads
-  no secret and fetches nothing: the caller's checkout supplies `default-ref`.
+  (docs/campaigns/cg-drain-12-16/lanes/CORE-SONAR.md). Decides whether Core
+  runs this consumer's SonarQube Cloud scan and with which settings. The
+  opt-in (.l9/core-sonar.json, l9.core-sonar/v1), the host, organization,
+  project key and quality gate, and the base sonar-project.properties are read
+  only at refs/remotes/origin/<default branch>, the branch the event payload
+  names (`repository.default_branch`), never at the revision under analysis;
+  Core strips every property that could redirect the scanner or name a
+  credential and writes the result to `settings`. A pull request from a fork
+  and any Dependabot-triggered run are never eligible, decided from the event
+  payload. A missing or malformed opt-in disables the scan and never fails the
+  step. The step reads no secret and fetches nothing: the caller's checkout
+  must already hold the default branch as refs/remotes/origin/<branch>.
 inputs:
   workspace:
-    description: Consumer checkout holding `default-ref`.
+    description: >
+      Consumer checkout holding refs/remotes/origin/<default branch>. It is
+      the script's working directory, never an argument.
     required: false
     default: .
-  default-ref:
-    description: >
-      A ref in `workspace` naming the default branch's tip, for example
-      `refs/remotes/origin/main` after the caller fetched it.
-    required: true
 outputs:
   enabled:
     description: "`true` only when the consumer opted in and this event may be scanned."
@@ -46,11 +45,7 @@ runs:
     - id: resolve
       name: Resolve the Core Sonar scan
       shell: bash
-      env:
-        WORKSPACE: ${{ inputs.workspace }}
-        DEFAULT_REF: ${{ inputs.default-ref }}
+      working-directory: ${{ inputs.workspace }}
       run: |
         set -euo pipefail
-        python3 -I "${GITHUB_ACTION_PATH}/core_sonar.py" \
-          --workspace "${WORKSPACE}" \
-          --default-ref "${DEFAULT_REF}"
+        python3 -I "${GITHUB_ACTION_PATH}/core_sonar.py"

@@ -23,7 +23,6 @@ Trust rules, all decided here and tested in ``tests/actions/test_core_sonar.py``
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
@@ -44,8 +43,9 @@ _HOST = re.compile(r"https://[A-Za-z0-9.-]+(?::\d{1,5})?/?")
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,399}")
 #: The default-branch ref the caller fetched: a branch or remote-tracking ref,
 #: never an option, a revision expression or a path outside refs/.
+REMOTE_PREFIX = "refs/remotes/origin/"
 _DEFAULT_REF = re.compile(
-    r"refs/(?:heads|remotes/origin)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*"
+    r"refs/remotes/origin/[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*"
 )
 #: A properties key ends at the first separator: whitespace, ``=`` or ``:``.
 _PROPERTY_KEY = re.compile(r"[^\s=:]+")
@@ -141,27 +141,26 @@ def coverage_artifact(run_id: str, run_attempt: str, matrix_id: str) -> str:
     return f"l9-core-coverage-{run_id}-{run_attempt}-{matrix_id}"
 
 
-def default_ref(value: str) -> str:
-    """The caller's default-branch ref, refused unless it is a plain branch ref."""
-    if not _DEFAULT_REF.fullmatch(value) or ".." in value or value.endswith(".lock"):
-        raise ConfigError(
-            f"default ref {value!r} is not refs/heads/<b> or refs/remotes/origin/<b>"
-        )
-    return value
+def default_ref(branch: str) -> str:
+    """The remote-tracking ref of the default branch the caller fetched.
+
+    The branch name comes from the event payload (``repository.default_branch``),
+    never from an argument, and is refused unless it is a plain branch name: no
+    option, revision expression, ``:`` path, ``..`` or ``.lock``.
+    """
+    ref = f"{REMOTE_PREFIX}{branch}"
+    if not _DEFAULT_REF.fullmatch(ref) or ".." in branch or branch.endswith(".lock"):
+        raise ConfigError(f"default branch {branch!r} is not a plain branch name")
+    return ref
 
 
 def _show(workspace: Path, ref: str, path: str) -> str | None:
-    # The ref is validated by default_ref() and the path is one of this
-    # module's constants; --end-of-options keeps either from reading as a flag.
+    # ref is built by default_ref() and path is one of this module's
+    # constants; --end-of-options keeps either from reading as a flag. The
+    # workspace is the working directory, never an argument.
     completed = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(workspace),
-            "show",
-            "--end-of-options",
-            f"{default_ref(ref)}:{path}",
-        ],
+        ["git", "show", "--end-of-options", f"{ref}:{path}"],
+        cwd=workspace,
         check=False,
         capture_output=True,
         text=True,
@@ -172,7 +171,6 @@ def _show(workspace: Path, ref: str, path: str) -> str | None:
 def resolve(
     *,
     workspace: Path,
-    default_ref: str,
     event_name: str,
     payload: dict[str, Any],
     actor: str,
@@ -189,7 +187,9 @@ def resolve(
         "quality-gate": "",
         "settings": "",
     }
-    text = _show(workspace, default_ref, CONFIG_PATH)
+    branch = str((payload.get("repository") or {}).get("default_branch") or "")
+    ref = default_ref(branch)
+    text = _show(workspace, ref, CONFIG_PATH)
     if text is None:
         outputs["reason"] = f"not opted in: no {CONFIG_PATH} on the default branch"
         return outputs
@@ -205,7 +205,7 @@ def resolve(
     settings_dir.mkdir(parents=True, exist_ok=True)
     settings = settings_dir / "core-sonar.properties"
     settings.write_text(
-        base_properties(_show(workspace, default_ref, PROPERTIES_PATH) or ""),
+        base_properties(_show(workspace, ref, PROPERTIES_PATH) or ""),
         encoding="utf-8",
     )
     outputs.update(
@@ -222,24 +222,21 @@ def resolve(
     return outputs
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--workspace", type=Path, default=Path("."))
-    parser.add_argument("--default-ref", required=True, type=default_ref)
-    arguments = parser.parse_args(argv)
-    # The settings file is written only under the runner's own temporary
-    # directory; no argument names a path to write.
+def main() -> int:
+    """Takes no arguments: the checkout is the working directory, the default
+    branch comes from the event payload, and the settings file is written only
+    under the runner's own temporary directory."""
     runner_temp = os.environ.get("RUNNER_TEMP", "")
     if not runner_temp:
-        parser.error("RUNNER_TEMP is not set")
+        print("::error title=Core Sonar::RUNNER_TEMP is not set", file=sys.stderr)
+        return 2
     settings_dir = Path(runner_temp).resolve() / SETTINGS_DIRNAME
     event_path = os.environ.get("GITHUB_EVENT_PATH", "")
     payload = (
         json.loads(Path(event_path).read_text(encoding="utf-8")) if event_path else {}
     )
     outputs = resolve(
-        workspace=arguments.workspace,
-        default_ref=arguments.default_ref,
+        workspace=Path.cwd(),
         event_name=os.environ.get("GITHUB_EVENT_NAME", ""),
         payload=payload,
         actor=os.environ.get("GITHUB_ACTOR", ""),
