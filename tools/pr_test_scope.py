@@ -191,14 +191,25 @@ def _resolve_commit(workspace: Path, revision: str) -> str:
     return printed
 
 
-def _diff_spec(workspace: Path, base: str, head: str) -> str:
+def _diff_spec(
+    workspace: Path, base: str, head: str, *, tree_diff: bool = False
+) -> str:
     """``base...head`` (the change since the merge base); two-dot when the
-    two share no merge base in this clone."""
+    two share no merge base in this clone.
+
+    ``tree_diff`` always gives the two-dot ``base..head``: the exact change
+    from tree ``base`` to tree ``head``. RECEIPT-REUSE R2 needs it when
+    ``base`` is a pull request's earlier merge commit. A three-dot diff from
+    that commit would start at the older ``main`` the two share, and so would
+    count the pull request's own change again.
+    """
 
     if not base or not head:
         raise ScopeError("the base or head revision is not known")
     base_sha = _resolve_commit(workspace, base)
     head_sha = _resolve_commit(workspace, head)
+    if tree_diff:
+        return f"{base_sha}..{head_sha}"
     try:
         _git(workspace, "merge-base", base_sha, head_sha)
         return f"{base_sha}...{head_sha}"
@@ -213,20 +224,30 @@ def _diff_names(workspace: Path, spec: str, *options: str) -> list[str]:
     return sorted({item for item in listing.split("\0") if item})
 
 
-def changed_paths(workspace: Path, base: str, head: str) -> list[str]:
+def changed_paths(
+    workspace: Path, base: str, head: str, *, tree_diff: bool = False
+) -> list[str]:
     """Every path the change adds, modifies or deletes, renames as both sides.
 
     Renames are split (``--no-renames``) so a deleted module's importers are
     still found.
     """
 
-    return _diff_names(workspace, _diff_spec(workspace, base, head))
+    return _diff_names(
+        workspace, _diff_spec(workspace, base, head, tree_diff=tree_diff)
+    )
 
 
-def added_paths(workspace: Path, base: str, head: str) -> list[str]:
+def added_paths(
+    workspace: Path, base: str, head: str, *, tree_diff: bool = False
+) -> list[str]:
     """Every path the change adds (a rename's new side included)."""
 
-    return _diff_names(workspace, _diff_spec(workspace, base, head), "--diff-filter=A")
+    return _diff_names(
+        workspace,
+        _diff_spec(workspace, base, head, tree_diff=tree_diff),
+        "--diff-filter=A",
+    )
 
 
 def tracked_files(workspace: Path) -> list[str]:
@@ -744,10 +765,12 @@ def _conftests_for(test: str, conftests: set[str]) -> list[str]:
     return found
 
 
-def decide(workspace: Path, base: str, head: str) -> dict[str, object]:
+def decide(
+    workspace: Path, base: str, head: str, *, tree_diff: bool = False
+) -> dict[str, object]:
     """The scope decision; raises ``ScopeError`` for anything unknowable."""
 
-    changed = changed_paths(workspace, base, head)
+    changed = changed_paths(workspace, base, head, tree_diff=tree_diff)
     if not changed:
         raise ScopeError("the change lists no path")
     if len(changed) > MAX_CHANGED:
@@ -762,7 +785,9 @@ def decide(workspace: Path, base: str, head: str) -> dict[str, object]:
             f"a change to {workflows[0]} can change which tests CI collects"
         )
     added = [
-        path for path in added_paths(workspace, base, head) if adds_to_collection(path)
+        path
+        for path in added_paths(workspace, base, head, tree_diff=tree_diff)
+        if adds_to_collection(path)
     ]
     if added:
         raise ScopeError(f"adding {added[0]} can change which tests CI collects")
@@ -890,11 +915,18 @@ def write_argsfile(
     return target
 
 
-def run(workspace: Path, base: str, head: str, output_dir: Path) -> dict[str, object]:
+def run(
+    workspace: Path,
+    base: str,
+    head: str,
+    output_dir: Path,
+    *,
+    tree_diff: bool = False,
+) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``."""
 
     try:
-        decision = decide(workspace.resolve(), base, head)
+        decision = decide(workspace.resolve(), base, head, tree_diff=tree_diff)
         if decision["mode"] == MODE_SCOPED:
             decision["argsfile"] = str(
                 write_argsfile(workspace.resolve(), decision, output_dir)
@@ -926,11 +958,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--base", default="")
     parser.add_argument("--head", default="")
     parser.add_argument("--output-dir", default="")
+    parser.add_argument(
+        "--tree-diff",
+        action="store_true",
+        help="diff base..head exactly (two-dot), never from their merge base",
+    )
     args = parser.parse_args(argv)
     output_dir = Path(
         args.output_dir or os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
     )
-    decision = run(Path(args.workspace), args.base, args.head, output_dir)
+    decision = run(
+        Path(args.workspace), args.base, args.head, output_dir, tree_diff=args.tree_diff
+    )
     json.dump(decision, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")
     return 0
