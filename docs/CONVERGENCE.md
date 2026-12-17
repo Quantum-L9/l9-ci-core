@@ -302,8 +302,10 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
   version_source:
     kind: producer-head
     branch: main
+  proof: .github/workflows/release.yml
   policy:
     auto_merge: true
+    requires_proof: true
 ```
 
 - **Core admits the edge.** Only a (consumer, file, job, producer, workflow)
@@ -330,6 +332,12 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
 - **Auto-merge only by declaration.** The class is not an auto-merge default;
   `policy.auto_merge: true` puts the proposal through the
   [MC-A545 gate](#auto-merge-mc-a545) unchanged.
+- **A proof on the proposal's head.** `proof` names the consumer workflow that
+  exercises the proposed SHA, and `policy.requires_proof: true` makes the gate
+  merge only when that workflow's newest run on the pull request's live head is
+  completed and green (`converge._proof_refusal`). A run on another head, a red
+  or pending run, or no run holds the merge. A workflow-ref binding declares
+  `proof` and `requires_proof` together or neither.
 
 **Admission scope (Master CTO, 2026-12-16).** `workflow-ref` follows a
 producer's `main` head for exactly one seeded entry: l9-meta-injector
@@ -338,10 +346,15 @@ producer's `main` head for exactly one seeded entry: l9-meta-injector
 change, reviewed on its own; no producer is admitted by generalization.
 
 **Auto-merge for the first use.** Meta's binding declares
-`policy.auto_merge: true` in its own `.l9/bindings.yaml`. Its proposals go
-through the unchanged [MC-A545 gate](#auto-merge-mc-a545), and Topology's
-acceptance check in Meta is the mechanical gate on every proposal. No Core
-code change is involved; the class stays out of the auto-merge defaults.
+`proof: .github/workflows/release.yml` with `policy.auto_merge: true` and
+`policy.requires_proof: true` in its own `.l9/bindings.yaml`. Its proposals go
+through the unchanged [MC-A545 gate](#auto-merge-mc-a545), which merges only
+once `release.yml` ran green on the proposal's head. That run is the evidence
+the proposed SHA was accepted only when `release.yml` runs on the pull request
+and its `topology-acceptance` job calls `accept-fed-packets.yml` at the pinned
+SHA. Until Meta's workflow does, no run on a proposal's head exists and the
+proposal waits; it is never merged on evidence for another revision. The class
+stays out of the auto-merge defaults.
 
 Still open for Core's maintainers: which non-Core producers are admissible in
 general (per edge in Core policy, or a producer-side declaration), and whether

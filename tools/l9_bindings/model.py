@@ -366,8 +366,8 @@ def _policy(raw: object, klass: str, where: str) -> Policy:
         )
     if klass == "deployed" and auto_pr:
         raise _fail(where, "a deployed binding has no pull request; it dispatches")
-    if klass in (WORKFLOW_ENV, WORKFLOW_REF) and requires_proof:
-        raise _fail(where, f"a {klass} binding names no proof workflow")
+    if klass == WORKFLOW_ENV and requires_proof:
+        raise _fail(where, "a workflow-env binding names no proof workflow")
     return Policy(auto_pr=auto_pr, auto_merge=auto_merge, requires_proof=requires_proof)
 
 
@@ -560,9 +560,21 @@ def _check_workflow_ref(binding: Binding, where: str) -> None:
         raise _fail(where, "a workflow-ref binding requires file, a workflow file")
     if binding.call is None:
         raise _fail(where, "a workflow-ref binding requires call")
-    for name in ("lock", "package", "refresh", "environment", "artifact", "proof"):
+    for name in ("lock", "package", "refresh", "environment", "artifact"):
         if getattr(binding, name) is not None:
             raise _fail(where, f"a workflow-ref binding names a call, not {name}")
+    # The proof is the consumer workflow that exercises the proposed SHA on the
+    # proposal's head (Meta: release.yml, which calls accept-fed-packets.yml).
+    # With requires_proof the MC-A545 gate merges only once that workflow ran
+    # green on the live head (converge._proof_refusal); the two go together.
+    if binding.policy.requires_proof != (binding.proof is not None):
+        raise _fail(
+            where, "a workflow-ref binding declares proof and requires_proof together"
+        )
+    if binding.proof is not None and not _WORKFLOW_FILE.match(binding.proof):
+        raise _fail(
+            f"{where}.proof", "must be a workflow file .github/workflows/<name>.yml"
+        )
     if binding.fields:
         raise _fail(where, "a workflow-ref binding moves a uses: pin, not fields")
     source = binding.version_source

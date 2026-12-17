@@ -132,7 +132,7 @@
         },
         "proof": {
           "type": "string",
-          "description": "The consumer's proof workflow that must be green before a contract pin may merge."
+          "description": "The consumer's proof workflow that must be green before a contract pin may merge, or (workflow-ref, with policy.requires_proof) the workflow whose run on the proposal's live head must be green before the MC-A545 gate merges it."
         },
         "version_source": {
           "type": "object",
@@ -310,9 +310,7 @@
               "version_source": {
                 "properties": { "kind": { "const": "producer-head" } }
               },
-              "policy": {
-                "properties": { "requires_proof": { "const": false } }
-              }
+              "proof": { "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$" }
             },
             "allOf": [
               { "not": { "required": ["fields"] } },
@@ -321,7 +319,19 @@
               { "not": { "required": ["refresh"] } },
               { "not": { "required": ["environment"] } },
               { "not": { "required": ["artifact"] } },
-              { "not": { "required": ["proof"] } }
+              {
+                "if": {
+                  "required": ["policy"],
+                  "properties": {
+                    "policy": {
+                      "required": ["requires_proof"],
+                      "properties": { "requires_proof": { "const": true } }
+                    }
+                  }
+                },
+                "then": { "required": ["proof"] },
+                "else": { "not": { "required": ["proof"] } }
+              }
             ]
           },
           "else": {

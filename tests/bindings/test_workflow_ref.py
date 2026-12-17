@@ -39,6 +39,7 @@ TOPOLOGY = "Quantum-L9/l9-constellation-topology"
 ACCEPT = ".github/workflows/accept-fed-packets.yml"
 OLD = "4806492b203f8a701c6d32f1c16988b79636b0de"
 NEW = "5" * 39 + "e"
+PROOF = ".github/workflows/release.yml"
 
 BINDING = {
     "id": "topology-acceptance",
@@ -141,6 +142,12 @@ class ModelTests(unittest.TestCase):
         "unknown call key": {**BINDING, "call": {**BINDING["call"], "ref": "main"}},
         "fields": {**BINDING, "fields": {"version": "v", "revision": "r"}},
         "proof": {**BINDING, "policy": {"requires_proof": True}},
+        "proof without requires_proof": {**BINDING, "proof": PROOF},
+        "proof not a workflow": {
+            **BINDING,
+            "proof": "scripts/verify.ts",
+            "policy": {"requires_proof": True},
+        },
         "call on core-ref": {
             "id": "core",
             "producer": model.CORE_REPOSITORY,
@@ -196,6 +203,92 @@ class ModelTests(unittest.TestCase):
                 parse(binding)
 
 
+PROVEN = {
+    **BINDING,
+    "proof": PROOF,
+    "policy": {"auto_merge": True, "requires_proof": True},
+}
+
+
+class ProofGateTests(unittest.TestCase):
+    """auto_merge with requires_proof: merged only on a green proof at the live head.
+
+    Meta's release.yml calls accept-fed-packets.yml at the proposed SHA, so
+    its run on the proposal's head is the evidence the SHA was accepted. A run
+    on another head (a stale one) is no evidence and is never read as such.
+    """
+
+    HEAD = "a" * 40
+
+    def github(self, runs: list[dict]) -> mock.Mock:
+        def answer(method, url, token, payload=None):  # type: ignore[no-untyped-def]
+            path = url.split("api.github.com", 1)[-1]
+            if method == "GET" and path.endswith("/pulls/9"):
+                return 200, {
+                    "state": "open",
+                    "draft": False,
+                    "mergeable_state": "clean",
+                    "head": {"sha": self.HEAD},
+                    "base": {"ref": "main"},
+                }
+            if method == "GET" and "/compare/" in path:
+                return 200, {"behind_by": 0}
+            if method == "GET" and "/rules/branches/" in path:
+                checks = [{"context": "CI / smoke"}]
+                parameters = {"required_status_checks": checks}
+                return 200, [
+                    {"type": "required_status_checks", "parameters": parameters}
+                ]
+            if method == "GET" and "/actions/runs?head_sha=" in path:
+                sha = path.split("head_sha=", 1)[1].split("&", 1)[0]
+                return 200, {
+                    "workflow_runs": [run for run in runs if run["head_sha"] == sha]
+                }
+            if method == "PUT":
+                return 200, {"merged": True}
+            raise AssertionError(f"unexpected {method} {url}")
+
+        return mock.Mock(side_effect=answer)
+
+    def run_on(self, head: str, conclusion: str, path: str = PROOF) -> dict:
+        return {
+            "path": path,
+            "head_sha": head,
+            "status": "completed",
+            "conclusion": conclusion,
+            "created_at": "1",
+        }
+
+    def test_the_declaration_parses_and_both_keys_go_together(self) -> None:
+        binding = parse(PROVEN)
+        self.assertEqual(PROOF, binding.proof)
+        self.assertTrue(binding.policy.requires_proof and binding.policy.auto_merge)
+        with self.assertRaisesRegex(model.BindingsInvalid, "together"):
+            parse({**BINDING, "proof": PROOF})
+
+    def test_merge_waits_on_a_green_proof_at_the_live_head(self) -> None:
+        cases = {
+            "absent": ([], False),
+            "stale head": ([self.run_on("b" * 40, "success")], False),
+            "red": ([self.run_on(self.HEAD, "failure")], False),
+            "another workflow": (
+                [self.run_on(self.HEAD, "success", ".github/workflows/ci.yml")],
+                False,
+            ),
+            "green on the live head": ([self.run_on(self.HEAD, "success")], True),
+        }
+        for name, (runs, expected) in cases.items():
+            with self.subTest(name):
+                github = self.github(runs)
+                with mock.patch.object(converge, "_request", github):
+                    merged, detail = converge._settle(CONSUMER, "t", 9, [parse(PROVEN)])
+                self.assertIs(expected, merged, detail)
+                puts = [c for c in github.call_args_list if c.args[0] == "PUT"]
+                self.assertEqual(1 if expected else 0, len(puts))
+                if not expected:
+                    self.assertIn("proof .github/workflows/release.yml", detail)
+
+
 class SchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -214,6 +307,7 @@ class SchemaTests(unittest.TestCase):
     def test_the_declaration_passes(self) -> None:
         self.assertTrue(self.valid(BINDING))
         self.assertTrue(self.valid({**BINDING, "policy": {"auto_merge": True}}))
+        self.assertTrue(self.valid(PROVEN))
 
     def test_what_the_loader_refuses_the_schema_refuses(self) -> None:
         for name, binding in ModelTests.REFUSALS.items():
