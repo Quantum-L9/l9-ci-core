@@ -61,6 +61,7 @@ from . import apply as writer
 from . import core_ref, defaults, root_files
 from . import dispatch as broker
 from . import event as events
+from . import evidence as release_evidence
 from . import locks, model, readiness, remote, workflow_env, workflow_ref
 from .model import Binding, Bindings
 from .remote import (
@@ -102,6 +103,9 @@ class Verdict:
     head: ChannelHead | None = None
     identity: ReleaseIdentity | None = None
     request: dict[str, object] | None = None
+    #: contract only: the declared release evidence derived from the release
+    #: this verdict targets, by destination path (``evidence.derive``).
+    evidence: dict[str, str | int] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -263,10 +267,20 @@ def _evaluate_contract(
     workspace: pathlib.Path,
     head: ChannelHead,
     identity: ReleaseIdentity,
+    token: str | None = None,
 ) -> Verdict:
     if binding.file is None:
         return Verdict(binding, BLOCKED, "the binding names no file")
     document = writer.read_document(workspace / binding.file)
+    # Declared release evidence moves with the pin, so it is derived from the
+    # target release before anything is judged: a value the release cannot
+    # establish raises EvidenceError (-> BLOCKED in ``evaluate``) rather than
+    # proposing a pin whose evidence still names the previous release.
+    derived = (
+        release_evidence.derive(binding, head, identity, token)
+        if binding.evidence
+        else None
+    )
 
     def drifted(detail: str, current: str | None) -> Verdict:
         # A pinned digest moves with the version and revision in the same
@@ -284,6 +298,7 @@ def _evaluate_contract(
             target=identity.version,
             head=head,
             identity=identity,
+            evidence=derived,
         )
 
     current_version, path = _field_drift(binding, document, "version", identity.version)
@@ -313,6 +328,17 @@ def _evaluate_contract(
                 f"{head.tag} is {identity.version}",
                 current_version,
             )
+    for path, value in (derived or {}).items():
+        # The pin names the release but its evidence does not (a bump made by
+        # hand, or before the binding declared evidence): drift, never
+        # convergence, so the next run writes the evidence.
+        pinned = writer.get_dotted(document, path)
+        if pinned != value:
+            return drifted(
+                f"{binding.file} {path} records {pinned!r}, but {head.tag} "
+                f"evidences {value!r}",
+                current_version,
+            )
     return Verdict(
         binding,
         CONVERGED,
@@ -321,6 +347,7 @@ def _evaluate_contract(
         target=identity.version,
         head=head,
         identity=identity,
+        evidence=derived,
     )
 
 
@@ -574,13 +601,14 @@ def evaluate(
             return _evaluate_deployed(binding, head, identity, token)
         if binding.klass == "library":
             return _evaluate_library(binding, workspace, head, identity)
-        return _evaluate_contract(binding, workspace, head, identity)
+        return _evaluate_contract(binding, workspace, head, identity, token)
     except (
         RemoteError,
         readiness.ReadinessError,
         broker.DispatchError,
         locks.LockUnreadable,
         writer.ApplyError,
+        release_evidence.EvidenceError,
     ) as error:
         return Verdict(binding, BLOCKED, str(error))
 
@@ -1808,7 +1836,9 @@ def converge(
                 after["lock"] = f"{binding.package}=={verdict.identity.version}"
                 details.append(f"`{command}`")
             if binding.klass == "contract":
-                fields_before, fields_after = writer.rewrite(workspace, binding, values)
+                fields_before, fields_after = writer.rewrite(
+                    workspace, binding, values, verdict.evidence
+                )
                 before.update(fields_before)
                 after.update(fields_after)
                 details.append(f"rewrote {binding.file}")
