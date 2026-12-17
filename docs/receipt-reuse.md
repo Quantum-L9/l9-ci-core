@@ -161,3 +161,30 @@ trusted canary source exists. If Core adopts a merge queue, this becomes
 buildable as designed in the 2026-12-17 plan (source a successful
 `merge_group` canary run whose head is on main; leg record pass; steps digest
 equal to this run's Core `org-ci.yml`; offered only as an R2 delta).
+
+## Proven scope base: record only (2026-12-17)
+
+A scoped pull request or merge group tests only the change since its scope
+base. Nothing used to check that the base itself passed. `receipt_reuse.py
+locate` now records that in the decision file's `base_proof`, and
+`run.py` copies it into `test-scope.json`. That record is hash-bound into the
+receipt (`raw_report.test_scope`), so the receipt schema is unchanged.
+
+- **Base:** as run.py `scope_base`: a pull request's merge commit's first
+  parent when HEAD merges the pull request head, else the payload base; a
+  merge group's `merge_group.base_sha`. Other events record no proof.
+- **Proof:** a successful `merge_group` run of this workflow at that revision,
+  whose receipt for this matrix id passes (verdict pass, repository
+  verification pass, raw report digests), names `tested_revision` equal to the
+  base, and whose reuse key names the tree GitHub's git database records for
+  it. A merge group's head is the queue's main tip under the `MERGE` method.
+- **Rule:** `full` or `scoped` from the proving run's own `test-scope.json`;
+  `scoped` when it used an R2 delta; `reused` when it skipped through R1, after
+  one hop proves the reused run's receipt digest, pass and tree. A second hop is
+  refused.
+- `proven: false` always names its reason. Nothing runs differently: the field
+  is evidence for a later decision on enforcing it, and each job summary says
+  whether its base was proven.
+- The decision-file half is live on merge (org-ci runs this tool at
+  `workflow_sha`). The `test-scope.json` half rides the pinned action and
+  arrives with the next §16 pin advance.

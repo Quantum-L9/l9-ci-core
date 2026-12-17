@@ -282,3 +282,59 @@ class TreeDiffArgumentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaseProofRecordTests(unittest.TestCase):
+    """Step 3: the scope record carries the decision's base proof, unchanged
+    in meaning, and nothing about what runs depends on it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.temp = Path(self._tmp.name)
+        self.env = {"RUNNER_TEMP": str(self.temp)}
+
+    def write(self, decision: object) -> None:
+        (self.temp / runner.REUSE_DECISION_FILE).write_text(
+            json.dumps(decision), encoding="utf-8"
+        )
+
+    def test_the_proof_fields_are_copied(self) -> None:
+        proof = {
+            "proven": True,
+            "revision": BASE,
+            "tree": "1" * 40,
+            "run_id": 7000,
+            "receipt_sha256": DIGEST,
+            "rule": "full",
+            "reason": "merge_group run 7000 passed",
+            "refused": [{"run_id": 1, "reason": "x"}],
+        }
+        self.write({"schema": runner.REUSE_DECISION_SCHEMA, "base_proof": proof})
+        copied = runner.base_proof(self.env)
+        self.assertEqual(copied, {k: v for k, v in proof.items() if k != "refused"})
+
+    def test_no_or_another_decision_records_none(self) -> None:
+        self.assertIsNone(runner.base_proof(self.env))
+        self.assertIsNone(runner.base_proof({}))
+        for decision in (
+            {"schema": "other", "base_proof": {}},
+            [1],
+            {"schema": runner.REUSE_DECISION_SCHEMA},
+        ):
+            with self.subTest(decision=decision):
+                self.write(decision)
+                self.assertIsNone(runner.base_proof(self.env))
+        (self.temp / runner.REUSE_DECISION_FILE).write_text("{", encoding="utf-8")
+        self.assertIsNone(runner.base_proof(self.env))
+
+    def test_the_scope_record_holds_it_even_when_scope_is_off(self) -> None:
+        self.write(
+            {"schema": runner.REUSE_DECISION_SCHEMA, "base_proof": {"proven": False}}
+        )
+        record: dict[str, object] = {}
+        env = {**self.env, "GITHUB_EVENT_NAME": "push"}
+        self.assertEqual(
+            runner.plan_test_scope(self.temp, REPOSITORY, env, record), ("full", "")
+        )
+        self.assertEqual(record["base_proof"]["proven"], False)  # type: ignore[index]

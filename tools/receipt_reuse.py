@@ -443,9 +443,6 @@ def check_receipt(
 ) -> None:
     """Raise :class:`ReuseRefused` unless the receipt proves a full pass."""
 
-    problems = validate(receipt)
-    if problems:
-        raise ReuseRefused("the receipt is invalid: " + "; ".join(problems[:3]))
     expected = {
         "repository": key.repository,
         "run_id": run.get("id"),
@@ -455,6 +452,21 @@ def check_receipt(
     }
     if key.core_tree is None:
         expected["core_sha"] = key.core_sha
+    check_pass(receipt, expected, archive, validate)
+
+
+def check_pass(
+    receipt: Mapping[str, Any],
+    expected: Mapping[str, Any],
+    archive: zipfile.ZipFile,
+    validate: Validator,
+) -> None:
+    """Raise unless ``receipt`` is valid, names ``expected`` and records a full
+    pass whose raw report files match their recorded digests."""
+
+    problems = validate(receipt)
+    if problems:
+        raise ReuseRefused("the receipt is invalid: " + "; ".join(problems[:3]))
     _require_fields(receipt, expected, "receipt")
     verdict = receipt.get("verdict")
     if not isinstance(verdict, dict) or verdict.get("result") != "pass":
@@ -524,19 +536,16 @@ class Source:
     tree: str
 
 
-def load_source(
-    api: Api, run: Mapping[str, Any], key: Key, validate: Validator
-) -> Source:
-    """``run``'s proven pass and its tree, or raise.
-
-    Every element of the key but the tree must match. The tree is read from
-    GitHub's git database for the receipt's tested revision, never from the
-    source's word, and must equal the tree the source's own key names."""
+def _receipt_archive(
+    api: Api, repository: str, run: Mapping[str, Any], matrix_id: str
+) -> tuple[zipfile.ZipFile, bytes, dict[str, Any]]:
+    """``run``'s receipt artifact for ``matrix_id``: the archive, the receipt's
+    bytes and the receipt, or raise."""
 
     run_id, attempt = run.get("id"), run.get("run_attempt")
-    name = f"{RECEIPT_ARTIFACT_PREFIX}{run_id}-{attempt}-{key.matrix_id}"
+    name = f"{RECEIPT_ARTIFACT_PREFIX}{run_id}-{attempt}-{matrix_id}"
     listing = api.json(
-        f"repos/{key.repository}/actions/runs/{run_id}/artifacts?per_page=100"
+        f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
     )
     artifacts = listing.get("artifacts") if isinstance(listing, dict) else None
     matches = [
@@ -549,15 +558,27 @@ def load_source(
     artifact = matches[0]
     if artifact.get("expired"):
         raise ReuseRefused(f"artifact {name} has expired")
-    data = api.read(
-        f"repos/{key.repository}/actions/artifacts/{artifact.get('id')}/zip"
-    )
+    data = api.read(f"repos/{repository}/actions/artifacts/{artifact.get('id')}/zip")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as error:
         raise ReuseRefused(f"artifact {name} is not a zip: {error}") from error
     receipt_bytes = _member(archive, RECEIPT_FILE)
-    receipt = _json_object(receipt_bytes, RECEIPT_FILE)
+    return archive, receipt_bytes, _json_object(receipt_bytes, RECEIPT_FILE)
+
+
+def load_source(
+    api: Api, run: Mapping[str, Any], key: Key, validate: Validator
+) -> Source:
+    """``run``'s proven pass and its tree, or raise.
+
+    Every element of the key but the tree must match. The tree is read from
+    GitHub's git database for the receipt's tested revision, never from the
+    source's word, and must equal the tree the source's own key names."""
+
+    archive, receipt_bytes, receipt = _receipt_archive(
+        api, key.repository, run, key.matrix_id
+    )
     check_receipt(receipt, run, key, archive, validate)
     source_key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
     check_source_key(source_key, receipt, key)
@@ -728,6 +749,224 @@ def decide(
     return decision
 
 
+#: The scope base's proof is a merge_group run of this workflow: a protected
+#: ref's run, whose code was reviewed (AGENTS.md §79). Record only.
+BASE_PROOF_EVENT = "merge_group"
+SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
+
+
+def scope_base_revision(
+    env: Mapping[str, str], workspace: Path
+) -> tuple[str | None, str]:
+    """The revision this job's test scope diffs from, as run.py ``scope_base``
+    computes it, or ``(None, reason)``."""
+
+    event = env.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in SCOPE_EVENTS:
+        return None, f"event {event or 'unknown'} is never scoped"
+    payload = _event(env)
+    if event == "merge_group":
+        group = payload.get("merge_group")
+        sha = group.get("base_sha") if isinstance(group, dict) else None
+        if isinstance(sha, str) and SHA.match(sha):
+            return sha, ""
+        return None, "merge_group.base_sha is not a full revision"
+    pull = payload.get("pull_request")
+    pull = pull if isinstance(pull, dict) else {}
+    base = (
+        (pull.get("base") or {}).get("sha")
+        if isinstance(pull.get("base"), dict)
+        else None
+    )
+    head = (
+        (pull.get("head") or {}).get("sha")
+        if isinstance(pull.get("head"), dict)
+        else None
+    )
+    if not isinstance(base, str) or not SHA.match(base):
+        return None, "the pull request payload names no full base revision"
+    second = _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD^2")
+    if head and second == head:
+        first = _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD^1")
+        if first:
+            return first, ""
+    return base, ""
+
+
+def _scope_rule(archive: zipfile.ZipFile, receipt: Mapping[str, Any]) -> str:
+    """``scoped`` when the proving run tested a selection, else ``full``."""
+
+    raw = receipt.get("raw_report")
+    entry = raw.get("test_scope") if isinstance(raw, dict) else None
+    name = entry.get("file") if isinstance(entry, dict) else None
+    if not isinstance(name, str):
+        return "full"
+    record = _json_object(_member(archive, name), name)
+    return "scoped" if record.get("action") in ("scoped", "none") else "full"
+
+
+def _hop(
+    api: Api,
+    repository: str,
+    matrix_id: str,
+    reused: Mapping[str, Any],
+    tree: str,
+    validate: Validator,
+) -> None:
+    """The one run a proving run reused must itself prove ``tree`` and reuse
+    nothing: evidence is at most one link long."""
+
+    run_id = reused.get("run_id")
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        raise ReuseRefused("the proving run reused a run it does not name")
+    run = api.json(f"repos/{repository}/actions/runs/{run_id}")
+    if not isinstance(run, dict):
+        raise ReuseRefused(f"run {run_id} is unreadable")
+    archive, receipt_bytes, receipt = _receipt_archive(api, repository, run, matrix_id)
+    if _sha256(receipt_bytes) != reused.get("receipt_sha256"):
+        raise ReuseRefused(f"run {run_id}'s receipt is not the one that was reused")
+    expected = {
+        "repository": repository,
+        "run_id": run_id,
+        "run_attempt": run.get("run_attempt"),
+        "matrix_id": matrix_id,
+    }
+    check_pass(receipt, expected, archive, validate)
+    key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
+    if key.get("reused_from") is not None:
+        raise ReuseRefused("the reused run reused evidence itself: two hops")
+    if key.get("tree") != tree:
+        raise ReuseRefused(f"the reused run {run_id} did not verify the base tree")
+
+
+def _prove_run(
+    api: Api,
+    run: Mapping[str, Any],
+    repository: str,
+    matrix_id: str,
+    revision: str,
+    tree: str,
+    validate: Validator,
+) -> tuple[str, str]:
+    """``(receipt_sha256, rule)`` when ``run`` proves ``revision`` passed."""
+
+    archive, receipt_bytes, receipt = _receipt_archive(api, repository, run, matrix_id)
+    expected = {
+        "repository": repository,
+        "run_id": run.get("id"),
+        "run_attempt": run.get("run_attempt"),
+        "event": BASE_PROOF_EVENT,
+        "matrix_id": matrix_id,
+        "tested_revision": revision,
+    }
+    check_pass(receipt, expected, archive, validate)
+    key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
+    if key.get("schema") != KEY_SCHEMA:
+        raise ReuseRefused(f"the reuse key schema is not {KEY_SCHEMA}")
+    if key.get("tree") != tree or key.get("tested_revision") != revision:
+        raise ReuseRefused("the proving run's key names another tree or revision")
+    reused = key.get("reused_from")
+    if reused is None:
+        return _sha256(receipt_bytes), _scope_rule(archive, receipt)
+    if not isinstance(reused, dict):
+        raise ReuseRefused("the proving run's reused_from is not an object")
+    if reused.get("rule") == "delta_scope":
+        return _sha256(receipt_bytes), "scoped"
+    _hop(api, repository, matrix_id, reused, tree, validate)
+    return _sha256(receipt_bytes), "reused"
+
+
+def prove_base(
+    env: Mapping[str, str],
+    workspace: Path,
+    api: Api | None,
+    validate_loader: Callable[[], Validator],
+) -> dict[str, Any]:
+    """Whether this job's scope base is a revision a protected-ref run passed.
+
+    Record only: nothing runs differently. ``proven`` is true only when a
+    successful ``merge_group`` run of this workflow at the base revision has a
+    passing receipt for this matrix id, on the tree GitHub's git database
+    records for that revision. Never raises."""
+
+    proof: dict[str, Any] = {
+        "proven": False,
+        "revision": None,
+        "tree": None,
+        "run_id": None,
+        "receipt_sha256": None,
+        "rule": None,
+        "reason": "",
+        "refused": [],
+    }
+    revision, reason = scope_base_revision(env, workspace)
+    if revision is None:
+        proof["reason"] = reason
+        return proof
+    proof["revision"] = revision
+    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    matrix_id = env.get("REUSE_MATRIX_ID", "").strip()
+    if not REPOSITORY.match(repository) or not matrix_id:
+        proof["reason"] = "the repository or matrix id is unknown"
+        return proof
+    if api is None:
+        proof["reason"] = "no GitHub token for this step"
+        return proof
+    try:
+        tree = _commit_tree(api, repository, revision)
+        proof["tree"] = tree
+        current = int(env.get("GITHUB_RUN_ID", "").strip())
+        this_run = api.json(f"repos/{repository}/actions/runs/{current}")
+        workflow_id = (
+            this_run.get("workflow_id") if isinstance(this_run, dict) else None
+        )
+        if not isinstance(workflow_id, int):
+            raise ReuseRefused("this run's workflow_id is unreadable")
+        listing = api.json(
+            f"repos/{repository}/actions/runs?event={BASE_PROOF_EVENT}"
+            f"&head_sha={revision}&status=success&per_page={RUNS_PAGE}"
+        )
+        validate = validate_loader()
+    except (ReuseRefused, ValueError) as error:
+        proof["reason"] = str(error)
+        return proof
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    candidates = [
+        run
+        for run in runs or []
+        if isinstance(run, dict)
+        and run.get("workflow_id") == workflow_id
+        and run.get("event") == BASE_PROOF_EVENT
+        and run.get("conclusion") == "success"
+        and run.get("head_sha") == revision
+    ]
+    candidates.sort(key=lambda run: str(run.get("created_at", "")), reverse=True)
+    for run in candidates[:MAX_SOURCES]:
+        try:
+            digest, rule = _prove_run(
+                api, run, repository, matrix_id, revision, tree, validate
+            )
+        except (ReuseRefused, ValueError) as error:
+            proof["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            continue
+        proof.update(
+            {
+                "proven": True,
+                "run_id": run.get("id"),
+                "receipt_sha256": digest,
+                "rule": rule,
+                "reason": f"merge_group run {run.get('id')} passed {revision}",
+            }
+        )
+        return proof
+    proof["reason"] = (
+        f"no merge_group run of this workflow proves {revision}"
+        if not proof["refused"]
+        else "no merge_group run at the base passes every check"
+    )
+    return proof
+
+
 def _write_outputs(env: Mapping[str, str], decision: Mapping[str, Any]) -> None:
     lines = {
         "reused": "true" if decision["reused"] else "false",
@@ -769,6 +1008,9 @@ def cmd_locate(env: Mapping[str, str]) -> int:
     core = temp / CORE_CHECKOUT if temp else Path(CORE_CHECKOUT)
     workspace = _workspace(env, "GITHUB_WORKSPACE")
     decision = decide(env, workspace, api, lambda: load_validator(core))
+    decision["base_proof"] = prove_base(
+        env, workspace, api, lambda: load_validator(core)
+    )
     if temp is not None:
         (temp / DECISION_FILE).write_text(
             json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8"

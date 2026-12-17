@@ -1665,6 +1665,60 @@ def compute_test_scope(
     return decision
 
 
+#: The fields of a reuse decision's ``base_proof`` the scope record keeps.
+_BASE_PROOF_FIELDS = (
+    "proven",
+    "revision",
+    "tree",
+    "run_id",
+    "receipt_sha256",
+    "rule",
+    "reason",
+)
+
+
+def base_proof(environ: MutableMapping[str, str]) -> dict[str, object] | None:
+    """Whether this job's scope base was proven passed (receipt_reuse.py
+    ``prove_base``), copied into the scope record. Record only: nothing here
+    changes what runs. None when the decision holds no proof."""
+
+    temp = environ.get("RUNNER_TEMP", "").strip()
+    path = Path(temp) / REUSE_DECISION_FILE if temp else None
+    if path is None or not path.is_file():
+        return None
+    try:
+        decision = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(decision, dict)
+        or decision.get("schema") != REUSE_DECISION_SCHEMA
+    ):
+        return None
+    proof = decision.get("base_proof")
+    if not isinstance(proof, dict):
+        return None
+    return {field: proof.get(field) for field in _BASE_PROOF_FIELDS}
+
+
+def _summarise_base_proof(proof: object) -> None:
+    """One summary line on whether the scope base was proven passed."""
+
+    if not isinstance(proof, dict):
+        return
+    revision = proof.get("revision")
+    short = revision[:12] if isinstance(revision, str) else "unknown"
+    if proof.get("proven") is True:
+        _summary(
+            f"pr-test-scope: base {short} proven by merge_group run "
+            f"{proof.get('run_id')} ({proof.get('rule')}); record only"
+        )
+    else:
+        _summary(
+            f"pr-test-scope: base {short} unproven ({proof.get('reason')}); record only"
+        )
+
+
 def reuse_delta(
     workspace: Path, environ: MutableMapping[str, str]
 ) -> tuple[dict[str, object] | None, str]:
@@ -1798,12 +1852,14 @@ def plan_test_scope(
             "selected_paths": None,
             "total_files": None,
             "rule": "current_base",
+            "base_proof": base_proof(environ),
         }
     )
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
     if event not in TEST_SCOPE_EVENTS:
         record["reason"] = f"event {event or 'unknown'} is never scoped"
         return "full", ""
+    _summarise_base_proof(record.get("base_proof"))
     try:
         mode = test_scope_mode(repository)
         record["scope_mode"] = mode

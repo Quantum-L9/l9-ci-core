@@ -3151,3 +3151,18 @@ is the pushed commit. Details: `docs/receipt-reuse.md` § Push.
 Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
 `tests/workflows/test_org_ci_receipt_reuse.py`,
 `tests/workflows/test_promotion_canary.py`.
+
+## 79. RECEIPT-REUSE base proof: record whether the scope base passed (2026-12-17) — record only
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 3 "Record only
+first"): `tools/receipt_reuse.py` `prove_base` records in the reuse decision
+whether this job's scope base (computed as run.py `scope_base` does) was passed
+by a `merge_group` run of the same workflow, on the tree GitHub's git database
+records for it. `run.py` copies the record into `test-scope.json`. No selection,
+skip or verdict depends on it. Details: `docs/receipt-reuse.md` § Proven scope
+base.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`BaseProofTests`),
+`tests/actions/test_repository_verification_reuse_delta.py`
+(`BaseProofRecordTests`).
+
