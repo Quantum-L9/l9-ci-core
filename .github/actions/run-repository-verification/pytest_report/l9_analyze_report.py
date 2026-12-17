@@ -53,6 +53,7 @@ exit status or a coverage threshold, and any error writing it is swallowed.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import uuid
@@ -209,8 +210,9 @@ def _start_own_coverage() -> Any:
     """coverage.py with the repository's configuration and no data file."""
 
     try:
-        import coverage
-
+        # The consumer's coverage.py (pytest-cov's dependency), resolved at run
+        # time: it is not a dependency of Core, which loads this plugin only.
+        coverage = importlib.import_module("coverage")
         cov = coverage.Coverage(data_file=None)
         cov.start()
     except Exception:  # noqa: BLE001 - no coverage.py, or a config it rejects
