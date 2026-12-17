@@ -926,7 +926,12 @@ def run(
     """The decision as JSON-ready data; any failure is ``full``."""
 
     try:
-        decision = decide(workspace.resolve(), base, head, tree_diff=tree_diff)
+        # The default call is unchanged; only R2 passes the flag.
+        decision = (
+            decide(workspace.resolve(), base, head, tree_diff=True)
+            if tree_diff
+            else decide(workspace.resolve(), base, head)
+        )
         if decision["mode"] == MODE_SCOPED:
             decision["argsfile"] = str(
                 write_argsfile(workspace.resolve(), decision, output_dir)
