@@ -36,7 +36,7 @@ from typing import Any
 import yaml
 
 from . import remote, workflow_env
-from .model import CORE_REPOSITORY, Binding
+from .model import CORE_REPOSITORY, WORKFLOW_REF, Binding, Bindings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 POLICY = ROOT / ".l9" / "binding-defaults.yaml"
@@ -159,8 +159,32 @@ def locate(workspace: pathlib.Path, binding: Binding) -> Pin:
     return Pin(revision, (end - len(revision), end), (low, high), line)
 
 
+def producers(bindings: Bindings) -> list[str]:
+    """The producers this consumer's admitted workflow-ref bindings read, sorted.
+
+    This is the whole scope of the producer read token binding-converge.yml
+    mints (contents: read). A binding Core does not admit blocks before any
+    producer is read, so its producer is not listed and no token covers it.
+    """
+    found: set[str] = set()
+    for binding in bindings.bindings:
+        if binding.klass != WORKFLOW_REF:
+            continue
+        try:
+            admitted(bindings.consumer, binding)
+        except WorkflowRefError:
+            continue
+        found.add(binding.producer)
+    return sorted(found)
+
+
 def observe(binding: Binding, token: str | None) -> str:
-    """The full SHA the producer's declared branch names now (producer-head)."""
+    """The full SHA the producer's declared branch names now (producer-head).
+
+    ``token`` is the producer read token (or None: an anonymous read). It
+    reaches git only through the credential helper's environment variable
+    (``remote._git``), never the URL or argv, so it is in no output.
+    """
     source = binding.version_source
     assert source is not None
     ref = f"refs/heads/{source.branch}"
