@@ -1,0 +1,14 @@
+{
+  "schema": "l9.cto-grants/v1",
+  "campaign": "cg-drain-12-16",
+  "grants": [
+    {
+      "grantor": "session_0144YsS2LFjbsxeV43XGghwv",
+      "grantee": "session_0144YsS2JHA9YgxD9iu2JjGh",
+      "granted_at": "2026-12-17T04:40:36Z",
+      "paths": [
+        "tests/tools/test_advance_core_action_pins.py"
+      ]
+    }
+  ]
+}
