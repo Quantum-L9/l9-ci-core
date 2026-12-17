@@ -63,6 +63,7 @@ CONSUMER_PINS = (
 UNIT_TEST_MODULES = (
     "tests/actions/test_check_toolchain_alignment.py",
     "tests/actions/test_consumer_ci_binary_locks.py",
+    "tests/actions/test_core_sonar.py",
     "tests/actions/test_detect_language.py",
     "tests/actions/test_install_biome.py",
     "tests/actions/test_install_consumer_ci.py",
