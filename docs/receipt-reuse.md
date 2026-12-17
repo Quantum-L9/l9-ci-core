@@ -188,3 +188,29 @@ receipt (`raw_report.test_scope`), so the receipt schema is unchanged.
 - The decision-file half is live on merge (org-ci runs this tool at
   `workflow_sha`). The `test-scope.json` half rides the pinned action and
   arrives with the next §16 pin advance.
+
+## Nightly: a leg skips on an unchanged consumer and Core (2026-12-17)
+
+Every night `nightly-full-suite.yml` runs each consumer's whole suite, even
+when neither the consumer nor Core changed since the night before. Each leg
+now runs `tools/receipt_reuse.py nightly` right after checking the consumer
+out, before any consumer code runs. It skips verification when a
+`nightly-full-suite.yml` run (`schedule` or `workflow_dispatch`) of the last
+7 days has a leg receipt that:
+
+- names this consumer, this exact consumer revision and matrix id, and passed
+  repository verification (digests checked as in R1);
+- has a reuse key with the same tree, runner image and `reused_from` null;
+- ran under a Core revision with the same tree as this run's `workflow_sha`
+  (GitHub's git database). An equal Core tree means the same workflow file, so
+  the shadow job's SDK, Assurance and Harness pins are equal too.
+
+The skipped leg's receipt records `reused_from` with rule `nightly_same_tree`,
+so it is never a source: each leg runs in full at least every 7 days, and the
+chain is one link. The enforce step accepts a reused leg only when the reuse
+step named a source and verification was skipped. The reuse key now records the
+verified repository (`RECEIPT_REPOSITORY`), not Core's. This runs in Core's own
+workflow, so no pin advance is needed.
+
+The shadow join (advisory) sees a reused leg's receipt with no test
+observation of its own; its comparison for that leg reflects the skip.

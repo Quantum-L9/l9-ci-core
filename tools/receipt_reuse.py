@@ -59,12 +59,18 @@ receipt step), ``ImageOS``/``ImageVersion`` (the runner
 image), and the runner's own ``GITHUB_REPOSITORY``, ``GITHUB_RUN_ID``,
 ``GITHUB_EVENT_NAME``, ``GITHUB_EVENT_PATH``, ``GITHUB_API_URL``,
 ``GITHUB_OUTPUT`` and ``RUNNER_TEMP``.
+
+``nightly``
+    Decide for one nightly-full-suite leg (AGENTS.md §80): ``RECEIPT_REPOSITORY``,
+    ``RECEIPT_REVISION`` and ``RECEIPT_WORKSPACE`` name the consumer leg; the
+    decision has the ``locate`` shape and file, with ``rule`` ``nightly_same_tree``.
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -1034,10 +1040,13 @@ def _reused_from(env: Mapping[str, str]) -> dict[str, Any] | None:
     if isinstance(decision, dict) and decision.get("reused") is False:
         return _delta_used(temp)
     known = decision if isinstance(decision, dict) else {}
-    return {
+    reused = {
         "run_id": known.get("source_run_id"),
         "receipt_sha256": known.get("source_receipt_sha256"),
     }
+    if known.get("rule") == NIGHTLY_RULE:
+        reused["rule"] = NIGHTLY_RULE
+    return reused
 
 
 def _delta_used(temp: Path | None) -> dict[str, Any] | None:
@@ -1067,7 +1076,12 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
     """This job's reuse key document (``l9.core-reuse-key/v1``)."""
 
     workspace = _workspace(env, "RECEIPT_WORKSPACE")
-    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    # The verified repository: a nightly leg's consumer, not this Core run's
+    # own repository (org-ci sets the two equal).
+    repository = (
+        env.get("RECEIPT_REPOSITORY", "").strip()
+        or env.get("GITHUB_REPOSITORY", "").strip()
+    )
     event_name = env.get("GITHUB_EVENT_NAME", "").strip()
     number, _reason = pull_request_number(event_name, _event(env), repository)
     core_sha = env.get("CORE_SHA", "").strip()
@@ -1111,13 +1125,222 @@ def cmd_key(env: Mapping[str, str]) -> int:
     return 0
 
 
+#: Step 2 (AGENTS.md §80): a nightly leg skips verification when a nightly
+#: run of the last :data:`NIGHTLY_MAX_AGE_DAYS` days passed the same consumer
+#: revision on the same Core tree, matrix leg and runner image. Equal Core
+#: trees mean the same workflow file, and with it the same SDK and shadow pins.
+NIGHTLY_RULE = "nightly_same_tree"
+NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
+NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
+NIGHTLY_MAX_AGE_DAYS = 7
+
+
+def _timestamp(value: Any) -> datetime.datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else None
+
+
+def decide_nightly(
+    env: Mapping[str, str],
+    workspace: Path,
+    api: Api | None,
+    validate_loader: Callable[[], Validator],
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Whether this nightly leg may skip verification; never raises.
+
+    The source is a nightly run of this workflow younger than
+    :data:`NIGHTLY_MAX_AGE_DAYS` whose leg receipt for this matrix id passed
+    repository verification on this exact consumer revision and tree, under a
+    Core revision with the same tree, on the same runner image, and reused
+    nothing itself. A skipped leg records its source, so it is never a source:
+    a full run happens at least every :data:`NIGHTLY_MAX_AGE_DAYS` days."""
+
+    decision: dict[str, Any] = {
+        "schema": DECISION_SCHEMA,
+        "reused": False,
+        "reason": "",
+        "rule": NIGHTLY_RULE,
+        "key": None,
+        "source_run_id": None,
+        "source_receipt_sha256": None,
+        "refused": [],
+        "delta": None,
+    }
+    core = env.get("GITHUB_REPOSITORY", "").strip()
+    consumer = env.get("RECEIPT_REPOSITORY", "").strip()
+    revision = env.get("RECEIPT_REVISION", "").strip()
+    core_sha = env.get("CORE_SHA", "").strip()
+    matrix_id = env.get("REUSE_MATRIX_ID", "").strip()
+    image = runner_image(env)
+    tree = tested_tree(workspace)
+    head = _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD")
+    if env.get("GITHUB_EVENT_NAME", "").strip() not in NIGHTLY_EVENTS:
+        decision["reason"] = "not a nightly run"
+        return decision
+    for value, why in (
+        (
+            REPOSITORY.match(core) and REPOSITORY.match(consumer),
+            "a repository is not owner/name",
+        ),
+        (
+            SHA.match(revision) and head == revision,
+            "the consumer checkout is not the planned revision",
+        ),
+        (SHA.match(core_sha), "CORE_SHA is not a full lowercase revision"),
+        (matrix_id, "REUSE_MATRIX_ID is empty"),
+        (image, "the runner image (ImageOS/ImageVersion) is unknown"),
+        (tree, "the consumer checkout has no readable tree"),
+    ):
+        if not value:
+            decision["reason"] = why
+            return decision
+    decision["key"] = {
+        "repository": consumer,
+        "revision": revision,
+        "tree": tree,
+        "core_sha": core_sha,
+        "matrix_id": matrix_id,
+        "runner_image": image,
+    }
+    if api is None:
+        decision["reason"] = "no GitHub token for this step"
+        return decision
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    oldest = now - datetime.timedelta(days=NIGHTLY_MAX_AGE_DAYS)
+    try:
+        current = int(env.get("GITHUB_RUN_ID", "").strip())
+        core_tree = _commit_tree(api, core, core_sha)
+        listing = api.json(
+            f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
+            f"?status=completed&per_page={RUNS_PAGE}"
+        )
+        validate = validate_loader()
+    except (ReuseRefused, ValueError) as error:
+        decision["reason"] = str(error)
+        return decision
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    candidates = []
+    for run in runs or []:
+        stamp = _timestamp(run.get("created_at")) if isinstance(run, dict) else None
+        if (
+            stamp is not None
+            and stamp >= oldest
+            and run.get("id") != current
+            and run.get("event") in NIGHTLY_EVENTS
+            and run.get("path") == f".github/workflows/{NIGHTLY_WORKFLOW}"
+        ):
+            candidates.append(run)
+    candidates.sort(key=lambda run: str(run.get("created_at", "")), reverse=True)
+    for run in candidates[:MAX_SOURCES]:
+        try:
+            digest = _nightly_source(
+                api, run, core, core_tree, decision["key"], validate
+            )
+        except (ReuseRefused, ValueError) as error:
+            decision["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            continue
+        decision.update(
+            {
+                "reused": True,
+                "reason": (
+                    f"nightly run {run.get('id')} passed {consumer}@{revision} "
+                    "on the same Core tree"
+                ),
+                "source_run_id": run.get("id"),
+                "source_receipt_sha256": digest,
+            }
+        )
+        return decision
+    decision["reason"] = (
+        f"no nightly run of the last {NIGHTLY_MAX_AGE_DAYS} days proves this leg"
+    )
+    return decision
+
+
+def _nightly_source(
+    api: Api,
+    run: Mapping[str, Any],
+    core: str,
+    core_tree: str,
+    key: Mapping[str, Any],
+    validate: Validator,
+) -> str:
+    """The leg receipt's sha256 when ``run`` proves this exact leg, else raise."""
+
+    archive, receipt_bytes, receipt = _receipt_archive(
+        api, core, run, str(key["matrix_id"])
+    )
+    expected = {
+        "repository": key["repository"],
+        "run_id": run.get("id"),
+        "run_attempt": run.get("run_attempt"),
+        "matrix_id": key["matrix_id"],
+        "tested_revision": key["revision"],
+    }
+    check_pass(receipt, expected, archive, validate)
+    source = _json_object(_member(archive, KEY_FILE), KEY_FILE)
+    if source.get("schema") != KEY_SCHEMA:
+        raise ReuseRefused(f"the reuse key schema is not {KEY_SCHEMA}")
+    if source.get("reused_from") is not None:
+        raise ReuseRefused(
+            "the source leg reused evidence itself; it is never a source"
+        )
+    _require_fields(
+        source,
+        {
+            "repository": key["repository"],
+            "tested_revision": key["revision"],
+            "tree": key["tree"],
+            "matrix_id": key["matrix_id"],
+            "runner_image": key["runner_image"],
+        },
+        "reuse key",
+    )
+    source_core = receipt.get("core_sha")
+    if not isinstance(source_core, str) or not SHA.match(source_core):
+        raise ReuseRefused("the source receipt names no full Core revision")
+    if (
+        source_core != key["core_sha"]
+        and _commit_tree(api, core, source_core) != core_tree
+    ):
+        raise ReuseRefused(f"Core {source_core} has another tree")
+    return _sha256(receipt_bytes)
+
+
+def cmd_nightly(env: Mapping[str, str]) -> int:
+    """Decide for the nightly leg checked out in ``RECEIPT_WORKSPACE``, with
+    Core's validator from ``GITHUB_WORKSPACE`` (this run's own Core)."""
+
+    token = env.get("GH_TOKEN", "").strip()
+    api_base = env.get("GITHUB_API_URL", "").strip() or "https://api.github.com"
+    api = Api(api_base, token) if token else None
+    core = _workspace(env, "GITHUB_WORKSPACE")
+    workspace = _workspace(env, "RECEIPT_WORKSPACE")
+    decision = decide_nightly(env, workspace, api, lambda: load_validator(core))
+    temp = _runner_temp(env)
+    if temp is not None:
+        (temp / DECISION_FILE).write_text(
+            json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    _write_outputs(env, decision)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("locate", "key"))
+    parser.add_argument("command", choices=("locate", "key", "nightly"))
     args = parser.parse_args(argv)
     env = dict(os.environ)
     if args.command == "locate":
         return cmd_locate(env)
+    if args.command == "nightly":
+        return cmd_nightly(env)
     return cmd_key(env)
 
 

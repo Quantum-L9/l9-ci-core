@@ -861,6 +861,176 @@ class BaseProofTests(ReuseCase):
         self.assertEqual(self.prove(None)["reason"], "no GitHub token for this step")
 
 
+CORE_REPO = "Quantum-L9/l9-ci-core"
+NIGHTLY_MATRIX = "nightly-full-suite-quantum-l9-consumer"
+NIGHTLY_RUN = 6000
+NIGHTLY_CORE_TREE = "7" * 40
+
+
+class NightlyTests(ReuseCase):
+    """Step 2 (AGENTS.md §80): a nightly leg reuses a recent nightly pass of
+    the same consumer revision on the same Core tree; never a reused leg."""
+
+    NOW = reuse.datetime.datetime(
+        2026, 12, 18, 6, 0, tzinfo=reuse.datetime.timezone.utc
+    )
+
+    def nenv(self, **overrides: str) -> dict[str, str]:
+        env = self.env(
+            GITHUB_REPOSITORY=CORE_REPO,
+            GITHUB_EVENT_NAME="schedule",
+            RECEIPT_REPOSITORY=REPO,
+            RECEIPT_REVISION=self.revision,
+            REUSE_MATRIX_ID=NIGHTLY_MATRIX,
+        )
+        env.update(overrides)
+        return env
+
+    def nreceipt(self, **overrides: Any) -> dict[str, Any]:
+        return self.receipt(
+            run_id=NIGHTLY_RUN, event="schedule", matrix_id=NIGHTLY_MATRIX, **overrides
+        )
+
+    def nkey(self, **overrides: Any) -> dict[str, Any]:
+        return self.key(
+            event="schedule", pull_request=None, matrix_id=NIGHTLY_MATRIX, **overrides
+        )
+
+    def napi(
+        self,
+        *,
+        archive: bytes | None = None,
+        run: dict[str, Any] | None = None,
+        source_core_tree: str = NIGHTLY_CORE_TREE,
+    ) -> FakeApi:
+        entry = {
+            "id": NIGHTLY_RUN,
+            "run_attempt": 1,
+            "event": "schedule",
+            "path": ".github/workflows/nightly-full-suite.yml",
+            "created_at": "2026-12-17T06:00:00Z",
+        }
+        entry.update(run or {})
+        return FakeApi(
+            {
+                f"repos/{CORE_REPO}/git/commits/{CORE}": {
+                    "tree": {"sha": NIGHTLY_CORE_TREE}
+                },
+                f"repos/{CORE_REPO}/git/commits/{'d' * 40}": {
+                    "tree": {"sha": source_core_tree}
+                },
+                (
+                    f"repos/{CORE_REPO}/actions/workflows/nightly-full-suite.yml/runs"
+                    "?status=completed&per_page=100"
+                ): {"workflow_runs": [entry]},
+                f"repos/{CORE_REPO}/actions/runs/{NIGHTLY_RUN}/artifacts?per_page=100": {
+                    "artifacts": [
+                        {
+                            "id": 79,
+                            "name": f"l9-core-analyze-receipt-{NIGHTLY_RUN}-1-{NIGHTLY_MATRIX}",
+                        }
+                    ]
+                },
+                f"repos/{CORE_REPO}/actions/artifacts/79/zip": (
+                    archive
+                    if archive is not None
+                    else self.archive(self.nreceipt(), self.nkey())
+                ),
+            }
+        )
+
+    def decide_nightly(self, api: FakeApi | None, **env: str) -> dict[str, Any]:
+        return reuse.decide_nightly(
+            self.nenv(**env), self.workspace, api, lambda: _validate_ok, now=self.NOW
+        )
+
+    def test_a_recent_pass_of_the_same_leg_is_reused(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(decision["source_run_id"], NIGHTLY_RUN)
+        self.assertEqual(decision["rule"], "nightly_same_tree")
+        self.assertEqual(decision["key"]["repository"], REPO)
+
+    def test_another_core_revision_with_the_same_tree_is_reused(self) -> None:
+        archive = self.archive(
+            self.nreceipt(core_sha="d" * 40), self.nkey(core_sha="d" * 40)
+        )
+        self.assertTrue(self.decide_nightly(self.napi(archive=archive))["reused"])
+
+    def test_each_differing_element_runs_the_leg(self) -> None:
+        cases = {
+            "core tree": self.napi(
+                archive=self.archive(
+                    self.nreceipt(core_sha="d" * 40), self.nkey(core_sha="d" * 40)
+                ),
+                source_core_tree="8" * 40,
+            ),
+            "revision": self.napi(
+                archive=self.archive(
+                    self.nreceipt(tested_revision="1" * 40), self.nkey()
+                )
+            ),
+            "tree": self.napi(
+                archive=self.archive(self.nreceipt(), self.nkey(tree="1" * 40))
+            ),
+            "image": self.napi(
+                archive=self.archive(self.nreceipt(), self.nkey(runner_image="other/1"))
+            ),
+            "consumer": self.napi(
+                archive=self.archive(
+                    self.nreceipt(repository="Quantum-L9/other"), self.nkey()
+                )
+            ),
+            "failed": self.napi(
+                archive=self.archive(
+                    self.nreceipt(verdict={"result": "fail"}), self.nkey()
+                )
+            ),
+            "reused leg": self.napi(
+                archive=self.archive(
+                    self.nreceipt(),
+                    self.nkey(reused_from={"run_id": 1, "rule": "nightly_same_tree"}),
+                )
+            ),
+            "old": self.napi(run={"created_at": "2026-12-10T06:00:00Z"}),
+            "another workflow": self.napi(run={"path": ".github/workflows/org-ci.yml"}),
+            "a push run": self.napi(run={"event": "push"}),
+        }
+        for name, api in cases.items():
+            with self.subTest(name):
+                decision = self.decide_nightly(api)
+                self.assertFalse(decision["reused"], decision)
+                self.assertTrue(decision["reason"])
+
+    def test_a_wrong_checkout_or_event_reads_nothing(self) -> None:
+        for env in (
+            {"RECEIPT_REVISION": "1" * 40},
+            {"GITHUB_EVENT_NAME": "pull_request"},
+            {"REUSE_MATRIX_ID": ""},
+        ):
+            with self.subTest(env=env):
+                api = self.napi()
+                self.assertFalse(self.decide_nightly(api, **env)["reused"])
+                self.assertEqual(api.paths, [])
+        self.assertEqual(
+            self.decide_nightly(None)["reason"], "no GitHub token for this step"
+        )
+
+    def test_a_skipped_leg_records_its_source_and_the_consumer(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(decision))
+        key = reuse.build_key(self.nenv(RECEIPT_WORKSPACE=str(self.workspace)))
+        self.assertEqual(key["repository"], REPO)
+        self.assertEqual(
+            key["reused_from"],
+            {
+                "run_id": NIGHTLY_RUN,
+                "receipt_sha256": decision["source_receipt_sha256"],
+                "rule": "nightly_same_tree",
+            },
+        )
+
+
 class CommandTests(ReuseCase):
     def test_locate_writes_outputs_and_the_decision_file(self) -> None:
         output = self.tmp / "output"

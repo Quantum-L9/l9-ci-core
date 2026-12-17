@@ -3165,3 +3165,17 @@ base.
 Tests: `tests/tools/test_receipt_reuse.py` (`BaseProofTests`),
 `tests/actions/test_repository_verification_reuse_delta.py`
 (`BaseProofRecordTests`).
+
+## 80. RECEIPT-REUSE nightly: a leg skips on an unchanged consumer revision and Core tree (2026-12-17)
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 2): each
+`nightly-full-suite.yml` leg runs `tools/receipt_reuse.py nightly` before any
+consumer code. It skips repository verification when a nightly run of the last
+7 days passed the same consumer revision, tree, matrix leg and runner image
+under a Core revision with the same tree. A skipped leg records `reused_from`
+(rule `nightly_same_tree`) and is never a source, so each leg runs in full at
+least weekly. The suite job gains `actions: read`. Details:
+`docs/receipt-reuse.md` § Nightly.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`NightlyTests`),
+`tests/workflows/test_nightly_full_suite.py` (`NightlyReuseStepTests`).
