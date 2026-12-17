@@ -8,6 +8,31 @@
 # checkout: a run obeys the policy reviewed into the Core revision it runs.
 schema: l9.binding-defaults/v1
 
+# Delivery (PIN-DIRECT, Founder order 2026-12-17 4:00 PM EST: "All auto pin PR's
+# must be omitted from all existing ci org wide... no GitHub actions minutes
+# wasted on them and zero seconds spend waiting for them to merge").
+#
+# direct: the engine plans exactly as before (producer read, forward-only
+#   ancestry, identity and digest checks, the byte-exact rewrite), then writes
+#   the change as ONE commit on the consumer's default branch through the Git
+#   Data API (blob -> tree -> commit -> PATCH refs/heads/<default>, force false).
+#   The message ends in [skip ci]. No branch, no pull request. If the default
+#   branch moved, the engine re-reads it, re-plans and retries (at most 3
+#   times); it never forces.
+# pull: a proposal branch and pull request, the engine's original path.
+#
+# Under direct, requires_proof, auto_merge and auto_pr no longer gate delivery:
+# a drifted binding is delivered. Proof workflows stay in each repository's own
+# release and nightly runs. A held repository (model.HELD_REPOSITORIES) always
+# takes the pull path, because its merges stay with a person, and the MC-A545
+# settle gate (converge._settle) still handles proposals that are already open.
+delivery:
+  core-ref: direct
+  library: direct
+  contract: direct
+  workflow-ref: direct
+  workflow-env: direct
+
 # Core pins. One core-ref binding per (repository, workflow) pair Core's
 # release plane admits (core_release.optional_integration_channel.consumers and
 # consumer_release_engine.engine_callers), derived only when that workflow
