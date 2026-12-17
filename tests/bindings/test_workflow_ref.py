@@ -587,8 +587,8 @@ class ConvergeTests(unittest.TestCase):
         pull.assert_not_called()
 
 
-CONSUMER_TOKEN = "ghs_consumer_write_token_never_for_producers"
-PRODUCER_TOKEN = "ghs_producer_read_token_contents_read_only"
+CONSUMER_SENTINEL = "consumer-write-sentinel-never-for-producers"
+PRODUCER_SENTINEL = "producer-read-sentinel-contents-read-only"
 
 
 class ProducerTokenTests(unittest.TestCase):
@@ -626,13 +626,13 @@ class ProducerTokenTests(unittest.TestCase):
             verdict = converge.evaluate(
                 parse(BINDING),
                 workspace(self, release(OLD, OLD)),
-                CONSUMER_TOKEN,
+                CONSUMER_SENTINEL,
                 consumer=CONSUMER,
-                producer_token=PRODUCER_TOKEN,
+                producer_token=PRODUCER_SENTINEL,
             )
         self.assertEqual(converge.DRIFTED, verdict.state)
-        self.assertEqual(PRODUCER_TOKEN, observe.call_args.args[1])
-        self.assertEqual(PRODUCER_TOKEN, forward.call_args.args[3])
+        self.assertEqual(PRODUCER_SENTINEL, observe.call_args.args[1])
+        self.assertEqual(PRODUCER_SENTINEL, forward.call_args.args[3])
 
     def test_the_consumer_token_never_reaches_the_producer(self) -> None:
         calls: list[list[str]] = []
@@ -647,7 +647,7 @@ class ProducerTokenTests(unittest.TestCase):
                 )
             return subprocess.CompletedProcess([], 0, "", "")
 
-        for producer_token in (PRODUCER_TOKEN, None):
+        for producer_token in (PRODUCER_SENTINEL, None):
             with self.subTest(producer_token=producer_token):
                 calls.clear()
                 tokens.clear()
@@ -655,7 +655,7 @@ class ProducerTokenTests(unittest.TestCase):
                     verdict = converge.evaluate(
                         parse(BINDING),
                         workspace(self, release(OLD, OLD)),
-                        CONSUMER_TOKEN,
+                        CONSUMER_SENTINEL,
                         consumer=CONSUMER,
                         producer_token=producer_token,
                     )
@@ -665,7 +665,7 @@ class ProducerTokenTests(unittest.TestCase):
                     ["ls-remote", "clone", "merge-base"], [c[0] for c in calls]
                 )
                 self.assertEqual([producer_token] * 3, tokens)
-                self.assertNotIn(CONSUMER_TOKEN, tokens)
+                self.assertNotIn(CONSUMER_SENTINEL, tokens)
 
     def test_the_token_is_in_no_argument_and_no_output(self) -> None:
         url, shas = self.producer()
@@ -675,7 +675,7 @@ class ProducerTokenTests(unittest.TestCase):
         def spy(command, **kwargs):
             completed = real(command, **kwargs)
             seen.append(completed)
-            self.assertNotIn(PRODUCER_TOKEN, " ".join(command))
+            self.assertNotIn(PRODUCER_SENTINEL, " ".join(command))
             return completed
 
         binding = parse(BINDING)
@@ -685,15 +685,15 @@ class ProducerTokenTests(unittest.TestCase):
             ),
             mock.patch.object(workflow_ref.remote.subprocess, "run", spy),
         ):
-            self.assertEqual(shas[1], workflow_ref.observe(binding, PRODUCER_TOKEN))
-            workflow_ref.forward(binding, shas[0], shas[1], PRODUCER_TOKEN)
+            self.assertEqual(shas[1], workflow_ref.observe(binding, PRODUCER_SENTINEL))
+            workflow_ref.forward(binding, shas[0], shas[1], PRODUCER_SENTINEL)
             with self.assertRaises(workflow_ref.WorkflowRefError) as refused:
-                workflow_ref.forward(binding, shas[1], shas[0], PRODUCER_TOKEN)
-        self.assertNotIn(PRODUCER_TOKEN, str(refused.exception))
+                workflow_ref.forward(binding, shas[1], shas[0], PRODUCER_SENTINEL)
+        self.assertNotIn(PRODUCER_SENTINEL, str(refused.exception))
         self.assertTrue(seen)
         for completed in seen:
-            self.assertNotIn(PRODUCER_TOKEN, completed.stdout or "")
-            self.assertNotIn(PRODUCER_TOKEN, completed.stderr or "")
+            self.assertNotIn(PRODUCER_SENTINEL, completed.stdout or "")
+            self.assertNotIn(PRODUCER_SENTINEL, completed.stderr or "")
 
     def test_the_cli_reads_the_variable_and_prints_no_token(self) -> None:
         root = workspace(self, release(OLD, OLD))
@@ -705,7 +705,7 @@ class ProducerTokenTests(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.dict(
-                "os.environ", {converge.PRODUCER_TOKEN_VARIABLE: PRODUCER_TOKEN}
+                "os.environ", {converge.PRODUCER_TOKEN_VARIABLE: PRODUCER_SENTINEL}
             ),
             mock.patch.object(workflow_ref, "observe", observe),
             mock.patch.object(workflow_ref, "forward", forward),
@@ -713,13 +713,20 @@ class ProducerTokenTests(unittest.TestCase):
             contextlib.redirect_stderr(err),
         ):
             code = converge.main(
-                ["--workspace", str(root), "--token", CONSUMER_TOKEN, "plan", "--json"]
+                [
+                    "--workspace",
+                    str(root),
+                    "--token",
+                    CONSUMER_SENTINEL,
+                    "plan",
+                    "--json",
+                ]
             )
         self.assertEqual(3, code)
-        self.assertEqual(PRODUCER_TOKEN, observe.call_args.args[1])
+        self.assertEqual(PRODUCER_SENTINEL, observe.call_args.args[1])
         for text in (out.getvalue(), err.getvalue()):
-            self.assertNotIn(PRODUCER_TOKEN, text)
-            self.assertNotIn(CONSUMER_TOKEN, text)
+            self.assertNotIn(PRODUCER_SENTINEL, text)
+            self.assertNotIn(CONSUMER_SENTINEL, text)
 
     def test_no_token_still_reads_a_public_producer(self) -> None:
         url, shas = self.producer()
@@ -728,7 +735,7 @@ class ProducerTokenTests(unittest.TestCase):
             model.Binding, "producer_url", mock.PropertyMock(return_value=url)
         ):
             verdict = converge.evaluate(
-                parse(BINDING), root, CONSUMER_TOKEN, consumer=CONSUMER
+                parse(BINDING), root, CONSUMER_SENTINEL, consumer=CONSUMER
             )
         self.assertEqual(converge.DRIFTED, verdict.state, verdict.detail)
         self.assertEqual((shas[0], shas[1]), (verdict.current, verdict.target))
