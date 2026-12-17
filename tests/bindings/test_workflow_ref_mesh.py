@@ -16,14 +16,20 @@ from __future__ import annotations
 
 import pathlib
 import shutil
+import sys
 import tempfile
 import unittest
 
 import yaml
 
-from tools.l9_bindings import model, workflow_ref
-
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+# Under test-deep discover, `tools` is tests/tools: import Core's engine by path, as
+# test_workflow_ref.py does (test_ci_runtime_invariants, no dotted `tools` import).
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+from l9_bindings import model, workflow_ref  # noqa: E402
+
 RELEASE = ".github/workflows/l9-release.yml"
 EIE = "Quantum-L9/Enrichment.Inference.Engine"
 CEG = "Quantum-L9/Cognitive.Engine.Graphs"
