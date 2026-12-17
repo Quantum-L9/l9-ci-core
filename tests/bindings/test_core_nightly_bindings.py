@@ -157,8 +157,7 @@ def workflow_env_values(root: pathlib.Path) -> tuple[str, str]:
     bindings = model.load(ROOT)
     assert bindings is not None
     values = [
-        workflow_env.occurrences(root, binding)[0].value
-        for binding in shadow(bindings)
+        workflow_env.occurrences(root, binding)[0].value for binding in shadow(bindings)
     ]
     return values[0], values[1]
 
