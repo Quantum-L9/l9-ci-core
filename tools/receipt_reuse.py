@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""Reuse a pull request's own passing Analyze receipt (RECEIPT-REUSE).
+
+Compute once, publish immutable evidence, let a bounded consumer reuse it
+(docs/receipt-reuse.md). When a pull request's Analyze job already verified
+the exact tree this job is about to verify, under the same Core revision,
+matrix leg and runner image, running repository verification again proves
+nothing new: same inputs, same deterministic contract. That repeat happens on
+every merge-queue entry whose base did not move after the pull request's own
+run, and on every pull-request re-run whose tree did not change (a body edit, a
+re-request). This tool finds that earlier run and proves the match. org-ci then
+skips repository verification for this job, says so in the job summary, and
+records the source in the receipt artifact.
+
+The reuse key is ``(repository, pull request, tested tree, core_sha, matrix
+id, runner image)``. Each element is read independently by this run, never
+taken from the earlier run's word alone:
+
+* the tested tree is ``git rev-parse HEAD^{tree}`` here, and the earlier tested
+  revision's tree comes from GitHub's git database (``git/commits/<sha>``),
+  never from the earlier receipt;
+* the earlier run must be this same required workflow (``workflow_id``, read
+  from this run), on the ``pull_request`` event, for this pull request, from
+  this repository (never a fork), concluded ``success``;
+* its receipt artifact (``l9-core-analyze-receipt-<run>-<attempt>-<matrix>``)
+  must hold a receipt that ``analyze_receipt.validate`` accepts, whose verdict
+  is ``pass`` with repository verification ``pass``, whose raw report files
+  match their recorded sha256, and a reuse key (``l9-core-reuse-key.json``,
+  written by ``key`` below) that agrees with every element; an earlier run that
+  itself reused evidence is never a source, so evidence is never laundered
+  through a chain.
+
+Anything unreadable, missing, malformed, expired or different is no reuse, with
+the reason: the job then verifies as it always did. Reuse never turns a failure
+into a pass and grants no authority; it only stops recomputing a pass the same
+inputs already produced. The earlier run executed the same pull request's code
+that this run would execute, so it can claim nothing this run could not claim
+itself.
+
+Subcommands (stdlib only; run with ``python3 -I``):
+
+``locate``
+    Decide reuse for the job checked out in ``GITHUB_WORKSPACE``, with Core's
+    receipt validator from ``$RUNNER_TEMP/l9-ci-core-reuse`` (where org-ci
+    fetched Core at ``github.workflow_sha``). Writes ``reused``, ``reason``,
+    ``source-run-id`` and ``source-receipt-sha256`` to ``GITHUB_OUTPUT`` and
+    the decision to ``$RUNNER_TEMP/l9-receipt-reuse.json``. Always exits 0
+    once the decision is written: no reuse is a decision, not an error.
+``key``
+    Write this job's reuse key, ``$RUNNER_TEMP/l9-analyze-receipt/l9-core-reuse-key.json``,
+    next to the Analyze receipt so a later run can reuse it. Exits 1 only when nothing
+    could be written.
+
+Environment: ``GH_TOKEN`` (``actions: read`` and ``contents: read``; ``locate``
+only), ``CORE_SHA`` (``github.workflow_sha``), ``REUSE_MATRIX_ID``,
+``GITHUB_WORKSPACE`` (``locate``), ``RECEIPT_WORKSPACE`` and
+``RECEIPT_MATRIX_ID`` (``key``, run inside the
+receipt step), ``ImageOS``/``ImageVersion`` (the runner
+image), and the runner's own ``GITHUB_REPOSITORY``, ``GITHUB_RUN_ID``,
+``GITHUB_EVENT_NAME``, ``GITHUB_EVENT_PATH``, ``GITHUB_API_URL``,
+``GITHUB_OUTPUT`` and ``RUNNER_TEMP``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+KEY_SCHEMA = "l9.core-reuse-key/v1"
+KEY_FILE = "l9-core-reuse-key.json"
+DECISION_SCHEMA = "l9.core-receipt-reuse/v1"
+DECISION_FILE = "l9-receipt-reuse.json"
+RECEIPT_FILE = "l9-core-analyze-receipt.json"
+RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
+#: Events whose job may reuse. A push or a scheduled run verifies a branch head
+#: with no pull request to bind to.
+REUSE_EVENTS = frozenset({"pull_request", "merge_group"})
+#: The only event a source run may have: a pull request's own verification.
+SOURCE_EVENT = "pull_request"
+#: A merge group's head ref names the pull request it was built for.
+QUEUE_HEAD_REF = re.compile(r"^refs/heads/gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]{40}$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
+REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+#: Bounds on what one decision reads.
+RUNS_PAGE = 100
+MAX_SOURCES = 5
+MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
+HTTP_TIMEOUT_SECONDS = 30
+
+
+class ReuseRefused(Exception):
+    """One source run cannot be reused; the message is the reason."""
+
+
+# --- the key -------------------------------------------------------------------
+
+
+def _git(workspace: Path, *args: str) -> str | None:
+    """A fixed git read in ``workspace``; every caller passes literal args."""
+
+    try:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = completed.stdout.strip()
+    return value if completed.returncode == 0 and SHA.match(value) else None
+
+
+def tested_tree(workspace: Path) -> str | None:
+    """The tree of the checked-out revision, or None when git cannot say."""
+
+    return _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD^{tree}")
+
+
+def runner_image(env: Mapping[str, str]) -> str | None:
+    """``<ImageOS>/<ImageVersion>`` of the hosted runner, or None."""
+
+    image_os = env.get("ImageOS", "").strip()
+    version = env.get("ImageVersion", "").strip()
+    return f"{image_os}/{version}" if image_os and version else None
+
+
+def _event(env: Mapping[str, str]) -> dict[str, Any]:
+    path = env.get("GITHUB_EVENT_PATH", "").strip()
+    if not path:
+        return {}
+    try:
+        loaded = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def pull_request_number(
+    event_name: str, payload: Mapping[str, Any], repository: str
+) -> tuple[int | None, str]:
+    """The pull request this job verifies, or ``(None, reason)``.
+
+    A pull request from a fork is never bound: its earlier runs are not this
+    repository's."""
+
+    if event_name == "pull_request":
+        return _pull_request(payload, repository)
+    if event_name == "merge_group":
+        return _merge_group_pull_request(payload)
+    return None, f"event {event_name or 'unknown'} is never reused"
+
+
+def _head_repository(pull: Mapping[str, Any]) -> str | None:
+    head = pull.get("head")
+    head_repo = head.get("repo") if isinstance(head, dict) else None
+    full_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+    return full_name if isinstance(full_name, str) else None
+
+
+def _pull_request(
+    payload: Mapping[str, Any], repository: str
+) -> tuple[int | None, str]:
+    pull = payload.get("pull_request")
+    if not isinstance(pull, dict):
+        return None, "the pull_request payload names no pull request"
+    full_name = _head_repository(pull)
+    if full_name is None or full_name.lower() != repository.lower():
+        return None, "the pull request's head is not in this repository"
+    number = pull.get("number")
+    if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+        return number, ""
+    return None, "the pull_request payload has no number"
+
+
+def _merge_group_pull_request(payload: Mapping[str, Any]) -> tuple[int | None, str]:
+    group = payload.get("merge_group")
+    ref = group.get("head_ref") if isinstance(group, dict) else None
+    match = QUEUE_HEAD_REF.match(ref) if isinstance(ref, str) else None
+    if match is None:
+        return None, "the merge group's head ref names no pull request"
+    return int(match.group(1)), ""
+
+
+@dataclass(frozen=True)
+class Key:
+    """The material coordinates of one verification."""
+
+    repository: str
+    pull_request: int
+    tree: str
+    core_sha: str
+    matrix_id: str
+    runner_image: str
+
+
+def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, str]:
+    """This job's key, or ``(None, reason)`` when an element is unknown."""
+
+    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    if not REPOSITORY.match(repository):
+        return None, "GITHUB_REPOSITORY is not owner/name"
+    event_name = env.get("GITHUB_EVENT_NAME", "").strip()
+    if event_name not in REUSE_EVENTS:
+        return None, f"event {event_name or 'unknown'} is never reused"
+    number, reason = pull_request_number(event_name, _event(env), repository)
+    if number is None:
+        return None, reason
+    core_sha = env.get("CORE_SHA", "").strip()
+    if not SHA.match(core_sha):
+        return None, "CORE_SHA is not a full lowercase revision"
+    matrix_id = env.get("REUSE_MATRIX_ID", "").strip()
+    if not matrix_id:
+        return None, "REUSE_MATRIX_ID is empty"
+    image = runner_image(env)
+    if image is None:
+        return None, "the runner image (ImageOS/ImageVersion) is unknown"
+    tree = tested_tree(workspace)
+    if tree is None:
+        return None, f"the workspace {workspace} has no readable HEAD tree"
+    return Key(repository, number, tree, core_sha, matrix_id, image), ""
+
+
+# --- GitHub reads --------------------------------------------------------------
+
+
+class Api:
+    """Bounded, read-only GitHub REST reads with the job token."""
+
+    def __init__(self, base: str, token: str) -> None:
+        self.base = base.rstrip("/")
+        self.token = token
+
+    def _request(self, url: str) -> urllib.request.Request:
+        request = urllib.request.Request(url)
+        request.add_header("Accept", "application/vnd.github+json")
+        request.add_header("X-GitHub-Api-Version", "2022-11-28")
+        # Unredirected: the artifact download redirects to storage that must
+        # never receive the token.
+        request.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        return request
+
+    def read(self, path: str, limit: int = MAX_ARTIFACT_BYTES) -> bytes:
+        url = path if path.startswith("https://") else f"{self.base}/{path.lstrip('/')}"
+        try:
+            with urllib.request.urlopen(  # noqa: S310 - https GitHub API only
+                self._request(url), timeout=HTTP_TIMEOUT_SECONDS
+            ) as response:
+                body: bytes = response.read(limit + 1)
+        except (OSError, ValueError) as error:  # URLError is an OSError
+            raise ReuseRefused(f"GitHub read failed ({path}): {error}") from error
+        if len(body) > limit:
+            raise ReuseRefused(f"GitHub answer exceeds {limit} bytes ({path})")
+        return body
+
+    def json(self, path: str) -> Any:
+        try:
+            return json.loads(self.read(path, limit=8 * 1024 * 1024))
+        except ValueError as error:
+            raise ReuseRefused(f"GitHub answered non-JSON ({path}): {error}") from error
+
+
+Validator = Callable[[Any], list[str]]
+
+
+def load_validator(core: Path) -> Validator:
+    """``analyze_receipt.validate`` from Core at this workflow's revision."""
+
+    path = core / "tools" / "analyze_receipt.py"
+    spec = importlib.util.spec_from_file_location("l9_reuse_analyze_receipt", path)
+    if spec is None or spec.loader is None:
+        raise ReuseRefused(f"Core's receipt validator is unreadable: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:  # noqa: BLE001 - any load failure is no reuse
+        raise ReuseRefused(
+            f"Core's receipt validator failed to load: {error}"
+        ) from error
+    validate = getattr(module, "validate", None)
+    if not callable(validate):
+        raise ReuseRefused("Core's receipt module has no validate()")
+    return validate
+
+
+# --- verifying one source run ---------------------------------------------------
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _member(archive: zipfile.ZipFile, name: str) -> bytes:
+    try:
+        return archive.read(name)
+    except KeyError:
+        raise ReuseRefused(f"the receipt artifact holds no {name}") from None
+
+
+def _json_object(data: bytes, name: str) -> dict[str, Any]:
+    try:
+        loaded = json.loads(data)
+    except ValueError as error:
+        raise ReuseRefused(f"{name} is not JSON: {error}") from error
+    if not isinstance(loaded, dict):
+        raise ReuseRefused(f"{name} is not a JSON object")
+    return loaded
+
+
+def check_receipt(
+    receipt: Mapping[str, Any],
+    run: Mapping[str, Any],
+    key: Key,
+    archive: zipfile.ZipFile,
+    validate: Validator,
+) -> None:
+    """Raise :class:`ReuseRefused` unless the receipt proves a full pass."""
+
+    problems = validate(receipt)
+    if problems:
+        raise ReuseRefused("the receipt is invalid: " + "; ".join(problems[:3]))
+    expected = {
+        "repository": key.repository,
+        "run_id": run.get("id"),
+        "run_attempt": run.get("run_attempt"),
+        "event": SOURCE_EVENT,
+        "matrix_id": key.matrix_id,
+        "core_sha": key.core_sha,
+    }
+    _require_fields(receipt, expected, "receipt")
+    verdict = receipt.get("verdict")
+    if not isinstance(verdict, dict) or verdict.get("result") != "pass":
+        raise ReuseRefused("the receipt's verdict is not pass")
+    if verdict.get("repository_verification") != "pass":
+        raise ReuseRefused("the source run did not run repository verification to pass")
+    _check_raw_report(receipt.get("raw_report"), archive)
+
+
+def _require_fields(
+    document: Mapping[str, Any], expected: Mapping[str, Any], what: str
+) -> None:
+    for field, value in expected.items():
+        if document.get(field) != value:
+            raise ReuseRefused(
+                f"{what} {field} {document.get(field)!r} is not {value!r}"
+            )
+
+
+def _check_raw_report(raw: Any, archive: zipfile.ZipFile) -> None:
+    """Every raw report file the receipt names matches its recorded sha256."""
+
+    for entry in raw.values() if isinstance(raw, dict) else ():
+        if entry is None:
+            continue
+        name = entry.get("file") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            raise ReuseRefused("a raw report entry names no file")
+        if _sha256(_member(archive, name)) != entry.get("sha256"):
+            raise ReuseRefused(f"raw report {name} does not match its recorded sha256")
+
+
+def check_source_key(
+    source: Mapping[str, Any], receipt: Mapping[str, Any], key: Key
+) -> None:
+    """Raise unless the source run's own key names exactly this verification."""
+
+    if source.get("schema") != KEY_SCHEMA:
+        raise ReuseRefused(f"the reuse key schema is not {KEY_SCHEMA}")
+    if source.get("reused_from") is not None:
+        raise ReuseRefused(
+            "the source run reused evidence itself; it is never a source"
+        )
+    expected = {
+        "repository": key.repository,
+        "pull_request": key.pull_request,
+        "tree": key.tree,
+        "core_sha": key.core_sha,
+        "matrix_id": key.matrix_id,
+        "runner_image": key.runner_image,
+        "tested_revision": receipt.get("tested_revision"),
+    }
+    _require_fields(source, expected, "reuse key")
+
+
+def verify_source(
+    api: Api, run: Mapping[str, Any], key: Key, validate: Validator
+) -> str:
+    """The source receipt's sha256 when ``run`` may be reused, else raise."""
+
+    run_id, attempt = run.get("id"), run.get("run_attempt")
+    name = f"{RECEIPT_ARTIFACT_PREFIX}{run_id}-{attempt}-{key.matrix_id}"
+    listing = api.json(
+        f"repos/{key.repository}/actions/runs/{run_id}/artifacts?per_page=100"
+    )
+    artifacts = listing.get("artifacts") if isinstance(listing, dict) else None
+    matches = [
+        item
+        for item in artifacts or []
+        if isinstance(item, dict) and item.get("name") == name
+    ]
+    if len(matches) != 1:
+        raise ReuseRefused(f"run {run_id} has no single artifact {name}")
+    artifact = matches[0]
+    if artifact.get("expired"):
+        raise ReuseRefused(f"artifact {name} has expired")
+    data = api.read(
+        f"repos/{key.repository}/actions/artifacts/{artifact.get('id')}/zip"
+    )
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as error:
+        raise ReuseRefused(f"artifact {name} is not a zip: {error}") from error
+    receipt_bytes = _member(archive, RECEIPT_FILE)
+    receipt = _json_object(receipt_bytes, RECEIPT_FILE)
+    check_receipt(receipt, run, key, archive, validate)
+    check_source_key(_json_object(_member(archive, KEY_FILE), KEY_FILE), receipt, key)
+    # Independent of the source run's word: GitHub's git database says which
+    # tree the source receipt's tested revision has.
+    revision = receipt.get("tested_revision")
+    commit = api.json(f"repos/{key.repository}/git/commits/{revision}")
+    tree = commit.get("tree") if isinstance(commit, dict) else None
+    if not isinstance(tree, dict) or tree.get("sha") != key.tree:
+        raise ReuseRefused(f"tested revision {revision} does not have this job's tree")
+    return _sha256(receipt_bytes)
+
+
+def source_runs(
+    api: Api, key: Key, workflow_id: int, current_run: int
+) -> list[dict[str, Any]]:
+    """This required workflow's successful pull_request runs for this pull
+    request, newest first, at most :data:`MAX_SOURCES`."""
+
+    listing = api.json(
+        f"repos/{key.repository}/actions/runs"
+        f"?event={SOURCE_EVENT}&status=success&per_page={RUNS_PAGE}"
+    )
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    found: list[dict[str, Any]] = []
+    for run in runs or []:
+        if not isinstance(run, dict) or run.get("id") == current_run:
+            continue
+        head = run.get("head_repository")
+        pulls = run.get("pull_requests")
+        if (
+            run.get("workflow_id") == workflow_id
+            and run.get("event") == SOURCE_EVENT
+            and run.get("conclusion") == "success"
+            and isinstance(head, dict)
+            and str(head.get("full_name", "")).lower() == key.repository.lower()
+            and isinstance(pulls, list)
+            and any(
+                isinstance(pull, dict) and pull.get("number") == key.pull_request
+                for pull in pulls
+            )
+        ):
+            found.append(run)
+    found.sort(key=lambda run: str(run.get("created_at", "")), reverse=True)
+    return found[:MAX_SOURCES]
+
+
+def decide(
+    env: Mapping[str, str],
+    workspace: Path,
+    api: Api | None,
+    validate_loader: Callable[[], Validator],
+) -> dict[str, Any]:
+    """The reuse decision for this job; never raises."""
+
+    decision: dict[str, Any] = {
+        "schema": DECISION_SCHEMA,
+        "reused": False,
+        "reason": "",
+        "key": None,
+        "source_run_id": None,
+        "source_receipt_sha256": None,
+        "refused": [],
+    }
+    key, reason = current_key(env, workspace)
+    if key is None:
+        decision["reason"] = reason
+        return decision
+    decision["key"] = key.__dict__
+    if api is None:
+        decision["reason"] = "no GitHub token for this step"
+        return decision
+    try:
+        current = int(env.get("GITHUB_RUN_ID", "").strip())
+        validate = validate_loader()
+        this_run = api.json(f"repos/{key.repository}/actions/runs/{current}")
+        workflow_id = (
+            this_run.get("workflow_id") if isinstance(this_run, dict) else None
+        )
+        if not isinstance(workflow_id, int):
+            raise ReuseRefused("this run's workflow_id is unreadable")
+        sources = source_runs(api, key, workflow_id, current)
+    except (ReuseRefused, ValueError) as error:
+        decision["reason"] = str(error)
+        return decision
+    if not sources:
+        decision["reason"] = "no successful earlier run of this pull request"
+        return decision
+    for run in sources:
+        try:
+            digest = verify_source(api, run, key, validate)
+        except ReuseRefused as error:
+            decision["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            continue
+        decision.update(
+            {
+                "reused": True,
+                "reason": f"run {run.get('id')} verified this exact tree and passed",
+                "source_run_id": run.get("id"),
+                "source_receipt_sha256": digest,
+            }
+        )
+        return decision
+    decision["reason"] = "no earlier run proves this exact verification"
+    return decision
+
+
+def _write_outputs(env: Mapping[str, str], decision: Mapping[str, Any]) -> None:
+    lines = {
+        "reused": "true" if decision["reused"] else "false",
+        "reason": " ".join(str(decision["reason"]).split()),
+        "source-run-id": str(decision["source_run_id"] or ""),
+        "source-receipt-sha256": str(decision["source_receipt_sha256"] or ""),
+    }
+    target = env.get("GITHUB_OUTPUT", "").strip()
+    text = "".join(f"{name}={value}\n" for name, value in lines.items())
+    if target:
+        with open(target, "a", encoding="utf-8") as stream:
+            stream.write(text)
+    sys.stdout.write(text)
+
+
+#: Where org-ci puts things; the tool takes no path from its arguments.
+CORE_CHECKOUT = "l9-ci-core-reuse"
+RECEIPT_DIR = "l9-analyze-receipt"
+
+
+def _runner_temp(env: Mapping[str, str]) -> Path | None:
+    temp = env.get("RUNNER_TEMP", "").strip()
+    return Path(temp) if temp else None
+
+
+def _workspace(env: Mapping[str, str], name: str) -> Path:
+    return Path(env.get(name, "").strip() or ".")
+
+
+def cmd_locate(env: Mapping[str, str]) -> int:
+    """Decide reuse for the job in ``GITHUB_WORKSPACE``, with Core's validator
+    from ``$RUNNER_TEMP/l9-ci-core-reuse`` (org-ci fetches it there)."""
+
+    token = env.get("GH_TOKEN", "").strip()
+    api_base = env.get("GITHUB_API_URL", "").strip() or "https://api.github.com"
+    api = Api(api_base, token) if token else None
+    temp = _runner_temp(env)
+    core = temp / CORE_CHECKOUT if temp else Path(CORE_CHECKOUT)
+    workspace = _workspace(env, "GITHUB_WORKSPACE")
+    decision = decide(env, workspace, api, lambda: load_validator(core))
+    if temp is not None:
+        (temp / DECISION_FILE).write_text(
+            json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    _write_outputs(env, decision)
+    return 0
+
+
+def _reused_from(env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The source this job reused, from its own decision file; None when it
+    verified. An unreadable decision counts as reused: never a source."""
+
+    temp = _runner_temp(env)
+    path = temp / DECISION_FILE if temp else None
+    if path is None or not path.is_file():
+        return None
+    try:
+        decision = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        decision = None
+    if isinstance(decision, dict) and decision.get("reused") is False:
+        return None
+    known = decision if isinstance(decision, dict) else {}
+    return {
+        "run_id": known.get("source_run_id"),
+        "receipt_sha256": known.get("source_receipt_sha256"),
+    }
+
+
+def build_key(env: Mapping[str, str]) -> dict[str, Any]:
+    """This job's reuse key document (``l9.core-reuse-key/v1``)."""
+
+    workspace = _workspace(env, "RECEIPT_WORKSPACE")
+    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    event_name = env.get("GITHUB_EVENT_NAME", "").strip()
+    number, _reason = pull_request_number(event_name, _event(env), repository)
+    core_sha = env.get("CORE_SHA", "").strip()
+    matrix_id = (
+        env.get("REUSE_MATRIX_ID", "").strip()
+        or env.get("RECEIPT_MATRIX_ID", "").strip()
+    )
+    return {
+        "schema": KEY_SCHEMA,
+        "repository": repository,
+        "event": event_name,
+        "pull_request": number,
+        "tested_revision": _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD"),
+        "tree": tested_tree(workspace),
+        "core_sha": core_sha if SHA.match(core_sha) else None,
+        "matrix_id": matrix_id or None,
+        "runner_image": runner_image(env),
+        "reused_from": _reused_from(env),
+    }
+
+
+def cmd_key(env: Mapping[str, str]) -> int:
+    """Write the key into ``$RUNNER_TEMP/l9-analyze-receipt``, the receipt's
+    own directory, which the receipt writer has just created."""
+
+    temp = _runner_temp(env)
+    if temp is None:
+        print(
+            "::error title=Receipt reuse key::RUNNER_TEMP is not set", file=sys.stderr
+        )
+        return 1
+    try:
+        (temp / RECEIPT_DIR / KEY_FILE).write_text(
+            json.dumps(build_key(env), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as error:
+        print(f"::error title=Receipt reuse key::{error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=("locate", "key"))
+    args = parser.parse_args(argv)
+    env = dict(os.environ)
+    if args.command == "locate":
+        return cmd_locate(env)
+    return cmd_key(env)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

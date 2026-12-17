@@ -47,6 +47,7 @@ Classes:
 | Resolve optional consumer metadata | PLUMBING | |
 | Resolve central governance | PLUMBING | |
 | Validate consumer waiver pointers | BLOCKING_CORRECTNESS | A consumer cannot waive what Core did not make waivable |
+| Reuse a passing receipt | PLUMBING | RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): on a pull request or merge group, proves that an earlier run of the same pull request passed this exact verification (tree, Core revision, matrix leg, runner image) and, only then, skips repository verification and the steps that serve it; never fails the job: anything unproven is no reuse and verification runs. The enforce step accepts a skip only with a named source run |
 | Set up Core's locked Python for repository verification | PLUMBING | Installs the lock's exact `python` (setup-python pinned by SHA) for the consumer's make phases; skipped with verification on a lean change (CI3, docs/campaigns/ci-fr01/VERIFY-VENV.md) |
 | Isolate repository verification in a venv | BLOCKING_CORRECTNESS | Builds a venv from that interpreter without system or user site-packages and leads PATH with it; fails the job when its proof finds the venv reaching outside itself and the standard library, or the interpreter missing or not the locked version, since the consumer's phases would then not run in the environment Core declares (CI3) |
 | Route apt package archives to the verification cache | PLUMBING | Cache errors only warn |
@@ -57,7 +58,7 @@ Classes:
 | Write central CI summary | PLUMBING | |
 | Report toolchain alignment drift (advisory) | HOUSEKEEPING | One `::warning` per drifting declaration and a summary line; runs with `always()` and has no failing exit (#302) |
 | Upload the phase durations | PLUMBING | Uploads `phase-durations.json` (`l9.core-phase-durations/v1`, CICV-M62 A-1), the durations repository verification measured, as its own artifact beside the receipt; runs with `always()` and finds no file without failing (telemetry, never a gate; absent when no phase ran) |
-| Write the Analyze receipt | PLUMBING | Records the run (CORE-RECEIPT, #447, docs/analyze-receipt.md); runs with `always()`, writes a receipt in every case (counts `unknown` with a reason when there is no structured report) and fails only when Core at `github.workflow_sha` cannot be fetched, as the expense judge would |
+| Write the Analyze receipt | PLUMBING | Records the run (CORE-RECEIPT, #447, docs/analyze-receipt.md); runs with `always()`, writes a receipt in every case (counts `unknown` with a reason when there is no structured report) and fails only when Core at `github.workflow_sha` cannot be fetched, as the expense judge would. It also writes the RECEIPT-REUSE key (`l9-core-reuse-key.json`, §76) beside the receipt; a key that cannot be written only warns |
 | Upload the Analyze receipt | PLUMBING | Uploads that receipt with `always()`; a receipt that cannot be uploaded fails the job (fail closed) |
 | Confirm the Analyze receipt artifact | PLUMBING | Runs with `always()`; fails the job when the upload named no artifact, so a run without its receipt never ends green (fail closed) |
 | Enforce repository verification | BLOCKING_CORRECTNESS | See the repository verification table |
