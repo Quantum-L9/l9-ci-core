@@ -3,7 +3,10 @@
 Core declares two workflow-env bindings in its own ``.l9/bindings.yaml``:
 ``shadow-assurance`` (l9-assurance) and ``shadow-harness`` (l9-harness), each
 naming the shadow job env of nightly-full-suite.yml and of the rendered
-nightly-sink.yml. What these tests hold, against Core's committed files:
+nightly-sink.yml. It also declares one workflow-ref binding,
+``resolver-feedback`` (CI-MESH, tests/bindings/test_workflow_ref_resolver.py);
+it is carried through the converge run below and must stay converged there.
+What these tests hold, against Core's committed files:
 
 * the engine plans both bindings ``converged`` at today's pins, the v2.2.0
   and v2.0.4 release commits;
@@ -29,7 +32,7 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
 import nightly_sink  # noqa: E402
-from l9_bindings import converge, model, remote, workflow_env  # noqa: E402
+from l9_bindings import converge, model, remote, workflow_env, workflow_ref  # noqa: E402
 
 CORE = "Quantum-L9/l9-ci-core"
 FULL = ".github/workflows/nightly-full-suite.yml"
@@ -113,17 +116,25 @@ def git(cwd: pathlib.Path, *arguments: str) -> str:
     )
 
 
+CORE_CALLER = ".github/workflows/core-nightly-feedback.yml"
+
+
+def shadow(bindings: model.Bindings) -> list[model.Binding]:
+    """Core's workflow-env bindings: the two nightly shadow pins."""
+    return [b for b in bindings.bindings if b.klass == model.WORKFLOW_ENV]
+
+
 class DeclarationTests(unittest.TestCase):
     def test_core_declares_one_binding_per_producer_auto_merged(self) -> None:
         bindings = model.load(ROOT)
         assert bindings is not None
         self.assertEqual(CORE, bindings.consumer)
         self.assertEqual(
-            ["shadow-assurance", "shadow-harness"],
+            ["shadow-assurance", "shadow-harness", "resolver-feedback"],
             [binding.id for binding in bindings.bindings],
         )
         for binding, key in zip(
-            bindings.bindings, ("L9_ASSURANCE_RELEASE", "L9_HARNESS_PIN"), strict=True
+            shadow(bindings), ("L9_ASSURANCE_RELEASE", "L9_HARNESS_PIN"), strict=True
         ):
             with self.subTest(binding.id):
                 self.assertEqual(model.WORKFLOW_ENV, binding.klass)
@@ -147,7 +158,7 @@ def workflow_env_values(root: pathlib.Path) -> tuple[str, str]:
     assert bindings is not None
     values = [
         workflow_env.occurrences(root, binding)[0].value
-        for binding in bindings.bindings
+        for binding in shadow(bindings)
     ]
     return values[0], values[1]
 
@@ -162,7 +173,7 @@ class TodayTests(unittest.TestCase):
         ):
             verdicts = [
                 converge.evaluate(binding, ROOT, None, consumer=CORE)
-                for binding in bindings.bindings
+                for binding in shadow(bindings)
             ]
         self.assertEqual(
             [converge.CONVERGED, converge.CONVERGED], [v.state for v in verdicts]
@@ -193,7 +204,7 @@ class AdvanceTests(unittest.TestCase):
             self.base, "git", "init", "--quiet", "--initial-branch=main", str(self.work)
         )
         git(self.work, "remote", "add", "origin", str(self.origin))
-        for path in (".l9/bindings.yaml", FULL, SINK):
+        for path in (".l9/bindings.yaml", FULL, SINK, CORE_CALLER):
             (self.work / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, self.work / path)
         git(self.work, "add", "--all")
@@ -209,9 +220,15 @@ class AdvanceTests(unittest.TestCase):
     ) -> None:
         pull = mock.Mock(return_value={"number": 700, "node_id": "PR_NODE"})
         merge = mock.Mock(return_value=(False, "required check(s) not green"))
+        # The resolver edge rides along at its seed: resolver main is unchanged,
+        # so it stays converged and adds nothing to the shadow proposal.
+        seed = workflow_ref.locate(
+            self.work, self.bindings.by_id("resolver-feedback")
+        ).revision
         with (
             patched(("2.3.0", ADVANCED)),
             mock.patch.object(workflow_env, "releases", side_effect=releases),
+            mock.patch.object(workflow_ref, "observe", return_value=seed),
             mock.patch.object(converge, "_pr", pull),
             mock.patch.object(converge, "_settle", merge),
         ):
@@ -219,7 +236,8 @@ class AdvanceTests(unittest.TestCase):
                 self.bindings, self.work, "token", dry_run=False
             )
         self.assertEqual(
-            [converge.PROPOSED, converge.CONVERGED], [v.state for v in verdicts]
+            [converge.PROPOSED, converge.CONVERGED, converge.CONVERGED],
+            [v.state for v in verdicts],
         )
         pull.assert_called_once()
         self.assertEqual(self.BRANCH, pull.call_args.args[2])

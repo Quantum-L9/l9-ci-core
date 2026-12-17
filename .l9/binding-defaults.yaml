@@ -84,3 +84,18 @@ workflow_refs:
     job: topology-acceptance
     producer: Quantum-L9/l9-constellation-topology
     workflow: .github/workflows/accept-fed-packets.yml
+  # CI-MESH (Founder approval 2026-12-17, campaign cg-drain-12-16, "real
+  # dependency links" in the CI constellation): the two hand-pinned callers of
+  # the resolver's feedback workflow, which takes the called revision as its
+  # `resolver_revision` input. Both follow resolver main's observed head, as
+  # Meta's does; Core is the consumer of the second, in its own bindings.yaml.
+  - consumer: Quantum-L9/l9-ci-debt-intelligence
+    file: .github/workflows/resolver-feedback-listener.yml
+    job: feedback
+    producer: Quantum-L9/l9-ci-debt-resolver
+    workflow: .github/workflows/resolver-feedback.yml
+  - consumer: Quantum-L9/l9-ci-core
+    file: .github/workflows/core-nightly-feedback.yml
+    job: feedback
+    producer: Quantum-L9/l9-ci-debt-resolver
+    workflow: .github/workflows/resolver-feedback.yml
