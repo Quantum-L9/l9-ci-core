@@ -56,6 +56,28 @@ inputs:
       gate fails.
     required: false
     default: advisory
+  settings-file:
+    description: >
+      CORE-SONAR: absolute path of the scanner settings file Core wrote from
+      the consumer's default branch (resolve-core-sonar `settings`). Passed as
+      `project.settings`, so the checkout's own sonar-project.properties is
+      ignored. Empty keeps the existing behavior.
+    required: false
+    default: ''
+  organization:
+    description: "CORE-SONAR: the SonarQube Cloud organization, from the default branch."
+    required: false
+    default: ''
+  project-key:
+    description: "CORE-SONAR: the project key, from the default branch."
+    required: false
+    default: ''
+  host-url:
+    description: >
+      CORE-SONAR: the server, from the default branch. Passed only when it is
+      not SonarQube Cloud, which the scanner connects to by default.
+    required: false
+    default: ''
 outputs:
   coverage-reports:
     description: The admitted report paths, comma-joined, as passed to the scanner.
@@ -83,6 +105,10 @@ runs:
         L9_SONAR_ARTIFACT: ${{ inputs.coverage-artifact }}
         L9_SONAR_BASE_DIR: ${{ inputs.project-base-dir }}
         L9_SONAR_QUALITY_GATE: ${{ inputs.quality-gate }}
+        L9_SONAR_SETTINGS: ${{ inputs.settings-file }}
+        L9_SONAR_ORGANIZATION: ${{ inputs.organization }}
+        L9_SONAR_PROJECT_KEY: ${{ inputs.project-key }}
+        L9_SONAR_HOST_URL: ${{ inputs.host-url }}
       run: |
         set -euo pipefail
         case "${L9_SONAR_QUALITY_GATE}" in
@@ -90,6 +116,30 @@ runs:
           blocking) wait=true ;;
           *) echo "::error title=Core Sonar step::quality-gate must be advisory or blocking, not '${L9_SONAR_QUALITY_GATE}'" >&2; exit 2 ;;
         esac
+        # CORE-SONAR: Core-supplied scanner settings, validated here so a
+        # value can never become a second scanner argument.
+        extra=""
+        if [ -n "${L9_SONAR_SETTINGS}" ]; then
+          if [[ ! "${L9_SONAR_SETTINGS}" =~ ^/[A-Za-z0-9._/-]+$ || ! -f "${L9_SONAR_SETTINGS}" ]]; then
+            echo "::error title=Core Sonar step::settings-file must be an existing absolute path" >&2; exit 2
+          fi
+          extra="-Dproject.settings=${L9_SONAR_SETTINGS}"
+        fi
+        for pair in "sonar.organization=${L9_SONAR_ORGANIZATION}" "sonar.projectKey=${L9_SONAR_PROJECT_KEY}"; do
+          value="${pair#*=}"
+          [ -n "${value}" ] || continue
+          if [[ ! "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,399}$ ]]; then
+            echo "::error title=Core Sonar step::${pair%%=*} is malformed" >&2; exit 2
+          fi
+          extra="${extra} -D${pair}"
+        done
+        if [ -n "${L9_SONAR_HOST_URL}" ] && [ "${L9_SONAR_HOST_URL%/}" != "https://sonarcloud.io" ]; then
+          if [[ ! "${L9_SONAR_HOST_URL}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]]; then
+            echo "::error title=Core Sonar step::host-url must be an https origin" >&2; exit 2
+          fi
+          extra="${extra} -Dsonar.host.url=${L9_SONAR_HOST_URL%/}"
+        fi
+        echo "extra=${extra# }" >> "$GITHUB_OUTPUT"
         report_dir=""
         if [ -n "${L9_SONAR_ARTIFACT}" ]; then
           report_dir=".l9-core-coverage"
@@ -110,5 +160,6 @@ runs:
           -Dsonar.python.coverage.reportPaths=${{ steps.coverage.outputs.reports }}
           -Dsonar.qualitygate.wait=${{ steps.coverage.outputs.wait }}
           -Dsonar.qualitygate.timeout=300
+          ${{ steps.coverage.outputs.extra }}
       env:
         SONAR_TOKEN: ${{ inputs.sonar-token }}
