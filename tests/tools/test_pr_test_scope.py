@@ -763,7 +763,6 @@ class AnalyzeTimeoutTests(unittest.TestCase):
             self.assertIn(evidence, text)
 
 
-
 class TreeDiffTests(unittest.TestCase):
     """RECEIPT-REUSE R2: ``--tree-diff`` diffs two trees exactly.
 

@@ -3131,4 +3131,3 @@ Tests: `tests/tools/test_receipt_reuse.py` (`DeltaTests`),
 `tests/tools/test_pr_test_scope.py` (`TreeDiffTests`),
 `tests/actions/test_repository_verification_reuse_delta.py`,
 `tests/workflows/test_org_ci_receipt_reuse.py`.
-
