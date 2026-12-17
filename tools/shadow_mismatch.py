@@ -418,6 +418,23 @@ def codeql_new_results(log: str) -> int | None:
 COMPLETE = frozenset({"success", "skipped"})
 
 
+def _verification_findings(would: str | None, log: str) -> list[str]:
+    """Findings from analyze's repository verification, the step lean skips."""
+
+    result = verification_result(log)
+    if would is None:
+        return ["unknown: analyze logs no would-be lean verdict"]
+    if result is None and verification_reused(log) is not None:
+        # RECEIPT-REUSE (§76): verification did not run because a run on this
+        # exact tree passed it. A valid non-run: no finding, no gap.
+        return []
+    if result is None:
+        return ["unknown: analyze reports no repository verification result"]
+    if result != "PASS" and would == "true":
+        return [f"mismatch: repository verification {result} (lean skips it)"]
+    return []
+
+
 def _skipped_step_findings(
     by_step: Mapping[str, Mapping[str, Any]],
     classes: Mapping[str, Mapping[str, str]],
@@ -438,21 +455,9 @@ def _skipped_step_findings(
     if analyze is None:
         reasons.append("unknown: no readable analyze job")
     else:
-        would = by_job["analyze"].get("would_lean")
-        log = str(logs[int(analyze["id"])])
-        result = verification_result(log)
-        if would is None:
-            reasons.append("unknown: analyze logs no would-be lean verdict")
-        elif result is None and verification_reused(log) is not None:
-            # RECEIPT-REUSE (§76): verification did not run because a run on
-            # this exact tree passed it. A valid non-run: no finding, no gap.
-            pass
-        elif result is None:
-            reasons.append("unknown: analyze reports no repository verification result")
-        elif result != "PASS" and would == "true":
-            reasons.append(
-                f"mismatch: repository verification {result} (lean skips it)"
-            )
+        reasons += _verification_findings(
+            by_job["analyze"].get("would_lean"), str(logs[int(analyze["id"])])
+        )
     if codeql is None:
         reasons.append("unknown: no readable CodeQL job")
     else:
@@ -1498,7 +1503,7 @@ def _oldest_first(
 def run(
     read: Transport,
     read_log: ReadLog,
-    repositories: Sequence[str],
+    repositories: Sequence[str] | Mapping[str, str],
     since: str,
     creator: str,
     now: str,
@@ -1510,13 +1515,13 @@ def run(
     run_budget: int = SCAN_RUN_BUDGET,
     seconds_budget: float = SCAN_SECONDS_BUDGET,
     checkpoint_every: int = CHECKPOINT_EVERY,
-    rules: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Read runs with ``read`` and ``read_log``; find and publish the issue with ``write``.
 
-    ``rules`` maps a repository to the rules digest now in force
-    (``current_rules``); evidence classed under other rules is ``retire``d
-    before every fold, so the exit criterion measures only these rules.
+    ``repositories`` may map each repository to the rules digest now in force
+    (``current_rules``, as ``main`` passes it): evidence classed under other
+    rules is then ``retire``d before every fold, so the exit criterion
+    measures only those rules. A plain sequence retires nothing.
 
     ``evidence`` receives the run table (every run's url and reasons) of each
     run this scan holds a record for, before the snapshot that may fold that
@@ -1527,6 +1532,8 @@ def run(
     next scan reads every run it left.
     """
     started = clock()
+    rules = dict(repositories) if isinstance(repositories, Mapping) else {}
+    repositories = list(repositories)
     issue = find_issue(write, creator)
     previous = snapshot_of(str(issue.get("body") or "")) if issue else None
     kept = [dict(r) for r in (previous or {}).get("runs", [])]
@@ -1682,14 +1689,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = run(
             read,
             http_log_reader(read_token),
-            repositories,
+            current_rules(repositories),
             args.since,
             args.creator,
             now,
             args.run_url,
             write=write,
             evidence=job_summary_evidence(os.environ.get("GITHUB_STEP_SUMMARY")),
-            rules=current_rules(repositories),
         )
     except CounterError as error:
         print(f"::error title=shadow mismatch counter::{error}")

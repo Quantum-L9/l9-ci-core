@@ -2386,13 +2386,12 @@ class RulesClockTests(unittest.TestCase):
         result = counter.run(
             github,
             lambda r, j: None,
-            [REPO],
+            {REPO: NEW_RULES},
             "2026-12-02T00:00:00Z",
             "bot",
             "2026-12-20T06:00:00Z",
             "",
             write=github,
-            rules={REPO: NEW_RULES},
         )
         counts = result["counts"][REPO]
         self.assertEqual((0, 26), (counts["mismatch"], counts["prior_rules"]))
