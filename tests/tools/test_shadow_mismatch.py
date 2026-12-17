@@ -2229,5 +2229,225 @@ class ListingThroughProductionTransportTests(unittest.TestCase):
         )
 
 
+OLD_RULES = "b" * 64
+NEW_RULES = "a" * 64
+
+
+def docs_record(
+    n: int, verdict: str, hour: int, rules: str = NEW_RULES
+) -> dict[str, Any]:
+    """One docs-classed shadow record, ``hour`` hours after 2026-12-02T00:00Z."""
+    created = datetime(2026, 12, 2, tzinfo=timezone.utc) + timedelta(hours=hour)
+    return {
+        "run": n,
+        "url": "",
+        "event": "pull_request",
+        "head": "a" * 40,
+        "pr": [n],
+        "created": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "class": "docs",
+        "mode": "shadow",
+        "verdict": verdict,
+        "reasons": [],
+        "repository": REPO,
+        "rules": rules,
+    }
+
+
+class RulesClockTests(unittest.TestCase):
+    """DOC-CLASS (a): the exit clock restarts at the rules being measured."""
+
+    def test_the_class_line_carries_the_rules_it_was_classed_under(self) -> None:
+        found = counter.class_record(class_step_output("analyze"))
+        self.assertRegex(found["rules"], r"^[0-9a-f]{64}$")
+        record = counter.judge_run(recorded_run(), recorded_jobs(), shadow_logs())
+        self.assertEqual(found["rules"], record["rules"])
+
+    def test_the_digest_follows_the_class_policy_not_the_mode(self) -> None:
+        def digest(mode: str, docs: tuple[str, ...]) -> str:
+            return pr_class.rules_digest(pr_class.Policy(mode, docs_allowlist=docs))
+
+        self.assertEqual(digest("shadow", ("docs/**",)), digest("on", ("docs/**",)))
+        self.assertNotEqual(
+            digest("shadow", ("docs/**",)), digest("shadow", ("docs/**/*.md",))
+        )
+        self.assertEqual(
+            pr_class.rules_digest(
+                pr_class.resolve_policy(pr_class.load_config(pr_class.CONFIG), REPO)[0]
+            ),
+            counter.current_rules([REPO])[REPO],
+        )
+
+    def test_a_mismatch_under_other_rules_is_prior_rules_never_counted(self) -> None:
+        records = [docs_record(n, "clean", n * 5) for n in range(11)] + [
+            docs_record(50, "mismatch", 1, OLD_RULES),
+            docs_record(51, "unknown", 2, ""),
+        ]
+        self.assertFalse(counter.tally(records)[REPO]["exit_met"])
+        kept, _ = counter.retire(records, {}, {REPO: NEW_RULES})
+        counts = counter.tally(kept)[REPO]
+        self.assertEqual(
+            (0, 0, 2), (counts["mismatch"], counts["unknown"], counts["prior_rules"])
+        )
+        self.assertTrue(counts["exit_met"], counts)
+        retired = next(r for r in kept if r["run"] == 50)
+        self.assertEqual("prior_rules", retired["verdict"])
+        self.assertIn(
+            f"prior_rules: mismatch under rules {OLD_RULES[:12]}, not the "
+            f"{NEW_RULES[:12]} now measured",
+            retired["reasons"],
+        )
+        unrecorded = next(r for r in kept if r["run"] == 51)
+        self.assertIn("under rules unrecorded", unrecorded["reasons"][-1])
+
+    def test_a_folded_aggregate_from_other_rules_is_set_apart_not_deleted(self) -> None:
+        # #421: 26 mismatches folded before any run recorded its rules.
+        old = [docs_record(n, "mismatch", n, "") for n in range(26)] + [
+            docs_record(100 + n, "clean", n, "") for n in range(4)
+        ]
+        folded, window = counter.fold({}, old, "2026-12-20T00:00:00Z")
+        self.assertEqual([], window)
+        self.assertEqual(26, counter.tally([], folded)[REPO]["mismatch"])
+        _, retired = counter.retire([], folded, {REPO: NEW_RULES})
+        aggregate = retired[REPO]
+        self.assertEqual(30, aggregate["counts"]["prior_rules"])
+        self.assertEqual(
+            (0, 0, 0),
+            tuple(aggregate["counts"][v] for v in ("clean", "mismatch", "unknown")),
+        )
+        self.assertEqual(
+            ([], "", "", NEW_RULES),
+            (
+                aggregate["prs"],
+                aggregate["first"],
+                aggregate["last"],
+                aggregate["rules"],
+            ),
+        )
+        self.assertEqual(folded[REPO]["through"], aggregate["through"])
+        self.assertTrue(counter._valid_aggregate(aggregate))
+        fresh = [docs_record(200 + n, "clean", 400 + n * 5) for n in range(11)]
+        counts = counter.tally(fresh, retired)[REPO]
+        self.assertEqual((0, 30), (counts["mismatch"], counts["prior_rules"]))
+        self.assertTrue(counts["exit_met"], counts)
+
+    def test_evidence_folded_under_the_measured_rules_stays_measured(self) -> None:
+        kept, folded = counter.retire(
+            [docs_record(n, "clean", n) for n in range(3)], {}, {REPO: NEW_RULES}
+        )
+        folded, _ = counter.fold(folded, kept, "2026-12-20T00:00:00Z")
+        self.assertEqual(NEW_RULES, folded[REPO]["rules"])
+        _, again = counter.retire([], folded, {REPO: NEW_RULES})
+        self.assertEqual(folded, again)
+        self.assertEqual(3, counter.tally([], again)[REPO]["clean"])
+
+    def test_without_rules_nothing_is_retired(self) -> None:
+        records = [docs_record(1, "mismatch", 1, OLD_RULES)]
+        kept, _ = counter.retire(records, {}, {})
+        self.assertEqual("mismatch", kept[0]["verdict"])
+        other = {"Quantum-L9/other": NEW_RULES}
+        kept, _ = counter.retire(records, {}, other)
+        self.assertEqual("mismatch", kept[0]["verdict"])
+
+    def test_only_counted_verdicts_are_retired(self) -> None:
+        records = [
+            docs_record(1, verdict, 1, OLD_RULES)
+            for verdict in ("not_docs", "superseded", "fallback", "baseline")
+        ]
+        kept, _ = counter.retire(records, {}, {REPO: NEW_RULES})
+        self.assertEqual(
+            ["not_docs", "superseded", "fallback", "baseline"],
+            [r["verdict"] for r in kept],
+        )
+
+    def test_the_issue_lists_prior_rules_and_the_snapshot_keeps_the_digest(
+        self,
+    ) -> None:
+        kept, folded = counter.retire(
+            [docs_record(1, "mismatch", 1, OLD_RULES), docs_record(2, "clean", 2)],
+            {},
+            {REPO: NEW_RULES},
+        )
+        body = counter.render(kept, "2026-12-02T13:00:00Z", "U", [REPO], folded)
+        self.assertIn("| Prior rules |", body)
+        self.assertIn("counted only under the classifier rules now in force", body)
+        snapshot = counter.snapshot_of(body)
+        self.assertEqual(
+            {1: (OLD_RULES, "prior_rules"), 2: (NEW_RULES, "clean")},
+            {int(r["run"]): (r["rules"], r["verdict"]) for r in snapshot["runs"]},
+        )
+
+    def test_a_scan_restarts_the_clock_over_the_previous_issue(self) -> None:
+        old = [docs_record(n, "mismatch", n, "") for n in range(26)]
+        folded, _ = counter.fold({}, old, "2026-12-20T00:00:00Z")
+        previous = counter.render([], "2026-12-20T00:00:00Z", "U", [REPO], folded)
+        github = FakeGitHub([], [])
+        github.issues = [{"number": 5, "body": previous}]
+        result = counter.run(
+            github,
+            lambda r, j: None,
+            {REPO: NEW_RULES},
+            "2026-12-02T00:00:00Z",
+            "bot",
+            "2026-12-20T06:00:00Z",
+            "",
+            write=github,
+        )
+        counts = result["counts"][REPO]
+        self.assertEqual((0, 26), (counts["mismatch"], counts["prior_rules"]))
+        posted = counter.snapshot_of(github.issues[0]["body"])
+        self.assertEqual(NEW_RULES, posted["folded"][REPO]["rules"])
+
+
+REUSED = (
+    "2026-12-17T02:07:47.5Z Repository verification: reused (run 49955993615 "
+    "passed this exact tree; receipt sha256:" + "e" * 64 + ")"
+)
+
+
+class ReceiptReuseTests(unittest.TestCase):
+    """DOC-CLASS (c): a §76 receipt-reuse skip is a valid non-run."""
+
+    def judge(
+        self, verification: str, jobs: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        return counter.judge_run(
+            recorded_run(),
+            jobs or recorded_jobs(),
+            shadow_logs(verification=verification),
+        )
+
+    def test_a_reused_verification_is_clean_not_unknown(self) -> None:
+        # Run 49956471068, the one unknown on #421 at 2026-12-17T06:45:59Z.
+        record = self.judge(REUSED)
+        self.assertEqual(("clean", []), (record["verdict"], record["reasons"]))
+        self.assertEqual("49955993615", counter.verification_reused(REUSED))
+
+    def test_no_verification_line_and_no_reuse_is_still_unknown(self) -> None:
+        record = self.judge("2026-12-17T02:07:47.5Z Receipt reuse: none (no source)")
+        self.assertEqual("unknown", record["verdict"])
+        self.assertIn(
+            "unknown: analyze reports no repository verification result",
+            record["reasons"],
+        )
+
+    def test_a_reuse_claim_without_its_proof_is_not_a_reuse(self) -> None:
+        for line in (
+            "2026-12-17T02:07:47.5Z Repository verification: reused",
+            "2026-12-17T02:07:47.5Z Repository verification: reused (run 1 passed this exact tree)",
+            '2026-12-17T02:07:47.5Z [36;1m  echo "Repository verification: reused (run 1 '
+            "passed this exact tree; receipt sha256:" + "e" * 64 + ')"',
+        ):
+            with self.subTest(line=line):
+                self.assertIsNone(counter.verification_reused(line))
+                self.assertEqual("unknown", self.judge(line)["verdict"])
+
+    def test_a_reuse_never_hides_a_failed_job(self) -> None:
+        jobs = recorded_jobs()
+        jobs[3]["conclusion"] = "failure"  # gitleaks
+        record = self.judge(REUSED, jobs)
+        self.assertEqual("mismatch", record["verdict"])
+
+
 if __name__ == "__main__":
     unittest.main()

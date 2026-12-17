@@ -203,6 +203,10 @@ class Result:
     #: In shadow only: what ``on`` would have decided. Logged, never acted on.
     would_lean: bool = False
     would_codeql: str = ""
+    #: ``rules_digest`` of the rules that classed this change, or "" when no
+    #: policy was resolved. The shadow counter measures only runs under the
+    #: rules now in force (DOC-CLASS, shadow_mismatch ``retire``).
+    rules: str = ""
 
     def outputs(self) -> dict[str, str]:
         return {
@@ -215,6 +219,7 @@ class Result:
             "decisive-path": _line(self.decisive),
             "path-count": str(self.count),
             "path-digest": self.digest,
+            "rules": self.rules,
         }
 
 
@@ -317,6 +322,31 @@ def _policy(name: str, entry: object) -> Policy:
         code_docs=_globs(entry.get("code_docs", []), f"{name}.code_docs"),
         test_roots=_globs(entry.get("test_roots", []), f"{name}.test_roots"),
     )
+
+
+def rules_digest(policy: Policy) -> str:
+    """sha256 of the rules a class is decided by: this module and the policy.
+
+    The classifier's own source and the repository's class-relevant policy
+    (``docs_allowlist``, ``code_docs``, ``test_roots``). ``mode`` is left out:
+    it decides what a class does, not which class a diff is. The shadow
+    counter compares this against the rules now in force, so the exit clock
+    restarts whenever either changes (DOC-CLASS, spec section 8).
+    """
+
+    policy_text = json.dumps(
+        {
+            "code_docs": list(policy.code_docs),
+            "docs_allowlist": list(policy.docs_allowlist),
+            "test_roots": list(policy.test_roots),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update(b"\0")
+    digest.update(policy_text.encode("utf-8"))
+    return digest.hexdigest()
 
 
 def resolve_policy(config: dict[str, object], repository: str) -> tuple[Policy, str]:
@@ -748,6 +778,7 @@ def classify(
         config = load_config(config_path)
         policy, why = resolve_policy(config, repository)
         result.mode = policy.mode
+        result.rules = rules_digest(policy)
         if policy.mode == "off":
             result.reason = why
             result.codeql_reason = why
