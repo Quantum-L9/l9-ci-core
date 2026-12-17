@@ -50,6 +50,10 @@ _DEFAULT_REF = re.compile(
 #: A properties key ends at the first separator: whitespace, ``=`` or ``:``.
 _PROPERTY_KEY = re.compile(r"[^\s=:]+")
 SETTINGS_DIRNAME = "l9-core-sonar"
+#: Quantum-L9/.github ADR-0021: CI omits the docs folder organization-wide.
+#: Root-anchored: a nested `**/docs/**` stays analyzed.
+DOCS_EXCLUSION = "docs/**"
+EXCLUSION_KEYS = ("sonar.exclusions", "sonar.coverage.exclusions")
 #: Properties Core owns or never forwards: the scanner's destination, its
 #: credentials, and anything that reroutes its traffic.
 _STRIPPED = re.compile(
@@ -123,16 +127,62 @@ def eligibility(
     return ""
 
 
+def _logical_lines(text: str) -> list[tuple[str | None, str, str]]:
+    """``(key, value, raw)`` per logical line of a ``.properties`` file.
+
+    A physical line ending in an odd number of backslashes continues on the
+    next one, so a key and its value are always read and dropped whole. Blank
+    and comment lines have no key.
+    """
+    entries: list[tuple[str | None, str, str]] = []
+    physical = text.splitlines()
+    index = 0
+    while index < len(physical):
+        raw = [physical[index]]
+        joined = physical[index].lstrip()
+        while (len(joined) - len(joined.rstrip("\\"))) % 2 == 1 and index + 1 < len(
+            physical
+        ):
+            index += 1
+            raw.append(physical[index])
+            joined = joined[:-1] + physical[index].lstrip()
+        index += 1
+        if not joined or joined.startswith(("#", "!")):
+            entries.append((None, "", "\n".join(raw)))
+            continue
+        match = _PROPERTY_KEY.match(joined)
+        key = match.group(0) if match else ""
+        value = re.sub(r"^\s*[=:]?\s*", "", joined[len(key) :])
+        entries.append((key, value, "\n".join(raw)))
+    return entries
+
+
+def _patterns(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
 def base_properties(text: str) -> str:
-    """The default branch's properties without any key Core owns or refuses."""
-    kept = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith(("#", "!")):
-            match = _PROPERTY_KEY.match(stripped)
-            if match is not None and _STRIPPED.fullmatch(match.group(0)):
-                continue
-        kept.append(line)
+    """The default branch's properties as Core passes them to the scanner.
+
+    Every key Core owns or refuses is dropped. ``sonar.exclusions`` and
+    ``sonar.coverage.exclusions`` are rewritten so each starts with the
+    root-anchored ``docs/**`` (``Quantum-L9/.github`` ADR-0021: CI omits the
+    docs folder organization-wide), followed by the repository's own patterns:
+    a repository may add exclusions, never remove ``docs/**``.
+    """
+    kept: list[str] = []
+    exclusions: dict[str, list[str]] = {key: [] for key in EXCLUSION_KEYS}
+    for key, value, raw in _logical_lines(text):
+        if key in exclusions:
+            exclusions[key].extend(_patterns(value))
+            continue
+        if key is not None and _STRIPPED.fullmatch(key):
+            continue
+        kept.append(raw)
+    for key, patterns in exclusions.items():
+        merged = [DOCS_EXCLUSION]
+        merged += [p for p in patterns if p not in merged and p.isprintable()]
+        kept.append(f"{key}={','.join(dict.fromkeys(merged))}")
     return "\n".join(kept) + "\n"
 
 
