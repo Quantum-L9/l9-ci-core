@@ -2528,9 +2528,11 @@ jobs:
           # can scope tests to the change since that tree; it checks the
           # revision is local and has the proven tree, and keeps today's
           # selection otherwise. A failed fetch only costs that narrowing.
-          prev="$(python3 -I -c 'import json,sys
+          if ! prev="$(python3 -I -c 'import json,sys
           d = json.load(open(sys.argv[1])).get("delta") or {}
-          print(d.get("prev_revision") or "")' "${RUNNER_TEMP}/l9-receipt-reuse.json" 2>/dev/null || true)"
+          print(d.get("prev_revision") or "")' "${RUNNER_TEMP}/l9-receipt-reuse.json" 2>/dev/null)"; then
+            prev=""
+          fi
           case "${prev}" in
             "" | *[!0-9a-f]*) prev="" ;;
             *) [ "${#prev}" -eq 40 ] || prev="" ;;
