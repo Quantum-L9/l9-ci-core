@@ -24,6 +24,13 @@ on:
         required: false
         default: ""
         type: string
+      force_full:
+        # NIGHTLY-SKIP-SAFE (AGENTS.md §80): disables every receipt-reuse
+        # skip for this run; each leg's reuse key records it.
+        description: Run every leg in full; no leg reuses an earlier nightly pass
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -147,6 +154,16 @@ jobs:
           RECEIPT_REPOSITORY: ${{ matrix.repository }}
           RECEIPT_REVISION: ${{ matrix.revision }}
           RECEIPT_WORKSPACE: ${{ github.workspace }}/consumer
+          # NIGHTLY-SKIP-SAFE (docs/receipt-reuse.md §80): this leg is the
+          # consumer's test suite, the one class besides build that may reuse;
+          # a consumer whose suite runs a scanner, or whose dependencies or a
+          # floating reference cannot be resolved, still runs in full. This
+          # leg's own tools are pinned in Core's tree, so it declares no
+          # further drift input. A scheduled run has no inputs: force_full is
+          # false there.
+          REUSE_LEG_CLASS: test
+          REUSE_DRIFT_INPUTS: "{}"
+          REUSE_FORCE_FULL: ${{ inputs.force_full && 'true' || 'false' }}
         run: |
           set -euo pipefail
           REUSE_MATRIX_ID="nightly-full-suite-$(printf '%s' "${RECEIPT_REPOSITORY}" | tr '/' '-' | tr '[:upper:]' '[:lower:]')"

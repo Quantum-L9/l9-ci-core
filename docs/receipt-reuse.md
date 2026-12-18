@@ -214,3 +214,26 @@ workflow, so no pin advance is needed.
 
 The shadow join (advisory) sees a reused leg's receipt with no test
 observation of its own; its comparison for that leg reflects the skip.
+
+### Drift and the 7-day bound (NIGHTLY-SKIP-SAFE, 2026-12-18)
+
+The trade-off: a skipped leg reruns nothing for up to 7 days, and the key above
+does not change when external data does. That data includes advisory databases
+(pip-audit/OSV, CodeQL query packs, gitleaks or GitGuardian rules), floating
+references (a branch, a tag, a `latest` image) and dependency resolution that no
+lockfile pins. Without mitigation, a nightly could miss a new advisory or an
+upstream break for a week. Three mitigations apply (AGENTS.md §81), each fail
+closed. When one cannot be proven, the leg runs in full.
+
+| Mitigation | Rule |
+|---|---|
+| Security legs never skip | Only a leg whose `REUSE_LEG_CLASS` is `test` or `build` may reuse. `security`, `advisory`, `scanner`, `dependency-audit`, `codeql`, `secret-scan`, `sbom` and an empty or unknown class never skip, and neither does a matrix id naming a scanner. A consumer whose make surface (`Makefile`, `*.mk`, `pyproject.toml`, `.pre-commit-config.yaml`, `tox.ini`, `noxfile.py`, `package.json`) names a scanner tool (pip-audit, osv-scanner, gitleaks, ggshield, trivy, grype, syft, CodeQL, Semgrep, npm audit, ...) counts as a security leg, because its suite's verdict moves with that tool's database. |
+| Drift joins the key | The key gains `drift.inputs`: each tool or image digest (`sha256:`) and advisory database version the workflow declares in `REUSE_DRIFT_INPUTS`, the resolved commit of each floating reference the verification action reads (today `Quantum-L9/.github@refs/heads/main`, the registry snapshot), and `dependencies: locked`, which requires a lockfile for every root manifest and fully hashed `requirements*.txt`. The source leg's key must carry an equal `drift`, so a changed scanner digest, advisory version or upstream commit means a full run. An unknown input means no skip, and a key written before this section has no `drift`, so it never matches. |
+| `force_full` | The boolean `workflow_dispatch` input `force_full` (default false) disables every skip for the run. The decision and each leg's reuse key (`l9-core-reuse-key.json`, uploaded beside the receipt) record `force_full`, `leg_class` and `drift`. |
+
+What still skips: a `test` or `build` leg whose consumer revision and tree, Core
+tree, matrix leg, runner image and every resolved external input equal a full
+pass of the last 7 days. The 7-day bound stays. A skipped leg is never a source,
+so each leg still runs in full at least weekly. Lockfile presence is a proxy:
+it shows the resolution is pinned in the tree, which is part of the key. It does
+not prove the consumer's setup installs from that lockfile.

@@ -3179,3 +3179,29 @@ least weekly. The suite job gains `actions: read`. Details:
 
 Tests: `tests/tools/test_receipt_reuse.py` (`NightlyTests`),
 `tests/workflows/test_nightly_full_suite.py` (`NightlyReuseStepTests`).
+
+## 81. NIGHTLY-SKIP-SAFE: a nightly skip never hides advisory or external drift (2026-12-18) — amends §80
+
+Founder direction (2026-12-18), answering a review finding on #685: the §80
+key does not change when advisory databases, floating references or unlocked
+dependency resolution do. `tools/receipt_reuse.py nightly` now refuses to skip
+unless all of the following hold, and each guard fails closed:
+
+- the leg's class (`REUSE_LEG_CLASS`) is `test` or `build`. A security,
+  advisory, scanner, dependency-audit, CodeQL, secret-scan or SBOM leg never
+  skips, and neither does a matrix id that names a scanner;
+- every external input is resolved and equal to the source leg's key `drift`:
+  declared tool and image digests and advisory database versions
+  (`REUSE_DRIFT_INPUTS`), the commit of each floating reference the
+  verification action reads (`Quantum-L9/.github@refs/heads/main`, the
+  registry snapshot), a lockfile for each root dependency manifest, and no
+  scanner tool named in the consumer's make surface. An unknown input means no
+  skip, and a source key with no `drift` (every key written before this
+  section) never matches;
+- the run was not dispatched with `force_full` (new boolean
+  `workflow_dispatch` input, default false), which disables every skip. The
+  leg's reuse key records `force_full`, `leg_class` and `drift`.
+
+Details: `docs/receipt-reuse.md` § Nightly, "Drift and the 7-day bound".
+Tests: `tests/tools/test_receipt_reuse.py` (`NightlySkipSafeTests`),
+`tests/workflows/test_nightly_full_suite.py`.
