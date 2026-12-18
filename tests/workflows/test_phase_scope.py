@@ -84,6 +84,12 @@ EXPECTED_WORKFLOWS = {
     # reads shadow runs back and publishes one count issue. Never part of the
     # org-CI required workflow; it changes no class and no mode.
     "shadow-mismatch.yml",
+    # CORE-SAFECHECKOUT consumer fixture: workflow_call only and never called.
+    # It is the shape CodeQL actions/untrusted-checkout flagged in consumers,
+    # checked out through trusted-checkout, so Core's own CodeQL actions scan
+    # of it is the evidence that the shape is clean
+    # (tests/actions/test_trusted_checkout.py).
+    "trusted-checkout-consumer-fixture.yml",
     # Central organization required-workflow source. GitHub org
     # rulesets target repositories and require this workflow directly;
     # consumers do not copy an L9 workflow or governance pack.

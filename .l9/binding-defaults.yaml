@@ -137,10 +137,13 @@ workflow_refs:
     job: eie-acceptance
     producer: Quantum-L9/Enrichment.Inference.Engine
     workflow: .github/workflows/accept-eie-ceg.yml
-  # 4. CEG -> Gate
+  # 4. CEG -> Gate. CEG's caller lives in its own node-seam-acceptance.yml
+  # (pull_request, push to main, workflow_dispatch), not in l9-release.yml, whose
+  # release runs only on a manual production dispatch from a v-tag (CTO ruling
+  # 2026-12-18, option A; the Gate #156 and EIE #600 pattern).
   - consumer: Quantum-L9/Cognitive.Engine.Graphs
-    file: .github/workflows/l9-release.yml
-    job: gate-acceptance
+    file: .github/workflows/node-seam-acceptance.yml
+    job: gate-seam-acceptance
     producer: Quantum-L9/Constellation.Gate
     workflow: .github/workflows/accept-node-seam.yml
   # 5. Gate -> EIE

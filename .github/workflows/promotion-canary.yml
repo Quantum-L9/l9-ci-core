@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 9f1ec6a0315eb592e3b74beb7a673741e0c3f3c2008f035158df34efd8a5ee80
+# worse. Head steps digest: a1f1d6f1afa8be9ae002f2eb3c5311aac2b8b5c98f888366f9e894d85747c8d8
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -3027,7 +3027,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 9f1ec6a0315eb592e3b74beb7a673741e0c3f3c2008f035158df34efd8a5ee80
+          DIGEST: a1f1d6f1afa8be9ae002f2eb3c5311aac2b8b5c98f888366f9e894d85747c8d8
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4022,7 +4022,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 9f1ec6a0315eb592e3b74beb7a673741e0c3f3c2008f035158df34efd8a5ee80
+          DIGEST: a1f1d6f1afa8be9ae002f2eb3c5311aac2b8b5c98f888366f9e894d85747c8d8
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4327,7 +4327,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 9f1ec6a0315eb592e3b74beb7a673741e0c3f3c2008f035158df34efd8a5ee80
+          DIGEST: a1f1d6f1afa8be9ae002f2eb3c5311aac2b8b5c98f888366f9e894d85747c8d8
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4879,7 +4879,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: ad7a270f5bf91c258d387ea0a5b6b8347a83e69094b927bc13a96f5830534b56
+          DIGEST: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5174,7 +5174,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: ad7a270f5bf91c258d387ea0a5b6b8347a83e69094b927bc13a96f5830534b56
+          DIGEST: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

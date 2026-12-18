@@ -120,6 +120,7 @@ jobs:
             tests/actions/test_repository_verification_event_context.py
             tests/actions/test_run_biome_check.py
             tests/actions/test_run_sonar.py
+            tests/actions/test_trusted_checkout.py
             tests/architecture/test_control_plane_boundary.py
             tests/architecture/test_external_action_pins.py
             tests/architecture/test_forbidden_sdk_ownership.py
@@ -136,8 +137,8 @@ jobs:
             tests/bindings/test_workflow_env.py
             tests/bindings/test_workflow_ref.py
             tests/bindings/test_workflow_ref_resolver.py
-            tests/bindings/test_direct_delivery.py
             tests/bindings/test_workflow_ref_mesh.py
+            tests/bindings/test_direct_delivery.py
             tests/bindings/test_core_nightly_bindings.py
             tests/bindings/test_auto_merge.py
             tests/bindings/test_settle.py
