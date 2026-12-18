@@ -53,6 +53,24 @@ MESH = (
     (GATE, "eie-acceptance", EIE, ".github/workflows/accept-gate-seam.yml"),
     (GATE, "ceg-acceptance", CEG, ".github/workflows/accept-gate-seam.yml"),
 )
+# CI-MESH (campaign cg-drain-12-16): the two callers of the resolver's feedback
+# workflow, admitted beside the mesh (consumer, file, job, producer, workflow).
+RESOLVER_EDGES = (
+    (
+        "Quantum-L9/l9-ci-debt-intelligence",
+        ".github/workflows/resolver-feedback-listener.yml",
+        "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
+    (
+        "Quantum-L9/l9-ci-core",
+        ".github/workflows/core-nightly-feedback.yml",
+        "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
+)
 #: The consumer file of an edge whose call is not in RELEASE, by job.
 FILES = {"gate-seam-acceptance": NODE_SEAM}
 
@@ -124,6 +142,10 @@ def workspace(test: unittest.TestCase, text: str, file: str = RELEASE) -> pathli
 
 class MeshAdmissionTests(unittest.TestCase):
     def test_cores_policy_lists_exactly_meta_and_the_six_mesh_edges(self) -> None:
+        """Meta, the six mesh edges and CI-MESH's two resolver edges; nothing else.
+
+        The resolver edges are held in detail by test_workflow_ref_resolver.py.
+        """
         policy = yaml.safe_load(
             (ROOT / ".l9" / "binding-defaults.yaml").read_text(encoding="utf-8")
         )
@@ -131,9 +153,13 @@ class MeshAdmissionTests(unittest.TestCase):
             (e["consumer"], e["file"], e["job"], e["producer"], e["workflow"])
             for e in policy["workflow_refs"]
         }
-        expected = {META} | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
+        expected = (
+            {META}
+            | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
+            | set(RESOLVER_EDGES)
+        )
         self.assertEqual(expected, listed)
-        self.assertEqual(7, len(policy["workflow_refs"]))
+        self.assertEqual(9, len(policy["workflow_refs"]))
 
     def test_each_mesh_edge_is_admitted(self) -> None:
         for consumer, job, producer, workflow in MESH:

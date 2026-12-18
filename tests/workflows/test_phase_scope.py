@@ -197,7 +197,11 @@ SINK_NAME = "Nightly findings sink (Core)"
 RESOLVER_WORKFLOW = (
     "Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml"
 )
-RESOLVER_SHA = "9a45cb6672b28034db46c21006995b523b52f660"
+# CI-MESH: the pinned SHA is moved by Core's binding engine (Core's own
+# .l9/bindings.yaml `resolver-feedback`, class workflow-ref), together with the
+# `resolver_revision` input the call passes, so no literal is held here: the
+# tests hold the shape (a full SHA, and the pair equal) instead.
+RESOLVER_INPUT = "resolver_revision"
 FAILURE_GATE = "github.event.workflow_run.conclusion == 'failure'"
 SECRETS = ("L9_FEEDBACK_TOKEN", "L9_FEEDBACK_PSEUDONYM_KEY")
 # Requirement 2 (master ruling FW-M6): a failed sink run fires feedback only
@@ -369,16 +373,26 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
         )
         self.assertNotIn("permissions", self.job)
 
-    def test_resolver_workflow_is_pinned_to_the_full_sha(self) -> None:
+    def resolver_sha(self) -> str:
         uses = self.job["uses"]
-        self.assertEqual(f"{RESOLVER_WORKFLOW}@{RESOLVER_SHA}", uses)
-        self.assertRegex(uses, re.compile(r"@[0-9a-f]{40}$"))
+        workflow, _, sha = uses.rpartition("@")
+        self.assertEqual(RESOLVER_WORKFLOW, workflow)
+        return sha
+
+    def test_resolver_workflow_is_pinned_to_the_full_sha(self) -> None:
+        self.assertRegex(self.resolver_sha(), re.compile(r"^[0-9a-f]{40}$"))
+        self.assertRegex(self.job["uses"], re.compile(r"@[0-9a-f]{40}$"))
+
+    def test_the_resolver_runs_the_revision_the_call_pins(self) -> None:
+        """The called workflow runs `resolver_revision`; it must be the pin."""
+        self.assertEqual(self.resolver_sha(), self.job["with"][RESOLVER_INPUT])
 
     def test_inputs_bind_the_triggering_run(self) -> None:
         self.assertEqual(
             {
                 "run-id": "${{ github.event.workflow_run.id }}",
                 "attempt-number": "${{ github.event.workflow_run.run_attempt }}",
+                RESOLVER_INPUT: self.resolver_sha(),
             },
             self.job["with"],
         )

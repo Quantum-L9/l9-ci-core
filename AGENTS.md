@@ -3107,3 +3107,27 @@ Tests: `tests/tools/test_receipt_reuse.py`,
 in `tests/workflows/test_org_ci_apt_archive_cache.py`,
 `test_org_ci_base_retarget.py`, `test_org_ci_event_resolution.py` and
 `test_org_ci_toolchain_steps.py` now name `actions: read`.
+
+## 77. RECEIPT-REUSE R2: scope a changed tree to the change since its proven tree (2026-12-17) — amends §76
+
+Operator ruling (2026-12-17, "Plan r2", plan approved): when §76 finds no
+exact match, the newest earlier pass of the same pull request that matches
+every key element but the tree becomes a delta base. Verification runs the
+smaller of today's selection and the change since that tree. Details:
+`docs/receipt-reuse.md` § R2.
+
+- `tools/receipt_reuse.py` records the optional `delta` block in
+  `l9.core-receipt-reuse/v1` (additive) and outputs `delta-revision`; the
+  `org-ci.yml` reuse step fetches it with a masked header.
+- `run-repository-verification` `plan_test_scope` acts only in scope mode
+  `on`; `shadow` reports, `off` never reads. Every unprovable delta keeps
+  today's selection. A job that used the delta records `reused_from`
+  `rule: delta_scope` and is never a source.
+- `tools/pr_test_scope.py --tree-diff` diffs two trees (`base..head`); its
+  default is unchanged.
+- The selection needs the operator-reserved pin advance (§16, §34).
+
+Tests: `tests/tools/test_receipt_reuse.py` (`DeltaTests`),
+`tests/tools/test_pr_test_scope.py` (`TreeDiffTests`),
+`tests/actions/test_repository_verification_reuse_delta.py`,
+`tests/workflows/test_org_ci_receipt_reuse.py`.
