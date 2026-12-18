@@ -214,3 +214,13 @@ workflow, so no pin advance is needed.
 
 The shadow join (advisory) sees a reused leg's receipt with no test
 observation of its own; its comparison for that leg reflects the skip.
+
+What a reused leg does not re-observe: the key is the consumer revision and
+tree, the matrix id, the runner image and Core's tree. Inputs a leg resolves
+at run time are outside it: unlocked dependency resolution, mutable refs a
+consumer's install script follows (a floating tag such as `v2`), advisory
+databases, external services and clock-dependent tests. A change in any of
+them reaches a reused leg only when that leg next runs in full, at most 7 days
+later. A `workflow_dispatch` run reuses on the same terms; the dispatch has no
+input that forces a full run yet (an escape hatch is a `nightly-full-suite.yml`
+change, not made here).
