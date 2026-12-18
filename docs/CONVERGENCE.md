@@ -540,8 +540,48 @@ do not auto-merge are never waited on. `binding-converge.yml` passes its
 `settle-wait` input (default 1500, at most 2700, inside the one-hour App token)
 on every run that is not a dry run.
 
+## One invalid binding fails only itself (BINDING-ISOLATE)
+
+The schema stays closed: an unknown key, or any other error inside one entry of
+`bindings`, is never ignored. What changed is the blast radius. On Dec 18 the
+scheduler still ran engine 478fcc4, which predates the `call` key (#664) and
+the `evidence` key (#668); every consumer that used one (Meta,
+l9-ci-debt-intelligence, Cursor-Governance) failed whole with `bindings[0]:
+names unknown key(s) [...]`, so its other bindings stopped converging too,
+debt-intelligence's ci-sdk pin among them, which uses no new key.
+
+Now a per-binding schema error **rejects that binding only**
+(`model.parse(..., isolate=True)`, used by `model.load` for the consumer's own
+file):
+
+- It is reported by name with state `invalid` and the exact reason (for
+  example `bindings[gate-sdk]: names unknown key(s) ['call']`) in the text
+  output, in `--json` (an entry with `"state": "invalid"`), and on standard
+  error. Nothing in it is acted on.
+- The other, valid bindings in the same file are evaluated and converge as
+  usual in the same run.
+- The run then exits `2`, after every valid binding has converged.
+  `binding-converge.yml` passes only `0` and `3`, so the consumer's job fails
+  with `::error::binding-converge failed`: the error stays visible and is
+  never read as success or as drift. `validate` exits `1` when any binding is
+  rejected.
+- An organization default the rejected entry may have been written to
+  override (the same id, or the same producer, because the entry's edge cannot
+  be read from what the schema refused) is **held** and reported `invalid` too,
+  never converged in its place.
+
+File-level errors stay fatal and nothing converges (exit `1`): unreadable YAML,
+a document that is not a mapping, an unknown top-level key, the wrong `schema`,
+a malformed `consumer` or one that is not the converging repository, a
+malformed `defaults`, no binding, an id declared twice (rejected entries
+count, so a refused entry cannot hide a duplicate), and an id both declared
+and opted out. Core's own organization defaults are parsed strictly: a default
+Core derives wrongly fails the run, it is never isolated.
+
 ## Exit codes
 
 `0` converged, proposed, merged, or (for `settle`) not a binding proposal,
 `3` drift remains (for `settle`, a proposal still waiting on its gate), `2`
-blocked or remote failure, `1` invalid bindings or event.
+blocked or remote failure, or a declared binding rejected by the schema while
+the rest converged, `1` invalid bindings file (or, for `validate`, any
+rejected binding) or event.

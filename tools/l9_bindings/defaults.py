@@ -379,6 +379,12 @@ def resolve(
         raise model.BindingsInvalid(
             f"{model.PATH} both declares and opts out of {clash}"
         )
+    rejected = list(declared.rejected) if declared is not None else []
+    clash = sorted(set(opt_out) & {entry.id for entry in rejected if entry.id})
+    if clash:
+        raise model.BindingsInvalid(
+            f"{model.PATH} both declares and opts out of {clash}"
+        )
     taken_ids = {binding.id for binding in explicit}
     taken_edges = {_edge(binding) for binding in explicit}
     kept = [
@@ -388,7 +394,55 @@ def resolve(
         and binding.id not in opt_out
         and _edge(binding) not in taken_edges
     ]
+    # A rejected declared binding may have been written to override a default
+    # (same id, or the same edge, which cannot be read from an entry the schema
+    # refused). Converging the default in its place would move what the
+    # consumer declared it moves differently, so every default it may shadow —
+    # same id or same producer — is held and reported, never substituted.
+    kept, held = _hold_shadowed(kept, rejected)
+    rejected.extend(held)
     merged = (*explicit, *kept)
-    if not merged:
+    if not merged and not rejected:
         return None
-    return Bindings(consumer=name, bindings=merged, opt_out=opt_out)
+    return Bindings(
+        consumer=name, bindings=merged, opt_out=opt_out, rejected=tuple(rejected)
+    )
+
+
+def _hold_shadowed(
+    derived: list[Binding], rejected: list[model.Rejected]
+) -> tuple[list[Binding], list[model.Rejected]]:
+    """Split ``derived`` into the defaults that still converge and those held
+    because a rejected declared binding may override them (BINDING-ISOLATE)."""
+    if not rejected:
+        return derived, []
+    kept: list[Binding] = []
+    held: list[model.Rejected] = []
+    for binding in derived:
+        cause = next(
+            (
+                entry
+                for entry in rejected
+                if (entry.id is not None and entry.id == binding.id)
+                or (
+                    entry.producer is not None
+                    and entry.producer.lower() == binding.producer.lower()
+                )
+            ),
+            None,
+        )
+        if cause is None:
+            kept.append(binding)
+            continue
+        held.append(
+            model.Rejected(
+                label=f"bindings[{binding.id}]",
+                reason=(
+                    f"organization default {binding.id!r} is held: declared "
+                    f"{cause.label} may override it and is invalid"
+                ),
+                id=binding.id,
+                producer=binding.producer,
+            )
+        )
+    return kept, held
