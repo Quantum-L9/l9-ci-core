@@ -884,6 +884,15 @@ def _declared_files(binding: Binding) -> set[str]:
     return declared
 
 
+def _confine_direct(workspace: pathlib.Path, binding: Binding) -> None:
+    """Raise unless a direct library or contract write changed only its
+    declared files. A library or contract runs a declared refresh command; on
+    the pull path a reviewer and CI saw whatever else it wrote. Direct
+    delivery has neither, so it commits only the declared files."""
+    if binding.klass in ("library", "contract"):
+        _only_changed(workspace, binding, _declared_files(binding))
+
+
 def _core_ref_groups(verdicts: list[Verdict]) -> dict[int, list[int]]:
     """Leading position -> the other positions it proposes with.
 
@@ -1794,11 +1803,7 @@ def _deliver_direct(
         label, detail, _, _, _ = written
         verdict = verdicts[position]
         assert verdict.identity is not None
-        if verdict.binding.klass in ("library", "contract"):
-            # A library or contract runs a declared refresh command; on the
-            # pull path a reviewer and CI saw whatever else it wrote. Direct
-            # delivery has neither, so it commits only the declared files.
-            _only_changed(workspace, verdict.binding, _declared_files(verdict.binding))
+        _confine_direct(workspace, verdict.binding)
         subject = f"chore(binding): {label} -> {verdict.identity.version} {SKIP_CI}"
         _git(workspace, "add", "--all")
         _git(workspace, *IDENTITY, "commit", "-m", subject, "-m", detail)

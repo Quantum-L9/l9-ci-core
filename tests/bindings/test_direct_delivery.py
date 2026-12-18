@@ -337,7 +337,7 @@ class DirectDeliveryTests(Fixture):
         [verdict] = self.converge()
         self.assertEqual(converge.CONVERGED, verdict.state, verdict.detail)
         self.assertEqual(1, self.api.patches)
-        self.assertEqual(moved, [self.origin_main()])
+        self.assertEqual([self.origin_main()], moved)
 
     def test_a_refusal_that_leaves_main_alone_blocks_with_githubs_words(self) -> None:
         self.api.refuse_with = '{"message":"Repository rule violations found"}'
@@ -530,8 +530,9 @@ class PolicyTests(unittest.TestCase):
             + f"  {defaults.DELIVERY_CLASSES[-1]}: sideways\n",
         ):
             with self.subTest(body=body):
+                policy = self.policy(body)
                 with self.assertRaises(defaults.DefaultsInvalid):
-                    defaults.delivery(self.policy(body))
+                    defaults.delivery(policy)
 
     def test_the_policy_still_loads(self) -> None:
         defaults.load_policy()
