@@ -90,6 +90,11 @@ the step outputs `delta-revision`. `reused` stays false: the job verifies.
 The step then fetches `prev_revision` into the workspace at depth 1, with the
 step's token in a masked header, never a URL. A failed fetch is a notice.
 
+`run-repository-verification` reads the decision once, before its first phase.
+The phases run the repository's own make recipes, which can write
+`RUNNER_TEMP` and create local commits; a decision written or replaced after
+that read is never used.
+
 `run-repository-verification`, in a repository whose scope mode is `on`,
 computes two sound selections and runs the smaller:
 

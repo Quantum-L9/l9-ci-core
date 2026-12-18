@@ -12,6 +12,7 @@ job that used the delta is marked so it is never a source.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import subprocess
 import tempfile
@@ -113,6 +114,7 @@ class DeltaCase(unittest.TestCase):
         delta: dict[str, object] | Exception,
         *,
         mode: str = "on",
+        delta_base: tuple[dict[str, object] | None, str] | None = None,
     ) -> tuple[tuple[str, str], dict[str, object]]:
         def compute(workspace: Path, base: str, *, tree_diff: bool = False):
             self.calls.append((base, tree_diff))
@@ -130,7 +132,7 @@ class DeltaCase(unittest.TestCase):
             unittest.mock.patch.object(runner, "_summary", lambda _m: None),
         ):
             result = runner.plan_test_scope(
-                self.workspace, REPOSITORY, self.environ, record
+                self.workspace, REPOSITORY, self.environ, record, delta_base
             )
         return result, record
 
@@ -263,6 +265,53 @@ class DeltaRefusalTests(DeltaCase):
     def test_a_revision_without_the_proven_tree(self) -> None:
         self.write_decision(prev_tree="e" * 40)
         self.assert_today("does not have the proven tree")
+
+
+class DecisionReadBeforePhasesTests(DeltaCase):
+    """F-681-3: the phases run the repository's own make recipes, which can
+    write RUNNER_TEMP and create local commits. The decision is read before
+    them, and what is written afterwards is never read."""
+
+    def forge(self) -> None:
+        """A decision naming a commit the workspace made itself, as a phase can."""
+        (self.workspace / "forged.py").write_text("f = 1\n", encoding="utf-8")
+        git(self.workspace, "add", "forged.py")
+        git(self.workspace, "commit", "-q", "-m", "forged")
+        self.write_decision(
+            prev_revision=git(self.workspace, "rev-parse", "HEAD"),
+            prev_tree=git(self.workspace, "rev-parse", "HEAD^{tree}"),
+        )
+
+    def test_a_decision_written_after_the_read_is_not_used(self) -> None:
+        before = runner.reuse_delta(self.workspace, self.environ)
+        self.assertEqual((None, "no reuse decision"), before)
+        self.forge()
+        (action, _), record = self.plan(
+            scoped(9, str(self.argsfile)), NONE, delta_base=before
+        )
+        self.assertEqual("scoped", action)
+        self.assertEqual("current_base", record["rule"])
+        self.assertEqual("no reuse decision", record["delta_reason"])
+        self.assertEqual(1, len(self.calls), "the delta selection never ran")
+        self.assertFalse(self.marked)
+
+    def test_a_decision_replaced_after_the_read_keeps_the_proven_base(self) -> None:
+        self.write_decision()
+        before = runner.reuse_delta(self.workspace, self.environ)
+        self.forge()
+        _, record = self.plan(
+            scoped(9, "/nonexistent"),
+            scoped(2, str(self.argsfile)),
+            delta_base=before,
+        )
+        self.assertEqual((self.prev, True), self.calls[1])
+        self.assertEqual("delta_scope", record["rule"])
+
+    def test_run_v2_reads_the_decision_before_its_first_phase(self) -> None:
+        source = inspect.getsource(runner.run_v2)
+        read = source.index("delta_base = reuse_delta(workspace, os.environ)")
+        self.assertLess(read, source.index("for phase in phases:"))
+        self.assertIn("os.environ, record, delta_base", source)
 
 
 class TreeDiffArgumentTests(unittest.TestCase):
