@@ -397,6 +397,656 @@ class ReuseDecisionTests(ReuseCase):
         self.assertEqual(SOURCE_RUN + 1, decision["refused"][0]["run_id"])
 
 
+PUSH_CORE = "a" * 40
+PR_HEAD = "d" * 40
+CORE_TREE = "9" * 40
+
+
+class PushTests(ReuseCase):
+    """RECEIPT-REUSE push (AGENTS.md §78): Core's own default-branch push
+    reuses the merged pull request's run on the identical tree."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.push_payload()
+
+    def push_payload(self, **overrides: Any) -> None:
+        payload: dict[str, Any] = {
+            "ref": "refs/heads/main",
+            "after": self.revision,
+            "repository": {"default_branch": "main"},
+        }
+        payload.update(overrides)
+        self.event_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def push_env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_SHA": self.revision,
+            "REUSE_INPUT_EVENT": "push",
+            "CORE_SHA": PUSH_CORE,
+        }
+        env.update(overrides)
+        return env
+
+    def pull(self, **overrides: Any) -> dict[str, Any]:
+        pull: dict[str, Any] = {
+            "number": PR,
+            "merged_at": "2026-12-17T10:00:00Z",
+            "merge_commit_sha": self.revision,
+            "base": {"repo": {"full_name": REPO}},
+            "head": {"sha": PR_HEAD, "repo": {"full_name": REPO}},
+        }
+        pull.update(overrides)
+        return pull
+
+    def push_api(
+        self, *, pulls: list[dict[str, Any]] | None = None, core_tree: str = CORE_TREE
+    ) -> FakeApi:
+        source = self.run_entry(path=".github/workflows/org-ci.yml", head_sha=PR_HEAD)
+        api = self.api(runs=[source])
+        runs = api.answers.pop(
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success&per_page=100"
+        )
+        runs["workflow_runs"] = [source]
+        api.answers[
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success"
+            f"&per_page=100&head_sha={PR_HEAD}"
+        ] = runs
+        api.answers[f"repos/{REPO}/commits/{self.revision}/pulls"] = (
+            [self.pull()] if pulls is None else pulls
+        )
+        api.answers[f"repos/{REPO}/git/commits/{PUSH_CORE}"] = {
+            "tree": {"sha": CORE_TREE}
+        }
+        api.answers[f"repos/{REPO}/git/commits/{CORE}"] = {"tree": {"sha": core_tree}}
+        return api
+
+    def test_a_push_reuses_its_merged_pull_requests_run(self) -> None:
+        decision = self.decide(self.push_api(), **self.push_env())
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(SOURCE_RUN, decision["source_run_id"])
+        self.assertEqual(PR, decision["key"]["pull_request"])
+        self.assertEqual(CORE_TREE, decision["key"]["core_tree"])
+
+    def test_a_push_is_refused_without_one_merged_pull_request(self) -> None:
+        cases = {
+            "none": [],
+            "two": [self.pull(), self.pull(number=PR + 1)],
+            "not merged": [self.pull(merged_at=None)],
+            "another merge commit": [self.pull(merge_commit_sha="e" * 40)],
+            "a fork head": [self.pull(head={"sha": PR_HEAD, "repo": {"full_name": "x/y"}})],
+        }  # fmt: skip
+        for what, pulls in cases.items():
+            with self.subTest(case=what):
+                decision = self.decide(self.push_api(pulls=pulls), **self.push_env())
+                self.assertFalse(decision["reused"], decision)
+
+    def test_a_push_off_the_default_branch_or_caller_is_never_reused(self) -> None:
+        cases = {
+            "another branch": ({"ref": "refs/heads/feature"}, {}),
+            "no default branch": ({"repository": {}}, {}),
+            "not the push caller": ({}, {"REUSE_INPUT_EVENT": ""}),
+            "GITHUB_SHA is not the pushed revision": ({}, {"GITHUB_SHA": "e" * 40}),
+        }  # fmt: skip
+        for what, (payload, env) in cases.items():
+            with self.subTest(case=what):
+                self.push_payload(**payload)
+                api = self.push_api()
+                decision = self.decide(api, **self.push_env(**env))
+                self.assertFalse(decision["reused"], decision)
+                self.assertEqual([], api.paths, "no GitHub read before admission")
+        self.push_payload()
+
+    def test_a_source_on_another_core_tree_is_refused(self) -> None:
+        decision = self.decide(self.push_api(core_tree="8" * 40), **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("another Core tree", decision["refused"][0]["reason"])
+
+    def test_a_changed_tree_is_never_reused_on_a_push(self) -> None:
+        api = self.push_api()
+        api.answers[f"repos/{REPO}/git/commits/{self.revision}"] = {
+            "tree": {"sha": "e" * 40}
+        }
+        decision = self.decide(api, **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+
+    def test_pull_request_keys_still_compare_core_sha(self) -> None:
+        decision = self.decide(self.api(), CORE_SHA=PUSH_CORE)
+        self.assertFalse(decision["reused"], decision)
+
+
+class DeltaTests(ReuseCase):
+    """R2: a proven pass on another tree of this pull request is the delta
+    base. It is offered, never reused, and only when every other element of
+    the key matches."""
+
+    def advance(self) -> tuple[str, str]:
+        """Move this job past the source's tree; return the source's revision
+        and tree. The source run passed the earlier commit."""
+
+        prev, prev_tree = self.revision, self.tree
+        (self.workspace / "other.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.workspace, "add", "other.py")
+        _git(self.workspace, "commit", "-q", "-m", "main moved")
+        return prev, prev_tree
+
+    def test_a_pass_on_another_tree_is_offered_as_the_delta(self) -> None:
+        api = self.api()  # the source passed the first commit
+        prev, prev_tree = self.advance()
+        decision = self.decide(api)
+        self.assertFalse(decision["reused"], decision)
+        self.assertEqual(
+            {
+                "source_run_id": SOURCE_RUN,
+                "source_receipt_sha256": hashlib.sha256(
+                    json.dumps(self.receipt()).encode()
+                ).hexdigest(),
+                "prev_revision": prev,
+                "prev_tree": prev_tree,
+            },
+            decision["delta"],
+        )
+
+    def test_an_exact_match_wins_over_a_delta(self) -> None:
+        older = self.run_entry()
+        api = self.api(runs=[older])
+        prev, prev_tree = self.advance()
+        newer_revision = _git(self.workspace, "rev-parse", "HEAD")
+        newer_tree = _git(self.workspace, "rev-parse", "HEAD^{tree}")
+        newest = self.run_entry(id=SOURCE_RUN + 1, created_at="2026-12-16T11:00:00Z")
+        name = f"l9-core-analyze-receipt-{SOURCE_RUN + 1}-1-{MATRIX}"
+        api.answers[
+            f"repos/{REPO}/actions/runs/{SOURCE_RUN + 1}/artifacts?per_page=100"
+        ] = {"artifacts": [{"id": 78, "name": name, "expired": False}]}
+        self.revision, self.tree = newer_revision, newer_tree
+        api.answers[f"repos/{REPO}/actions/artifacts/78/zip"] = self.archive(
+            receipt=self.receipt(run_id=SOURCE_RUN + 1)
+        )
+        api.answers[f"repos/{REPO}/git/commits/{newer_revision}"] = {
+            "tree": {"sha": newer_tree}
+        }
+        listing = (
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success&per_page=100"
+        )
+        api.answers[listing]["workflow_runs"].insert(1, newest)
+        decision = self.decide(api)
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(SOURCE_RUN + 1, decision["source_run_id"])
+        self.assertIsNone(decision["delta"])
+        self.assertNotEqual(prev_tree, newer_tree)
+        self.assertTrue(prev)
+
+    def test_a_source_refused_for_anything_else_is_no_delta(self) -> None:
+        cases = {
+            "it reused evidence itself": {"archive": {"key": {"reused_from": {"run_id": 1}}}},
+            "another Core": {"env": {"CORE_SHA": "a" * 40}},
+            "another runner image": {"env": {"ImageVersion": "20270101.1.0"}},
+            "GitHub records another tree": {"tree": "e" * 40},
+        }  # fmt: skip
+        for what, case in cases.items():
+            with self.subTest(case=what):
+                archive = None
+                if "archive" in case:
+                    archive = self.archive(key=self.key(**case["archive"]["key"]))
+                api = self.api(archive=archive, tree=case.get("tree"))
+                decision = self.decide(api, **case.get("env", {}))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIsNone(decision["delta"], decision)
+
+    def test_the_outputs_name_the_delta_revision(self) -> None:
+        output = self.tmp / "output"
+        decision = {"reused": False, "reason": "r", "source_run_id": None,
+                    "source_receipt_sha256": None,
+                    "delta": {"prev_revision": "a" * 40}}  # fmt: skip
+        reuse._write_outputs({"GITHUB_OUTPUT": str(output)}, decision)
+        lines = dict(
+            line.split("=", 1)
+            for line in output.read_text(encoding="utf-8").splitlines()
+        )
+        self.assertEqual("a" * 40, lines["delta-revision"])
+
+    def test_a_job_that_used_the_delta_is_never_a_source(self) -> None:
+        out = self.temp / "l9-analyze-receipt"
+        out.mkdir()
+        env = self.env(RECEIPT_WORKSPACE=str(self.workspace))
+        (self.temp / "l9-receipt-reuse.json").write_text(
+            json.dumps({"reused": False, "delta": {"source_run_id": SOURCE_RUN}}),
+            encoding="utf-8",
+        )
+        # Offered but not used: the key stays a source.
+        reuse.cmd_key(env)
+        key = json.loads((out / "l9-core-reuse-key.json").read_text())
+        self.assertIsNone(key["reused_from"])
+        (self.temp / reuse.DELTA_USED_FILE).write_text(
+            json.dumps({"source_run_id": SOURCE_RUN,
+                        "source_receipt_sha256": "f" * 64}),
+            encoding="utf-8",
+        )  # fmt: skip
+        reuse.cmd_key(env)
+        key = json.loads((out / "l9-core-reuse-key.json").read_text())
+        self.assertEqual(
+            {"run_id": SOURCE_RUN, "receipt_sha256": "f" * 64, "rule": "delta_scope"},
+            key["reused_from"],
+        )
+        (self.temp / reuse.DELTA_USED_FILE).write_text("{bad", encoding="utf-8")
+        reuse.cmd_key(env)
+        key = json.loads((out / "l9-core-reuse-key.json").read_text())
+        self.assertEqual("delta_scope", key["reused_from"]["rule"])
+
+
+MG_RUN = 7000
+
+
+class BaseProofTests(ReuseCase):
+    """Step 3 (AGENTS.md §79): record whether the scope base was proven passed
+    by a protected-ref (merge_group) run. Record only; nothing runs otherwise."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.event_path.write_text(
+            json.dumps(
+                {
+                    "pull_request": {
+                        "number": PR,
+                        "base": {"sha": self.revision},
+                        "head": {"sha": "e" * 40, "repo": {"full_name": REPO}},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def mg_receipt(self, **overrides: Any) -> dict[str, Any]:
+        return self.receipt(run_id=MG_RUN, event="merge_group", **overrides)
+
+    def mg_key(self, **overrides: Any) -> dict[str, Any]:
+        return self.key(event="merge_group", **overrides)
+
+    def proof_api(
+        self,
+        *,
+        archive: bytes | None = None,
+        runs: list[dict[str, Any]] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> FakeApi:
+        run = {
+            "id": MG_RUN,
+            "run_attempt": 1,
+            "workflow_id": WORKFLOW_ID,
+            "event": "merge_group",
+            "conclusion": "success",
+            "head_sha": self.revision,
+            "created_at": "2026-12-16T09:00:00Z",
+        }
+        answers: dict[str, Any] = {
+            f"repos/{REPO}/actions/runs/{CURRENT_RUN}": {"workflow_id": WORKFLOW_ID},
+            f"repos/{REPO}/git/commits/{self.revision}": {"tree": {"sha": self.tree}},
+            (
+                f"repos/{REPO}/actions/runs?event=merge_group&head_sha={self.revision}"
+                "&status=success&per_page=100"
+            ): {"workflow_runs": [run] if runs is None else runs},
+            f"repos/{REPO}/actions/runs/{MG_RUN}/artifacts?per_page=100": {
+                "artifacts": [
+                    {"id": 78, "name": f"l9-core-analyze-receipt-{MG_RUN}-1-{MATRIX}"}
+                ]
+            },
+            f"repos/{REPO}/actions/artifacts/78/zip": (
+                archive
+                if archive is not None
+                else self.archive(self.mg_receipt(), self.mg_key())
+            ),
+        }
+        answers.update(extra or {})
+        return FakeApi(answers)
+
+    def prove(self, api: FakeApi | None, **env: str) -> dict[str, Any]:
+        return reuse.prove_base(
+            self.env(**env), self.workspace, api, lambda: _validate_ok
+        )
+
+    def test_a_full_merge_group_pass_at_the_base_proves_it(self) -> None:
+        proof = self.prove(self.proof_api())
+        self.assertTrue(proof["proven"], proof)
+        self.assertEqual(proof["run_id"], MG_RUN)
+        self.assertEqual(proof["revision"], self.revision)
+        self.assertEqual(proof["tree"], self.tree)
+        self.assertEqual(proof["rule"], "full")
+        self.assertRegex(proof["receipt_sha256"], "^[0-9a-f]{64}$")
+
+    def test_a_scoped_proving_run_is_recorded_as_scoped(self) -> None:
+        scope = b'{"action": "scoped"}\n'
+        receipt = self.mg_receipt()
+        receipt["raw_report"]["test_scope"] = {
+            "file": "test-scope.json",
+            "sha256": hashlib.sha256(scope).hexdigest(),
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("l9-core-analyze-receipt.json", json.dumps(receipt))
+            archive.writestr("l9-core-reuse-key.json", json.dumps(self.mg_key()))
+            archive.writestr("phases.json", self.phases.decode())
+            archive.writestr("test-scope.json", scope.decode())
+        proof = self.prove(self.proof_api(archive=buffer.getvalue()))
+        self.assertTrue(proof["proven"], proof)
+        self.assertEqual(proof["rule"], "scoped")
+
+    def test_a_delta_scoped_proving_run_is_scoped(self) -> None:
+        key = self.mg_key(reused_from={"run_id": 1, "rule": "delta_scope"})
+        proof = self.prove(self.proof_api(archive=self.archive(self.mg_receipt(), key)))
+        self.assertEqual((proof["proven"], proof["rule"]), (True, "scoped"))
+
+    def hop_extra(self, key: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        source = self.archive(self.receipt(), key)
+        with zipfile.ZipFile(io.BytesIO(source)) as archive:
+            digest = hashlib.sha256(
+                archive.read("l9-core-analyze-receipt.json")
+            ).hexdigest()
+        return (
+            {
+                f"repos/{REPO}/actions/runs/{SOURCE_RUN}": {
+                    "id": SOURCE_RUN,
+                    "run_attempt": 1,
+                },
+                f"repos/{REPO}/actions/runs/{SOURCE_RUN}/artifacts?per_page=100": {
+                    "artifacts": [
+                        {
+                            "id": 77,
+                            "name": f"l9-core-analyze-receipt-{SOURCE_RUN}-1-{MATRIX}",
+                        }
+                    ]
+                },
+                f"repos/{REPO}/actions/artifacts/77/zip": source,
+            },
+            digest,
+        )
+
+    def test_a_proving_run_that_reused_is_followed_one_hop(self) -> None:
+        extra, digest = self.hop_extra(self.key())
+        key = self.mg_key(reused_from={"run_id": SOURCE_RUN, "receipt_sha256": digest})
+        api = self.proof_api(archive=self.archive(self.mg_receipt(), key), extra=extra)
+        proof = self.prove(api)
+        self.assertEqual((proof["proven"], proof["rule"]), (True, "reused"), proof)
+
+    def test_two_hops_or_a_wrong_digest_are_refused(self) -> None:
+        extra, digest = self.hop_extra(
+            self.key(reused_from={"run_id": 1, "receipt_sha256": "0" * 64})
+        )
+        for named in (digest, "0" * 64):
+            with self.subTest(digest=named):
+                key = self.mg_key(
+                    reused_from={"run_id": SOURCE_RUN, "receipt_sha256": named}
+                )
+                api = self.proof_api(
+                    archive=self.archive(self.mg_receipt(), key), extra=extra
+                )
+                proof = self.prove(api)
+                self.assertFalse(proof["proven"])
+                self.assertTrue(proof["refused"])
+
+    def test_an_unproven_base_names_why(self) -> None:
+        cases = {
+            "no run": self.proof_api(runs=[]),
+            "failed": self.proof_api(
+                archive=self.archive(
+                    self.mg_receipt(verdict={"result": "fail"}), self.mg_key()
+                )
+            ),
+            "another tree": self.proof_api(
+                archive=self.archive(self.mg_receipt(), self.mg_key(tree="1" * 40))
+            ),
+            "a pull_request receipt": self.proof_api(
+                archive=self.archive(self.receipt(run_id=MG_RUN), self.mg_key())
+            ),
+            "another workflow": self.proof_api(
+                runs=[
+                    {
+                        "id": MG_RUN,
+                        "run_attempt": 1,
+                        "workflow_id": 1,
+                        "event": "merge_group",
+                        "conclusion": "success",
+                        "head_sha": self.revision,
+                    }
+                ]
+            ),
+        }
+        for name, api in cases.items():
+            with self.subTest(name):
+                proof = self.prove(api)
+                self.assertFalse(proof["proven"])
+                self.assertTrue(proof["reason"])
+
+    def test_a_corrupt_proving_artifact_is_a_refusal_not_a_crash(self) -> None:
+        """A member whose bytes fail the zip CRC raises BadZipFile from
+        ZipFile.read; it must record an unproven base, never escape (F-684-4)."""
+        raw = bytearray(self.archive(self.mg_receipt(), self.mg_key()))
+        with zipfile.ZipFile(io.BytesIO(bytes(raw))) as archive:
+            member = archive.read("l9-core-analyze-receipt.json")
+        at = bytes(raw).index(member)
+        raw[at] ^= 0x01
+        with zipfile.ZipFile(io.BytesIO(bytes(raw))) as archive:
+            with self.assertRaises(zipfile.BadZipFile):
+                archive.read("l9-core-analyze-receipt.json")
+        proof = self.prove(self.proof_api(archive=bytes(raw)))
+        self.assertFalse(proof["proven"], proof)
+        self.assertEqual([MG_RUN], [item["run_id"] for item in proof["refused"]])
+        self.assertIn("unreadable", proof["refused"][0]["reason"])
+
+    def test_the_scope_base_follows_run_py(self) -> None:
+        base, _ = reuse.scope_base_revision(self.env(), self.workspace)
+        self.assertEqual(base, self.revision)
+        head = self.revision
+        _git(self.workspace, "checkout", "-q", "-b", "side")
+        (self.workspace / "b.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.workspace, "add", "b.py")
+        _git(self.workspace, "commit", "-q", "-m", "side")
+        side = _git(self.workspace, "rev-parse", "HEAD")
+        _git(self.workspace, "checkout", "-q", head)
+        (self.workspace / "c.py").write_text("y = 1\n", encoding="utf-8")
+        _git(self.workspace, "add", "c.py")
+        _git(self.workspace, "commit", "-q", "-m", "main")
+        first = _git(self.workspace, "rev-parse", "HEAD")
+        _git(self.workspace, "merge", "-q", "--no-edit", side)
+        self.event_path.write_text(
+            json.dumps(
+                {
+                    "pull_request": {
+                        "number": PR,
+                        "base": {"sha": head},
+                        "head": {"sha": side, "repo": {"full_name": REPO}},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        base, _ = reuse.scope_base_revision(self.env(), self.workspace)
+        self.assertEqual(base, first)
+        group = self.tmp / "group.json"
+        group.write_text(json.dumps({"merge_group": {"base_sha": "a" * 40}}))
+        base, _ = reuse.scope_base_revision(
+            self.env(GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(group)),
+            self.workspace,
+        )
+        self.assertEqual(base, "a" * 40)
+
+    def test_a_push_or_no_token_reads_nothing(self) -> None:
+        api = self.proof_api()
+        self.assertFalse(self.prove(api, GITHUB_EVENT_NAME="push")["proven"])
+        self.assertEqual(api.paths, [])
+        self.assertEqual(self.prove(None)["reason"], "no GitHub token for this step")
+
+
+CORE_REPO = "Quantum-L9/l9-ci-core"
+NIGHTLY_MATRIX = "nightly-full-suite-quantum-l9-consumer"
+NIGHTLY_RUN = 6000
+NIGHTLY_CORE_TREE = "7" * 40
+
+
+class NightlyTests(ReuseCase):
+    """Step 2 (AGENTS.md §80): a nightly leg reuses a recent nightly pass of
+    the same consumer revision on the same Core tree; never a reused leg."""
+
+    NOW = reuse.datetime.datetime(
+        2026, 12, 18, 6, 0, tzinfo=reuse.datetime.timezone.utc
+    )
+
+    def nenv(self, **overrides: str) -> dict[str, str]:
+        env = self.env(
+            GITHUB_REPOSITORY=CORE_REPO,
+            GITHUB_EVENT_NAME="schedule",
+            RECEIPT_REPOSITORY=REPO,
+            RECEIPT_REVISION=self.revision,
+            REUSE_MATRIX_ID=NIGHTLY_MATRIX,
+        )
+        env.update(overrides)
+        return env
+
+    def nreceipt(self, **overrides: Any) -> dict[str, Any]:
+        return self.receipt(
+            run_id=NIGHTLY_RUN, event="schedule", matrix_id=NIGHTLY_MATRIX, **overrides
+        )
+
+    def nkey(self, **overrides: Any) -> dict[str, Any]:
+        return self.key(
+            event="schedule", pull_request=None, matrix_id=NIGHTLY_MATRIX, **overrides
+        )
+
+    def napi(
+        self,
+        *,
+        archive: bytes | None = None,
+        run: dict[str, Any] | None = None,
+        source_core_tree: str = NIGHTLY_CORE_TREE,
+    ) -> FakeApi:
+        entry = {
+            "id": NIGHTLY_RUN,
+            "run_attempt": 1,
+            "event": "schedule",
+            "path": ".github/workflows/nightly-full-suite.yml",
+            "created_at": "2026-12-17T06:00:00Z",
+        }
+        entry.update(run or {})
+        return FakeApi(
+            {
+                f"repos/{CORE_REPO}/git/commits/{CORE}": {
+                    "tree": {"sha": NIGHTLY_CORE_TREE}
+                },
+                f"repos/{CORE_REPO}/git/commits/{'d' * 40}": {
+                    "tree": {"sha": source_core_tree}
+                },
+                (
+                    f"repos/{CORE_REPO}/actions/workflows/nightly-full-suite.yml/runs"
+                    "?status=completed&per_page=100"
+                ): {"workflow_runs": [entry]},
+                f"repos/{CORE_REPO}/actions/runs/{NIGHTLY_RUN}/artifacts?per_page=100": {
+                    "artifacts": [
+                        {
+                            "id": 79,
+                            "name": f"l9-core-analyze-receipt-{NIGHTLY_RUN}-1-{NIGHTLY_MATRIX}",
+                        }
+                    ]
+                },
+                f"repos/{CORE_REPO}/actions/artifacts/79/zip": (
+                    archive
+                    if archive is not None
+                    else self.archive(self.nreceipt(), self.nkey())
+                ),
+            }
+        )
+
+    def decide_nightly(self, api: FakeApi | None, **env: str) -> dict[str, Any]:
+        return reuse.decide_nightly(
+            self.nenv(**env), self.workspace, api, lambda: _validate_ok, now=self.NOW
+        )
+
+    def test_a_recent_pass_of_the_same_leg_is_reused(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(decision["source_run_id"], NIGHTLY_RUN)
+        self.assertEqual(decision["rule"], "nightly_same_tree")
+        self.assertEqual(decision["key"]["repository"], REPO)
+
+    def test_another_core_revision_with_the_same_tree_is_reused(self) -> None:
+        archive = self.archive(
+            self.nreceipt(core_sha="d" * 40), self.nkey(core_sha="d" * 40)
+        )
+        self.assertTrue(self.decide_nightly(self.napi(archive=archive))["reused"])
+
+    def test_each_differing_element_runs_the_leg(self) -> None:
+        cases = {
+            "core tree": self.napi(
+                archive=self.archive(
+                    self.nreceipt(core_sha="d" * 40), self.nkey(core_sha="d" * 40)
+                ),
+                source_core_tree="8" * 40,
+            ),
+            "revision": self.napi(
+                archive=self.archive(
+                    self.nreceipt(tested_revision="1" * 40), self.nkey()
+                )
+            ),
+            "tree": self.napi(
+                archive=self.archive(self.nreceipt(), self.nkey(tree="1" * 40))
+            ),
+            "image": self.napi(
+                archive=self.archive(self.nreceipt(), self.nkey(runner_image="other/1"))
+            ),
+            "consumer": self.napi(
+                archive=self.archive(
+                    self.nreceipt(repository="Quantum-L9/other"), self.nkey()
+                )
+            ),
+            "failed": self.napi(
+                archive=self.archive(
+                    self.nreceipt(verdict={"result": "fail"}), self.nkey()
+                )
+            ),
+            "reused leg": self.napi(
+                archive=self.archive(
+                    self.nreceipt(),
+                    self.nkey(reused_from={"run_id": 1, "rule": "nightly_same_tree"}),
+                )
+            ),
+            "old": self.napi(run={"created_at": "2026-12-10T06:00:00Z"}),
+            "another workflow": self.napi(run={"path": ".github/workflows/org-ci.yml"}),
+            "a push run": self.napi(run={"event": "push"}),
+        }
+        for name, api in cases.items():
+            with self.subTest(name):
+                decision = self.decide_nightly(api)
+                self.assertFalse(decision["reused"], decision)
+                self.assertTrue(decision["reason"])
+
+    def test_a_wrong_checkout_or_event_reads_nothing(self) -> None:
+        for env in (
+            {"RECEIPT_REVISION": "1" * 40},
+            {"GITHUB_EVENT_NAME": "pull_request"},
+            {"REUSE_MATRIX_ID": ""},
+        ):
+            with self.subTest(env=env):
+                api = self.napi()
+                self.assertFalse(self.decide_nightly(api, **env)["reused"])
+                self.assertEqual(api.paths, [])
+        self.assertEqual(
+            self.decide_nightly(None)["reason"], "no GitHub token for this step"
+        )
+
+    def test_a_skipped_leg_records_its_source_and_the_consumer(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(decision))
+        key = reuse.build_key(self.nenv(RECEIPT_WORKSPACE=str(self.workspace)))
+        self.assertEqual(key["repository"], REPO)
+        self.assertEqual(
+            key["reused_from"],
+            {
+                "run_id": NIGHTLY_RUN,
+                "receipt_sha256": decision["source_receipt_sha256"],
+                "rule": "nightly_same_tree",
+            },
+        )
+
+
 class CommandTests(ReuseCase):
     def test_locate_writes_outputs_and_the_decision_file(self) -> None:
         output = self.tmp / "output"

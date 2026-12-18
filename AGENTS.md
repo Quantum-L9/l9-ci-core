@@ -3107,3 +3107,78 @@ Tests: `tests/tools/test_receipt_reuse.py`,
 in `tests/workflows/test_org_ci_apt_archive_cache.py`,
 `test_org_ci_base_retarget.py`, `test_org_ci_event_resolution.py` and
 `test_org_ci_toolchain_steps.py` now name `actions: read`.
+
+## 77. RECEIPT-REUSE R2: scope a changed tree to the change since its proven tree (2026-12-17) — amends §76
+
+Operator ruling (2026-12-17, "Plan r2", plan approved): when §76 finds no
+exact match, the newest earlier pass of the same pull request that matches
+every key element but the tree becomes a delta base. Verification runs the
+smaller of today's selection and the change since that tree. Details:
+`docs/receipt-reuse.md` § R2.
+
+- `tools/receipt_reuse.py` records the optional `delta` block in
+  `l9.core-receipt-reuse/v1` (additive) and outputs `delta-revision`; the
+  `org-ci.yml` reuse step fetches it with a masked header.
+- `run-repository-verification` `plan_test_scope` acts only in scope mode
+  `on`; `shadow` reports, `off` never reads. Every unprovable delta keeps
+  today's selection. A job that used the delta records `reused_from`
+  `rule: delta_scope` and is never a source.
+- `tools/pr_test_scope.py --tree-diff` diffs two trees (`base..head`); its
+  default is unchanged.
+- The selection needs the operator-reserved pin advance (§16, §34).
+
+Tests: `tests/tools/test_receipt_reuse.py` (`DeltaTests`),
+`tests/tools/test_pr_test_scope.py` (`TreeDiffTests`),
+`tests/actions/test_repository_verification_reuse_delta.py`,
+`tests/workflows/test_org_ci_receipt_reuse.py`.
+
+## 78. RECEIPT-REUSE push: Core's default-branch push reuses its merged pull request's run (2026-12-17) — amends §76
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 1 "Core-only push
+reuse"): the `receipt_reuse` step also runs for Core's push caller
+(`inputs.event: push` on a native `push`). `tools/receipt_reuse.py` binds the
+push to the one merged pull request GitHub names for the pushed revision and
+reuses that pull request's `pull_request` run of `.github/workflows/org-ci.yml`
+on the identical tree. Core is compared by tree, since a push's `workflow_sha`
+is the pushed commit. Details: `docs/receipt-reuse.md` § Push.
+
+- No consumer is affected: the ruleset never runs `org-ci.yml` on a push.
+- `tools/promotion_canary.py` rewrites the push branch of the condition so a
+  leg never reuses.
+- Step 4 of that plan (a canary leg as a consumer's delta base) is recorded as
+  not possible while Core has no merge queue.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
+`tests/workflows/test_org_ci_receipt_reuse.py`,
+`tests/workflows/test_promotion_canary.py`.
+
+## 79. RECEIPT-REUSE base proof: record whether the scope base passed (2026-12-17) — record only
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 3 "Record only
+first"): `tools/receipt_reuse.py` `prove_base` records in the reuse decision
+whether this job's scope base (computed as run.py `scope_base` does) was passed
+by a `merge_group` run of the same workflow, on the tree GitHub's git database
+records for it. `run.py` copies the record into `test-scope.json`. No selection,
+skip or verdict depends on it. Details: `docs/receipt-reuse.md` § Proven scope
+base.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`BaseProofTests`),
+`tests/actions/test_repository_verification_reuse_delta.py`
+(`BaseProofRecordTests`).
+
+## 80. RECEIPT-REUSE nightly: a leg skips on an unchanged consumer revision and Core tree (2026-12-17)
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 2): each
+`nightly-full-suite.yml` leg runs `tools/receipt_reuse.py nightly` before any
+consumer code. It skips repository verification when a nightly run of the last
+7 days passed the same consumer revision, tree, matrix leg and runner image
+under a Core revision with the same tree. A skipped leg records `reused_from`
+(rule `nightly_same_tree`) and is never a source, so each leg runs in full at
+least weekly. The suite job gains `actions: read`. A reused leg does not
+re-observe inputs outside the key (unlocked dependency resolution, mutable
+refs, advisory databases, external services, the clock) until its next full
+run, and a manual dispatch reuses too. Details: `docs/receipt-reuse.md`
+§ Nightly.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`NightlyTests`),
+`tests/workflows/test_nightly_full_suite.py` (`NightlyReuseStepTests`).

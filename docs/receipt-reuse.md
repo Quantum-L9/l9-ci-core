@@ -71,8 +71,161 @@ verdict alone, as `Quantum-L9/.github` `receipt_catalog.yaml`
 
 - It never reuses across a changed tree: a merge group whose base moved, or a
   group of more than one pull request, verifies in full (or scoped, under
-  `docs/pr-test-scope.md`).
+  `docs/pr-test-scope.md`, narrowed by R2 below).
 - It never applies to `push`, `schedule`, dispatch, or the promotion canary's
   legs (their condition names an event that never happens).
 - The receipt of a reusing job is honest: verification `skipped`, so its
   verdict is not `pass`, and it is never a source.
+
+## R2: test only what changed since the proven tree (2026-12-17)
+
+When no earlier run proves this exact tree, the reuse step still records the
+newest earlier run of the pull request that passes every check except the
+tree: same repository, pull request, Core, matrix leg and runner image, a
+valid passing receipt, never itself a reuse, and a tree GitHub's git database
+confirms for its tested revision. That run is the decision's `delta`
+(`source_run_id`, `source_receipt_sha256`, `prev_revision`, `prev_tree`) and
+the step outputs `delta-revision`. `reused` stays false: the job verifies.
+
+The step then fetches `prev_revision` into the workspace at depth 1, with the
+step's token in a masked header, never a URL. A failed fetch is a notice.
+
+`run-repository-verification` reads the decision once, before its first phase.
+The phases run the repository's own make recipes, which can write
+`RUNNER_TEMP` and create local commits; a decision written or replaced after
+that read is never used.
+
+`run-repository-verification`, in a repository whose scope mode is `on`,
+computes two sound selections and runs the smaller:
+
+| Selection | Diff | Sound because |
+|---|---|---|
+| `current_base` (today) | scope base to HEAD (`docs/pr-test-scope.md`) | scope law |
+| `delta_scope` | `prev_revision..HEAD`, two trees (`pr_test_scope.py --tree-diff`) | a verified passing receipt proves `prev_tree` |
+
+`none` wins, then `scoped` beats `full`, then fewer selected files; a tie
+keeps today's. A merge group queued behind other merges usually re-tests only
+what `main` added; a small pull request behind a large merge keeps its own
+selection. The scope record (`test-scope.json`) carries `rule`,
+`delta_source_run_id`, `delta_action`, `delta_selected_files` and
+`delta_reason`.
+
+Fallbacks, each keeping today's selection: no decision file, an unreadable or
+foreign decision, no delta, a delta naming no full source, a revision not in
+the workspace or without the proven tree, a delta scope error. `shadow`
+reports the delta and changes nothing; `off` and the kill switch never read
+the decision.
+
+Trust stays one link: a job that ran the delta selection writes
+`l9-receipt-reuse-delta-used.json` to `RUNNER_TEMP`, so its reuse key records
+`reused_from` with `rule: delta_scope` and it is never a source. A job that
+was offered a delta and did not use it stays a source.
+
+Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
+`workflow_sha` and are live on merge, where they only add the `delta` block
+and the fetch. The selection itself is in `run-repository-verification`, so it
+acts only after Core's action pins advance (AGENTS.md §16, §34). Rollback is
+reverting that pin advance.
+
+## Push: Core's own default-branch push (2026-12-17)
+
+Only Core verifies its pushes: `org-ci-default-branch-push.yml` calls
+`org-ci.yml` with `event: push` on every push to main. A consumer's ruleset
+runs `org-ci.yml` on `pull_request` and `merge_group` only
+(`.l9/org-runtime-contract.yaml`), so a consumer has no post-merge run to
+skip.
+
+Under strict up-to-date (org ruleset), the pushed commit's tree is the tree the
+merged pull request's last `pull_request` run tested; #672 is an example
+(tree `3575576c`, both runs). The push run reuses that run when:
+
+- the push is to the default branch, from the push caller
+  (`REUSE_INPUT_EVENT=push`), and `GITHUB_SHA` is the pushed revision;
+- GitHub's `commits/{sha}/pulls` names exactly one merged pull request of this
+  repository whose merge commit is that revision, from a head in this
+  repository;
+- a successful `pull_request` run at that pull request's head, of
+  `.github/workflows/org-ci.yml`, passes every R1 check;
+- Core: the push run's `workflow_sha` is the pushed commit and the source's is
+  its merge ref, so the two can never be equal. GitHub's git database must give
+  both the same tree instead.
+
+`push` and `merge_group` both run the `merge` profile, and R1 already accepts a
+`pr_fast` receipt for a `merge_group`; the push relies on the same equivalence.
+A push run is never a source: sources are `pull_request` runs only. Promotion
+canary legs never reuse.
+
+## A canary leg as a consumer's delta base: not possible today (2026-12-17)
+
+A promotion-canary leg could seed a consumer's R2 delta only from a
+`merge_group` canary run: a `pull_request` canary run executes the pull
+request's own copy of the canary. Core's `main` has no merge-queue rule
+(`rules/branches/main`: deletion, non_fast_forward, pull_request,
+required_status_checks, workflows), and Core has no `merge_group` runs. No
+trusted canary source exists. If Core adopts a merge queue, this becomes
+buildable as designed in the 2026-12-17 plan (source a successful
+`merge_group` canary run whose head is on main; leg record pass; steps digest
+equal to this run's Core `org-ci.yml`; offered only as an R2 delta).
+
+## Proven scope base: record only (2026-12-17)
+
+A scoped pull request or merge group tests only the change since its scope
+base. Nothing used to check that the base itself passed. `receipt_reuse.py
+locate` now records that in the decision file's `base_proof`, and
+`run.py` copies it into `test-scope.json`. That record is hash-bound into the
+receipt (`raw_report.test_scope`), so the receipt schema is unchanged.
+
+- **Base:** as run.py `scope_base`: a pull request's merge commit's first
+  parent when HEAD merges the pull request head, else the payload base; a
+  merge group's `merge_group.base_sha`. Other events record no proof.
+- **Proof:** a successful `merge_group` run of this workflow at that revision,
+  whose receipt for this matrix id passes (verdict pass, repository
+  verification pass, raw report digests), names `tested_revision` equal to the
+  base, and whose reuse key names the tree GitHub's git database records for
+  it. A merge group's head is the queue's main tip under the `MERGE` method.
+- **Rule:** `full` or `scoped` from the proving run's own `test-scope.json`;
+  `scoped` when it used an R2 delta; `reused` when it skipped through R1, after
+  one hop proves the reused run's receipt digest, pass and tree. A second hop is
+  refused.
+- `proven: false` always names its reason. Nothing runs differently: the field
+  is evidence for a later decision on enforcing it, and each job summary says
+  whether its base was proven.
+- The decision-file half is live on merge (org-ci runs this tool at
+  `workflow_sha`). The `test-scope.json` half rides the pinned action and
+  arrives with the next §16 pin advance.
+
+## Nightly: a leg skips on an unchanged consumer and Core (2026-12-17)
+
+Every night `nightly-full-suite.yml` runs each consumer's whole suite, even
+when neither the consumer nor Core changed since the night before. Each leg
+now runs `tools/receipt_reuse.py nightly` right after checking the consumer
+out, before any consumer code runs. It skips verification when a
+`nightly-full-suite.yml` run (`schedule` or `workflow_dispatch`) of the last
+7 days has a leg receipt that:
+
+- names this consumer, this exact consumer revision and matrix id, and passed
+  repository verification (digests checked as in R1);
+- has a reuse key with the same tree, runner image and `reused_from` null;
+- ran under a Core revision with the same tree as this run's `workflow_sha`
+  (GitHub's git database). An equal Core tree means the same workflow file, so
+  the shadow job's SDK, Assurance and Harness pins are equal too.
+
+The skipped leg's receipt records `reused_from` with rule `nightly_same_tree`,
+so it is never a source: each leg runs in full at least every 7 days, and the
+chain is one link. The enforce step accepts a reused leg only when the reuse
+step named a source and verification was skipped. The reuse key now records the
+verified repository (`RECEIPT_REPOSITORY`), not Core's. This runs in Core's own
+workflow, so no pin advance is needed.
+
+The shadow join (advisory) sees a reused leg's receipt with no test
+observation of its own; its comparison for that leg reflects the skip.
+
+What a reused leg does not re-observe: the key is the consumer revision and
+tree, the matrix id, the runner image and Core's tree. Inputs a leg resolves
+at run time are outside it: unlocked dependency resolution, mutable refs a
+consumer's install script follows (a floating tag such as `v2`), advisory
+databases, external services and clock-dependent tests. A change in any of
+them reaches a reused leg only when that leg next runs in full, at most 7 days
+later. A `workflow_dispatch` run reuses on the same terms; the dispatch has no
+input that forces a full run yet (an escape hatch is a `nightly-full-suite.yml`
+change, not made here).

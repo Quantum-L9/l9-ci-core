@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
+# worse. Head steps digest: 92764f0cce1a0fc94d25f89dafe725b936d3e57e80bcb6cbd95ff92068cf730b
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2478,16 +2478,21 @@ jobs:
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.
-      - &c431a28ea5a4a
-        id: receipt_reuse
+      - id: receipt_reuse
         name: Reuse a passing receipt
+        # A push decides only through Core's own push caller (inputs.event
+        # push, org-ci-default-branch-push.yml): the merged pull request's run
+        # on the identical tree is the source (AGENTS.md §78).
         if: >-
           steps.pr_class.outputs.lean != 'true'
+          && github.event_name == 'canary-does-not-reuse'
+          || steps.pr_class.outputs.lean != 'true'
           && github.event_name == 'canary-does-not-reuse'
         env:
           GH_TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}
           CORE_SHA: ${{ github.workflow_sha }}
           REUSE_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+          REUSE_INPUT_EVENT: ""
         run: |
           set -euo pipefail
           no_reuse() {
@@ -2512,6 +2517,33 @@ jobs:
           # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
           python3 -I "${core}/tools/receipt_reuse.py" locate \
             || no_reuse "the reuse tool did not finish"
+          # R2: a proven pass on another tree of this pull request is the
+          # delta base. Its revision is fetched so run-repository-verification
+          # can scope tests to the change since that tree; it checks the
+          # revision is local and has the proven tree, and keeps today's
+          # selection otherwise. A failed fetch only costs that narrowing.
+          if ! prev="$(python3 -I -c 'import json,sys
+          d = json.load(open(sys.argv[1])).get("delta") or {}
+          print(d.get("prev_revision") or "")' "${RUNNER_TEMP}/l9-receipt-reuse.json" 2>/dev/null)"; then
+            prev=""
+          fi
+          case "${prev}" in
+            "" | *[!0-9a-f]*) prev="" ;;
+            *) [ "${#prev}" -eq 40 ] || prev="" ;;
+          esac
+          if [ -n "${prev}" ]; then
+            auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+            echo "::add-mask::${auth}"
+            if GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+              git -C "${GITHUB_WORKSPACE}" -c protocol.version=2 fetch -q --depth=1 \
+                "https://github.com/${GITHUB_REPOSITORY}.git" "${prev}"; then
+              echo "Receipt reuse: delta base ${prev} fetched"
+            else
+              echo "::notice::Receipt reuse: delta base ${prev} could not be fetched; tests keep today's scope"
+            fi
+          fi
 
       # Consumer phases run on Core's locked Python in an isolated venv
       # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/
@@ -3001,7 +3033,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
+          DIGEST: 92764f0cce1a0fc94d25f89dafe725b936d3e57e80bcb6cbd95ff92068cf730b
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -3996,7 +4028,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
+          DIGEST: 92764f0cce1a0fc94d25f89dafe725b936d3e57e80bcb6cbd95ff92068cf730b
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4301,7 +4333,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
+          DIGEST: 92764f0cce1a0fc94d25f89dafe725b936d3e57e80bcb6cbd95ff92068cf730b
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4713,7 +4745,39 @@ jobs:
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.
-      - *c431a28ea5a4a
+      - id: receipt_reuse
+        name: Reuse a passing receipt
+        if: >-
+          steps.pr_class.outputs.lean != 'true'
+          && github.event_name == 'canary-does-not-reuse'
+        env:
+          GH_TOKEN: ${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}
+          CORE_SHA: ${{ github.workflow_sha }}
+          REUSE_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+        run: |
+          set -euo pipefail
+          no_reuse() {
+            echo "reused=false" >> "${GITHUB_OUTPUT}"
+            echo "reason=$1" >> "${GITHUB_OUTPUT}"
+            echo "Receipt reuse: none ($1)"
+            exit 0
+          }
+          case "${CORE_SHA}" in
+            *[!0-9a-f]* | "") no_reuse "workflow SHA is not a full lowercase revision" ;;
+            *) ;;
+          esac
+          [ "${#CORE_SHA}" -eq 40 ] || no_reuse "workflow SHA is not a full lowercase revision"
+          core="${RUNNER_TEMP}/l9-ci-core-reuse"
+          rm -rf "${core}"
+          git init -q "${core}"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_SHA}" \
+            || no_reuse "Core ${CORE_SHA} could not be fetched"
+          git -C "${core}" checkout -q --detach FETCH_HEAD
+          # The tool reads its paths from the runner: GITHUB_WORKSPACE, and Core
+          # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
+          python3 -I "${core}/tools/receipt_reuse.py" locate \
+            || no_reuse "the reuse tool did not finish"
 
       # Consumer phases run on Core's locked Python in an isolated venv
       # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/
@@ -4821,7 +4885,7 @@ jobs:
         if: always()
         env:
           SIDE: base
-          DIGEST: ad7a270f5bf91c258d387ea0a5b6b8347a83e69094b927bc13a96f5830534b56
+          DIGEST: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5116,7 +5180,7 @@ jobs:
         if: always()
         env:
           SIDE: scanbase
-          DIGEST: ad7a270f5bf91c258d387ea0a5b6b8347a83e69094b927bc13a96f5830534b56
+          DIGEST: 30ded35681d735bbc23688fd017eee1197bb91bde9f8444ccc125565e3d08091
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

@@ -102,6 +102,9 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      # RECEIPT-REUSE nightly (AGENTS.md §80): read earlier nightly runs and
+      # their leg receipts. Nothing else in the job uses it.
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -129,6 +132,30 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           git remote set-url origin "https://github.com/${REPOSITORY}.git"
 
+      # RECEIPT-REUSE nightly (AGENTS.md §80, docs/receipt-reuse.md): a leg
+      # whose consumer revision, Core tree, matrix leg and runner image a
+      # nightly run of the last 7 days already passed skips verification and
+      # names that run. A skipped leg is never a source, so every leg runs in
+      # full at least weekly. Core's own tools/receipt_reuse.py decides from
+      # this run's reads; anything unproven verifies as before. No consumer
+      # code has run yet.
+      - id: receipt_reuse
+        name: Reuse a passing nightly leg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_SHA: ${{ github.workflow_sha }}
+          RECEIPT_REPOSITORY: ${{ matrix.repository }}
+          RECEIPT_REVISION: ${{ matrix.revision }}
+          RECEIPT_WORKSPACE: ${{ github.workspace }}/consumer
+        run: |
+          set -euo pipefail
+          REUSE_MATRIX_ID="nightly-full-suite-$(printf '%s' "${RECEIPT_REPOSITORY}" | tr '/' '-' | tr '[:upper:]' '[:lower:]')"
+          export REUSE_MATRIX_ID
+          if ! python3 -I tools/receipt_reuse.py nightly; then
+            echo "reused=false" >> "${GITHUB_OUTPUT}"
+            echo "Receipt reuse: none (the reuse tool did not finish)"
+          fi
+
       # Consumer phases run on Core's locked Python in an isolated venv, exactly
       # as org-ci.yml's analyze job does (operator decision CI3=A, 2026-12-09;
       # docs/campaigns/ci-fr01/VERIFY-VENV.md). CIR-L8: this leg had no such
@@ -141,12 +168,14 @@ jobs:
       # an `if:`.
       - id: verification_python
         name: Set up Core's locked Python for repository verification
+        if: steps.receipt_reuse.outputs.reused != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.14"
 
       - id: verification_venv
         name: Isolate repository verification in a venv
+        if: steps.receipt_reuse.outputs.reused != 'true'
         shell: bash
         env:
           LOCKED_PYTHON: ${{ steps.verification_python.outputs.python-path }}
@@ -204,6 +233,7 @@ jobs:
 
       - id: verify
         name: Run the whole suite (repository verification, schedule)
+        if: steps.receipt_reuse.outputs.reused != 'true'
         uses: ./.github/actions/run-repository-verification
         with:
           workspace: consumer
@@ -227,8 +257,18 @@ jobs:
           MODE: ${{ steps.verify.outputs.contract-mode }}
           FAILURE: ${{ steps.verify.outputs.failure-kind }}
           OUTCOME: ${{ steps.verify.outcome }}
+          REUSED: ${{ steps.receipt_reuse.outputs.reused }}
+          REUSE_SOURCE: ${{ steps.receipt_reuse.outputs.source-run-id }}
+          REUSE_DIGEST: ${{ steps.receipt_reuse.outputs.source-receipt-sha256 }}
         run: |
           set -euo pipefail
+          # RECEIPT-REUSE nightly (AGENTS.md §80): accepted only when the reuse
+          # step proved a source leg and verification was therefore skipped.
+          if [ "${REUSED:-}" = "true" ] && [ -n "${REUSE_SOURCE:-}" ] \
+            && [ "${OUTCOME:-}" = "skipped" ] && [ -z "${STATUS:-}" ]; then
+            echo "- Full suite ${REPOSITORY}@${REVISION:0:12}: reused from nightly run ${REUSE_SOURCE} (receipt sha256:${REUSE_DIGEST})" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
           subject="${REPOSITORY}@${REVISION:0:12}: status ${STATUS:-unavailable}; mode ${MODE:-unavailable}; failure ${FAILURE:-unavailable}"
           case "${STATUS}" in
             pass)
