@@ -274,9 +274,7 @@ class BudgetedPhaseTests(unittest.TestCase):
         process.wait.return_value = 0
         with (
             # A consumer outside PR-TEST-SCOPE, so the scope tool never runs
-            # here whatever identity the runner itself carries. Its mode is
-            # pinned `off`: since CI-TEST-SCOPE an unlisted repository takes
-            # the shipped policy's default_mode (`on`), not `off`.
+            # here whatever identity the runner itself carries.
             unittest.mock.patch.dict(
                 os.environ,
                 {
@@ -284,7 +282,6 @@ class BudgetedPhaseTests(unittest.TestCase):
                     "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
                 },
             ),
-            unittest.mock.patch.object(runner, "test_scope_mode", lambda *_a: "off"),
             unittest.mock.patch.object(runner, "materialize_inherited"),
             unittest.mock.patch.object(runner.subprocess, "run") as run,
             unittest.mock.patch.object(
