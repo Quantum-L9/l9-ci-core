@@ -166,8 +166,11 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # now shares three more head-leg steps as anchors ahead of it (3241);
         # compute-once R2 (#681) adds the head legs' delta-base fetch and
         # revision steps ahead of it (3267); RECEIPT-REUSE §78 (#683) adds
-        # Core's push branch to the head legs' reuse step ahead of it (3273).
-        (PIN1_CANARY, 3273),
+        # Core's push branch to the head legs' reuse step ahead of it (3273);
+        # the §16 pin advance to e72a5c57 (receipt reuse steps 1-3) re-renders
+        # the canary with the push, base-proof and nightly reuse steps ahead
+        # of it (3270).
+        (PIN1_CANARY, 3270),
     }
 )
 #: Test constants that held the default as a literal on main.
