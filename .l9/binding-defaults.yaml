@@ -8,6 +8,31 @@
 # checkout: a run obeys the policy reviewed into the Core revision it runs.
 schema: l9.binding-defaults/v1
 
+# Delivery (PIN-DIRECT, Founder order 2026-12-17 4:00 PM EST: "All auto pin PR's
+# must be omitted from all existing ci org wide... no GitHub actions minutes
+# wasted on them and zero seconds spend waiting for them to merge").
+#
+# direct: the engine plans exactly as before (producer read, forward-only
+#   ancestry, identity and digest checks, the byte-exact rewrite), then writes
+#   the change as ONE commit on the consumer's default branch through the Git
+#   Data API (blob -> tree -> commit -> PATCH refs/heads/<default>, force false).
+#   The message ends in [skip ci]. No branch, no pull request. If the default
+#   branch moved, the engine re-reads it, re-plans and retries (at most 3
+#   times); it never forces.
+# pull: a proposal branch and pull request, the engine's original path.
+#
+# Under direct, requires_proof, auto_merge and auto_pr no longer gate delivery:
+# a drifted binding is delivered. Proof workflows stay in each repository's own
+# release and nightly runs. A held repository (model.HELD_REPOSITORIES) always
+# takes the pull path, because its merges stay with a person, and the MC-A545
+# settle gate (converge._settle) still handles proposals that are already open.
+delivery:
+  core-ref: direct
+  library: direct
+  contract: direct
+  workflow-ref: direct
+  workflow-env: direct
+
 # Core pins. One core-ref binding per (repository, workflow) pair Core's
 # release plane admits (core_release.optional_integration_channel.consumers and
 # consumer_release_engine.engine_callers), derived only when that workflow
@@ -76,11 +101,57 @@ contracts:
 # l9-meta-injector release.yml topology-acceptance: Meta ADR-116, the Topology
 # acceptance gate. Topology publishes no qualified release channel for it, so
 # the consumer's binding follows Topology main's observed head.
-# This is the only admitted edge (Master CTO, 2026-12-16): any further entry
-# is a later, separately reviewed Core change.
+# It was the only admitted edge (Master CTO, 2026-12-16); every further entry is
+# a separately reviewed Core change.
+#
+# NODE-MESH (Founder approval 2026-12-17, 3:35 PM EST, campaign cg-drain-12-16):
+# the full mesh of the three nodes EIE, CEG and Constellation.Gate. Six edges:
+# each node's l9-release.yml calls the acceptance workflow of each other node,
+# and each binding follows that producer's main head exactly as Meta's does.
+# The same one-call/one-pair rules hold per edge. A file may carry two of these
+# calls only because they name different producer workflows
+# (workflow_ref.locate). Two consumers may call one producer workflow because
+# admission is per (consumer, file, job, producer, workflow). Every edge blocks
+# until its producer workflow and the consumer's pinned call both exist.
 workflow_refs:
   - consumer: Quantum-L9/l9-meta-injector
     file: .github/workflows/release.yml
     job: topology-acceptance
     producer: Quantum-L9/l9-constellation-topology
     workflow: .github/workflows/accept-fed-packets.yml
+  # 1. EIE -> CEG
+  - consumer: Quantum-L9/Enrichment.Inference.Engine
+    file: .github/workflows/l9-release.yml
+    job: ceg-acceptance
+    producer: Quantum-L9/Cognitive.Engine.Graphs
+    workflow: .github/workflows/accept-eie-ceg.yml
+  # 2. EIE -> Gate
+  - consumer: Quantum-L9/Enrichment.Inference.Engine
+    file: .github/workflows/l9-release.yml
+    job: gate-acceptance
+    producer: Quantum-L9/Constellation.Gate
+    workflow: .github/workflows/accept-node-seam.yml
+  # 3. CEG -> EIE
+  - consumer: Quantum-L9/Cognitive.Engine.Graphs
+    file: .github/workflows/l9-release.yml
+    job: eie-acceptance
+    producer: Quantum-L9/Enrichment.Inference.Engine
+    workflow: .github/workflows/accept-eie-ceg.yml
+  # 4. CEG -> Gate
+  - consumer: Quantum-L9/Cognitive.Engine.Graphs
+    file: .github/workflows/l9-release.yml
+    job: gate-acceptance
+    producer: Quantum-L9/Constellation.Gate
+    workflow: .github/workflows/accept-node-seam.yml
+  # 5. Gate -> EIE
+  - consumer: Quantum-L9/Constellation.Gate
+    file: .github/workflows/l9-release.yml
+    job: eie-acceptance
+    producer: Quantum-L9/Enrichment.Inference.Engine
+    workflow: .github/workflows/accept-gate-seam.yml
+  # 6. Gate -> CEG
+  - consumer: Quantum-L9/Constellation.Gate
+    file: .github/workflows/l9-release.yml
+    job: ceg-acceptance
+    producer: Quantum-L9/Cognitive.Engine.Graphs
+    workflow: .github/workflows/accept-gate-seam.yml
