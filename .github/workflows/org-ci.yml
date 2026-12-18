@@ -187,9 +187,10 @@ jobs:
   # analyze stay their own jobs.
   scanners:
     name: Scanners (central Core)
+    # PIN-DIRECT: no runner for an engine auto-pin branch (see analyze).
     if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
+      github.event_name != 'push' && !startsWith(github.head_ref, 'l9/binding/')
+      || inputs.event != '' && !startsWith(github.head_ref, 'l9/binding/')
       || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1698,9 +1699,10 @@ jobs:
   # sends the SARIF to code scanning.
   codeql:
     name: CodeQL
+    # PIN-DIRECT: no runner for an engine auto-pin branch (see analyze).
     if: >-
-      github.event_name != 'push'
-      || inputs.event != ''
+      github.event_name != 'push' && !startsWith(github.head_ref, 'l9/binding/')
+      || inputs.event != '' && !startsWith(github.head_ref, 'l9/binding/')
       || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -2081,10 +2083,16 @@ jobs:
     # required `event` input, so a caller that is itself on a push keeps its own
     # governed evaluation instead of inheriting this ref gate. Only a native push
     # is narrowed, and only to the repository's self-declared default branch.
+    # PIN-DIRECT (Founder order 2026-12-17): a pull request whose head is an
+    # engine auto-pin branch (l9/binding/...) claims no runner. Binding changes
+    # are delivered straight to the default branch with [skip ci]; this skip
+    # covers any proposal still open. A skipped required check reads as passing.
+    # The skip is ANDed into each term a pull request can satisfy; the default-
+    # branch term is a push, whose head_ref is empty.
     if: >-
       !cancelled()
-      && (github.event_name != 'push'
-      || inputs.event != ''
+      && (github.event_name != 'push' && !startsWith(github.head_ref, 'l9/binding/')
+      || inputs.event != '' && !startsWith(github.head_ref, 'l9/binding/')
       || github.ref_name == github.event.repository.default_branch)
     # An explicit Ubuntu release family, never `-latest`. `ubuntu-24.04` fixes
     # the OS family so a `-latest` family jump cannot re-base the fleet's
@@ -2491,14 +2499,20 @@ jobs:
       # before. The token is this step's alone and no consumer code has run.
       - id: receipt_reuse
         name: Reuse a passing receipt
+        # A push decides only through Core's own push caller (inputs.event
+        # push, org-ci-default-branch-push.yml): the merged pull request's run
+        # on the identical tree is the source (AGENTS.md §78).
         if: >-
           steps.pr_class.outputs.lean != 'true'
           && inputs.event == ''
           && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+          || steps.pr_class.outputs.lean != 'true'
+          && inputs.event == 'push' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_SHA: ${{ github.workflow_sha }}
           REUSE_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+          REUSE_INPUT_EVENT: ${{ inputs.event || '' }}
         run: |
           set -euo pipefail
           no_reuse() {
@@ -2523,6 +2537,33 @@ jobs:
           # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
           python3 -I "${core}/tools/receipt_reuse.py" locate \
             || no_reuse "the reuse tool did not finish"
+          # R2: a proven pass on another tree of this pull request is the
+          # delta base. Its revision is fetched so run-repository-verification
+          # can scope tests to the change since that tree; it checks the
+          # revision is local and has the proven tree, and keeps today's
+          # selection otherwise. A failed fetch only costs that narrowing.
+          if ! prev="$(python3 -I -c 'import json,sys
+          d = json.load(open(sys.argv[1])).get("delta") or {}
+          print(d.get("prev_revision") or "")' "${RUNNER_TEMP}/l9-receipt-reuse.json" 2>/dev/null)"; then
+            prev=""
+          fi
+          case "${prev}" in
+            "" | *[!0-9a-f]*) prev="" ;;
+            *) [ "${#prev}" -eq 40 ] || prev="" ;;
+          esac
+          if [ -n "${prev}" ]; then
+            auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+            echo "::add-mask::${auth}"
+            if GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+              git -C "${GITHUB_WORKSPACE}" -c protocol.version=2 fetch -q --depth=1 \
+                "https://github.com/${GITHUB_REPOSITORY}.git" "${prev}"; then
+              echo "Receipt reuse: delta base ${prev} fetched"
+            else
+              echo "::notice::Receipt reuse: delta base ${prev} could not be fetched; tests keep today's scope"
+            fi
+          fi
 
       # Consumer phases run on Core's locked Python in an isolated venv
       # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/

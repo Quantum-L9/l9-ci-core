@@ -71,8 +71,93 @@ verdict alone, as `Quantum-L9/.github` `receipt_catalog.yaml`
 
 - It never reuses across a changed tree: a merge group whose base moved, or a
   group of more than one pull request, verifies in full (or scoped, under
-  `docs/pr-test-scope.md`).
+  `docs/pr-test-scope.md`, narrowed by R2 below).
 - It never applies to `push`, `schedule`, dispatch, or the promotion canary's
   legs (their condition names an event that never happens).
 - The receipt of a reusing job is honest: verification `skipped`, so its
   verdict is not `pass`, and it is never a source.
+
+## R2: test only what changed since the proven tree (2026-12-17)
+
+When no earlier run proves this exact tree, the reuse step still records the
+newest earlier run of the pull request that passes every check except the
+tree: same repository, pull request, Core, matrix leg and runner image, a
+valid passing receipt, never itself a reuse, and a tree GitHub's git database
+confirms for its tested revision. That run is the decision's `delta`
+(`source_run_id`, `source_receipt_sha256`, `prev_revision`, `prev_tree`) and
+the step outputs `delta-revision`. `reused` stays false: the job verifies.
+
+The step then fetches `prev_revision` into the workspace at depth 1, with the
+step's token in a masked header, never a URL. A failed fetch is a notice.
+
+`run-repository-verification`, in a repository whose scope mode is `on`,
+computes two sound selections and runs the smaller:
+
+| Selection | Diff | Sound because |
+|---|---|---|
+| `current_base` (today) | scope base to HEAD (`docs/pr-test-scope.md`) | scope law |
+| `delta_scope` | `prev_revision..HEAD`, two trees (`pr_test_scope.py --tree-diff`) | a verified passing receipt proves `prev_tree` |
+
+`none` wins, then `scoped` beats `full`, then fewer selected files; a tie
+keeps today's. A merge group queued behind other merges usually re-tests only
+what `main` added; a small pull request behind a large merge keeps its own
+selection. The scope record (`test-scope.json`) carries `rule`,
+`delta_source_run_id`, `delta_action`, `delta_selected_files` and
+`delta_reason`.
+
+Fallbacks, each keeping today's selection: no decision file, an unreadable or
+foreign decision, no delta, a delta naming no full source, a revision not in
+the workspace or without the proven tree, a delta scope error. `shadow`
+reports the delta and changes nothing; `off` and the kill switch never read
+the decision.
+
+Trust stays one link: a job that ran the delta selection writes
+`l9-receipt-reuse-delta-used.json` to `RUNNER_TEMP`, so its reuse key records
+`reused_from` with `rule: delta_scope` and it is never a source. A job that
+was offered a delta and did not use it stays a source.
+
+Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
+`workflow_sha` and are live on merge, where they only add the `delta` block
+and the fetch. The selection itself is in `run-repository-verification`, so it
+acts only after Core's action pins advance (AGENTS.md §16, §34). Rollback is
+reverting that pin advance.
+
+## Push: Core's own default-branch push (2026-12-17)
+
+Only Core verifies its pushes: `org-ci-default-branch-push.yml` calls
+`org-ci.yml` with `event: push` on every push to main. A consumer's ruleset
+runs `org-ci.yml` on `pull_request` and `merge_group` only
+(`.l9/org-runtime-contract.yaml`), so a consumer has no post-merge run to
+skip.
+
+Under strict up-to-date (org ruleset), the pushed commit's tree is the tree the
+merged pull request's last `pull_request` run tested; #672 is an example
+(tree `3575576c`, both runs). The push run reuses that run when:
+
+- the push is to the default branch, from the push caller
+  (`REUSE_INPUT_EVENT=push`), and `GITHUB_SHA` is the pushed revision;
+- GitHub's `commits/{sha}/pulls` names exactly one merged pull request of this
+  repository whose merge commit is that revision, from a head in this
+  repository;
+- a successful `pull_request` run at that pull request's head, of
+  `.github/workflows/org-ci.yml`, passes every R1 check;
+- Core: the push run's `workflow_sha` is the pushed commit and the source's is
+  its merge ref, so the two can never be equal. GitHub's git database must give
+  both the same tree instead.
+
+`push` and `merge_group` both run the `merge` profile, and R1 already accepts a
+`pr_fast` receipt for a `merge_group`; the push relies on the same equivalence.
+A push run is never a source: sources are `pull_request` runs only. Promotion
+canary legs never reuse.
+
+## A canary leg as a consumer's delta base: not possible today (2026-12-17)
+
+A promotion-canary leg could seed a consumer's R2 delta only from a
+`merge_group` canary run: a `pull_request` canary run executes the pull
+request's own copy of the canary. Core's `main` has no merge-queue rule
+(`rules/branches/main`: deletion, non_fast_forward, pull_request,
+required_status_checks, workflows), and Core has no `merge_group` runs. No
+trusted canary source exists. If Core adopts a merge queue, this becomes
+buildable as designed in the 2026-12-17 plan (source a successful
+`merge_group` canary run whose head is on main; leg record pass; steps digest
+equal to this run's Core `org-ci.yml`; offered only as an R2 delta).
