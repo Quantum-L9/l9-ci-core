@@ -1,0 +1,73 @@
+name: Trusted checkout
+description: >-
+  CORE-SAFECHECKOUT: check out a caller-chosen revision only after proving it
+  is trusted. Trusted is one of: reachable from the repository's default
+  branch (GitHub compare status identical or behind), this same-repository
+  run's own commit (github.sha), or an admitted tag. Anything else fails
+  closed before git fetches a byte. This is the one checkout a workflow needs
+  when a caller, an input or an event names the revision; it replaces
+  actions/checkout with a caller-chosen ref (CodeQL actions/untrusted-checkout).
+inputs:
+  repository:
+    description: owner/name of the repository to check out.
+    required: true
+  ref:
+    description: >-
+      A full 40-hex commit SHA, or a tag name when admitted-tags names a
+      pattern it matches. Branch names, short SHAs and refs/pull/* are refused.
+    required: true
+  path:
+    description: >-
+      Relative directory, under the workspace, to check out into. "." checks
+      out into an empty workspace.
+    required: false
+    default: "."
+  token:
+    description: >-
+      Read token for the proof API calls and the fetch. It never reaches argv,
+      a remote URL or a later step. Empty reads anonymously (public
+      repositories only).
+    required: false
+    default: ${{ github.token }}
+  admitted-tags:
+    description: >-
+      Newline-separated glob patterns (fnmatch) of tag names that are trusted
+      without default-branch reachability, for example "v*". Empty admits no
+      tag.
+    required: false
+    default: ""
+  allow-run-commit:
+    description: >-
+      Trust ref when repository is this run's own repository and ref equals
+      github.sha: that code already loaded this workflow (a PR proof passes
+      github.sha). "false" requires default-branch reachability even then.
+    required: false
+    default: "true"
+  fetch-depth:
+    description: Commits of history to fetch (positive integer).
+    required: false
+    default: "1"
+outputs:
+  sha:
+    description: The proven commit SHA that is checked out.
+    value: ${{ steps.checkout.outputs.sha }}
+  proof:
+    description: Why it is trusted (default-branch:identical, default-branch:behind, run-commit or tag:<name>).
+    value: ${{ steps.checkout.outputs.proof }}
+  path:
+    description: Absolute path of the checkout.
+    value: ${{ steps.checkout.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: checkout
+      shell: bash
+      env:
+        L9_TRUSTED_CHECKOUT_TOKEN: ${{ inputs.token }}
+        L9_TRUSTED_CHECKOUT_REPOSITORY: ${{ inputs.repository }}
+        L9_TRUSTED_CHECKOUT_REF: ${{ inputs.ref }}
+        L9_TRUSTED_CHECKOUT_PATH: ${{ inputs.path }}
+        L9_TRUSTED_CHECKOUT_ADMITTED_TAGS: ${{ inputs.admitted-tags }}
+        L9_TRUSTED_CHECKOUT_ALLOW_RUN_COMMIT: ${{ inputs.allow-run-commit }}
+        L9_TRUSTED_CHECKOUT_FETCH_DEPTH: ${{ inputs.fetch-depth }}
+      run: python3 "${GITHUB_ACTION_PATH}/trusted_checkout.py"
