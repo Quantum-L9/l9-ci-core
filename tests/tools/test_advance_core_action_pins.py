@@ -163,8 +163,11 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # repeats as anchors, ahead of it (3240); the CORE-COV §16 pin
         # advance to 705ce837 re-renders the base pins leg's siblings ahead of
         # it (3238); PIN-DIRECT's org-ci gate edit re-renders the canary, which
-        # now shares three more head-leg steps as anchors ahead of it (3241).
-        (PIN1_CANARY, 3241),
+        # now shares three more head-leg steps as anchors ahead of it (3241);
+        # the §16 pin advance to e72a5c57 (receipt reuse steps 1-3) re-renders
+        # the canary with the push, base-proof and nightly reuse steps ahead
+        # of it (3270).
+        (PIN1_CANARY, 3270),
     }
 )
 #: Test constants that held the default as a literal on main.

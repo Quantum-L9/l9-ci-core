@@ -188,3 +188,13 @@ receipt (`raw_report.test_scope`), so the receipt schema is unchanged.
 - The decision-file half is live on merge (org-ci runs this tool at
   `workflow_sha`). The `test-scope.json` half rides the pinned action and
   arrives with the next §16 pin advance.
+
+## A canary leg seeds no consumer delta (2026-12-18) — supersedes the 2026-12-17 canary section
+
+A promotion-canary leg seeds no consumer delta, because Core has no merge
+queue by Founder decision on 2026-12-18. Without a merge queue there is no
+`merge_group` canary run, and a `pull_request` canary run executes the pull
+request's own copy of the canary, so it is never a trusted source. Step 4 of
+the 2026-12-17 plan is dropped, not deferred. The sentence above that says
+this "becomes buildable" if Core adopts a merge queue no longer describes a
+plan: reopening it needs a new Founder decision to queue Core's `main`.
