@@ -864,6 +864,26 @@ def _only_changed(workspace: pathlib.Path, binding: Binding, allowed: set[str]) 
         )
 
 
+def _declared_files(binding: Binding) -> set[str]:
+    """The files a library or contract binding declares it writes.
+
+    Its lock, the ``pyproject.toml`` beside the lock (``writer.pin_manifest``
+    moves a library's manifest pin there; a contract's refresh owns its own
+    manifest pins) and a contract's document. A direct commit lands with no
+    pull request and no CI, so it may change nothing else (core-ref,
+    workflow-env and workflow-ref are confined the same way in
+    ``_write_change``).
+    """
+    declared: set[str] = set()
+    if binding.lock:
+        lock = pathlib.PurePosixPath(binding.lock)
+        declared.add(lock.as_posix())
+        declared.add((lock.parent / "pyproject.toml").as_posix())
+    if binding.file:
+        declared.add(pathlib.PurePosixPath(binding.file).as_posix())
+    return declared
+
+
 def _core_ref_groups(verdicts: list[Verdict]) -> dict[int, list[int]]:
     """Leading position -> the other positions it proposes with.
 
@@ -1774,6 +1794,11 @@ def _deliver_direct(
         label, detail, _, _, _ = written
         verdict = verdicts[position]
         assert verdict.identity is not None
+        if verdict.binding.klass in ("library", "contract"):
+            # A library or contract runs a declared refresh command; on the
+            # pull path a reviewer and CI saw whatever else it wrote. Direct
+            # delivery has neither, so it commits only the declared files.
+            _only_changed(workspace, verdict.binding, _declared_files(verdict.binding))
         subject = f"chore(binding): {label} -> {verdict.identity.version} {SKIP_CI}"
         _git(workspace, "add", "--all")
         _git(workspace, *IDENTITY, "commit", "-m", subject, "-m", detail)
