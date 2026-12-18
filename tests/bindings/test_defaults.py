@@ -355,6 +355,73 @@ class OverrideTests(unittest.TestCase):
                 self.assertEqual(loaded, defaults.resolve(loaded.consumer, work))
 
 
+class IsolationOverrideTests(unittest.TestCase):
+    """BINDING-ISOLATE: a rejected declared binding holds the default it may
+    override; it never lets that default converge in its place."""
+
+    def _work(self, entry: dict) -> pathlib.Path:
+        document = {
+            "schema": model.SCHEMA,
+            "consumer": "Quantum-L9/L9-Ops-MCP",
+            "bindings": [entry],
+        }
+        return workspace(
+            {".l9/bindings.yaml": declared(document), "uv.lock": GATE_SDK_LOCK}
+        )
+
+    def test_a_rejected_override_holds_the_default_by_producer(self) -> None:
+        work = self._work(
+            {
+                "id": "my-sdk",
+                "producer": "Quantum-L9/Gate_SDK",
+                "channel": "v1",
+                "class": "library",
+                "lock": "uv.lock",
+                "package": "constellation-node-sdk",
+                "refresh": "uv lock --upgrade-package {package}",
+                "future_key": True,
+            }
+        )
+        bindings = defaults.resolve(None, work)
+        assert bindings is not None
+        self.assertEqual((), bindings.bindings)
+        self.assertEqual(
+            ["my-sdk", "gate-sdk"], [entry.id for entry in bindings.rejected]
+        )
+        self.assertIn("is held", bindings.rejected[1].reason)
+
+    def test_a_rejected_override_holds_the_default_by_id(self) -> None:
+        work = self._work({"id": "gate-sdk", "future_key": True})
+        bindings = defaults.resolve(None, work)
+        assert bindings is not None
+        self.assertEqual((), bindings.bindings)
+        self.assertEqual(
+            ["gate-sdk", "gate-sdk"], [entry.id for entry in bindings.rejected]
+        )
+
+    def test_an_unrelated_rejected_binding_leaves_the_default_converging(
+        self,
+    ) -> None:
+        work = self._work(
+            {"id": "other", "producer": "Quantum-L9/elsewhere", "future_key": 1}
+        )
+        bindings = defaults.resolve(None, work)
+        assert bindings is not None
+        self.assertEqual(["gate-sdk"], [binding.id for binding in bindings.bindings])
+        self.assertEqual(["other"], [entry.id for entry in bindings.rejected])
+
+    def test_opting_out_of_a_rejected_id_is_invalid(self) -> None:
+        document = {
+            "schema": model.SCHEMA,
+            "consumer": "Quantum-L9/L9-Ops-MCP",
+            "bindings": [{"id": "gate-sdk", "future_key": True}],
+            "defaults": {"opt_out": ["gate-sdk"]},
+        }
+        work = workspace({".l9/bindings.yaml": declared(document)})
+        with self.assertRaisesRegex(model.BindingsInvalid, "opts out"):
+            defaults.resolve(None, work)
+
+
 class ModelOptOutTests(unittest.TestCase):
     def test_opt_out_shape_is_closed(self) -> None:
         base = {"schema": model.SCHEMA, "consumer": STATE}
