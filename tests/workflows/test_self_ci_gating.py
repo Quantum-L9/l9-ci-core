@@ -86,6 +86,8 @@ UNIT_TEST_MODULES = (
     "tests/bindings/test_defaults.py",
     "tests/bindings/test_workflow_env.py",
     "tests/bindings/test_workflow_ref.py",
+    "tests/bindings/test_workflow_ref_mesh.py",
+    "tests/bindings/test_direct_delivery.py",
     "tests/bindings/test_core_nightly_bindings.py",
     "tests/bindings/test_auto_merge.py",
     "tests/bindings/test_settle.py",
