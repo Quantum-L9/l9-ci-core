@@ -1,0 +1,39 @@
+---
+# Core-owned yamllint preset (l9-ci-core presets/yaml). Do not edit.
+#
+# Structural integrity only: YAML that does not parse, duplicate keys, empty
+# flow values and implicit octals fail; style is not enforced.
+#
+# Root docs/ is documentation, never generic code-quality scope
+# (Quantum-L9/.github ADR-0021; AGENTS.md section 67). The ignore is
+# root-anchored, so a nested docs/ directory is still linted.
+extends: default
+
+ignore: |
+  /docs/
+  .venv/
+  node_modules/
+
+rules:
+  line-length: disable
+  quoted-strings: disable
+  comments: disable
+  comments-indentation: disable
+  document-start: disable
+  indentation: disable
+  trailing-spaces: disable
+  new-line-at-end-of-file: disable
+  commas: disable
+  brackets: disable
+  braces: disable
+  colons: disable
+  hyphens: disable
+  empty-lines: disable
+  truthy: disable
+  key-duplicates: enable
+  empty-values:
+    forbid-in-block-mappings: false
+    forbid-in-flow-mappings: true
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: false

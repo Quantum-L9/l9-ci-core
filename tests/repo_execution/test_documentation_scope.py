@@ -218,6 +218,63 @@ class PreCommitExcludeTests(unittest.TestCase):
             self.assertIsNone(pattern.search(path), path)
 
 
+# One dogfood tree for DOCS-OUT (Quantum-L9/.github ADR-0021): a root docs/
+# holding malformed YAML, a header-less YAML file and a Python syntax error.
+# Every stamped code-quality surface must skip all of it, and the very same
+# files outside docs/ must still fail.
+MALFORMED_YAML = "---\nkey: [1,2\n"
+HEADERLESS_YAML = "key: value\n"
+DOGFOOD = {
+    "malformed.yaml": MALFORMED_YAML,
+    "headerless.yml": HEADERLESS_YAML,
+    "bad_syntax.py": BAD_SYNTAX,
+    "test_dogfood.py": FAILING_TEST,
+}
+
+
+@REQUIRES_REAL_TOOLCHAIN
+class DocsDogfoodTests(_Workspace):
+    def _tree(self, prefix: str) -> list[str]:
+        files = {f"{prefix}/{name}": text for name, text in DOGFOOD.items()}
+        self.write(files)
+        return sorted(files)
+
+    def test_every_stamped_surface_skips_the_documentation_tree(self) -> None:
+        paths = self._tree("docs/dogfood")
+        self.write({"src/ok.py": "value: int = 1\n", "tests/test_ok.py": PASSING_TEST})
+        ruff, mypy, pytest = _tool("ruff"), _tool("mypy"), _tool("pytest")
+        python = [p for p in paths if p.endswith(".py")]
+        for argv in (
+            [*ruff, "check", "."],
+            [*ruff, "format", "--check", "."],
+            [*ruff, "check", *python],
+            [*mypy, "."],
+            [*pytest, "-q", "-p", "no:cacheprovider", "."],
+        ):
+            with self.subTest(argv=argv):
+                result = self.run_tool(*argv)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        exclude = re.compile(yaml.safe_load(render_file(PRE_COMMIT_PATH))["exclude"])
+        for path in paths:
+            self.assertIsNotNone(exclude.search(path), path)
+
+    def test_the_same_files_outside_documentation_still_fail(self) -> None:
+        paths = self._tree("src/dogfood")
+        ruff, mypy, pytest = _tool("ruff"), _tool("mypy"), _tool("pytest")
+        for argv in (
+            [*ruff, "check", "."],
+            [*mypy, "."],
+            [*pytest, "-q", "-p", "no:cacheprovider", "."],
+        ):
+            with self.subTest(argv=argv):
+                result = self.run_tool(*argv)
+                self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn("src/dogfood", result.stdout + result.stderr)
+        exclude = re.compile(yaml.safe_load(render_file(PRE_COMMIT_PATH))["exclude"])
+        for path in paths:
+            self.assertIsNone(exclude.search(path), path)
+
+
 class EverySurfaceCarriesTheExclusionTests(unittest.TestCase):
     """Drift guard: no generic code-quality surface Core owns drops it."""
 
