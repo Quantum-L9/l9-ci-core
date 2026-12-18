@@ -162,8 +162,11 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # coverage upload, and the render shares the steps the base leg now
         # repeats as anchors, ahead of it (3240); the CORE-COV §16 pin
         # advance to 705ce837 re-renders the base pins leg's siblings ahead of
-        # it (3238).
-        (PIN1_CANARY, 3238),
+        # it (3238); PIN-DIRECT's org-ci gate edit re-renders the canary, which
+        # now shares three more head-leg steps as anchors ahead of it (3241);
+        # compute-once R2 (#681) adds the head legs' delta-base fetch and
+        # revision steps ahead of it (3267).
+        (PIN1_CANARY, 3267),
     }
 )
 #: Test constants that held the default as a literal on main.
