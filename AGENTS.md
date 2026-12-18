@@ -3174,8 +3174,11 @@ consumer code. It skips repository verification when a nightly run of the last
 7 days passed the same consumer revision, tree, matrix leg and runner image
 under a Core revision with the same tree. A skipped leg records `reused_from`
 (rule `nightly_same_tree`) and is never a source, so each leg runs in full at
-least weekly. The suite job gains `actions: read`. Details:
-`docs/receipt-reuse.md` § Nightly.
+least weekly. The suite job gains `actions: read`. A reused leg does not
+re-observe inputs outside the key (unlocked dependency resolution, mutable
+refs, advisory databases, external services, the clock) until its next full
+run, and a manual dispatch reuses too unless it sets `force_full` (§81).
+Details: `docs/receipt-reuse.md` § Nightly.
 
 Tests: `tests/tools/test_receipt_reuse.py` (`NightlyTests`),
 `tests/workflows/test_nightly_full_suite.py` (`NightlyReuseStepTests`).
