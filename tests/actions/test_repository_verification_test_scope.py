@@ -868,6 +868,9 @@ class ShippedPolicyTests(unittest.TestCase):
         # 2026-12-18, CI-TEST-SCOPE (Founder): default `on`. The repositories
         # that declare pr_test_budget_seconds keep their earlier `off`
         # explicitly: in `on` their budget would stop waiving their phase.
+        # 2026-12-18, CI-SDK-SCOPE: the SDK explicitly in shadow, advisory
+        # only, not the `on` default. Core's scope replaces an SDK-local
+        # selector; `on` waits for the shadow-mismatch gate like Core's own.
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertFalse(data["kill_switch"])
         self.assertEqual("on", data["default_mode"])
@@ -877,6 +880,7 @@ class ShippedPolicyTests(unittest.TestCase):
                 "Quantum-L9/Cursor-Governance": {"mode": "on"},
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
                 "Quantum-L9/l9-ci-core": {"mode": "shadow"},
+                "Quantum-L9/l9-ci-sdk": {"mode": "shadow"},
                 "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},
                 "Quantum-L9/l9-node-template": {"mode": "off"},
@@ -895,6 +899,9 @@ class ShippedPolicyTests(unittest.TestCase):
         self.assertEqual(
             "shadow",
             runner.test_scope_mode("Quantum-L9/l9-semantic-compiler-engine", POLICY),
+        )
+        self.assertEqual(
+            "shadow", runner.test_scope_mode("Quantum-L9/l9-ci-sdk", POLICY)
         )
         self.assertEqual("on", runner.test_scope_mode("Quantum-L9/Other", POLICY))
         self.assertEqual("off", runner.test_scope_mode("Quantum-L9/.github", POLICY))
