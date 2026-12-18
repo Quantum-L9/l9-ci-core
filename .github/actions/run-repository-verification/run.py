@@ -1832,8 +1832,12 @@ def plan_test_scope(
     repository: str,
     environ: MutableMapping[str, str],
     record: dict[str, object] | None = None,
+    delta_base: tuple[dict[str, object] | None, str] | None = None,
 ) -> tuple[str, str]:
     """``(action, addopts)`` for the final test phase.
+
+    ``delta_base`` is :func:`reuse_delta` as read before any phase ran
+    (``run_v2``); without it the decision file is read now.
 
     ``action`` is ``full`` (run the phase as before), ``scoped`` (run it with
     ``addopts`` as PYTEST_ADDOPTS) or ``none`` (skip it: no affected test).
@@ -1871,7 +1875,7 @@ def plan_test_scope(
         _summary(f"pr-test-scope: full test phase ({error})")
         record["reason"] = f"scope unavailable: {error}"
         return "full", ""
-    decision = _apply_delta(workspace, environ, mode, decision, record)
+    decision = _apply_delta(workspace, environ, mode, decision, record, delta_base)
     action = str(decision["mode"])
     reason = str(decision.get("reason", ""))
     selected = decision.get("selected") or []
@@ -1915,11 +1919,12 @@ def _apply_delta(
     mode: str,
     current: dict[str, object],
     record: dict[str, object],
+    delta_base: tuple[dict[str, object] | None, str] | None = None,
 ) -> dict[str, object]:
     """R2: the smaller of today's selection and the change since this pull
     request's proven tree. ``shadow`` reports the delta and keeps today's."""
 
-    delta, why = reuse_delta(workspace, environ)
+    delta, why = delta_base or reuse_delta(workspace, environ)
     if delta is None:
         record["delta_reason"] = why
         return current
@@ -2103,6 +2108,10 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
         and judge_scope_on(os.environ)
     )
     phases = v2_run_phases(facade, event_name)
+    # The reuse decision is read here, before any phase: the phases run the
+    # repository's own make recipes, which can write RUNNER_TEMP and create
+    # local commits, so a decision read after them proves nothing (F-681-3).
+    delta_base = reuse_delta(workspace, os.environ)
     ledger = PhaseLedger(phases)
     try:
         for phase in phases:
@@ -2110,7 +2119,9 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             phase_budget = budget if phase == bounded else None
             record = ledger.record(phase)
             if phase == phases[-1]:
-                scope = plan_test_scope(workspace, repository, os.environ, record)
+                scope = plan_test_scope(
+                    workspace, repository, os.environ, record, delta_base
+                )
                 full_argv = full_suite_argv(facade, phase, record)
                 if full_argv != argv:
                     record["full_suite"] = " ".join(full_argv)
