@@ -36,8 +36,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 POLICY = ROOT / ".l9" / "binding-defaults.yaml"
 SCHEMA = "l9.binding-defaults/v1"
 # workflow_refs is read by workflow_ref.admitted (the edges a workflow-ref
-# binding may move); it derives no binding.
-_TOP_KEYS = {"schema", "core_ref", "libraries", "contracts", "workflow_refs"}
+# binding may move); it derives no binding. delivery is read by ``delivery``
+# below (how a drifted binding reaches the consumer); it derives no binding.
+_TOP_KEYS = {
+    "schema",
+    "core_ref",
+    "libraries",
+    "contracts",
+    "workflow_refs",
+    "delivery",
+}
+#: The binding classes that write a consumer file, each delivered one way
+#: (``delivery``). ``deployed`` dispatches a deployment and writes nothing.
+DELIVERY_CLASSES = ("core-ref", "library", "contract", "workflow-ref", "workflow-env")
+#: ``direct``: one commit on the consumer's default branch, no pull request.
+#: ``pull``: a proposal branch and pull request (the engine's original path).
+DELIVERY_MODES = ("direct", "pull")
 _CORE_REF_KEYS = {"channel", "id_prefix"}
 _LIBRARY_KEYS = {"id", "producer", "channel", "package", "lock", "refresh"}
 _CONTRACT_REQUIRED = {"id", "producer", "channel", "file", "fields", "proof"}
@@ -108,6 +122,36 @@ def load_policy(path: pathlib.Path = POLICY) -> DefaultsPolicy:
     # Every derived binding must pass the same closed model a declared one does.
     _check(policy, path)
     return policy
+
+
+def delivery(path: pathlib.Path = POLICY) -> dict[str, str]:
+    """How each binding class reaches a consumer: ``direct`` or ``pull``.
+
+    Read from the policy's ``delivery`` mapping, which must name every class in
+    ``DELIVERY_CLASSES`` exactly once with a mode in ``DELIVERY_MODES``. An
+    absent mapping is the engine's original behaviour (``pull`` for every
+    class); a malformed one raises ``DefaultsInvalid``: the engine never guesses
+    how to deliver.
+    """
+    try:
+        document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        raise DefaultsInvalid(f"{path} is not readable YAML: {error}") from error
+    if not isinstance(document, dict):
+        raise DefaultsInvalid(f"{path}: the policy is not a mapping")
+    raw = document.get("delivery")
+    if raw is None:
+        return dict.fromkeys(DELIVERY_CLASSES, "pull")
+    if not isinstance(raw, dict) or set(raw) != set(DELIVERY_CLASSES):
+        raise DefaultsInvalid(
+            f"{path}.delivery must name exactly {list(DELIVERY_CLASSES)}"
+        )
+    for klass, mode in raw.items():
+        if mode not in DELIVERY_MODES:
+            raise DefaultsInvalid(
+                f"{path}.delivery.{klass} is {mode!r}; one of {list(DELIVERY_MODES)}"
+            )
+    return {str(klass): str(mode) for klass, mode in raw.items()}
 
 
 def _contracts(raw: object, path: pathlib.Path) -> tuple[dict[str, Any], ...]:

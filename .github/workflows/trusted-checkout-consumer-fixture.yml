@@ -1,0 +1,62 @@
+# CORE-SAFECHECKOUT consumer fixture. Nothing calls this workflow.
+#
+# It reproduces the shape CodeQL actions/untrusted-checkout flagged in
+# Enrichment.Inference.Engine (accept-gate-seam.yml, accept-eie-ceg.yml),
+# Constellation.Gate (accept-node-seam.yml) and l9-constellation-topology
+# (compile.yml): a workflow_call workflow checks out a revision its caller
+# chooses, here even the pull request head SHA. With actions/checkout and that
+# ref, CodeQL reports the step; a proof step in front of it does not help,
+# because the query has no guard concept and follows the value through
+# $GITHUB_OUTPUT. Here every checkout is the trusted-checkout action, which
+# proves the revision (default-branch reachable, the run's own commit, or an
+# admitted tag) and only then fetches the proven commit. This repository's
+# CodeQL actions scan of the fixture is the evidence that the shape is clean.
+#
+# The action is referenced by local path so CodeQL resolves the composite and
+# analyses through it; a consumer pins Quantum-L9/l9-ci-core/.github/actions/
+# trusted-checkout@<sha> instead. Pinned by tests/actions/test_trusted_checkout.py.
+name: Trusted checkout consumer fixture
+
+on:
+  workflow_call:
+    inputs:
+      gate_revision:
+        description: Constellation.Gate commit the caller names.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  seam:
+    name: Seam fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out this repository's caller-chosen revision
+        id: self
+        uses: ./.github/actions/trusted-checkout
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: self
+
+      - name: Check out the caller-chosen Gate revision
+        id: gate
+        uses: ./.github/actions/trusted-checkout
+        with:
+          repository: Quantum-L9/Constellation.Gate
+          ref: ${{ inputs.gate_revision }}
+          path: gate-peer
+          token: ${{ secrets.L9_GITHUB_READ_TOKEN || github.token }}
+
+      - name: Report the proven revisions
+        env:
+          SELF_SHA: ${{ steps.self.outputs.sha }}
+          SELF_PROOF: ${{ steps.self.outputs.proof }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+          GATE_PROOF: ${{ steps.gate.outputs.proof }}
+        run: |
+          echo "self ${SELF_SHA} (${SELF_PROOF})"
+          echo "gate ${GATE_SHA} (${GATE_PROOF})"
