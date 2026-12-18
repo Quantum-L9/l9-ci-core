@@ -54,7 +54,9 @@ REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # A tag name as the caller passes it: no refs/ prefix, no leading dash, no
 # "..", no characters git refuses in a ref name.
-TAG = re.compile(r"^(?!-)(?!refs/)(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/+-]{0,199}$")
+TAG = re.compile(
+    r"^(?!-)(?!refs/)(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/+-]{0,199}$"
+)
 PATH_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
 TRUSTED_COMPARE = ("identical", "behind")
 MAX_TAG_DEPTH = 5
@@ -107,7 +109,8 @@ def relative_path(text: str) -> PurePosixPath:
     if path.is_absolute():
         raise TrustError(f"path must be relative to the workspace (got {raw!r})")
     if raw != "." and any(
-        part in {".", ".."} or PATH_PART.fullmatch(part) is None for part in raw.split("/")
+        part in {".", ".."} or PATH_PART.fullmatch(part) is None
+        for part in raw.split("/")
     ):
         raise TrustError(f"path must be plain relative directory names (got {raw!r})")
     return path

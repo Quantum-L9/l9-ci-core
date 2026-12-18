@@ -87,7 +87,9 @@ def prove(api: StubAPI, ref: str = SHA, **overrides):
 class RefusedRevisionTests(unittest.TestCase):
     """An untrusted ref fails closed: no proof, and so no checkout."""
 
-    def test_a_commit_ahead_of_or_diverged_from_the_default_branch_is_refused(self) -> None:
+    def test_a_commit_ahead_of_or_diverged_from_the_default_branch_is_refused(
+        self,
+    ) -> None:
         for status in ("ahead", "diverged", "", "unknown"):
             with self.subTest(status=status):
                 with self.assertRaisesRegex(tc.TrustError, "not reachable"):
@@ -104,7 +106,9 @@ class RefusedRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(tc.TrustError, "no default branch"):
             prove(StubAPI({f"/repos/{REPO}": {}}))
 
-    def test_a_ref_that_is_not_an_exact_commit_or_admitted_tag_is_refused_unasked(self) -> None:
+    def test_a_ref_that_is_not_an_exact_commit_or_admitted_tag_is_refused_unasked(
+        self,
+    ) -> None:
         for ref in (
             "main",
             "refs/pull/12/head",
@@ -136,7 +140,11 @@ class RefusedRevisionTests(unittest.TestCase):
 
     def test_a_tag_that_does_not_resolve_to_a_commit_is_refused(self) -> None:
         api = StubAPI(
-            {f"/repos/{REPO}/git/ref/tags/v1.0.0": {"object": {"type": "tree", "sha": SHA}}}
+            {
+                f"/repos/{REPO}/git/ref/tags/v1.0.0": {
+                    "object": {"type": "tree", "sha": SHA}
+                }
+            }
         )
         with self.assertRaisesRegex(tc.TrustError, "does not resolve"):
             prove(api, "v1.0.0", tags=("v*",))
@@ -145,7 +153,11 @@ class RefusedRevisionTests(unittest.TestCase):
         for run_repository, run_sha in ((REPO, OTHER), ("Quantum-L9/other", SHA)):
             with self.subTest(run_repository=run_repository, run_sha=run_sha):
                 with self.assertRaisesRegex(tc.TrustError, "not reachable"):
-                    prove(compare_api("ahead"), run_repository=run_repository, run_sha=run_sha)
+                    prove(
+                        compare_api("ahead"),
+                        run_repository=run_repository,
+                        run_sha=run_sha,
+                    )
 
     def test_the_run_commit_rule_can_be_turned_off(self) -> None:
         with self.assertRaisesRegex(tc.TrustError, "not reachable"):
@@ -219,7 +231,9 @@ class CheckoutTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def fake_run(self, command, cwd=None, env=None, check=False, capture_output=False, text=False):
+    def fake_run(
+        self, command, cwd=None, env=None, check=False, capture_output=False, text=False
+    ):
         self.calls.append((list(command), env))
         completed = subprocess.CompletedProcess(command, 0)
         completed.stdout = self.head + "\n"
@@ -270,7 +284,8 @@ class CheckoutTests(unittest.TestCase):
             headers = [
                 value
                 for key, value in env.items()
-                if key.startswith("GIT_CONFIG_VALUE_") and value.startswith("AUTHORIZATION:")
+                if key.startswith("GIT_CONFIG_VALUE_")
+                and value.startswith("AUTHORIZATION:")
             ]
             if "fetch" in command:
                 self.assertTrue(headers, "the fetch must authenticate")
@@ -305,7 +320,9 @@ class ActionContractTests(unittest.TestCase):
 
     def test_inputs_reach_the_script_only_through_env(self) -> None:
         (step,) = _steps(self.action)
-        self.assertEqual('python3 "${GITHUB_ACTION_PATH}/trusted_checkout.py"', step["run"])
+        self.assertEqual(
+            'python3 "${GITHUB_ACTION_PATH}/trusted_checkout.py"', step["run"]
+        )
         self.assertNotIn("${{", step["run"])
         names = {
             "token",
@@ -362,7 +379,11 @@ class ConsumerFixtureTests(unittest.TestCase):
             self.assertEqual("./.github/actions/trusted-checkout", value)
 
     def test_the_fixture_feeds_the_untrusted_sources_codeql_tracks(self) -> None:
-        refs = [step["with"]["ref"] for step in _workflow_steps(self.document) if "uses" in step]
+        refs = [
+            step["with"]["ref"]
+            for step in _workflow_steps(self.document)
+            if "uses" in step
+        ]
         joined = " ".join(refs)
         self.assertIn("github.event.pull_request.head.sha", joined)
         self.assertIn("inputs.", joined)
@@ -370,7 +391,9 @@ class ConsumerFixtureTests(unittest.TestCase):
     def test_no_step_runs_git_or_gh_on_a_caller_ref(self) -> None:
         for step in _workflow_steps(self.document):
             script = step.get("run", "")
-            self.assertIsNone(re.search(r"\bgit\s+(fetch|pull|checkout)\b", script), script)
+            self.assertIsNone(
+                re.search(r"\bgit\s+(fetch|pull|checkout)\b", script), script
+            )
             self.assertIsNone(re.search(r"\bgh\s+pr\s+checkout\b", script), script)
 
 
