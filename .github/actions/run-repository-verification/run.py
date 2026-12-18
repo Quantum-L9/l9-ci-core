@@ -1391,37 +1391,54 @@ def test_scope_mode(repository: str, path: Path | None = None) -> str:
     """
 
     path = TEST_SCOPE_POLICY if path is None else path
+    data = _read_scope_policy(path)
+    modes = _scope_policy_modes(path.name, data["repositories"])
+    mode = str(data.get("default_mode", "off")) if repository else "off"
+    for name, listed in modes.items():
+        if repository and name.casefold() == repository.casefold():
+            mode = listed
+    return "off" if data["kill_switch"] else mode
+
+
+_SCOPE_POLICY_REQUIRED = frozenset({"schema", "kill_switch", "repositories"})
+_SCOPE_POLICY_FIELDS = _SCOPE_POLICY_REQUIRED | {"default_mode"}
+
+
+def _read_scope_policy(path: Path) -> dict[str, object]:
+    """The policy document with its top-level fields validated."""
+
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ScopeUnavailable(f"unreadable {path.name}: {error}") from error
     if not isinstance(data, dict) or not (
-        {"schema", "kill_switch", "repositories"}
-        <= set(data)
-        <= {"schema", "kill_switch", "default_mode", "repositories"}
+        _SCOPE_POLICY_REQUIRED <= set(data) <= _SCOPE_POLICY_FIELDS
     ):
         raise ScopeUnavailable(f"{path.name} has an unexpected shape")
     if data["schema"] != TEST_SCOPE_SCHEMA:
         raise ScopeUnavailable(f"{path.name} schema must be {TEST_SCOPE_SCHEMA!r}")
     if not isinstance(data["kill_switch"], bool):
         raise ScopeUnavailable(f"{path.name} kill_switch must be a boolean")
-    default = data.get("default_mode", "off")
-    if default not in TEST_SCOPE_MODES:
+    if data.get("default_mode", "off") not in TEST_SCOPE_MODES:
         raise ScopeUnavailable(f"{path.name} default_mode must be off, shadow or on")
-    repositories = data["repositories"]
+    return data
+
+
+def _scope_policy_modes(name: str, repositories: object) -> dict[str, str]:
+    """Each listed repository's mode; any malformed entry raises."""
+
     if not isinstance(repositories, dict):
-        raise ScopeUnavailable(f"{path.name} repositories must be an object")
-    mode = str(default) if repository else "off"
-    for name, entry in repositories.items():
+        raise ScopeUnavailable(f"{name} repositories must be an object")
+    modes: dict[str, str] = {}
+    for repository, entry in repositories.items():
         if (
             not isinstance(entry, dict)
             or set(entry) != {"mode"}
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
-            raise ScopeUnavailable(f"{path.name}: {name} needs exactly a valid mode")
-        if repository and name.casefold() == repository.casefold():
-            mode = str(entry["mode"])
-    return "off" if data["kill_switch"] else mode
+            raise ScopeUnavailable(f"{name}: {repository} needs exactly a valid mode")
+        modes[str(repository)] = str(entry["mode"])
+    return modes
 
 
 def pull_request_base(environ: MutableMapping[str, str]) -> str:
