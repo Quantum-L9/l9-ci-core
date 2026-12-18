@@ -34,7 +34,8 @@ TOKEN = "ghs_test_token_not_a_real_secret"
 
 def _load():
     spec = importlib.util.spec_from_file_location("trusted_checkout", SCRIPT)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -92,19 +93,22 @@ class RefusedRevisionTests(unittest.TestCase):
     ) -> None:
         for status in ("ahead", "diverged", "", "unknown"):
             with self.subTest(status=status):
+                api = compare_api(status)
                 with self.assertRaisesRegex(tc.TrustError, "not reachable"):
-                    prove(compare_api(status))
+                    prove(api)
 
     def test_a_compare_answer_without_a_status_is_refused(self) -> None:
+        api = compare_api(None)
         with self.assertRaisesRegex(tc.TrustError, "not reachable"):
-            prove(compare_api(None))
+            prove(api)
 
     def test_an_api_failure_fails_closed(self) -> None:
         api = StubAPI({f"/repos/{REPO}": {"default_branch": "main"}})
         with self.assertRaisesRegex(tc.TrustError, "HTTP 404"):
             prove(api)
+        branchless = StubAPI({f"/repos/{REPO}": {}})
         with self.assertRaisesRegex(tc.TrustError, "no default branch"):
-            prove(StubAPI({f"/repos/{REPO}": {}}))
+            prove(branchless)
 
     def test_a_ref_that_is_not_an_exact_commit_or_admitted_tag_is_refused_unasked(
         self,
@@ -152,17 +156,19 @@ class RefusedRevisionTests(unittest.TestCase):
     def test_the_run_commit_rule_trusts_only_this_repository_and_this_sha(self) -> None:
         for run_repository, run_sha in ((REPO, OTHER), ("Quantum-L9/other", SHA)):
             with self.subTest(run_repository=run_repository, run_sha=run_sha):
+                api = compare_api("ahead")
                 with self.assertRaisesRegex(tc.TrustError, "not reachable"):
                     prove(
-                        compare_api("ahead"),
+                        api,
                         run_repository=run_repository,
                         run_sha=run_sha,
                     )
 
     def test_the_run_commit_rule_can_be_turned_off(self) -> None:
+        api = compare_api("ahead")
         with self.assertRaisesRegex(tc.TrustError, "not reachable"):
             prove(
-                compare_api("ahead"),
+                api,
                 run_repository=REPO,
                 run_sha=SHA,
                 allow_run_commit=False,
