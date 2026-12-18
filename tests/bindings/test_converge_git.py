@@ -1286,6 +1286,172 @@ class CliTests(Fixture):
         self.assertEqual(code, 2)
 
 
+class IsolationTests(Fixture):
+    """BINDING-ISOLATE: one invalid binding fails only itself, and loudly.
+
+    Dec 18: an engine that predates ``call`` (#664) failed Meta and
+    l9-ci-debt-intelligence whole, so their ci-sdk pin (no new key) stopped
+    converging too.
+    """
+
+    binding = CONTRACT_BINDING
+    files = {
+        "ops/config/memory-binding.json": json.dumps(MEMORY_DOCUMENT, indent=2) + "\n"
+    }
+    #: A library binding naming a key this engine's closed schema does not know
+    #: (as ``call`` was unknown to 478fcc4).
+    BAD = {**LIBRARY_BINDING, "future_key": {"job": "x"}}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_bindings([self.BAD, CONTRACT_BINDING])
+        self.head = remote.ChannelHead("v3", "v3.0.2", "3.0.2", "d" * 40, "c" * 40)
+        self.release = identity("3.0.2", "d" * 40, {WHEEL: DIGEST})
+
+    def write_bindings(self, entries: list, **top: object) -> None:
+        document = {"schema": "l9.bindings/v1", "consumer": CONSUMER, **top}
+        document["bindings"] = entries
+        self.write(".l9/bindings.yaml", yaml.safe_dump(document, sort_keys=False))
+        self.commit("chore: declare an invalid binding beside a valid one")
+
+    def _main(self, *arguments: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(converge, "channel_head", return_value=self.head),
+            mock.patch.object(converge, "fetch_identity", return_value=self.release),
+            mock.patch.object(converge, "_pr", return_value={"number": 42}),
+            mock.patch.object(
+                converge, "_settle", return_value=(False, "required check(s) pending")
+            ),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = converge.main(["--workspace", str(self.work), *arguments])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_load_rejects_the_bad_binding_and_keeps_the_good_one(self) -> None:
+        bindings = model.load(self.work)
+        assert bindings is not None
+        self.assertEqual(["memory"], [binding.id for binding in bindings.bindings])
+        (rejected,) = bindings.rejected
+        self.assertEqual("sdk", rejected.id)
+        self.assertEqual("bindings[sdk]", rejected.label)
+        self.assertIn("names unknown key(s) ['future_key']", rejected.reason)
+
+    def test_the_good_binding_converges_and_the_bad_one_fails_the_run(self) -> None:
+        code, out, err = self._main("--token", "token", "converge")
+        # The valid binding converged: its proposal branch was pushed.
+        branch = "refs/heads/l9/binding/memory/3.0.2"
+        self.assertIsNotNone(self.origin_ref(branch))
+        self.assertRegex(out, r"(?m)^memory\s+proposed\s")
+        # The invalid one is reported by name and key, never acted on, and the
+        # exit is 2: binding-converge.yml passes only 0 and 3.
+        self.assertRegex(
+            out, r"(?m)^sdk\s+invalid\s.*names unknown key\(s\) \['future_key'\]"
+        )
+        self.assertIn("bindings: invalid bindings[sdk]:", err)
+        self.assertEqual(2, code)
+        self.assertFalse(
+            any("l9/binding/sdk" in ref for ref in self.origin_refs()),
+            "a rejected binding opened a proposal",
+        )
+
+    def test_json_names_the_rejected_binding_as_invalid(self) -> None:
+        code, out, _ = self._main("--token", "token", "plan", "--json")
+        self.assertEqual(2, code)
+        states = {entry["id"]: entry["state"] for entry in json.loads(out)}
+        self.assertEqual({"memory": "drifted", "sdk": "invalid"}, states)
+
+    def test_validate_fails_on_a_rejected_binding(self) -> None:
+        code, out, err = self._main("validate")
+        self.assertEqual(1, code)
+        self.assertIn(f"bindings: 1 declared for {CONSUMER}", out)
+        self.assertIn("names unknown key(s) ['future_key']", err)
+
+    def test_an_entry_without_a_readable_id_is_rejected_by_position(self) -> None:
+        self.write_bindings(["not a mapping", CONTRACT_BINDING])
+        bindings = model.load(self.work)
+        assert bindings is not None
+        self.assertEqual(["memory"], [binding.id for binding in bindings.bindings])
+        self.assertEqual(["bindings[0]"], [r.label for r in bindings.rejected])
+
+    def test_only_invalid_bindings_still_fail_and_never_read_as_none(self) -> None:
+        self.write_bindings([self.BAD])
+        code, out, _ = self._main("--token", "token", "plan")
+        self.assertEqual(2, code)
+        self.assertNotIn("none declared", out)
+        self.assertIn("invalid", out)
+
+    def test_file_level_errors_stay_fatal(self) -> None:
+        cases = {
+            "unparseable YAML": ("a: [1,\n", "not readable YAML"),
+            "wrong schema": (
+                yaml.safe_dump(
+                    {
+                        "schema": "l9.bindings/v2",
+                        "consumer": CONSUMER,
+                        "bindings": [CONTRACT_BINDING],
+                    }
+                ),
+                "schema must be",
+            ),
+            "wrong consumer": (
+                yaml.safe_dump(
+                    {
+                        "schema": "l9.bindings/v1",
+                        "consumer": "Quantum-L9/Someone-Else",
+                        "bindings": [CONTRACT_BINDING],
+                    }
+                ),
+                "names consumer",
+            ),
+            "unknown top-level key": (
+                yaml.safe_dump(
+                    {
+                        "schema": "l9.bindings/v1",
+                        "consumer": CONSUMER,
+                        "bindings": [CONTRACT_BINDING],
+                        "extra": 1,
+                    }
+                ),
+                "unknown key",
+            ),
+            # A duplicate id is fatal even when one of the two is rejected.
+            "duplicate id, one rejected": (
+                yaml.safe_dump(
+                    {
+                        "schema": "l9.bindings/v1",
+                        "consumer": CONSUMER,
+                        "bindings": [
+                            CONTRACT_BINDING,
+                            {**CONTRACT_BINDING, "evidence_typo": 1},
+                        ],
+                    }
+                ),
+                "declares binding 'memory' twice",
+            ),
+        }
+        for name, (text, expected) in cases.items():
+            with self.subTest(name):
+                self.write(".l9/bindings.yaml", text)
+                code, out, err = self._main(
+                    "--token", "token", "--consumer", CONSUMER, "converge"
+                )
+                self.assertEqual(1, code, name)
+                self.assertIn(expected, err, name)
+                self.assertEqual("", out, name)
+                self.assertEqual({"refs/heads/main"}, self.origin_refs(), name)
+
+    def test_strict_parse_still_raises_on_one_bad_binding(self) -> None:
+        document = {
+            "schema": "l9.bindings/v1",
+            "consumer": CONSUMER,
+            "bindings": [self.BAD, CONTRACT_BINDING],
+        }
+        with self.assertRaisesRegex(model.BindingsInvalid, "unknown key"):
+            model.parse(document)
+
+
 class ModuleEntryPointTests(unittest.TestCase):
     def test_python_dash_m_runs_the_documented_cli(self) -> None:
         workspace = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-"))
