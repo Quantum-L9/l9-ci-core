@@ -71,8 +71,58 @@ verdict alone, as `Quantum-L9/.github` `receipt_catalog.yaml`
 
 - It never reuses across a changed tree: a merge group whose base moved, or a
   group of more than one pull request, verifies in full (or scoped, under
-  `docs/pr-test-scope.md`).
+  `docs/pr-test-scope.md`, narrowed by R2 below).
 - It never applies to `push`, `schedule`, dispatch, or the promotion canary's
   legs (their condition names an event that never happens).
 - The receipt of a reusing job is honest: verification `skipped`, so its
   verdict is not `pass`, and it is never a source.
+
+## R2: test only what changed since the proven tree (2026-12-17)
+
+When no earlier run proves this exact tree, the reuse step still records the
+newest earlier run of the pull request that passes every check except the
+tree: same repository, pull request, Core, matrix leg and runner image, a
+valid passing receipt, never itself a reuse, and a tree GitHub's git database
+confirms for its tested revision. That run is the decision's `delta`
+(`source_run_id`, `source_receipt_sha256`, `prev_revision`, `prev_tree`) and
+the step outputs `delta-revision`. `reused` stays false: the job verifies.
+
+The step then fetches `prev_revision` into the workspace at depth 1, with the
+step's token in a masked header, never a URL. A failed fetch is a notice.
+
+`run-repository-verification` reads the decision once, before its first phase.
+The phases run the repository's own make recipes, which can write
+`RUNNER_TEMP` and create local commits; a decision written or replaced after
+that read is never used.
+
+`run-repository-verification`, in a repository whose scope mode is `on`,
+computes two sound selections and runs the smaller:
+
+| Selection | Diff | Sound because |
+|---|---|---|
+| `current_base` (today) | scope base to HEAD (`docs/pr-test-scope.md`) | scope law |
+| `delta_scope` | `prev_revision..HEAD`, two trees (`pr_test_scope.py --tree-diff`) | a verified passing receipt proves `prev_tree` |
+
+`none` wins, then `scoped` beats `full`, then fewer selected files; a tie
+keeps today's. A merge group queued behind other merges usually re-tests only
+what `main` added; a small pull request behind a large merge keeps its own
+selection. The scope record (`test-scope.json`) carries `rule`,
+`delta_source_run_id`, `delta_action`, `delta_selected_files` and
+`delta_reason`.
+
+Fallbacks, each keeping today's selection: no decision file, an unreadable or
+foreign decision, no delta, a delta naming no full source, a revision not in
+the workspace or without the proven tree, a delta scope error. `shadow`
+reports the delta and changes nothing; `off` and the kill switch never read
+the decision.
+
+Trust stays one link: a job that ran the delta selection writes
+`l9-receipt-reuse-delta-used.json` to `RUNNER_TEMP`, so its reuse key records
+`reused_from` with `rule: delta_scope` and it is never a source. A job that
+was offered a delta and did not use it stays a source.
+
+Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
+`workflow_sha` and are live on merge, where they only add the `delta` block
+and the fetch. The selection itself is in `run-repository-verification`, so it
+acts only after Core's action pins advance (AGENTS.md §16, §34). Rollback is
+reverting that pin advance.

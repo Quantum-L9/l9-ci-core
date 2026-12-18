@@ -7,6 +7,7 @@ asks ``tools/pr_test_scope.py`` for the decision between the two.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import math
 import os
@@ -760,6 +761,79 @@ class AnalyzeTimeoutTests(unittest.TestCase):
             f"timeout-minutes: {analyze_timeout()}",
         ):
             self.assertIn(evidence, text)
+
+
+class TreeDiffTests(unittest.TestCase):
+    """RECEIPT-REUSE R2: ``--tree-diff`` diffs two trees exactly.
+
+    The base here is a pull request's earlier merge commit. It shares the
+    pull request's own commit with the new merge commit. A diff from their
+    merge base can therefore count the pull request's change again, so R2
+    must diff tree to tree.
+    """
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "consumer"
+        self.root.mkdir()
+        self.repo = ScopeRepository(self.root)
+        main0 = self.repo.base
+        git(self.root, "checkout", "-q", "-b", "feature")
+        self.repo.write({"pkg/helper.py": BASE_FILES["pkg/helper.py"] + "# a\n"})
+        feature = self.repo.commit("pull request change")
+        git(self.root, "checkout", "-q", "--detach", main0)
+        git(self.root, "merge", "-q", "--no-ff", "-m", "merge 1", feature)
+        self.first = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "checkout", "-q", "main")
+        self.repo.write({"pkg/other.py": BASE_FILES["pkg/other.py"] + "# b\n"})
+        main1 = self.repo.commit("main moves")
+        git(self.root, "checkout", "-q", "--detach", main1)
+        git(self.root, "merge", "-q", "--no-ff", "-m", "merge 2", feature)
+        self.second = git(self.root, "rev-parse", "HEAD")
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def test_tree_diff_is_two_dot_even_with_a_merge_base(self) -> None:
+        spec = scope._diff_spec(self.root, self.first, self.second, tree_diff=True)
+        self.assertEqual(spec, f"{self.first}..{self.second}")
+
+    def test_default_is_unchanged_three_dot(self) -> None:
+        spec = scope._diff_spec(self.root, self.first, self.second)
+        self.assertEqual(spec, f"{self.first}...{self.second}")
+
+    def test_tree_diff_lists_only_what_main_changed(self) -> None:
+        self.assertEqual(
+            scope.changed_paths(self.root, self.first, self.second, tree_diff=True),
+            ["pkg/other.py"],
+        )
+
+    def test_tree_diff_selects_only_the_tests_main_changed(self) -> None:
+        decision = scope.run(
+            self.root, self.first, self.second, self.root.parent / "out", tree_diff=True
+        )
+        self.assertEqual(decision["mode"], "scoped", decision["reason"])
+        self.assertIn("tests/test_other.py", decision["selected"])
+        self.assertNotIn("tests/test_helper.py", decision["selected"])
+
+    def test_cli_flag_reaches_the_decision(self) -> None:
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            scope.main(
+                [
+                    "--workspace",
+                    str(self.root),
+                    "--base",
+                    self.first,
+                    "--head",
+                    self.second,
+                    "--output-dir",
+                    str(self.root.parent / "out"),
+                    "--tree-diff",
+                ]
+            )
+        decision = json.loads(out.getvalue())
+        self.assertNotIn("tests/test_helper.py", decision["selected"])
 
 
 if __name__ == "__main__":
