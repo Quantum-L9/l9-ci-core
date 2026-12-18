@@ -85,6 +85,10 @@ KEY_SCHEMA = "l9.core-reuse-key/v1"
 KEY_FILE = "l9-core-reuse-key.json"
 DECISION_SCHEMA = "l9.core-receipt-reuse/v1"
 DECISION_FILE = "l9-receipt-reuse.json"
+#: Written by run-repository-verification (run.py) in ``RUNNER_TEMP`` only when
+#: its test scope started from the decision's ``delta`` (R2). Its presence makes
+#: this job's key name that source, so the job is never a source itself.
+DELTA_USED_FILE = "l9-receipt-reuse-delta-used.json"
 RECEIPT_FILE = "l9-core-analyze-receipt.json"
 RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
 #: Events whose job may reuse. A push or a scheduled run verifies a branch head
@@ -380,7 +384,9 @@ def _check_raw_report(raw: Any, archive: zipfile.ZipFile) -> None:
 def check_source_key(
     source: Mapping[str, Any], receipt: Mapping[str, Any], key: Key
 ) -> None:
-    """Raise unless the source run's own key names exactly this verification."""
+    """Raise unless the source run's own key names this verification, every
+    element but the tree. The tree is bound separately (:func:`load_source`):
+    equal is R1's exact reuse, different is R2's delta base."""
 
     if source.get("schema") != KEY_SCHEMA:
         raise ReuseRefused(f"the reuse key schema is not {KEY_SCHEMA}")
@@ -391,7 +397,6 @@ def check_source_key(
     expected = {
         "repository": key.repository,
         "pull_request": key.pull_request,
-        "tree": key.tree,
         "core_sha": key.core_sha,
         "matrix_id": key.matrix_id,
         "runner_image": key.runner_image,
@@ -400,10 +405,24 @@ def check_source_key(
     _require_fields(source, expected, "reuse key")
 
 
-def verify_source(
+@dataclass(frozen=True)
+class Source:
+    """One earlier run proven to have passed, and the tree it passed on."""
+
+    run_id: int
+    receipt_sha256: str
+    revision: str
+    tree: str
+
+
+def load_source(
     api: Api, run: Mapping[str, Any], key: Key, validate: Validator
-) -> str:
-    """The source receipt's sha256 when ``run`` may be reused, else raise."""
+) -> Source:
+    """``run``'s proven pass and its tree, or raise.
+
+    Every element of the key but the tree must match. The tree is read from
+    GitHub's git database for the receipt's tested revision, never from the
+    source's word, and must equal the tree the source's own key names."""
 
     run_id, attempt = run.get("id"), run.get("run_attempt")
     name = f"{RECEIPT_ARTIFACT_PREFIX}{run_id}-{attempt}-{key.matrix_id}"
@@ -431,15 +450,44 @@ def verify_source(
     receipt_bytes = _member(archive, RECEIPT_FILE)
     receipt = _json_object(receipt_bytes, RECEIPT_FILE)
     check_receipt(receipt, run, key, archive, validate)
-    check_source_key(_json_object(_member(archive, KEY_FILE), KEY_FILE), receipt, key)
+    source_key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
+    check_source_key(source_key, receipt, key)
+    revision = receipt.get("tested_revision")
+    source_tree = source_key.get("tree")
+    if not isinstance(revision, str) or not SHA.match(revision):
+        raise ReuseRefused("the receipt's tested revision is not a full revision")
+    if not isinstance(source_tree, str) or not SHA.match(source_tree):
+        raise ReuseRefused("the reuse key names no full tree")
     # Independent of the source run's word: GitHub's git database says which
     # tree the source receipt's tested revision has.
-    revision = receipt.get("tested_revision")
     commit = api.json(f"repos/{key.repository}/git/commits/{revision}")
     tree = commit.get("tree") if isinstance(commit, dict) else None
-    if not isinstance(tree, dict) or tree.get("sha") != key.tree:
-        raise ReuseRefused(f"tested revision {revision} does not have this job's tree")
-    return _sha256(receipt_bytes)
+    recorded = tree.get("sha") if isinstance(tree, dict) else None
+    if recorded != source_tree:
+        if source_tree == key.tree:
+            raise ReuseRefused(
+                f"tested revision {revision} does not have this job's tree"
+            )
+        raise ReuseRefused(
+            f"reuse key tree {source_tree!r} is not the tree GitHub records "
+            f"for {revision} ({recorded!r})"
+        )
+    run_id = run.get("id")
+    if not isinstance(run_id, int):
+        raise ReuseRefused("the source run has no id")
+    return Source(run_id, _sha256(receipt_bytes), revision, source_tree)
+
+
+def verify_source(
+    api: Api, run: Mapping[str, Any], key: Key, validate: Validator
+) -> str:
+    """The source receipt's sha256 when ``run`` proves this exact tree, else
+    raise."""
+
+    source = load_source(api, run, key, validate)
+    if source.tree != key.tree:
+        raise ReuseRefused(f"reuse key tree {source.tree!r} is not {key.tree!r}")
+    return source.receipt_sha256
 
 
 def source_runs(
@@ -492,6 +540,7 @@ def decide(
         "source_run_id": None,
         "source_receipt_sha256": None,
         "refused": [],
+        "delta": None,
     }
     key, reason = current_key(env, workspace)
     if key is None:
@@ -517,22 +566,42 @@ def decide(
     if not sources:
         decision["reason"] = "no successful earlier run of this pull request"
         return decision
+    delta: Source | None = None
     for run in sources:
         try:
-            digest = verify_source(api, run, key, validate)
+            source = load_source(api, run, key, validate)
         except ReuseRefused as error:
             decision["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            continue
+        if source.tree != key.tree:
+            # R2: the newest proven pass on another tree is the delta base,
+            # but an older run may still prove this exact tree.
+            if delta is None:
+                delta = source
+            decision["refused"].append(
+                {
+                    "run_id": run.get("id"),
+                    "reason": f"reuse key tree {source.tree!r} is not {key.tree!r}",
+                }
+            )
             continue
         decision.update(
             {
                 "reused": True,
                 "reason": f"run {run.get('id')} verified this exact tree and passed",
                 "source_run_id": run.get("id"),
-                "source_receipt_sha256": digest,
+                "source_receipt_sha256": source.receipt_sha256,
             }
         )
         return decision
     decision["reason"] = "no earlier run proves this exact verification"
+    if delta is not None:
+        decision["delta"] = {
+            "source_run_id": delta.run_id,
+            "source_receipt_sha256": delta.receipt_sha256,
+            "prev_revision": delta.revision,
+            "prev_tree": delta.tree,
+        }
     return decision
 
 
@@ -542,6 +611,7 @@ def _write_outputs(env: Mapping[str, str], decision: Mapping[str, Any]) -> None:
         "reason": " ".join(str(decision["reason"]).split()),
         "source-run-id": str(decision["source_run_id"] or ""),
         "source-receipt-sha256": str(decision["source_receipt_sha256"] or ""),
+        "delta-revision": str((decision.get("delta") or {}).get("prev_revision") or ""),
     }
     target = env.get("GITHUB_OUTPUT", "").strip()
     text = "".join(f"{name}={value}\n" for name, value in lines.items())
@@ -597,11 +667,34 @@ def _reused_from(env: Mapping[str, str]) -> dict[str, Any] | None:
     except (OSError, ValueError):
         decision = None
     if isinstance(decision, dict) and decision.get("reused") is False:
-        return None
+        return _delta_used(temp)
     known = decision if isinstance(decision, dict) else {}
     return {
         "run_id": known.get("source_run_id"),
         "receipt_sha256": known.get("source_receipt_sha256"),
+    }
+
+
+def _delta_used(temp: Path | None) -> dict[str, Any] | None:
+    """R2: the source this job's test scope started from, or None.
+
+    A job whose scope used an earlier pass leans on that pass, so it is never
+    a source itself, and evidence stays one link long. Only a job that used
+    the delta is marked: being offered one changes nothing. An unreadable
+    marker counts as used."""
+
+    path = temp / DELTA_USED_FILE if temp else None
+    if path is None or not path.is_file():
+        return None
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        marker = None
+    known = marker if isinstance(marker, dict) else {}
+    return {
+        "run_id": known.get("source_run_id"),
+        "receipt_sha256": known.get("source_receipt_sha256"),
+        "rule": "delta_scope",
     }
 
 

@@ -2531,6 +2531,33 @@ jobs:
           # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
           python3 -I "${core}/tools/receipt_reuse.py" locate \
             || no_reuse "the reuse tool did not finish"
+          # R2: a proven pass on another tree of this pull request is the
+          # delta base. Its revision is fetched so run-repository-verification
+          # can scope tests to the change since that tree; it checks the
+          # revision is local and has the proven tree, and keeps today's
+          # selection otherwise. A failed fetch only costs that narrowing.
+          if ! prev="$(python3 -I -c 'import json,sys
+          d = json.load(open(sys.argv[1])).get("delta") or {}
+          print(d.get("prev_revision") or "")' "${RUNNER_TEMP}/l9-receipt-reuse.json" 2>/dev/null)"; then
+            prev=""
+          fi
+          case "${prev}" in
+            "" | *[!0-9a-f]*) prev="" ;;
+            *) [ "${#prev}" -eq 40 ] || prev="" ;;
+          esac
+          if [ -n "${prev}" ]; then
+            auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+            echo "::add-mask::${auth}"
+            if GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+              git -C "${GITHUB_WORKSPACE}" -c protocol.version=2 fetch -q --depth=1 \
+                "https://github.com/${GITHUB_REPOSITORY}.git" "${prev}"; then
+              echo "Receipt reuse: delta base ${prev} fetched"
+            else
+              echo "::notice::Receipt reuse: delta base ${prev} could not be fetched; tests keep today's scope"
+            fi
+          fi
 
       # Consumer phases run on Core's locked Python in an isolated venv
       # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/
