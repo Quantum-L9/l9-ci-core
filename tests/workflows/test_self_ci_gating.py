@@ -71,6 +71,7 @@ UNIT_TEST_MODULES = (
     "tests/actions/test_repository_verification_event_context.py",
     "tests/actions/test_run_biome_check.py",
     "tests/actions/test_run_sonar.py",
+    "tests/actions/test_trusted_checkout.py",
     "tests/architecture/test_control_plane_boundary.py",
     "tests/architecture/test_external_action_pins.py",
     "tests/architecture/test_forbidden_sdk_ownership.py",
