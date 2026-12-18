@@ -118,6 +118,44 @@ class BindingsInvalid(Exception):
 
 
 @dataclass(frozen=True)
+class Rejected:
+    """One declared binding the closed schema refused (BINDING-ISOLATE).
+
+    The rest of the file is trusted: it parsed, it names the right schema and
+    consumer, and no id is declared twice. Only this entry is untrusted, so
+    only this entry stops; it is reported as ``invalid`` by name and reason and
+    makes the run exit non-success (converge.main). Nothing in it is ever
+    acted on, and an unknown key is never ignored.
+
+    ``id`` is the declared id when the entry names a well-formed one (else
+    ``None``); ``producer`` is the declared producer when it is a string, so an
+    organization default this entry may have overridden is held, not
+    substituted (defaults.resolve).
+    """
+
+    label: str
+    reason: str
+    id: str | None = None
+    producer: str | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id or self.label,
+            "producer": self.producer,
+            "channel": None,
+            "class": None,
+            "state": "invalid",
+            "current": None,
+            "target": None,
+            "tag": None,
+            "commit": None,
+            "environment": None,
+            "request_id": None,
+            "detail": self.reason,
+        }
+
+
+@dataclass(frozen=True)
 class Field:
     """Every destination for one resolved identity value.
 
@@ -251,6 +289,8 @@ class Bindings:
     bindings: tuple[Binding, ...]
     #: Ids of organization-default bindings this consumer declines (defaults.py).
     opt_out: tuple[str, ...] = ()
+    #: Declared bindings the schema refused; each is reported, none is acted on.
+    rejected: tuple[Rejected, ...] = ()
 
     def by_id(self, identifier: str) -> Binding:
         for binding in self.bindings:
@@ -817,7 +857,19 @@ def _check_class(binding: Binding, where: str) -> None:
         )
 
 
-def parse(document: object, source: str = "<memory>") -> Bindings:
+def parse(
+    document: object, source: str = "<memory>", *, isolate: bool = False
+) -> Bindings:
+    """Parse an ``l9.bindings/v1`` document.
+
+    Strict by default: any error raises. With ``isolate`` (a consumer's own
+    file, ``load``), an error confined to one entry of ``bindings`` rejects
+    that entry only (``Bindings.rejected``) and the others parse. Everything
+    that makes the file itself untrustworthy still raises: not a mapping, an
+    unknown top-level key, the wrong schema or consumer, a malformed
+    ``defaults``, no binding, or an id declared twice (counting rejected
+    entries, so a refused entry cannot hide a duplicate).
+    """
     if not isinstance(document, dict):
         raise _fail(source, "must be a mapping")
     unknown = sorted(set(document) - _TOP_KEYS)
@@ -836,15 +888,54 @@ def parse(document: object, source: str = "<memory>") -> Bindings:
         raw_bindings = []
     elif not isinstance(raw_bindings, list) or not raw_bindings:
         raise _fail(source, "must declare at least one binding or opt out of a default")
-    bindings = tuple(
-        _binding(raw, position) for position, raw in enumerate(raw_bindings)
-    )
+    parsed: list[Binding] = []
+    rejected: list[Rejected] = []
     seen: set[str] = set()
-    for binding in bindings:
-        if binding.id in seen:
-            raise _fail(source, f"declares binding {binding.id!r} twice")
-        seen.add(binding.id)
-    return Bindings(consumer=consumer, bindings=bindings, opt_out=opt_out)
+    for position, raw in enumerate(raw_bindings):
+        declared_id = _declared(raw, "id")
+        if declared_id is not None and not _SLUG.match(declared_id):
+            declared_id = None
+        if declared_id is not None:
+            if declared_id in seen:
+                raise _fail(source, f"declares binding {declared_id!r} twice")
+            seen.add(declared_id)
+        try:
+            binding = _binding(raw, position)
+        except BindingsInvalid as error:
+            if not isolate:
+                raise
+            label = (
+                f"bindings[{declared_id}]"
+                if declared_id is not None
+                else f"bindings[{position}]"
+            )
+            rejected.append(
+                Rejected(
+                    label=label,
+                    reason=f"{source}: {error}",
+                    id=declared_id,
+                    producer=_declared(raw, "producer"),
+                )
+            )
+            continue
+        # A binding that parsed declared a well-formed id, already counted.
+        parsed.append(binding)
+    return Bindings(
+        consumer=consumer,
+        bindings=tuple(parsed),
+        opt_out=opt_out,
+        rejected=tuple(rejected),
+    )
+
+
+def _declared(raw: object, key: str) -> str | None:
+    """A string value an entry declares under ``key``, stripped; else ``None``."""
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get(key)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
 
 
 def _opt_out(raw: object, where: str) -> tuple[str, ...]:
@@ -868,7 +959,11 @@ def _opt_out(raw: object, where: str) -> tuple[str, ...]:
 
 
 def load(workspace: pathlib.Path) -> Bindings | None:
-    """Read ``.l9/bindings.yaml``; ``None`` when the consumer declares none."""
+    """Read ``.l9/bindings.yaml``; ``None`` when the consumer declares none.
+
+    One invalid binding rejects that binding only (``parse(isolate=True)``);
+    a file-level error still raises.
+    """
     path = workspace / PATH
     if not path.is_file():
         return None
@@ -876,4 +971,4 @@ def load(workspace: pathlib.Path) -> Bindings | None:
         document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
         raise BindingsInvalid(f"{path} is not readable YAML: {error}") from error
-    return parse(document, str(path))
+    return parse(document, str(path), isolate=True)
