@@ -817,6 +817,22 @@ class BaseProofTests(ReuseCase):
                 self.assertFalse(proof["proven"])
                 self.assertTrue(proof["reason"])
 
+    def test_a_corrupt_proving_artifact_is_a_refusal_not_a_crash(self) -> None:
+        """A member whose bytes fail the zip CRC raises BadZipFile from
+        ZipFile.read; it must record an unproven base, never escape (F-684-4)."""
+        raw = bytearray(self.archive(self.mg_receipt(), self.mg_key()))
+        with zipfile.ZipFile(io.BytesIO(bytes(raw))) as archive:
+            member = archive.read("l9-core-analyze-receipt.json")
+        at = bytes(raw).index(member)
+        raw[at] ^= 0x01
+        with zipfile.ZipFile(io.BytesIO(bytes(raw))) as archive:
+            with self.assertRaises(zipfile.BadZipFile):
+                archive.read("l9-core-analyze-receipt.json")
+        proof = self.prove(self.proof_api(archive=bytes(raw)))
+        self.assertFalse(proof["proven"], proof)
+        self.assertEqual([MG_RUN], [item["run_id"] for item in proof["refused"]])
+        self.assertIn("unreadable", proof["refused"][0]["reason"])
+
     def test_the_scope_base_follows_run_py(self) -> None:
         base, _ = reuse.scope_base_revision(self.env(), self.workspace)
         self.assertEqual(base, self.revision)

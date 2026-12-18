@@ -83,6 +83,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -428,6 +429,13 @@ def _member(archive: zipfile.ZipFile, name: str) -> bytes:
         return archive.read(name)
     except KeyError:
         raise ReuseRefused(f"the receipt artifact holds no {name}") from None
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as error:
+        # A bad CRC, a corrupt deflate stream, a truncated member or an
+        # unsupported compression: the artifact cannot be read, so it proves
+        # nothing. Refuse rather than raise (prove_base never raises).
+        raise ReuseRefused(
+            f"{name} in the receipt artifact is unreadable: {error}"
+        ) from error
 
 
 def _json_object(data: bytes, name: str) -> dict[str, Any]:
