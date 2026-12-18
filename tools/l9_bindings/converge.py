@@ -79,6 +79,9 @@ PROPOSED = "proposed"
 #: The engine merged its own open proposal: the binding is converged on main.
 MERGED = "merged"
 BLOCKED = "blocked"
+#: A declared binding the closed schema refused (BINDING-ISOLATE): reported by
+#: name and reason, never acted on, and the run exits 2 like a blocked one.
+INVALID = "invalid"
 DELEGATED = "delegated"
 REQUESTED = "requested"
 #: Direct delivery: the engine wrote the change as one commit on the consumer's
@@ -2501,8 +2504,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.stage == "validate":
         print(f"bindings: {len(bindings.bindings)} declared for {bindings.consumer}")
-        return 0
+        for entry in bindings.rejected:
+            print(f"bindings: {INVALID} {entry.label}: {entry.reason}", file=sys.stderr)
+        return 1 if bindings.rejected else 0
     if arguments.stage == "producers":
+        # Only valid bindings scope the producer token; the converge stage
+        # that follows reports every rejected one and fails the run.
         print(json.dumps(workflow_ref.producers(bindings)))
         return 0
     if arguments.stage == "settle":
@@ -2578,7 +2585,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"version of {event.repository} ({event.environment})"
         )
     if arguments.json:
-        print(json.dumps([verdict.as_dict() for verdict in verdicts], indent=2))
+        print(
+            json.dumps(
+                [verdict.as_dict() for verdict in verdicts]
+                + [entry.as_dict() for entry in bindings.rejected],
+                indent=2,
+            )
+        )
     else:
         for verdict in verdicts:
             print(
@@ -2586,8 +2599,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{verdict.current or '-':<12} -> {verdict.target or '-':<12} "
                 f"{verdict.detail}"
             )
+        for entry in bindings.rejected:
+            print(f"{entry.id or entry.label:<12} {INVALID:<10} {entry.reason}")
+    for entry in bindings.rejected:
+        print(f"bindings: {INVALID} {entry.label}: {entry.reason}", file=sys.stderr)
     states = {verdict.state for verdict in verdicts}
-    if BLOCKED in states:
+    # A rejected binding is an error, never drift: exit 2, which the converge
+    # workflow reports as a failure (only 0 and 3 pass), after every valid
+    # binding has converged.
+    if BLOCKED in states or bindings.rejected:
         return 2
     if DRIFTED in states:
         return 3
