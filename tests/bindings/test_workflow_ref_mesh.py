@@ -114,9 +114,7 @@ def release(*calls: str) -> str:
     )
 
 
-def workspace(
-    test: unittest.TestCase, text: str, file: str = RELEASE
-) -> pathlib.Path:
+def workspace(test: unittest.TestCase, text: str, file: str = RELEASE) -> pathlib.Path:
     root = pathlib.Path(tempfile.mkdtemp(prefix="l9-workflow-ref-mesh-"))
     test.addCleanup(shutil.rmtree, root, True)
     (root / ".github" / "workflows").mkdir(parents=True)
