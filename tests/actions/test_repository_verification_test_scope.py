@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -454,68 +455,197 @@ class ScopeNotAppliedTests(ScopeWiringCase):
         self.assert_unchanged()
 
 
-class MergeGroupScopeTests(ScopeWiringCase):
-    """CI-LAT-2: a merge group is scoped by its own range, base_sha..HEAD."""
+class MergeGroupFullSuiteTests(ScopeWiringCase):
+    """CI-TEST-SCOPE (2026-12-18, supersedes CI-LAT-2's scoped merge group).
 
-    def test_a_readable_range_scopes_by_the_group_base(self) -> None:
-        self.as_merge_group()
-        self.run_v2()
-        self.assertEqual(("test-fast", f"-x @{self.argsfile}"), self.calls[-1])
-        argv = self.tool_calls[0]
-        self.assertEqual(GROUP_BASE, argv[argv.index("--base") + 1])
-        self.assertEqual("HEAD", argv[argv.index("--head") + 1])
-        self.assertNotIn(BASE, argv)
-        self.assertIn("run 1 of 2 test file(s)", self.summary_text())
+    A merge group's scope decision is always ``full``, whatever the change and
+    whatever the scope tool would say: the merge queue proves that every test
+    runs. In a repository Core has ``on`` the phase is the facade's whole
+    suite (``make test``); ``shadow``, ``off`` and the kill switch run the
+    phase exactly as before. The scope tool never runs for a group.
+    """
 
-    def test_no_affected_test_skips_the_group_phase(self) -> None:
-        self.as_merge_group()
-        self.decision = dict(self.scoped(), mode="none", selected=[], argsfile="")
-        self.run_v2()
-        self.assertEqual(["setup", "validate", "check"], [c[0] for c in self.calls])
+    def scope_record(self) -> dict[str, object]:
+        path = self.temp / runner.ANALYZE_REPORT_DIR / runner.SCOPE_RECORD_FILE
+        return json.loads(path.read_text(encoding="utf-8"))
 
-    def test_a_missing_or_malformed_base_is_the_full_phase(self) -> None:
-        for base in (None, "", "abc", "C" * 40, 7, "c" * 39, "c" * 40 + "\n"):
-            with self.subTest(base=base):
+    def test_on_a_group_runs_the_whole_suite_and_never_the_tool(self) -> None:
+        for decision in (
+            self.scoped(),
+            dict(self.scoped(), mode="none", selected=[], argsfile=""),
+        ):
+            with self.subTest(mode=decision["mode"]):
                 self.calls.clear()
+                self.argvs.clear()
                 self.tool_calls.clear()
-                self.as_merge_group(base)
-                self.run_v2()
-                self.assertEqual(("test-fast", "-x"), self.calls[-1])
-                self.assertEqual([], self.tool_calls)
-        self.assertIn("no merge group base", self.summary_text())
-
-    def test_an_unreadable_payload_is_the_full_phase(self) -> None:
-        self.as_merge_group()
-        self.event.write_text("{", encoding="utf-8")
-        self.run_v2()
-        self.assertEqual(("test-fast", "-x"), self.calls[-1])
-        self.assertEqual([], self.tool_calls)
-
-    def test_a_pull_request_payload_is_not_a_merge_group_base(self) -> None:
-        os.environ["GITHUB_EVENT_NAME"] = "merge_group"
-        self.run_v2()  # the payload still carries only pull_request.base
-        self.assertEqual(("test-fast", "-x"), self.calls[-1])
-        self.assertEqual([], self.tool_calls)
-
-    def test_a_tool_failure_is_the_full_phase(self) -> None:
-        self.as_merge_group()
-        self.decision = OSError("no python")  # type: ignore[assignment]
-        self.run_v2()
-        self.assertEqual(("test-fast", "-x"), self.calls[-1])
-
-    def test_shadow_and_off_change_nothing_for_a_group(self) -> None:
-        for mode in ("shadow", "off"):
-            with self.subTest(mode=mode):
-                self.calls.clear()
-                self.set_policy(mode)
+                self.decision = decision
                 self.as_merge_group()
                 self.run_v2()
+                self.assertEqual([], self.tool_calls)
+                self.assertEqual(["make", "test"], self.argvs[-1])
                 self.assertEqual(("test-fast", "-x"), self.calls[-1])
+                record = self.scope_record()
+                self.assertEqual("full", record["action"])
+                self.assertEqual("on", record["scope_mode"])
+                self.assertEqual("make test", record["full_suite"])
+                self.assertNotIn("selection", record)
+        self.assertIn("a merge_group always runs the whole suite", self.summary_text())
 
-    def test_pull_request_still_reads_only_its_own_base(self) -> None:
+    def test_the_group_whole_suite_carries_the_core_signal(self) -> None:
+        self.as_merge_group()
+        self.run_v2()
+        self.assertEqual(("make test", runner.CORE_TEST_SCOPE_FULL), self.signals[-1])
+
+    def test_a_group_without_a_readable_base_is_still_the_whole_suite(self) -> None:
+        for base in (None, "abc"):
+            with self.subTest(base=base):
+                self.argvs.clear()
+                self.as_merge_group(base)
+                self.run_v2()
+                self.assertEqual(["make", "test"], self.argvs[-1])
+                self.assertEqual([], self.tool_calls)
+
+    def test_shadow_off_and_kill_switch_keep_the_group_phase(self) -> None:
+        for kwargs in (
+            {"mode": "shadow"},
+            {"mode": "off"},
+            {"mode": "on", "kill": True},
+        ):
+            with self.subTest(**kwargs):
+                self.argvs.clear()
+                self.set_policy(**kwargs)
+                self.as_merge_group()
+                self.run_v2()
+                self.assertEqual(["make", "test-fast"], self.argvs[-1])
+                self.assertEqual([], self.tool_calls)
+
+    def test_make_v1_runs_its_whole_suite_unscoped(self) -> None:
+        self.as_merge_group()
+        self.run_v2("make-v1")
+        self.assertEqual(("test", "-x"), self.calls[-1])
+        self.assertEqual([], self.tool_calls)
+
+    def test_pull_request_is_still_scoped_by_its_own_base(self) -> None:
         self.run_v2()
         argv = self.tool_calls[0]
         self.assertEqual(BASE, argv[argv.index("--base") + 1])
+        self.assertEqual(("test-fast", f"-x @{self.argsfile}"), self.calls[-1])
+
+
+class DefaultModeTests(ScopeWiringCase):
+    """CI-TEST-SCOPE: an unlisted repository takes the policy's default_mode.
+
+    Absent, the default is ``off`` (the earlier meaning). A listed repository's
+    own ``mode`` is the opt-out; the kill switch is ``off`` for everyone.
+    """
+
+    def write_policy(self, **fields: object) -> None:
+        data: dict[str, object] = {
+            "schema": "l9.pr-test-scope/v1",
+            "kill_switch": False,
+            "repositories": {},
+        }
+        data.update(fields)
+        self.policy.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_a_default_on_repository_is_scoped_on_a_pull_request(self) -> None:
+        self.write_policy(default_mode="on")
+        self.run_v2()
+        self.assertEqual(("test-fast", f"-x @{self.argsfile}"), self.calls[-1])
+        self.assertEqual(1, len(self.tool_calls))
+
+    def test_an_explicit_mode_opts_out_of_the_default(self) -> None:
+        for mode in ("off", "shadow"):
+            with self.subTest(mode=mode):
+                self.calls.clear()
+                self.write_policy(
+                    default_mode="on", repositories={REPOSITORY: {"mode": mode}}
+                )
+                self.run_v2()
+                self.assertEqual(("test-fast", "-x"), self.calls[-1])
+
+    def test_the_kill_switch_overrides_the_default(self) -> None:
+        self.write_policy(default_mode="on", kill_switch=True)
+        self.run_v2()
+        self.assertEqual(("test-fast", "-x"), self.calls[-1])
+        self.assertEqual([], self.tool_calls)
+
+    def test_an_absent_default_is_off_and_an_empty_identity_is_off(self) -> None:
+        self.write_policy()
+        self.assertEqual("off", runner.test_scope_mode(REPOSITORY, self.policy))
+        self.write_policy(default_mode="on")
+        self.assertEqual("on", runner.test_scope_mode(REPOSITORY, self.policy))
+        self.assertEqual("off", runner.test_scope_mode("", self.policy))
+
+    def test_a_bad_default_or_unknown_field_is_the_full_phase(self) -> None:
+        for fields in ({"default_mode": "maybe"}, {"default_mode": True}, {"x": 1}):
+            with self.subTest(fields=fields):
+                self.calls.clear()
+                self.write_policy(**fields)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.test_scope_mode(REPOSITORY, self.policy)
+                self.run_v2()
+                self.assertEqual(("test-fast", "-x"), self.calls[-1])
+
+
+class BytecodeEnvironmentTests(ScopeWiringCase):
+    """CI-TEST-SCOPE: every consumer phase runs with PYTHONDONTWRITEBYTECODE=1."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.seen: list[tuple[str, str | None]] = []
+        original = self.fake_phase
+
+        def capture(phase, argv, workspace, budget=None) -> None:
+            self.seen.append((phase, os.environ.get(runner.BYTECODE_ENV)))
+            original(phase, argv, workspace, budget)
+
+        patcher = unittest.mock.patch.object(runner, "run_phase", capture)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_every_v2_phase_has_the_cache_off_on_every_event(self) -> None:
+        for event in ("pull_request", "merge_group", "push", "schedule"):
+            with self.subTest(event=event):
+                self.seen.clear()
+                os.environ["GITHUB_EVENT_NAME"] = event
+                if event == "merge_group":
+                    self.as_merge_group()
+                self.run_v2()
+                self.assertEqual(4, len(self.seen))
+                self.assertTrue(all(value == "1" for _, value in self.seen), self.seen)
+
+    def test_core_replaces_a_callers_value(self) -> None:
+        os.environ[runner.BYTECODE_ENV] = ""
+        self.run_v2()
+        self.assertTrue(all(value == "1" for _, value in self.seen), self.seen)
+
+    def test_make_v1_contracts_get_it_too(self) -> None:
+        environ: dict[str, str] = {runner.BYTECODE_ENV: "0"}
+        runner.apply_consumer_environment(environ)
+        self.assertEqual({runner.BYTECODE_ENV: "1"}, environ)
+        source = RUNNER.read_text(encoding="utf-8")
+        body = source.split("def run_v1(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("apply_consumer_environment(os.environ)", body)
+
+
+class BytecodeReachesTheProcessTests(unittest.TestCase):
+    """The variable reaches the consumer's own process, and Python honours it."""
+
+    def test_a_real_phase_process_writes_no_bytecode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / "mod.py").write_text("X = 1\n", encoding="utf-8")
+            probe = (
+                "import os, sys; sys.path.insert(0, os.getcwd()); import mod; "
+                "sys.exit(0 if os.environ.get('PYTHONDONTWRITEBYTECODE') == '1' "
+                "and sys.dont_write_bytecode else 3)"
+            )
+            with unittest.mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(runner.BYTECODE_ENV, None)
+                runner.apply_consumer_environment(os.environ)
+                runner.run_phase("test", [sys.executable, "-c", probe], workspace)
+            self.assertFalse((workspace / "__pycache__").exists())
 
 
 class ScopedBudgetTests(ScopeWiringCase):
@@ -548,17 +678,18 @@ class ScopedBudgetTests(ScopeWiringCase):
             encoding="utf-8",
         )
 
-    def test_on_a_scoped_pull_request_and_merge_group_run_under_the_budget(
-        self,
-    ) -> None:
-        for event in ("pull_request", "merge_group"):
-            with self.subTest(event=event):
-                self.budgets.clear()
-                if event == "merge_group":
-                    self.as_merge_group()
-                self.run_v2(budget=60)
-                self.assertEqual([60], self._final_budgets())
-                self.assertEqual([None, None, None], [b for _, b in self.budgets[:3]])
+    def test_on_a_scoped_pull_request_runs_under_the_budget(self) -> None:
+        self.run_v2(budget=60)
+        self.assertEqual([60], self._final_budgets())
+        self.assertEqual([None, None, None], [b for _, b in self.budgets[:3]])
+
+    def test_on_a_merge_group_runs_its_whole_suite_without_the_budget(self) -> None:
+        # CI-TEST-SCOPE: a group is never scoped, so the budget (which bounds
+        # only a scoped run in an `on` repository) never applies to it.
+        self.as_merge_group()
+        self.run_v2(budget=60)
+        self.assertEqual([None], self._final_budgets())
+        self.assertEqual(["make", "test"], self.argvs[-1])
 
     def test_on_a_full_fallback_runs_without_the_budget(self) -> None:
         cases: list[object] = [
@@ -728,19 +859,29 @@ class JudgeEvidenceBudgetTests(ScopedBudgetTests):
 
 
 class ShippedPolicyTests(unittest.TestCase):
-    def test_shipped_policy_is_valid_and_scopes_only_cursor_governance(self) -> None:
+    def test_shipped_policy_is_valid_and_defaults_on(self) -> None:
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
         # 2026-12-12, P1-E (master M-ASN-CI-211): the semantic compiler engine
         # in shadow, advisory only; its test phase still runs whole.
         # 2026-12-15, P0 C.4 (CICV-M68): Core itself in shadow, advisory only;
         # `on` waits for the shadow-mismatch gate (>= 48 h and >= 10 runs).
+        # 2026-12-18, CI-TEST-SCOPE (Founder): default `on`. The repositories
+        # that declare pr_test_budget_seconds keep their earlier `off`
+        # explicitly: in `on` their budget would stop waiving their phase.
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertFalse(data["kill_switch"])
+        self.assertEqual("on", data["default_mode"])
         self.assertEqual(
             {
+                "Quantum-L9/.github": {"mode": "off"},
                 "Quantum-L9/Cursor-Governance": {"mode": "on"},
+                "Quantum-L9/SplitWisely.ai": {"mode": "off"},
                 "Quantum-L9/l9-ci-core": {"mode": "shadow"},
+                "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
+                "Quantum-L9/l9-constellation-topology": {"mode": "off"},
+                "Quantum-L9/l9-node-template": {"mode": "off"},
                 "Quantum-L9/l9-semantic-compiler-engine": {"mode": "shadow"},
+                "Quantum-L9/l9-state": {"mode": "off"},
             },
             data["repositories"],
         )
@@ -755,7 +896,8 @@ class ShippedPolicyTests(unittest.TestCase):
             "shadow",
             runner.test_scope_mode("Quantum-L9/l9-semantic-compiler-engine", POLICY),
         )
-        self.assertEqual("off", runner.test_scope_mode("Quantum-L9/Other", POLICY))
+        self.assertEqual("on", runner.test_scope_mode("Quantum-L9/Other", POLICY))
+        self.assertEqual("off", runner.test_scope_mode("Quantum-L9/.github", POLICY))
 
 
 class RealToolTests(unittest.TestCase):
