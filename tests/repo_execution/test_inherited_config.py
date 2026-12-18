@@ -406,9 +406,12 @@ class CliAndBridgeTests(InheritedConfigCase):
 
         # A consumer outside PR-TEST-SCOPE: this test is about materialization,
         # and must not inherit the runner's own identity (Core is enrolled).
+        # Its mode is pinned `off`: since CI-TEST-SCOPE an unlisted repository
+        # takes the shipped policy's default_mode (`on`), not `off`.
         consumer = {"L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer"}
         with (
             unittest.mock.patch.dict(os.environ, consumer),
+            unittest.mock.patch.object(bridge, "test_scope_mode", lambda *_a: "off"),
             unittest.mock.patch.object(bridge.subprocess, "run", fake_run),
         ):
             with contextlib.redirect_stdout(io.StringIO()):

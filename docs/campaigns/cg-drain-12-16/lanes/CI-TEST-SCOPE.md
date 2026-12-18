@@ -77,7 +77,8 @@ consumer's own unscoped "Test Suite" duplicates it.
 
 Org ruleset 21895545 ("L9 canonical CI required") attaches Core's `org-ci.yml`
 with `conditions.ref_name.include: ["~DEFAULT_BRANCH"]`. A pull request whose
-base is another branch gets no `Analyze (central Core)` until it is retargeted
+base is another branch gets no run of the required check
+(`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`) until it is retargeted
 to main, and then org-ci's `edited` trigger runs it. Evidence:
 
 - Cursor-Governance #2207 heads `ee4df5b`, `3329679`, `c118983`: no org-ci run.
