@@ -31,6 +31,9 @@ if str(ROOT / "tools") not in sys.path:
 from l9_bindings import model, workflow_ref  # noqa: E402
 
 RELEASE = ".github/workflows/l9-release.yml"
+# CTO ruling 2026-12-18 (option A): CEG calls Gate from its own seam workflow, not
+# from l9-release.yml, whose release runs only on a manual production dispatch.
+NODE_SEAM = ".github/workflows/node-seam-acceptance.yml"
 EIE = "Quantum-L9/Enrichment.Inference.Engine"
 CEG = "Quantum-L9/Cognitive.Engine.Graphs"
 GATE = "Quantum-L9/Constellation.Gate"
@@ -40,15 +43,24 @@ OLD = "4806492b203f8a701c6d32f1c16988b79636b0de"
 OTHER = "b" * 40
 NEW = "5" * 39 + "e"
 
-# (consumer, job, producer, workflow): every edge lives in the consumer's RELEASE.
+# (consumer, job, producer, workflow): every edge lives in the consumer's RELEASE,
+# except the one FILES names.
 MESH = (
     (EIE, "ceg-acceptance", CEG, ".github/workflows/accept-eie-ceg.yml"),
     (EIE, "gate-acceptance", GATE, ".github/workflows/accept-node-seam.yml"),
     (CEG, "eie-acceptance", EIE, ".github/workflows/accept-eie-ceg.yml"),
-    (CEG, "gate-acceptance", GATE, ".github/workflows/accept-node-seam.yml"),
+    (CEG, "gate-seam-acceptance", GATE, ".github/workflows/accept-node-seam.yml"),
     (GATE, "eie-acceptance", EIE, ".github/workflows/accept-gate-seam.yml"),
     (GATE, "ceg-acceptance", CEG, ".github/workflows/accept-gate-seam.yml"),
 )
+#: The consumer file of an edge whose call is not in RELEASE, by job.
+FILES = {"gate-seam-acceptance": NODE_SEAM}
+
+
+def file_of(job: str) -> str:
+    return FILES.get(job, RELEASE)
+
+
 META = (
     "Quantum-L9/l9-meta-injector",
     ".github/workflows/release.yml",
@@ -64,7 +76,7 @@ def binding(job: str, producer: str, workflow: str) -> dict:
         "producer": producer,
         "channel": "v0",
         "class": "workflow-ref",
-        "file": RELEASE,
+        "file": file_of(job),
         "call": {"job": job, "workflow": workflow, "input": "producer_revision"},
         "version_source": {"kind": "producer-head", "branch": "main"},
     }
@@ -102,11 +114,13 @@ def release(*calls: str) -> str:
     )
 
 
-def workspace(test: unittest.TestCase, text: str) -> pathlib.Path:
+def workspace(
+    test: unittest.TestCase, text: str, file: str = RELEASE
+) -> pathlib.Path:
     root = pathlib.Path(tempfile.mkdtemp(prefix="l9-workflow-ref-mesh-"))
     test.addCleanup(shutil.rmtree, root, True)
     (root / ".github" / "workflows").mkdir(parents=True)
-    (root / RELEASE).write_bytes(text.encode("utf-8"))
+    (root / file).write_bytes(text.encode("utf-8"))
     return root
 
 
@@ -119,7 +133,7 @@ class MeshAdmissionTests(unittest.TestCase):
             (e["consumer"], e["file"], e["job"], e["producer"], e["workflow"])
             for e in policy["workflow_refs"]
         }
-        expected = {META} | {(c, RELEASE, j, p, w) for c, j, p, w in MESH}
+        expected = {META} | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
         self.assertEqual(expected, listed)
         self.assertEqual(7, len(policy["workflow_refs"]))
 
@@ -150,6 +164,20 @@ class MeshAdmissionTests(unittest.TestCase):
                     ):
                         workflow_ref.admitted(edge[0], one(*edge))
         self.assertGreater(refused, 0)
+
+    def test_cegs_gate_call_is_admitted_in_its_seam_workflow_only(self) -> None:
+        """Option A: CEG's call of Gate is admitted in node-seam-acceptance.yml, and
+        the same call in l9-release.yml (manual production dispatch only) is not."""
+        job, producer, workflow = (
+            "gate-seam-acceptance",
+            GATE,
+            ".github/workflows/accept-node-seam.yml",
+        )
+        workflow_ref.admitted(CEG, one(CEG, job, producer, workflow))
+        in_release = binding(job, producer, workflow)
+        in_release["file"] = RELEASE
+        with self.assertRaisesRegex(workflow_ref.WorkflowRefError, "not admitted"):
+            workflow_ref.admitted(CEG, parse(CEG, in_release).bindings[0])
 
     def test_a_mesh_edge_in_another_file_or_from_core_is_refused(self) -> None:
         consumer, job, producer, workflow = MESH[0]
@@ -210,7 +238,9 @@ class MeshLocateTests(unittest.TestCase):
         for index, (consumer, job, producer, workflow) in enumerate(shared):
             revision = (OLD, OTHER)[index]
             with self.subTest(consumer=consumer):
-                root = workspace(self, release(call(job, producer, workflow, revision)))
+                root = workspace(
+                    self, release(call(job, producer, workflow, revision)), file_of(job)
+                )
                 pinned = one(consumer, job, producer, workflow)
                 self.assertEqual(revision, workflow_ref.locate(root, pinned).revision)
 
