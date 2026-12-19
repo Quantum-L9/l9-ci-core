@@ -571,6 +571,6 @@ unsupported, so no consumer can hold a budget the workflow does not enforce.
 
 `repo-test` lists `tests/actions/test_repository_verification_reuse_delta.py`
 right after `tests/workflows/test_org_ci_receipt_reuse.py`. It covers the R2
-delta selection in `actions/repository-verification/run.py`
+delta selection in `.github/actions/run-repository-verification/run.py`
 (`docs/receipt-reuse.md`). The same position in
 `tests/repo_execution/test_core_self_hosting.py` keeps the phase parity check.

@@ -3132,6 +3132,26 @@ Tests: `tests/tools/test_receipt_reuse.py` (`DeltaTests`),
 `tests/actions/test_repository_verification_reuse_delta.py`,
 `tests/workflows/test_org_ci_receipt_reuse.py`.
 
+**Amendment 2026-12-19 (CI-TEST-SCOPE; supersedes §76 "on `pull_request` and
+`merge_group`" and this section wherever it lets a merge group be narrowed).**
+Founder policy: a pull request runs the tests mapped to its changed paths;
+the merge queue and the nightly run the complete required suite; receipt
+reuse may not skip a merge group's tests and a delta may not narrow them.
+
+- A merge group never reuses: `receipt_reuse.py` `REUSE_EVENTS` holds no
+  merge group (a pull request, and Core's own default-branch push, §78). The
+  reuse step still runs on a merge group and the tool answers "never reused"
+  for it, so verification is never skipped.
+- `plan_test_scope` returns `full` for a merge group before the delta is
+  considered; `read_reuse_delta` does not open the decision file for a merge
+  group, for scope `off`, under the kill switch, or with an unreadable policy.
+- The delta-used marker is written again after every phase from what the
+  action decided (`_seal_delta_used`), so a consumer recipe cannot unmark a
+  delta job.
+- The expense judge step exports the pinned action's scope policy
+  (`L9_PINNED_SCOPE_POLICY`), the evidence `pr_expense_guard` requires before
+  it accepts a Core-selected phase (`docs/pr-test-scope.md`).
+- R2 on a `pull_request` is unchanged.
 ## 78. RECEIPT-REUSE push: Core's default-branch push reuses its merged pull request's run (2026-12-17) — amends §76
 
 Operator ruling (2026-12-17, reuse steps 1–4 plan, step 1 "Core-only push

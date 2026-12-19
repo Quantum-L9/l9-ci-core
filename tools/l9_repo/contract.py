@@ -61,9 +61,15 @@ FACADE_TEMPLATES: Mapping[str, pathlib.Path] = {
     "make-v2": FACADES_DIR / "make-v2.mk",
 }
 
-# make-v2 adds ``test-fast``: the bounded selection the organization's required
-# check runs on pull requests, merge groups and pushes. ``test`` stays the
-# whole suite. ``PHASES`` remains the make-v1 list for callers that predate it.
+# make-v2 adds ``test-fast``: the repository's pull-request candidate set, the
+# phase the organization's required check runs on pull requests, merge groups
+# and pushes. ``test`` stays the whole suite. On a pull request Core scopes
+# ``test-fast`` to the tests the change can affect (PR-TEST-SCOPE), so the
+# candidate set may be broad; completeness is proven where Core runs ``test``:
+# the merge queue and the nightly full suite (CI-TEST-SCOPE,
+# docs/pr-test-scope.md). The released facade text (facades/make-v2.mk) is
+# immutable and is not reworded for this. ``PHASES`` remains the make-v1 list
+# for callers that predate it.
 FAST_TEST_PHASE = "test-fast"
 PHASES_V2: tuple[str, ...] = ("setup", "validate", "check", FAST_TEST_PHASE, "test")
 FACADE_PHASES: Mapping[str, tuple[str, ...]] = {

@@ -6,9 +6,10 @@ Compute once, publish immutable evidence, let a bounded consumer reuse it
 the exact tree this job is about to verify, under the same Core revision,
 matrix leg and runner image, running repository verification again proves
 nothing new: same inputs, same deterministic contract. That repeat happens on
-every merge-queue entry whose base did not move after the pull request's own
-run, and on every pull-request re-run whose tree did not change (a body edit, a
-re-request). This tool finds that earlier run and proves the match. org-ci then
+every pull-request re-run whose tree did not change (a body edit, a
+re-request). A merge group never reuses: it runs the whole required suite
+(CI-TEST-SCOPE, docs/pr-test-scope.md), and its pull request's own run may
+have tested a scoped selection only. This tool finds that earlier run and proves the match. org-ci then
 skips repository verification for this job, says so in the job summary, and
 records the source in the receipt artifact.
 
@@ -102,15 +103,17 @@ RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
 #: Events whose job may reuse. A scheduled run verifies a branch head with no
 #: pull request to bind to. A push binds only on its default branch, to the one
 #: pull request GitHub says it merged (RECEIPT-REUSE push, AGENTS.md §78).
-REUSE_EVENTS = frozenset({"pull_request", "merge_group", "push"})
+#: A merge group is deliberately absent: the merge queue runs the complete
+#: required suite on every entry, and neither an exact reuse nor an R2 delta
+#: may skip or narrow it (CI-TEST-SCOPE; the source run is a pull request's,
+#: whose test phase Core may have scoped).
+REUSE_EVENTS = frozenset({"pull_request", "push"})
 PUSH_EVENT = "push"
 #: The workflow a push's source run must have run: Core's org-ci.yml itself,
 #: not the push caller (whose run has another workflow id).
 SOURCE_WORKFLOW_PATH = ".github/workflows/org-ci.yml"
 #: The only event a source run may have: a pull request's own verification.
 SOURCE_EVENT = "pull_request"
-#: A merge group's head ref names the pull request it was built for.
-QUEUE_HEAD_REF = re.compile(r"^refs/heads/gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]{40}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 #: Bounds on what one decision reads.
@@ -180,8 +183,6 @@ def pull_request_number(
 
     if event_name == "pull_request":
         return _pull_request(payload, repository)
-    if event_name == "merge_group":
-        return _merge_group_pull_request(payload)
     if event_name == PUSH_EVENT:
         # Bound from GitHub in decide() (:func:`bind_push`); 0 until then.
         return 0, ""
@@ -208,15 +209,6 @@ def _pull_request(
     if isinstance(number, int) and not isinstance(number, bool) and number > 0:
         return number, ""
     return None, "the pull_request payload has no number"
-
-
-def _merge_group_pull_request(payload: Mapping[str, Any]) -> tuple[int | None, str]:
-    group = payload.get("merge_group")
-    ref = group.get("head_ref") if isinstance(group, dict) else None
-    match = QUEUE_HEAD_REF.match(ref) if isinstance(ref, str) else None
-    if match is None:
-        return None, "the merge group's head ref names no pull request"
-    return int(match.group(1)), ""
 
 
 @dataclass(frozen=True)

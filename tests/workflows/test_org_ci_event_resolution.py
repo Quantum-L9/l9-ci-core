@@ -645,5 +645,66 @@ class PushCarriesNoLifecycleAuthorityTests(unittest.TestCase):
         self.assertEqual([], claim["evidence"])
 
 
+class JudgeReadsThePinnedPolicyTests(unittest.TestCase):
+    """F-690-3: the expense judge is this workflow revision's, the required
+    phase is run by the ``run-repository-verification`` revision this file
+    pins. The judge step hands the judge that revision's scope policy, so a
+    Core-selected phase is accepted only where the running action selects it.
+    """
+
+    def setUp(self) -> None:
+        self.text = (ROOT / ".github/workflows/org-ci.yml").read_text(encoding="utf-8")
+        steps = yaml.safe_load(self.text)["jobs"]["analyze"]["steps"]
+        self.run = str(
+            next(
+                step
+                for step in steps
+                if step.get("name") == "Judge pull-request test expense"
+            )["run"]
+        )
+
+    def pin_expression(self) -> str:
+        match = re.search(r"sed -n '(s\|[^']+)'", self.run)
+        assert match is not None, self.run
+        return match.group(1)
+
+    def test_the_policy_comes_from_the_pinned_revision_before_the_judge_runs(
+        self,
+    ) -> None:
+        export = self.run.index("export L9_PINNED_SCOPE_POLICY")
+        self.assertLess(export, self.run.index("runpy.run_path"))
+        self.assertIn('fetch -q --depth=1 origin "${pin}"', self.run)
+        self.assertIn('show "${pin}:.l9/pr-test-scope.json" > "${pinned}"', self.run)
+        self.assertIn('[ "${#pin}" -eq 40 ]', self.run)
+
+    def test_an_unproven_pin_exports_nothing(self) -> None:
+        # The file is removed before the read and again when the read fails,
+        # so a stale or partial copy is never the judge's evidence.
+        self.assertEqual(2, self.run.count('rm -f "${pinned}"'))
+        refusal = self.run.index("else", self.run.index('show "${pin}:'))
+        self.assertLess(refusal, self.run.index("accepts no Core-selected phase"))
+        self.assertEqual(1, self.run.count("export L9_PINNED_SCOPE_POLICY"))
+
+    def test_the_expression_reads_exactly_the_action_this_file_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow = Path(directory) / "org-ci.yml"
+            workflow.write_text(self.text, encoding="utf-8")
+            found = subprocess.run(
+                ["sed", "-n", self.pin_expression(), str(workflow)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+        pins = set(
+            re.findall(
+                r"uses: Quantum-L9/l9-ci-core/\.github/actions/"
+                r"run-repository-verification@([0-9a-f]{40})",
+                self.text,
+            )
+        )
+        self.assertEqual(1, len(pins), pins)
+        self.assertEqual(pins, set(found))
+
+
 if __name__ == "__main__":
     unittest.main()

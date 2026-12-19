@@ -23,6 +23,7 @@ They hold:
 from __future__ import annotations
 
 import base64
+import dataclasses
 import os
 import pathlib
 import shutil
@@ -337,16 +338,82 @@ class DirectDeliveryTests(Fixture):
         [verdict] = self.converge()
         self.assertEqual(converge.CONVERGED, verdict.state, verdict.detail)
         self.assertEqual(1, self.api.patches)
-        self.assertEqual(moved, [self.origin_main()])
+        self.assertEqual([self.origin_main()], moved)
 
-    def test_a_refusal_that_leaves_main_alone_blocks_with_githubs_words(self) -> None:
+    def refuse(self) -> None:
+        """Main is protected: every direct commit is refused, main stays put."""
         self.api.refuse_with = '{"message":"Repository rule violations found"}'
+
+    def declare(self, **policy: object) -> None:
+        self.write(
+            ".l9/bindings.yaml",
+            yaml.safe_dump(
+                {
+                    "schema": "l9.bindings/v1",
+                    "consumer": CONSUMER,
+                    "bindings": [{**BINDING, "proof": RELEASE, "policy": policy}],
+                },
+                sort_keys=False,
+            ),
+        )
+        self.commit("chore: declare the policy")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+
+    def test_a_protected_main_gets_the_same_change_as_a_proposal(self) -> None:
+        # F-686-1: a ruleset with no bypass refuses the direct commit. The
+        # engine opens the guarded proposal instead; main is never touched.
+        self.refuse()
+        self.pull.side_effect = None
+        self.pull.return_value = {"number": 41, "html_url": "https://example/41"}
+        before = self.origin_main()
+        [verdict] = self.converge()
+        self.assertEqual(converge.PROPOSED, verdict.state, verdict.detail)
+        self.assertEqual(1, self.api.patches, "one direct attempt, never forced")
+        self.assertEqual(before, self.origin_main())
+        self.pull.assert_called_once()
+        repository, _token, branch, base, title, _body = self.pull.call_args.args
+        self.assertEqual(CONSUMER, repository)
+        self.assertEqual("main", base)
+        self.assertEqual(f"l9/binding/topology-acceptance/{NEW}", branch)
+        self.assertNotIn("[skip ci]", title)
+        # The proposal branch holds exactly the confined change, on main.
+        tip = git(self.origin, "rev-parse", f"refs/heads/{branch}")
+        self.assertEqual(before, git(self.origin, "rev-parse", f"{tip}^"))
+        self.assertEqual(RELEASE, git(self.origin, "diff", "--name-only", before, tip))
+        self.assertEqual(
+            release(NEW), git(self.origin, "show", f"{tip}:{RELEASE}") + "\n"
+        )
+        self.assertNotIn("[skip ci]", git(self.origin, "log", "-1", "--format=%s", tip))
+
+    def test_a_protected_main_without_auto_pr_blocks_with_githubs_words(self) -> None:
+        self.declare(auto_pr=False, requires_proof=True)
+        self.refuse()
         before = self.origin_main()
         [verdict] = self.converge()
         self.assertEqual(converge.BLOCKED, verdict.state)
         self.assertIn("Repository rule violations found", verdict.detail)
+        self.assertIn("auto_pr: false", verdict.detail)
         self.assertEqual(1, self.api.patches)
         self.assertEqual(before, self.origin_main())
+        self.assertEqual({"refs/heads/main"}, self.origin_branches())
+        self.pull.assert_not_called()
+
+    def test_a_foreign_branch_blocks_the_fallback_and_is_not_overwritten(self) -> None:
+        self.refuse()
+        branch = f"l9/binding/topology-acceptance/{NEW}"
+        other = self.base / "foreign"
+        git(self.base, "clone", "--quiet", str(self.origin), str(other))
+        (other / "foreign.txt").write_text("not the engine's\n", encoding="utf-8")
+        git(other, "add", "--all")
+        git(other, "commit", "--quiet", "-m", "chore: someone's work")
+        git(other, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
+        foreign = git(self.origin, "rev-parse", f"refs/heads/{branch}")
+        [verdict] = self.converge()
+        self.assertEqual(converge.BLOCKED, verdict.state, verdict.detail)
+        self.assertIn("a commit the engine did not make", verdict.detail)
+        self.assertEqual(foreign, git(self.origin, "rev-parse", f"refs/heads/{branch}"))
+        self.pull.assert_not_called()
 
     def test_a_backward_move_is_refused_before_anything_is_written(self) -> None:
         self.forward.side_effect = workflow_ref.WorkflowRefError(
@@ -388,6 +455,143 @@ class DirectDeliveryTests(Fixture):
         assert self.bindings is not None
         [verdict] = self.converge()
         self.assertEqual(converge.DELIVERED, verdict.state, verdict.detail)
+
+
+class DirectScopeTests(Fixture):
+    """A direct library or contract commit changes only its declared files
+    (F-680-3): the lock, the pyproject.toml beside it and a contract's file."""
+
+    def library_verdict(self) -> converge.Verdict:
+        binding = model.Binding(
+            id="gate-sdk",
+            producer="Quantum-L9/Gate_SDK",
+            channel="v1",
+            klass="library",
+            policy=model.Policy(auto_pr=True, auto_merge=False, requires_proof=False),
+            lock="uv.lock",
+            package="constellation-node-sdk",
+            refresh="uv lock --upgrade-package {package}",
+        )
+        identity = converge.ReleaseIdentity(
+            repository="Quantum-L9/Gate_SDK",
+            channel="v1",
+            tag="v1.2.3",
+            version="1.2.3",
+            commit=NEW,
+            files={},
+            source="tag",
+            release_url=None,
+        )
+        return converge.Verdict(binding, converge.DRIFTED, "", identity=identity)
+
+    def deliver(
+        self, written: dict[str, str], verdict: converge.Verdict | None = None
+    ) -> list[converge.Verdict]:
+        verdicts = [verdict or self.library_verdict()]
+
+        def write_change(workspace, *_args, **_kwargs):
+            for relative, text in written.items():
+                (workspace / relative).write_text(text, encoding="utf-8")
+            return "gate-sdk", "`uv lock`", {}, {}, []
+
+        with mock.patch.object(converge, "_write_change", write_change):
+            converge._deliver_direct(
+                self.work,
+                verdicts,
+                0,
+                [],
+                self.bindings,
+                "token",
+                None,
+                git(self.work, "rev-parse", "HEAD"),
+                "l9/binding/gate-sdk/1.2.3",
+            )
+        return verdicts
+
+    def test_a_refresh_that_writes_an_undeclared_file_is_refused(self) -> None:
+        before = self.origin_main()
+        with self.assertRaises(writer.ApplyError) as raised:
+            self.deliver({"uv.lock": "locked\n", "setup.cfg": "[x]\n"})
+        self.assertIn("setup.cfg", str(raised.exception))
+        self.assertEqual(before, self.origin_main())
+        self.assertEqual(0, self.api.patches)
+
+    def test_the_lock_and_its_manifest_are_delivered(self) -> None:
+        before = self.origin_main()
+        [verdict] = self.deliver(
+            {"uv.lock": "locked\n", "pyproject.toml": "[project]\n"}
+        )
+        self.assertEqual(converge.DELIVERED, verdict.state, verdict.detail)
+        landed = self.origin_main()
+        changed = git(self.origin, "diff", "--name-only", before, landed)
+        self.assertEqual(["pyproject.toml", "uv.lock"], sorted(changed.splitlines()))
+
+    def npm_verdict(self, lock: str = "package-lock.json") -> converge.Verdict:
+        verdict = self.library_verdict()
+        binding = dataclasses.replace(
+            verdict.binding,
+            lock=lock,
+            package="@quantum-l9/gate-sdk",
+            refresh="npm install {package}@{version}",
+        )
+        return dataclasses.replace(verdict, binding=binding)
+
+    def deliver_npm(self, written: dict[str, str]) -> list[converge.Verdict]:
+        return self.deliver(written, self.npm_verdict())
+
+    def test_an_npm_lock_and_its_package_json_are_delivered(self) -> None:
+        # F-680-4: an npm refresh rewrites package.json beside the lock.
+        before = self.origin_main()
+        [verdict] = self.deliver_npm(
+            {"package-lock.json": "{}\n", "package.json": "{}\n"}
+        )
+        self.assertEqual(converge.DELIVERED, verdict.state, verdict.detail)
+        changed = git(self.origin, "diff", "--name-only", before, self.origin_main())
+        self.assertEqual(
+            ["package-lock.json", "package.json"], sorted(changed.splitlines())
+        )
+
+    def test_an_npm_refresh_that_writes_another_file_is_refused(self) -> None:
+        before = self.origin_main()
+        for stray in ("pyproject.toml", ".npmrc", "sub/package.json"):
+            with self.subTest(stray=stray):
+                (self.work / "sub").mkdir(exist_ok=True)
+                with self.assertRaises(writer.ApplyError) as raised:
+                    self.deliver_npm({"package-lock.json": "{}\n", stray: "x\n"})
+                self.assertIn(stray, str(raised.exception))
+                self.assertEqual(before, self.origin_main())
+        self.assertEqual(0, self.api.patches)
+
+    def test_a_uv_lock_never_declares_package_json(self) -> None:
+        with self.assertRaises(writer.ApplyError) as raised:
+            self.deliver({"uv.lock": "locked\n", "package.json": "{}\n"})
+        self.assertIn("package.json", str(raised.exception))
+
+    def test_the_manifest_follows_the_lock_kind(self) -> None:
+        for lock, manifest in (
+            ("uv.lock", "pyproject.toml"),
+            ("requirements.txt", "pyproject.toml"),
+            ("package-lock.json", "package.json"),
+            ("web/npm-shrinkwrap.json", "web/package.json"),
+        ):
+            with self.subTest(lock=lock):
+                binding = self.npm_verdict(lock).binding
+                self.assertEqual({lock, manifest}, converge._declared_files(binding))
+
+    def test_declared_files_follow_the_lock_directory(self) -> None:
+        binding = model.Binding(
+            id="c",
+            producer="Quantum-L9/x",
+            channel="v1",
+            klass="contract",
+            policy=model.Policy(auto_pr=True, auto_merge=False, requires_proof=False),
+            file=".l9/contract.yaml",
+            lock="sub/uv.lock",
+        )
+        self.assertEqual(
+            {".l9/contract.yaml", "sub/uv.lock", "sub/pyproject.toml"},
+            converge._declared_files(binding),
+        )
 
 
 class PullPathTests(Fixture):
@@ -447,8 +651,9 @@ class PolicyTests(unittest.TestCase):
             + f"  {defaults.DELIVERY_CLASSES[-1]}: sideways\n",
         ):
             with self.subTest(body=body):
+                policy = self.policy(body)
                 with self.assertRaises(defaults.DefaultsInvalid):
-                    defaults.delivery(self.policy(body))
+                    defaults.delivery(policy)
 
     def test_the_policy_still_loads(self) -> None:
         defaults.load_policy()

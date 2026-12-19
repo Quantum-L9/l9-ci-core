@@ -867,6 +867,43 @@ def _only_changed(workspace: pathlib.Path, binding: Binding, allowed: set[str]) 
         )
 
 
+def _declared_files(binding: Binding) -> set[str]:
+    """The files a library or contract binding declares it writes.
+
+    Its lock, the one manifest beside the lock and a contract's document. The
+    manifest follows the lock's kind (``locks.kind``): ``pyproject.toml`` for a
+    uv or requirements lock (``writer.pin_manifest`` moves a library's manifest
+    pin there; a contract's refresh owns its own manifest pins), and
+    ``package.json`` for an npm lock, whose refresh rewrites the dependency
+    range in the manifest together with the lock (F-680-4). Never both. A
+    direct commit lands with no pull request and no CI, so it may change
+    nothing else (core-ref, workflow-env and workflow-ref are confined the
+    same way in ``_write_change``).
+    """
+    declared: set[str] = set()
+    if binding.lock:
+        lock = pathlib.PurePosixPath(binding.lock)
+        manifest = (
+            "package.json"
+            if locks.kind(pathlib.Path(lock.name)) == "npm"
+            else "pyproject.toml"
+        )
+        declared.add(lock.as_posix())
+        declared.add((lock.parent / manifest).as_posix())
+    if binding.file:
+        declared.add(pathlib.PurePosixPath(binding.file).as_posix())
+    return declared
+
+
+def _confine_direct(workspace: pathlib.Path, binding: Binding) -> None:
+    """Raise unless a direct library or contract write changed only its
+    declared files. A library or contract runs a declared refresh command; on
+    the pull path a reviewer and CI saw whatever else it wrote. Direct
+    delivery has neither, so it commits only the declared files."""
+    if binding.klass in ("library", "contract"):
+        _only_changed(workspace, binding, _declared_files(binding))
+
+
 def _core_ref_groups(verdicts: list[Verdict]) -> dict[int, list[int]]:
     """Leading position -> the other positions it proposes with.
 
@@ -1740,6 +1777,15 @@ def _advance(repository: str, token: str, sha: str) -> str | None:
     return None
 
 
+class _DirectRefused(Exception):
+    """The default branch refused a direct commit and did not move.
+
+    A branch-protection rule with no bypass for the engine answers every direct
+    delivery this way (F-686-1). It is not an error of the change, so the
+    caller delivers the same change as a proposal instead.
+    """
+
+
 def _deliver_direct(
     workspace: pathlib.Path,
     verdicts: list[Verdict],
@@ -1760,6 +1806,9 @@ def _deliver_direct(
     converged there stops), and the change is rewritten on it, at most
     ``DIRECT_ATTEMPTS`` times. It is never forced. Returns the commit the
     default branch names afterwards, for the next binding to start from.
+
+    Raises ``_DirectRefused`` when GitHub refuses the commit and the branch did
+    not move: nothing was written, and the verdicts are left as they were.
     """
     positions = [position, *riders]
     for attempt in range(1, DIRECT_ATTEMPTS + 1):
@@ -1777,6 +1826,7 @@ def _deliver_direct(
         label, detail, _, _, _ = written
         verdict = verdicts[position]
         assert verdict.identity is not None
+        _confine_direct(workspace, verdict.binding)
         subject = f"chore(binding): {label} -> {verdict.identity.version} {SKIP_CI}"
         _git(workspace, "add", "--all")
         _git(workspace, *IDENTITY, "commit", "-m", subject, "-m", detail)
@@ -1797,15 +1847,11 @@ def _deliver_direct(
         live = _live_head(workspace)
         if live is None or live == base:
             # The branch did not move: GitHub refused the commit itself (a
-            # ruleset without the engine's bypass, for one). Report it as is.
-            _mirror(
-                verdicts,
-                positions,
-                BLOCKED,
+            # ruleset without the engine's bypass, for one). Nothing landed.
+            raise _DirectRefused(
                 f"{_BASE} refused the direct commit {sha[:12]} without moving: "
-                f"{refused}",
+                f"{refused}"
             )
-            return base
         # Re-read, re-plan: evaluate every member again on the live branch.
         _git(workspace, "fetch", "--quiet", "--no-tags", "origin", live)
         _git(workspace, "switch", "--discard-changes", "-C", branch, live)
@@ -2211,19 +2257,50 @@ def converge(
             if direct:
                 # PIN-DIRECT: one commit on the default branch, no branch and
                 # no pull request; the next binding starts from where it landed.
-                landed = _deliver_direct(
-                    workspace,
-                    verdicts,
-                    position,
-                    riders,
-                    bindings,
-                    token,
-                    producer_token,
-                    start.commit,
-                    branch,
-                )
-                start = _Start(landed, start.dirty)
-                continue
+                try:
+                    landed = _deliver_direct(
+                        workspace,
+                        verdicts,
+                        position,
+                        riders,
+                        bindings,
+                        token,
+                        producer_token,
+                        start.commit,
+                        branch,
+                    )
+                except _DirectRefused as refusal:
+                    # F-686-1: a protected default branch takes no direct
+                    # commit from the engine. The same change goes through
+                    # the guarded pull path below, under the binding's own
+                    # policy (auto_pr, requires_proof, auto_merge: MC-A545).
+                    # Protection is never bypassed and nothing was written.
+                    members = [verdicts[p].binding for p in (position, *riders)]
+                    if not all(member.policy.auto_pr for member in members):
+                        _mirror(
+                            verdicts,
+                            [position, *riders],
+                            BLOCKED,
+                            f"{refusal}; the binding allows no proposal "
+                            "(auto_pr: false), so nothing was delivered",
+                        )
+                        continue
+                    if tip is not None:
+                        owned = _engine_owned(workspace, branch, tip, start.commit)
+                        if owned is None:
+                            _mirror(
+                                verdicts,
+                                [position, *riders],
+                                BLOCKED,
+                                f"{refusal}; origin already holds {branch} at "
+                                f"{tip[:12]} with no open pull request, and it "
+                                "carries a commit the engine did not make, so "
+                                "no proposal was written either",
+                            )
+                            continue
+                else:
+                    start = _Start(landed, start.dirty)
+                    continue
             written = _write_change(
                 workspace, verdicts, position, riders, bindings, start.commit, branch
             )

@@ -1,10 +1,12 @@
-"""NODE-MESH: the six workflow-ref edges between EIE, CEG and Constellation.Gate.
+"""NODE-MESH: the admitted workflow-ref edges between EIE, CEG and Constellation.Gate.
 
 Founder approval 2026-12-17 (campaign cg-drain-12-16): each node's ``l9-release.yml``
 calls the acceptance workflow of each other node, and the binding follows that
 producer's main head, exactly like Meta's Topology edge. These tests hold that:
 
-* Core's policy admits exactly these six edges beside Meta's, and nothing near them;
+* Core's policy admits exactly these four edges beside Meta's, and nothing near them;
+* edges 1 and 6 are withheld until CEG holds their producers (CEG #791), and the
+  EIE attribution that would make them resolve today stays refused;
 * one consumer file carries two calls (to two different producer workflows) and each
   binding locates and moves only its own pair, leaving the other byte-exact;
 * the one-call rule still refuses a second call of the same producer workflow;
@@ -46,12 +48,42 @@ NEW = "5" * 39 + "e"
 # (consumer, job, producer, workflow): every edge lives in the consumer's RELEASE,
 # except the one FILES names.
 MESH = (
-    (EIE, "ceg-acceptance", CEG, ".github/workflows/accept-eie-ceg.yml"),
     (EIE, "gate-acceptance", GATE, ".github/workflows/accept-node-seam.yml"),
     (CEG, "eie-acceptance", EIE, ".github/workflows/accept-eie-ceg.yml"),
     (CEG, "gate-seam-acceptance", GATE, ".github/workflows/accept-node-seam.yml"),
     (GATE, "eie-acceptance", EIE, ".github/workflows/accept-gate-seam.yml"),
+)
+#: Edges 1 and 6, withheld (Master CTO ruling 2026-12-18, option (b)) until CEG main
+#: holds their producer workflows (CEG #791). Re-add them to MESH and to Core's
+#: policy then, naming CEG as producer.
+WITHHELD = (
+    (EIE, "ceg-acceptance", CEG, ".github/workflows/accept-eie-ceg.yml"),
     (GATE, "ceg-acceptance", CEG, ".github/workflows/accept-gate-seam.yml"),
+)
+# CI-MESH (campaign cg-drain-12-16): the two callers of the resolver's feedback
+# workflow, admitted beside the mesh (consumer, file, job, producer, workflow).
+RESOLVER_EDGES = (
+    (
+        "Quantum-L9/l9-ci-debt-intelligence",
+        ".github/workflows/resolver-feedback-listener.yml",
+        "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
+    (
+        "Quantum-L9/l9-ci-core",
+        ".github/workflows/core-nightly-feedback.yml",
+        "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
+)
+#: The same two calls attributed to EIE, which holds same-named workflows today.
+#: Edge 6 so attributed would be a second call of EIE accept-gate-seam.yml in Gate's
+#: release (blocking edge 5), and edge 1 would make EIE its own producer.
+MISATTRIBUTED = (
+    (EIE, "ceg-acceptance", EIE, ".github/workflows/accept-eie-ceg.yml"),
+    (GATE, "ceg-acceptance", EIE, ".github/workflows/accept-gate-seam.yml"),
 )
 #: The consumer file of an edge whose call is not in RELEASE, by job.
 FILES = {"gate-seam-acceptance": NODE_SEAM}
@@ -123,7 +155,14 @@ def workspace(test: unittest.TestCase, text: str, file: str = RELEASE) -> pathli
 
 
 class MeshAdmissionTests(unittest.TestCase):
-    def test_cores_policy_lists_exactly_meta_and_the_six_mesh_edges(self) -> None:
+    def test_cores_policy_lists_exactly_meta_the_four_mesh_and_two_resolver_edges(
+        self,
+    ) -> None:
+        """Meta, the four admitted mesh edges and CI-MESH's two resolver edges:
+        seven, nothing else. Edges 1 and 6 stay withheld (WITHHELD).
+
+        The resolver edges are held in detail by test_workflow_ref_resolver.py.
+        """
         policy = yaml.safe_load(
             (ROOT / ".l9" / "binding-defaults.yaml").read_text(encoding="utf-8")
         )
@@ -131,9 +170,15 @@ class MeshAdmissionTests(unittest.TestCase):
             (e["consumer"], e["file"], e["job"], e["producer"], e["workflow"])
             for e in policy["workflow_refs"]
         }
-        expected = {META} | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
+        expected = (
+            {META}
+            | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
+            | set(RESOLVER_EDGES)
+        )
         self.assertEqual(expected, listed)
         self.assertEqual(7, len(policy["workflow_refs"]))
+        for consumer, job, producer, workflow in WITHHELD:
+            self.assertNotIn((consumer, file_of(job), job, producer, workflow), listed)
 
     def test_each_mesh_edge_is_admitted(self) -> None:
         for consumer, job, producer, workflow in MESH:
@@ -162,6 +207,16 @@ class MeshAdmissionTests(unittest.TestCase):
                     ):
                         workflow_ref.admitted(edge[0], one(*edge))
         self.assertGreater(refused, 0)
+
+    def test_edges_1_and_6_are_withheld_and_never_attributed_to_eie(self) -> None:
+        for consumer, job, producer, workflow in WITHHELD + MISATTRIBUTED:
+            with self.subTest(consumer=consumer, job=job, producer=producer):
+                with self.assertRaisesRegex(
+                    workflow_ref.WorkflowRefError, "not admitted"
+                ):
+                    workflow_ref.admitted(
+                        consumer, one(consumer, job, producer, workflow)
+                    )
 
     def test_cegs_gate_call_is_admitted_in_its_seam_workflow_only(self) -> None:
         """Option A: CEG's call of Gate is admitted in node-seam-acceptance.yml, and
@@ -243,7 +298,7 @@ class MeshLocateTests(unittest.TestCase):
                 self.assertEqual(revision, workflow_ref.locate(root, pinned).revision)
 
     def test_a_pair_that_disagrees_or_floats_still_blocks(self) -> None:
-        _, job, producer, workflow = MESH[2]
+        _, job, producer, workflow = MESH[1]
         pinned = one(CEG, job, producer, workflow)
         split = release(call(job, producer, workflow, OLD)).replace(
             f"producer_revision: {OLD}", f"producer_revision: {OTHER}"
@@ -261,7 +316,7 @@ class MeshLocateTests(unittest.TestCase):
 
 
 class MeshProducersTests(unittest.TestCase):
-    def test_each_node_reads_both_of_its_producers(self) -> None:
+    def test_each_node_reads_each_of_its_producers(self) -> None:
         for node in NODES:
             edges = [edge for edge in MESH if edge[0] == node]
             bindings = parse(node, *(binding(j, p, w) for _, j, p, w in edges))

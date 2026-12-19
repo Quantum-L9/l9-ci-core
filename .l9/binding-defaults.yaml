@@ -113,18 +113,23 @@ contracts:
 # (workflow_ref.locate). Two consumers may call one producer workflow because
 # admission is per (consumer, file, job, producer, workflow). Every edge blocks
 # until its producer workflow and the consumer's pinned call both exist.
+#
+# Four of the six are admitted (Master CTO ruling 2026-12-18, option (b)).
+# Edges 1 (EIE -> CEG accept-eie-ceg.yml) and 6 (Gate -> CEG
+# accept-gate-seam.yml) are withheld: CEG main holds no producer workflow for
+# them yet (CEG #791 adds both and is parked). Attributing them to EIE instead
+# is refused: edge 6 would put a second call of EIE accept-gate-seam.yml in
+# Gate's l9-release.yml, blocking edges 5 and 6 (workflow_ref.locate), and
+# edge 1 would make EIE pin itself to its own head, which never settles.
+# Re-add trigger: CEG #791 (or its successor) merges and CEG main holds
+# .github/workflows/accept-eie-ceg.yml and accept-gate-seam.yml as
+# workflow_call producers; then restore both entries naming CEG as producer.
 workflow_refs:
   - consumer: Quantum-L9/l9-meta-injector
     file: .github/workflows/release.yml
     job: topology-acceptance
     producer: Quantum-L9/l9-constellation-topology
     workflow: .github/workflows/accept-fed-packets.yml
-  # 1. EIE -> CEG
-  - consumer: Quantum-L9/Enrichment.Inference.Engine
-    file: .github/workflows/l9-release.yml
-    job: ceg-acceptance
-    producer: Quantum-L9/Cognitive.Engine.Graphs
-    workflow: .github/workflows/accept-eie-ceg.yml
   # 2. EIE -> Gate
   - consumer: Quantum-L9/Enrichment.Inference.Engine
     file: .github/workflows/l9-release.yml
@@ -152,9 +157,18 @@ workflow_refs:
     job: eie-acceptance
     producer: Quantum-L9/Enrichment.Inference.Engine
     workflow: .github/workflows/accept-gate-seam.yml
-  # 6. Gate -> CEG
-  - consumer: Quantum-L9/Constellation.Gate
-    file: .github/workflows/l9-release.yml
-    job: ceg-acceptance
-    producer: Quantum-L9/Cognitive.Engine.Graphs
-    workflow: .github/workflows/accept-gate-seam.yml
+  # CI-MESH (Founder approval 2026-12-17, campaign cg-drain-12-16, "real
+  # dependency links" in the CI constellation): the two hand-pinned callers of
+  # the resolver's feedback workflow, which takes the called revision as its
+  # `resolver_revision` input. Both follow resolver main's observed head, as
+  # Meta's does; Core is the consumer of the second, in its own bindings.yaml.
+  - consumer: Quantum-L9/l9-ci-debt-intelligence
+    file: .github/workflows/resolver-feedback-listener.yml
+    job: feedback
+    producer: Quantum-L9/l9-ci-debt-resolver
+    workflow: .github/workflows/resolver-feedback.yml
+  - consumer: Quantum-L9/l9-ci-core
+    file: .github/workflows/core-nightly-feedback.yml
+    job: feedback
+    producer: Quantum-L9/l9-ci-debt-resolver
+    workflow: .github/workflows/resolver-feedback.yml

@@ -38,3 +38,24 @@ bindings:
       - file: .github/workflows/nightly-sink.yml
         key: L9_HARNESS_PIN
         job: shadow
+  - id: resolver-feedback
+    description: >-
+      The l9-ci-debt-resolver feedback workflow core-nightly-feedback.yml calls
+      (CI-MESH, campaign cg-drain-12-16). The uses: ref and the
+      resolver_revision input move together, following resolver main's
+      observed head; Core's binding-defaults.yaml workflow_refs admits the edge.
+    producer: Quantum-L9/l9-ci-debt-resolver
+    channel: v0
+    class: workflow-ref
+    file: .github/workflows/core-nightly-feedback.yml
+    call:
+      job: feedback
+      workflow: .github/workflows/resolver-feedback.yml
+      input: resolver_revision
+    version_source:
+      kind: producer-head
+      branch: main
+    proof: .github/workflows/org-ci.yml
+    policy:
+      auto_merge: true
+      requires_proof: true
