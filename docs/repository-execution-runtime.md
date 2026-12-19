@@ -566,3 +566,11 @@ so `BUDGETED_FULL` is live at merge. The contract validator and the
 enforcement are reached at the `CORE_ACTIONS_PIN` revision, so they activate at
 the §16 pin advance. Until then the pinned validator rejects the key as
 unsupported, so no consumer can hold a budget the workflow does not enforce.
+
+## Receipt-reuse test modules in repo-test (2026-12-17)
+
+`repo-test` lists `tests/actions/test_repository_verification_reuse_delta.py`
+right after `tests/workflows/test_org_ci_receipt_reuse.py`. It covers the R2
+delta selection in `.github/actions/run-repository-verification/run.py`
+(`docs/receipt-reuse.md`). The same position in
+`tests/repo_execution/test_core_self_hosting.py` keeps the phase parity check.

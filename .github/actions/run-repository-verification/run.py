@@ -1094,6 +1094,16 @@ def _summary(line: str) -> None:
 ANALYZE_REPORT_DIR = "l9-analyze-report"
 PHASES_RECORD_FILE = "phases.json"
 SCOPE_RECORD_FILE = "test-scope.json"
+#: RECEIPT-REUSE R2 (docs/receipt-reuse.md): Core's tools/receipt_reuse.py
+#: writes its decision to RUNNER_TEMP before verification. A decision with a
+#: ``delta`` names an earlier proven pass of this pull request on another
+#: tree; the change since that tree is a second sound test selection.
+REUSE_DECISION_FILE = "l9-receipt-reuse.json"
+REUSE_DECISION_SCHEMA = "l9.core-receipt-reuse/v1"
+#: Written when the delta selection ran, so the reuse key names its source and
+#: this job is never a source itself (receipt_reuse.py ``DELTA_USED_FILE``).
+REUSE_DELTA_USED_FILE = "l9-receipt-reuse-delta-used.json"
+_RECEIPT_SHA256 = re.compile(r"[0-9a-f]{64}")
 REPORT_PLUGIN = "l9_analyze_report"
 REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
 REPORT_PLUGIN_PTH = "l9-analyze-report.pth"
@@ -1647,7 +1657,9 @@ def judge_scope_on(environ: MutableMapping[str, str]) -> bool:
         return False
 
 
-def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
+def compute_test_scope(
+    workspace: Path, base: str, *, tree_diff: bool = False
+) -> dict[str, object]:
     """Run ``tools/pr_test_scope.py`` against the checked-out revision.
 
     The head is the workspace HEAD: on a pull request that is GitHub's merge
@@ -1656,6 +1668,10 @@ def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
     the group's commit; org-ci fetches ``merge_group.base_sha`` beside it, and
     the tool's tree diff ``base..HEAD`` is the group's whole change. A base
     that is not local is the full phase.
+
+    ``tree_diff`` (R2) diffs the two trees ``base..HEAD`` even where a merge
+    base exists: from an earlier proven tree, the change is what differs from
+    that tree, never what HEAD added since a common ancestor.
     """
 
     try:
@@ -1676,6 +1692,7 @@ def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
                 "HEAD",
                 "--output-dir",
                 scratch,
+                *(["--tree-diff"] if tree_diff else []),
             ],
             capture_output=True,
             text=True,
@@ -1704,13 +1721,172 @@ def compute_test_scope(workspace: Path, base: str) -> dict[str, object]:
     return decision
 
 
+def reuse_delta(
+    workspace: Path, environ: MutableMapping[str, str]
+) -> tuple[dict[str, object] | None, str]:
+    """The R2 delta base of this job's reuse decision, or ``(None, reason)``.
+
+    Accepted only when the decision is Core's schema, did not reuse, and names
+    a full source run, receipt digest, revision and tree; the revision must be
+    in the workspace and have exactly that tree (receipt_reuse.py proved the
+    tree from GitHub's git database and the source passed on it).
+    """
+
+    temp = environ.get("RUNNER_TEMP", "").strip()
+    if not temp:
+        return None, "no runner temp"
+    path = Path(temp) / REUSE_DECISION_FILE
+    if not path.is_file():
+        return None, "no reuse decision"
+    try:
+        decision = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return None, f"the reuse decision is unreadable: {error}"
+    if (
+        not isinstance(decision, dict)
+        or decision.get("schema") != REUSE_DECISION_SCHEMA
+    ):
+        return None, "the reuse decision is not " + REUSE_DECISION_SCHEMA
+    delta = decision.get("delta")
+    if decision.get("reused") is not False or delta is None:
+        return None, "no delta base"
+    if not isinstance(delta, dict):
+        return None, "the delta is not an object"
+    run_id = delta.get("source_run_id")
+    digest = delta.get("source_receipt_sha256")
+    revision = delta.get("prev_revision")
+    tree = delta.get("prev_tree")
+    if (
+        not isinstance(run_id, int)
+        or isinstance(run_id, bool)
+        or not isinstance(digest, str)
+        or not _RECEIPT_SHA256.fullmatch(digest)
+        or not isinstance(revision, str)
+        or not _FULL_SHA.fullmatch(revision)
+        or not isinstance(tree, str)
+        or not _FULL_SHA.fullmatch(tree)
+    ):
+        return None, "the delta does not name a full source"
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(workspace), "rev-parse", "--verify", "--quiet",
+             f"{revision}^{{tree}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f"the delta revision could not be read: {error}"
+    if completed.returncode != 0:
+        return None, f"the delta revision {revision} is not in the workspace"
+    if completed.stdout.strip() != tree:
+        return None, f"the delta revision {revision} does not have the proven tree"
+    return {
+        "source_run_id": run_id,
+        "source_receipt_sha256": digest,
+        "prev_revision": revision,
+        "prev_tree": tree,
+    }, ""
+
+
+def _selected_count(decision: dict[str, object]) -> int:
+    selected = decision.get("selected")
+    return len(selected) if isinstance(selected, list) else 0
+
+
+def delta_is_smaller(current: dict[str, object], delta: dict[str, object]) -> bool:
+    """R2's choice between two sound selections: ``none`` wins, then
+    ``scoped`` beats ``full``, then fewer selected files. A tie keeps today's."""
+
+    rank = {"none": 0, "scoped": 1, "full": 2}
+    mine, theirs = rank[str(delta["mode"])], rank[str(current["mode"])]
+    if mine != theirs:
+        return mine < theirs
+    if mine == 1:
+        return _selected_count(delta) < _selected_count(current)
+    return False
+
+
+def _write_delta_used(
+    environ: MutableMapping[str, str], delta: dict[str, object]
+) -> None:
+    temp = environ.get("RUNNER_TEMP", "").strip()
+    if not temp:
+        return
+    with contextlib.suppress(OSError):
+        (Path(temp) / REUSE_DELTA_USED_FILE).write_text(
+            json.dumps(
+                {
+                    "source_run_id": delta["source_run_id"],
+                    "source_receipt_sha256": delta["source_receipt_sha256"],
+                    "prev_revision": delta["prev_revision"],
+                },
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+
+def _seal_delta_used(
+    environ: MutableMapping[str, str], delta: dict[str, object] | None
+) -> None:
+    """Make the delta-used marker say what this process decided (F-682-14).
+
+    ``_apply_delta`` writes the marker before the final phase, and that phase
+    runs the repository's own recipes, which can delete or rewrite a file in
+    ``RUNNER_TEMP``. The key step reads the marker after verification, so it
+    is written again here, from memory, once every phase has ended: present
+    with the source when the delta selection ran, absent otherwise.
+    """
+
+    temp = environ.get("RUNNER_TEMP", "").strip()
+    if not temp:
+        return
+    if delta is not None:
+        _write_delta_used(environ, delta)
+        return
+    with contextlib.suppress(OSError):
+        (Path(temp) / REUSE_DELTA_USED_FILE).unlink(missing_ok=True)
+
+
+def read_reuse_delta(
+    workspace: Path, repository: str, environ: MutableMapping[str, str]
+) -> tuple[dict[str, object] | None, str]:
+    """:func:`reuse_delta`, read only where the delta can be used.
+
+    The delta is a second selection for a scoped event. A merge group and
+    every other full-suite event runs the whole suite (CI-TEST-SCOPE), and
+    scope ``off``, the kill switch and an unreadable policy run the phase as
+    before, so none of them opens the decision file (F-682-13). ``on`` and
+    ``shadow`` read it; ``shadow`` only reports.
+    """
+
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in TEST_SCOPE_EVENTS or event in FULL_SUITE_EVENTS:
+        return None, f"event {event or 'unknown'} takes no delta"
+    try:
+        mode = test_scope_mode(repository)
+    except ScopeUnavailable as error:
+        return None, f"scope unavailable: {error}"
+    if mode == "off":
+        return None, "scope off for this repository"
+    return reuse_delta(workspace, environ)
+
+
 def plan_test_scope(
     workspace: Path,
     repository: str,
     environ: MutableMapping[str, str],
     record: dict[str, object] | None = None,
+    delta_base: tuple[dict[str, object] | None, str] | None = None,
 ) -> tuple[str, str]:
     """``(action, addopts)`` for the final test phase.
+
+    ``delta_base`` is :func:`read_reuse_delta` as read before any phase ran
+    (``run_v2``); without it the decision file is read now. It is never
+    applied on a merge group, which returns ``full`` before the delta.
 
     ``action`` is ``full`` (run the phase as before), ``scoped`` (run it with
     ``addopts`` as PYTEST_ADDOPTS) or ``none`` (skip it: no affected test).
@@ -1731,6 +1907,7 @@ def plan_test_scope(
             "selected_files": None,
             "selected_paths": None,
             "total_files": None,
+            "rule": "current_base",
         }
     )
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
@@ -1752,6 +1929,7 @@ def plan_test_scope(
         _summary(f"pr-test-scope: full test phase ({error})")
         record["reason"] = f"scope unavailable: {error}"
         return "full", ""
+    decision = _apply_delta(workspace, environ, mode, decision, record, delta_base)
     action = str(decision["mode"])
     reason = str(decision.get("reason", ""))
     selected = decision.get("selected") or []
@@ -1787,6 +1965,50 @@ def plan_test_scope(
         option = f"@{decision['argsfile']}"
         return "scoped", f"{existing} {option}".strip()
     return action, ""
+
+
+def _apply_delta(
+    workspace: Path,
+    environ: MutableMapping[str, str],
+    mode: str,
+    current: dict[str, object],
+    record: dict[str, object],
+    delta_base: tuple[dict[str, object] | None, str] | None = None,
+) -> dict[str, object]:
+    """R2: the smaller of today's selection and the change since this pull
+    request's proven tree. ``shadow`` reports the delta and keeps today's."""
+
+    delta, why = delta_base or reuse_delta(workspace, environ)
+    if delta is None:
+        record["delta_reason"] = why
+        return current
+    record["delta_source_run_id"] = delta["source_run_id"]
+    try:
+        other = compute_test_scope(
+            workspace, str(delta["prev_revision"]), tree_diff=True
+        )
+    except ScopeUnavailable as error:
+        record["delta_reason"] = f"delta scope unavailable: {error}"
+        return current
+    record["delta_action"] = other["mode"]
+    record["delta_selected_files"] = _selected_count(other)
+    if not delta_is_smaller(current, other):
+        record["delta_reason"] = "today's selection is no larger"
+        return current
+    if mode != "on":
+        record["delta_reason"] = f"scope {mode}: reported only"
+        return current
+    record["rule"] = "delta_scope"
+    record["delta_reason"] = (
+        f"run {delta['source_run_id']} passed {delta['prev_revision']}; "
+        "only the change since that tree is tested"
+    )
+    _summary(
+        f"pr-test-scope: R2 delta from run {delta['source_run_id']} "
+        f"({delta['prev_revision'][:12] if isinstance(delta['prev_revision'], str) else ''})"
+    )
+    _write_delta_used(environ, delta)
+    return other
 
 
 @contextlib.contextmanager
@@ -1941,6 +2163,11 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
         and judge_scope_on(os.environ)
     )
     phases = v2_run_phases(facade, event_name)
+    # The reuse decision is read here, before any phase: the phases run the
+    # repository's own make recipes, which can write RUNNER_TEMP and create
+    # local commits, so a decision read after them proves nothing (F-681-3).
+    delta_base = read_reuse_delta(workspace, repository, os.environ)
+    final: dict[str, object] = {}
     ledger = PhaseLedger(phases)
     try:
         for phase in phases:
@@ -1948,7 +2175,10 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             phase_budget = budget if phase == bounded else None
             record = ledger.record(phase)
             if phase == phases[-1]:
-                scope = plan_test_scope(workspace, repository, os.environ, record)
+                final = record
+                scope = plan_test_scope(
+                    workspace, repository, os.environ, record, delta_base
+                )
                 full_argv = full_suite_argv(facade, phase, record)
                 if full_argv != argv:
                     record["full_suite"] = " ".join(full_argv)
@@ -1976,6 +2206,12 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             ledger.write()
     finally:
         ledger.write()
+        # After every phase: the marker is what this process decided, whatever
+        # a recipe did to the file in between (F-682-14).
+        _seal_delta_used(
+            os.environ,
+            delta_base[0] if final.get("rule") == "delta_scope" else None,
+        )
 
 
 COMPOSER_WORKFLOW = Path(".github/workflows/governance-pr.yml")

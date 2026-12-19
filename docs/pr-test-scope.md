@@ -308,11 +308,15 @@ the merge-queue check … PYTHONDONTWRITEBYTECODE=1 for test runs".
   disagree from a policy change until the pins advance (AGENTS.md §16). The
   judge accepts only when its own policy and the pinned action's policy both
   say `on`. It reads the pinned copy from the path in `L9_PINNED_SCOPE_POLICY`
-  (`pr_expense_guard.pinned_scope_mode`), which the judge step must export.
-  Unset, absent or malformed is no evidence, and the phase is judged as
-  before: refused. Until the pin advance that exports it, no repository gets
-  this acceptance, so the judge never passes a whole-tree phase that the
-  running action does not scope.
+  (`pr_expense_guard.pinned_scope_mode`). The judge step in `org-ci.yml`
+  exports it: it reads the one `run-repository-verification` pin from the
+  workflow revision's own `org-ci.yml`, fetches that revision and writes its
+  `.l9/pr-test-scope.json` to `RUNNER_TEMP` before the judge runs. Unset,
+  absent or malformed is no evidence, and the phase is judged as before:
+  refused. While the pinned revision predates `default_mode`, an unlisted
+  repository is `off` there and gets no acceptance; the acceptance starts
+  with the §16 pin advance, so the judge never passes a whole-tree phase
+  that the running action does not scope.
 - **Merge group (F-690-4).** Where the same two readings say `on`, a merge
   group's whole-tree pytest in the required phase is also `BOUNDED`, and the
   finding names the merge queue. Core runs the facade's `test` there, not the

@@ -163,8 +163,13 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # repeats as anchors, ahead of it (3240); the CORE-COV §16 pin
         # advance to 705ce837 re-renders the base pins leg's siblings ahead of
         # it (3238); PIN-DIRECT's org-ci gate edit re-renders the canary, which
-        # now shares three more head-leg steps as anchors ahead of it (3241).
-        (PIN1_CANARY, 3241),
+        # now shares three more head-leg steps as anchors ahead of it (3241);
+        # compute-once R2 (#681) adds the head legs' delta-base fetch and
+        # revision steps ahead of it (3267); CI-TEST-SCOPE's reconciliation
+        # (a merge group never reuses; the judge step exports the pinned
+        # action's scope policy, F-690-3) adds lines to the head legs ahead of
+        # it (3288).
+        (PIN1_CANARY, 3288),
     }
 )
 #: Test constants that held the default as a literal on main.
