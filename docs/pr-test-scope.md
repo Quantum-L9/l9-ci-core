@@ -300,9 +300,29 @@ the merge-queue check … PYTHONDONTWRITEBYTECODE=1 for test runs".
   `l9.repo-execution/v2` contract, a whole-tree pytest selection in the
   required phase (`pytest`, `pytest tests`, `pytest .`) is Core's candidate
   set, so it is `BOUNDED`. The finding names the scope. A unittest or Node whole
-  suite, a consumer workflow's own pytest, and the same phase on a merge
-  group, a push, or in `shadow` or `off` keep their verdict
-  (`pr_expense_guard.core_scopes_phase`).
+  suite, a consumer workflow's own pytest, and the same phase on a push, or in
+  `shadow` or `off`, keep their verdict (`pr_expense_guard.core_scopes_phase`).
+- **The judge needs both readings (F-690-3).** The judge is read at
+  `workflow_sha`; the phase is run by the `run-repository-verification`
+  revision `org-ci.yml` pins, which reads its own copy of the policy. The two
+  disagree from a policy change until the pins advance (AGENTS.md §16). The
+  judge accepts only when its own policy and the pinned action's policy both
+  say `on`. It reads the pinned copy from the path in `L9_PINNED_SCOPE_POLICY`
+  (`pr_expense_guard.pinned_scope_mode`), which the judge step must export.
+  Unset, absent or malformed is no evidence, and the phase is judged as
+  before: refused. Until the pin advance that exports it, no repository gets
+  this acceptance, so the judge never passes a whole-tree phase that the
+  running action does not scope.
+- **Merge group (F-690-4).** Where the same two readings say `on`, a merge
+  group's whole-tree pytest in the required phase is also `BOUNDED`, and the
+  finding names the merge queue. Core runs the facade's `test` there, not the
+  required phase, so a tree that passed on its pull request is not ejected by
+  the judge in the queue (`pr_expense_guard.core_runs_full_suite`). In
+  `shadow`, `off` or under the kill switch a merge group keeps its verdict.
+- **A malformed mode (F-690-6).** A `default_mode` or a repository `mode` that
+  is not one of the three strings, a list or an object included, is
+  `ScopeUnavailable` in the runner and unreadable (`None`) in the judge. It
+  does not raise.
 - **`test-fast`** (make-v2) is the repository's whole pull-request candidate
   set, and Core scopes it per pull request. Completeness is proven where `test`
   runs: the merge queue and the nightly full suite. The released facade text

@@ -1419,7 +1419,10 @@ def _read_scope_policy(path: Path) -> dict[str, object]:
         raise ScopeUnavailable(f"{path.name} schema must be {TEST_SCOPE_SCHEMA!r}")
     if not isinstance(data["kill_switch"], bool):
         raise ScopeUnavailable(f"{path.name} kill_switch must be a boolean")
-    if data.get("default_mode", "off") not in TEST_SCOPE_MODES:
+    default = data.get("default_mode", "off")
+    # The type is checked first: a list or an object is unhashable, and a bare
+    # membership test raises TypeError instead of ScopeUnavailable (F-690-6).
+    if not isinstance(default, str) or default not in TEST_SCOPE_MODES:
         raise ScopeUnavailable(f"{path.name} default_mode must be off, shadow or on")
     return data
 
@@ -1434,6 +1437,7 @@ def _scope_policy_modes(name: str, repositories: object) -> dict[str, str]:
         if (
             not isinstance(entry, dict)
             or set(entry) != {"mode"}
+            or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
             raise ScopeUnavailable(f"{name}: {repository} needs exactly a valid mode")
