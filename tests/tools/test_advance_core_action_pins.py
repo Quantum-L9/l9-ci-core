@@ -168,8 +168,12 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # revision steps ahead of it (3267); CI-TEST-SCOPE's reconciliation
         # (a merge group never reuses; the judge step exports the pinned
         # action's scope policy, F-690-3) adds lines to the head legs ahead of
-        # it (3288).
-        (PIN1_CANARY, 3288),
+        # it (3288); RECEIPT-REUSE §78 to §80 (#683, #684, #685) add Core's
+        # push branch, the base proof and their steps to the head legs ahead
+        # of it (3295); the §16 pin advance to e5f21d72 (which replaces #692's
+        # target e72a5c57, a commit main does not contain) re-renders the base
+        # pins leg's siblings ahead of it (3292).
+        (PIN1_CANARY, 3292),
     }
 )
 #: Test constants that held the default as a literal on main.

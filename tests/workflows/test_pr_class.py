@@ -996,10 +996,12 @@ class WorkflowTests(unittest.TestCase):
         }
         # RECEIPT-REUSE (AGENTS.md §76): the reuse step itself runs only where
         # verification would, and the steps that only serve verification also
-        # skip when it reused a pass. Both conjuncts only narrow LEAN.
+        # skip when it reused a pass. Both conjuncts only narrow LEAN. The push
+        # branch (§78) is Core's own push caller only, and also keeps LEAN.
         reuse_step = (
             LEAN + " && inputs.event == '' && (github.event_name == 'pull_request'"
             " || github.event_name == 'merge_group')"
+            " || " + LEAN + " && inputs.event == 'push' && github.event_name == 'push'"
         )
         reused = " && steps.receipt_reuse.outputs.reused != 'true'"
         for name in JOBS:
