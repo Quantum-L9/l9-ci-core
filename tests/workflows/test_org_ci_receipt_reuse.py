@@ -54,6 +54,28 @@ class ReuseWiringTests(unittest.TestCase):
         self.assertIn("github.event_name == 'pull_request'", condition)
         self.assertIn("github.event_name == 'merge_group'", condition)
 
+    def test_a_push_decides_only_through_the_push_caller(self) -> None:
+        """RECEIPT-REUSE push (AGENTS.md §78): only Core's push caller's call
+        (inputs.event push) of a native push reaches the decision; the tool
+        refuses any other push itself."""
+
+        condition = " ".join(str(self.reuse["if"]).split())
+        self.assertIn(
+            "|| steps.pr_class.outputs.lean != 'true' && inputs.event == 'push'"
+            " && github.event_name == 'push'",
+            condition,
+        )
+        self.assertEqual(
+            "${{ inputs.event || '' }}", self.reuse["env"]["REUSE_INPUT_EVENT"]
+        )
+        caller = yaml.safe_load(
+            (
+                ROOT / ".github" / "workflows" / "org-ci-default-branch-push.yml"
+            ).read_text(encoding="utf-8")
+        )["jobs"]["call"]
+        self.assertEqual("push", caller["with"]["event"])
+        self.assertEqual("read", caller["permissions"]["actions"])
+
     def test_a_merge_group_runs_the_step_and_the_tool_never_reuses(self) -> None:
         # CI-TEST-SCOPE: the merge queue runs the complete required suite. The
         # step's condition still names a merge group; what decides is the
@@ -64,7 +86,11 @@ class ReuseWiringTests(unittest.TestCase):
             import receipt_reuse
         finally:
             sys.path.pop(0)
-        self.assertEqual(frozenset({"pull_request"}), receipt_reuse.REUSE_EVENTS)
+        # A push is the other reusable event (§78); a merge group is not one.
+        self.assertEqual(
+            frozenset({"pull_request", "push"}), receipt_reuse.REUSE_EVENTS
+        )
+        self.assertNotIn("merge_group", receipt_reuse.REUSE_EVENTS)
         verify = next(s for s in self.steps if s.get("id") == "repository_verify")
         self.assertIn("steps.receipt_reuse.outputs.reused != 'true'", str(verify["if"]))
         self.assertNotIn("merge_group", str(verify["if"]))
@@ -136,6 +162,9 @@ class CanaryTests(unittest.TestCase):
         text = canary.read_text(encoding="utf-8")
         self.assertIn("&& github.event_name == 'canary-does-not-reuse'", text)
         self.assertNotIn("inputs.event == ''", text)
+        # F-683-5: the §78 push branch of the condition is neutralised too. A
+        # canary that kept it would let a leg reuse on a push.
+        self.assertNotIn("inputs.event == 'push'", text)
 
 
 class EnforceTests(unittest.TestCase):

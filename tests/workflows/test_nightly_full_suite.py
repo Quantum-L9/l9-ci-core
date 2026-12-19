@@ -55,7 +55,12 @@ class WiringTests(unittest.TestCase):
         self.assertEqual({"contents": "read"}, data["permissions"])
         for name, job in data["jobs"].items():
             with self.subTest(job=name):
-                self.assertEqual({"contents": "read"}, job["permissions"])
+                expected = {"contents": "read"}
+                if name == "suite":
+                    # RECEIPT-REUSE nightly (AGENTS.md §80): earlier nightly
+                    # runs and their leg receipts, read by the reuse step only.
+                    expected["actions"] = "read"
+                self.assertEqual(expected, job["permissions"])
 
     def test_the_matrix_is_the_nightly_plan_of_declared_repositories(self) -> None:
         jobs = workflow()["jobs"]
@@ -192,6 +197,44 @@ class EnforceTests(unittest.TestCase):
             )
             return completed, summary.read_text(encoding="utf-8")
 
+    def test_a_proven_reuse_with_verification_skipped_passes(self) -> None:
+        step = suite_step("Enforce the full suite")
+        for reused, source, outcome, status, code in (
+            ("true", "7", "skipped", "", 0),
+            ("true", "", "skipped", "", 1),
+            ("true", "7", "success", "fail", 1),
+            ("false", "7", "skipped", "", 1),
+        ):
+            with (
+                self.subTest(reused=reused, source=source, outcome=outcome),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                summary = Path(tmp) / "summary"
+                summary.touch()
+                completed = subprocess.run(
+                    ["bash", "-c", step["run"]],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "RUNNER_TEMP": tmp,
+                        "GITHUB_STEP_SUMMARY": str(summary),
+                        "REPOSITORY": "Quantum-L9/Example",
+                        "REVISION": "a" * 40,
+                        "STATUS": status,
+                        "MODE": "",
+                        "FAILURE": "",
+                        "OUTCOME": outcome,
+                        "REUSED": reused,
+                        "REUSE_SOURCE": source,
+                        "REUSE_DIGEST": "f" * 64,
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(code, completed.returncode, completed.stdout)
+                if code == 0:
+                    self.assertIn("reused from nightly run 7", summary.read_text())
+
     def test_pass_passes(self) -> None:
         completed, summary = self.enforce("pass")
         self.assertEqual(0, completed.returncode, completed.stdout)
@@ -276,9 +319,10 @@ class VerificationVenvTests(unittest.TestCase):
         self.assertEqual(org_python["with"], python["with"])
         self.assertEqual(org_venv["run"], venv["run"])
         self.assertEqual(org_venv["env"], venv["env"])
-        # No lean gate here: every leg runs its whole suite, so every leg is isolated.
-        self.assertNotIn("if", python)
-        self.assertNotIn("if", venv)
+        # No lean gate here: every leg that verifies runs its whole suite, so
+        # every such leg is isolated. Only a proven nightly reuse (§80) skips.
+        self.assertEqual("steps.receipt_reuse.outputs.reused != 'true'", python["if"])
+        self.assertEqual("steps.receipt_reuse.outputs.reused != 'true'", venv["if"])
         self.assertNotRegex(str(venv["run"]), r"-m venv[^\n]*--system-site-packages")
 
     def test_the_venv_step_builds_an_isolated_venv_when_executed(self) -> None:
@@ -732,3 +776,89 @@ class NightlyLegWriteCommandTests(NightlyLegCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NightlyReuseStepTests(unittest.TestCase):
+    """RECEIPT-REUSE nightly (AGENTS.md §80): the reuse step runs before any
+    consumer code, and only a proven reuse skips verification."""
+
+    def setUp(self) -> None:
+        self.steps = workflow()["jobs"]["suite"]["steps"]
+
+    def test_it_follows_the_checkout_and_precedes_the_toolchain(self) -> None:
+        reuse_step = _suite_index("receipt_reuse")
+        self.assertEqual(
+            "Check out the repository's main head", self.steps[reuse_step - 1]["name"]
+        )
+        self.assertEqual(reuse_step + 1, _suite_index("verification_python"))
+
+    def test_it_calls_cores_own_tool_with_the_leg(self) -> None:
+        step = self.steps[_suite_index("receipt_reuse")]
+        self.assertIn("python3 -I tools/receipt_reuse.py nightly", step["run"])
+        self.assertEqual("${{ github.token }}", step["env"]["GH_TOKEN"])
+        self.assertEqual("${{ matrix.revision }}", step["env"]["RECEIPT_REVISION"])
+        self.assertNotIn("if", step)
+
+    def test_its_matrix_id_is_the_receipts(self) -> None:
+        step = self.steps[_suite_index("receipt_reuse")]
+        line = next(
+            line for line in step["run"].splitlines() if "REUSE_MATRIX_ID=" in line
+        )
+        completed = subprocess.run(
+            ["bash", "-c", line + '; printf "%s" "$REUSE_MATRIX_ID"'],
+            env={
+                "PATH": os.environ["PATH"],
+                "RECEIPT_REPOSITORY": "Quantum-L9/Cursor-Governance",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(
+            "nightly-full-suite-quantum-l9-cursor-governance", completed.stdout
+        )
+
+    def test_only_a_proven_reuse_skips_verification(self) -> None:
+        verify = self.steps[_suite_index("verify")]
+        self.assertEqual("steps.receipt_reuse.outputs.reused != 'true'", verify["if"])
+
+
+class NightlySkipSafeStepTests(unittest.TestCase):
+    """NIGHTLY-SKIP-SAFE (AGENTS.md §81, docs/receipt-reuse.md §80): the
+    dispatch input force_full reaches the reuse step, and the leg declares its
+    class and drift so the tool can refuse a security or drifting leg."""
+
+    def setUp(self) -> None:
+        self.steps = workflow()["jobs"]["suite"]["steps"]
+        self.env = self.steps[_suite_index("receipt_reuse")]["env"]
+
+    def test_force_full_is_a_boolean_dispatch_input_defaulting_to_false(self) -> None:
+        inputs = workflow()[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual("boolean", inputs["force_full"]["type"])
+        self.assertIs(False, inputs["force_full"]["default"])
+        self.assertIs(False, inputs["force_full"]["required"])
+
+    def test_force_full_reaches_the_reuse_step(self) -> None:
+        self.assertEqual(
+            "${{ inputs.force_full && 'true' || 'false' }}",
+            self.env["REUSE_FORCE_FULL"],
+        )
+
+    def test_the_leg_is_a_test_leg_declaring_its_drift(self) -> None:
+        self.assertEqual("test", self.env["REUSE_LEG_CLASS"])
+        self.assertEqual({}, json.loads(self.env["REUSE_DRIFT_INPUTS"]))
+
+    def test_the_planned_matrix_ids_are_not_security_legs(self) -> None:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+        try:
+            import receipt_reuse
+        finally:
+            sys.path.pop(0)
+        for repository in ("Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci"):
+            matrix_id = "nightly-full-suite-" + repository.replace("/", "-").lower()
+            self.assertIsNone(
+                receipt_reuse.leg_class_refusal(
+                    {"REUSE_LEG_CLASS": "test", "REUSE_MATRIX_ID": matrix_id}
+                ),
+                matrix_id,
+            )

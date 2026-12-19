@@ -20,7 +20,8 @@ runs the complete required suite on every entry
 pull request's own run for a merge group whose base did not move. That run's
 test phase may have been scoped to the changed paths, so reusing it would let
 a merge skip the tests the queue exists to run. `REUSE_EVENTS` in
-`tools/receipt_reuse.py` is `pull_request` only. The reuse step still runs on
+`tools/receipt_reuse.py` holds no merge group (a pull request, and Core's own
+default-branch push, § Push below). The reuse step still runs on
 a merge group; the tool answers "never reused" for it without a GitHub read,
 so repository verification is never skipped there.
 
@@ -136,3 +137,147 @@ Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
 and the fetch. The selection itself is in `run-repository-verification`, so it
 acts only after Core's action pins advance (AGENTS.md §16, §34). Rollback is
 reverting that pin advance.
+
+## Push: Core's own default-branch push (2026-12-17)
+
+Only Core verifies its pushes: `org-ci-default-branch-push.yml` calls
+`org-ci.yml` with `event: push` on every push to main. A consumer's ruleset
+runs `org-ci.yml` on `pull_request` and `merge_group` only
+(`.l9/org-runtime-contract.yaml`), so a consumer has no post-merge run to
+skip.
+
+Under strict up-to-date (org ruleset), the pushed commit's tree is the tree the
+merged pull request's last `pull_request` run tested; #672 is an example
+(tree `3575576c`, both runs). The push run reuses that run when:
+
+- the push is to the default branch, from the push caller
+  (`REUSE_INPUT_EVENT=push`), and `GITHUB_SHA` is the pushed revision;
+- GitHub's `commits/{sha}/pulls` names exactly one merged pull request of this
+  repository whose merge commit is that revision, from a head in this
+  repository;
+- a successful `pull_request` run at that pull request's head, of
+  `.github/workflows/org-ci.yml`, passes every R1 check;
+- Core: the push run's `workflow_sha` is the pushed commit and the source's is
+  its merge ref, so the two can never be equal. GitHub's git database must give
+  both the same tree instead.
+
+`push` and `merge_group` both run the `merge` profile, and R1 already accepts a
+`pr_fast` receipt for a `merge_group`; the push relies on the same equivalence.
+A push run is never a source: sources are `pull_request` runs only. Promotion
+canary legs never reuse.
+
+## A canary leg as a consumer's delta base: not possible today (2026-12-17)
+
+A promotion-canary leg could seed a consumer's R2 delta only from a
+`merge_group` canary run: a `pull_request` canary run executes the pull
+request's own copy of the canary. Core's `main` has no merge-queue rule
+(`rules/branches/main`: deletion, non_fast_forward, pull_request,
+required_status_checks, workflows), and Core has no `merge_group` runs. No
+trusted canary source exists. If Core adopts a merge queue, this becomes
+buildable as designed in the 2026-12-17 plan (source a successful
+`merge_group` canary run whose head is on main; leg record pass; steps digest
+equal to this run's Core `org-ci.yml`; offered only as an R2 delta).
+
+## Proven scope base: record only (2026-12-17)
+
+A scoped pull request or merge group tests only the change since its scope
+base. Nothing used to check that the base itself passed. `receipt_reuse.py
+locate` now records that in the decision file's `base_proof`, and
+`run.py` copies it into `test-scope.json`. That record is hash-bound into the
+receipt (`raw_report.test_scope`), so the receipt schema is unchanged.
+
+- **Base:** as run.py `scope_base`: a pull request's merge commit's first
+  parent when HEAD merges the pull request head, else the payload base; a
+  merge group's `merge_group.base_sha`. Other events record no proof.
+- **Proof:** a successful `merge_group` run of this workflow at that revision,
+  whose receipt for this matrix id passes (verdict pass, repository
+  verification pass, raw report digests), names `tested_revision` equal to the
+  base, and whose reuse key names the tree GitHub's git database records for
+  it. A merge group's head is the queue's main tip under the `MERGE` method.
+- **Rule:** `full` or `scoped` from the proving run's own `test-scope.json`;
+  `scoped` when it used an R2 delta; `reused` when it skipped through R1, after
+  one hop proves the reused run's receipt digest, pass and tree. A second hop is
+  refused.
+- `proven: false` always names its reason. Nothing runs differently: the field
+  is evidence for a later decision on enforcing it, and each job summary says
+  whether its base was proven.
+- The decision-file half is live on merge (org-ci runs this tool at
+  `workflow_sha`). The `test-scope.json` half rides the pinned action and
+  arrives with the next §16 pin advance.
+
+## Nightly: a leg skips on an unchanged consumer and Core (2026-12-17)
+
+Every night `nightly-full-suite.yml` runs each consumer's whole suite, even
+when neither the consumer nor Core changed since the night before. Each leg
+now runs `tools/receipt_reuse.py nightly` right after checking the consumer
+out, before any consumer code runs. It skips verification when a
+`nightly-full-suite.yml` run (`schedule` or `workflow_dispatch`) of the last
+7 days has a leg receipt that:
+
+- names this consumer, this exact consumer revision and matrix id, and passed
+  repository verification (digests checked as in R1);
+- has a reuse key with the same tree, runner image and `reused_from` null;
+- ran under a Core revision with the same tree as this run's `workflow_sha`
+  (GitHub's git database). An equal Core tree means the same workflow file, so
+  the shadow job's SDK, Assurance and Harness pins are equal too.
+
+The skipped leg's receipt records `reused_from` with rule `nightly_same_tree`,
+so it is never a source: each leg runs in full at least every 7 days, and the
+chain is one link. The enforce step accepts a reused leg only when the reuse
+step named a source and verification was skipped. The reuse key now records the
+verified repository (`RECEIPT_REPOSITORY`), not Core's. This runs in Core's own
+workflow, so no pin advance is needed.
+
+The shadow join (advisory) sees a reused leg's receipt with no test
+observation of its own; its comparison for that leg reflects the skip.
+
+### Drift and the 7-day bound (NIGHTLY-SKIP-SAFE, 2026-12-18)
+
+The trade-off: a skipped leg reruns nothing for up to 7 days, and the key above
+does not change when external data does. That data includes advisory databases
+(pip-audit/OSV, CodeQL query packs, gitleaks or GitGuardian rules), floating
+references (a branch, a tag, a `latest` image) and dependency resolution that no
+lockfile pins. Without mitigation, a nightly could miss a new advisory or an
+upstream break for a week. Three mitigations apply (AGENTS.md §81), each fail
+closed. When one cannot be proven, the leg runs in full.
+
+| Mitigation | Rule |
+|---|---|
+| Security legs never skip | Only a leg whose `REUSE_LEG_CLASS` is `test` or `build` may reuse. `security`, `advisory`, `scanner`, `dependency-audit`, `codeql`, `secret-scan`, `sbom` and an empty or unknown class never skip, and neither does a matrix id naming a scanner. A consumer whose make surface (`Makefile`, `*.mk`, `pyproject.toml`, `.pre-commit-config.yaml`, `tox.ini`, `noxfile.py`, `package.json`) names a scanner tool (pip-audit, osv-scanner, gitleaks, ggshield, trivy, grype, syft, CodeQL, Semgrep, npm audit, ...) counts as a security leg, because its suite's verdict moves with that tool's database. |
+| Drift joins the key | The key gains `drift.inputs`: each tool or image digest (`sha256:`) and advisory database version the workflow declares in `REUSE_DRIFT_INPUTS`, the resolved commit of each floating reference the verification action reads (today `Quantum-L9/.github@refs/heads/main`, the registry snapshot), and `dependencies: locked`, which requires a lockfile for every root manifest and fully hashed `requirements*.txt`. The source leg's key must carry an equal `drift`, so a changed scanner digest, advisory version or upstream commit means a full run. An unknown input means no skip, and a key written before this section has no `drift`, so it never matches. |
+| `force_full` | The boolean `workflow_dispatch` input `force_full` (default false) disables every skip for the run. The decision and each leg's reuse key (`l9-core-reuse-key.json`, uploaded beside the receipt) record `force_full`, `leg_class` and `drift`. |
+
+A stamped Python consumer does not skip today. Core's stamp writes
+`requirements-ci.txt` with `==` pins and no hashes, and a requirements file
+counts as locked only when every entry carries `--hash` and no option line
+(`-r`, `-c`, `-e`, an index) reaches outside it. Every requirements file in the
+tree is checked, not only the root's, and a `setup.py` or `setup.cfg` root needs
+a lockfile. Such a leg records the unknown input and runs in full (F-689-1,
+F-689-4).
+
+The source run is a run GitHub records on Core's default branch, and the Core
+revision in its receipt must be that run's recorded head. A `workflow_dispatch`
+on another branch is never a source (F-685-2).
+
+A reused leg's receipt: the leg is green, and the receipt's own verdict reads
+`incomplete`, because no phase ran in this job, so its scope and test
+obligations are unknown here. The evidence is the source run named in
+`reused_from` (`l9-core-reuse-key.json`). A reader of the verdict follows that
+reference; it must not read `incomplete` as a failed leg (F-685-6).
+
+What still skips: a `test` or `build` leg whose consumer revision and tree, Core
+tree, matrix leg, runner image and every resolved external input equal a full
+pass of the last 7 days. The 7-day bound stays. A skipped leg is never a source,
+so each leg still runs in full at least weekly. Lockfile presence is a proxy:
+it shows the resolution is pinned in the tree, which is part of the key. It does
+not prove the consumer's setup installs from that lockfile.
+
+## A canary leg seeds no consumer delta (2026-12-18) — supersedes the 2026-12-17 canary section
+
+A promotion-canary leg seeds no consumer delta, because Core has no merge
+queue by Founder decision on 2026-12-18. Without a merge queue there is no
+`merge_group` canary run, and a `pull_request` canary run executes the pull
+request's own copy of the canary, so it is never a trusted source. Step 4 of
+the 2026-12-17 plan is dropped, not deferred. The sentence above that says
+this "becomes buildable" if Core adopts a merge queue no longer describes a
+plan: reopening it needs a new Founder decision to queue Core's `main`.
