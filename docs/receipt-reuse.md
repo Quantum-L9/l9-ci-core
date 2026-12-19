@@ -8,15 +8,21 @@ Authority: AGENTS.md §76. Code: `tools/receipt_reuse.py`; wiring:
 ## What it removes
 
 The required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check`,
-org-ci.yml's `analyze` job) verified the same thing twice in two common cases:
+org-ci.yml's `analyze` job) verified the same thing twice in one common case:
 
-1. **Merge queue.** A pull request passes its own run, is enqueued, and the
-   queue builds a merge group on a base that did not move. The group's tree is
-   the pull request's tested tree, and the queue re-ran the whole repository
-   verification on it.
-2. **Re-runs on an unchanged tree.** org-ci runs on `pull_request` `edited`
-   and on re-requests; a body edit re-ran the full verification of a tree that
-   had just passed.
+- **Re-runs on an unchanged tree.** org-ci runs on `pull_request` `edited`
+  and on re-requests; a body edit re-ran the full verification of a tree that
+  had just passed.
+
+**A merge group never reuses (2026-12-19, CI-TEST-SCOPE).** The merge queue
+runs the complete required suite on every entry
+(`docs/pr-test-scope.md`, amendment 2026-12-18). The earlier rule reused the
+pull request's own run for a merge group whose base did not move. That run's
+test phase may have been scoped to the changed paths, so reusing it would let
+a merge skip the tests the queue exists to run. `REUSE_EVENTS` in
+`tools/receipt_reuse.py` is `pull_request` only. The reuse step still runs on
+a merge group; the tool answers "never reused" for it without a GitHub read,
+so repository verification is never skipped there.
 
 When an earlier run of the same pull request already passed the exact same
 verification, the job now skips repository verification and the steps that
@@ -29,7 +35,7 @@ source run, and the enforce step accepts the skip.
 
 | Element | Read by this run from |
 |---|---|
-| repository, pull request | the event payload: `pull_request.number` (head in this repository, never a fork) or the merge group's `head_ref` (`gh-readonly-queue/<base>/pr-<n>-<sha>`) |
+| repository, pull request | the event payload: `pull_request.number` (head in this repository, never a fork). A merge group binds no pull request here and never reuses |
 | tested tree | `git rev-parse HEAD^{tree}` here; the source's tree from GitHub's git database (`git/commits/<tested_revision>`), never from the source's word |
 | core_sha | `github.workflow_sha` (Core's tools, workflow and pinned actions are all fixed by it) |
 | matrix id | the runtime step |
@@ -69,9 +75,9 @@ verdict alone, as `Quantum-L9/.github` `receipt_catalog.yaml`
 
 ## What it does not do
 
-- It never reuses across a changed tree: a merge group whose base moved, or a
-  group of more than one pull request, verifies in full (or scoped, under
-  `docs/pr-test-scope.md`, narrowed by R2 below).
+- It never reuses across a changed tree.
+- It never reuses, and R2 never narrows, on a merge group: every merge group
+  verifies in full.
 - It never applies to `push`, `schedule`, dispatch, or the promotion canary's
   legs (their condition names an event that never happens).
 - The receipt of a reusing job is honest: verification `skipped`, so its
@@ -104,22 +110,26 @@ computes two sound selections and runs the smaller:
 | `delta_scope` | `prev_revision..HEAD`, two trees (`pr_test_scope.py --tree-diff`) | a verified passing receipt proves `prev_tree` |
 
 `none` wins, then `scoped` beats `full`, then fewer selected files; a tie
-keeps today's. A merge group queued behind other merges usually re-tests only
-what `main` added; a small pull request behind a large merge keeps its own
-selection. The scope record (`test-scope.json`) carries `rule`,
+keeps today's. This applies to a `pull_request` only: a merge group has no
+reuse decision and no delta, and runs the whole suite. The scope record (`test-scope.json`) carries `rule`,
 `delta_source_run_id`, `delta_action`, `delta_selected_files` and
 `delta_reason`.
 
 Fallbacks, each keeping today's selection: no decision file, an unreadable or
 foreign decision, no delta, a delta naming no full source, a revision not in
 the workspace or without the proven tree, a delta scope error. `shadow`
-reports the delta and changes nothing; `off` and the kill switch never read
-the decision.
+reports the delta and changes nothing. `off`, the kill switch, an unreadable
+policy, a merge group and every event that is never scoped do not open the
+decision file at all (`read_reuse_delta`, F-682-13).
 
 Trust stays one link: a job that ran the delta selection writes
 `l9-receipt-reuse-delta-used.json` to `RUNNER_TEMP`, so its reuse key records
 `reused_from` with `rule: delta_scope` and it is never a source. A job that
-was offered a delta and did not use it stays a source.
+was offered a delta and did not use it stays a source. The marker is first
+written before the final phase, whose recipes can delete or rewrite a file in
+`RUNNER_TEMP`, so `run_v2` writes it again from memory after every phase has
+ended: present with its source when the delta selection ran, removed
+otherwise (`_seal_delta_used`, F-682-14). The key step reads it after that.
 
 Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
 `workflow_sha` and are live on merge, where they only add the `delta` block

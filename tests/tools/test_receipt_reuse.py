@@ -249,7 +249,11 @@ class ReuseDecisionTests(ReuseCase):
             decision["source_receipt_sha256"],
         )
 
-    def test_a_merge_group_reuses_its_pull_requests_run(self) -> None:
+    def test_a_merge_group_never_reuses_its_pull_requests_run(self) -> None:
+        # CI-TEST-SCOPE: the merge queue runs the complete required suite on
+        # every entry. The pull request's own run may have tested a scoped
+        # selection, so its receipt must not skip the group's verification,
+        # and no GitHub read is made for it.
         self.event_path.write_text(
             json.dumps(
                 {
@@ -260,8 +264,11 @@ class ReuseDecisionTests(ReuseCase):
             ),
             encoding="utf-8",
         )
-        decision = self.decide(self.api(), GITHUB_EVENT_NAME="merge_group")
-        self.assertTrue(decision["reused"], decision)
+        api = self.api()
+        decision = self.decide(api, GITHUB_EVENT_NAME="merge_group")
+        self.assertFalse(decision["reused"], decision)
+        self.assertIsNone(decision.get("delta"), decision)
+        self.assertEqual([], api.paths, "no GitHub read for a merge group")
 
     def test_a_changed_tree_is_never_reused(self) -> None:
         # GitHub's git database says the source revision has another tree.
@@ -364,8 +371,8 @@ class ReuseDecisionTests(ReuseCase):
         self.assertFalse(decision["reused"])
         self.assertEqual([], api.paths, "no GitHub read for an unbound job")
 
-    def test_events_other_than_a_pull_request_or_merge_group_never_reuse(self) -> None:
-        for event in ("push", "schedule", "workflow_dispatch"):
+    def test_events_other_than_a_pull_request_never_reuse(self) -> None:
+        for event in ("merge_group", "push", "schedule", "workflow_dispatch"):
             with self.subTest(event=event):
                 decision = self.decide(self.api(), GITHUB_EVENT_NAME=event)
                 self.assertFalse(decision["reused"])

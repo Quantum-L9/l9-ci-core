@@ -2422,6 +2422,25 @@ jobs:
           git -C "${core}" -c protocol.version=2 fetch --depth=1 origin "${CORE_SHA}"
           git -C "${core}" checkout --detach FETCH_HEAD
           test -f "${core}/tools/pr_expense_guard.py"
+          # F-690-3: the judge above is this workflow revision's; the phase is
+          # run by the run-repository-verification revision this file pins,
+          # which reads its own copy of the scope policy. Hand the judge that
+          # copy so it accepts a Core-selected phase only where the running
+          # action selects it. Anything unproven exports nothing, and the
+          # judge then refuses as it always did.
+          pin="$(sed -n 's|^ *uses: Quantum-L9/l9-ci-core/\.github/actions/run-repository-verification@\([0-9a-f]\{40\}\) *$|\1|p' \
+            "${core}/.github/workflows/org-ci.yml" | sort -u)"
+          pinned="${RUNNER_TEMP}/l9-pinned-pr-test-scope.json"
+          rm -f "${pinned}"
+          if [ "${#pin}" -eq 40 ] \
+            && git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${pin}" \
+            && git -C "${core}" show "${pin}:.l9/pr-test-scope.json" > "${pinned}"; then
+            L9_PINNED_SCOPE_POLICY="${pinned}"
+            export L9_PINNED_SCOPE_POLICY
+          else
+            rm -f "${pinned}"
+            echo "::notice::The pinned action's scope policy could not be read; the judge accepts no Core-selected phase"
+          fi
           CORE_GUARD="${core}/tools/pr_expense_guard.py"
           export CORE_GUARD
           python3 -c 'import os, runpy; runpy.run_path(os.environ["CORE_GUARD"], run_name="__main__")'
@@ -2492,8 +2511,11 @@ jobs:
       # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): compute once.
       # A pull request's own earlier run that already verified this exact tree
       # (same Core revision, matrix leg and runner image) and passed is reused,
-      # and repository verification is skipped for this job: a merge-queue
-      # entry whose base did not move, or a re-run on an unchanged tree. Core's
+      # and repository verification is skipped for this job: a re-run on an
+      # unchanged tree. A merge group never reuses: the merge queue runs the
+      # complete required suite on every entry (CI-TEST-SCOPE). The step still
+      # runs there, and tools/receipt_reuse.py (REUSE_EVENTS) answers "never
+      # reused" for it without a GitHub read, so nothing is skipped. Core's
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.

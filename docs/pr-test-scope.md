@@ -263,3 +263,89 @@ This changes one Consequence. In a repository Core has `on`, a test that only
 dynamic reach selects is caught by neither the pull request nor the merge
 group. The nightly full suite (`docs/nightly-full-suite.md`) is the only
 backstop for such a test.
+
+## Amendment 2026-12-18: merge groups run the whole suite, scope defaults on, bytecode off (CI-TEST-SCOPE)
+
+Lane: `docs/campaigns/cg-drain-12-16/lanes/CI-TEST-SCOPE.md`. Founder
+direction, verbatim: "PR runs: only tests mapped to the changed paths … Full
+suite with coverage: only in the merge queue and nightly … every test runs in
+the merge-queue check … PYTHONDONTWRITEBYTECODE=1 for test runs".
+
+**Supersedes** the 2026-12-16 correction. A merge group is no longer scoped.
+
+| Where | What runs |
+|---|---|
+| `pull_request`, repository `on` (now the default) | unchanged: the scoped final phase (or none) |
+| `merge_group`, repository `on` | the scope decision is always `full`, and the scope tool does not run. A make-v2 consumer runs the facade's whole suite (`make test`, with `L9_CORE_TEST_SCOPE=full`, unbudgeted); a make-v1 consumer runs its `test` |
+| `merge_group`, `shadow`, `off`, kill switch | the phase exactly as before |
+
+- **Default mode.** `.l9/pr-test-scope.json` may carry `default_mode` (`off`,
+  `shadow`, `on`), and Core ships `"default_mode": "on"`. An unlisted
+  repository takes it; when the field is absent the default stays `off`. A
+  listed repository's own `mode` is the opt-out, and `kill_switch: true` is
+  still `off` for every repository. The runner (`test_scope_mode`) and the
+  expense judge (`scope_mode`) read it identically. An older reader refuses the
+  new field as an unexpected shape, which is its existing fail-safe: the whole
+  phase runs, and the budget is kept.
+- **Explicit `off` entries.** Six repositories declare `pr_test_budget_seconds`:
+  `.github` (37 s), `l9-constellation-ingest` (60), `l9-constellation-topology`
+  (120), `l9-state` (90), `SplitWisely.ai` (120) and `l9-node-template` (60),
+  per a code search on 2026-12-18. In `on`, a budget stops waiving the phase
+  (CI-LAT-2) and their verdicts would change. They keep their earlier mode, now
+  written explicitly as `off`. `l9-ci-core` and
+  `l9-semantic-compiler-engine` stay `shadow`, because no shadow evidence that
+  they miss no tests has been recorded. A repository moves from `shadow` to `on`
+  only with that evidence.
+- **Expense judge.** On a `pull_request` of a repository Core has `on` with an
+  `l9.repo-execution/v2` contract, a whole-tree pytest selection in the
+  required phase (`pytest`, `pytest tests`, `pytest .`) is Core's candidate
+  set, so it is `BOUNDED`. The finding names the scope. A unittest or Node whole
+  suite, a consumer workflow's own pytest, and the same phase on a push, or in
+  `shadow` or `off`, keep their verdict (`pr_expense_guard.core_scopes_phase`).
+- **The judge needs both readings (F-690-3).** The judge is read at
+  `workflow_sha`; the phase is run by the `run-repository-verification`
+  revision `org-ci.yml` pins, which reads its own copy of the policy. The two
+  disagree from a policy change until the pins advance (AGENTS.md §16). The
+  judge accepts only when its own policy and the pinned action's policy both
+  say `on`. It reads the pinned copy from the path in `L9_PINNED_SCOPE_POLICY`
+  (`pr_expense_guard.pinned_scope_mode`). The judge step in `org-ci.yml`
+  exports it: it reads the one `run-repository-verification` pin from the
+  workflow revision's own `org-ci.yml`, fetches that revision and writes its
+  `.l9/pr-test-scope.json` to `RUNNER_TEMP` before the judge runs. Unset,
+  absent or malformed is no evidence, and the phase is judged as before:
+  refused. While the pinned revision predates `default_mode`, an unlisted
+  repository is `off` there and gets no acceptance; the acceptance starts
+  with the §16 pin advance, so the judge never passes a whole-tree phase
+  that the running action does not scope.
+- **Merge group (F-690-4).** Where the same two readings say `on`, a merge
+  group's whole-tree pytest in the required phase is also `BOUNDED`, and the
+  finding names the merge queue. Core runs the facade's `test` there, not the
+  required phase, so a tree that passed on its pull request is not ejected by
+  the judge in the queue (`pr_expense_guard.core_runs_full_suite`). In
+  `shadow`, `off` or under the kill switch a merge group keeps its verdict.
+- **A malformed mode (F-690-6).** A `default_mode` or a repository `mode` that
+  is not one of the three strings, a list or an object included, is
+  `ScopeUnavailable` in the runner and unreadable (`None`) in the judge. It
+  does not raise.
+- **`test-fast`** (make-v2) is the repository's whole pull-request candidate
+  set, and Core scopes it per pull request. Completeness is proven where `test`
+  runs: the merge queue and the nightly full suite. The released facade text
+  `tools/l9_repo/facades/make-v2.mk` is byte-pinned in every consumer and
+  immutable, so its comment is not reworded. The meaning is recorded in
+  `tools/l9_repo/contract.py`.
+- **Bytecode.** `run-repository-verification` sets `PYTHONDONTWRITEBYTECODE=1`
+  for every consumer phase (`run_v1` and `run_v2`, `apply_consumer_environment`).
+  Core owns the value and replaces a caller's. This removes the
+  `__pycache__` race between parallel pytest workers (Cursor-Governance #2208,
+  run 50336184787).
+
+**Consequence.** In a repository Core has `on`, a test that only dynamic reach
+selects is now caught by the merge queue before merge, and not only by the
+nightly. The `analyze` job limit stays at 45 minutes. The CI-SCOPE-TIMEOUT
+measurement (about 24 to 32 minutes for Cursor-Governance's whole suite) is the
+evidence that the whole suite fits inside it.
+
+**Fleet reach.** Like every change here, this reaches a consumer only when the
+Core action pins in `org-ci.yml` advance past it (AGENTS.md §16). The expense
+judge is read at `workflow_sha`, and its `on` reading already keys the budget
+(R-CL-007).
