@@ -1089,7 +1089,7 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
         env.get("REUSE_MATRIX_ID", "").strip()
         or env.get("RECEIPT_MATRIX_ID", "").strip()
     )
-    return {
+    key = {
         "schema": KEY_SCHEMA,
         "repository": repository,
         "event": event_name,
@@ -1101,6 +1101,31 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
         "matrix_id": matrix_id or None,
         "runner_image": runner_image(env),
         "reused_from": _reused_from(env),
+    }
+    key.update(_nightly_key_fields(env))
+    return key
+
+
+def _nightly_key_fields(env: Mapping[str, str]) -> dict[str, Any]:
+    """NIGHTLY-SKIP-SAFE: a nightly leg's key records its resolved drift (None
+    when any input was unknown, so it is never a source), its class and
+    whether ``force_full`` ran it. Other jobs' keys are unchanged."""
+
+    temp = _runner_temp(env)
+    path = temp / DECISION_FILE if temp else None
+    if path is None or not path.is_file():
+        return {}
+    try:
+        decision = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(decision, dict) or decision.get("rule") != NIGHTLY_RULE:
+        return {}
+    drift = decision.get("drift")
+    return {
+        "drift": drift if isinstance(drift, dict) else None,
+        "leg_class": decision.get("leg_class"),
+        "force_full": decision.get("force_full") is True,
     }
 
 
@@ -1133,6 +1158,223 @@ NIGHTLY_RULE = "nightly_same_tree"
 NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 NIGHTLY_MAX_AGE_DAYS = 7
+
+# NIGHTLY-SKIP-SAFE (AGENTS.md §80, docs/receipt-reuse.md §80): the key above
+# does not change when external data does. Three guards close that gap, and
+# each fails closed, so the leg runs in full whenever one cannot be proven.
+#
+# 1. Only a deterministic test or build leg may reuse. A security, advisory or
+#    scanner leg never does, and neither does a leg of unknown class.
+NIGHTLY_REUSABLE_CLASSES = frozenset({"test", "build"})
+NIGHTLY_SECURITY_CLASSES = frozenset(
+    {
+        "security",
+        "advisory",
+        "scanner",
+        "dependency-audit",
+        "codeql",
+        "secret-scan",
+        "sbom",
+    }
+)
+#: A matrix id naming a scanner is a security leg whatever class it declares.
+NIGHTLY_SECURITY_MATRIX = re.compile(
+    r"(?:^|[-_.])(?:security|advisory|audit|scan|scanner|codeql|semgrep|"
+    r"gitleaks|ggshield|secret|secrets|sbom|osv|trivy|grype|dependency-review)"
+    r"(?:$|[-_.])"
+)
+#: Tools whose result depends on an advisory or rule database that a consumer
+#: tree cannot pin. A consumer whose make surface runs one is, for this leg, a
+#: security leg: its suite's verdict moves with that database.
+NIGHTLY_SCANNER_TOOLS = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:pip-audit|safety (?:check|scan)|osv-scanner|gitleaks|ggshield|"
+    r"trufflehog|detect-secrets|trivy|grype|syft|cyclonedx-py|cyclonedx-npm|"
+    r"codeql|semgrep|snyk|cargo-audit|cargo audit|govulncheck|bundler-audit|"
+    r"npm audit|yarn audit|pnpm audit|dependency-check)(?![A-Za-z0-9_-])"
+)
+#: The consumer files that name what its suite runs (tracked, at the tested
+#: revision; nothing in them is executed here).
+NIGHTLY_SURFACE_NAMES = frozenset(
+    {
+        "Makefile",
+        "GNUmakefile",
+        "makefile",
+        ".pre-commit-config.yaml",
+        "pyproject.toml",
+        "tox.ini",
+        "noxfile.py",
+        "package.json",
+    }
+)
+NIGHTLY_SURFACE_SUFFIXES = (".mk",)
+NIGHTLY_SURFACE_MAX_BYTES = 1024 * 1024
+# 2. Drift: the key gains every external input the leg reads, resolved. A
+#    floating reference the verification action reads (run.py REGISTRY_URL and
+#    REGISTRY_REF: the registry snapshot) is resolved to a commit here.
+#    Workflow-declared inputs (``REUSE_DRIFT_INPUTS``) name tool or image
+#    digests and advisory database versions. Unknown means no skip.
+NIGHTLY_FLOATING_REFS = (("Quantum-L9/.github", "heads/main"),)
+DRIFT_NAME = re.compile(r"^(tool|image|advisory-db|ref):[A-Za-z0-9._/@:+-]{1,200}$")
+DRIFT_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+DRIFT_VERSION = re.compile(r"^[A-Za-z0-9._:+-]{1,100}$")
+#: A consumer dependency manifest at the tree root and the lockfiles any one
+#: of which pins its resolution. A manifest without one resolves afresh on
+#: every run, so the leg's dependency drift is unknown.
+NIGHTLY_LOCKS = {
+    "pyproject.toml": ("uv.lock", "poetry.lock", "pdm.lock"),
+    "Pipfile": ("Pipfile.lock",),
+    "package.json": (
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lockb",
+    ),
+    "Cargo.toml": ("Cargo.lock",),
+    "go.mod": ("go.sum",),
+    "Gemfile": ("Gemfile.lock",),
+    "composer.json": ("composer.lock",),
+}
+NIGHTLY_REQUIREMENTS = re.compile(r"^requirements[A-Za-z0-9._-]*\.txt$")
+# 3. ``force_full`` (workflow_dispatch input) disables every skip for the run.
+FORCE_FULL_OFF = frozenset({"", "false"})
+
+
+def _git_text(workspace: Path, *args: str) -> str | None:
+    """A bounded git read in ``workspace`` as text, or None."""
+
+    try:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=workspace,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0 or len(completed.stdout) > NIGHTLY_SURFACE_MAX_BYTES:
+        return None
+    return completed.stdout.decode("utf-8", "replace")
+
+
+def force_full(env: Mapping[str, str]) -> bool:
+    """True unless ``REUSE_FORCE_FULL`` is empty or ``false``: any other value
+    asks for a full run, so a malformed one never permits a skip."""
+
+    return env.get("REUSE_FORCE_FULL", "").strip().lower() not in FORCE_FULL_OFF
+
+
+def leg_class_refusal(env: Mapping[str, str]) -> str | None:
+    """Why this leg's class forbids reuse, or None for a test or build leg."""
+
+    leg_class = env.get("REUSE_LEG_CLASS", "").strip().lower()
+    matrix_id = env.get("REUSE_MATRIX_ID", "").strip().lower()
+    if leg_class in NIGHTLY_SECURITY_CLASSES:
+        return f"a {leg_class} leg never skips"
+    if matrix_id and NIGHTLY_SECURITY_MATRIX.search(matrix_id):
+        return f"matrix leg {matrix_id} is a security leg; it never skips"
+    if leg_class not in NIGHTLY_REUSABLE_CLASSES:
+        return f"leg class {leg_class or '(none)'} is not test or build"
+    return None
+
+
+def _requirements_locked(text: str) -> bool:
+    """Every requirement entry is pinned with ``==`` and carries a hash."""
+
+    entries: list[str] = []
+    current = ""
+    for raw in text.splitlines():
+        line = raw.split(" #", 1)[0].strip()
+        if line.endswith("\\"):
+            current += line[:-1] + " "
+            continue
+        current += line
+        if current.strip():
+            entries.append(current.strip())
+        current = ""
+    if current.strip():
+        entries.append(current.strip())
+    requirements = [e for e in entries if not e.startswith(("#", "-"))]
+    return all("==" in e and "--hash=" in e for e in requirements)
+
+
+def nightly_drift(
+    env: Mapping[str, str], workspace: Path, api: Api | None
+) -> tuple[dict[str, Any], list[str]]:
+    """The leg's external inputs, resolved, and each one that is unknown.
+
+    Never raises. An unknown input is named in the second value; the caller
+    then refuses to skip."""
+
+    unknown: list[str] = []
+    inputs: dict[str, str] = {}
+    declared = env.get("REUSE_DRIFT_INPUTS", "").strip()
+    try:
+        parsed = json.loads(declared) if declared else None
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        unknown.append("REUSE_DRIFT_INPUTS is not a JSON object")
+        parsed = {}
+    for name, value in sorted(parsed.items()):
+        kind = DRIFT_NAME.match(name) if isinstance(name, str) else None
+        if kind is None or not isinstance(value, str):
+            unknown.append(f"drift input {name!r} is not a named kind with a value")
+            continue
+        valid = {
+            "tool": DRIFT_DIGEST,
+            "image": DRIFT_DIGEST,
+            "ref": SHA,
+        }.get(kind.group(1), DRIFT_VERSION)
+        if value.strip().lower() in {"", "unknown", "latest"} or not valid.match(value):
+            unknown.append(f"drift input {name} is unknown ({value!r})")
+            continue
+        inputs[name] = value
+    for repository, ref in NIGHTLY_FLOATING_REFS:
+        name = f"ref:{repository}@refs/{ref}"
+        sha = None
+        if api is not None:
+            try:
+                answer = api.json(f"repos/{repository}/git/ref/{ref}")
+                obj = answer.get("object") if isinstance(answer, dict) else None
+                sha = obj.get("sha") if isinstance(obj, dict) else None
+            except (ReuseRefused, ValueError):
+                sha = None
+        if isinstance(sha, str) and SHA.match(sha):
+            inputs[name] = sha
+        else:
+            unknown.append(f"floating reference {name} did not resolve")
+    listing = _git_text(workspace, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    if listing is None:
+        unknown.append("the consumer tree could not be listed")
+        return {"inputs": inputs}, unknown
+    paths = [p for p in listing.split("\0") if p]
+    root = {p for p in paths if "/" not in p}
+    for manifest, locks in sorted(NIGHTLY_LOCKS.items()):
+        if manifest in root and not root.intersection(locks):
+            unknown.append(f"{manifest} has no lockfile; dependencies resolve afresh")
+    for name in sorted(p for p in root if NIGHTLY_REQUIREMENTS.match(p)):
+        text = _git_text(workspace, "show", f"HEAD:{name}")
+        if text is None or not _requirements_locked(text):
+            unknown.append(f"{name} is not fully pinned with hashes")
+    for path in sorted(paths):
+        base = path.rsplit("/", 1)[-1]
+        if base not in NIGHTLY_SURFACE_NAMES and not base.endswith(
+            NIGHTLY_SURFACE_SUFFIXES
+        ):
+            continue
+        text = _git_text(workspace, "show", f"HEAD:{path}")
+        if text is None:
+            unknown.append(f"{path} could not be read")
+            continue
+        found = NIGHTLY_SCANNER_TOOLS.search(text)
+        if found:
+            unknown.append(
+                f"{path} runs {found.group(0)}, whose advisory data is not in the key"
+            )
+    inputs["dependencies"] = "locked"
+    return {"inputs": inputs}, unknown
 
 
 def _timestamp(value: Any) -> datetime.datetime | None:
@@ -1171,6 +1413,12 @@ def decide_nightly(
         "source_receipt_sha256": None,
         "refused": [],
         "delta": None,
+        # NIGHTLY-SKIP-SAFE: recorded on every nightly decision, and copied
+        # into the leg's reuse key beside its receipt (build_key).
+        "force_full": force_full(env),
+        "leg_class": env.get("REUSE_LEG_CLASS", "").strip().lower() or None,
+        "drift": None,
+        "drift_unknown": [],
     }
     core = env.get("GITHUB_REPOSITORY", "").strip()
     consumer = env.get("RECEIPT_REPOSITORY", "").strip()
@@ -1207,9 +1455,27 @@ def decide_nightly(
         "core_sha": core_sha,
         "matrix_id": matrix_id,
         "runner_image": image,
+        "drift": None,
     }
+    # Drift is resolved even when this leg cannot skip, so a full run's key
+    # carries it and a later run can compare against it.
+    drift, unknown = nightly_drift(env, workspace, api)
+    decision["drift_unknown"] = unknown
+    if not unknown:
+        decision["drift"] = drift
+        decision["key"]["drift"] = drift
+    if decision["force_full"]:
+        decision["reason"] = "force_full: every skip is disabled for this run"
+        return decision
+    refusal = leg_class_refusal(env)
+    if refusal:
+        decision["reason"] = refusal
+        return decision
     if api is None:
         decision["reason"] = "no GitHub token for this step"
+        return decision
+    if unknown:
+        decision["reason"] = "external drift is unknown: " + "; ".join(unknown)
         return decision
     now = now or datetime.datetime.now(datetime.timezone.utc)
     oldest = now - datetime.timedelta(days=NIGHTLY_MAX_AGE_DAYS)
@@ -1273,6 +1539,8 @@ def _nightly_source(
 ) -> str:
     """The leg receipt's sha256 when ``run`` proves this exact leg, else raise."""
 
+    if not isinstance(key.get("drift"), dict):
+        raise ReuseRefused("this leg's external drift is unknown")
     archive, receipt_bytes, receipt = _receipt_archive(
         api, core, run, str(key["matrix_id"])
     )
@@ -1299,6 +1567,9 @@ def _nightly_source(
             "tree": key["tree"],
             "matrix_id": key["matrix_id"],
             "runner_image": key["runner_image"],
+            # NIGHTLY-SKIP-SAFE: every external input, resolved, is equal; a
+            # source key with no drift (older, or unknown) never matches.
+            "drift": key["drift"],
         },
         "reuse key",
     )

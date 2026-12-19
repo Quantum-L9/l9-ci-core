@@ -888,11 +888,15 @@ CORE_REPO = "Quantum-L9/l9-ci-core"
 NIGHTLY_MATRIX = "nightly-full-suite-quantum-l9-consumer"
 NIGHTLY_RUN = 6000
 NIGHTLY_CORE_TREE = "7" * 40
+REGISTRY_SHA = "e" * 40
+REGISTRY_INPUT = "ref:Quantum-L9/.github@refs/heads/main"
+REGISTRY_PATH = "repos/Quantum-L9/.github/git/ref/heads/main"
+#: The drift of the fixture consumer: no dependency manifest, no scanner.
+NIGHTLY_DRIFT = {"inputs": {REGISTRY_INPUT: REGISTRY_SHA, "dependencies": "locked"}}
 
 
-class NightlyTests(ReuseCase):
-    """Step 2 (AGENTS.md §80): a nightly leg reuses a recent nightly pass of
-    the same consumer revision on the same Core tree; never a reused leg."""
+class NightlyCase(ReuseCase):
+    """Fixtures for a nightly-full-suite leg (AGENTS.md §80)."""
 
     NOW = reuse.datetime.datetime(
         2026, 12, 18, 6, 0, tzinfo=reuse.datetime.timezone.utc
@@ -905,6 +909,9 @@ class NightlyTests(ReuseCase):
             RECEIPT_REPOSITORY=REPO,
             RECEIPT_REVISION=self.revision,
             REUSE_MATRIX_ID=NIGHTLY_MATRIX,
+            REUSE_LEG_CLASS="test",
+            REUSE_DRIFT_INPUTS="{}",
+            REUSE_FORCE_FULL="false",
         )
         env.update(overrides)
         return env
@@ -915,8 +922,10 @@ class NightlyTests(ReuseCase):
         )
 
     def nkey(self, **overrides: Any) -> dict[str, Any]:
+        fields: dict[str, Any] = {"drift": NIGHTLY_DRIFT}
+        fields.update(overrides)
         return self.key(
-            event="schedule", pull_request=None, matrix_id=NIGHTLY_MATRIX, **overrides
+            event="schedule", pull_request=None, matrix_id=NIGHTLY_MATRIX, **fields
         )
 
     def napi(
@@ -925,6 +934,7 @@ class NightlyTests(ReuseCase):
         archive: bytes | None = None,
         run: dict[str, Any] | None = None,
         source_core_tree: str = NIGHTLY_CORE_TREE,
+        registry_sha: str | None = REGISTRY_SHA,
     ) -> FakeApi:
         entry = {
             "id": NIGHTLY_RUN,
@@ -934,8 +944,12 @@ class NightlyTests(ReuseCase):
             "created_at": "2026-12-17T06:00:00Z",
         }
         entry.update(run or {})
+        registry = (
+            {REGISTRY_PATH: {"object": {"sha": registry_sha}}} if registry_sha else {}
+        )
         return FakeApi(
             {
+                **registry,
                 f"repos/{CORE_REPO}/git/commits/{CORE}": {
                     "tree": {"sha": NIGHTLY_CORE_TREE}
                 },
@@ -966,6 +980,11 @@ class NightlyTests(ReuseCase):
         return reuse.decide_nightly(
             self.nenv(**env), self.workspace, api, lambda: _validate_ok, now=self.NOW
         )
+
+
+class NightlyTests(NightlyCase):
+    """Step 2 (AGENTS.md §80): a nightly leg reuses a recent nightly pass of
+    the same consumer revision on the same Core tree; never a reused leg."""
 
     def test_a_recent_pass_of_the_same_leg_is_reused(self) -> None:
         decision = self.decide_nightly(self.napi())
@@ -1052,6 +1071,251 @@ class NightlyTests(ReuseCase):
                 "rule": "nightly_same_tree",
             },
         )
+
+
+class NightlySkipSafeTests(NightlyCase):
+    """NIGHTLY-SKIP-SAFE (AGENTS.md §81, docs/receipt-reuse.md §80): a security
+    leg never skips, unknown or changed drift runs the leg, and force_full
+    disables every skip. Each case below would reuse but for its one guard."""
+
+    def commit(self, files: dict[str, str]) -> None:
+        for name, text in files.items():
+            path = self.workspace / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _git(self.workspace, "add", *files)
+        _git(self.workspace, "commit", "-q", "-m", "files")
+        self.revision = _git(self.workspace, "rev-parse", "HEAD")
+        self.tree = _git(self.workspace, "rev-parse", "HEAD^{tree}")
+
+    def test_the_baseline_still_reuses(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(decision["drift"], NIGHTLY_DRIFT)
+        self.assertEqual(decision["key"]["drift"], NIGHTLY_DRIFT)
+        self.assertFalse(decision["force_full"])
+        self.assertEqual(decision["leg_class"], "test")
+
+    def test_a_build_leg_may_reuse(self) -> None:
+        self.assertTrue(
+            self.decide_nightly(self.napi(), REUSE_LEG_CLASS="build")["reused"]
+        )
+
+    def test_a_security_leg_never_skips(self) -> None:
+        for leg_class in sorted(reuse.NIGHTLY_SECURITY_CLASSES):
+            with self.subTest(leg_class=leg_class):
+                api = self.napi()
+                decision = self.decide_nightly(api, REUSE_LEG_CLASS=leg_class)
+                self.assertFalse(decision["reused"], decision)
+                self.assertEqual(decision["reason"], f"a {leg_class} leg never skips")
+                # Refused before any earlier run is read.
+                self.assertNotIn(
+                    f"repos/{CORE_REPO}/actions/workflows/nightly-full-suite.yml/runs"
+                    "?status=completed&per_page=100",
+                    api.paths,
+                )
+
+    def test_a_scanner_matrix_id_never_skips_whatever_its_class(self) -> None:
+        for matrix_id in (
+            "nightly-codeql-quantum-l9-consumer",
+            "nightly-pip-audit",
+            "nightly-gitleaks",
+            "nightly-sbom",
+            "org-semgrep",
+        ):
+            with self.subTest(matrix_id=matrix_id):
+                decision = self.decide_nightly(self.napi(), REUSE_MATRIX_ID=matrix_id)
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("security leg", decision["reason"])
+
+    def test_an_unknown_or_missing_class_never_skips(self) -> None:
+        for leg_class in ("", "lint", "unknown"):
+            with self.subTest(leg_class=leg_class):
+                decision = self.decide_nightly(self.napi(), REUSE_LEG_CLASS=leg_class)
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("is not test or build", decision["reason"])
+
+    def test_a_suite_that_runs_a_scanner_never_skips(self) -> None:
+        for name, text in (
+            ("Makefile", "check:\n\tpip-audit --strict\n"),
+            ("ops/make/security.mk", "scan:\n\tgitleaks detect\n"),
+            (".pre-commit-config.yaml", "repos:\n  - id: osv-scanner\n"),
+            ("package.json", '{"scripts": {"check": "npm audit"}}\n'),
+        ):
+            with self.subTest(name=name):
+                self.commit({name: text})
+                if name == "package.json":
+                    self.commit({"package-lock.json": "{}\n"})
+                archive = self.archive(self.nreceipt(), self.nkey(tree=self.tree))
+                decision = self.decide_nightly(self.napi(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn(f"{name} runs ", decision["reason"])
+                self.assertIsNone(decision["drift"])
+
+    def test_an_unknown_drift_input_prevents_the_skip(self) -> None:
+        cases: dict[str, tuple[dict[str, str], FakeApi]] = {
+            "unresolved floating reference": ({}, self.napi(registry_sha=None)),
+            "malformed reference answer": ({}, self.napi(registry_sha="main")),
+            "no declared inputs": ({"REUSE_DRIFT_INPUTS": ""}, self.napi()),
+            "inputs not JSON": ({"REUSE_DRIFT_INPUTS": "{"}, self.napi()),
+            "inputs not an object": ({"REUSE_DRIFT_INPUTS": "[]"}, self.napi()),
+            "unknown scanner digest": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"tool:semgrep": "unknown"})},
+                self.napi(),
+            ),
+            "latest image": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"image:scanner": "latest"})},
+                self.napi(),
+            ),
+            "empty advisory version": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"advisory-db:osv": ""})},
+                self.napi(),
+            ),
+            "unnamed kind": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"semgrep": "sha256:" + "a" * 64})},
+                self.napi(),
+            ),
+        }
+        for name, (env, api) in cases.items():
+            with self.subTest(name):
+                decision = self.decide_nightly(api, **env)
+                self.assertFalse(decision["reused"], decision)
+                self.assertTrue(
+                    decision["reason"].startswith("external drift is unknown"),
+                    decision["reason"],
+                )
+                self.assertIsNone(decision["drift"])
+                self.assertTrue(decision["drift_unknown"])
+
+    def test_unlocked_dependencies_prevent_the_skip(self) -> None:
+        for files in (
+            {"pyproject.toml": "[project]\nname='x'\n"},
+            {"package.json": "{}\n"},
+            {"requirements.txt": "requests>=2\n"},
+            {"requirements-dev.txt": "requests==2.32.3\n"},
+        ):
+            with self.subTest(files=sorted(files)):
+                self.commit(files)
+                archive = self.archive(self.nreceipt(), self.nkey(tree=self.tree))
+                decision = self.decide_nightly(self.napi(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("external drift is unknown", decision["reason"])
+
+    def test_locked_dependencies_still_reuse(self) -> None:
+        self.commit(
+            {
+                "pyproject.toml": "[project]\nname='x'\n",
+                "uv.lock": "version = 1\n",
+                "requirements.txt": (
+                    "requests==2.32.3 \\\n    --hash=sha256:" + "a" * 64 + "\n"
+                ),
+            }
+        )
+        archive = self.archive(self.nreceipt(), self.nkey(tree=self.tree))
+        decision = self.decide_nightly(self.napi(archive=archive))
+        self.assertTrue(decision["reused"], decision)
+
+    def test_a_changed_scanner_digest_prevents_the_skip(self) -> None:
+        declared = {"tool:semgrep": "sha256:" + "a" * 64}
+        drift = {"inputs": {**NIGHTLY_DRIFT["inputs"], **declared}}
+        archive = self.archive(self.nreceipt(), self.nkey(drift=drift))
+        same = self.decide_nightly(
+            self.napi(archive=archive), REUSE_DRIFT_INPUTS=json.dumps(declared)
+        )
+        self.assertTrue(same["reused"], same)
+        changed = self.decide_nightly(
+            self.napi(archive=archive),
+            REUSE_DRIFT_INPUTS=json.dumps({"tool:semgrep": "sha256:" + "b" * 64}),
+        )
+        self.assertFalse(changed["reused"], changed)
+        self.assertIn("drift", changed["refused"][0]["reason"])
+
+    def test_a_changed_advisory_version_or_floating_reference_prevents_the_skip(
+        self,
+    ) -> None:
+        declared = {"advisory-db:osv": "2026-12-17"}
+        drift = {"inputs": {**NIGHTLY_DRIFT["inputs"], **declared}}
+        archive = self.archive(self.nreceipt(), self.nkey(drift=drift))
+        moved_db = self.decide_nightly(
+            self.napi(archive=archive),
+            REUSE_DRIFT_INPUTS=json.dumps({"advisory-db:osv": "2026-12-18"}),
+        )
+        self.assertFalse(moved_db["reused"], moved_db)
+        moved_ref = self.decide_nightly(
+            self.napi(registry_sha="f" * 40),
+        )
+        self.assertFalse(moved_ref["reused"], moved_ref)
+
+    def test_a_source_key_without_drift_never_matches(self) -> None:
+        for drift in (None, {}, {"inputs": {}}):
+            with self.subTest(drift=drift):
+                archive = self.archive(self.nreceipt(), self.nkey(drift=drift))
+                decision = self.decide_nightly(self.napi(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+        legacy = self.nkey()
+        del legacy["drift"]
+        decision = self.decide_nightly(
+            self.napi(archive=self.archive(self.nreceipt(), legacy))
+        )
+        self.assertFalse(decision["reused"], decision)
+
+    def test_force_full_disables_every_skip(self) -> None:
+        for value in ("true", "TRUE", "1", "yes"):
+            with self.subTest(value=value):
+                api = self.napi()
+                decision = self.decide_nightly(api, REUSE_FORCE_FULL=value)
+                self.assertFalse(decision["reused"], decision)
+                self.assertTrue(decision["force_full"])
+                self.assertEqual(
+                    decision["reason"],
+                    "force_full: every skip is disabled for this run",
+                )
+        for value in ("", "false", "False"):
+            with self.subTest(value=value):
+                self.assertTrue(
+                    self.decide_nightly(self.napi(), REUSE_FORCE_FULL=value)["reused"]
+                )
+
+    def test_the_key_beside_the_receipt_records_force_full_and_drift(self) -> None:
+        forced = self.decide_nightly(self.napi(), REUSE_FORCE_FULL="true")
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(forced))
+        key = reuse.build_key(self.nenv(RECEIPT_WORKSPACE=str(self.workspace)))
+        self.assertIs(key["force_full"], True)
+        self.assertEqual(key["leg_class"], "test")
+        # A forced full run is a valid later source: its drift is resolved.
+        self.assertEqual(key["drift"], NIGHTLY_DRIFT)
+        self.assertIsNone(key["reused_from"])
+
+    def test_an_unknown_drift_key_is_never_a_source(self) -> None:
+        unknown = self.decide_nightly(self.napi(registry_sha=None))
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(unknown))
+        key = reuse.build_key(self.nenv(RECEIPT_WORKSPACE=str(self.workspace)))
+        self.assertIsNone(key["drift"])
+
+    def test_an_org_ci_key_is_unchanged(self) -> None:
+        key = reuse.build_key(self.env(RECEIPT_WORKSPACE=str(self.workspace)))
+        for field in ("drift", "force_full", "leg_class"):
+            self.assertNotIn(field, key)
+
+    def test_the_floating_reference_is_the_registry_snapshot(self) -> None:
+        run = _load_run_py()
+        repository = run.REGISTRY_URL.removeprefix("https://github.com/").removesuffix(
+            ".git"
+        )
+        self.assertIn(
+            (repository, run.REGISTRY_REF.removeprefix("refs/")),
+            reuse.NIGHTLY_FLOATING_REFS,
+        )
+
+
+def _load_run_py() -> Any:
+    path = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
+    spec = importlib.util.spec_from_file_location("l9_run_for_skip_safe", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 class CommandTests(ReuseCase):
