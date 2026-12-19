@@ -60,6 +60,24 @@ WITHHELD = (
     (EIE, "ceg-acceptance", CEG, ".github/workflows/accept-eie-ceg.yml"),
     (GATE, "ceg-acceptance", CEG, ".github/workflows/accept-gate-seam.yml"),
 )
+# CI-MESH (campaign cg-drain-12-16): the two callers of the resolver's feedback
+# workflow, admitted beside the mesh (consumer, file, job, producer, workflow).
+RESOLVER_EDGES = (
+    (
+        "Quantum-L9/l9-ci-debt-intelligence",
+        ".github/workflows/resolver-feedback-listener.yml",
+        "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
+    (
+        "Quantum-L9/l9-ci-core",
+        ".github/workflows/core-nightly-feedback.yml",
+        "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
+)
 #: The same two calls attributed to EIE, which holds same-named workflows today.
 #: Edge 6 so attributed would be a second call of EIE accept-gate-seam.yml in Gate's
 #: release (blocking edge 5), and edge 1 would make EIE its own producer.
@@ -137,7 +155,14 @@ def workspace(test: unittest.TestCase, text: str, file: str = RELEASE) -> pathli
 
 
 class MeshAdmissionTests(unittest.TestCase):
-    def test_cores_policy_lists_exactly_meta_and_the_four_mesh_edges(self) -> None:
+    def test_cores_policy_lists_exactly_meta_the_four_mesh_and_two_resolver_edges(
+        self,
+    ) -> None:
+        """Meta, the four admitted mesh edges and CI-MESH's two resolver edges:
+        seven, nothing else. Edges 1 and 6 stay withheld (WITHHELD).
+
+        The resolver edges are held in detail by test_workflow_ref_resolver.py.
+        """
         policy = yaml.safe_load(
             (ROOT / ".l9" / "binding-defaults.yaml").read_text(encoding="utf-8")
         )
@@ -145,9 +170,15 @@ class MeshAdmissionTests(unittest.TestCase):
             (e["consumer"], e["file"], e["job"], e["producer"], e["workflow"])
             for e in policy["workflow_refs"]
         }
-        expected = {META} | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
+        expected = (
+            {META}
+            | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
+            | set(RESOLVER_EDGES)
+        )
         self.assertEqual(expected, listed)
-        self.assertEqual(5, len(policy["workflow_refs"]))
+        self.assertEqual(7, len(policy["workflow_refs"]))
+        for consumer, job, producer, workflow in WITHHELD:
+            self.assertNotIn((consumer, file_of(job), job, producer, workflow), listed)
 
     def test_each_mesh_edge_is_admitted(self) -> None:
         for consumer, job, producer, workflow in MESH:

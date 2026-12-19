@@ -340,14 +340,80 @@ class DirectDeliveryTests(Fixture):
         self.assertEqual(1, self.api.patches)
         self.assertEqual([self.origin_main()], moved)
 
-    def test_a_refusal_that_leaves_main_alone_blocks_with_githubs_words(self) -> None:
+    def refuse(self) -> None:
+        """Main is protected: every direct commit is refused, main stays put."""
         self.api.refuse_with = '{"message":"Repository rule violations found"}'
+
+    def declare(self, **policy: object) -> None:
+        self.write(
+            ".l9/bindings.yaml",
+            yaml.safe_dump(
+                {
+                    "schema": "l9.bindings/v1",
+                    "consumer": CONSUMER,
+                    "bindings": [{**BINDING, "proof": RELEASE, "policy": policy}],
+                },
+                sort_keys=False,
+            ),
+        )
+        self.commit("chore: declare the policy")
+        self.bindings = model.load(self.work)
+        assert self.bindings is not None
+
+    def test_a_protected_main_gets_the_same_change_as_a_proposal(self) -> None:
+        # F-686-1: a ruleset with no bypass refuses the direct commit. The
+        # engine opens the guarded proposal instead; main is never touched.
+        self.refuse()
+        self.pull.side_effect = None
+        self.pull.return_value = {"number": 41, "html_url": "https://example/41"}
+        before = self.origin_main()
+        [verdict] = self.converge()
+        self.assertEqual(converge.PROPOSED, verdict.state, verdict.detail)
+        self.assertEqual(1, self.api.patches, "one direct attempt, never forced")
+        self.assertEqual(before, self.origin_main())
+        self.pull.assert_called_once()
+        repository, _token, branch, base, title, _body = self.pull.call_args.args
+        self.assertEqual(CONSUMER, repository)
+        self.assertEqual("main", base)
+        self.assertEqual(f"l9/binding/topology-acceptance/{NEW}", branch)
+        self.assertNotIn("[skip ci]", title)
+        # The proposal branch holds exactly the confined change, on main.
+        tip = git(self.origin, "rev-parse", f"refs/heads/{branch}")
+        self.assertEqual(before, git(self.origin, "rev-parse", f"{tip}^"))
+        self.assertEqual(RELEASE, git(self.origin, "diff", "--name-only", before, tip))
+        self.assertEqual(
+            release(NEW), git(self.origin, "show", f"{tip}:{RELEASE}") + "\n"
+        )
+        self.assertNotIn("[skip ci]", git(self.origin, "log", "-1", "--format=%s", tip))
+
+    def test_a_protected_main_without_auto_pr_blocks_with_githubs_words(self) -> None:
+        self.declare(auto_pr=False, requires_proof=True)
+        self.refuse()
         before = self.origin_main()
         [verdict] = self.converge()
         self.assertEqual(converge.BLOCKED, verdict.state)
         self.assertIn("Repository rule violations found", verdict.detail)
+        self.assertIn("auto_pr: false", verdict.detail)
         self.assertEqual(1, self.api.patches)
         self.assertEqual(before, self.origin_main())
+        self.assertEqual({"refs/heads/main"}, self.origin_branches())
+        self.pull.assert_not_called()
+
+    def test_a_foreign_branch_blocks_the_fallback_and_is_not_overwritten(self) -> None:
+        self.refuse()
+        branch = f"l9/binding/topology-acceptance/{NEW}"
+        other = self.base / "foreign"
+        git(self.base, "clone", "--quiet", str(self.origin), str(other))
+        (other / "foreign.txt").write_text("not the engine's\n", encoding="utf-8")
+        git(other, "add", "--all")
+        git(other, "commit", "--quiet", "-m", "chore: someone's work")
+        git(other, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
+        foreign = git(self.origin, "rev-parse", f"refs/heads/{branch}")
+        [verdict] = self.converge()
+        self.assertEqual(converge.BLOCKED, verdict.state, verdict.detail)
+        self.assertIn("a commit the engine did not make", verdict.detail)
+        self.assertEqual(foreign, git(self.origin, "rev-parse", f"refs/heads/{branch}"))
+        self.pull.assert_not_called()
 
     def test_a_backward_move_is_refused_before_anything_is_written(self) -> None:
         self.forward.side_effect = workflow_ref.WorkflowRefError(
