@@ -60,8 +60,11 @@ scoped (PR-TEST-SCOPE, ``docs/pr-test-scope.md``): for a repository Core's
 test files the change can affect and the phase runs with ``PYTEST_ADDOPTS``
 naming an argsfile that deselects the rest and turns coverage off, or is
 skipped when no test file is affected (``scope: no affected tests``).
-``shadow`` only reports what ``on`` would do. Every other event, an unlisted
-repository, and any error run the phase exactly as before.
+``shadow`` only reports what ``on`` would do. An unlisted repository takes the
+policy's ``default_mode``. A merge group is never scoped: in an ``on``
+repository it runs the facade's whole suite (CI-TEST-SCOPE). Every other event
+and any error run the phase exactly as before. Every consumer phase runs with
+``PYTHONDONTWRITEBYTECODE=1``.
 
 Every run records typed outputs: ``present``, ``status`` (``pass``,
 ``not_applicable``, or ``fail``), ``contract-mode``, ``contract-version``
@@ -631,9 +634,27 @@ def apply_event_context(
     return event
 
 
+#: CI-TEST-SCOPE (docs/pr-test-scope.md, amendment 2026-12-18): every consumer
+#: phase runs with Python's bytecode cache off. A test run that imports a module
+#: must not write ``__pycache__`` into the workspace: a parallel pytest worker
+#: (``-n auto``) can then find a cache another worker is still writing
+#: (Cursor-Governance #2208, ``tests/skills/l9_pr_audit/test_self_test.py``
+#: against ``skills/l9-pr-audit/scripts/__pycache__``). Core owns the value:
+#: it replaces whatever the caller set, for every phase of every facade.
+BYTECODE_ENV = "PYTHONDONTWRITEBYTECODE"
+BYTECODE_OFF = "1"
+
+
+def apply_consumer_environment(environ: MutableMapping[str, str]) -> None:
+    """The environment every consumer phase inherits, set before the first one."""
+
+    environ[BYTECODE_ENV] = BYTECODE_OFF
+
+
 def run_v1(workspace: Path) -> None:
     """Delegate a V1 contract to the unchanged Core repository runtime."""
 
+    apply_consumer_environment(os.environ)
     workflow = RepositoryWorkflow(workspace)
 
     # Setup is preparatory. The three authoritative verification phases remain
@@ -999,17 +1020,25 @@ def budgeted_phase(facade: str, event_name: str) -> str | None:
     return phase
 
 
-# PR-TEST-SCOPE (docs/pr-test-scope.md): on a pull_request or merge_group, the
-# final test phase runs the consumer's pytest on the test files the change can
-# affect, without coverage, through PYTEST_ADDOPTS. A merge group's change is its
-# own range, merge_group.base_sha..HEAD (CI-LAT-2). Core decides per repository
-# in .l9/pr-test-scope.json (off | shadow | on; unlisted is off). Every error is
-# the whole phase, unchanged.
+# PR-TEST-SCOPE (docs/pr-test-scope.md): on a pull_request the final test phase
+# runs the consumer's pytest on the test files the change can affect, without
+# coverage, through PYTEST_ADDOPTS. A merge group is never scoped (CI-TEST-SCOPE,
+# 2026-12-18): it runs the whole suite, so every test runs before merge. Core
+# decides per repository in .l9/pr-test-scope.json (off | shadow | on; an
+# unlisted repository takes the policy's default_mode, "off" when absent). Every
+# error is the whole phase, unchanged.
 TEST_SCOPE_POLICY = CORE_ROOT / ".l9" / "pr-test-scope.json"
 TEST_SCOPE_TOOL = CORE_TOOLS / "pr_test_scope.py"
 TEST_SCOPE_SCHEMA = "l9.pr-test-scope/v1"
 TEST_SCOPE_MODES = frozenset({"off", "shadow", "on"})
+#: The events whose final test phase Core considers for a scope decision. A
+#: merge group is one of them only so that its decision is recorded (always
+#: ``full``, :data:`FULL_SUITE_EVENTS`) and the whole-suite fail-safe applies.
 TEST_SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
+#: Events whose scope decision is always ``full``, whatever the change: the
+#: merge queue proves completeness (CI-TEST-SCOPE). In a repository Core has
+#: ``on`` the phase is then the facade's whole suite (:func:`full_suite_argv`).
+FULL_SUITE_EVENTS = frozenset({"merge_group"})
 TEST_SCOPE_TIMEOUT_SECONDS = 180
 TEST_SCOPE_ENV = "PYTEST_ADDOPTS"
 #: Core's test-scope signal (docs/core-test-scope.md). Set to
@@ -1364,39 +1393,66 @@ def run_reported_test_phase(
 def test_scope_mode(repository: str, path: Path | None = None) -> str:
     """``off``, ``shadow`` or ``on`` for ``repository`` from Core's policy.
 
-    An unreadable or malformed policy raises :class:`ScopeUnavailable`; the
-    caller treats that as the whole phase.
+    A listed repository takes its own ``mode``. Any other takes the policy's
+    ``default_mode`` (CI-TEST-SCOPE), ``off`` when the field is absent. The
+    kill switch makes every repository ``off``. An unreadable or malformed
+    policy raises :class:`ScopeUnavailable`; the caller treats that as the
+    whole phase.
     """
 
     path = TEST_SCOPE_POLICY if path is None else path
+    data = _read_scope_policy(path)
+    modes = _scope_policy_modes(path.name, data["repositories"])
+    mode = str(data.get("default_mode", "off")) if repository else "off"
+    for name, listed in modes.items():
+        if repository and name.casefold() == repository.casefold():
+            mode = listed
+    return "off" if data["kill_switch"] else mode
+
+
+_SCOPE_POLICY_REQUIRED = frozenset({"schema", "kill_switch", "repositories"})
+_SCOPE_POLICY_FIELDS = _SCOPE_POLICY_REQUIRED | {"default_mode"}
+
+
+def _read_scope_policy(path: Path) -> dict[str, object]:
+    """The policy document with its top-level fields validated."""
+
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ScopeUnavailable(f"unreadable {path.name}: {error}") from error
-    if not isinstance(data, dict) or set(data) != {
-        "schema",
-        "kill_switch",
-        "repositories",
-    }:
+    if not isinstance(data, dict) or not (
+        _SCOPE_POLICY_REQUIRED <= set(data) <= _SCOPE_POLICY_FIELDS
+    ):
         raise ScopeUnavailable(f"{path.name} has an unexpected shape")
     if data["schema"] != TEST_SCOPE_SCHEMA:
         raise ScopeUnavailable(f"{path.name} schema must be {TEST_SCOPE_SCHEMA!r}")
     if not isinstance(data["kill_switch"], bool):
         raise ScopeUnavailable(f"{path.name} kill_switch must be a boolean")
-    repositories = data["repositories"]
+    default = data.get("default_mode", "off")
+    # The type is checked first: a list or an object is unhashable, and a bare
+    # membership test raises TypeError instead of ScopeUnavailable (F-690-6).
+    if not isinstance(default, str) or default not in TEST_SCOPE_MODES:
+        raise ScopeUnavailable(f"{path.name} default_mode must be off, shadow or on")
+    return data
+
+
+def _scope_policy_modes(name: str, repositories: object) -> dict[str, str]:
+    """Each listed repository's mode; any malformed entry raises."""
+
     if not isinstance(repositories, dict):
-        raise ScopeUnavailable(f"{path.name} repositories must be an object")
-    mode = "off"
-    for name, entry in repositories.items():
+        raise ScopeUnavailable(f"{name} repositories must be an object")
+    modes: dict[str, str] = {}
+    for repository, entry in repositories.items():
         if (
             not isinstance(entry, dict)
             or set(entry) != {"mode"}
+            or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
-            raise ScopeUnavailable(f"{path.name}: {name} needs exactly a valid mode")
-        if repository and name.casefold() == repository.casefold():
-            mode = str(entry["mode"])
-    return "off" if data["kill_switch"] else mode
+            raise ScopeUnavailable(f"{name}: {repository} needs exactly a valid mode")
+        modes[str(repository)] = str(entry["mode"])
+    return modes
 
 
 def pull_request_base(environ: MutableMapping[str, str]) -> str:
@@ -1787,8 +1843,11 @@ def plan_test_scope(
 
     ``action`` is ``full`` (run the phase as before), ``scoped`` (run it with
     ``addopts`` as PYTEST_ADDOPTS) or ``none`` (skip it: no affected test).
-    Only a ``pull_request`` or ``merge_group`` in a repository Core has ``on``
-    can return anything but ``full``; ``shadow`` reports what ``on`` would do.
+    Only a ``pull_request`` in a repository Core has ``on`` can return
+    anything but ``full``; ``shadow`` reports what ``on`` would do. A merge
+    group is always ``full`` and never runs the scope tool (CI-TEST-SCOPE); its
+    record still carries the repository's mode, so an ``on`` repository runs
+    the facade's whole suite (:func:`full_suite_argv`).
     """
 
     if record is None:
@@ -1813,6 +1872,10 @@ def plan_test_scope(
         record["scope_mode"] = mode
         if mode == "off":
             record["reason"] = "scope off for this repository"
+            return "full", ""
+        if event in FULL_SUITE_EVENTS:
+            record["reason"] = f"a {event} always runs the whole suite"
+            _summary(f"pr-test-scope: full test phase ({record['reason']})")
             return "full", ""
         decision = compute_test_scope(workspace, scope_base(event, environ, workspace))
     except ScopeUnavailable as error:
@@ -2035,6 +2098,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     """
 
     materialize_inherited(workspace)
+    apply_consumer_environment(os.environ)
     # Core owns L9_CORE_TEST_SCOPE: no phase inherits it from the caller's
     # environment; only _run_full_phase sets it, for one run.
     os.environ.pop(CORE_TEST_SCOPE_ENV, None)

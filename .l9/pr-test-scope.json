@@ -1,15 +1,34 @@
 {
 	"schema": "l9.pr-test-scope/v1",
 	"kill_switch": false,
+	"default_mode": "on",
 	"repositories": {
+		"Quantum-L9/.github": {
+			"mode": "off"
+		},
 		"Quantum-L9/Cursor-Governance": {
 			"mode": "on"
+		},
+		"Quantum-L9/SplitWisely.ai": {
+			"mode": "off"
 		},
 		"Quantum-L9/l9-ci-core": {
 			"mode": "shadow"
 		},
+		"Quantum-L9/l9-constellation-ingest": {
+			"mode": "off"
+		},
+		"Quantum-L9/l9-constellation-topology": {
+			"mode": "off"
+		},
+		"Quantum-L9/l9-node-template": {
+			"mode": "off"
+		},
 		"Quantum-L9/l9-semantic-compiler-engine": {
 			"mode": "shadow"
+		},
+		"Quantum-L9/l9-state": {
+			"mode": "off"
 		}
 	}
 }
