@@ -275,6 +275,44 @@ class DocsDogfoodTests(_Workspace):
             self.assertIsNone(exclude.search(path), path)
 
 
+class YamllintReferencePresetTests(unittest.TestCase):
+    """The yamllint preset is a reference a repository may adopt. Core neither
+    locks nor runs yamllint (AGENTS.md section 26), so these tests hold what
+    the file says and what it would ignore; they do not run yamllint.
+    """
+
+    PRESET = ROOT / "presets" / "yaml" / ".yamllint.yml"
+
+    def setUp(self) -> None:
+        self.text = self.PRESET.read_text(encoding="utf-8")
+        self.config = yaml.safe_load(self.text)
+
+    def test_it_claims_no_core_ownership(self) -> None:
+        header = self.text.split("extends:", 1)[0]
+        self.assertNotIn("Core-owned", header)
+        self.assertNotIn("Do not edit", header)
+        self.assertIn("Core does not lock or run yamllint", header)
+        ownership = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertRegex(
+            ownership, r"\| actionlint, markdownlint, yamllint \| not locked \|"
+        )
+
+    def test_nothing_stamps_or_runs_it(self) -> None:
+        for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+            self.assertNotIn("yamllint", path.read_text(encoding="utf-8"), path.name)
+        for path in (ROOT / "tools" / "l9_repo").rglob("*.py"):
+            self.assertNotIn(".yamllint", path.read_text(encoding="utf-8"), path.name)
+
+    def test_only_the_root_documentation_tree_is_ignored(self) -> None:
+        ignored = self.config["ignore"].split()
+        self.assertIn(
+            "/docs/", ignored, "root-anchored: a nested docs/ is still linted"
+        )
+        self.assertNotIn("docs/", ignored)
+        self.assertEqual("default", self.config["extends"])
+        self.assertEqual("enable", self.config["rules"]["key-duplicates"])
+
+
 class EverySurfaceCarriesTheExclusionTests(unittest.TestCase):
     """Drift guard: no generic code-quality surface Core owns drops it."""
 

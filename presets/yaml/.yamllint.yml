@@ -1,5 +1,10 @@
 ---
-# Core-owned yamllint preset (l9-ci-core presets/yaml). Do not edit.
+# Reference yamllint preset (l9-ci-core presets/yaml). Opt-in.
+#
+# Core does not lock or run yamllint: AGENTS.md section 26 lists it as "not
+# locked", and no Core workflow or stamped hook runs it. Nothing stamps this
+# file and no Core check enforces it. A repository that runs yamllint itself
+# may copy it; that repository then owns its copy and its yamllint version.
 #
 # Structural integrity only: YAML that does not parse, duplicate keys, empty
 # flow values and implicit octals fail; style is not enforced.
