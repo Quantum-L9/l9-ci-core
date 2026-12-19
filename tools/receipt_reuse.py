@@ -421,10 +421,18 @@ def _member(archive: zipfile.ZipFile, name: str) -> bytes:
         return archive.read(name)
     except KeyError:
         raise ReuseRefused(f"the receipt artifact holds no {name}") from None
-    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as error:
-        # A bad CRC, a corrupt deflate stream, a truncated member or an
-        # unsupported compression: the artifact cannot be read, so it proves
-        # nothing. Refuse rather than raise (prove_base never raises).
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        NotImplementedError,
+        RuntimeError,
+    ) as error:
+        # A bad CRC, a corrupt deflate stream, a truncated member, an
+        # unsupported compression, or a member with the encryption flag
+        # (zipfile raises RuntimeError: "password required", F-684-1): the
+        # artifact cannot be read, so it proves nothing. Refuse rather than
+        # raise (prove_base never raises).
         raise ReuseRefused(
             f"{name} in the receipt artifact is unreadable: {error}"
         ) from error
@@ -1014,9 +1022,17 @@ def cmd_locate(env: Mapping[str, str]) -> int:
     core = temp / CORE_CHECKOUT if temp else Path(CORE_CHECKOUT)
     workspace = _workspace(env, "GITHUB_WORKSPACE")
     decision = decide(env, workspace, api, lambda: load_validator(core))
-    decision["base_proof"] = prove_base(
-        env, workspace, api, lambda: load_validator(core)
-    )
+    try:
+        decision["base_proof"] = prove_base(
+            env, workspace, api, lambda: load_validator(core)
+        )
+    except Exception as error:  # noqa: BLE001
+        # The proof is record only. Whatever reading a proving artifact
+        # raises, the reuse decision above is still written (F-684-1).
+        decision["base_proof"] = {
+            "proven": False,
+            "reason": f"the base proof could not be read: {type(error).__name__}",
+        }
     if temp is not None:
         (temp / DECISION_FILE).write_text(
             json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -1159,7 +1175,7 @@ NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 NIGHTLY_MAX_AGE_DAYS = 7
 
-# NIGHTLY-SKIP-SAFE (AGENTS.md §80, docs/receipt-reuse.md §80): the key above
+# NIGHTLY-SKIP-SAFE (AGENTS.md §81, docs/receipt-reuse.md § Drift): the key above
 # does not change when external data does. Three guards close that gap, and
 # each fails closed, so the leg runs in full whenever one cannot be proven.
 #
@@ -1222,6 +1238,9 @@ DRIFT_VERSION = re.compile(r"^[A-Za-z0-9._:+-]{1,100}$")
 #: every run, so the leg's dependency drift is unknown.
 NIGHTLY_LOCKS = {
     "pyproject.toml": ("uv.lock", "poetry.lock", "pdm.lock"),
+    # A setup.py or setup.cfg root resolves install_requires afresh (F-689-1).
+    "setup.py": ("uv.lock", "poetry.lock", "pdm.lock"),
+    "setup.cfg": ("uv.lock", "poetry.lock", "pdm.lock"),
     "Pipfile": ("Pipfile.lock",),
     "package.json": (
         "package-lock.json",
@@ -1279,8 +1298,15 @@ def leg_class_refusal(env: Mapping[str, str]) -> str | None:
     return None
 
 
+#: The only option line a locked requirements file may carry. Every other
+#: one (``-r``, ``-c``, ``-e``, an index or find-links option) brings in
+#: requirements or sources this file does not pin (F-689-1).
+_REQUIREMENTS_SAFE_OPTIONS = frozenset({"--require-hashes"})
+
+
 def _requirements_locked(text: str) -> bool:
-    """Every requirement entry is pinned with ``==`` and carries a hash."""
+    """Every requirement entry is pinned with ``==`` and carries a hash, and
+    no option line reaches outside the file."""
 
     entries: list[str] = []
     current = ""
@@ -1295,7 +1321,10 @@ def _requirements_locked(text: str) -> bool:
         current = ""
     if current.strip():
         entries.append(current.strip())
-    requirements = [e for e in entries if not e.startswith(("#", "-"))]
+    live = [e for e in entries if not e.startswith("#")]
+    if any(e.startswith("-") and e not in _REQUIREMENTS_SAFE_OPTIONS for e in live):
+        return False
+    requirements = [e for e in live if not e.startswith("-")]
     return all("==" in e and "--hash=" in e for e in requirements)
 
 
@@ -1354,7 +1383,11 @@ def nightly_drift(
     for manifest, locks in sorted(NIGHTLY_LOCKS.items()):
         if manifest in root and not root.intersection(locks):
             unknown.append(f"{manifest} has no lockfile; dependencies resolve afresh")
-    for name in sorted(p for p in root if NIGHTLY_REQUIREMENTS.match(p)):
+    # Every requirements file in the tree, not only the root's: a setup step
+    # may install from any of them (F-689-1).
+    for name in sorted(
+        p for p in paths if NIGHTLY_REQUIREMENTS.match(p.rsplit("/", 1)[-1])
+    ):
         text = _git_text(workspace, "show", f"HEAD:{name}")
         if text is None or not _requirements_locked(text):
             unknown.append(f"{name} is not fully pinned with hashes")
@@ -1482,6 +1515,12 @@ def decide_nightly(
     try:
         current = int(env.get("GITHUB_RUN_ID", "").strip())
         core_tree = _commit_tree(api, core, core_sha)
+        described = api.json(f"repos/{core}")
+        default_branch = (
+            described.get("default_branch") if isinstance(described, dict) else None
+        )
+        if not isinstance(default_branch, str) or not default_branch:
+            raise ReuseRefused("Core's default branch could not be read")
         listing = api.json(
             f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
             f"?status=completed&per_page={RUNS_PAGE}"
@@ -1500,6 +1539,10 @@ def decide_nightly(
             and run.get("id") != current
             and run.get("event") in NIGHTLY_EVENTS
             and run.get("path") == f".github/workflows/{NIGHTLY_WORKFLOW}"
+            # F-685-2: only a run GitHub records on Core's default branch is
+            # a source. A workflow_dispatch on any other branch runs the same
+            # path and could write a receipt naming main's revision.
+            and run.get("head_branch") == default_branch
         ):
             candidates.append(run)
     candidates.sort(key=lambda run: str(run.get("created_at", "")), reverse=True)
@@ -1576,6 +1619,12 @@ def _nightly_source(
     source_core = receipt.get("core_sha")
     if not isinstance(source_core, str) or not SHA.match(source_core):
         raise ReuseRefused("the source receipt names no full Core revision")
+    if source_core != run.get("head_sha"):
+        # F-685-2: the Core revision whose tree is compared is the one GitHub
+        # recorded for the run, never only the receipt's own word.
+        raise ReuseRefused(
+            "the source receipt's Core revision is not the run's recorded head"
+        )
     if (
         source_core != key["core_sha"]
         and _commit_tree(api, core, source_core) != core_tree

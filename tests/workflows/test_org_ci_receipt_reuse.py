@@ -162,6 +162,9 @@ class CanaryTests(unittest.TestCase):
         text = canary.read_text(encoding="utf-8")
         self.assertIn("&& github.event_name == 'canary-does-not-reuse'", text)
         self.assertNotIn("inputs.event == ''", text)
+        # F-683-5: the §78 push branch of the condition is neutralised too. A
+        # canary that kept it would let a leg reuse on a push.
+        self.assertNotIn("inputs.event == 'push'", text)
 
 
 class EnforceTests(unittest.TestCase):

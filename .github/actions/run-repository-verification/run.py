@@ -1935,8 +1935,12 @@ def plan_test_scope(
     environ: MutableMapping[str, str],
     record: dict[str, object] | None = None,
     delta_base: tuple[dict[str, object] | None, str] | None = None,
+    proven_base: tuple[dict[str, object] | None] | None = None,
 ) -> tuple[str, str]:
     """``(action, addopts)`` for the final test phase.
+
+    ``proven_base`` is ``(base_proof(environ),)`` as read before any phase ran
+    (``run_v2``, F-685-5); without it the decision file is read now.
 
     ``delta_base`` is :func:`read_reuse_delta` as read before any phase ran
     (``run_v2``); without it the decision file is read now. It is never
@@ -1962,7 +1966,9 @@ def plan_test_scope(
             "selected_paths": None,
             "total_files": None,
             "rule": "current_base",
-            "base_proof": base_proof(environ),
+            "base_proof": (
+                proven_base[0] if proven_base is not None else base_proof(environ)
+            ),
         }
     )
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
@@ -2223,6 +2229,9 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     # repository's own make recipes, which can write RUNNER_TEMP and create
     # local commits, so a decision read after them proves nothing (F-681-3).
     delta_base = read_reuse_delta(workspace, repository, os.environ)
+    # The base proof is record only, and it is read here for the same reason:
+    # a recipe could otherwise write a "proven" proof into the record (F-685-5).
+    proven_base = (base_proof(os.environ),)
     final: dict[str, object] = {}
     ledger = PhaseLedger(phases)
     try:
@@ -2233,7 +2242,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             if phase == phases[-1]:
                 final = record
                 scope = plan_test_scope(
-                    workspace, repository, os.environ, record, delta_base
+                    workspace, repository, os.environ, record, delta_base, proven_base
                 )
                 full_argv = full_suite_argv(facade, phase, record)
                 if full_argv != argv:

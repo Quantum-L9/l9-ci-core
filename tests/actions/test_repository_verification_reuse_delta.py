@@ -491,6 +491,47 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class BaseProofReadBeforePhasesTests(DeltaCase):
+    """F-685-5: the base proof is record only, and it is still read before any
+    phase, so a recipe cannot write a "proven" proof into the scope record."""
+
+    def forge(self) -> None:
+        (self.temp / runner.REUSE_DECISION_FILE).write_text(
+            json.dumps(
+                {
+                    "schema": runner.REUSE_DECISION_SCHEMA,
+                    "reused": False,
+                    "base_proof": {"proven": True, "revision": BASE, "rule": "full"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_a_proof_written_after_the_read_is_not_recorded(self) -> None:
+        before = (runner.base_proof(self.environ),)
+        self.assertEqual((None,), before)
+        self.forge()
+        record: dict[str, object] = {}
+        with (
+            unittest.mock.patch.object(runner, "test_scope_mode", lambda _r: "on"),
+            unittest.mock.patch.object(runner, "scope_base", lambda *_a: BASE),
+            unittest.mock.patch.object(
+                runner, "compute_test_scope", lambda *_a, **_k: NONE
+            ),
+            unittest.mock.patch.object(runner, "_summary", lambda _m: None),
+        ):
+            runner.plan_test_scope(
+                self.workspace, REPOSITORY, self.environ, record, None, before
+            )
+        self.assertIsNone(record["base_proof"])
+
+    def test_run_v2_reads_the_proof_before_its_first_phase(self) -> None:
+        source = inspect.getsource(runner.run_v2)
+        read = source.index("proven_base = (base_proof(os.environ),)")
+        self.assertLess(read, source.index("for phase in phases:"))
+        self.assertIn("record, delta_base, proven_base", source)
+
+
 class BaseProofRecordTests(unittest.TestCase):
     """Step 3: the scope record carries the decision's base proof, unchanged
     in meaning, and nothing about what runs depends on it."""

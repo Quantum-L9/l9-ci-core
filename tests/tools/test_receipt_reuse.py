@@ -942,6 +942,10 @@ class NightlyCase(ReuseCase):
             "event": "schedule",
             "path": ".github/workflows/nightly-full-suite.yml",
             "created_at": "2026-12-17T06:00:00Z",
+            # What GitHub records for the run (F-685-2): Core's default
+            # branch, at the Core revision the leg's receipt names.
+            "head_branch": "main",
+            "head_sha": CORE,
         }
         entry.update(run or {})
         registry = (
@@ -950,6 +954,7 @@ class NightlyCase(ReuseCase):
         return FakeApi(
             {
                 **registry,
+                f"repos/{CORE_REPO}": {"default_branch": "main"},
                 f"repos/{CORE_REPO}/git/commits/{CORE}": {
                     "tree": {"sha": NIGHTLY_CORE_TREE}
                 },
@@ -997,7 +1002,38 @@ class NightlyTests(NightlyCase):
         archive = self.archive(
             self.nreceipt(core_sha="d" * 40), self.nkey(core_sha="d" * 40)
         )
-        self.assertTrue(self.decide_nightly(self.napi(archive=archive))["reused"])
+        self.assertTrue(
+            self.decide_nightly(self.napi(archive=archive, run={"head_sha": "d" * 40}))[
+                "reused"
+            ]
+        )
+
+    def test_a_run_on_another_branch_is_never_a_source(self) -> None:
+        # F-685-2: a workflow_dispatch on any branch runs the same path and
+        # can write a receipt naming main's revision. Only a run GitHub records
+        # on Core's default branch is a source.
+        for branch in ("attacker/branch", "", None):
+            with self.subTest(branch=branch):
+                api = self.napi(
+                    run={"event": "workflow_dispatch", "head_branch": branch}
+                )
+                decision = self.decide_nightly(api)
+                self.assertFalse(decision["reused"], decision)
+                self.assertNotIn(
+                    f"repos/{CORE_REPO}/actions/artifacts/79/zip", api.paths
+                )
+
+    def test_the_receipts_core_revision_must_be_the_runs_recorded_head(self) -> None:
+        # The receipt names CORE; GitHub says the run ran another revision.
+        decision = self.decide_nightly(self.napi(run={"head_sha": "e" * 40}))
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("not the run's recorded head", decision["refused"][0]["reason"])
+
+    def test_an_unreadable_default_branch_is_no_reuse(self) -> None:
+        api = self.napi()
+        del api.answers[f"repos/{CORE_REPO}"]
+        decision = self.decide_nightly(api)
+        self.assertFalse(decision["reused"], decision)
 
     def test_each_differing_element_runs_the_leg(self) -> None:
         cases = {
@@ -1087,6 +1123,65 @@ class NightlySkipSafeTests(NightlyCase):
         _git(self.workspace, "commit", "-q", "-m", "files")
         self.revision = _git(self.workspace, "rev-parse", "HEAD")
         self.tree = _git(self.workspace, "rev-parse", "HEAD^{tree}")
+
+    def test_requirements_that_reach_outside_the_file_are_not_locked(self) -> None:
+        # F-689-1: an option line brings in requirements this file does not pin.
+        pinned = "a==1 --hash=sha256:" + "0" * 64
+        self.assertTrue(reuse._requirements_locked(pinned + "\n"))
+        self.assertTrue(reuse._requirements_locked("--require-hashes\n" + pinned))
+        for line in (
+            "-r reqs/base.txt",
+            "-c constraints.txt",
+            "-e .",
+            "--index-url https://x",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(reuse._requirements_locked(line + "\n"))
+                self.assertFalse(reuse._requirements_locked(pinned + "\n" + line))
+        self.assertFalse(reuse._requirements_locked("a==1\n"))
+
+    def test_unpinned_resolution_outside_the_root_file_runs_the_leg(self) -> None:
+        # F-689-1: each of these was skip-eligible with dependencies "locked".
+        pinned = "a==1 --hash=sha256:" + "0" * 64 + "\n"
+        for name, files, word in (
+            (
+                "include",
+                {"requirements.txt": "-r reqs/base.txt\n", "reqs/base.txt": "a\n"},
+                "requirements.txt",
+            ),
+            (
+                "editable",
+                {"requirements.txt": "-e .\n", "setup.py": "x\n", "uv.lock": "x\n"},
+                "requirements.txt",
+            ),
+            (
+                "setup_py_only",
+                {"setup.py": "from setuptools import setup\n"},
+                "setup.py has no lockfile",
+            ),
+            (
+                "setup_cfg_only",
+                {"setup.cfg": "[metadata]\n"},
+                "setup.cfg has no lockfile",
+            ),
+            (
+                "subdirectory",
+                {"requirements.txt": pinned, "svc/requirements-dev.txt": "b>=2\n"},
+                "svc/requirements-dev.txt",
+            ),
+        ):
+            with self.subTest(case=name):
+                self.commit(files)
+                decision = self.decide_nightly(self.napi())
+                self.assertFalse(decision["reused"], decision)
+                self.assertIsNone(decision["drift"])
+                self.assertTrue(
+                    any(word in item for item in decision["drift_unknown"]),
+                    decision["drift_unknown"],
+                )
+                _git(self.workspace, "rm", "-q", "-r", "--", *files)
+                _git(self.workspace, "commit", "-q", "-m", "reset")
+                self.revision = _git(self.workspace, "rev-parse", "HEAD")
 
     def test_the_baseline_still_reuses(self) -> None:
         decision = self.decide_nightly(self.napi())
@@ -1316,6 +1411,20 @@ def _load_run_py() -> Any:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+class UnreadableMemberTests(unittest.TestCase):
+    """F-684-1: zipfile raises RuntimeError for a member with the encryption
+    flag. Reading a proving artifact refuses; it never raises anything else."""
+
+    def test_an_encrypted_member_is_refused_not_raised(self) -> None:
+        class Encrypted:
+            def read(self, name: str) -> bytes:
+                raise RuntimeError(f"File {name!r} is encrypted, password required")
+
+        with self.assertRaises(reuse.ReuseRefused) as raised:
+            reuse._member(Encrypted(), "l9-core-reuse-key.json")  # type: ignore[arg-type]
+        self.assertIn("unreadable", str(raised.exception))
 
 
 class CommandTests(ReuseCase):

@@ -247,6 +247,24 @@ closed. When one cannot be proven, the leg runs in full.
 | Drift joins the key | The key gains `drift.inputs`: each tool or image digest (`sha256:`) and advisory database version the workflow declares in `REUSE_DRIFT_INPUTS`, the resolved commit of each floating reference the verification action reads (today `Quantum-L9/.github@refs/heads/main`, the registry snapshot), and `dependencies: locked`, which requires a lockfile for every root manifest and fully hashed `requirements*.txt`. The source leg's key must carry an equal `drift`, so a changed scanner digest, advisory version or upstream commit means a full run. An unknown input means no skip, and a key written before this section has no `drift`, so it never matches. |
 | `force_full` | The boolean `workflow_dispatch` input `force_full` (default false) disables every skip for the run. The decision and each leg's reuse key (`l9-core-reuse-key.json`, uploaded beside the receipt) record `force_full`, `leg_class` and `drift`. |
 
+A stamped Python consumer does not skip today. Core's stamp writes
+`requirements-ci.txt` with `==` pins and no hashes, and a requirements file
+counts as locked only when every entry carries `--hash` and no option line
+(`-r`, `-c`, `-e`, an index) reaches outside it. Every requirements file in the
+tree is checked, not only the root's, and a `setup.py` or `setup.cfg` root needs
+a lockfile. Such a leg records the unknown input and runs in full (F-689-1,
+F-689-4).
+
+The source run is a run GitHub records on Core's default branch, and the Core
+revision in its receipt must be that run's recorded head. A `workflow_dispatch`
+on another branch is never a source (F-685-2).
+
+A reused leg's receipt: the leg is green, and the receipt's own verdict reads
+`incomplete`, because no phase ran in this job, so its scope and test
+obligations are unknown here. The evidence is the source run named in
+`reused_from` (`l9-core-reuse-key.json`). A reader of the verdict follows that
+reference; it must not read `incomplete` as a failed leg (F-685-6).
+
 What still skips: a `test` or `build` leg whose consumer revision and tree, Core
 tree, matrix leg, runner image and every resolved external input equal a full
 pass of the last 7 days. The 7-day bound stays. A skipped leg is never a source,

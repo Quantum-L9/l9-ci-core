@@ -25,7 +25,7 @@ on:
         default: ""
         type: string
       force_full:
-        # NIGHTLY-SKIP-SAFE (AGENTS.md §80): disables every receipt-reuse
+        # NIGHTLY-SKIP-SAFE (AGENTS.md §81): disables every receipt-reuse
         # skip for this run; each leg's reuse key records it.
         description: Run every leg in full; no leg reuses an earlier nightly pass
         required: false
@@ -154,7 +154,7 @@ jobs:
           RECEIPT_REPOSITORY: ${{ matrix.repository }}
           RECEIPT_REVISION: ${{ matrix.revision }}
           RECEIPT_WORKSPACE: ${{ github.workspace }}/consumer
-          # NIGHTLY-SKIP-SAFE (docs/receipt-reuse.md §80): this leg is the
+          # NIGHTLY-SKIP-SAFE (AGENTS.md §81): this leg is the
           # consumer's test suite, the one class besides build that may reuse;
           # a consumer whose suite runs a scanner, or whose dependencies or a
           # floating reference cannot be resolved, still runs in full. This
