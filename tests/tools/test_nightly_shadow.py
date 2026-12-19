@@ -1181,8 +1181,9 @@ class BindRunTests(unittest.TestCase):
             ("a short sha", self.MERGE[:8], [self.MERGE[:8], self.BASE, self.HEAD]),
             ("no parents", self.MERGE, []),
         ):
+            record = self.run_record()
             with self.subTest(name), self.assertRaises(shadow.InputError):
-                shadow.bind_run(self.run_record(), revision, parents)
+                shadow.bind_run(record, revision, parents)
 
     def test_a_merge_group_run_binds_its_own_head(self) -> None:
         run = self.run_record(event="merge_group", head_sha=self.MERGE)
@@ -1198,9 +1199,10 @@ class BindRunTests(unittest.TestCase):
                        {"event": "push"}, {"event": "workflow_dispatch"}, {"run_attempt": None},
                        {"run_started_at": None}, {"updated_at": "2026-12-18T22:00:00Z"},
                        {"conclusion": "success\nrevision=x"}, {"head_sha": "aa960c44"}):  # fmt: skip
+            record = self.run_record(**change)
+            parents = [self.MERGE, self.BASE, self.HEAD]
             with self.subTest(change=change), self.assertRaises(shadow.InputError):
-                shadow.bind_run(self.run_record(**change), self.MERGE,
-                                [self.MERGE, self.BASE, self.HEAD])  # fmt: skip
+                shadow.bind_run(record, self.MERGE, parents)
 
     def test_the_command_prints_step_outputs_or_exits_2(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="l9-bind-run-"))
@@ -1208,18 +1210,31 @@ class BindRunTests(unittest.TestCase):
         (tmp / "run.json").write_text(json.dumps(self.run_record()))
         good = ["--run", str(tmp / "run.json"), "--revision", self.MERGE,
                 "--parents", f"{self.MERGE} {self.BASE} {self.HEAD}"]  # fmt: skip
-        done = subprocess.run([sys.executable, "-I", str(TOOL), "bind-run", *good],
-                              capture_output=True, text=True, check=False)  # fmt: skip
+
+        def command(
+            args: list[str], temp: Path = tmp
+        ) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-I", str(TOOL), "bind-run", *args],
+                                  capture_output=True, text=True, check=False,
+                                  env={"RUNNER_TEMP": str(temp)})  # fmt: skip
+
+        done = command(good)
         self.assertEqual(0, done.returncode, done.stdout)
         self.assertIn("attempt=1\n", done.stdout)
         self.assertIn(f"revision={self.MERGE}\n", done.stdout)
-        bad = good[:-1] + [f"{self.HEAD} {self.BASE}"]
-        done = subprocess.run([sys.executable, "-I", str(TOOL), "bind-run", *bad],
-                              capture_output=True, text=True, check=False)  # fmt: skip
+        done = command(good[:-1] + [f"{self.HEAD} {self.BASE}"])
         self.assertEqual(2, done.returncode)
         self.assertNotIn("attempt=", done.stdout)
+        # The run file is read only from inside the runner's temporary directory.
+        elsewhere = Path(tempfile.mkdtemp(prefix="l9-bind-run-other-"))
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        done = command(good, temp=elsewhere)
+        self.assertEqual(2, done.returncode)
+        self.assertIn("lies outside", done.stdout)
+        self.assertNotIn("attempt=", done.stdout)
         (tmp / "run.json").write_text("[]")
-        self.assertEqual(2, shadow.main(["bind-run", *good]))
+        with unittest.mock.patch.dict("os.environ", {"RUNNER_TEMP": str(tmp)}):
+            self.assertEqual(2, shadow.main(["bind-run", *good]))
 
 
 class PullRequestReceiptWorkflowTests(unittest.TestCase):

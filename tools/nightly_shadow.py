@@ -145,6 +145,10 @@ HARNESS_SUBJECT_FILE = "harness-subject.json"
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 #: A full lowercase commit SHA (a plan revision, a receipt's revisions).
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
+#: A run id or a run attempt: a positive decimal with no leading zero.
+POSITIVE = re.compile(r"[1-9]\d*")
+#: A sha256 in lowercase hex (a configuration digest).
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 #: l9-assurance exit codes (``src/l9_assurance/constants.py`` EXIT_CODES).
 DETERMINATE_EXITS = {0: "pass", 10: "conditional", 20: "fail", 30: "indeterminate"}
@@ -875,6 +879,30 @@ RECEIPT_WORKFLOW = ".github/workflows/org-ci.yml"
 RECEIPT_EVENTS = ("pull_request", "merge_group")
 
 
+def ordered(started: str, completed: str) -> bool:
+    """Both are UTC instants and the second is not before the first."""
+    return bool(
+        INSTANT.fullmatch(started)
+        and INSTANT.fullmatch(completed)
+        and started <= completed
+    )
+
+
+def _run_record(run: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    """The run's attempt, start, end and conclusion, each in its plain form."""
+    attempt = str(run.get("run_attempt") or "")
+    started = str(run.get("run_started_at") or "")
+    completed = str(run.get("updated_at") or "")
+    conclusion = str(run.get("conclusion") or "unknown")
+    if not POSITIVE.fullmatch(attempt):
+        raise InputError("the run records no attempt")
+    if not ordered(started, completed):
+        raise InputError("the run records no ordered UTC start and end")
+    if not re.fullmatch(r"[a-z_]+", conclusion):
+        raise InputError("the run's conclusion is not a plain word")
+    return attempt, started, completed, conclusion
+
+
 def bind_run(
     run: Mapping[str, Any], revision: str, parents: Sequence[str]
 ) -> dict[str, str]:
@@ -905,20 +933,7 @@ def bind_run(
             )
     elif revision != head:
         raise InputError(f"{revision} is not the run's head {head}")
-    attempt = str(run.get("run_attempt") or "")
-    started = str(run.get("run_started_at") or "")
-    completed = str(run.get("updated_at") or "")
-    if not re.fullmatch(r"[1-9]\d*", attempt):
-        raise InputError("the run records no attempt")
-    if (
-        not INSTANT.fullmatch(started)
-        or not INSTANT.fullmatch(completed)
-        or completed < started
-    ):
-        raise InputError("the run records no ordered UTC start and end")
-    conclusion = str(run.get("conclusion") or "unknown")
-    if not re.fullmatch(r"[a-z_]+", conclusion):
-        raise InputError("the run's conclusion is not a plain word")
+    attempt, started, completed, conclusion = _run_record(run)
     return {
         "attempt": attempt,
         "started-at": started,
@@ -941,7 +956,9 @@ def bind_run_main(argv: Sequence[str]) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        run = json.loads(Path(args.run).read_text(encoding="utf-8"))
+        # The run file is the workflow's own download; like every other input
+        # it is read only from inside the runner's temporary directory.
+        run = json.loads(confined(args.run, input_roots()).read_text(encoding="utf-8"))
         if not isinstance(run, dict):
             raise InputError("the run is not an object")
         bound = bind_run(run, args.revision, args.parents.split())
@@ -951,6 +968,13 @@ def bind_run_main(argv: Sequence[str]) -> int:
     for key, value in bound.items():
         print(f"{key}={value}")
     return 0
+
+
+def input_roots() -> list[Path]:
+    """Where this job's own files may live: the runner's temporary directory,
+    or the working directory when there is none."""
+    temp = os.environ.get("RUNNER_TEMP", "").strip()
+    return [Path(temp)] if temp else [Path.cwd()]
 
 
 def confined(path: str, roots: Sequence[Path]) -> Path:
@@ -965,6 +989,33 @@ def confined(path: str, roots: Sequence[Path]) -> Path:
         if resolved.is_relative_to(root.resolve()):
             return resolved
     raise InputError(f"{path} lies outside {', '.join(str(r) for r in roots)}")
+
+
+def _pr_receipt_inputs(
+    args: argparse.Namespace, full_only: Sequence[str], pr_only: Sequence[str]
+) -> tuple[dict[tuple[str, str], Receipt | None], Projector]:
+    """The named run's receipts and the projector bound to that run, or an
+    ``InputError`` naming everything a pull-request receipt needs."""
+    bound = (
+        all(full_only)
+        and all(pr_only)
+        and not args.artifacts
+        and not args.plan
+        and POSITIVE.fullmatch(args.run_id)
+        and SHA256_HEX.fullmatch(args.configuration_digest)
+        and ordered(args.started_at, args.completed_at)
+    )
+    if not bound:
+        raise InputError(
+            "a pull-request receipt needs --receipts, a numeric --run-id, "
+            "--project-with, a sha256 --configuration-digest, --repository, "
+            "--revision and UTC --started-at and --completed-at in order, "
+            "and reads no --plan and no --artifacts"
+        )
+    receipts = receipts_by_subject(Path(args.receipts), args.run_id, args.attempt)
+    projector = Projector(args.project_with, args.configuration_digest,
+                          args.run_id, args.started_at, args.completed_at)  # fmt: skip
+    return receipts, projector
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1025,34 +1076,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.source != PR_RECEIPT and not args.plan:
             raise InputError("the sink and the full suite need --plan")
         if args.source == PR_RECEIPT:
-            if (
-                not all(full_only)
-                or not all(pr_only)
-                or args.artifacts
-                or args.plan
-                or not re.fullmatch(r"[1-9]\d*", args.run_id)
-                or not re.fullmatch(r"[0-9a-f]{64}", args.configuration_digest)
-                or not INSTANT.fullmatch(args.started_at)
-                or not INSTANT.fullmatch(args.completed_at)
-                or args.completed_at < args.started_at
-            ):
-                raise InputError(
-                    "a pull-request receipt needs --receipts, a numeric --run-id, "
-                    "--project-with, a sha256 --configuration-digest, --repository, "
-                    "--revision and UTC --started-at and --completed-at in order, "
-                    "and reads no --plan and no --artifacts"
-                )
-            receipts = receipts_by_subject(
-                Path(args.receipts), args.run_id, args.attempt
-            )
-            projector = Projector(args.project_with, args.configuration_digest,
-                                  args.run_id, args.started_at, args.completed_at)  # fmt: skip
+            receipts, projector = _pr_receipt_inputs(args, full_only, pr_only)
         elif args.source == "full-suite":
             if (
                 not all(full_only)
                 or args.artifacts
-                or not re.fullmatch(r"[1-9]\d*", args.run_id)
-                or not re.fullmatch(r"[0-9a-f]{64}", args.configuration_digest)
+                or not POSITIVE.fullmatch(args.run_id)
+                or not SHA256_HEX.fullmatch(args.configuration_digest)
             ):
                 raise InputError(
                     "the full suite needs --receipts, a numeric --run-id, "
@@ -1069,8 +1099,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise InputError(
                 "the sink reads --artifacts and none of the full suite's arguments"
             )
-        temp = os.environ.get("RUNNER_TEMP", "").strip()
-        roots = [Path(temp)] if temp else [Path.cwd()]
+        roots = input_roots()
         if args.source == PR_RECEIPT:
             # One subject, named by the caller; plan_subjects refuses anything
             # but owner/name at a full SHA.
