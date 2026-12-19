@@ -187,6 +187,7 @@ jobs:
   # analyze stay their own jobs.
   scanners:
     name: Scanners (central Core)
+    # No head-branch skip: an l9/binding/ head runs like any other (see analyze).
     if: >-
       github.event_name != 'push'
       || inputs.event != ''
@@ -1698,6 +1699,7 @@ jobs:
   # sends the SARIF to code scanning.
   codeql:
     name: CodeQL
+    # No head-branch skip: an l9/binding/ head runs like any other (see analyze).
     if: >-
       github.event_name != 'push'
       || inputs.event != ''
@@ -2081,6 +2083,12 @@ jobs:
     # required `event` input, so a caller that is itself on a push keeps its own
     # governed evaluation instead of inheriting this ref gate. Only a native push
     # is narrowed, and only to the repository's self-declared default branch.
+    # No term reads github.head_ref. A pull request's author chooses its head
+    # branch name, and a job skipped by `if:` reports Success on a required
+    # check, so a skip keyed on the l9/binding/ prefix let any such head merge
+    # unanalysed. PIN-DIRECT (Founder order 2026-12-17) is met by delivery: a
+    # binding pin lands on the default branch with [skip ci] and opens no pull
+    # request. A proposal that is still open runs every job, like any other.
     if: >-
       !cancelled()
       && (github.event_name != 'push'
@@ -2414,6 +2422,25 @@ jobs:
           git -C "${core}" -c protocol.version=2 fetch --depth=1 origin "${CORE_SHA}"
           git -C "${core}" checkout --detach FETCH_HEAD
           test -f "${core}/tools/pr_expense_guard.py"
+          # F-690-3: the judge above is this workflow revision's; the phase is
+          # run by the run-repository-verification revision this file pins,
+          # which reads its own copy of the scope policy. Hand the judge that
+          # copy so it accepts a Core-selected phase only where the running
+          # action selects it. Anything unproven exports nothing, and the
+          # judge then refuses as it always did.
+          pin="$(sed -n 's|^ *uses: Quantum-L9/l9-ci-core/\.github/actions/run-repository-verification@\([0-9a-f]\{40\}\) *$|\1|p' \
+            "${core}/.github/workflows/org-ci.yml" | sort -u)"
+          pinned="${RUNNER_TEMP}/l9-pinned-pr-test-scope.json"
+          rm -f "${pinned}"
+          if [ "${#pin}" -eq 40 ] \
+            && git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${pin}" \
+            && git -C "${core}" show "${pin}:.l9/pr-test-scope.json" > "${pinned}"; then
+            L9_PINNED_SCOPE_POLICY="${pinned}"
+            export L9_PINNED_SCOPE_POLICY
+          else
+            rm -f "${pinned}"
+            echo "::notice::The pinned action's scope policy could not be read; the judge accepts no Core-selected phase"
+          fi
           CORE_GUARD="${core}/tools/pr_expense_guard.py"
           export CORE_GUARD
           python3 -c 'import os, runpy; runpy.run_path(os.environ["CORE_GUARD"], run_name="__main__")'
@@ -2484,8 +2511,11 @@ jobs:
       # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): compute once.
       # A pull request's own earlier run that already verified this exact tree
       # (same Core revision, matrix leg and runner image) and passed is reused,
-      # and repository verification is skipped for this job: a merge-queue
-      # entry whose base did not move, or a re-run on an unchanged tree. Core's
+      # and repository verification is skipped for this job: a re-run on an
+      # unchanged tree. A merge group never reuses: the merge queue runs the
+      # complete required suite on every entry (CI-TEST-SCOPE). The step still
+      # runs there, and tools/receipt_reuse.py (REUSE_EVENTS) answers "never
+      # reused" for it without a GitHub read, so nothing is skipped. Core's
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.
@@ -2523,6 +2553,33 @@ jobs:
           # at ${RUNNER_TEMP}/l9-ci-core-reuse (just fetched above).
           python3 -I "${core}/tools/receipt_reuse.py" locate \
             || no_reuse "the reuse tool did not finish"
+          # R2: a proven pass on another tree of this pull request is the
+          # delta base. Its revision is fetched so run-repository-verification
+          # can scope tests to the change since that tree; it checks the
+          # revision is local and has the proven tree, and keeps today's
+          # selection otherwise. A failed fetch only costs that narrowing.
+          if ! prev="$(python3 -I -c 'import json,sys
+          d = json.load(open(sys.argv[1])).get("delta") or {}
+          print(d.get("prev_revision") or "")' "${RUNNER_TEMP}/l9-receipt-reuse.json" 2>/dev/null)"; then
+            prev=""
+          fi
+          case "${prev}" in
+            "" | *[!0-9a-f]*) prev="" ;;
+            *) [ "${#prev}" -eq 40 ] || prev="" ;;
+          esac
+          if [ -n "${prev}" ]; then
+            auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+            echo "::add-mask::${auth}"
+            if GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+              git -C "${GITHUB_WORKSPACE}" -c protocol.version=2 fetch -q --depth=1 \
+                "https://github.com/${GITHUB_REPOSITORY}.git" "${prev}"; then
+              echo "Receipt reuse: delta base ${prev} fetched"
+            else
+              echo "::notice::Receipt reuse: delta base ${prev} could not be fetched; tests keep today's scope"
+            fi
+          fi
 
       # Consumer phases run on Core's locked Python in an isolated venv
       # (operator decision CI3=A, 2026-12-09; docs/campaigns/ci-fr01/

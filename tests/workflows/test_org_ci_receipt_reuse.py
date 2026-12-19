@@ -9,6 +9,7 @@ and the receipt step writes the reuse key beside the receipt.
 from __future__ import annotations
 
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,6 +54,21 @@ class ReuseWiringTests(unittest.TestCase):
         self.assertIn("github.event_name == 'pull_request'", condition)
         self.assertIn("github.event_name == 'merge_group'", condition)
 
+    def test_a_merge_group_runs_the_step_and_the_tool_never_reuses(self) -> None:
+        # CI-TEST-SCOPE: the merge queue runs the complete required suite. The
+        # step's condition still names a merge group; what decides is the
+        # tool, whose reusable events are a pull request only, and every step
+        # that verification needs is gated on its `reused` output alone.
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import receipt_reuse
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(frozenset({"pull_request"}), receipt_reuse.REUSE_EVENTS)
+        verify = next(s for s in self.steps if s.get("id") == "repository_verify")
+        self.assertIn("steps.receipt_reuse.outputs.reused != 'true'", str(verify["if"]))
+        self.assertNotIn("merge_group", str(verify["if"]))
+
     def test_the_token_is_the_reuse_steps_alone(self) -> None:
         self.assertEqual("${{ github.token }}", self.reuse["env"]["GH_TOKEN"])
         for step in self.steps:
@@ -70,6 +86,25 @@ class ReuseWiringTests(unittest.TestCase):
         self.assertIn('"${core}/tools/receipt_reuse.py" locate', run)
         self.assertIn('no_reuse "the reuse tool did not finish"', run)
         self.assertNotIn("continue-on-error", self.reuse)
+
+    def test_the_delta_base_is_fetched_without_a_token_in_the_url(self) -> None:
+        """R2: the delta revision is fetched into the workspace; the token
+        travels in a masked header, never a URL or a remote, and a failed
+        fetch is a notice, never a failed job."""
+
+        run = self.reuse["run"]
+        locate = run.index('"${core}/tools/receipt_reuse.py" locate')
+        fetch = run.index('git -C "${GITHUB_WORKSPACE}"')
+        self.assertLess(locate, fetch)
+        self.assertIn('"${RUNNER_TEMP}/l9-receipt-reuse.json"', run)
+        self.assertIn('"https://github.com/${GITHUB_REPOSITORY}.git" "${prev}"', run)
+        self.assertIn('echo "::add-mask::${auth}"', run)
+        self.assertIn('GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"', run)
+        self.assertNotIn("x-access-token:${GH_TOKEN}@", run)
+        self.assertNotIn("remote add origin https://x-access-token", run)
+        self.assertIn("::notice::Receipt reuse: delta base", run)
+        # Only a full lowercase revision is fetched.
+        self.assertIn('[ "${#prev}" -eq 40 ] || prev=""', run)
 
     def test_verification_and_its_setup_skip_only_on_the_proof(self) -> None:
         for step_id in (

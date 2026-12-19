@@ -2876,6 +2876,14 @@ def required_test_budget(root: Path) -> tuple[int | None, _Hit | None]:
     )
 
 
+def _is_scope_mode(value: object) -> bool:
+    """A mode is one of the three strings. The type is checked first: a list or
+    an object is unhashable, and a bare membership test raises on it instead of
+    refusing the policy (F-690-6)."""
+
+    return isinstance(value, str) and value in _SCOPE_MODES
+
+
 def scope_mode(repository: str, policy: Path | None = None) -> str | None:
     """The repository's mode in Core's scope policy; ``None`` when unreadable.
 
@@ -2899,7 +2907,7 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
         )
         or data["schema"] != _SCOPE_SCHEMA
         or not isinstance(data["kill_switch"], bool)
-        or data.get("default_mode", "off") not in _SCOPE_MODES
+        or not _is_scope_mode(data.get("default_mode", "off"))
         or not isinstance(data["repositories"], dict)
     ):
         return None
@@ -2908,7 +2916,7 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
         if (
             not isinstance(entry, dict)
             or set(entry) != {"mode"}
-            or entry["mode"] not in _SCOPE_MODES
+            or not _is_scope_mode(entry["mode"])
         ):
             return None
         if repository and name.casefold() == repository.casefold():
@@ -2990,27 +2998,74 @@ def _walk_expense_phases(root: Path, hits: list[_Hit]) -> None:
 #: ``FULL_SUITE_EVENTS``). A merge group runs the whole suite on purpose.
 _CORE_SCOPED_EVENTS = frozenset({"pull_request"})
 _CORE_SCOPED = "scoped by Core on a pull request (PR-TEST-SCOPE)"
+#: The events on which ``run-repository-verification`` runs the whole suite of
+#: an ``on`` repository on purpose (its ``FULL_SUITE_EVENTS``; ``merge`` is the
+#: judge's event class for a merge group).
+_CORE_FULL_SUITE_EVENTS = frozenset({"merge_group", "merge"})
+_CORE_FULL_SUITE = "the whole suite Core runs in the merge queue (CI-TEST-SCOPE)"
+
+#: The path of the scope policy that the *pinned* ``run-repository-verification``
+#: reads (F-690-3). This module is read at ``workflow_sha``; the action that
+#: runs the phase is the revision ``org-ci.yml`` pins, with its own copy of
+#: ``.l9/pr-test-scope.json``, and the two can disagree until the pins advance
+#: (AGENTS.md §16). The judge step exports the pinned copy's path here. Unset,
+#: or a file that is absent or malformed, is no evidence.
+PINNED_SCOPE_POLICY_ENV = "L9_PINNED_SCOPE_POLICY"
 
 
-def core_scopes_phase(root: Path, event: str) -> bool:
-    """Whether Core scopes the required phase's pytest on this event.
+def pinned_scope_mode(repository: str) -> str | None:
+    """The repository's mode in the pinned action's policy; ``None`` unknown."""
 
-    True only for a ``pull_request`` of a repository Core's policy has ``on``
-    (read beside this module, for ``GITHUB_REPOSITORY``) whose contract is
-    ``l9.repo-execution/v2``: ``run-repository-verification`` scopes the final
-    phase only there (``run_v2``). Anything that cannot be established is
-    ``False`` and the phase is judged as before.
+    raw = os.environ.get(PINNED_SCOPE_POLICY_ENV, "").strip()
+    if not raw:
+        return None
+    return scope_mode(repository, Path(raw))
+
+
+def _core_owns_selection(root: Path) -> bool:
+    """Whether Core, not the consumer, selects the required phase's pytest.
+
+    True only when both readings say ``on`` for ``GITHUB_REPOSITORY`` and the
+    contract is ``l9.repo-execution/v2`` (``run_v2`` is the only path that
+    scopes): this module's own policy, and the policy of the action revision
+    that actually runs the phase (``pinned_scope_mode``). Accepting on this
+    module's reading alone passed an unbounded whole-tree phase wherever the
+    pinned action did not scope it yet (F-690-3). Anything that cannot be
+    established is ``False`` and the phase is judged as before.
     """
 
-    if event not in _CORE_SCOPED_EVENTS:
-        return False
-    if scope_mode(os.environ.get("GITHUB_REPOSITORY", "").strip()) != "on":
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if scope_mode(repository) != "on" or pinned_scope_mode(repository) != "on":
         return False
     try:
         data = _contract_document(root)
     except GuardParseError:
         return False
     return isinstance(data, dict) and data.get("schema") == _V2_SCHEMA
+
+
+def core_scopes_phase(root: Path, event: str) -> bool:
+    """Whether Core scopes the required phase's pytest on this event.
+
+    True only for a ``pull_request`` where Core owns the selection
+    (``_core_owns_selection``): ``run-repository-verification`` scopes the
+    final phase only there.
+    """
+
+    return event in _CORE_SCOPED_EVENTS and _core_owns_selection(root)
+
+
+def core_runs_full_suite(root: Path, event: str) -> bool:
+    """Whether Core runs the repository's whole suite on this event on purpose.
+
+    True only for a merge group where Core owns the selection. There
+    ``run-repository-verification`` runs the facade's ``test`` (every test,
+    unbudgeted) and not the required phase, so a whole-tree pytest in that
+    phase is not pull-request expense: refusing it ejected from the queue a
+    tree the judge had passed on its pull request (F-690-4).
+    """
+
+    return event in _CORE_FULL_SUITE_EVENTS and _core_owns_selection(root)
 
 
 def _is_whole_pytest(hit: _Hit) -> bool:
@@ -3022,7 +3077,11 @@ def _is_whole_pytest(hit: _Hit) -> bool:
 
 
 def _walk_scoped_phase(
-    root: Path, phase: str, targets: Mapping[str, _Target], hits: list[_Hit]
+    root: Path,
+    phase: str,
+    targets: Mapping[str, _Target],
+    hits: list[_Hit],
+    reason: str = _CORE_SCOPED,
 ) -> None:
     """The required phase when Core scopes it (CI-TEST-SCOPE).
 
@@ -3042,7 +3101,7 @@ def _walk_scoped_phase(
     hits.extend(hit for hit in walked if not _is_whole_pytest(hit))
     if scoped:
         selections = "; ".join(dict.fromkeys(hit.detail for hit in scoped))
-        hits.append(_Hit("BOUNDED", f"make {phase} {selections} {_CORE_SCOPED}"))
+        hits.append(_Hit("BOUNDED", f"make {phase} {selections} {reason}"))
     elif not walked:
         recipe = _first_recipe_line(targets, phase, set())
         if recipe is not None:
@@ -3087,6 +3146,9 @@ def _walk_make_test(root: Path, hits: list[_Hit], event: str = "") -> None:
         return
     if core_scopes_phase(root, event):
         _walk_scoped_phase(root, phase, targets, hits)
+        return
+    if core_runs_full_suite(root, event):
+        _walk_scoped_phase(root, phase, targets, hits, _CORE_FULL_SUITE)
         return
     before = len(hits)
     _walk_make_target(root, phase, hits, "", set())

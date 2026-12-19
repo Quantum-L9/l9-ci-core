@@ -577,6 +577,20 @@ class DefaultModeTests(ScopeWiringCase):
         self.assertEqual("on", runner.test_scope_mode(REPOSITORY, self.policy))
         self.assertEqual("off", runner.test_scope_mode("", self.policy))
 
+    def test_an_unhashable_mode_is_scope_unavailable_not_a_type_error(self) -> None:
+        # F-690-6: a list or an object where a mode string belongs.
+        for bad in (["on"], {"on": True}, 1, None):
+            with self.subTest(bad=bad):
+                self.write_policy(default_mode=bad)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.test_scope_mode(REPOSITORY, self.policy)
+                self.write_policy(repositories={REPOSITORY: {"mode": bad}})
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.test_scope_mode(REPOSITORY, self.policy)
+                self.calls.clear()
+                self.run_v2()
+                self.assertEqual(("test-fast", "-x"), self.calls[-1])
+
     def test_a_bad_default_or_unknown_field_is_the_full_phase(self) -> None:
         for fields in ({"default_mode": "maybe"}, {"default_mode": True}, {"x": 1}):
             with self.subTest(fields=fields):
@@ -1164,21 +1178,35 @@ class CoreScopedPhaseTests(unittest.TestCase):
         patcher = unittest.mock.patch.object(guard, "SCOPE_POLICY", self.policy)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The pinned action's own copy of the policy (F-690-3). By default it
+        # agrees with the judge's: set_policy writes both.
+        self.pinned = self.temp / "pinned-pr-test-scope.json"
         env = unittest.mock.patch.dict(
-            os.environ, {"GITHUB_REPOSITORY": self.REPOSITORY}
+            os.environ,
+            {
+                "GITHUB_REPOSITORY": self.REPOSITORY,
+                guard.PINNED_SCOPE_POLICY_ENV: str(self.pinned),
+            },
         )
         env.start()
         self.addCleanup(env.stop)
         self.count = 0
 
-    def set_policy(self, **fields: object) -> None:
+    def _document(self, **fields: object) -> str:
         data: dict[str, object] = {
             "schema": "l9.pr-test-scope/v1",
             "kill_switch": False,
             "repositories": {self.REPOSITORY: {"mode": "on"}},
         }
         data.update(fields)
-        self.policy.write_text(json.dumps(data), encoding="utf-8")
+        return json.dumps(data)
+
+    def set_policy(self, **fields: object) -> None:
+        self.policy.write_text(self._document(**fields), encoding="utf-8")
+        self.pinned.write_text(self._document(**fields), encoding="utf-8")
+
+    def set_pinned(self, **fields: object) -> None:
+        self.pinned.write_text(self._document(**fields), encoding="utf-8")
 
     def repo(
         self, fast: str = "python -m pytest tests", facade: str = "make-v2"
@@ -1227,13 +1255,85 @@ class CoreScopedPhaseTests(unittest.TestCase):
                 self.assertEqual("REPO_TEST_FULL", decision.status, decision)
                 self.assertEqual(1, decision.exit_code)
 
-    def test_merge_group_and_push_are_not_scoped(self) -> None:
+    def test_a_push_is_not_scoped(self) -> None:
         self.set_policy()
-        for event in ("merge_group", "merge", "push"):
+        self.assertEqual("REPO_TEST_FULL", judge(self.repo(), event="push").status)
+
+    def test_a_merge_group_runs_the_whole_suite_and_is_not_ejected(self) -> None:
+        # F-690-4: Core runs the facade's whole suite in the queue on purpose,
+        # so the tree the judge passed on its pull request passes there too.
+        self.set_policy()
+        for event in ("merge_group", "merge"):
             with self.subTest(event=event):
-                self.assertEqual(
-                    "REPO_TEST_FULL", judge(self.repo(), event=event).status
+                root = self.repo()
+                self.assertEqual("BOUNDED_FAST", judge(root).status)
+                decision = judge(root, event=event)
+                self.assertEqual("BOUNDED_FAST", decision.status, decision)
+                self.assertEqual(0, decision.exit_code)
+                self.assertTrue(
+                    any(guard._CORE_FULL_SUITE in line for line in decision.findings),
+                    decision.findings,
                 )
+                self.assertFalse(
+                    any(guard._CORE_SCOPED in line for line in decision.findings)
+                )
+
+    def test_a_merge_group_core_does_not_own_is_still_refused(self) -> None:
+        for fields in (
+            {"repositories": {self.REPOSITORY: {"mode": "shadow"}}},
+            {"repositories": {self.REPOSITORY: {"mode": "off"}}},
+            {"kill_switch": True},
+        ):
+            with self.subTest(fields=fields):
+                self.set_policy(**fields)
+                decision = judge(self.repo(), event="merge_group")
+                self.assertEqual("REPO_TEST_FULL", decision.status, decision)
+
+    def test_the_pinned_action_must_scope_too(self) -> None:
+        # F-690-3: the judge is read at workflow_sha, the phase is run by the
+        # action org-ci.yml pins. A judge that says `on` while the pinned
+        # action's own policy does not must refuse, on both events.
+        self.set_policy(default_mode="on", repositories={})
+        for pinned in (
+            {"repositories": {}},  # a pin that predates default_mode
+            {"repositories": {self.REPOSITORY: {"mode": "off"}}},
+            {"repositories": {self.REPOSITORY: {"mode": "shadow"}}},
+            {"kill_switch": True},
+        ):
+            with self.subTest(pinned=pinned):
+                self.set_pinned(**pinned)
+                for event in ("pull_request", "merge_group"):
+                    decision = judge(self.repo(), event=event)
+                    self.assertEqual("REPO_TEST_FULL", decision.status, decision)
+                    self.assertEqual(1, decision.exit_code)
+
+    def test_no_pinned_evidence_is_not_scoped(self) -> None:
+        self.set_policy()
+        root = self.repo()
+        self.pinned.write_text("{", encoding="utf-8")
+        self.assertFalse(guard.core_scopes_phase(root, "pull_request"))
+        self.pinned.unlink()
+        self.assertFalse(guard.core_scopes_phase(root, "pull_request"))
+        self.assertFalse(guard.core_runs_full_suite(root, "merge_group"))
+        with unittest.mock.patch.dict(os.environ):
+            del os.environ[guard.PINNED_SCOPE_POLICY_ENV]
+            self.assertIsNone(guard.pinned_scope_mode(self.REPOSITORY))
+            self.assertEqual("REPO_TEST_FULL", judge(root).status)
+
+    def test_a_pinned_on_with_a_judge_off_is_not_scoped(self) -> None:
+        self.set_policy(repositories={self.REPOSITORY: {"mode": "off"}})
+        self.set_pinned()
+        self.assertEqual("REPO_TEST_FULL", judge(self.repo()).status)
+
+    def test_an_unhashable_mode_is_refused_not_raised(self) -> None:
+        # F-690-6: a list or an object where a mode string belongs.
+        for bad in (["on"], {"on": True}, 1, None):
+            with self.subTest(bad=bad):
+                self.set_policy(default_mode=bad)
+                self.assertIsNone(guard.scope_mode(self.REPOSITORY))
+                self.set_policy(repositories={self.REPOSITORY: {"mode": bad}})
+                self.assertIsNone(guard.scope_mode(self.REPOSITORY))
+                self.assertEqual("REPO_TEST_FULL", judge(self.repo()).status)
 
     def test_an_unreadable_policy_or_a_v1_contract_is_not_scoped(self) -> None:
         self.policy.write_text("{", encoding="utf-8")

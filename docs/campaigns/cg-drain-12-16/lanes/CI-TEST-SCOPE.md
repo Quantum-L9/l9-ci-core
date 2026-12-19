@@ -46,7 +46,7 @@ consumer's own unscoped "Test Suite" duplicates it.
 | 1 | `run-repository-verification/run.py`: `apply_consumer_environment` in `run_v1` and `run_v2` | `BytecodeEnvironmentTests` (every v2 phase on every event; caller value replaced; v1 path), `BytecodeReachesTheProcessTests` (a real phase process sees it and writes no `__pycache__`) |
 | 2 | `run.py`: `FULL_SUITE_EVENTS = {merge_group}`; `plan_test_scope` returns `full` without running the scope tool; `full_suite_argv` then runs `make test` in an `on` repository | `MergeGroupFullSuiteTests`; `ScopedBudgetTests.test_on_a_merge_group_runs_its_whole_suite_without_the_budget` |
 | 3 | `.l9/pr-test-scope.json` `default_mode: "on"`; `test_scope_mode` (runner) and `scope_mode` (judge) read it the same way | `DefaultModeTests`; `ShippedPolicyTests`; `CoreScopedPhaseTests.test_scope_mode_reads_default_mode_like_the_runner` |
-| 4 | `tools/pr_expense_guard.py`: `core_scopes_phase`, `_walk_scoped_phase` | `CoreScopedPhaseTests` (scoped whole-tree phase is `BOUNDED_FAST`; the same phase in shadow, off, unlisted-without-default, kill switch, merge group or push, a consumer workflow's own pytest, and unittest or Node suites are still refused) |
+| 4 | `tools/pr_expense_guard.py`: `core_scopes_phase`, `_walk_scoped_phase` | `CoreScopedPhaseTests` (scoped whole-tree phase is `BOUNDED_FAST`; the same phase in shadow, off, unlisted-without-default, kill switch, on a push, or without the pinned action's `on` reading, a consumer workflow's own pytest, and unittest or Node suites are still refused) |
 | docs | `docs/pr-test-scope.md` amendment 2026-12-18; `tools/l9_repo/contract.py` comment | — |
 
 ## Decisions (lane-local, recorded)
@@ -65,9 +65,16 @@ consumer's own unscoped "Test Suite" duplicates it.
 - **A merge group in `shadow`, `off` or under the kill switch is unchanged.**
   The opt-out means "exactly as before". In the default (`on`) a group runs
   `make test`.
-- **The judge accepts the scope on `pull_request` only.** That is where Core
-  scopes. A merge group runs the whole suite on purpose, and its required
-  phase (`test-fast`) is judged exactly as before.
+- **The judge accepts the scope on `pull_request`, and the whole suite on a
+  merge group.** A pull request is where Core scopes. A merge group runs the
+  facade's whole suite on purpose, so a whole-tree pytest in its required phase
+  (`test-fast`) is accepted there too and names the merge queue (F-690-4,
+  2026-12-19; this replaces "judged exactly as before").
+- **Both readings must say `on` (F-690-3, 2026-12-19).** The judge accepts
+  only with the pinned action's own policy as evidence
+  (`L9_PINNED_SCOPE_POLICY`). The export in the judge step lands with the §16
+  pin advance in `org-ci.yml`; until then the acceptance is never granted and
+  the judge refuses as on the base.
 - **`tools/l9_repo/facades/make-v2.mk` is not edited.** It is reproduced
   byte-for-byte into every consumer's Makefile, and a released facade is
   immutable, so any change would be fleet-wide facade drift. The new meaning of
