@@ -46,12 +46,13 @@ class ReuseWiringTests(unittest.TestCase):
             with self.subTest(step=step_id):
                 self.assertLess(self.reuse_at, _index(self.steps, "id", step_id))
 
-    def test_only_a_pull_request_or_merge_group_of_this_workflow_decides(self) -> None:
+    def test_only_a_pull_request_of_this_workflow_decides(self) -> None:
         condition = str(self.reuse["if"])
         self.assertIn("steps.pr_class.outputs.lean != 'true'", condition)
         self.assertIn("inputs.event == ''", condition)
         self.assertIn("github.event_name == 'pull_request'", condition)
-        self.assertIn("github.event_name == 'merge_group'", condition)
+        # CI-TEST-SCOPE: a merge group always verifies; reuse never skips it.
+        self.assertNotIn("merge_group", condition)
 
     def test_the_token_is_the_reuse_steps_alone(self) -> None:
         self.assertEqual("${{ github.token }}", self.reuse["env"]["GH_TOKEN"])

@@ -221,6 +221,17 @@ OPTIONAL_REPLACEMENTS = (
     # The canary declares no inputs, so the `inputs.event` conjunct goes too.
     (
         "          && inputs.event == ''\n"
+        "          && github.event_name == 'pull_request'\n",
+        "          && github.event_name == 'canary-does-not-reuse'\n",
+    ),
+)
+#: Anchors only a base leg can carry. A base leg is rendered from origin/main
+#: (``render``), which may still hold the text a pull request is replacing.
+#: The reuse step's condition named a merge group until CI-TEST-SCOPE made a
+#: merge group never reuse. Remove an entry once main no longer carries it.
+BASE_REPLACEMENTS = (
+    (
+        "          && inputs.event == ''\n"
         "          && (github.event_name == 'pull_request'"
         " || github.event_name == 'merge_group')\n",
         "          && github.event_name == 'canary-does-not-reuse'\n",
@@ -1102,7 +1113,7 @@ def retarget(steps: str, side: str = "head") -> str:
         if old not in steps:
             raise CanaryError(f"org-ci.yml no longer contains {old!r}; update the tool")
         steps = steps.replace(old, new.replace("@@SIDE@@", side))
-    for old, new in OPTIONAL_REPLACEMENTS:
+    for old, new in OPTIONAL_REPLACEMENTS + BASE_REPLACEMENTS:
         steps = steps.replace(old, new)
     left = [
         f"{number}: {line.strip()}"

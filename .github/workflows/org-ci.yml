@@ -2492,8 +2492,9 @@ jobs:
       # RECEIPT-REUSE (AGENTS.md §76, docs/receipt-reuse.md): compute once.
       # A pull request's own earlier run that already verified this exact tree
       # (same Core revision, matrix leg and runner image) and passed is reused,
-      # and repository verification is skipped for this job: a merge-queue
-      # entry whose base did not move, or a re-run on an unchanged tree. Core's
+      # and repository verification is skipped for this job: a re-run on an
+      # unchanged tree. A merge group never reuses: the merge queue runs the
+      # complete required suite on every entry (CI-TEST-SCOPE). Core's
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.
@@ -2502,7 +2503,7 @@ jobs:
         if: >-
           steps.pr_class.outputs.lean != 'true'
           && inputs.event == ''
-          && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+          && github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_SHA: ${{ github.workflow_sha }}
