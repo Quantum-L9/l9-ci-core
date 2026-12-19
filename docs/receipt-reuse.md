@@ -117,13 +117,18 @@ reuse decision and no delta, and runs the whole suite. The scope record (`test-s
 Fallbacks, each keeping today's selection: no decision file, an unreadable or
 foreign decision, no delta, a delta naming no full source, a revision not in
 the workspace or without the proven tree, a delta scope error. `shadow`
-reports the delta and changes nothing; `off` and the kill switch never read
-the decision.
+reports the delta and changes nothing. `off`, the kill switch, an unreadable
+policy, a merge group and every event that is never scoped do not open the
+decision file at all (`read_reuse_delta`, F-682-13).
 
 Trust stays one link: a job that ran the delta selection writes
 `l9-receipt-reuse-delta-used.json` to `RUNNER_TEMP`, so its reuse key records
 `reused_from` with `rule: delta_scope` and it is never a source. A job that
-was offered a delta and did not use it stays a source.
+was offered a delta and did not use it stays a source. The marker is first
+written before the final phase, whose recipes can delete or rewrite a file in
+`RUNNER_TEMP`, so `run_v2` writes it again from memory after every phase has
+ended: present with its source when the delta selection ran, removed
+otherwise (`_seal_delta_used`, F-682-14). The key step reads it after that.
 
 Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
 `workflow_sha` and are live on merge, where they only add the `delta` block

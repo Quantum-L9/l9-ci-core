@@ -1829,6 +1829,52 @@ def _write_delta_used(
         )
 
 
+def _seal_delta_used(
+    environ: MutableMapping[str, str], delta: dict[str, object] | None
+) -> None:
+    """Make the delta-used marker say what this process decided (F-682-14).
+
+    ``_apply_delta`` writes the marker before the final phase, and that phase
+    runs the repository's own recipes, which can delete or rewrite a file in
+    ``RUNNER_TEMP``. The key step reads the marker after verification, so it
+    is written again here, from memory, once every phase has ended: present
+    with the source when the delta selection ran, absent otherwise.
+    """
+
+    temp = environ.get("RUNNER_TEMP", "").strip()
+    if not temp:
+        return
+    if delta is not None:
+        _write_delta_used(environ, delta)
+        return
+    with contextlib.suppress(OSError):
+        (Path(temp) / REUSE_DELTA_USED_FILE).unlink(missing_ok=True)
+
+
+def read_reuse_delta(
+    workspace: Path, repository: str, environ: MutableMapping[str, str]
+) -> tuple[dict[str, object] | None, str]:
+    """:func:`reuse_delta`, read only where the delta can be used.
+
+    The delta is a second selection for a scoped event. A merge group and
+    every other full-suite event runs the whole suite (CI-TEST-SCOPE), and
+    scope ``off``, the kill switch and an unreadable policy run the phase as
+    before, so none of them opens the decision file (F-682-13). ``on`` and
+    ``shadow`` read it; ``shadow`` only reports.
+    """
+
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in TEST_SCOPE_EVENTS or event in FULL_SUITE_EVENTS:
+        return None, f"event {event or 'unknown'} takes no delta"
+    try:
+        mode = test_scope_mode(repository)
+    except ScopeUnavailable as error:
+        return None, f"scope unavailable: {error}"
+    if mode == "off":
+        return None, "scope off for this repository"
+    return reuse_delta(workspace, environ)
+
+
 def plan_test_scope(
     workspace: Path,
     repository: str,
@@ -1838,8 +1884,9 @@ def plan_test_scope(
 ) -> tuple[str, str]:
     """``(action, addopts)`` for the final test phase.
 
-    ``delta_base`` is :func:`reuse_delta` as read before any phase ran
-    (``run_v2``); without it the decision file is read now.
+    ``delta_base`` is :func:`read_reuse_delta` as read before any phase ran
+    (``run_v2``); without it the decision file is read now. It is never
+    applied on a merge group, which returns ``full`` before the delta.
 
     ``action`` is ``full`` (run the phase as before), ``scoped`` (run it with
     ``addopts`` as PYTEST_ADDOPTS) or ``none`` (skip it: no affected test).
@@ -2119,7 +2166,8 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     # The reuse decision is read here, before any phase: the phases run the
     # repository's own make recipes, which can write RUNNER_TEMP and create
     # local commits, so a decision read after them proves nothing (F-681-3).
-    delta_base = reuse_delta(workspace, os.environ)
+    delta_base = read_reuse_delta(workspace, repository, os.environ)
+    final: dict[str, object] = {}
     ledger = PhaseLedger(phases)
     try:
         for phase in phases:
@@ -2127,6 +2175,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             phase_budget = budget if phase == bounded else None
             record = ledger.record(phase)
             if phase == phases[-1]:
+                final = record
                 scope = plan_test_scope(
                     workspace, repository, os.environ, record, delta_base
                 )
@@ -2157,6 +2206,12 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             ledger.write()
     finally:
         ledger.write()
+        # After every phase: the marker is what this process decided, whatever
+        # a recipe did to the file in between (F-682-14).
+        _seal_delta_used(
+            os.environ,
+            delta_base[0] if final.get("rule") == "delta_scope" else None,
+        )
 
 
 COMPOSER_WORKFLOW = Path(".github/workflows/governance-pr.yml")

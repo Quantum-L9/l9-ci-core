@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 6db9cd6b8a87b365298a02ed4e08513cb3cb6ef28b6c6fb1dfb26551d166cfe4
+# worse. Head steps digest: 86c1215ad491af50693a604c94c0e84c8b8ec616bc06637f53d9df50521e8a6c
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2372,8 +2372,7 @@ jobs:
       # tools/pr_expense_guard.py, checked out beside the consumer. The step
       # does not call a consumer-relative copy and does not paste the module.
       # receipt=static is not a hosted test receipt.
-      - &c2f61d862f54e
-        name: Judge pull-request test expense
+      - name: Judge pull-request test expense
         if: github.event_name == 'canary-does-not-judge'
         env:
           GH_EVENT: ${{ steps.runtime.outputs.event-class }}
@@ -2399,6 +2398,25 @@ jobs:
           git -C "${core}" -c protocol.version=2 fetch --depth=1 origin "${CORE_SHA}"
           git -C "${core}" checkout --detach FETCH_HEAD
           test -f "${core}/tools/pr_expense_guard.py"
+          # F-690-3: the judge above is this workflow revision's; the phase is
+          # run by the run-repository-verification revision this file pins,
+          # which reads its own copy of the scope policy. Hand the judge that
+          # copy so it accepts a Core-selected phase only where the running
+          # action selects it. Anything unproven exports nothing, and the
+          # judge then refuses as it always did.
+          pin="$(sed -n 's|^ *uses: Quantum-L9/l9-ci-core/\.github/actions/run-repository-verification@\([0-9a-f]\{40\}\) *$|\1|p' \
+            "${core}/.github/workflows/org-ci.yml" | sort -u)"
+          pinned="${RUNNER_TEMP}/l9-pinned-pr-test-scope.json"
+          rm -f "${pinned}"
+          if [ "${#pin}" -eq 40 ] \
+            && git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${pin}" \
+            && git -C "${core}" show "${pin}:.l9/pr-test-scope.json" > "${pinned}"; then
+            L9_PINNED_SCOPE_POLICY="${pinned}"
+            export L9_PINNED_SCOPE_POLICY
+          else
+            rm -f "${pinned}"
+            echo "::notice::The pinned action's scope policy could not be read; the judge accepts no Core-selected phase"
+          fi
           CORE_GUARD="${core}/tools/pr_expense_guard.py"
           export CORE_GUARD
           python3 -c 'import os, runpy; runpy.run_path(os.environ["CORE_GUARD"], run_name="__main__")'
@@ -3028,7 +3046,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 6db9cd6b8a87b365298a02ed4e08513cb3cb6ef28b6c6fb1dfb26551d166cfe4
+          DIGEST: 86c1215ad491af50693a604c94c0e84c8b8ec616bc06637f53d9df50521e8a6c
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4023,7 +4041,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 6db9cd6b8a87b365298a02ed4e08513cb3cb6ef28b6c6fb1dfb26551d166cfe4
+          DIGEST: 86c1215ad491af50693a604c94c0e84c8b8ec616bc06637f53d9df50521e8a6c
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4328,7 +4346,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 6db9cd6b8a87b365298a02ed4e08513cb3cb6ef28b6c6fb1dfb26551d166cfe4
+          DIGEST: 86c1215ad491af50693a604c94c0e84c8b8ec616bc06637f53d9df50521e8a6c
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4722,7 +4740,35 @@ jobs:
       # tools/pr_expense_guard.py, checked out beside the consumer. The step
       # does not call a consumer-relative copy and does not paste the module.
       # receipt=static is not a hosted test receipt.
-      - *c2f61d862f54e
+      - name: Judge pull-request test expense
+        if: github.event_name == 'canary-does-not-judge'
+        env:
+          GH_EVENT: ${{ steps.runtime.outputs.event-class }}
+          GUARD_BEFORE: ''
+          GUARD_WORKSPACE: ${{ github.workspace }}
+          CORE_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          sha_ok=false
+          case "${CORE_SHA}" in
+            *[!0-9a-f]* | "") sha_ok=false ;;
+            ????????????????????????????????????????) sha_ok=true ;;
+            *) sha_ok=false ;;
+          esac
+          if [ "${sha_ok}" != "true" ]; then
+            echo "::error::workflow SHA is not a full lowercase revision" >&2
+            exit 1
+          fi
+          core="${RUNNER_TEMP}/l9-ci-core-expense-guard"
+          rm -rf "${core}"
+          git init "${core}"
+          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
+          git -C "${core}" -c protocol.version=2 fetch --depth=1 origin "${CORE_SHA}"
+          git -C "${core}" checkout --detach FETCH_HEAD
+          test -f "${core}/tools/pr_expense_guard.py"
+          CORE_GUARD="${core}/tools/pr_expense_guard.py"
+          export CORE_GUARD
+          python3 -c 'import os, runpy; runpy.run_path(os.environ["CORE_GUARD"], run_name="__main__")'
 
       - *c095a676e6a9b
 
