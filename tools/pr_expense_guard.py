@@ -37,6 +37,13 @@ Core has ``on``, the required workflow bounds only a scoped run by the budget
 and runs every full selection without it, so the budget waives nothing: the
 phase is judged exactly as with no field. A policy the judge cannot read
 waives nothing either.
+
+Core-scoped phase (CI-TEST-SCOPE). On a ``pull_request`` of a repository Core
+has ``on`` (its own entry, or the policy's ``default_mode``) with an
+``l9.repo-execution/v2`` contract, Core scopes the required phase's pytest to
+the affected tests, so a whole-tree pytest selection there is ``BOUNDED``. The
+same selection is still refused anywhere Core does not scope it: a merge
+group, a push, ``shadow`` or ``off``, and a consumer workflow's own step.
 """
 
 from __future__ import annotations
@@ -487,7 +494,7 @@ def _verdict(hits: Sequence[_Hit], changed: Sequence[str]) -> GuardDecision:
 
 def _collect(root: Path, event: str) -> list[_Hit]:
     hits: list[_Hit] = []
-    _walk_make_test(root, hits)
+    _walk_make_test(root, hits, event)
     _walk_pre_commit(root, hits)
     workflows = _workflow_paths(root)
     # promotion-canary.yml is the render of org-ci.yml and central-semgrep.yml,
@@ -2874,7 +2881,8 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
 
     The shape is checked as strictly as the required workflow checks it
     (``run-repository-verification`` ``test_scope_mode``). An unlisted
-    repository, an empty identity and a set kill switch are ``off``.
+    repository takes ``default_mode`` (``off`` when absent, CI-TEST-SCOPE);
+    an empty identity and a set kill switch are ``off``.
     """
 
     path = SCOPE_POLICY if policy is None else policy
@@ -2884,13 +2892,18 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
         return None
     if (
         not isinstance(data, dict)
-        or set(data) != {"schema", "kill_switch", "repositories"}
+        or not (
+            {"schema", "kill_switch", "repositories"}
+            <= set(data)
+            <= {"schema", "kill_switch", "default_mode", "repositories"}
+        )
         or data["schema"] != _SCOPE_SCHEMA
         or not isinstance(data["kill_switch"], bool)
+        or data.get("default_mode", "off") not in _SCOPE_MODES
         or not isinstance(data["repositories"], dict)
     ):
         return None
-    mode = "off"
+    mode = str(data.get("default_mode", "off")) if repository else "off"
     for name, entry in data["repositories"].items():
         if (
             not isinstance(entry, dict)
@@ -2972,7 +2985,76 @@ def _walk_expense_phases(root: Path, hits: list[_Hit]) -> None:
                 hits.append(replace(hit, detail=detail))
 
 
-def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
+#: CI-TEST-SCOPE: the events on which ``run-repository-verification`` scopes
+#: the required phase's pytest (``TEST_SCOPE_EVENTS`` less its
+#: ``FULL_SUITE_EVENTS``). A merge group runs the whole suite on purpose.
+_CORE_SCOPED_EVENTS = frozenset({"pull_request"})
+_CORE_SCOPED = "scoped by Core on a pull request (PR-TEST-SCOPE)"
+
+
+def core_scopes_phase(root: Path, event: str) -> bool:
+    """Whether Core scopes the required phase's pytest on this event.
+
+    True only for a ``pull_request`` of a repository Core's policy has ``on``
+    (read beside this module, for ``GITHUB_REPOSITORY``) whose contract is
+    ``l9.repo-execution/v2``: ``run-repository-verification`` scopes the final
+    phase only there (``run_v2``). Anything that cannot be established is
+    ``False`` and the phase is judged as before.
+    """
+
+    if event not in _CORE_SCOPED_EVENTS:
+        return False
+    if scope_mode(os.environ.get("GITHUB_REPOSITORY", "").strip()) != "on":
+        return False
+    try:
+        data = _contract_document(root)
+    except GuardParseError:
+        return False
+    return isinstance(data, dict) and data.get("schema") == _V2_SCHEMA
+
+
+def _is_whole_pytest(hit: _Hit) -> bool:
+    """A whole-tree pytest run (``tests``, ``.``, no paths) the phase reaches."""
+
+    return hit.code in {"FULL_PYTEST", "REPO_TEST_FULL"} and (
+        hit.detail == "pytest" or hit.detail.startswith("pytest ")
+    )
+
+
+def _walk_scoped_phase(
+    root: Path, phase: str, targets: Mapping[str, _Target], hits: list[_Hit]
+) -> None:
+    """The required phase when Core scopes it (CI-TEST-SCOPE).
+
+    Core runs that phase's pytest on the test files the change can affect
+    (``PYTEST_ADDOPTS``, ``docs/pr-test-scope.md``), and runs the whole suite
+    in the merge queue and nightly. A whole-tree pytest selection in the phase
+    is therefore Core's candidate set, not a whole suite on a pull request:
+    each one is replaced by one passing ``BOUNDED`` naming the scope. Every
+    other finding of the phase keeps its verdict: a unittest or Node whole
+    suite (Core scopes pytest only), a script the judge cannot classify, a
+    pre-commit pytest, code that leaves the revision.
+    """
+
+    walked: list[_Hit] = []
+    _walk_make_target(root, phase, walked, "", set())
+    scoped = [hit for hit in walked if _is_whole_pytest(hit)]
+    hits.extend(hit for hit in walked if not _is_whole_pytest(hit))
+    if scoped:
+        selections = "; ".join(dict.fromkeys(hit.detail for hit in scoped))
+        hits.append(_Hit("BOUNDED", f"make {phase} {selections} {_CORE_SCOPED}"))
+    elif not walked:
+        recipe = _first_recipe_line(targets, phase, set())
+        if recipe is not None:
+            hits.append(
+                _Hit(
+                    "UNKNOWN_SCRIPT",
+                    f"make {phase} runs no command the judge can classify: {recipe}",
+                )
+            )
+
+
+def _walk_make_test(root: Path, hits: list[_Hit], event: str = "") -> None:
     makefile = root / "Makefile"
     if not makefile.is_file():
         return
@@ -3002,6 +3084,9 @@ def _walk_make_test(root: Path, hits: list[_Hit]) -> None:
         return
     if budget is not None:
         _walk_budgeted_phase(root, phase, budget, hits)
+        return
+    if core_scopes_phase(root, event):
+        _walk_scoped_phase(root, phase, targets, hits)
         return
     before = len(hits)
     _walk_make_target(root, phase, hits, "", set())

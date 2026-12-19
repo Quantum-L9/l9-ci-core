@@ -282,6 +282,10 @@ class BudgetedPhaseTests(unittest.TestCase):
                     "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
                 },
             ),
+            # Unlisted no longer means off (PR-TEST-SCOPE default_mode "on"),
+            # so that consumer's mode is pinned off rather than read from
+            # Core's policy.
+            unittest.mock.patch.object(runner, "test_scope_mode", return_value="off"),
             unittest.mock.patch.object(runner, "materialize_inherited"),
             unittest.mock.patch.object(runner.subprocess, "run") as run,
             unittest.mock.patch.object(
