@@ -1478,7 +1478,7 @@ jobs:
           steps.biome_scope.outputs.applies == 'true'
           && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@705ce8371a7e47af6ed5fed0a583149bd161ed68
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@e5f21d722ed46ca82e29b5fa017164ee88c154bd
 
       - name: Run Biome check (blocking)
         id: biome_check
@@ -2292,7 +2292,7 @@ jobs:
       - id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@705ce8371a7e47af6ed5fed0a583149bd161ed68
+        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@e5f21d722ed46ca82e29b5fa017164ee88c154bd
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -2479,12 +2479,12 @@ jobs:
       - id: consumer
         name: Resolve optional consumer metadata
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@705ce8371a7e47af6ed5fed0a583149bd161ed68
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@e5f21d722ed46ca82e29b5fa017164ee88c154bd
 
       - id: gov
         name: Resolve central governance
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@705ce8371a7e47af6ed5fed0a583149bd161ed68
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@e5f21d722ed46ca82e29b5fa017164ee88c154bd
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -2521,14 +2521,20 @@ jobs:
       # before. The token is this step's alone and no consumer code has run.
       - id: receipt_reuse
         name: Reuse a passing receipt
+        # A push decides only through Core's own push caller (inputs.event
+        # push, org-ci-default-branch-push.yml): the merged pull request's run
+        # on the identical tree is the source (AGENTS.md §78).
         if: >-
           steps.pr_class.outputs.lean != 'true'
           && inputs.event == ''
           && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+          || steps.pr_class.outputs.lean != 'true'
+          && inputs.event == 'push' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_SHA: ${{ github.workflow_sha }}
           REUSE_MATRIX_ID: ${{ steps.runtime.outputs.matrix-id }}
+          REUSE_INPUT_EVENT: ${{ inputs.event || '' }}
         run: |
           set -euo pipefail
           no_reuse() {
@@ -2718,7 +2724,7 @@ jobs:
         # run of this pull request already passed (step receipt_reuse).
         if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@705ce8371a7e47af6ed5fed0a583149bd161ed68
+        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@e5f21d722ed46ca82e29b5fa017164ee88c154bd
         with:
           workspace: .
           # AGENTS.md §27: held only by the registry snapshot and the composer
