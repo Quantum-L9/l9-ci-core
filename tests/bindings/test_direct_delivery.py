@@ -23,6 +23,7 @@ They hold:
 from __future__ import annotations
 
 import base64
+import dataclasses
 import os
 import pathlib
 import shutil
@@ -417,8 +418,10 @@ class DirectScopeTests(Fixture):
         )
         return converge.Verdict(binding, converge.DRIFTED, "", identity=identity)
 
-    def deliver(self, written: dict[str, str]) -> list[converge.Verdict]:
-        verdicts = [self.library_verdict()]
+    def deliver(
+        self, written: dict[str, str], verdict: converge.Verdict | None = None
+    ) -> list[converge.Verdict]:
+        verdicts = [verdict or self.library_verdict()]
 
         def write_change(workspace, *_args, **_kwargs):
             for relative, text in written.items():
@@ -456,6 +459,58 @@ class DirectScopeTests(Fixture):
         landed = self.origin_main()
         changed = git(self.origin, "diff", "--name-only", before, landed)
         self.assertEqual(["pyproject.toml", "uv.lock"], sorted(changed.splitlines()))
+
+    def npm_verdict(self, lock: str = "package-lock.json") -> converge.Verdict:
+        verdict = self.library_verdict()
+        binding = dataclasses.replace(
+            verdict.binding,
+            lock=lock,
+            package="@quantum-l9/gate-sdk",
+            refresh="npm install {package}@{version}",
+        )
+        return dataclasses.replace(verdict, binding=binding)
+
+    def deliver_npm(self, written: dict[str, str]) -> list[converge.Verdict]:
+        return self.deliver(written, self.npm_verdict())
+
+    def test_an_npm_lock_and_its_package_json_are_delivered(self) -> None:
+        # F-680-4: an npm refresh rewrites package.json beside the lock.
+        before = self.origin_main()
+        [verdict] = self.deliver_npm(
+            {"package-lock.json": "{}\n", "package.json": "{}\n"}
+        )
+        self.assertEqual(converge.DELIVERED, verdict.state, verdict.detail)
+        changed = git(self.origin, "diff", "--name-only", before, self.origin_main())
+        self.assertEqual(
+            ["package-lock.json", "package.json"], sorted(changed.splitlines())
+        )
+
+    def test_an_npm_refresh_that_writes_another_file_is_refused(self) -> None:
+        before = self.origin_main()
+        for stray in ("pyproject.toml", ".npmrc", "sub/package.json"):
+            with self.subTest(stray=stray):
+                (self.work / "sub").mkdir(exist_ok=True)
+                with self.assertRaises(writer.ApplyError) as raised:
+                    self.deliver_npm({"package-lock.json": "{}\n", stray: "x\n"})
+                self.assertIn(stray, str(raised.exception))
+                self.assertEqual(before, self.origin_main())
+        self.assertEqual(0, self.api.patches)
+
+    def test_a_uv_lock_never_declares_package_json(self) -> None:
+        with self.assertRaises(writer.ApplyError) as raised:
+            self.deliver({"uv.lock": "locked\n", "package.json": "{}\n"})
+        self.assertIn("package.json", str(raised.exception))
+
+    def test_the_manifest_follows_the_lock_kind(self) -> None:
+        for lock, manifest in (
+            ("uv.lock", "pyproject.toml"),
+            ("requirements.txt", "pyproject.toml"),
+            ("package-lock.json", "package.json"),
+            ("web/npm-shrinkwrap.json", "web/package.json"),
+        ):
+            with self.subTest(lock=lock):
+                binding = self.npm_verdict(lock).binding
+                self.assertEqual({lock, manifest}, converge._declared_files(binding))
 
     def test_declared_files_follow_the_lock_directory(self) -> None:
         binding = model.Binding(

@@ -870,18 +870,26 @@ def _only_changed(workspace: pathlib.Path, binding: Binding, allowed: set[str]) 
 def _declared_files(binding: Binding) -> set[str]:
     """The files a library or contract binding declares it writes.
 
-    Its lock, the ``pyproject.toml`` beside the lock (``writer.pin_manifest``
-    moves a library's manifest pin there; a contract's refresh owns its own
-    manifest pins) and a contract's document. A direct commit lands with no
-    pull request and no CI, so it may change nothing else (core-ref,
-    workflow-env and workflow-ref are confined the same way in
-    ``_write_change``).
+    Its lock, the one manifest beside the lock and a contract's document. The
+    manifest follows the lock's kind (``locks.kind``): ``pyproject.toml`` for a
+    uv or requirements lock (``writer.pin_manifest`` moves a library's manifest
+    pin there; a contract's refresh owns its own manifest pins), and
+    ``package.json`` for an npm lock, whose refresh rewrites the dependency
+    range in the manifest together with the lock (F-680-4). Never both. A
+    direct commit lands with no pull request and no CI, so it may change
+    nothing else (core-ref, workflow-env and workflow-ref are confined the
+    same way in ``_write_change``).
     """
     declared: set[str] = set()
     if binding.lock:
         lock = pathlib.PurePosixPath(binding.lock)
+        manifest = (
+            "package.json"
+            if locks.kind(pathlib.Path(lock.name)) == "npm"
+            else "pyproject.toml"
+        )
         declared.add(lock.as_posix())
-        declared.add((lock.parent / "pyproject.toml").as_posix())
+        declared.add((lock.parent / manifest).as_posix())
     if binding.file:
         declared.add(pathlib.PurePosixPath(binding.file).as_posix())
     return declared
