@@ -2513,7 +2513,9 @@ jobs:
       # (same Core revision, matrix leg and runner image) and passed is reused,
       # and repository verification is skipped for this job: a re-run on an
       # unchanged tree. A merge group never reuses: the merge queue runs the
-      # complete required suite on every entry (CI-TEST-SCOPE). Core's
+      # complete required suite on every entry (CI-TEST-SCOPE). The step still
+      # runs there, and tools/receipt_reuse.py (REUSE_EVENTS) answers "never
+      # reused" for it without a GitHub read, so nothing is skipped. Core's
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.
@@ -2522,7 +2524,7 @@ jobs:
         if: >-
           steps.pr_class.outputs.lean != 'true'
           && inputs.event == ''
-          && github.event_name == 'pull_request'
+          && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_SHA: ${{ github.workflow_sha }}

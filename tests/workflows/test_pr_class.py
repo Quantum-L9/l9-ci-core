@@ -997,10 +997,9 @@ class WorkflowTests(unittest.TestCase):
         # RECEIPT-REUSE (AGENTS.md §76): the reuse step itself runs only where
         # verification would, and the steps that only serve verification also
         # skip when it reused a pass. Both conjuncts only narrow LEAN.
-        # CI-TEST-SCOPE: a merge group never reuses, so the step names a pull
-        # request only (docs/receipt-reuse.md).
         reuse_step = (
-            LEAN + " && inputs.event == '' && github.event_name == 'pull_request'"
+            LEAN + " && inputs.event == '' && (github.event_name == 'pull_request'"
+            " || github.event_name == 'merge_group')"
         )
         reused = " && steps.receipt_reuse.outputs.reused != 'true'"
         for name in JOBS:

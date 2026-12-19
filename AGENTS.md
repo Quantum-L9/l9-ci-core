@@ -3139,7 +3139,8 @@ the merge queue and the nightly run the complete required suite; receipt
 reuse may not skip a merge group's tests and a delta may not narrow them.
 
 - A merge group never reuses: `receipt_reuse.py` `REUSE_EVENTS` is
-  `pull_request` only, and the reuse step's condition names no merge group.
+  `pull_request` only. The reuse step still runs on a merge group and the
+  tool answers "never reused" for it, so verification is never skipped.
 - `plan_test_scope` returns `full` for a merge group before the delta is
   considered; `read_reuse_delta` does not open the decision file for a merge
   group, for scope `off`, under the kill switch, or with an unreadable policy.

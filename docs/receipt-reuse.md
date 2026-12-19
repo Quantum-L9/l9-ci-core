@@ -19,9 +19,10 @@ runs the complete required suite on every entry
 (`docs/pr-test-scope.md`, amendment 2026-12-18). The earlier rule reused the
 pull request's own run for a merge group whose base did not move. That run's
 test phase may have been scoped to the changed paths, so reusing it would let
-a merge skip the tests the queue exists to run. `REUSE_EVENTS` is
-`pull_request` only, the step's condition names no merge group, and the tool
-makes no GitHub read for one.
+a merge skip the tests the queue exists to run. `REUSE_EVENTS` in
+`tools/receipt_reuse.py` is `pull_request` only. The reuse step still runs on
+a merge group; the tool answers "never reused" for it without a GitHub read,
+so repository verification is never skipped there.
 
 When an earlier run of the same pull request already passed the exact same
 verification, the job now skips repository verification and the steps that

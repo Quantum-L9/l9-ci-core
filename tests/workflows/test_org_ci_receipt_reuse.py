@@ -9,6 +9,7 @@ and the receipt step writes the reuse key beside the receipt.
 from __future__ import annotations
 
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,13 +47,27 @@ class ReuseWiringTests(unittest.TestCase):
             with self.subTest(step=step_id):
                 self.assertLess(self.reuse_at, _index(self.steps, "id", step_id))
 
-    def test_only_a_pull_request_of_this_workflow_decides(self) -> None:
+    def test_only_a_pull_request_or_merge_group_of_this_workflow_decides(self) -> None:
         condition = str(self.reuse["if"])
         self.assertIn("steps.pr_class.outputs.lean != 'true'", condition)
         self.assertIn("inputs.event == ''", condition)
         self.assertIn("github.event_name == 'pull_request'", condition)
-        # CI-TEST-SCOPE: a merge group always verifies; reuse never skips it.
-        self.assertNotIn("merge_group", condition)
+        self.assertIn("github.event_name == 'merge_group'", condition)
+
+    def test_a_merge_group_runs_the_step_and_the_tool_never_reuses(self) -> None:
+        # CI-TEST-SCOPE: the merge queue runs the complete required suite. The
+        # step's condition still names a merge group; what decides is the
+        # tool, whose reusable events are a pull request only, and every step
+        # that verification needs is gated on its `reused` output alone.
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import receipt_reuse
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(frozenset({"pull_request"}), receipt_reuse.REUSE_EVENTS)
+        verify = next(s for s in self.steps if s.get("id") == "repository_verify")
+        self.assertIn("steps.receipt_reuse.outputs.reused != 'true'", str(verify["if"]))
+        self.assertNotIn("merge_group", str(verify["if"]))
 
     def test_the_token_is_the_reuse_steps_alone(self) -> None:
         self.assertEqual("${{ github.token }}", self.reuse["env"]["GH_TOKEN"])

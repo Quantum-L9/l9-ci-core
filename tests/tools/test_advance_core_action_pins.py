@@ -168,8 +168,8 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # revision steps ahead of it (3267); CI-TEST-SCOPE's reconciliation
         # (a merge group never reuses; the judge step exports the pinned
         # action's scope policy, F-690-3) adds lines to the head legs ahead of
-        # it (3286).
-        (PIN1_CANARY, 3286),
+        # it (3288).
+        (PIN1_CANARY, 3288),
     }
 )
 #: Test constants that held the default as a literal on main.
