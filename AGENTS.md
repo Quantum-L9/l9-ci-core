@@ -3228,3 +3228,29 @@ unless all of the following hold, and each guard fails closed:
 Details: `docs/receipt-reuse.md` § Nightly, "Drift and the 7-day bound".
 Tests: `tests/tools/test_receipt_reuse.py` (`NightlySkipSafeTests`),
 `tests/workflows/test_nightly_full_suite.py`.
+
+## 82. RECEIPT-REUSE qualification bounds: scope and age on every path (2026-12-19) — amends §76, §78, §80
+
+Founder policy (2026-12-19): reuse a proven qualification wherever the
+equivalence is provable, and never let a narrower qualification satisfy a
+stronger obligation. `tools/receipt_reuse.py` now holds two bounds on the
+pull-request re-run (§76), on Core's push (§78) and on the nightly (§80). Each
+fails closed and names its refusal in the decision.
+
+- **Scope.** A source whose test phase ran a selection (its own hash-bound
+  `test-scope.json`: `scoped` or `none`) never proves a push or a nightly leg,
+  which owe the whole suite. It proves a pull request only from the same scope
+  base. Every reuse key records `scope_base`; a scoped source whose key names
+  no full revision there is refused. A source that ran the whole suite proves
+  any of them. R2's delta base (§77) is unchanged.
+- **Age.** A source run created more than seven days ago, or with no readable
+  creation time, is refused before its artifact is read, on every path. This
+  is the organization's evidence age limit (`Quantum-L9/.github`
+  `receipt_catalog.yaml` `reuse_rule`; `ORG_INVARIANTS.yaml`
+  `evidence_freshness.default_maximum_age: P7D`).
+- **Not added.** A pull-request re-run and Core's push carry no drift key
+  (Founder decision, 2026-12-19). The nightly's drift key (§81) is unchanged.
+
+Details: `docs/receipt-reuse.md` § Qualification bounds.
+Tests: `tests/tools/test_receipt_reuse.py` (`ScopeTests`, `SourceAgeTests`,
+`PushTests`, `NightlyTests`).

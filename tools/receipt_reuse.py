@@ -119,6 +119,11 @@ REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 #: Bounds on what one decision reads.
 RUNS_PAGE = 100
 MAX_SOURCES = 5
+#: A source run older than this proves nothing here, on any path (AGENTS.md
+#: §82). Reuse never lifts an evidence age limit (Quantum-L9/.github
+#: ``receipt_catalog.yaml`` ``reuse_rule``), and the organization's default is
+#: seven days (``ORG_INVARIANTS.yaml`` ``evidence_freshness``).
+MAX_SOURCE_AGE_DAYS = 7
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
 HTTP_TIMEOUT_SECONDS = 30
 
@@ -227,6 +232,10 @@ class Key:
     core_tree: str | None = None
     #: A push only: the merged pull request's head, whose runs are the sources.
     source_head_sha: str | None = None
+    #: A pull request only: the revision its test scope diffs from. A source
+    #: whose test phase was scoped proves this job only from the same base
+    #: (:func:`check_scope`, AGENTS.md §82).
+    scope_base: str | None = None
 
 
 def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, str]:
@@ -257,7 +266,13 @@ def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, st
     tree = tested_tree(workspace)
     if tree is None:
         return None, f"the workspace {workspace} has no readable HEAD tree"
-    return Key(repository, number, tree, core_sha, matrix_id, image), ""
+    scope_base, _why = scope_base_revision(env, workspace)
+    return (
+        Key(
+            repository, number, tree, core_sha, matrix_id, image, scope_base=scope_base
+        ),
+        "",
+    )
 
 
 def _push_admissible(env: Mapping[str, str]) -> str:
@@ -548,6 +563,32 @@ class Source:
     receipt_sha256: str
     revision: str
     tree: str
+    #: ``full`` or ``scoped``: what the source's test phase ran (its own
+    #: hash-bound ``test-scope.json``), and the base a scoped phase diffed from.
+    scope_rule: str = "full"
+    scope_base: str | None = None
+
+
+def check_scope(key: Key, source: Source) -> None:
+    """Raise unless the source's test phase covers this job's obligation.
+
+    A narrower qualification never satisfies a stronger one (AGENTS.md §82).
+    A source that ran the whole suite covers any job. A source whose test
+    phase was scoped never covers a push, which is never scoped and owes the
+    whole suite, and covers a pull request only when both diff from the same
+    scope base. An unknown base on either side is a refusal."""
+
+    if source.scope_rule == "full":
+        return
+    if key.core_tree is not None:
+        raise ReuseRefused(
+            "the source ran a scoped test phase; a push verifies the whole suite"
+        )
+    if key.scope_base is None or source.scope_base != key.scope_base:
+        raise ReuseRefused(
+            "the source's scoped test phase started from another scope base "
+            f"({source.scope_base!r}, not {key.scope_base!r})"
+        )
 
 
 def _receipt_archive(
@@ -620,7 +661,19 @@ def load_source(
     run_id = run.get("id")
     if not isinstance(run_id, int):
         raise ReuseRefused("the source run has no id")
-    return Source(run_id, _sha256(receipt_bytes), revision, source_tree)
+    source_base = source_key.get("scope_base")
+    return Source(
+        run_id,
+        _sha256(receipt_bytes),
+        revision,
+        source_tree,
+        scope_rule=_scope_rule(archive, receipt),
+        scope_base=(
+            source_base
+            if isinstance(source_base, str) and SHA.match(source_base)
+            else None
+        ),
+    )
 
 
 def verify_source(
@@ -632,6 +685,7 @@ def verify_source(
     source = load_source(api, run, key, validate)
     if source.tree != key.tree:
         raise ReuseRefused(f"reuse key tree {source.tree!r} is not {key.tree!r}")
+    check_scope(key, source)
     return source.receipt_sha256
 
 
@@ -683,8 +737,13 @@ def decide(
     workspace: Path,
     api: Api | None,
     validate_loader: Callable[[], Validator],
+    now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
-    """The reuse decision for this job; never raises."""
+    """The reuse decision for this job; never raises.
+
+    A source run older than :data:`MAX_SOURCE_AGE_DAYS`, or whose creation
+    time is unreadable, is refused before its artifact is read: it is neither
+    reused nor offered as a delta base."""
 
     decision: dict[str, Any] = {
         "schema": DECISION_SCHEMA,
@@ -725,7 +784,21 @@ def decide(
         decision["reason"] = "no successful earlier run of this pull request"
         return decision
     delta: Source | None = None
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    oldest = now - datetime.timedelta(days=MAX_SOURCE_AGE_DAYS)
     for run in sources:
+        stamp = _timestamp(run.get("created_at"))
+        if stamp is None or stamp < oldest:
+            decision["refused"].append(
+                {
+                    "run_id": run.get("id"),
+                    "reason": (
+                        f"the source run is not known to be younger than "
+                        f"{MAX_SOURCE_AGE_DAYS} days"
+                    ),
+                }
+            )
+            continue
         try:
             source = load_source(api, run, key, validate)
         except ReuseRefused as error:
@@ -742,6 +815,11 @@ def decide(
                     "reason": f"reuse key tree {source.tree!r} is not {key.tree!r}",
                 }
             )
+            continue
+        try:
+            check_scope(key, source)
+        except ReuseRefused as error:
+            decision["refused"].append({"run_id": run.get("id"), "reason": str(error)})
             continue
         decision.update(
             {
@@ -1117,6 +1195,9 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
         "matrix_id": matrix_id or None,
         "runner_image": runner_image(env),
         "reused_from": _reused_from(env),
+        # AGENTS.md §82: the base this job's test scope diffed from; None for
+        # an event that is never scoped.
+        "scope_base": scope_base_revision(env, workspace)[0],
     }
     key.update(_nightly_key_fields(env))
     return key
@@ -1173,7 +1254,7 @@ def cmd_key(env: Mapping[str, str]) -> int:
 NIGHTLY_RULE = "nightly_same_tree"
 NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
-NIGHTLY_MAX_AGE_DAYS = 7
+NIGHTLY_MAX_AGE_DAYS = MAX_SOURCE_AGE_DAYS
 
 # NIGHTLY-SKIP-SAFE (AGENTS.md §81, docs/receipt-reuse.md § Drift): the key above
 # does not change when external data does. Three guards close that gap, and
@@ -1616,6 +1697,11 @@ def _nightly_source(
         },
         "reuse key",
     )
+    if _scope_rule(archive, receipt) != "full":
+        # AGENTS.md §82: a nightly leg owes the whole suite.
+        raise ReuseRefused(
+            "the source leg ran a scoped test phase, not the whole suite"
+        )
     source_core = receipt.get("core_sha")
     if not isinstance(source_core, str) or not SHA.match(source_core):
         raise ReuseRefused("the source receipt names no full Core revision")
