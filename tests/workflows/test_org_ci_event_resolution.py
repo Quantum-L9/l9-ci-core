@@ -87,6 +87,12 @@ def resolver_source() -> str:
 GATE_TERM = re.compile(
     r"^(?P<left>[A-Za-z0-9_.]+|'[^']*')\s*(?P<op>==|!=)\s*(?P<right>[A-Za-z0-9_.]+|'[^']*')$"
 )
+# `!startsWith(<context>, '<literal>')`: a factor the evaluator models. No job
+# gate uses it today (BindingProposalRunsTests); it stays so that a gate which
+# reintroduces one is evaluated rather than rejected as unparsable.
+NOT_STARTS_WITH = re.compile(
+    r"^!startsWith\((?P<path>[A-Za-z0-9_.]+),\s*'(?P<prefix>[^']*)'\)$"
+)
 
 
 NOT_CANCELLED = "!cancelled() && ("
@@ -99,11 +105,14 @@ def evaluate_gate(
     ref_name: str,
     inputs_event: str,
     default_branch: str,
+    head_ref: str = "",
 ) -> bool:
     """Evaluate the job gate against a modelled event context.
 
     A deliberately small evaluator for the one expression shape this gate uses:
-    `||`-joined `==` / `!=` comparisons over context paths and string literals.
+    `||`-joined terms, each an `&&`-joined run of `==` / `!=` comparisons over
+    context paths and string literals or `!startsWith(<path>, '<literal>')`.
+    `&&` binds tighter than `||`, as in GitHub's expression grammar.
     It is a model of GitHub's evaluation, not GitHub's evaluator, so it is kept
     narrow enough to read: an expression it cannot parse raises rather than
     quietly returning a passing result. Ground truth for the gate remains a
@@ -111,6 +120,9 @@ def evaluate_gate(
 
     An absent `inputs.event` is modelled as GitHub does: a missing context
     property is null, and null compares equal to the empty string.
+
+    `github.head_ref` is the pull request's head branch and empty on any other
+    event, as GitHub sets it; `head_ref` defaults to that empty value.
 
     The required job also waits for `security` and must run whatever that job
     concluded, so its gate is `!cancelled() && (<ref gate>)`. The modelled run
@@ -128,6 +140,7 @@ def evaluate_gate(
         "github.event.repository.default_branch": default_branch,
         # A native push has no inputs context; the property resolves to null.
         "inputs.event": inputs_event if inputs_event else None,
+        "github.head_ref": head_ref,
     }
 
     def operand(token: str) -> str | None:
@@ -137,16 +150,25 @@ def evaluate_gate(
             raise AssertionError(f"gate references unmodelled context {token!r}")
         return context[token]
 
-    for term in expression.split("||"):
-        match = GATE_TERM.match(term.strip())
+    def factor(text: str) -> bool:
+        skip = NOT_STARTS_WITH.match(text)
+        if skip is not None:
+            value = operand(skip.group("path"))
+            return not ("" if value is None else value).startswith(skip.group("prefix"))
+        match = GATE_TERM.match(text)
         if match is None:
-            raise AssertionError(f"unparsable gate term: {term.strip()!r}")
+            raise AssertionError(f"unparsable gate term: {text!r}")
         left = operand(match.group("left"))
         right = operand(match.group("right"))
         # GitHub coerces null and '' to the same value in a comparison.
         left = "" if left is None else left
         right = "" if right is None else right
-        if (left == right) if match.group("op") == "==" else (left != right):
+        return (left == right) if match.group("op") == "==" else (left != right)
+
+    for term in expression.split("||"):
+        # Every factor is parsed, so an unparsable one raises even when an
+        # earlier factor already decided the term.
+        if all([factor(part.strip()) for part in term.split("&&")]):
             return True
     return False
 
@@ -490,6 +512,81 @@ class PushRefGateTests(unittest.TestCase):
                 )
 
 
+class BindingProposalRunsTests(unittest.TestCase):
+    """A pull request's head branch name never skips a required job.
+
+    `github.head_ref` is chosen by whoever opens the pull request, and a job
+    skipped by `if:` reports Success on a required check. A skip keyed on the
+    `l9/binding/` prefix therefore let any pull request with such a head merge
+    unanalysed. PIN-DIRECT (Founder order 2026-12-17) is met by delivery: the
+    binding engine lands a pin on the default branch with `[skip ci]` and opens
+    no pull request. A proposal that is still open is analysed like any other.
+    """
+
+    JOBS = ("analyze", "scanners", "codeql")
+
+    def gate(self, job: str) -> str:
+        return " ".join(load_workflow()["jobs"][job]["if"].split())
+
+    def test_a_binding_named_head_runs_every_required_job(self) -> None:
+        cases = (
+            # (event_name, inputs.event, head_ref)
+            ("pull_request", "", "l9/binding/topology-acceptance/v1.2.3"),
+            # The consumer's caller workflow passes its own event through.
+            ("pull_request", "pull_request", "l9/binding/core-ref/v9"),
+            ("pull_request", "", "feature/l9/binding/x"),
+            ("pull_request", "", "feature/x"),
+            ("pull_request", "pull_request", "feature/x"),
+            ("merge_group", "", ""),
+            ("workflow_dispatch", "nightly", ""),
+        )
+        for job in self.JOBS:
+            for event_name, called_event, head_ref in cases:
+                with self.subTest(job=job, event=event_name, head=head_ref):
+                    self.assertTrue(
+                        evaluate_gate(
+                            self.gate(job),
+                            event_name=event_name,
+                            ref_name="123/merge",
+                            inputs_event=called_event,
+                            default_branch="main",
+                            head_ref=head_ref,
+                        )
+                    )
+
+    def test_a_default_branch_push_is_never_skipped(self) -> None:
+        for job in self.JOBS:
+            with self.subTest(job=job):
+                self.assertTrue(
+                    evaluate_gate(
+                        self.gate(job),
+                        event_name="push",
+                        ref_name="main",
+                        inputs_event="",
+                        default_branch="main",
+                    )
+                )
+
+    def test_no_job_gate_reads_a_name_the_author_chooses(self) -> None:
+        # Every job of the workflow, not only the three the ruleset requires:
+        # a later job-level `if:` on the head branch would reopen the skip.
+        for name, job in load_workflow()["jobs"].items():
+            with self.subTest(job=name):
+                gate = " ".join(str(job.get("if", "")).split())
+                self.assertNotIn("head_ref", gate)
+                self.assertNotIn("l9/binding/", gate)
+
+    def test_the_evaluator_refuses_an_unmodelled_factor(self) -> None:
+        with self.assertRaises(AssertionError):
+            evaluate_gate(
+                "github.event_name != 'push' && contains(github.head_ref, 'x')",
+                event_name="pull_request",
+                ref_name="1/merge",
+                inputs_event="",
+                default_branch="main",
+            )
+
+
 class PushCarriesNoLifecycleAuthorityTests(unittest.TestCase):
     """Core evaluates revisions; it does not classify repository lifecycle.
 
@@ -546,6 +643,67 @@ class PushCarriesNoLifecycleAuthorityTests(unittest.TestCase):
         claim = claims["ruleset-instantiates-workflow-on-native-push"]
         self.assertEqual("UNKNOWN", claim["status"])
         self.assertEqual([], claim["evidence"])
+
+
+class JudgeReadsThePinnedPolicyTests(unittest.TestCase):
+    """F-690-3: the expense judge is this workflow revision's, the required
+    phase is run by the ``run-repository-verification`` revision this file
+    pins. The judge step hands the judge that revision's scope policy, so a
+    Core-selected phase is accepted only where the running action selects it.
+    """
+
+    def setUp(self) -> None:
+        self.text = (ROOT / ".github/workflows/org-ci.yml").read_text(encoding="utf-8")
+        steps = yaml.safe_load(self.text)["jobs"]["analyze"]["steps"]
+        self.run = str(
+            next(
+                step
+                for step in steps
+                if step.get("name") == "Judge pull-request test expense"
+            )["run"]
+        )
+
+    def pin_expression(self) -> str:
+        match = re.search(r"sed -n '(s\|[^']+)'", self.run)
+        assert match is not None, self.run
+        return match.group(1)
+
+    def test_the_policy_comes_from_the_pinned_revision_before_the_judge_runs(
+        self,
+    ) -> None:
+        export = self.run.index("export L9_PINNED_SCOPE_POLICY")
+        self.assertLess(export, self.run.index("runpy.run_path"))
+        self.assertIn('fetch -q --depth=1 origin "${pin}"', self.run)
+        self.assertIn('show "${pin}:.l9/pr-test-scope.json" > "${pinned}"', self.run)
+        self.assertIn('[ "${#pin}" -eq 40 ]', self.run)
+
+    def test_an_unproven_pin_exports_nothing(self) -> None:
+        # The file is removed before the read and again when the read fails,
+        # so a stale or partial copy is never the judge's evidence.
+        self.assertEqual(2, self.run.count('rm -f "${pinned}"'))
+        refusal = self.run.index("else", self.run.index('show "${pin}:'))
+        self.assertLess(refusal, self.run.index("accepts no Core-selected phase"))
+        self.assertEqual(1, self.run.count("export L9_PINNED_SCOPE_POLICY"))
+
+    def test_the_expression_reads_exactly_the_action_this_file_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow = Path(directory) / "org-ci.yml"
+            workflow.write_text(self.text, encoding="utf-8")
+            found = subprocess.run(
+                ["sed", "-n", self.pin_expression(), str(workflow)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+        pins = set(
+            re.findall(
+                r"uses: Quantum-L9/l9-ci-core/\.github/actions/"
+                r"run-repository-verification@([0-9a-f]{40})",
+                self.text,
+            )
+        )
+        self.assertEqual(1, len(pins), pins)
+        self.assertEqual(pins, set(found))
 
 
 if __name__ == "__main__":

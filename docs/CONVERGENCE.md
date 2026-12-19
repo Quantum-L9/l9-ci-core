@@ -403,11 +403,50 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
   fails the job with the action's error. The repo-birth App installation must
   cover each producer for the mint to succeed.
 
-**Admission scope (Master CTO, 2026-12-16).** `workflow-ref` follows a
-producer's `main` head for exactly one seeded entry: l9-meta-injector
-`release.yml` `topology-acceptance` -> l9-constellation-topology
-`accept-fed-packets.yml`. Any further `workflow_refs` entry is a later Core
-change, reviewed on its own; no producer is admitted by generalization.
+**Admission scope.** `workflow-ref` follows a producer's `main` head only for
+the entries `.l9/binding-defaults.yaml` `workflow_refs` lists. Each entry is a
+Core change reviewed on its own; no producer is admitted by generalization.
+Seven are admitted (as of 2026-12-19), and the exact set is pinned by
+`tests/bindings/test_workflow_ref_mesh.py`:
+
+| # | Consumer (file, job) | Producer workflow | Admitted by |
+|---|---|---|---|
+| 1 | l9-meta-injector (`release.yml`, `topology-acceptance`) | l9-constellation-topology `accept-fed-packets.yml` | Master CTO, 2026-12-16 |
+| 2 | Enrichment.Inference.Engine (`l9-release.yml`, `gate-acceptance`) | Constellation.Gate `accept-node-seam.yml` | NODE-MESH, Founder 2026-12-17 |
+| 3 | Cognitive.Engine.Graphs (`l9-release.yml`, `eie-acceptance`) | Enrichment.Inference.Engine `accept-eie-ceg.yml` | NODE-MESH |
+| 4 | Cognitive.Engine.Graphs (`node-seam-acceptance.yml`, `gate-seam-acceptance`) | Constellation.Gate `accept-node-seam.yml` | NODE-MESH |
+| 5 | Constellation.Gate (`l9-release.yml`, `eie-acceptance`) | Enrichment.Inference.Engine `accept-gate-seam.yml` | NODE-MESH |
+| 6 | l9-ci-debt-intelligence (`resolver-feedback-listener.yml`, `feedback`) | l9-ci-debt-resolver `resolver-feedback.yml` | CI-MESH, Founder 2026-12-17 |
+| 7 | l9-ci-core (`core-nightly-feedback.yml`, `feedback`) | l9-ci-debt-resolver `resolver-feedback.yml` | CI-MESH |
+
+Two NODE-MESH edges are withheld (ruling of 2026-12-18): EIE -> CEG
+`accept-eie-ceg.yml` and Gate -> CEG `accept-gate-seam.yml`. CEG `main` holds
+neither producer workflow. They are re-added, naming CEG as producer, only
+when it does.
+
+**Producer authority.** Every admitted edge follows its producer's observed
+`main` head: none of these producers publishes a qualified release channel
+for the called workflow. The producer repository is the authority for what
+the workflow is; Core's policy is the authority for which consumer may follow
+it. An unqualified producer head is acceptable for exactly the listed
+entries and no other.
+
+**The paired revision.** The two resolver edges call
+`resolver-feedback.yml`, which takes the called revision as its
+`resolver_revision` input. The engine moves the `uses:` reference and that
+input together, to the same commit, or moves neither; a caller whose pin has
+lost its input is refused and left unchanged. Nothing else in the file
+changes, including the caller's named secrets.
+
+**Delivery on a protected default branch (F-686-1).** The organization policy
+delivers `workflow-ref` directly: one `[skip ci]` commit on the default
+branch. A default branch whose ruleset has no bypass for the engine (Core's
+and Intelligence's `main`) refuses that commit and does not move. The engine
+then delivers the same confined change through the pull path: a proposal on
+`l9/binding/<id>/<version>` under the binding's own policy, merged by the
+[MC-A545 gate](#auto-merge-mc-a545) once its proof workflow ran green on the
+proposal's head. Protection is never bypassed and the direct commit is never
+forced. A binding with `auto_pr: false` stays `BLOCKED` with GitHub's reason.
 
 **Auto-merge for the first use.** Meta's binding declares
 `proof: .github/workflows/release.yml` with `policy.auto_merge: true` and
@@ -540,8 +579,48 @@ do not auto-merge are never waited on. `binding-converge.yml` passes its
 `settle-wait` input (default 1500, at most 2700, inside the one-hour App token)
 on every run that is not a dry run.
 
+## One invalid binding fails only itself (BINDING-ISOLATE)
+
+The schema stays closed: an unknown key, or any other error inside one entry of
+`bindings`, is never ignored. What changed is the blast radius. On Dec 18 the
+scheduler still ran engine 478fcc4, which predates the `call` key (#664) and
+the `evidence` key (#668); every consumer that used one (Meta,
+l9-ci-debt-intelligence, Cursor-Governance) failed whole with `bindings[0]:
+names unknown key(s) [...]`, so its other bindings stopped converging too,
+debt-intelligence's ci-sdk pin among them, which uses no new key.
+
+Now a per-binding schema error **rejects that binding only**
+(`model.parse(..., isolate=True)`, used by `model.load` for the consumer's own
+file):
+
+- It is reported by name with state `invalid` and the exact reason (for
+  example `bindings[gate-sdk]: names unknown key(s) ['call']`) in the text
+  output, in `--json` (an entry with `"state": "invalid"`), and on standard
+  error. Nothing in it is acted on.
+- The other, valid bindings in the same file are evaluated and converge as
+  usual in the same run.
+- The run then exits `2`, after every valid binding has converged.
+  `binding-converge.yml` passes only `0` and `3`, so the consumer's job fails
+  with `::error::binding-converge failed`: the error stays visible and is
+  never read as success or as drift. `validate` exits `1` when any binding is
+  rejected.
+- An organization default the rejected entry may have been written to
+  override (the same id, or the same producer, because the entry's edge cannot
+  be read from what the schema refused) is **held** and reported `invalid` too,
+  never converged in its place.
+
+File-level errors stay fatal and nothing converges (exit `1`): unreadable YAML,
+a document that is not a mapping, an unknown top-level key, the wrong `schema`,
+a malformed `consumer` or one that is not the converging repository, a
+malformed `defaults`, no binding, an id declared twice (rejected entries
+count, so a refused entry cannot hide a duplicate), and an id both declared
+and opted out. Core's own organization defaults are parsed strictly: a default
+Core derives wrongly fails the run, it is never isolated.
+
 ## Exit codes
 
 `0` converged, proposed, merged, or (for `settle`) not a binding proposal,
 `3` drift remains (for `settle`, a proposal still waiting on its gate), `2`
-blocked or remote failure, `1` invalid bindings or event.
+blocked or remote failure, or a declared binding rejected by the schema while
+the rest converged, `1` invalid bindings file (or, for `validate`, any
+rejected binding) or event.
