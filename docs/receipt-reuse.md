@@ -240,3 +240,12 @@ them reaches a reused leg only when that leg next runs in full, at most 7 days
 later. A `workflow_dispatch` run reuses on the same terms; the dispatch has no
 input that forces a full run yet (an escape hatch is a `nightly-full-suite.yml`
 change, not made here).
+## A canary leg seeds no consumer delta (2026-12-18) — supersedes the 2026-12-17 canary section
+
+A promotion-canary leg seeds no consumer delta, because Core has no merge
+queue by Founder decision on 2026-12-18. Without a merge queue there is no
+`merge_group` canary run, and a `pull_request` canary run executes the pull
+request's own copy of the canary, so it is never a trusted source. Step 4 of
+the 2026-12-17 plan is dropped, not deferred. The sentence above that says
+this "becomes buildable" if Core adopts a merge queue no longer describes a
+plan: reopening it needs a new Founder decision to queue Core's `main`.
