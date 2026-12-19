@@ -97,6 +97,48 @@ when an input is unreadable or a tool malfunctions. Its one secret is the
 organization read token this workflow already holds, passed only to the SDK
 checkout.
 
+### Pull-request receipt (CONNECT-INTELLIGENCE WP4, advisory)
+
+Accepted 2026-12-19. Every `org-ci.yml` Analyze job already uploads a receipt
+(AGENTS.md §64), but nothing read a pull request's receipt back: a job that
+passed while collecting only part of its declared census (`verdict.result`
+`incomplete`) looked the same to a reviewer as a complete pass.
+`pr-receipt-shadow.yml` (manual dispatch, this repository's runs only) gives
+one such receipt to the same chain as the join above, with
+`tools/nightly_shadow.py --source pr-receipt`. Nothing is rerun.
+
+- **Binding.** The dispatcher names a run and the revision it tested. The
+  job reads the run from GitHub and refuses anything but a completed
+  `org-ci.yml` `pull_request` or `merge_group` run; for a pull request the
+  revision must be a merge commit whose second parent is the run's head, so a
+  branch head is never relabelled as the merge revision it was tested in
+  (`bind_run`). Nothing is bound from the receipt, and a receipt requested or
+  tested at another revision is revision drift, as above.
+- **Times.** The observation carries the run's own start and end, not the wall
+  clock, so replaying one receipt yields the same observation, package and
+  decision bytes.
+- **Configuration digest.** The sha256 of `org-ci.yml` at the tested revision.
+- **Tools.** The Assurance and Harness pins are read from this workflow's
+  `shadow` job (`tools/nightly_sink.py` `read_shadow_pins`), so
+  `.l9/bindings.yaml` still names every copy; the SDK is the same `02f6c832`.
+- **Routing.** Each record carries `routing`, the response its category calls
+  for (`ROUTING`), and the job summary prints it:
+
+| Outcome | Routing |
+|---|---|
+| `L9.CI.TESTS` undecided with evidence present (an incomplete green run) | investigate qualification coverage: compare once, at this revision, with the repository's own and deep test evidence |
+| `L9.CI.TESTS` `fail`, receipt `fail` | diagnose the measured test failure |
+| `L9.CI.TESTS` `pass`, receipt `pass` | tests demonstrated for this revision |
+| disagreement | investigate the contradiction |
+| drift, refusal, no receipt, two receipts | not qualified |
+| malfunction | no statement about the revision |
+
+It is advice to a reviewer. It is not a required check, no job needs it, and it
+is never a rerun, a merge signal or a readiness override. `org-ci.yml` is
+unchanged. To turn it off, delete `pr-receipt-shadow.yml`; the tool's other
+sources do not depend on it. The first real-tool replay of three receipts is
+recorded in `docs/campaigns/connect-intelligence/WP4-PR-RECEIPT-REPLAY.md`.
+
 ## Consequences
 
 - A repository's whole suite runs once a night instead of on every pull

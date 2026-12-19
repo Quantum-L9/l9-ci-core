@@ -78,6 +78,21 @@ Full-suite join (``--source full-suite``)
     * any other control status: ``not-comparable``, with the status named;
     * no ``L9.CI.TESTS`` result in the decision: ``malfunction``.
 
+Pull-request receipt (``--source pr-receipt``)
+    One Analyze receipt of an earlier ``org-ci.yml`` run, evaluated exactly as
+    a full-suite leg is, so the evidence a pull request already produced
+    reaches the independent evaluator without rerunning anything. The one
+    subject (``--repository``, ``--revision``), the run (``--run-id``,
+    ``--attempt``) and the run's execution times (``--started-at``,
+    ``--completed-at``) are given by the trusted caller, which reads them from
+    GitHub's record of that run; nothing is bound from the receipt, and a
+    receipt requested or tested at another revision (a branch head is not a
+    merge revision) is revision drift, never relabelled. The observation
+    carries the run's own times, not the wall clock, so replaying the same
+    receipt yields the same bytes. Each record also carries ``routing``, the
+    engineering response its category calls for (``ROUTING``); it is advice
+    to a reviewer and never a rerun, a merge signal or a readiness override.
+
 Shadow only. Nothing here is a required check, and no result reaches the
 sink's or the suite's verdict. The exit status is 0 unless an input cannot be read (2) or any
 subject is a malfunction (3); only the shadow job itself turns red then.
@@ -106,7 +121,11 @@ ARTIFACT_PREFIX = "l9-assurance-observations-shadow-nightly-"
 SOURCES = {
     "nightly": ARTIFACT_PREFIX,
     "full-suite": "l9-assurance-observations-shadow-fullsuite-",
+    "pr-receipt": "l9-assurance-observations-shadow-prreceipt-",
 }
+#: The sources whose observation is projected from an Analyze receipt.
+PROJECTED = ("full-suite", "pr-receipt")
+PR_RECEIPT = "pr-receipt"
 RECEIPT_SCHEMA = "l9.core-analyze-receipt/v4"
 RECEIPT_FILE = "l9-core-analyze-receipt.json"
 TESTS_CONTROL = "L9.CI.TESTS"
@@ -146,6 +165,27 @@ NOT_COMPARABLE = (
 )
 NO_RECEIPT = "no Analyze receipt of this run is bound to the planned revision"
 TWO_RECEIPTS = "two Analyze receipts of this run name the planned subject"
+#: An ISO 8601 UTC instant to the second, as GitHub records a run's times.
+INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+#: The engineering response a pull-request receipt's outcome calls for. Keyed
+#: by category, then by the receipt verdict where the category alone does not
+#: decide it. Advice to a reviewer only.
+ROUTING: dict[str, str | dict[str, str]] = {
+    "agreement": {
+        "pass": "tests demonstrated for this revision; nothing to investigate",
+        "fail": "diagnose the measured test failure of this revision",
+    },
+    "disagreement": "investigate: the independent decision contradicts the receipt",
+    "inconclusive-evidence": (
+        "investigate qualification coverage: the run does not demonstrate its "
+        "tests; compare once, at this revision, with the repository's own and "
+        "deep test evidence"
+    ),
+    "missing-evidence": "no admissible test evidence for this revision; not qualified",
+    "not-comparable": "not qualified: the evidence does not decide this revision",
+    "invalid-evidence": "qualification refused: the evidence does not bind this revision",
+    "malfunction": "no statement about this revision: a tool malfunctioned",
+}
 
 
 class Receipt(NamedTuple):
@@ -164,6 +204,10 @@ class Projector(NamedTuple):
     executable: str
     configuration_digest: str
     run_id: str
+    #: The execution times every projection carries; empty means "now" (the
+    #: full suite projects inside the run it reads).
+    started_at: str = ""
+    completed_at: str = ""
 
 
 Runner = Callable[[str, Sequence[str]], "subprocess.CompletedProcess[str]"]
@@ -501,6 +545,7 @@ def project_receipts(
     projector: Projector,
     run: Runner,
     now: Callable[[], str] = utc_now,
+    prefix: str = SOURCES["full-suite"],
 ) -> dict[str, dict[str, Any]]:
     """Each planned subject's receipt, projected into one ``l9.tests``
     observation artifact under ``observations``; the outcome per slug."""
@@ -527,16 +572,17 @@ def project_receipts(
                                       "tested": receipt.tested}],
             }  # fmt: skip
             continue
-        directory = observations / f"{SOURCES['full-suite']}{slug}-{attempt}"
+        directory = observations / f"{prefix}{slug}-{attempt}"
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / TESTS_FILE
-        when = now()
+        when = "" if projector.started_at and projector.completed_at else now()
         done = run(projector.executable, ["observation", "project-tests",
                    "--input", str(receipt.path), "--repository", repository,
                    "--revision", revision,
                    "--configuration-digest", projector.configuration_digest,
                    "--run-id", projector.run_id, "--attempt", attempt,
-                   "--started-at", when, "--completed-at", when, "--mode", "shadow",
+                   "--started-at", projector.started_at or when,
+                   "--completed-at", projector.completed_at or when, "--mode", "shadow",
                    "--output", str(target), "--format", "json"])  # fmt: skip
         outcome: dict[str, Any] = {
             "receipt": sha256(receipt.path.read_bytes()),
@@ -622,6 +668,15 @@ def tests_comparison(record: dict[str, Any], verdict: str | None) -> "Outcome":
         return Outcome("agreement", detail)
     comparison["status"] = "disagreement"
     return Outcome("disagreement", detail)
+
+
+def routing(record: Mapping[str, Any]) -> str:
+    """The response a pull-request receipt's record calls for (``ROUTING``)."""
+    route = ROUTING[record["category"]]
+    if isinstance(route, str):
+        return route
+    verdict = (record.get("comparison") or {}).get("receiptVerdict")
+    return route.get(str(verdict), str(ROUTING["not-comparable"]))
 
 
 def evaluate_subject(
@@ -721,21 +776,23 @@ def evaluate(
     receipts: Mapping[tuple[str, str], Receipt | None] | None = None,
     projector: Projector | None = None,
 ) -> dict[str, Any]:
-    """Evaluate every planned subject. For the full suite, ``artifacts`` is
-    ignored: the observations are projected from ``receipts`` by
-    ``projector`` into ``output/observations`` first."""
-    full = source == "full-suite"
+    """Evaluate every planned subject. For the full suite and a pull-request
+    receipt, ``artifacts`` is ignored: the observations are projected from
+    ``receipts`` by ``projector`` into ``output/observations`` first."""
+    full = source in PROJECTED
     if full != (receipts is not None) or full != (projector is not None):
         raise InputError(
-            "receipts and the SDK are read for, and only for, the full suite"
+            "receipts and the SDK are read for, and only for, the full suite "
+            "and a pull-request receipt"
         )
     subjects = plan_subjects(matrix)
     projections: dict[str, dict[str, Any]] = {}
     if receipts is not None and projector is not None:
         artifacts = output / OBSERVATIONS_DIR
         projections = project_receipts(
-            subjects, receipts, artifacts, attempt, projector, run
-        )
+            subjects, receipts, artifacts, attempt, projector, run,
+            prefix=SOURCES[source],
+        )  # fmt: skip
     found, duplicates = artifacts_by_slug(artifacts, attempt, SOURCES[source])
     work = output / "subjects"
     records: list[dict[str, Any]] = []
@@ -768,6 +825,8 @@ def evaluate(
     counts = dict.fromkeys(CATEGORIES, 0)
     for record in records:
         counts[record["category"]] += 1
+        if source == PR_RECEIPT:
+            record["routing"] = routing(record)
     result = {
         "schema": SCHEMA,
         "source": source,
@@ -782,7 +841,8 @@ def evaluate(
 
 def summary(result: Mapping[str, Any], sink_result: str) -> str:
     counts = result["counts"]
-    whose = "suite" if result.get("source") == "full-suite" else "sink"
+    source = result.get("source")
+    whose = {"full-suite": "suite", PR_RECEIPT: "run"}.get(str(source), "sink")
     lines = [
         f"### Shadow evaluation (advisory; never the {whose}'s verdict)",
         "",
@@ -798,7 +858,99 @@ def summary(result: Mapping[str, Any], sink_result: str) -> str:
             f"| {record.get('repository') or record.get('artifact')} | `{revision}` | "
             f"{record['category']} | {record.get('verdict', '')} | {record['detail']} |"
         )
+    if source == PR_RECEIPT:
+        lines += ["", "Routing (advice to a reviewer; no rerun, merge signal or "
+                  "readiness override):", ""]  # fmt: skip
+        lines += [
+            f"- `{(record.get('revision') or '')[:12]}` {record['category']}: "
+            f"{record['routing']}"
+            for record in result["subjects"]
+        ]
     return "\n".join(lines) + "\n"
+
+
+#: The one workflow whose runs carry a pull-request receipt, and the events it
+#: tests a revision on. A pull request is tested at its merge commit.
+RECEIPT_WORKFLOW = ".github/workflows/org-ci.yml"
+RECEIPT_EVENTS = ("pull_request", "merge_group")
+
+
+def bind_run(
+    run: Mapping[str, Any], revision: str, parents: Sequence[str]
+) -> dict[str, str]:
+    """What a pull-request receipt's evaluation is bound to, from GitHub's
+    record of the run (``GET /repos/{owner}/{repo}/actions/runs/{id}``) and
+    git's record of ``revision`` (``parents``: ``git rev-list --parents -n 1``,
+    the revision first). Refuses a run that is not a completed ``org-ci.yml``
+    run, and a revision that run did not test: for a pull request the revision
+    must be a merge commit whose second parent is the run's head (a branch
+    head is never relabelled as the merge revision it was tested in); for a
+    merge group it is the run's head itself."""
+    if run.get("path") != RECEIPT_WORKFLOW:
+        raise InputError(f"the run is not a {RECEIPT_WORKFLOW} run")
+    if run.get("status") != "completed":
+        raise InputError("the run has not completed")
+    event = run.get("event")
+    if event not in RECEIPT_EVENTS:
+        raise InputError(f"the run's event {event!r} tests no pull-request revision")
+    head = str(run.get("head_sha") or "")
+    if not FULL_SHA.fullmatch(revision) or not FULL_SHA.fullmatch(head):
+        raise InputError("the revision and the run's head must be full SHAs")
+    if not parents or parents[0] != revision:
+        raise InputError("the parents given are not the revision's")
+    if event == "pull_request":
+        if len(parents) != 3 or parents[2] != head:
+            raise InputError(
+                f"{revision} is not a merge commit of the run's head {head}"
+            )
+    elif revision != head:
+        raise InputError(f"{revision} is not the run's head {head}")
+    attempt = str(run.get("run_attempt") or "")
+    started = str(run.get("run_started_at") or "")
+    completed = str(run.get("updated_at") or "")
+    if not re.fullmatch(r"[1-9]\d*", attempt):
+        raise InputError("the run records no attempt")
+    if (
+        not INSTANT.fullmatch(started)
+        or not INSTANT.fullmatch(completed)
+        or completed < started
+    ):
+        raise InputError("the run records no ordered UTC start and end")
+    conclusion = str(run.get("conclusion") or "unknown")
+    if not re.fullmatch(r"[a-z_]+", conclusion):
+        raise InputError("the run's conclusion is not a plain word")
+    return {
+        "attempt": attempt,
+        "started-at": started,
+        "completed-at": completed,
+        "conclusion": conclusion,
+        "revision": revision,
+    }
+
+
+def bind_run_main(argv: Sequence[str]) -> int:
+    """``bind-run``: print ``bind_run``'s result as ``key=value`` lines (a
+    step's outputs), or exit 2 naming what does not bind."""
+    parser = argparse.ArgumentParser(prog="nightly_shadow.py bind-run")
+    parser.add_argument(
+        "--run", required=True, help="the run, as the REST API served it"
+    )
+    parser.add_argument("--revision", required=True)
+    parser.add_argument(
+        "--parents", required=True, help="git rev-list --parents -n 1 <revision>"
+    )
+    args = parser.parse_args(argv)
+    try:
+        run = json.loads(Path(args.run).read_text(encoding="utf-8"))
+        if not isinstance(run, dict):
+            raise InputError("the run is not an object")
+        bound = bind_run(run, args.revision, args.parents.split())
+    except (OSError, ValueError, InputError) as error:
+        print(f"::error title=Pull-request receipt::{error}")
+        return 2
+    for key, value in bound.items():
+        print(f"{key}={value}")
+    return 0
 
 
 def confined(path: str, roots: Sequence[Path]) -> Path:
@@ -816,9 +968,12 @@ def confined(path: str, roots: Sequence[Path]) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["bind-run"]:
+        return bind_run_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
-        "--plan", required=True, help="file holding needs.plan.outputs.matrix"
+        "--plan", default="", help="file holding needs.plan.outputs.matrix"
     )
     parser.add_argument(
         "--artifacts", default="", help="download-artifact directory (sink only)"
@@ -840,16 +995,59 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--configuration-digest", default="", help="sha256 hex (full suite only)"
     )
+    parser.add_argument(
+        "--repository", default="", help="owner/name (pull-request receipt only)"
+    )
+    parser.add_argument(
+        "--revision", default="", help="tested full SHA (pull-request receipt only)"
+    )
+    parser.add_argument(
+        "--started-at", default="", help="the run's start (pull-request receipt only)"
+    )
+    parser.add_argument(
+        "--completed-at", default="", help="the run's end (pull-request receipt only)"
+    )
     args = parser.parse_args(argv)
     try:
         receipts = projector = None
+        pr_only = (args.repository, args.revision, args.started_at, args.completed_at)
         full_only = (
             args.receipts,
             args.run_id,
             args.project_with,
             args.configuration_digest,
         )
-        if args.source == "full-suite":
+        if args.source != PR_RECEIPT and any(pr_only):
+            raise InputError(
+                "--repository, --revision, --started-at and --completed-at are "
+                "read for, and only for, a pull-request receipt"
+            )
+        if args.source != PR_RECEIPT and not args.plan:
+            raise InputError("the sink and the full suite need --plan")
+        if args.source == PR_RECEIPT:
+            if (
+                not all(full_only)
+                or not all(pr_only)
+                or args.artifacts
+                or args.plan
+                or not re.fullmatch(r"[1-9]\d*", args.run_id)
+                or not re.fullmatch(r"[0-9a-f]{64}", args.configuration_digest)
+                or not INSTANT.fullmatch(args.started_at)
+                or not INSTANT.fullmatch(args.completed_at)
+                or args.completed_at < args.started_at
+            ):
+                raise InputError(
+                    "a pull-request receipt needs --receipts, a numeric --run-id, "
+                    "--project-with, a sha256 --configuration-digest, --repository, "
+                    "--revision and UTC --started-at and --completed-at in order, "
+                    "and reads no --plan and no --artifacts"
+                )
+            receipts = receipts_by_subject(
+                Path(args.receipts), args.run_id, args.attempt
+            )
+            projector = Projector(args.project_with, args.configuration_digest,
+                                  args.run_id, args.started_at, args.completed_at)  # fmt: skip
+        elif args.source == "full-suite":
             if (
                 not all(full_only)
                 or args.artifacts
@@ -873,7 +1071,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         temp = os.environ.get("RUNNER_TEMP", "").strip()
         roots = [Path(temp)] if temp else [Path.cwd()]
-        text = confined(args.plan, roots).read_text(encoding="utf-8").strip()
+        if args.source == PR_RECEIPT:
+            # One subject, named by the caller; plan_subjects refuses anything
+            # but owner/name at a full SHA.
+            slug = re.sub(r"[^a-z0-9]+", "-", args.repository.lower()).strip("-")
+            text = json.dumps({"include": [{"repository": args.repository,
+                                            "revision": args.revision, "slug": slug}]})  # fmt: skip
+        else:
+            text = confined(args.plan, roots).read_text(encoding="utf-8").strip()
         matrix = json.loads(text) if text else {"include": []}
         if not isinstance(matrix, dict):
             raise InputError("the plan matrix is not an object")

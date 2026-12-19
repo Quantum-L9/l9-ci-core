@@ -1,0 +1,20 @@
+{
+  "artifacts": {
+    "l9-core-analyze-receipt-50154782022-1-org-semgrep": {
+      "files": {
+        "l9-core-analyze-receipt.json": "sha256:f1318b7bce05d99550aa17f2e3fb72b05fdfa0875da296a928bafd2377e846a0"
+      },
+      "id": 17163152095,
+      "zip_digest": "sha256:1b1f4612676538330a51288ac909e5c0256325787e6a87cdfd7e99a537b8a135"
+    }
+  },
+  "completed_at": "2026-12-17T20:55:01Z",
+  "note": "Genuine Analyze receipt of a natural org-ci.yml pull_request run of l9-ci-core; only the receipt member is kept. started_at and completed_at are the run's run_started_at and updated_at as GitHub's REST API served them.",
+  "pull_request": 677,
+  "run_attempt": 1,
+  "run_conclusion": "success",
+  "run_head_sha": "8818298043ec5604d0b4540586d18dc4e7c3a675",
+  "run_id": 50154782022,
+  "started_at": "2026-12-17T20:51:31Z",
+  "workflow": ".github/workflows/org-ci.yml"
+}

@@ -1,0 +1,235 @@
+{
+  "base": {
+    "reason": null,
+    "sha": "27bea12404dfe01e0f2a15f86597dffde380510e",
+    "source": "pull_request.base.sha"
+  },
+  "class": "tests",
+  "completeness": {
+    "collected": 2069,
+    "complete": false,
+    "declared_roots": [
+      "tests/**"
+    ],
+    "empty_roots": [],
+    "expected": 3842,
+    "missing": 1773,
+    "missing_sample": [
+      "tests/actions/test_check_toolchain_alignment.py::ActionContractTests::test_action_is_a_local_stdlib_leaf",
+      "tests/actions/test_check_toolchain_alignment.py::ActionContractTests::test_core_data_is_read_from_the_same_pinned_revision",
+      "tests/actions/test_check_toolchain_alignment.py::ClassificationTests::test_biome_schema_and_package_json",
+      "tests/actions/test_check_toolchain_alignment.py::ClassificationTests::test_every_class_is_reachable_with_its_line",
+      "tests/actions/test_check_toolchain_alignment.py::ClassificationTests::test_npm_ranges",
+      "tests/actions/test_check_toolchain_alignment.py::ClassificationTests::test_pep440_operators",
+      "tests/actions/test_check_toolchain_alignment.py::ClassificationTests::test_pip_in_a_consumer_lock_is_checked",
+      "tests/actions/test_check_toolchain_alignment.py::ClassificationTests::test_pyproject_tables_and_include_groups",
+      "tests/actions/test_check_toolchain_alignment.py::ContainmentTests::test_output_outside_the_workspace_is_refused",
+      "tests/actions/test_check_toolchain_alignment.py::ContainmentTests::test_symlink_out_of_the_workspace_is_never_read",
+      "tests/actions/test_check_toolchain_alignment.py::ContainmentTests::test_symlinked_report_directory_cannot_write_outside",
+      "tests/actions/test_check_toolchain_alignment.py::ContainmentTests::test_unreadable_core_lock_is_a_contract_failure",
+      "tests/actions/test_check_toolchain_alignment.py::FixtureTests::test_cursor_governance_excerpt_reports_its_pre_commit_drift",
+      "tests/actions/test_check_toolchain_alignment.py::FixtureTests::test_empty_workspace_is_not_applicable",
+      "tests/actions/test_check_toolchain_alignment.py::FixtureTests::test_gate_sdk_shape_reports_ranges_and_pre_commit_drift",
+      "tests/actions/test_check_toolchain_alignment.py::FixtureTests::test_report_is_deterministic",
+      "tests/actions/test_check_toolchain_alignment.py::MakefileSurfaceTests::test_assurance_ruff_pin_in_repo_mk_turns_aligned_into_drift",
+      "tests/actions/test_check_toolchain_alignment.py::MakefileSurfaceTests::test_conformance_uv_pin_in_repo_mk_is_drift",
+      "tests/actions/test_check_toolchain_alignment.py::MakefileSurfaceTests::test_continued_recipe_lines_keep_the_pin_line",
+      "tests/actions/test_check_toolchain_alignment.py::MakefileSurfaceTests::test_locked_install_pins_stay_aligned",
+      "tests/actions/test_check_toolchain_alignment.py::MakefileSurfaceTests::test_only_root_makefile_and_repo_mk_are_read",
+      "tests/actions/test_check_toolchain_alignment.py::MakefileSurfaceTests::test_printed_install_examples_are_not_declarations",
+      "tests/actions/test_check_toolchain_alignment.py::MakefileSurfaceTests::test_uvx_version_pin_is_checked",
+      "tests/actions/test_check_toolchain_alignment.py::MalformedConsumerDataTests::test_malformed_tables_do_not_hide_valid_declarations",
+      "tests/actions/test_check_toolchain_alignment.py::MalformedConsumerDataTests::test_non_utf8_files",
+      "tests/actions/test_check_toolchain_alignment.py::MalformedConsumerDataTests::test_package_json_that_is_not_an_object",
+      "tests/actions/test_check_toolchain_alignment.py::MalformedConsumerDataTests::test_pyproject_with_non_table_sections",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_gitleaks_env_and_release_url",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_gitleaks_shell_assignment_in_a_run_block",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_nested_bootstrap_requirement_files",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_python_version_file",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_requires_python_bounded_to_the_locked_minor_is_clean",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_requires_python_older_minor_behind_an_exclusion_is_drift",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_requires_python_that_admits_an_older_minor_is_drift",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_setup_uv_and_uv_version_env",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_workflow_pip_install_pins",
+      "tests/actions/test_check_toolchain_alignment.py::SurfaceTests::test_workflow_python_versions",
+      "tests/actions/test_consumer_ci_binary_locks.py::RefusalTests::test_a_wrong_checksum_refuses_the_downloaded_asset",
+      "tests/actions/test_consumer_ci_binary_locks.py::RefusalTests::test_each_missing_platform_field_is_refused",
+      "tests/actions/test_consumer_ci_binary_locks.py::RefusalTests::test_each_missing_top_level_field_is_refused",
+      "tests/actions/test_consumer_ci_binary_locks.py::RefusalTests::test_malformed_checksums_are_refused",
+      "tests/actions/test_consumer_ci_binary_locks.py::RefusalTests::test_missing_required_platform_is_refused",
+      "tests/actions/test_consumer_ci_binary_locks.py::RefusalTests::test_unknown_fields_and_platforms_are_refused",
+      "tests/actions/test_consumer_ci_binary_locks.py::RefusalTests::test_wrong_schema_version_or_release_is_refused",
+      "tests/actions/test_consumer_ci_binary_locks.py::ShippedLockTests::test_asset_urls_are_release_downloads",
+      "tests/actions/test_consumer_ci_binary_locks.py::ShippedLockTests::test_every_shipped_lock_is_the_toolchain_lock_version",
+      "tests/actions/test_consumer_ci_binary_locks.py::ShippedLockTests::test_every_shipped_lock_is_valid_and_names_its_file",
+      "tests/actions/test_consumer_ci_binary_locks.py::ShippedLockTests::test_gh_and_gitleaks_have_both_linux_platforms_locked",
+      "tests/actions/test_consumer_ci_binary_locks.py::ShippedLockTests::test_gitleaks_lock_is_the_toolchain_lock_version",
+      "tests/actions/test_consumer_ci_binary_locks.py::ShippedLockTests::test_shipped_locks_are_canonically_formatted"
+    ],
+    "partial": false,
+    "phase": "test",
+    "reason": "1773 expected test(s) not collected",
+    "scope": "full",
+    "status": "unscoped",
+    "uncovered_roots": []
+  },
+  "core_sha": "e5157104031623a42cab1053212eb6e82aa0cdb1",
+  "errors": [],
+  "event": "pull_request",
+  "job": "analyze",
+  "matrix_id": "org-semgrep",
+  "mode": "shadow",
+  "obligations": [
+    {
+      "detail": "e5157104031623a42cab1053212eb6e82aa0cdb1",
+      "id": "revision_bound",
+      "status": "satisfied"
+    },
+    {
+      "detail": "selected suite full",
+      "id": "scope_recorded",
+      "status": "satisfied"
+    },
+    {
+      "detail": "1773 expected test(s) not collected",
+      "id": "expected_derived",
+      "status": "satisfied"
+    },
+    {
+      "detail": "1773 expected test(s) not collected",
+      "id": "collection_complete",
+      "status": "unsatisfied"
+    },
+    {
+      "detail": "the test phase passed with no failure or error",
+      "id": "tests_passed",
+      "status": "satisfied"
+    }
+  ],
+  "phases": [
+    {
+      "counts": {
+        "collected": null,
+        "deselected": null,
+        "errored": null,
+        "executed": null,
+        "failed": null,
+        "partial": null,
+        "passed": null,
+        "reason": "no structured report: the phase ran no pytest or unittest session the report saw (it ran no tests, or ran them with another runner, such as node, a container or a custom unittest runner)",
+        "sessions": null,
+        "skipped": null,
+        "status": "unknown"
+      },
+      "phase": "setup",
+      "raw_report": null,
+      "report": "plugin",
+      "status": "pass"
+    },
+    {
+      "counts": {
+        "collected": null,
+        "deselected": null,
+        "errored": null,
+        "executed": null,
+        "failed": null,
+        "partial": null,
+        "passed": null,
+        "reason": "no structured report: the phase ran no pytest or unittest session the report saw (it ran no tests, or ran them with another runner, such as node, a container or a custom unittest runner)",
+        "sessions": null,
+        "skipped": null,
+        "status": "unknown"
+      },
+      "phase": "validate",
+      "raw_report": null,
+      "report": "plugin",
+      "status": "pass"
+    },
+    {
+      "counts": {
+        "collected": null,
+        "deselected": null,
+        "errored": null,
+        "executed": null,
+        "failed": null,
+        "partial": null,
+        "passed": null,
+        "reason": "no structured report: the phase ran no pytest or unittest session the report saw (it ran no tests, or ran them with another runner, such as node, a container or a custom unittest runner)",
+        "sessions": null,
+        "skipped": null,
+        "status": "unknown"
+      },
+      "phase": "check",
+      "raw_report": null,
+      "report": "plugin",
+      "status": "pass"
+    },
+    {
+      "counts": {
+        "collected": 2177,
+        "deselected": 0,
+        "errored": 0,
+        "executed": 2167,
+        "failed": 0,
+        "partial": false,
+        "passed": 2167,
+        "reason": null,
+        "sessions": 1,
+        "skipped": 10,
+        "status": "known"
+      },
+      "phase": "test",
+      "raw_report": {
+        "bytes": 251766,
+        "file": "pytest-sessions-test.jsonl",
+        "sha256": "726b77fc27dba26a59479873c40bae630c07908ca010c7cc1e03b6462ddf7827"
+      },
+      "report": "plugin",
+      "status": "pass"
+    }
+  ],
+  "phases_reason": null,
+  "raw_report": {
+    "expected_tests": {
+      "bytes": 676383,
+      "file": "expected-tests.json",
+      "sha256": "5384c2885f4cd8c2b852724a1de739741a1452e4603da5fc8e30ce9b94989057"
+    },
+    "phases": {
+      "bytes": 587,
+      "file": "phases.json",
+      "sha256": "dc02525ede435131195f1112da9e2e53ac448af3360e3712249392134e7a3790"
+    },
+    "test_scope": {
+      "bytes": 390,
+      "file": "test-scope.json",
+      "sha256": "41ffb3647e3931e0e44be920b0422ba82582bc5c4a40b7138ed4fe4cbe7c7ed6"
+    }
+  },
+  "repository": "Quantum-L9/l9-ci-core",
+  "requested_revision": "e5157104031623a42cab1053212eb6e82aa0cdb1",
+  "run_attempt": 1,
+  "run_id": 50400291270,
+  "schema": "l9.core-analyze-receipt/v4",
+  "selected_suite": {
+    "action": "full",
+    "phase": "test",
+    "reason": "2 changed path(s) reach 3 test file(s)",
+    "scope_mode": "shadow",
+    "selected_files": 3,
+    "selection": null,
+    "total_files": 200
+  },
+  "tested_revision": "e5157104031623a42cab1053212eb6e82aa0cdb1",
+  "verdict": {
+    "contract_mode": "required",
+    "failure_kind": "none",
+    "job_status": "success",
+    "omission_gate": null,
+    "repository_verification": "pass",
+    "result": "incomplete",
+    "verification_outcome": "success"
+  },
+  "workflow_blob": "5dfa1b157ef2b321db7698c9c8e4edc1d06b6f84",
+  "workflow_path": ".github/workflows/org-ci.yml"
+}
