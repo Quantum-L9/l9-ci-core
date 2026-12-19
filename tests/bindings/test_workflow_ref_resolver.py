@@ -19,8 +19,10 @@ These tests hold that:
   producer-head on main, proof, auto-merge);
 * Core's committed caller is a well-formed pair the engine locates, plans
   converged at its seed and moves byte-exactly;
-* the intelligence caller, in its real shape (``secrets: inherit``, an ``if:``),
-  is located and moved the same way, and blocks until it is seeded;
+* the intelligence caller, in its real shape (two secrets passed by name,
+  never ``inherit``; an ``if:``; a seeded ``resolver_revision``), is located
+  and moved the same way, with its secrets block untouched; a pin without its
+  paired input still blocks;
 * Core's own binding reads only the resolver as a workflow-ref producer.
 """
 
@@ -112,7 +114,10 @@ def listener(revision: str) -> str:
         "      run-id: ${{ github.event.workflow_run.id }}\n"
         "      attempt-number: ${{ github.event.workflow_run.run_attempt }}\n"
         f"      {INPUT}: {revision}\n"
-        "    secrets: inherit\n"
+        # Exactly the two secrets the called workflow requires, by name.
+        "    secrets:\n"
+        "      L9_FEEDBACK_TOKEN: ${{ secrets.L9_FEEDBACK_TOKEN }}\n"
+        "      L9_FEEDBACK_PSEUDONYM_KEY: ${{ secrets.L9_FEEDBACK_PSEUDONYM_KEY }}\n"
     )
 
 
@@ -235,9 +240,24 @@ class IntelligenceCallerTests(unittest.TestCase):
         self.assertEqual(OLD, workflow_ref.locate(root, binding).revision)
         self.assertEqual(2, workflow_ref.rewrite(root, binding, NEW))
         self.assertEqual(listener(NEW).encode(), (root / LISTENER).read_bytes())
+        moved = (root / LISTENER).read_text(encoding="utf-8")
+        # Both references moved together, and nothing else: the named secrets
+        # and the condition are exactly as they were.
+        self.assertEqual(2, moved.count(NEW))
+        self.assertNotIn(OLD, moved)
+        self.assertIn("L9_FEEDBACK_TOKEN: ${{ secrets.L9_FEEDBACK_TOKEN }}", moved)
+        self.assertNotIn("inherit", moved)
+
+    def test_the_fixture_matches_intelligences_named_secrets(self) -> None:
+        text = listener(OLD)
+        self.assertNotIn("secrets: inherit", text)
+        for name in ("L9_FEEDBACK_TOKEN", "L9_FEEDBACK_PSEUDONYM_KEY"):
+            self.assertIn(f"      {name}: ${{{{ secrets.{name} }}}}\n", text)
 
     def test_the_hand_pin_without_its_input_blocks(self) -> None:
-        """Today's listener has no resolver_revision: it must be seeded first."""
+        """A caller whose pin lost its paired ``resolver_revision`` is refused and
+        left byte-for-byte as it was. Intelligence's listener is seeded today;
+        this holds the refusal should the input ever be dropped by hand."""
         binding = one(INTELLIGENCE, LISTENER, "feedback")
         unseeded = listener(OLD).replace(f"      {INPUT}: {OLD}\n", "")
         root = workspace(self, {LISTENER: unseeded})
