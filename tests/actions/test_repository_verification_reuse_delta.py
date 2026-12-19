@@ -489,3 +489,100 @@ class TreeDiffArgumentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaseProofReadBeforePhasesTests(DeltaCase):
+    """F-685-5: the base proof is record only, and it is still read before any
+    phase, so a recipe cannot write a "proven" proof into the scope record."""
+
+    def forge(self) -> None:
+        (self.temp / runner.REUSE_DECISION_FILE).write_text(
+            json.dumps(
+                {
+                    "schema": runner.REUSE_DECISION_SCHEMA,
+                    "reused": False,
+                    "base_proof": {"proven": True, "revision": BASE, "rule": "full"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_a_proof_written_after_the_read_is_not_recorded(self) -> None:
+        before = (runner.base_proof(self.environ),)
+        self.assertEqual((None,), before)
+        self.forge()
+        record: dict[str, object] = {}
+        with (
+            unittest.mock.patch.object(runner, "test_scope_mode", lambda _r: "on"),
+            unittest.mock.patch.object(runner, "scope_base", lambda *_a: BASE),
+            unittest.mock.patch.object(
+                runner, "compute_test_scope", lambda *_a, **_k: NONE
+            ),
+            unittest.mock.patch.object(runner, "_summary", lambda _m: None),
+        ):
+            runner.plan_test_scope(
+                self.workspace, REPOSITORY, self.environ, record, None, before
+            )
+        self.assertIsNone(record["base_proof"])
+
+    def test_run_v2_reads_the_proof_before_its_first_phase(self) -> None:
+        source = inspect.getsource(runner.run_v2)
+        read = source.index("proven_base = (base_proof(os.environ),)")
+        self.assertLess(read, source.index("for phase in phases:"))
+        self.assertIn("record, delta_base, proven_base", source)
+
+
+class BaseProofRecordTests(unittest.TestCase):
+    """Step 3: the scope record carries the decision's base proof, unchanged
+    in meaning, and nothing about what runs depends on it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.temp = Path(self._tmp.name)
+        self.env = {"RUNNER_TEMP": str(self.temp)}
+
+    def write(self, decision: object) -> None:
+        (self.temp / runner.REUSE_DECISION_FILE).write_text(
+            json.dumps(decision), encoding="utf-8"
+        )
+
+    def test_the_proof_fields_are_copied(self) -> None:
+        proof = {
+            "proven": True,
+            "revision": BASE,
+            "tree": "1" * 40,
+            "run_id": 7000,
+            "receipt_sha256": DIGEST,
+            "rule": "full",
+            "reason": "merge_group run 7000 passed",
+            "refused": [{"run_id": 1, "reason": "x"}],
+        }
+        self.write({"schema": runner.REUSE_DECISION_SCHEMA, "base_proof": proof})
+        copied = runner.base_proof(self.env)
+        self.assertEqual(copied, {k: v for k, v in proof.items() if k != "refused"})
+
+    def test_no_or_another_decision_records_none(self) -> None:
+        self.assertIsNone(runner.base_proof(self.env))
+        self.assertIsNone(runner.base_proof({}))
+        for decision in (
+            {"schema": "other", "base_proof": {}},
+            [1],
+            {"schema": runner.REUSE_DECISION_SCHEMA},
+        ):
+            with self.subTest(decision=decision):
+                self.write(decision)
+                self.assertIsNone(runner.base_proof(self.env))
+        (self.temp / runner.REUSE_DECISION_FILE).write_text("{", encoding="utf-8")
+        self.assertIsNone(runner.base_proof(self.env))
+
+    def test_the_scope_record_holds_it_even_when_scope_is_off(self) -> None:
+        self.write(
+            {"schema": runner.REUSE_DECISION_SCHEMA, "base_proof": {"proven": False}}
+        )
+        record: dict[str, object] = {}
+        env = {**self.env, "GITHUB_EVENT_NAME": "push"}
+        self.assertEqual(
+            runner.plan_test_scope(self.temp, REPOSITORY, env, record), ("full", "")
+        )
+        self.assertEqual(record["base_proof"]["proven"], False)  # type: ignore[index]

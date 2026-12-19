@@ -60,11 +60,18 @@ receipt step), ``ImageOS``/``ImageVersion`` (the runner
 image), and the runner's own ``GITHUB_REPOSITORY``, ``GITHUB_RUN_ID``,
 ``GITHUB_EVENT_NAME``, ``GITHUB_EVENT_PATH``, ``GITHUB_API_URL``,
 ``GITHUB_OUTPUT`` and ``RUNNER_TEMP``.
+
+``nightly``
+    Decide for one nightly-full-suite leg (AGENTS.md §80): ``RECEIPT_REPOSITORY``,
+    ``RECEIPT_REVISION`` and ``RECEIPT_WORKSPACE`` name the consumer leg; the
+    decision has the ``locate`` shape and file, with ``rule`` ``nightly_same_tree``.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -77,6 +84,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,12 +100,18 @@ DECISION_FILE = "l9-receipt-reuse.json"
 DELTA_USED_FILE = "l9-receipt-reuse-delta-used.json"
 RECEIPT_FILE = "l9-core-analyze-receipt.json"
 RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
-#: Events whose job may reuse. A push or a scheduled run verifies a branch head
-#: with no pull request to bind to. A merge group is deliberately absent: the
-#: merge queue runs the complete required suite on every entry, and neither an
-#: exact reuse nor an R2 delta may skip or narrow it (CI-TEST-SCOPE; the source
-#: run is a pull request's, whose test phase Core may have scoped).
-REUSE_EVENTS = frozenset({"pull_request"})
+#: Events whose job may reuse. A scheduled run verifies a branch head with no
+#: pull request to bind to. A push binds only on its default branch, to the one
+#: pull request GitHub says it merged (RECEIPT-REUSE push, AGENTS.md §78).
+#: A merge group is deliberately absent: the merge queue runs the complete
+#: required suite on every entry, and neither an exact reuse nor an R2 delta
+#: may skip or narrow it (CI-TEST-SCOPE; the source run is a pull request's,
+#: whose test phase Core may have scoped).
+REUSE_EVENTS = frozenset({"pull_request", "push"})
+PUSH_EVENT = "push"
+#: The workflow a push's source run must have run: Core's org-ci.yml itself,
+#: not the push caller (whose run has another workflow id).
+SOURCE_WORKFLOW_PATH = ".github/workflows/org-ci.yml"
 #: The only event a source run may have: a pull request's own verification.
 SOURCE_EVENT = "pull_request"
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -169,6 +183,9 @@ def pull_request_number(
 
     if event_name == "pull_request":
         return _pull_request(payload, repository)
+    if event_name == PUSH_EVENT:
+        # Bound from GitHub in decide() (:func:`bind_push`); 0 until then.
+        return 0, ""
     return None, f"event {event_name or 'unknown'} is never reused"
 
 
@@ -204,6 +221,12 @@ class Key:
     core_sha: str
     matrix_id: str
     runner_image: str
+    #: A push only: Core's tree at ``core_sha``. A push run's workflow_sha is
+    #: the pushed commit and its pull request's run had the merge ref, so the
+    #: two Core revisions never match; their trees must.
+    core_tree: str | None = None
+    #: A push only: the merged pull request's head, whose runs are the sources.
+    source_head_sha: str | None = None
 
 
 def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, str]:
@@ -215,6 +238,10 @@ def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, st
     event_name = env.get("GITHUB_EVENT_NAME", "").strip()
     if event_name not in REUSE_EVENTS:
         return None, f"event {event_name or 'unknown'} is never reused"
+    if event_name == PUSH_EVENT:
+        reason = _push_admissible(env)
+        if reason:
+            return None, reason
     number, reason = pull_request_number(event_name, _event(env), repository)
     if number is None:
         return None, reason
@@ -231,6 +258,92 @@ def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, st
     if tree is None:
         return None, f"the workspace {workspace} has no readable HEAD tree"
     return Key(repository, number, tree, core_sha, matrix_id, image), ""
+
+
+def _push_admissible(env: Mapping[str, str]) -> str:
+    """Why this push is never reused, or ``""``.
+
+    Only the push caller's call (``inputs.event: push``) of a push to the
+    repository's default branch, verifying the pushed commit itself."""
+
+    if env.get("REUSE_INPUT_EVENT", "").strip() != PUSH_EVENT:
+        return "a push reuses only through the push caller (inputs.event push)"
+    payload = _event(env)
+    repository = payload.get("repository")
+    branch = repository.get("default_branch") if isinstance(repository, dict) else None
+    if not isinstance(branch, str) or not branch:
+        return "the push payload names no default branch"
+    if payload.get("ref") != f"refs/heads/{branch}":
+        return "a push off the default branch is never reused"
+    after = payload.get("after")
+    if not isinstance(after, str) or not SHA.match(after):
+        return "the push payload names no pushed revision"
+    if env.get("GITHUB_SHA", "").strip() != after:
+        return "GITHUB_SHA is not the pushed revision"
+    return ""
+
+
+def bind_push(api: Api, key: Key, env: Mapping[str, str]) -> Key:
+    """The push's key bound to the one pull request it merged, or raise.
+
+    GitHub's ``commits/{sha}/pulls`` must name exactly one merged pull request
+    of this repository whose merge commit is the pushed revision, from a head
+    in this repository. Core's tree at ``core_sha`` is read for the comparison
+    with the source's Core."""
+
+    sha = env.get("GITHUB_SHA", "").strip()
+    pulls = api.json(f"repos/{key.repository}/commits/{sha}/pulls")
+    merged = [
+        pull
+        for pull in (pulls if isinstance(pulls, list) else [])
+        if isinstance(pull, dict)
+        and pull.get("merged_at")
+        and pull.get("merge_commit_sha") == sha
+        and str(
+            ((pull.get("base") or {}).get("repo") or {}).get("full_name", "")
+        ).lower()
+        == key.repository.lower()
+    ]
+    if len(merged) != 1:
+        raise ReuseRefused(
+            f"the pushed revision merged {len(merged)} pull requests, not one"
+        )
+    pull = merged[0]
+    if str(_head_repository(pull) or "").lower() != key.repository.lower():
+        raise ReuseRefused("the merged pull request's head is not in this repository")
+    number = pull.get("number")
+    head = (pull.get("head") or {}).get("sha")
+    if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+        raise ReuseRefused("the merged pull request has no number")
+    if not isinstance(head, str) or not SHA.match(head):
+        raise ReuseRefused("the merged pull request has no head revision")
+    return dataclasses.replace(
+        key,
+        pull_request=number,
+        core_tree=_commit_tree(api, key.repository, key.core_sha),
+        source_head_sha=head,
+    )
+
+
+def _commit_tree(api: Api, repository: str, revision: str) -> str:
+    commit = api.json(f"repos/{repository}/git/commits/{revision}")
+    tree = commit.get("tree") if isinstance(commit, dict) else None
+    sha = tree.get("sha") if isinstance(tree, dict) else None
+    if not isinstance(sha, str) or not SHA.match(sha):
+        raise ReuseRefused(f"GitHub records no tree for {revision}")
+    return sha
+
+
+def _check_core(api: Api, key: Key, source_core: Any) -> None:
+    """A push's source ran the same Core tree; otherwise the same Core sha
+    was compared with the other fields."""
+
+    if key.core_tree is None:
+        return
+    if not isinstance(source_core, str) or not SHA.match(source_core):
+        raise ReuseRefused("the source names no full Core revision")
+    if _commit_tree(api, key.repository, source_core) != key.core_tree:
+        raise ReuseRefused("the source ran another Core tree")
 
 
 # --- GitHub reads --------------------------------------------------------------
@@ -308,6 +421,21 @@ def _member(archive: zipfile.ZipFile, name: str) -> bytes:
         return archive.read(name)
     except KeyError:
         raise ReuseRefused(f"the receipt artifact holds no {name}") from None
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        NotImplementedError,
+        RuntimeError,
+    ) as error:
+        # A bad CRC, a corrupt deflate stream, a truncated member, an
+        # unsupported compression, or a member with the encryption flag
+        # (zipfile raises RuntimeError: "password required", F-684-1): the
+        # artifact cannot be read, so it proves nothing. Refuse rather than
+        # raise (prove_base never raises).
+        raise ReuseRefused(
+            f"{name} in the receipt artifact is unreadable: {error}"
+        ) from error
 
 
 def _json_object(data: bytes, name: str) -> dict[str, Any]:
@@ -329,17 +457,30 @@ def check_receipt(
 ) -> None:
     """Raise :class:`ReuseRefused` unless the receipt proves a full pass."""
 
-    problems = validate(receipt)
-    if problems:
-        raise ReuseRefused("the receipt is invalid: " + "; ".join(problems[:3]))
     expected = {
         "repository": key.repository,
         "run_id": run.get("id"),
         "run_attempt": run.get("run_attempt"),
         "event": SOURCE_EVENT,
         "matrix_id": key.matrix_id,
-        "core_sha": key.core_sha,
     }
+    if key.core_tree is None:
+        expected["core_sha"] = key.core_sha
+    check_pass(receipt, expected, archive, validate)
+
+
+def check_pass(
+    receipt: Mapping[str, Any],
+    expected: Mapping[str, Any],
+    archive: zipfile.ZipFile,
+    validate: Validator,
+) -> None:
+    """Raise unless ``receipt`` is valid, names ``expected`` and records a full
+    pass whose raw report files match their recorded digests."""
+
+    problems = validate(receipt)
+    if problems:
+        raise ReuseRefused("the receipt is invalid: " + "; ".join(problems[:3]))
     _require_fields(receipt, expected, "receipt")
     verdict = receipt.get("verdict")
     if not isinstance(verdict, dict) or verdict.get("result") != "pass":
@@ -388,11 +529,14 @@ def check_source_key(
     expected = {
         "repository": key.repository,
         "pull_request": key.pull_request,
-        "core_sha": key.core_sha,
         "matrix_id": key.matrix_id,
         "runner_image": key.runner_image,
         "tested_revision": receipt.get("tested_revision"),
     }
+    if key.core_tree is None:
+        expected["core_sha"] = key.core_sha
+    elif source.get("core_sha") != receipt.get("core_sha"):
+        raise ReuseRefused("the source's key and receipt name another Core")
     _require_fields(source, expected, "reuse key")
 
 
@@ -406,19 +550,16 @@ class Source:
     tree: str
 
 
-def load_source(
-    api: Api, run: Mapping[str, Any], key: Key, validate: Validator
-) -> Source:
-    """``run``'s proven pass and its tree, or raise.
-
-    Every element of the key but the tree must match. The tree is read from
-    GitHub's git database for the receipt's tested revision, never from the
-    source's word, and must equal the tree the source's own key names."""
+def _receipt_archive(
+    api: Api, repository: str, run: Mapping[str, Any], matrix_id: str
+) -> tuple[zipfile.ZipFile, bytes, dict[str, Any]]:
+    """``run``'s receipt artifact for ``matrix_id``: the archive, the receipt's
+    bytes and the receipt, or raise."""
 
     run_id, attempt = run.get("id"), run.get("run_attempt")
-    name = f"{RECEIPT_ARTIFACT_PREFIX}{run_id}-{attempt}-{key.matrix_id}"
+    name = f"{RECEIPT_ARTIFACT_PREFIX}{run_id}-{attempt}-{matrix_id}"
     listing = api.json(
-        f"repos/{key.repository}/actions/runs/{run_id}/artifacts?per_page=100"
+        f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
     )
     artifacts = listing.get("artifacts") if isinstance(listing, dict) else None
     matches = [
@@ -431,18 +572,31 @@ def load_source(
     artifact = matches[0]
     if artifact.get("expired"):
         raise ReuseRefused(f"artifact {name} has expired")
-    data = api.read(
-        f"repos/{key.repository}/actions/artifacts/{artifact.get('id')}/zip"
-    )
+    data = api.read(f"repos/{repository}/actions/artifacts/{artifact.get('id')}/zip")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as error:
         raise ReuseRefused(f"artifact {name} is not a zip: {error}") from error
     receipt_bytes = _member(archive, RECEIPT_FILE)
-    receipt = _json_object(receipt_bytes, RECEIPT_FILE)
+    return archive, receipt_bytes, _json_object(receipt_bytes, RECEIPT_FILE)
+
+
+def load_source(
+    api: Api, run: Mapping[str, Any], key: Key, validate: Validator
+) -> Source:
+    """``run``'s proven pass and its tree, or raise.
+
+    Every element of the key but the tree must match. The tree is read from
+    GitHub's git database for the receipt's tested revision, never from the
+    source's word, and must equal the tree the source's own key names."""
+
+    archive, receipt_bytes, receipt = _receipt_archive(
+        api, key.repository, run, key.matrix_id
+    )
     check_receipt(receipt, run, key, archive, validate)
     source_key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
     check_source_key(source_key, receipt, key)
+    _check_core(api, key, receipt.get("core_sha"))
     revision = receipt.get("tested_revision")
     source_tree = source_key.get("tree")
     if not isinstance(revision, str) or not SHA.match(revision):
@@ -482,15 +636,18 @@ def verify_source(
 
 
 def source_runs(
-    api: Api, key: Key, workflow_id: int, current_run: int
+    api: Api, key: Key, workflow_id: int | None, current_run: int
 ) -> list[dict[str, Any]]:
     """This required workflow's successful pull_request runs for this pull
-    request, newest first, at most :data:`MAX_SOURCES`."""
+    request, newest first, at most :data:`MAX_SOURCES`.
 
-    listing = api.json(
-        f"repos/{key.repository}/actions/runs"
-        f"?event={SOURCE_EVENT}&status=success&per_page={RUNS_PAGE}"
-    )
+    A push (``workflow_id`` None) reads its merged pull request's runs at that
+    pull request's head, of the workflow at :data:`SOURCE_WORKFLOW_PATH`."""
+
+    query = f"?event={SOURCE_EVENT}&status=success&per_page={RUNS_PAGE}"
+    if workflow_id is None:
+        query += f"&head_sha={key.source_head_sha}"
+    listing = api.json(f"repos/{key.repository}/actions/runs{query}")
     runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
     found: list[dict[str, Any]] = []
     for run in runs or []:
@@ -498,8 +655,14 @@ def source_runs(
             continue
         head = run.get("head_repository")
         pulls = run.get("pull_requests")
+        same_workflow = (
+            run.get("path") == SOURCE_WORKFLOW_PATH
+            and run.get("head_sha") == key.source_head_sha
+            if workflow_id is None
+            else run.get("workflow_id") == workflow_id
+        )
         if (
-            run.get("workflow_id") == workflow_id
+            same_workflow
             and run.get("event") == SOURCE_EVENT
             and run.get("conclusion") == "success"
             and isinstance(head, dict)
@@ -544,12 +707,16 @@ def decide(
     try:
         current = int(env.get("GITHUB_RUN_ID", "").strip())
         validate = validate_loader()
-        this_run = api.json(f"repos/{key.repository}/actions/runs/{current}")
-        workflow_id = (
-            this_run.get("workflow_id") if isinstance(this_run, dict) else None
-        )
-        if not isinstance(workflow_id, int):
-            raise ReuseRefused("this run's workflow_id is unreadable")
+        workflow_id: int | None = None
+        if env.get("GITHUB_EVENT_NAME", "").strip() == PUSH_EVENT:
+            key = bind_push(api, key, env)
+            decision["key"] = key.__dict__
+        else:
+            this_run = api.json(f"repos/{key.repository}/actions/runs/{current}")
+            found = this_run.get("workflow_id") if isinstance(this_run, dict) else None
+            if not isinstance(found, int):
+                raise ReuseRefused("this run's workflow_id is unreadable")
+            workflow_id = found
         sources = source_runs(api, key, workflow_id, current)
     except (ReuseRefused, ValueError) as error:
         decision["reason"] = str(error)
@@ -596,6 +763,224 @@ def decide(
     return decision
 
 
+#: The scope base's proof is a merge_group run of this workflow: a protected
+#: ref's run, whose code was reviewed (AGENTS.md §79). Record only.
+BASE_PROOF_EVENT = "merge_group"
+SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
+
+
+def scope_base_revision(
+    env: Mapping[str, str], workspace: Path
+) -> tuple[str | None, str]:
+    """The revision this job's test scope diffs from, as run.py ``scope_base``
+    computes it, or ``(None, reason)``."""
+
+    event = env.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in SCOPE_EVENTS:
+        return None, f"event {event or 'unknown'} is never scoped"
+    payload = _event(env)
+    if event == "merge_group":
+        group = payload.get("merge_group")
+        sha = group.get("base_sha") if isinstance(group, dict) else None
+        if isinstance(sha, str) and SHA.match(sha):
+            return sha, ""
+        return None, "merge_group.base_sha is not a full revision"
+    pull = payload.get("pull_request")
+    pull = pull if isinstance(pull, dict) else {}
+    base = (
+        (pull.get("base") or {}).get("sha")
+        if isinstance(pull.get("base"), dict)
+        else None
+    )
+    head = (
+        (pull.get("head") or {}).get("sha")
+        if isinstance(pull.get("head"), dict)
+        else None
+    )
+    if not isinstance(base, str) or not SHA.match(base):
+        return None, "the pull request payload names no full base revision"
+    second = _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD^2")
+    if head and second == head:
+        first = _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD^1")
+        if first:
+            return first, ""
+    return base, ""
+
+
+def _scope_rule(archive: zipfile.ZipFile, receipt: Mapping[str, Any]) -> str:
+    """``scoped`` when the proving run tested a selection, else ``full``."""
+
+    raw = receipt.get("raw_report")
+    entry = raw.get("test_scope") if isinstance(raw, dict) else None
+    name = entry.get("file") if isinstance(entry, dict) else None
+    if not isinstance(name, str):
+        return "full"
+    record = _json_object(_member(archive, name), name)
+    return "scoped" if record.get("action") in ("scoped", "none") else "full"
+
+
+def _hop(
+    api: Api,
+    repository: str,
+    matrix_id: str,
+    reused: Mapping[str, Any],
+    tree: str,
+    validate: Validator,
+) -> None:
+    """The one run a proving run reused must itself prove ``tree`` and reuse
+    nothing: evidence is at most one link long."""
+
+    run_id = reused.get("run_id")
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        raise ReuseRefused("the proving run reused a run it does not name")
+    run = api.json(f"repos/{repository}/actions/runs/{run_id}")
+    if not isinstance(run, dict):
+        raise ReuseRefused(f"run {run_id} is unreadable")
+    archive, receipt_bytes, receipt = _receipt_archive(api, repository, run, matrix_id)
+    if _sha256(receipt_bytes) != reused.get("receipt_sha256"):
+        raise ReuseRefused(f"run {run_id}'s receipt is not the one that was reused")
+    expected = {
+        "repository": repository,
+        "run_id": run_id,
+        "run_attempt": run.get("run_attempt"),
+        "matrix_id": matrix_id,
+    }
+    check_pass(receipt, expected, archive, validate)
+    key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
+    if key.get("reused_from") is not None:
+        raise ReuseRefused("the reused run reused evidence itself: two hops")
+    if key.get("tree") != tree:
+        raise ReuseRefused(f"the reused run {run_id} did not verify the base tree")
+
+
+def _prove_run(
+    api: Api,
+    run: Mapping[str, Any],
+    repository: str,
+    matrix_id: str,
+    revision: str,
+    tree: str,
+    validate: Validator,
+) -> tuple[str, str]:
+    """``(receipt_sha256, rule)`` when ``run`` proves ``revision`` passed."""
+
+    archive, receipt_bytes, receipt = _receipt_archive(api, repository, run, matrix_id)
+    expected = {
+        "repository": repository,
+        "run_id": run.get("id"),
+        "run_attempt": run.get("run_attempt"),
+        "event": BASE_PROOF_EVENT,
+        "matrix_id": matrix_id,
+        "tested_revision": revision,
+    }
+    check_pass(receipt, expected, archive, validate)
+    key = _json_object(_member(archive, KEY_FILE), KEY_FILE)
+    if key.get("schema") != KEY_SCHEMA:
+        raise ReuseRefused(f"the reuse key schema is not {KEY_SCHEMA}")
+    if key.get("tree") != tree or key.get("tested_revision") != revision:
+        raise ReuseRefused("the proving run's key names another tree or revision")
+    reused = key.get("reused_from")
+    if reused is None:
+        return _sha256(receipt_bytes), _scope_rule(archive, receipt)
+    if not isinstance(reused, dict):
+        raise ReuseRefused("the proving run's reused_from is not an object")
+    if reused.get("rule") == "delta_scope":
+        return _sha256(receipt_bytes), "scoped"
+    _hop(api, repository, matrix_id, reused, tree, validate)
+    return _sha256(receipt_bytes), "reused"
+
+
+def prove_base(
+    env: Mapping[str, str],
+    workspace: Path,
+    api: Api | None,
+    validate_loader: Callable[[], Validator],
+) -> dict[str, Any]:
+    """Whether this job's scope base is a revision a protected-ref run passed.
+
+    Record only: nothing runs differently. ``proven`` is true only when a
+    successful ``merge_group`` run of this workflow at the base revision has a
+    passing receipt for this matrix id, on the tree GitHub's git database
+    records for that revision. Never raises."""
+
+    proof: dict[str, Any] = {
+        "proven": False,
+        "revision": None,
+        "tree": None,
+        "run_id": None,
+        "receipt_sha256": None,
+        "rule": None,
+        "reason": "",
+        "refused": [],
+    }
+    revision, reason = scope_base_revision(env, workspace)
+    if revision is None:
+        proof["reason"] = reason
+        return proof
+    proof["revision"] = revision
+    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    matrix_id = env.get("REUSE_MATRIX_ID", "").strip()
+    if not REPOSITORY.match(repository) or not matrix_id:
+        proof["reason"] = "the repository or matrix id is unknown"
+        return proof
+    if api is None:
+        proof["reason"] = "no GitHub token for this step"
+        return proof
+    try:
+        tree = _commit_tree(api, repository, revision)
+        proof["tree"] = tree
+        current = int(env.get("GITHUB_RUN_ID", "").strip())
+        this_run = api.json(f"repos/{repository}/actions/runs/{current}")
+        workflow_id = (
+            this_run.get("workflow_id") if isinstance(this_run, dict) else None
+        )
+        if not isinstance(workflow_id, int):
+            raise ReuseRefused("this run's workflow_id is unreadable")
+        listing = api.json(
+            f"repos/{repository}/actions/runs?event={BASE_PROOF_EVENT}"
+            f"&head_sha={revision}&status=success&per_page={RUNS_PAGE}"
+        )
+        validate = validate_loader()
+    except (ReuseRefused, ValueError) as error:
+        proof["reason"] = str(error)
+        return proof
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    candidates = [
+        run
+        for run in runs or []
+        if isinstance(run, dict)
+        and run.get("workflow_id") == workflow_id
+        and run.get("event") == BASE_PROOF_EVENT
+        and run.get("conclusion") == "success"
+        and run.get("head_sha") == revision
+    ]
+    candidates.sort(key=lambda run: str(run.get("created_at", "")), reverse=True)
+    for run in candidates[:MAX_SOURCES]:
+        try:
+            digest, rule = _prove_run(
+                api, run, repository, matrix_id, revision, tree, validate
+            )
+        except (ReuseRefused, ValueError) as error:
+            proof["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            continue
+        proof.update(
+            {
+                "proven": True,
+                "run_id": run.get("id"),
+                "receipt_sha256": digest,
+                "rule": rule,
+                "reason": f"merge_group run {run.get('id')} passed {revision}",
+            }
+        )
+        return proof
+    proof["reason"] = (
+        f"no merge_group run of this workflow proves {revision}"
+        if not proof["refused"]
+        else "no merge_group run at the base passes every check"
+    )
+    return proof
+
+
 def _write_outputs(env: Mapping[str, str], decision: Mapping[str, Any]) -> None:
     lines = {
         "reused": "true" if decision["reused"] else "false",
@@ -637,6 +1022,17 @@ def cmd_locate(env: Mapping[str, str]) -> int:
     core = temp / CORE_CHECKOUT if temp else Path(CORE_CHECKOUT)
     workspace = _workspace(env, "GITHUB_WORKSPACE")
     decision = decide(env, workspace, api, lambda: load_validator(core))
+    try:
+        decision["base_proof"] = prove_base(
+            env, workspace, api, lambda: load_validator(core)
+        )
+    except Exception as error:  # noqa: BLE001
+        # The proof is record only. Whatever reading a proving artifact
+        # raises, the reuse decision above is still written (F-684-1).
+        decision["base_proof"] = {
+            "proven": False,
+            "reason": f"the base proof could not be read: {type(error).__name__}",
+        }
     if temp is not None:
         (temp / DECISION_FILE).write_text(
             json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -660,10 +1056,13 @@ def _reused_from(env: Mapping[str, str]) -> dict[str, Any] | None:
     if isinstance(decision, dict) and decision.get("reused") is False:
         return _delta_used(temp)
     known = decision if isinstance(decision, dict) else {}
-    return {
+    reused = {
         "run_id": known.get("source_run_id"),
         "receipt_sha256": known.get("source_receipt_sha256"),
     }
+    if known.get("rule") == NIGHTLY_RULE:
+        reused["rule"] = NIGHTLY_RULE
+    return reused
 
 
 def _delta_used(temp: Path | None) -> dict[str, Any] | None:
@@ -693,7 +1092,12 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
     """This job's reuse key document (``l9.core-reuse-key/v1``)."""
 
     workspace = _workspace(env, "RECEIPT_WORKSPACE")
-    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    # The verified repository: a nightly leg's consumer, not this Core run's
+    # own repository (org-ci sets the two equal).
+    repository = (
+        env.get("RECEIPT_REPOSITORY", "").strip()
+        or env.get("GITHUB_REPOSITORY", "").strip()
+    )
     event_name = env.get("GITHUB_EVENT_NAME", "").strip()
     number, _reason = pull_request_number(event_name, _event(env), repository)
     core_sha = env.get("CORE_SHA", "").strip()
@@ -701,17 +1105,43 @@ def build_key(env: Mapping[str, str]) -> dict[str, Any]:
         env.get("REUSE_MATRIX_ID", "").strip()
         or env.get("RECEIPT_MATRIX_ID", "").strip()
     )
-    return {
+    key = {
         "schema": KEY_SCHEMA,
         "repository": repository,
         "event": event_name,
-        "pull_request": number,
+        # A push names its pull request only in the reuse decision (bind_push).
+        "pull_request": number or None,
         "tested_revision": _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD"),
         "tree": tested_tree(workspace),
         "core_sha": core_sha if SHA.match(core_sha) else None,
         "matrix_id": matrix_id or None,
         "runner_image": runner_image(env),
         "reused_from": _reused_from(env),
+    }
+    key.update(_nightly_key_fields(env))
+    return key
+
+
+def _nightly_key_fields(env: Mapping[str, str]) -> dict[str, Any]:
+    """NIGHTLY-SKIP-SAFE: a nightly leg's key records its resolved drift (None
+    when any input was unknown, so it is never a source), its class and
+    whether ``force_full`` ran it. Other jobs' keys are unchanged."""
+
+    temp = _runner_temp(env)
+    path = temp / DECISION_FILE if temp else None
+    if path is None or not path.is_file():
+        return {}
+    try:
+        decision = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(decision, dict) or decision.get("rule") != NIGHTLY_RULE:
+        return {}
+    drift = decision.get("drift")
+    return {
+        "drift": drift if isinstance(drift, dict) else None,
+        "leg_class": decision.get("leg_class"),
+        "force_full": decision.get("force_full") is True,
     }
 
 
@@ -736,13 +1166,501 @@ def cmd_key(env: Mapping[str, str]) -> int:
     return 0
 
 
+#: Step 2 (AGENTS.md §80): a nightly leg skips verification when a nightly
+#: run of the last :data:`NIGHTLY_MAX_AGE_DAYS` days passed the same consumer
+#: revision on the same Core tree, matrix leg and runner image. Equal Core
+#: trees mean the same workflow file, and with it the same SDK and shadow pins.
+NIGHTLY_RULE = "nightly_same_tree"
+NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
+NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
+NIGHTLY_MAX_AGE_DAYS = 7
+
+# NIGHTLY-SKIP-SAFE (AGENTS.md §81, docs/receipt-reuse.md § Drift): the key above
+# does not change when external data does. Three guards close that gap, and
+# each fails closed, so the leg runs in full whenever one cannot be proven.
+#
+# 1. Only a deterministic test or build leg may reuse. A security, advisory or
+#    scanner leg never does, and neither does a leg of unknown class.
+NIGHTLY_REUSABLE_CLASSES = frozenset({"test", "build"})
+NIGHTLY_SECURITY_CLASSES = frozenset(
+    {
+        "security",
+        "advisory",
+        "scanner",
+        "dependency-audit",
+        "codeql",
+        "secret-scan",
+        "sbom",
+    }
+)
+#: A matrix id naming a scanner is a security leg whatever class it declares.
+NIGHTLY_SECURITY_MATRIX = re.compile(
+    r"(?:^|[-_.])(?:security|advisory|audit|scan|scanner|codeql|semgrep|"
+    r"gitleaks|ggshield|secret|secrets|sbom|osv|trivy|grype|dependency-review)"
+    r"(?:$|[-_.])"
+)
+#: Tools whose result depends on an advisory or rule database that a consumer
+#: tree cannot pin. A consumer whose make surface runs one is, for this leg, a
+#: security leg: its suite's verdict moves with that database.
+NIGHTLY_SCANNER_TOOLS = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:pip-audit|safety (?:check|scan)|osv-scanner|gitleaks|ggshield|"
+    r"trufflehog|detect-secrets|trivy|grype|syft|cyclonedx-py|cyclonedx-npm|"
+    r"codeql|semgrep|snyk|cargo-audit|cargo audit|govulncheck|bundler-audit|"
+    r"npm audit|yarn audit|pnpm audit|dependency-check)(?![A-Za-z0-9_-])"
+)
+#: The consumer files that name what its suite runs (tracked, at the tested
+#: revision; nothing in them is executed here).
+NIGHTLY_SURFACE_NAMES = frozenset(
+    {
+        "Makefile",
+        "GNUmakefile",
+        "makefile",
+        ".pre-commit-config.yaml",
+        "pyproject.toml",
+        "tox.ini",
+        "noxfile.py",
+        "package.json",
+    }
+)
+NIGHTLY_SURFACE_SUFFIXES = (".mk",)
+NIGHTLY_SURFACE_MAX_BYTES = 1024 * 1024
+# 2. Drift: the key gains every external input the leg reads, resolved. A
+#    floating reference the verification action reads (run.py REGISTRY_URL and
+#    REGISTRY_REF: the registry snapshot) is resolved to a commit here.
+#    Workflow-declared inputs (``REUSE_DRIFT_INPUTS``) name tool or image
+#    digests and advisory database versions. Unknown means no skip.
+NIGHTLY_FLOATING_REFS = (("Quantum-L9/.github", "heads/main"),)
+DRIFT_NAME = re.compile(r"^(tool|image|advisory-db|ref):[A-Za-z0-9._/@:+-]{1,200}$")
+DRIFT_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+DRIFT_VERSION = re.compile(r"^[A-Za-z0-9._:+-]{1,100}$")
+#: A consumer dependency manifest at the tree root and the lockfiles any one
+#: of which pins its resolution. A manifest without one resolves afresh on
+#: every run, so the leg's dependency drift is unknown.
+NIGHTLY_LOCKS = {
+    "pyproject.toml": ("uv.lock", "poetry.lock", "pdm.lock"),
+    # A setup.py or setup.cfg root resolves install_requires afresh (F-689-1).
+    "setup.py": ("uv.lock", "poetry.lock", "pdm.lock"),
+    "setup.cfg": ("uv.lock", "poetry.lock", "pdm.lock"),
+    "Pipfile": ("Pipfile.lock",),
+    "package.json": (
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lockb",
+    ),
+    "Cargo.toml": ("Cargo.lock",),
+    "go.mod": ("go.sum",),
+    "Gemfile": ("Gemfile.lock",),
+    "composer.json": ("composer.lock",),
+}
+NIGHTLY_REQUIREMENTS = re.compile(r"^requirements[A-Za-z0-9._-]*\.txt$")
+# 3. ``force_full`` (workflow_dispatch input) disables every skip for the run.
+FORCE_FULL_OFF = frozenset({"", "false"})
+
+
+def _git_text(workspace: Path, *args: str) -> str | None:
+    """A bounded git read in ``workspace`` as text, or None."""
+
+    try:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=workspace,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0 or len(completed.stdout) > NIGHTLY_SURFACE_MAX_BYTES:
+        return None
+    return completed.stdout.decode("utf-8", "replace")
+
+
+def force_full(env: Mapping[str, str]) -> bool:
+    """True unless ``REUSE_FORCE_FULL`` is empty or ``false``: any other value
+    asks for a full run, so a malformed one never permits a skip."""
+
+    return env.get("REUSE_FORCE_FULL", "").strip().lower() not in FORCE_FULL_OFF
+
+
+def leg_class_refusal(env: Mapping[str, str]) -> str | None:
+    """Why this leg's class forbids reuse, or None for a test or build leg."""
+
+    leg_class = env.get("REUSE_LEG_CLASS", "").strip().lower()
+    matrix_id = env.get("REUSE_MATRIX_ID", "").strip().lower()
+    if leg_class in NIGHTLY_SECURITY_CLASSES:
+        return f"a {leg_class} leg never skips"
+    if matrix_id and NIGHTLY_SECURITY_MATRIX.search(matrix_id):
+        return f"matrix leg {matrix_id} is a security leg; it never skips"
+    if leg_class not in NIGHTLY_REUSABLE_CLASSES:
+        return f"leg class {leg_class or '(none)'} is not test or build"
+    return None
+
+
+#: The only option line a locked requirements file may carry. Every other
+#: one (``-r``, ``-c``, ``-e``, an index or find-links option) brings in
+#: requirements or sources this file does not pin (F-689-1).
+_REQUIREMENTS_SAFE_OPTIONS = frozenset({"--require-hashes"})
+
+
+def _requirements_locked(text: str) -> bool:
+    """Every requirement entry is pinned with ``==`` and carries a hash, and
+    no option line reaches outside the file."""
+
+    entries: list[str] = []
+    current = ""
+    for raw in text.splitlines():
+        line = raw.split(" #", 1)[0].strip()
+        if line.endswith("\\"):
+            current += line[:-1] + " "
+            continue
+        current += line
+        if current.strip():
+            entries.append(current.strip())
+        current = ""
+    if current.strip():
+        entries.append(current.strip())
+    live = [e for e in entries if not e.startswith("#")]
+    if any(e.startswith("-") and e not in _REQUIREMENTS_SAFE_OPTIONS for e in live):
+        return False
+    requirements = [e for e in live if not e.startswith("-")]
+    return all("==" in e and "--hash=" in e for e in requirements)
+
+
+def nightly_drift(
+    env: Mapping[str, str], workspace: Path, api: Api | None
+) -> tuple[dict[str, Any], list[str]]:
+    """The leg's external inputs, resolved, and each one that is unknown.
+
+    Never raises. An unknown input is named in the second value; the caller
+    then refuses to skip."""
+
+    unknown: list[str] = []
+    inputs: dict[str, str] = {}
+    declared = env.get("REUSE_DRIFT_INPUTS", "").strip()
+    try:
+        parsed = json.loads(declared) if declared else None
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        unknown.append("REUSE_DRIFT_INPUTS is not a JSON object")
+        parsed = {}
+    for name, value in sorted(parsed.items()):
+        kind = DRIFT_NAME.match(name) if isinstance(name, str) else None
+        if kind is None or not isinstance(value, str):
+            unknown.append(f"drift input {name!r} is not a named kind with a value")
+            continue
+        valid = {
+            "tool": DRIFT_DIGEST,
+            "image": DRIFT_DIGEST,
+            "ref": SHA,
+        }.get(kind.group(1), DRIFT_VERSION)
+        if value.strip().lower() in {"", "unknown", "latest"} or not valid.match(value):
+            unknown.append(f"drift input {name} is unknown ({value!r})")
+            continue
+        inputs[name] = value
+    for repository, ref in NIGHTLY_FLOATING_REFS:
+        name = f"ref:{repository}@refs/{ref}"
+        sha = None
+        if api is not None:
+            try:
+                answer = api.json(f"repos/{repository}/git/ref/{ref}")
+                obj = answer.get("object") if isinstance(answer, dict) else None
+                sha = obj.get("sha") if isinstance(obj, dict) else None
+            except (ReuseRefused, ValueError):
+                sha = None
+        if isinstance(sha, str) and SHA.match(sha):
+            inputs[name] = sha
+        else:
+            unknown.append(f"floating reference {name} did not resolve")
+    listing = _git_text(workspace, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    if listing is None:
+        unknown.append("the consumer tree could not be listed")
+        return {"inputs": inputs}, unknown
+    paths = [p for p in listing.split("\0") if p]
+    root = {p for p in paths if "/" not in p}
+    for manifest, locks in sorted(NIGHTLY_LOCKS.items()):
+        if manifest in root and not root.intersection(locks):
+            unknown.append(f"{manifest} has no lockfile; dependencies resolve afresh")
+    # Every requirements file in the tree, not only the root's: a setup step
+    # may install from any of them (F-689-1).
+    for name in sorted(
+        p for p in paths if NIGHTLY_REQUIREMENTS.match(p.rsplit("/", 1)[-1])
+    ):
+        text = _git_text(workspace, "show", f"HEAD:{name}")
+        if text is None or not _requirements_locked(text):
+            unknown.append(f"{name} is not fully pinned with hashes")
+    for path in sorted(paths):
+        base = path.rsplit("/", 1)[-1]
+        if base not in NIGHTLY_SURFACE_NAMES and not base.endswith(
+            NIGHTLY_SURFACE_SUFFIXES
+        ):
+            continue
+        text = _git_text(workspace, "show", f"HEAD:{path}")
+        if text is None:
+            unknown.append(f"{path} could not be read")
+            continue
+        found = NIGHTLY_SCANNER_TOOLS.search(text)
+        if found:
+            unknown.append(
+                f"{path} runs {found.group(0)}, whose advisory data is not in the key"
+            )
+    inputs["dependencies"] = "locked"
+    return {"inputs": inputs}, unknown
+
+
+def _timestamp(value: Any) -> datetime.datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else None
+
+
+def decide_nightly(
+    env: Mapping[str, str],
+    workspace: Path,
+    api: Api | None,
+    validate_loader: Callable[[], Validator],
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Whether this nightly leg may skip verification; never raises.
+
+    The source is a nightly run of this workflow younger than
+    :data:`NIGHTLY_MAX_AGE_DAYS` whose leg receipt for this matrix id passed
+    repository verification on this exact consumer revision and tree, under a
+    Core revision with the same tree, on the same runner image, and reused
+    nothing itself. A skipped leg records its source, so it is never a source:
+    a full run happens at least every :data:`NIGHTLY_MAX_AGE_DAYS` days."""
+
+    decision: dict[str, Any] = {
+        "schema": DECISION_SCHEMA,
+        "reused": False,
+        "reason": "",
+        "rule": NIGHTLY_RULE,
+        "key": None,
+        "source_run_id": None,
+        "source_receipt_sha256": None,
+        "refused": [],
+        "delta": None,
+        # NIGHTLY-SKIP-SAFE: recorded on every nightly decision, and copied
+        # into the leg's reuse key beside its receipt (build_key).
+        "force_full": force_full(env),
+        "leg_class": env.get("REUSE_LEG_CLASS", "").strip().lower() or None,
+        "drift": None,
+        "drift_unknown": [],
+    }
+    core = env.get("GITHUB_REPOSITORY", "").strip()
+    consumer = env.get("RECEIPT_REPOSITORY", "").strip()
+    revision = env.get("RECEIPT_REVISION", "").strip()
+    core_sha = env.get("CORE_SHA", "").strip()
+    matrix_id = env.get("REUSE_MATRIX_ID", "").strip()
+    image = runner_image(env)
+    tree = tested_tree(workspace)
+    head = _git(workspace, "rev-parse", "--verify", "--quiet", "HEAD")
+    if env.get("GITHUB_EVENT_NAME", "").strip() not in NIGHTLY_EVENTS:
+        decision["reason"] = "not a nightly run"
+        return decision
+    for value, why in (
+        (
+            REPOSITORY.match(core) and REPOSITORY.match(consumer),
+            "a repository is not owner/name",
+        ),
+        (
+            SHA.match(revision) and head == revision,
+            "the consumer checkout is not the planned revision",
+        ),
+        (SHA.match(core_sha), "CORE_SHA is not a full lowercase revision"),
+        (matrix_id, "REUSE_MATRIX_ID is empty"),
+        (image, "the runner image (ImageOS/ImageVersion) is unknown"),
+        (tree, "the consumer checkout has no readable tree"),
+    ):
+        if not value:
+            decision["reason"] = why
+            return decision
+    decision["key"] = {
+        "repository": consumer,
+        "revision": revision,
+        "tree": tree,
+        "core_sha": core_sha,
+        "matrix_id": matrix_id,
+        "runner_image": image,
+        "drift": None,
+    }
+    # Drift is resolved even when this leg cannot skip, so a full run's key
+    # carries it and a later run can compare against it.
+    drift, unknown = nightly_drift(env, workspace, api)
+    decision["drift_unknown"] = unknown
+    if not unknown:
+        decision["drift"] = drift
+        decision["key"]["drift"] = drift
+    if decision["force_full"]:
+        decision["reason"] = "force_full: every skip is disabled for this run"
+        return decision
+    refusal = leg_class_refusal(env)
+    if refusal:
+        decision["reason"] = refusal
+        return decision
+    if api is None:
+        decision["reason"] = "no GitHub token for this step"
+        return decision
+    if unknown:
+        decision["reason"] = "external drift is unknown: " + "; ".join(unknown)
+        return decision
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    oldest = now - datetime.timedelta(days=NIGHTLY_MAX_AGE_DAYS)
+    try:
+        current = int(env.get("GITHUB_RUN_ID", "").strip())
+        core_tree = _commit_tree(api, core, core_sha)
+        described = api.json(f"repos/{core}")
+        default_branch = (
+            described.get("default_branch") if isinstance(described, dict) else None
+        )
+        if not isinstance(default_branch, str) or not default_branch:
+            raise ReuseRefused("Core's default branch could not be read")
+        listing = api.json(
+            f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
+            f"?status=completed&per_page={RUNS_PAGE}"
+        )
+        validate = validate_loader()
+    except (ReuseRefused, ValueError) as error:
+        decision["reason"] = str(error)
+        return decision
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    candidates = []
+    for run in runs or []:
+        stamp = _timestamp(run.get("created_at")) if isinstance(run, dict) else None
+        if (
+            stamp is not None
+            and stamp >= oldest
+            and run.get("id") != current
+            and run.get("event") in NIGHTLY_EVENTS
+            and run.get("path") == f".github/workflows/{NIGHTLY_WORKFLOW}"
+            # F-685-2: only a run GitHub records on Core's default branch is
+            # a source. A workflow_dispatch on any other branch runs the same
+            # path and could write a receipt naming main's revision.
+            and run.get("head_branch") == default_branch
+        ):
+            candidates.append(run)
+    candidates.sort(key=lambda run: str(run.get("created_at", "")), reverse=True)
+    for run in candidates[:MAX_SOURCES]:
+        try:
+            digest = _nightly_source(
+                api, run, core, core_tree, decision["key"], validate
+            )
+        except (ReuseRefused, ValueError) as error:
+            decision["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            continue
+        decision.update(
+            {
+                "reused": True,
+                "reason": (
+                    f"nightly run {run.get('id')} passed {consumer}@{revision} "
+                    "on the same Core tree"
+                ),
+                "source_run_id": run.get("id"),
+                "source_receipt_sha256": digest,
+            }
+        )
+        return decision
+    decision["reason"] = (
+        f"no nightly run of the last {NIGHTLY_MAX_AGE_DAYS} days proves this leg"
+    )
+    return decision
+
+
+def _nightly_source(
+    api: Api,
+    run: Mapping[str, Any],
+    core: str,
+    core_tree: str,
+    key: Mapping[str, Any],
+    validate: Validator,
+) -> str:
+    """The leg receipt's sha256 when ``run`` proves this exact leg, else raise."""
+
+    if not isinstance(key.get("drift"), dict):
+        raise ReuseRefused("this leg's external drift is unknown")
+    archive, receipt_bytes, receipt = _receipt_archive(
+        api, core, run, str(key["matrix_id"])
+    )
+    expected = {
+        "repository": key["repository"],
+        "run_id": run.get("id"),
+        "run_attempt": run.get("run_attempt"),
+        "matrix_id": key["matrix_id"],
+        "tested_revision": key["revision"],
+    }
+    check_pass(receipt, expected, archive, validate)
+    source = _json_object(_member(archive, KEY_FILE), KEY_FILE)
+    if source.get("schema") != KEY_SCHEMA:
+        raise ReuseRefused(f"the reuse key schema is not {KEY_SCHEMA}")
+    if source.get("reused_from") is not None:
+        raise ReuseRefused(
+            "the source leg reused evidence itself; it is never a source"
+        )
+    _require_fields(
+        source,
+        {
+            "repository": key["repository"],
+            "tested_revision": key["revision"],
+            "tree": key["tree"],
+            "matrix_id": key["matrix_id"],
+            "runner_image": key["runner_image"],
+            # NIGHTLY-SKIP-SAFE: every external input, resolved, is equal; a
+            # source key with no drift (older, or unknown) never matches.
+            "drift": key["drift"],
+        },
+        "reuse key",
+    )
+    source_core = receipt.get("core_sha")
+    if not isinstance(source_core, str) or not SHA.match(source_core):
+        raise ReuseRefused("the source receipt names no full Core revision")
+    if source_core != run.get("head_sha"):
+        # F-685-2: the Core revision whose tree is compared is the one GitHub
+        # recorded for the run, never only the receipt's own word.
+        raise ReuseRefused(
+            "the source receipt's Core revision is not the run's recorded head"
+        )
+    if (
+        source_core != key["core_sha"]
+        and _commit_tree(api, core, source_core) != core_tree
+    ):
+        raise ReuseRefused(f"Core {source_core} has another tree")
+    return _sha256(receipt_bytes)
+
+
+def cmd_nightly(env: Mapping[str, str]) -> int:
+    """Decide for the nightly leg checked out in ``RECEIPT_WORKSPACE``, with
+    Core's validator from ``GITHUB_WORKSPACE`` (this run's own Core)."""
+
+    token = env.get("GH_TOKEN", "").strip()
+    api_base = env.get("GITHUB_API_URL", "").strip() or "https://api.github.com"
+    api = Api(api_base, token) if token else None
+    core = _workspace(env, "GITHUB_WORKSPACE")
+    workspace = _workspace(env, "RECEIPT_WORKSPACE")
+    decision = decide_nightly(env, workspace, api, lambda: load_validator(core))
+    temp = _runner_temp(env)
+    if temp is not None:
+        (temp / DECISION_FILE).write_text(
+            json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    _write_outputs(env, decision)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("locate", "key"))
+    parser.add_argument("command", choices=("locate", "key", "nightly"))
     args = parser.parse_args(argv)
     env = dict(os.environ)
     if args.command == "locate":
         return cmd_locate(env)
+    if args.command == "nightly":
+        return cmd_nightly(env)
     return cmd_key(env)
 
 

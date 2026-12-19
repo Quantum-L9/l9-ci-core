@@ -225,6 +225,12 @@ OPTIONAL_REPLACEMENTS = (
         " || github.event_name == 'merge_group')\n",
         "          && github.event_name == 'canary-does-not-reuse'\n",
     ),
+    # RECEIPT-REUSE push (AGENTS.md §78): Core's own push caller's branch of
+    # the same condition; a leg never reuses, so it goes the same way.
+    (
+        "          && inputs.event == 'push' && github.event_name == 'push'\n",
+        "          && github.event_name == 'canary-does-not-reuse'\n",
+    ),
 )
 TARGET_SHAPED = re.compile(
     r"github\.(repository|sha|ref|head_ref|base_ref|event\.(?!_)[a-z_.]+)\b"

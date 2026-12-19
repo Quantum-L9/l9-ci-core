@@ -404,6 +404,125 @@ class ReuseDecisionTests(ReuseCase):
         self.assertEqual(SOURCE_RUN + 1, decision["refused"][0]["run_id"])
 
 
+PUSH_CORE = "a" * 40
+PR_HEAD = "d" * 40
+CORE_TREE = "9" * 40
+
+
+class PushTests(ReuseCase):
+    """RECEIPT-REUSE push (AGENTS.md §78): Core's own default-branch push
+    reuses the merged pull request's run on the identical tree."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.push_payload()
+
+    def push_payload(self, **overrides: Any) -> None:
+        payload: dict[str, Any] = {
+            "ref": "refs/heads/main",
+            "after": self.revision,
+            "repository": {"default_branch": "main"},
+        }
+        payload.update(overrides)
+        self.event_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def push_env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_SHA": self.revision,
+            "REUSE_INPUT_EVENT": "push",
+            "CORE_SHA": PUSH_CORE,
+        }
+        env.update(overrides)
+        return env
+
+    def pull(self, **overrides: Any) -> dict[str, Any]:
+        pull: dict[str, Any] = {
+            "number": PR,
+            "merged_at": "2026-12-17T10:00:00Z",
+            "merge_commit_sha": self.revision,
+            "base": {"repo": {"full_name": REPO}},
+            "head": {"sha": PR_HEAD, "repo": {"full_name": REPO}},
+        }
+        pull.update(overrides)
+        return pull
+
+    def push_api(
+        self, *, pulls: list[dict[str, Any]] | None = None, core_tree: str = CORE_TREE
+    ) -> FakeApi:
+        source = self.run_entry(path=".github/workflows/org-ci.yml", head_sha=PR_HEAD)
+        api = self.api(runs=[source])
+        runs = api.answers.pop(
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success&per_page=100"
+        )
+        runs["workflow_runs"] = [source]
+        api.answers[
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success"
+            f"&per_page=100&head_sha={PR_HEAD}"
+        ] = runs
+        api.answers[f"repos/{REPO}/commits/{self.revision}/pulls"] = (
+            [self.pull()] if pulls is None else pulls
+        )
+        api.answers[f"repos/{REPO}/git/commits/{PUSH_CORE}"] = {
+            "tree": {"sha": CORE_TREE}
+        }
+        api.answers[f"repos/{REPO}/git/commits/{CORE}"] = {"tree": {"sha": core_tree}}
+        return api
+
+    def test_a_push_reuses_its_merged_pull_requests_run(self) -> None:
+        decision = self.decide(self.push_api(), **self.push_env())
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(SOURCE_RUN, decision["source_run_id"])
+        self.assertEqual(PR, decision["key"]["pull_request"])
+        self.assertEqual(CORE_TREE, decision["key"]["core_tree"])
+
+    def test_a_push_is_refused_without_one_merged_pull_request(self) -> None:
+        cases = {
+            "none": [],
+            "two": [self.pull(), self.pull(number=PR + 1)],
+            "not merged": [self.pull(merged_at=None)],
+            "another merge commit": [self.pull(merge_commit_sha="e" * 40)],
+            "a fork head": [self.pull(head={"sha": PR_HEAD, "repo": {"full_name": "x/y"}})],
+        }  # fmt: skip
+        for what, pulls in cases.items():
+            with self.subTest(case=what):
+                decision = self.decide(self.push_api(pulls=pulls), **self.push_env())
+                self.assertFalse(decision["reused"], decision)
+
+    def test_a_push_off_the_default_branch_or_caller_is_never_reused(self) -> None:
+        cases = {
+            "another branch": ({"ref": "refs/heads/feature"}, {}),
+            "no default branch": ({"repository": {}}, {}),
+            "not the push caller": ({}, {"REUSE_INPUT_EVENT": ""}),
+            "GITHUB_SHA is not the pushed revision": ({}, {"GITHUB_SHA": "e" * 40}),
+        }  # fmt: skip
+        for what, (payload, env) in cases.items():
+            with self.subTest(case=what):
+                self.push_payload(**payload)
+                api = self.push_api()
+                decision = self.decide(api, **self.push_env(**env))
+                self.assertFalse(decision["reused"], decision)
+                self.assertEqual([], api.paths, "no GitHub read before admission")
+        self.push_payload()
+
+    def test_a_source_on_another_core_tree_is_refused(self) -> None:
+        decision = self.decide(self.push_api(core_tree="8" * 40), **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("another Core tree", decision["refused"][0]["reason"])
+
+    def test_a_changed_tree_is_never_reused_on_a_push(self) -> None:
+        api = self.push_api()
+        api.answers[f"repos/{REPO}/git/commits/{self.revision}"] = {
+            "tree": {"sha": "e" * 40}
+        }
+        decision = self.decide(api, **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+
+    def test_pull_request_keys_still_compare_core_sha(self) -> None:
+        decision = self.decide(self.api(), CORE_SHA=PUSH_CORE)
+        self.assertFalse(decision["reused"], decision)
+
+
 class DeltaTests(ReuseCase):
     """R2: a proven pass on another tree of this pull request is the delta
     base. It is offered, never reused, and only when every other element of
@@ -521,6 +640,791 @@ class DeltaTests(ReuseCase):
         reuse.cmd_key(env)
         key = json.loads((out / "l9-core-reuse-key.json").read_text())
         self.assertEqual("delta_scope", key["reused_from"]["rule"])
+
+
+MG_RUN = 7000
+
+
+class BaseProofTests(ReuseCase):
+    """Step 3 (AGENTS.md §79): record whether the scope base was proven passed
+    by a protected-ref (merge_group) run. Record only; nothing runs otherwise."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.event_path.write_text(
+            json.dumps(
+                {
+                    "pull_request": {
+                        "number": PR,
+                        "base": {"sha": self.revision},
+                        "head": {"sha": "e" * 40, "repo": {"full_name": REPO}},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def mg_receipt(self, **overrides: Any) -> dict[str, Any]:
+        return self.receipt(run_id=MG_RUN, event="merge_group", **overrides)
+
+    def mg_key(self, **overrides: Any) -> dict[str, Any]:
+        return self.key(event="merge_group", **overrides)
+
+    def proof_api(
+        self,
+        *,
+        archive: bytes | None = None,
+        runs: list[dict[str, Any]] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> FakeApi:
+        run = {
+            "id": MG_RUN,
+            "run_attempt": 1,
+            "workflow_id": WORKFLOW_ID,
+            "event": "merge_group",
+            "conclusion": "success",
+            "head_sha": self.revision,
+            "created_at": "2026-12-16T09:00:00Z",
+        }
+        answers: dict[str, Any] = {
+            f"repos/{REPO}/actions/runs/{CURRENT_RUN}": {"workflow_id": WORKFLOW_ID},
+            f"repos/{REPO}/git/commits/{self.revision}": {"tree": {"sha": self.tree}},
+            (
+                f"repos/{REPO}/actions/runs?event=merge_group&head_sha={self.revision}"
+                "&status=success&per_page=100"
+            ): {"workflow_runs": [run] if runs is None else runs},
+            f"repos/{REPO}/actions/runs/{MG_RUN}/artifacts?per_page=100": {
+                "artifacts": [
+                    {"id": 78, "name": f"l9-core-analyze-receipt-{MG_RUN}-1-{MATRIX}"}
+                ]
+            },
+            f"repos/{REPO}/actions/artifacts/78/zip": (
+                archive
+                if archive is not None
+                else self.archive(self.mg_receipt(), self.mg_key())
+            ),
+        }
+        answers.update(extra or {})
+        return FakeApi(answers)
+
+    def prove(self, api: FakeApi | None, **env: str) -> dict[str, Any]:
+        return reuse.prove_base(
+            self.env(**env), self.workspace, api, lambda: _validate_ok
+        )
+
+    def test_a_full_merge_group_pass_at_the_base_proves_it(self) -> None:
+        proof = self.prove(self.proof_api())
+        self.assertTrue(proof["proven"], proof)
+        self.assertEqual(proof["run_id"], MG_RUN)
+        self.assertEqual(proof["revision"], self.revision)
+        self.assertEqual(proof["tree"], self.tree)
+        self.assertEqual(proof["rule"], "full")
+        self.assertRegex(proof["receipt_sha256"], "^[0-9a-f]{64}$")
+
+    def test_a_scoped_proving_run_is_recorded_as_scoped(self) -> None:
+        scope = b'{"action": "scoped"}\n'
+        receipt = self.mg_receipt()
+        receipt["raw_report"]["test_scope"] = {
+            "file": "test-scope.json",
+            "sha256": hashlib.sha256(scope).hexdigest(),
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("l9-core-analyze-receipt.json", json.dumps(receipt))
+            archive.writestr("l9-core-reuse-key.json", json.dumps(self.mg_key()))
+            archive.writestr("phases.json", self.phases.decode())
+            archive.writestr("test-scope.json", scope.decode())
+        proof = self.prove(self.proof_api(archive=buffer.getvalue()))
+        self.assertTrue(proof["proven"], proof)
+        self.assertEqual(proof["rule"], "scoped")
+
+    def test_a_delta_scoped_proving_run_is_scoped(self) -> None:
+        key = self.mg_key(reused_from={"run_id": 1, "rule": "delta_scope"})
+        proof = self.prove(self.proof_api(archive=self.archive(self.mg_receipt(), key)))
+        self.assertEqual((proof["proven"], proof["rule"]), (True, "scoped"))
+
+    def hop_extra(self, key: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        source = self.archive(self.receipt(), key)
+        with zipfile.ZipFile(io.BytesIO(source)) as archive:
+            digest = hashlib.sha256(
+                archive.read("l9-core-analyze-receipt.json")
+            ).hexdigest()
+        return (
+            {
+                f"repos/{REPO}/actions/runs/{SOURCE_RUN}": {
+                    "id": SOURCE_RUN,
+                    "run_attempt": 1,
+                },
+                f"repos/{REPO}/actions/runs/{SOURCE_RUN}/artifacts?per_page=100": {
+                    "artifacts": [
+                        {
+                            "id": 77,
+                            "name": f"l9-core-analyze-receipt-{SOURCE_RUN}-1-{MATRIX}",
+                        }
+                    ]
+                },
+                f"repos/{REPO}/actions/artifacts/77/zip": source,
+            },
+            digest,
+        )
+
+    def test_a_proving_run_that_reused_is_followed_one_hop(self) -> None:
+        extra, digest = self.hop_extra(self.key())
+        key = self.mg_key(reused_from={"run_id": SOURCE_RUN, "receipt_sha256": digest})
+        api = self.proof_api(archive=self.archive(self.mg_receipt(), key), extra=extra)
+        proof = self.prove(api)
+        self.assertEqual((proof["proven"], proof["rule"]), (True, "reused"), proof)
+
+    def test_two_hops_or_a_wrong_digest_are_refused(self) -> None:
+        extra, digest = self.hop_extra(
+            self.key(reused_from={"run_id": 1, "receipt_sha256": "0" * 64})
+        )
+        for named in (digest, "0" * 64):
+            with self.subTest(digest=named):
+                key = self.mg_key(
+                    reused_from={"run_id": SOURCE_RUN, "receipt_sha256": named}
+                )
+                api = self.proof_api(
+                    archive=self.archive(self.mg_receipt(), key), extra=extra
+                )
+                proof = self.prove(api)
+                self.assertFalse(proof["proven"])
+                self.assertTrue(proof["refused"])
+
+    def test_an_unproven_base_names_why(self) -> None:
+        cases = {
+            "no run": self.proof_api(runs=[]),
+            "failed": self.proof_api(
+                archive=self.archive(
+                    self.mg_receipt(verdict={"result": "fail"}), self.mg_key()
+                )
+            ),
+            "another tree": self.proof_api(
+                archive=self.archive(self.mg_receipt(), self.mg_key(tree="1" * 40))
+            ),
+            "a pull_request receipt": self.proof_api(
+                archive=self.archive(self.receipt(run_id=MG_RUN), self.mg_key())
+            ),
+            "another workflow": self.proof_api(
+                runs=[
+                    {
+                        "id": MG_RUN,
+                        "run_attempt": 1,
+                        "workflow_id": 1,
+                        "event": "merge_group",
+                        "conclusion": "success",
+                        "head_sha": self.revision,
+                    }
+                ]
+            ),
+        }
+        for name, api in cases.items():
+            with self.subTest(name):
+                proof = self.prove(api)
+                self.assertFalse(proof["proven"])
+                self.assertTrue(proof["reason"])
+
+    def test_a_corrupt_proving_artifact_is_a_refusal_not_a_crash(self) -> None:
+        """A member whose bytes fail the zip CRC raises BadZipFile from
+        ZipFile.read; it must record an unproven base, never escape (F-684-4)."""
+        raw = bytearray(self.archive(self.mg_receipt(), self.mg_key()))
+        with zipfile.ZipFile(io.BytesIO(bytes(raw))) as archive:
+            member = archive.read("l9-core-analyze-receipt.json")
+        at = bytes(raw).index(member)
+        raw[at] ^= 0x01
+        with zipfile.ZipFile(io.BytesIO(bytes(raw))) as archive:
+            with self.assertRaises(zipfile.BadZipFile):
+                archive.read("l9-core-analyze-receipt.json")
+        proof = self.prove(self.proof_api(archive=bytes(raw)))
+        self.assertFalse(proof["proven"], proof)
+        self.assertEqual([MG_RUN], [item["run_id"] for item in proof["refused"]])
+        self.assertIn("unreadable", proof["refused"][0]["reason"])
+
+    def test_the_scope_base_follows_run_py(self) -> None:
+        base, _ = reuse.scope_base_revision(self.env(), self.workspace)
+        self.assertEqual(base, self.revision)
+        head = self.revision
+        _git(self.workspace, "checkout", "-q", "-b", "side")
+        (self.workspace / "b.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.workspace, "add", "b.py")
+        _git(self.workspace, "commit", "-q", "-m", "side")
+        side = _git(self.workspace, "rev-parse", "HEAD")
+        _git(self.workspace, "checkout", "-q", head)
+        (self.workspace / "c.py").write_text("y = 1\n", encoding="utf-8")
+        _git(self.workspace, "add", "c.py")
+        _git(self.workspace, "commit", "-q", "-m", "main")
+        first = _git(self.workspace, "rev-parse", "HEAD")
+        _git(self.workspace, "merge", "-q", "--no-edit", side)
+        self.event_path.write_text(
+            json.dumps(
+                {
+                    "pull_request": {
+                        "number": PR,
+                        "base": {"sha": head},
+                        "head": {"sha": side, "repo": {"full_name": REPO}},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        base, _ = reuse.scope_base_revision(self.env(), self.workspace)
+        self.assertEqual(base, first)
+        group = self.tmp / "group.json"
+        group.write_text(json.dumps({"merge_group": {"base_sha": "a" * 40}}))
+        base, _ = reuse.scope_base_revision(
+            self.env(GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(group)),
+            self.workspace,
+        )
+        self.assertEqual(base, "a" * 40)
+
+    def test_a_push_or_no_token_reads_nothing(self) -> None:
+        api = self.proof_api()
+        self.assertFalse(self.prove(api, GITHUB_EVENT_NAME="push")["proven"])
+        self.assertEqual(api.paths, [])
+        self.assertEqual(self.prove(None)["reason"], "no GitHub token for this step")
+
+
+CORE_REPO = "Quantum-L9/l9-ci-core"
+NIGHTLY_MATRIX = "nightly-full-suite-quantum-l9-consumer"
+NIGHTLY_RUN = 6000
+NIGHTLY_CORE_TREE = "7" * 40
+REGISTRY_SHA = "e" * 40
+REGISTRY_INPUT = "ref:Quantum-L9/.github@refs/heads/main"
+REGISTRY_PATH = "repos/Quantum-L9/.github/git/ref/heads/main"
+#: The drift of the fixture consumer: no dependency manifest, no scanner.
+NIGHTLY_DRIFT = {"inputs": {REGISTRY_INPUT: REGISTRY_SHA, "dependencies": "locked"}}
+
+
+class NightlyCase(ReuseCase):
+    """Fixtures for a nightly-full-suite leg (AGENTS.md §80)."""
+
+    NOW = reuse.datetime.datetime(
+        2026, 12, 18, 6, 0, tzinfo=reuse.datetime.timezone.utc
+    )
+
+    def nenv(self, **overrides: str) -> dict[str, str]:
+        env = self.env(
+            GITHUB_REPOSITORY=CORE_REPO,
+            GITHUB_EVENT_NAME="schedule",
+            RECEIPT_REPOSITORY=REPO,
+            RECEIPT_REVISION=self.revision,
+            REUSE_MATRIX_ID=NIGHTLY_MATRIX,
+            REUSE_LEG_CLASS="test",
+            REUSE_DRIFT_INPUTS="{}",
+            REUSE_FORCE_FULL="false",
+        )
+        env.update(overrides)
+        return env
+
+    def nreceipt(self, **overrides: Any) -> dict[str, Any]:
+        return self.receipt(
+            run_id=NIGHTLY_RUN, event="schedule", matrix_id=NIGHTLY_MATRIX, **overrides
+        )
+
+    def nkey(self, **overrides: Any) -> dict[str, Any]:
+        fields: dict[str, Any] = {"drift": NIGHTLY_DRIFT}
+        fields.update(overrides)
+        return self.key(
+            event="schedule", pull_request=None, matrix_id=NIGHTLY_MATRIX, **fields
+        )
+
+    def napi(
+        self,
+        *,
+        archive: bytes | None = None,
+        run: dict[str, Any] | None = None,
+        source_core_tree: str = NIGHTLY_CORE_TREE,
+        registry_sha: str | None = REGISTRY_SHA,
+    ) -> FakeApi:
+        entry = {
+            "id": NIGHTLY_RUN,
+            "run_attempt": 1,
+            "event": "schedule",
+            "path": ".github/workflows/nightly-full-suite.yml",
+            "created_at": "2026-12-17T06:00:00Z",
+            # What GitHub records for the run (F-685-2): Core's default
+            # branch, at the Core revision the leg's receipt names.
+            "head_branch": "main",
+            "head_sha": CORE,
+        }
+        entry.update(run or {})
+        registry = (
+            {REGISTRY_PATH: {"object": {"sha": registry_sha}}} if registry_sha else {}
+        )
+        return FakeApi(
+            {
+                **registry,
+                f"repos/{CORE_REPO}": {"default_branch": "main"},
+                f"repos/{CORE_REPO}/git/commits/{CORE}": {
+                    "tree": {"sha": NIGHTLY_CORE_TREE}
+                },
+                f"repos/{CORE_REPO}/git/commits/{'d' * 40}": {
+                    "tree": {"sha": source_core_tree}
+                },
+                (
+                    f"repos/{CORE_REPO}/actions/workflows/nightly-full-suite.yml/runs"
+                    "?status=completed&per_page=100"
+                ): {"workflow_runs": [entry]},
+                f"repos/{CORE_REPO}/actions/runs/{NIGHTLY_RUN}/artifacts?per_page=100": {
+                    "artifacts": [
+                        {
+                            "id": 79,
+                            "name": f"l9-core-analyze-receipt-{NIGHTLY_RUN}-1-{NIGHTLY_MATRIX}",
+                        }
+                    ]
+                },
+                f"repos/{CORE_REPO}/actions/artifacts/79/zip": (
+                    archive
+                    if archive is not None
+                    else self.archive(self.nreceipt(), self.nkey())
+                ),
+            }
+        )
+
+    def decide_nightly(self, api: FakeApi | None, **env: str) -> dict[str, Any]:
+        return reuse.decide_nightly(
+            self.nenv(**env), self.workspace, api, lambda: _validate_ok, now=self.NOW
+        )
+
+
+class NightlyTests(NightlyCase):
+    """Step 2 (AGENTS.md §80): a nightly leg reuses a recent nightly pass of
+    the same consumer revision on the same Core tree; never a reused leg."""
+
+    def test_a_recent_pass_of_the_same_leg_is_reused(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(decision["source_run_id"], NIGHTLY_RUN)
+        self.assertEqual(decision["rule"], "nightly_same_tree")
+        self.assertEqual(decision["key"]["repository"], REPO)
+
+    def test_another_core_revision_with_the_same_tree_is_reused(self) -> None:
+        archive = self.archive(
+            self.nreceipt(core_sha="d" * 40), self.nkey(core_sha="d" * 40)
+        )
+        self.assertTrue(
+            self.decide_nightly(self.napi(archive=archive, run={"head_sha": "d" * 40}))[
+                "reused"
+            ]
+        )
+
+    def test_a_run_on_another_branch_is_never_a_source(self) -> None:
+        # F-685-2: a workflow_dispatch on any branch runs the same path and
+        # can write a receipt naming main's revision. Only a run GitHub records
+        # on Core's default branch is a source.
+        for branch in ("attacker/branch", "", None):
+            with self.subTest(branch=branch):
+                api = self.napi(
+                    run={"event": "workflow_dispatch", "head_branch": branch}
+                )
+                decision = self.decide_nightly(api)
+                self.assertFalse(decision["reused"], decision)
+                self.assertNotIn(
+                    f"repos/{CORE_REPO}/actions/artifacts/79/zip", api.paths
+                )
+
+    def test_the_receipts_core_revision_must_be_the_runs_recorded_head(self) -> None:
+        # The receipt names CORE; GitHub says the run ran another revision.
+        decision = self.decide_nightly(self.napi(run={"head_sha": "e" * 40}))
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("not the run's recorded head", decision["refused"][0]["reason"])
+
+    def test_an_unreadable_default_branch_is_no_reuse(self) -> None:
+        api = self.napi()
+        del api.answers[f"repos/{CORE_REPO}"]
+        decision = self.decide_nightly(api)
+        self.assertFalse(decision["reused"], decision)
+
+    def test_each_differing_element_runs_the_leg(self) -> None:
+        cases = {
+            "core tree": self.napi(
+                archive=self.archive(
+                    self.nreceipt(core_sha="d" * 40), self.nkey(core_sha="d" * 40)
+                ),
+                source_core_tree="8" * 40,
+            ),
+            "revision": self.napi(
+                archive=self.archive(
+                    self.nreceipt(tested_revision="1" * 40), self.nkey()
+                )
+            ),
+            "tree": self.napi(
+                archive=self.archive(self.nreceipt(), self.nkey(tree="1" * 40))
+            ),
+            "image": self.napi(
+                archive=self.archive(self.nreceipt(), self.nkey(runner_image="other/1"))
+            ),
+            "consumer": self.napi(
+                archive=self.archive(
+                    self.nreceipt(repository="Quantum-L9/other"), self.nkey()
+                )
+            ),
+            "failed": self.napi(
+                archive=self.archive(
+                    self.nreceipt(verdict={"result": "fail"}), self.nkey()
+                )
+            ),
+            "reused leg": self.napi(
+                archive=self.archive(
+                    self.nreceipt(),
+                    self.nkey(reused_from={"run_id": 1, "rule": "nightly_same_tree"}),
+                )
+            ),
+            "old": self.napi(run={"created_at": "2026-12-10T06:00:00Z"}),
+            "another workflow": self.napi(run={"path": ".github/workflows/org-ci.yml"}),
+            "a push run": self.napi(run={"event": "push"}),
+        }
+        for name, api in cases.items():
+            with self.subTest(name):
+                decision = self.decide_nightly(api)
+                self.assertFalse(decision["reused"], decision)
+                self.assertTrue(decision["reason"])
+
+    def test_a_wrong_checkout_or_event_reads_nothing(self) -> None:
+        for env in (
+            {"RECEIPT_REVISION": "1" * 40},
+            {"GITHUB_EVENT_NAME": "pull_request"},
+            {"REUSE_MATRIX_ID": ""},
+        ):
+            with self.subTest(env=env):
+                api = self.napi()
+                self.assertFalse(self.decide_nightly(api, **env)["reused"])
+                self.assertEqual(api.paths, [])
+        self.assertEqual(
+            self.decide_nightly(None)["reason"], "no GitHub token for this step"
+        )
+
+    def test_a_skipped_leg_records_its_source_and_the_consumer(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(decision))
+        key = reuse.build_key(self.nenv(RECEIPT_WORKSPACE=str(self.workspace)))
+        self.assertEqual(key["repository"], REPO)
+        self.assertEqual(
+            key["reused_from"],
+            {
+                "run_id": NIGHTLY_RUN,
+                "receipt_sha256": decision["source_receipt_sha256"],
+                "rule": "nightly_same_tree",
+            },
+        )
+
+
+class NightlySkipSafeTests(NightlyCase):
+    """NIGHTLY-SKIP-SAFE (AGENTS.md §81, docs/receipt-reuse.md §80): a security
+    leg never skips, unknown or changed drift runs the leg, and force_full
+    disables every skip. Each case below would reuse but for its one guard."""
+
+    def commit(self, files: dict[str, str]) -> None:
+        for name, text in files.items():
+            path = self.workspace / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _git(self.workspace, "add", *files)
+        _git(self.workspace, "commit", "-q", "-m", "files")
+        self.revision = _git(self.workspace, "rev-parse", "HEAD")
+        self.tree = _git(self.workspace, "rev-parse", "HEAD^{tree}")
+
+    def test_requirements_that_reach_outside_the_file_are_not_locked(self) -> None:
+        # F-689-1: an option line brings in requirements this file does not pin.
+        pinned = "a==1 --hash=sha256:" + "0" * 64
+        self.assertTrue(reuse._requirements_locked(pinned + "\n"))
+        self.assertTrue(reuse._requirements_locked("--require-hashes\n" + pinned))
+        for line in (
+            "-r reqs/base.txt",
+            "-c constraints.txt",
+            "-e .",
+            "--index-url https://x",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(reuse._requirements_locked(line + "\n"))
+                self.assertFalse(reuse._requirements_locked(pinned + "\n" + line))
+        self.assertFalse(reuse._requirements_locked("a==1\n"))
+
+    def test_unpinned_resolution_outside_the_root_file_runs_the_leg(self) -> None:
+        # F-689-1: each of these was skip-eligible with dependencies "locked".
+        pinned = "a==1 --hash=sha256:" + "0" * 64 + "\n"
+        for name, files, word in (
+            (
+                "include",
+                {"requirements.txt": "-r reqs/base.txt\n", "reqs/base.txt": "a\n"},
+                "requirements.txt",
+            ),
+            (
+                "editable",
+                {"requirements.txt": "-e .\n", "setup.py": "x\n", "uv.lock": "x\n"},
+                "requirements.txt",
+            ),
+            (
+                "setup_py_only",
+                {"setup.py": "from setuptools import setup\n"},
+                "setup.py has no lockfile",
+            ),
+            (
+                "setup_cfg_only",
+                {"setup.cfg": "[metadata]\n"},
+                "setup.cfg has no lockfile",
+            ),
+            (
+                "subdirectory",
+                {"requirements.txt": pinned, "svc/requirements-dev.txt": "b>=2\n"},
+                "svc/requirements-dev.txt",
+            ),
+        ):
+            with self.subTest(case=name):
+                self.commit(files)
+                decision = self.decide_nightly(self.napi())
+                self.assertFalse(decision["reused"], decision)
+                self.assertIsNone(decision["drift"])
+                self.assertTrue(
+                    any(word in item for item in decision["drift_unknown"]),
+                    decision["drift_unknown"],
+                )
+                _git(self.workspace, "rm", "-q", "-r", "--", *files)
+                _git(self.workspace, "commit", "-q", "-m", "reset")
+                self.revision = _git(self.workspace, "rev-parse", "HEAD")
+
+    def test_the_baseline_still_reuses(self) -> None:
+        decision = self.decide_nightly(self.napi())
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(decision["drift"], NIGHTLY_DRIFT)
+        self.assertEqual(decision["key"]["drift"], NIGHTLY_DRIFT)
+        self.assertFalse(decision["force_full"])
+        self.assertEqual(decision["leg_class"], "test")
+
+    def test_a_build_leg_may_reuse(self) -> None:
+        self.assertTrue(
+            self.decide_nightly(self.napi(), REUSE_LEG_CLASS="build")["reused"]
+        )
+
+    def test_a_security_leg_never_skips(self) -> None:
+        for leg_class in sorted(reuse.NIGHTLY_SECURITY_CLASSES):
+            with self.subTest(leg_class=leg_class):
+                api = self.napi()
+                decision = self.decide_nightly(api, REUSE_LEG_CLASS=leg_class)
+                self.assertFalse(decision["reused"], decision)
+                self.assertEqual(decision["reason"], f"a {leg_class} leg never skips")
+                # Refused before any earlier run is read.
+                self.assertNotIn(
+                    f"repos/{CORE_REPO}/actions/workflows/nightly-full-suite.yml/runs"
+                    "?status=completed&per_page=100",
+                    api.paths,
+                )
+
+    def test_a_scanner_matrix_id_never_skips_whatever_its_class(self) -> None:
+        for matrix_id in (
+            "nightly-codeql-quantum-l9-consumer",
+            "nightly-pip-audit",
+            "nightly-gitleaks",
+            "nightly-sbom",
+            "org-semgrep",
+        ):
+            with self.subTest(matrix_id=matrix_id):
+                decision = self.decide_nightly(self.napi(), REUSE_MATRIX_ID=matrix_id)
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("security leg", decision["reason"])
+
+    def test_an_unknown_or_missing_class_never_skips(self) -> None:
+        for leg_class in ("", "lint", "unknown"):
+            with self.subTest(leg_class=leg_class):
+                decision = self.decide_nightly(self.napi(), REUSE_LEG_CLASS=leg_class)
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("is not test or build", decision["reason"])
+
+    def test_a_suite_that_runs_a_scanner_never_skips(self) -> None:
+        for name, text in (
+            ("Makefile", "check:\n\tpip-audit --strict\n"),
+            ("ops/make/security.mk", "scan:\n\tgitleaks detect\n"),
+            (".pre-commit-config.yaml", "repos:\n  - id: osv-scanner\n"),
+            ("package.json", '{"scripts": {"check": "npm audit"}}\n'),
+        ):
+            with self.subTest(name=name):
+                self.commit({name: text})
+                if name == "package.json":
+                    self.commit({"package-lock.json": "{}\n"})
+                archive = self.archive(self.nreceipt(), self.nkey(tree=self.tree))
+                decision = self.decide_nightly(self.napi(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn(f"{name} runs ", decision["reason"])
+                self.assertIsNone(decision["drift"])
+
+    def test_an_unknown_drift_input_prevents_the_skip(self) -> None:
+        cases: dict[str, tuple[dict[str, str], FakeApi]] = {
+            "unresolved floating reference": ({}, self.napi(registry_sha=None)),
+            "malformed reference answer": ({}, self.napi(registry_sha="main")),
+            "no declared inputs": ({"REUSE_DRIFT_INPUTS": ""}, self.napi()),
+            "inputs not JSON": ({"REUSE_DRIFT_INPUTS": "{"}, self.napi()),
+            "inputs not an object": ({"REUSE_DRIFT_INPUTS": "[]"}, self.napi()),
+            "unknown scanner digest": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"tool:semgrep": "unknown"})},
+                self.napi(),
+            ),
+            "latest image": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"image:scanner": "latest"})},
+                self.napi(),
+            ),
+            "empty advisory version": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"advisory-db:osv": ""})},
+                self.napi(),
+            ),
+            "unnamed kind": (
+                {"REUSE_DRIFT_INPUTS": json.dumps({"semgrep": "sha256:" + "a" * 64})},
+                self.napi(),
+            ),
+        }
+        for name, (env, api) in cases.items():
+            with self.subTest(name):
+                decision = self.decide_nightly(api, **env)
+                self.assertFalse(decision["reused"], decision)
+                self.assertTrue(
+                    decision["reason"].startswith("external drift is unknown"),
+                    decision["reason"],
+                )
+                self.assertIsNone(decision["drift"])
+                self.assertTrue(decision["drift_unknown"])
+
+    def test_unlocked_dependencies_prevent_the_skip(self) -> None:
+        for files in (
+            {"pyproject.toml": "[project]\nname='x'\n"},
+            {"package.json": "{}\n"},
+            {"requirements.txt": "requests>=2\n"},
+            {"requirements-dev.txt": "requests==2.32.3\n"},
+        ):
+            with self.subTest(files=sorted(files)):
+                self.commit(files)
+                archive = self.archive(self.nreceipt(), self.nkey(tree=self.tree))
+                decision = self.decide_nightly(self.napi(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("external drift is unknown", decision["reason"])
+
+    def test_locked_dependencies_still_reuse(self) -> None:
+        self.commit(
+            {
+                "pyproject.toml": "[project]\nname='x'\n",
+                "uv.lock": "version = 1\n",
+                "requirements.txt": (
+                    "requests==2.32.3 \\\n    --hash=sha256:" + "a" * 64 + "\n"
+                ),
+            }
+        )
+        archive = self.archive(self.nreceipt(), self.nkey(tree=self.tree))
+        decision = self.decide_nightly(self.napi(archive=archive))
+        self.assertTrue(decision["reused"], decision)
+
+    def test_a_changed_scanner_digest_prevents_the_skip(self) -> None:
+        declared = {"tool:semgrep": "sha256:" + "a" * 64}
+        drift = {"inputs": {**NIGHTLY_DRIFT["inputs"], **declared}}
+        archive = self.archive(self.nreceipt(), self.nkey(drift=drift))
+        same = self.decide_nightly(
+            self.napi(archive=archive), REUSE_DRIFT_INPUTS=json.dumps(declared)
+        )
+        self.assertTrue(same["reused"], same)
+        changed = self.decide_nightly(
+            self.napi(archive=archive),
+            REUSE_DRIFT_INPUTS=json.dumps({"tool:semgrep": "sha256:" + "b" * 64}),
+        )
+        self.assertFalse(changed["reused"], changed)
+        self.assertIn("drift", changed["refused"][0]["reason"])
+
+    def test_a_changed_advisory_version_or_floating_reference_prevents_the_skip(
+        self,
+    ) -> None:
+        declared = {"advisory-db:osv": "2026-12-17"}
+        drift = {"inputs": {**NIGHTLY_DRIFT["inputs"], **declared}}
+        archive = self.archive(self.nreceipt(), self.nkey(drift=drift))
+        moved_db = self.decide_nightly(
+            self.napi(archive=archive),
+            REUSE_DRIFT_INPUTS=json.dumps({"advisory-db:osv": "2026-12-18"}),
+        )
+        self.assertFalse(moved_db["reused"], moved_db)
+        moved_ref = self.decide_nightly(
+            self.napi(registry_sha="f" * 40),
+        )
+        self.assertFalse(moved_ref["reused"], moved_ref)
+
+    def test_a_source_key_without_drift_never_matches(self) -> None:
+        for drift in (None, {}, {"inputs": {}}):
+            with self.subTest(drift=drift):
+                archive = self.archive(self.nreceipt(), self.nkey(drift=drift))
+                decision = self.decide_nightly(self.napi(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+        legacy = self.nkey()
+        del legacy["drift"]
+        decision = self.decide_nightly(
+            self.napi(archive=self.archive(self.nreceipt(), legacy))
+        )
+        self.assertFalse(decision["reused"], decision)
+
+    def test_force_full_disables_every_skip(self) -> None:
+        for value in ("true", "TRUE", "1", "yes"):
+            with self.subTest(value=value):
+                api = self.napi()
+                decision = self.decide_nightly(api, REUSE_FORCE_FULL=value)
+                self.assertFalse(decision["reused"], decision)
+                self.assertTrue(decision["force_full"])
+                self.assertEqual(
+                    decision["reason"],
+                    "force_full: every skip is disabled for this run",
+                )
+        for value in ("", "false", "False"):
+            with self.subTest(value=value):
+                self.assertTrue(
+                    self.decide_nightly(self.napi(), REUSE_FORCE_FULL=value)["reused"]
+                )
+
+    def test_the_key_beside_the_receipt_records_force_full_and_drift(self) -> None:
+        forced = self.decide_nightly(self.napi(), REUSE_FORCE_FULL="true")
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(forced))
+        key = reuse.build_key(self.nenv(RECEIPT_WORKSPACE=str(self.workspace)))
+        self.assertIs(key["force_full"], True)
+        self.assertEqual(key["leg_class"], "test")
+        # A forced full run is a valid later source: its drift is resolved.
+        self.assertEqual(key["drift"], NIGHTLY_DRIFT)
+        self.assertIsNone(key["reused_from"])
+
+    def test_an_unknown_drift_key_is_never_a_source(self) -> None:
+        unknown = self.decide_nightly(self.napi(registry_sha=None))
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(unknown))
+        key = reuse.build_key(self.nenv(RECEIPT_WORKSPACE=str(self.workspace)))
+        self.assertIsNone(key["drift"])
+
+    def test_an_org_ci_key_is_unchanged(self) -> None:
+        key = reuse.build_key(self.env(RECEIPT_WORKSPACE=str(self.workspace)))
+        for field in ("drift", "force_full", "leg_class"):
+            self.assertNotIn(field, key)
+
+    def test_the_floating_reference_is_the_registry_snapshot(self) -> None:
+        run = _load_run_py()
+        repository = run.REGISTRY_URL.removeprefix("https://github.com/").removesuffix(
+            ".git"
+        )
+        self.assertIn(
+            (repository, run.REGISTRY_REF.removeprefix("refs/")),
+            reuse.NIGHTLY_FLOATING_REFS,
+        )
+
+
+def _load_run_py() -> Any:
+    path = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
+    spec = importlib.util.spec_from_file_location("l9_run_for_skip_safe", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class UnreadableMemberTests(unittest.TestCase):
+    """F-684-1: zipfile raises RuntimeError for a member with the encryption
+    flag. Reading a proving artifact refuses; it never raises anything else."""
+
+    def test_an_encrypted_member_is_refused_not_raised(self) -> None:
+        class Encrypted:
+            def read(self, name: str) -> bytes:
+                raise RuntimeError(f"File {name!r} is encrypted, password required")
+
+        with self.assertRaises(reuse.ReuseRefused) as raised:
+            reuse._member(Encrypted(), "l9-core-reuse-key.json")  # type: ignore[arg-type]
+        self.assertIn("unreadable", str(raised.exception))
 
 
 class CommandTests(ReuseCase):

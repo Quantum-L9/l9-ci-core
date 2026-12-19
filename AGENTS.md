@@ -3138,9 +3138,10 @@ Founder policy: a pull request runs the tests mapped to its changed paths;
 the merge queue and the nightly run the complete required suite; receipt
 reuse may not skip a merge group's tests and a delta may not narrow them.
 
-- A merge group never reuses: `receipt_reuse.py` `REUSE_EVENTS` is
-  `pull_request` only. The reuse step still runs on a merge group and the
-  tool answers "never reused" for it, so verification is never skipped.
+- A merge group never reuses: `receipt_reuse.py` `REUSE_EVENTS` holds no
+  merge group (a pull request, and Core's own default-branch push, §78). The
+  reuse step still runs on a merge group and the tool answers "never reused"
+  for it, so verification is never skipped.
 - `plan_test_scope` returns `full` for a merge group before the delta is
   considered; `read_reuse_delta` does not open the decision file for a merge
   group, for scope `off`, under the kill switch, or with an unreadable policy.
@@ -3151,3 +3152,79 @@ reuse may not skip a merge group's tests and a delta may not narrow them.
   (`L9_PINNED_SCOPE_POLICY`), the evidence `pr_expense_guard` requires before
   it accepts a Core-selected phase (`docs/pr-test-scope.md`).
 - R2 on a `pull_request` is unchanged.
+## 78. RECEIPT-REUSE push: Core's default-branch push reuses its merged pull request's run (2026-12-17) — amends §76
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 1 "Core-only push
+reuse"): the `receipt_reuse` step also runs for Core's push caller
+(`inputs.event: push` on a native `push`). `tools/receipt_reuse.py` binds the
+push to the one merged pull request GitHub names for the pushed revision and
+reuses that pull request's `pull_request` run of `.github/workflows/org-ci.yml`
+on the identical tree. Core is compared by tree, since a push's `workflow_sha`
+is the pushed commit. Details: `docs/receipt-reuse.md` § Push.
+
+- No consumer is affected: the ruleset never runs `org-ci.yml` on a push.
+- `tools/promotion_canary.py` rewrites the push branch of the condition so a
+  leg never reuses.
+- Step 4 of that plan (a canary leg as a consumer's delta base) is recorded as
+  not possible while Core has no merge queue.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
+`tests/workflows/test_org_ci_receipt_reuse.py`,
+`tests/workflows/test_promotion_canary.py`.
+
+## 79. RECEIPT-REUSE base proof: record whether the scope base passed (2026-12-17) — record only
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 3 "Record only
+first"): `tools/receipt_reuse.py` `prove_base` records in the reuse decision
+whether this job's scope base (computed as run.py `scope_base` does) was passed
+by a `merge_group` run of the same workflow, on the tree GitHub's git database
+records for it. `run.py` copies the record into `test-scope.json`. No selection,
+skip or verdict depends on it. Details: `docs/receipt-reuse.md` § Proven scope
+base.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`BaseProofTests`),
+`tests/actions/test_repository_verification_reuse_delta.py`
+(`BaseProofRecordTests`).
+
+## 80. RECEIPT-REUSE nightly: a leg skips on an unchanged consumer revision and Core tree (2026-12-17)
+
+Operator ruling (2026-12-17, reuse steps 1–4 plan, step 2): each
+`nightly-full-suite.yml` leg runs `tools/receipt_reuse.py nightly` before any
+consumer code. It skips repository verification when a nightly run of the last
+7 days passed the same consumer revision, tree, matrix leg and runner image
+under a Core revision with the same tree. A skipped leg records `reused_from`
+(rule `nightly_same_tree`) and is never a source, so each leg runs in full at
+least weekly. The suite job gains `actions: read`. A reused leg does not
+re-observe inputs outside the key (unlocked dependency resolution, mutable
+refs, advisory databases, external services, the clock) until its next full
+run, and a manual dispatch reuses too unless it sets `force_full` (§81).
+Details: `docs/receipt-reuse.md` § Nightly.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`NightlyTests`),
+`tests/workflows/test_nightly_full_suite.py` (`NightlyReuseStepTests`).
+
+## 81. NIGHTLY-SKIP-SAFE: a nightly skip never hides advisory or external drift (2026-12-18) — amends §80
+
+Founder direction (2026-12-18), answering a review finding on #685: the §80
+key does not change when advisory databases, floating references or unlocked
+dependency resolution do. `tools/receipt_reuse.py nightly` now refuses to skip
+unless all of the following hold, and each guard fails closed:
+
+- the leg's class (`REUSE_LEG_CLASS`) is `test` or `build`. A security,
+  advisory, scanner, dependency-audit, CodeQL, secret-scan or SBOM leg never
+  skips, and neither does a matrix id that names a scanner;
+- every external input is resolved and equal to the source leg's key `drift`:
+  declared tool and image digests and advisory database versions
+  (`REUSE_DRIFT_INPUTS`), the commit of each floating reference the
+  verification action reads (`Quantum-L9/.github@refs/heads/main`, the
+  registry snapshot), a lockfile for each root dependency manifest, and no
+  scanner tool named in the consumer's make surface. An unknown input means no
+  skip, and a source key with no `drift` (every key written before this
+  section) never matches;
+- the run was not dispatched with `force_full` (new boolean
+  `workflow_dispatch` input, default false), which disables every skip. The
+  leg's reuse key records `force_full`, `leg_class` and `drift`.
+
+Details: `docs/receipt-reuse.md` § Nightly, "Drift and the 7-day bound".
+Tests: `tests/tools/test_receipt_reuse.py` (`NightlySkipSafeTests`),
+`tests/workflows/test_nightly_full_suite.py`.
