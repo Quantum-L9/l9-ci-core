@@ -7,7 +7,9 @@
 			"mode": "off"
 		},
 		"Quantum-L9/Cursor-Governance": {
-			"mode": "on"
+			"mode": "on",
+			"relaxed": "on",
+			"full_suite": "nightly"
 		},
 		"Quantum-L9/SplitWisely.ai": {
 			"mode": "off"

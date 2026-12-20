@@ -135,7 +135,13 @@ REUSABLE = re.compile(
 JOB_NAME = re.compile(r"^ {2}([a-z][a-z0-9_-]*):\n$")
 INLINE_BEGIN = "      # --- inlined org-ci job {key}: begin ---\n"
 INLINE_END = "      # --- inlined org-ci job {key}: end ---\n"
-LEG_TIMEOUT = 30
+#: A leg runs org-ci.yml's analyze steps, so it gets that job's limit
+#: (tests/workflows/test_promotion_canary.py holds the two equal). At 30 the
+#: Cursor-Governance legs ran 29m32s to 29m44s on three consecutive pull
+#: requests and the fourth was cancelled at 30m01s, which failed the canary of
+#: a change that touched nothing the leg runs (#704, run 50670295610). The
+#: analyze job itself was raised from 30 to 45 for the same suite.
+LEG_TIMEOUT = 45
 SIBLING_TIMEOUT = 30
 PROVISION_ACTION = Path(".github/actions/provision-sdk/action.yml")
 SDK_COMPATIBILITY = Path(".l9/sdk-compatibility.yaml")

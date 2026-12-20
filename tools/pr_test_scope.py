@@ -508,6 +508,10 @@ def _names_directory(text: str, directory: str) -> bool:
     return re.search(pattern, text) is not None
 
 
+#: The git subcommand a file that walks the whole tracked tree names.
+TREE_LISTING = "ls-files"
+
+
 def _root(path: str) -> str:
     return PurePosixPath(path).parts[0]
 
@@ -540,7 +544,11 @@ def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
     for this file.
 
     ``Path("docs").rglob("*.json")`` reads every JSON file under ``docs``
-    through two literals, neither of which names a directory below it. The
+    through two literals, neither of which names a directory below it. A file
+    that lists the whole tree (``git ls-files``) and holds such a glob reads
+    it the same way, whatever the directory: Cursor-Governance's coverage
+    guards find every test file so, and failed on a head where the first form
+    of this rule had not selected them (retro-qualification, 6b01b849). The
     glob must carry the file's own suffix: a bare ``*`` beside the word
     ``docs`` is in too many files to mean anything, and is left to the
     qualification of the shadow records (docs/pr-test-scope-docs-data.md).
@@ -553,7 +561,7 @@ def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
     globs_name = False
     for literal in literals:
         text = literal.replace("\\", "/").strip().removeprefix("./")
-        if text.rstrip("/") == root:
+        if text.rstrip("/") == root or text == TREE_LISTING:
             names_root = True
         elif suffix and _is_glob(text):
             last = PurePosixPath(text.replace("**/", "")).name
@@ -582,7 +590,8 @@ def _python_readers(
         # literal can only read a path it shares the top-level directory's
         # name or the file's own name with.
         joined = "\n".join(found)
-        mentioned = {root for root in roots if root in joined}
+        lists_tree = TREE_LISTING in found
+        mentioned = {root for root in roots if lists_tree or root in joined}
         rooted = {
             root: [literal for literal in found if root in literal]
             for root in mentioned
@@ -1469,6 +1478,7 @@ def _select(
         "changed": len(changed),
         "no_cov": uses_pytest_cov(workspace),
         "shadow": None,
+        "relaxed": None,
         "excluded": excluded,
         "discovery": discovery.as_dict(),
     }
@@ -1482,11 +1492,13 @@ def _select(
 
 def _shadow(
     workspace: Path, base: str, head: str, tree_diff: bool
-) -> dict[str, object]:
-    """The record of what the relaxed selection would have decided."""
+) -> tuple[dict[str, object], dict[str, object] | None]:
+    """The record of what the relaxed selection would have decided, and that
+    decision itself when it is narrower than the whole suite."""
 
     relaxed = _Relaxed()
     record: dict[str, object] = {"would": MODE_FULL}
+    decision: dict[str, object] | None = None
     try:
         decision = _select(workspace, base, head, tree_diff, relaxed)
     except ScopeError as error:
@@ -1495,28 +1507,45 @@ def _shadow(
         record["would"] = decision["mode"]
         selected = decision["selected"]
         record["would_select"] = len(selected) if isinstance(selected, list) else 0
+        # The files themselves: what tools/scope_shadow_mismatch.py compares
+        # with the tests that failed in the whole suite this run still ran.
+        record["would_paths"] = selected if isinstance(selected, list) else []
     record["causes"] = relaxed.causes
     record["paths"] = relaxed.paths
     record["readers"] = relaxed.readers
     record["listed"] = relaxed.listed
-    return record
+    return record, decision
 
 
 def decide(
-    workspace: Path, base: str, head: str, *, tree_diff: bool = False
+    workspace: Path,
+    base: str,
+    head: str,
+    *,
+    tree_diff: bool = False,
+    relaxed: bool = False,
 ) -> dict[str, object]:
     """The scope decision; raises ``ScopeError`` for anything unknowable.
 
     A ``full`` decision for one of the three re-judged reasons carries the
     shadow record (``ScopeError.shadow``). The record never changes the
-    decision.
+    decision, unless ``relaxed`` is set: Core sets it for a repository whose
+    relaxed selection is activated (``.l9/pr-test-scope.json`` ``relaxed:
+    on``), and the relaxed selection is then the decision, marked
+    ``relaxed`` with the reasons it re-judged.
     """
 
     try:
         return _select(workspace, base, head, tree_diff, None)
     except ScopeError as error:
-        if error.cause:
-            error.shadow = _shadow(workspace, base, head, tree_diff)
+        if not error.cause:
+            raise
+        error.shadow, decision = _shadow(workspace, base, head, tree_diff)
+        if relaxed and decision is not None:
+            decision["shadow"] = error.shadow
+            decision["relaxed"] = error.shadow["causes"]
+            decision["reason"] = f"relaxed ({error}): {decision['reason']}"
+            return decision
         raise
 
 
@@ -1551,17 +1580,24 @@ def run(
     output_dir: Path,
     *,
     tree_diff: bool = False,
+    relaxed: bool = False,
 ) -> dict[str, object]:
-    """The decision as JSON-ready data; any failure is ``full``."""
+    """The decision as JSON-ready data; any failure is ``full``.
+
+    ``relaxed`` applies the relaxed selection (:func:`decide`). It is never
+    combined with ``tree_diff``: RECEIPT-REUSE R2's delta stays strict.
+    """
 
     shadow: dict[str, object] | None = None
     try:
-        # The default call is unchanged; only R2 passes the flag.
-        decision = (
-            decide(workspace.resolve(), base, head, tree_diff=True)
-            if tree_diff
-            else decide(workspace.resolve(), base, head)
-        )
+        # The default call is unchanged; R2 and an activated relaxed selection
+        # each pass their own flag, never both.
+        if tree_diff:
+            decision = decide(workspace.resolve(), base, head, tree_diff=True)
+        elif relaxed:
+            decision = decide(workspace.resolve(), base, head, relaxed=True)
+        else:
+            decision = decide(workspace.resolve(), base, head)
         if decision["mode"] == MODE_SCOPED:
             decision["argsfile"] = str(
                 write_argsfile(workspace.resolve(), decision, output_dir)
@@ -1578,6 +1614,7 @@ def run(
         "mode": MODE_FULL,
         "reason": reason,
         "shadow": shadow,
+        "relaxed": None,
         "selected": [],
         "ignored": [],
         "total": 0,
@@ -1600,12 +1637,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="diff base..head exactly (two-dot), never from their merge base",
     )
+    parser.add_argument(
+        "--relaxed",
+        action="store_true",
+        help="apply the relaxed selection where the strict one is the whole suite",
+    )
     args = parser.parse_args(argv)
     output_dir = Path(
         args.output_dir or os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
     )
     decision = run(
-        Path(args.workspace), args.base, args.head, output_dir, tree_diff=args.tree_diff
+        Path(args.workspace),
+        args.base,
+        args.head,
+        output_dir,
+        tree_diff=args.tree_diff,
+        relaxed=args.relaxed,
     )
     json.dump(decision, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")

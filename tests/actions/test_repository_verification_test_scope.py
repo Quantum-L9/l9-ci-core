@@ -562,6 +562,72 @@ class MergeGroupFullSuiteTests(ScopeWiringCase):
         self.assertEqual(("test-fast", f"-x @{self.argsfile}"), self.calls[-1])
 
 
+class NightlyWholeSuiteTests(ScopeWiringCase):
+    """Founder decision D6 (2026-12-20): `full_suite: nightly` scopes a merge
+    group like a pull request; the nightly full suite runs every test."""
+
+    def set_entry(self, entry: dict[str, object], *, kill: bool = False) -> None:
+        self.policy.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": kill,
+                    "repositories": {REPOSITORY: entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def scope_record(self) -> dict[str, object]:
+        path = self.temp / runner.ANALYZE_REPORT_DIR / runner.SCOPE_RECORD_FILE
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_a_nightly_repository_s_group_runs_its_scoped_selection(self) -> None:
+        self.set_entry({"mode": "on", "full_suite": "nightly"})
+        self.as_merge_group()
+        self.run_v2()
+        self.assertEqual(1, len(self.tool_calls))
+        self.assertIn(GROUP_BASE, self.tool_calls[0])
+        self.assertEqual(["make", "test-fast"], self.argvs[-1])
+        record = self.scope_record()
+        self.assertEqual("scoped", record["action"])
+        self.assertEqual("nightly", record["whole_suite"])
+
+    def test_a_group_whose_scope_is_unresolved_still_runs_the_whole_suite(self) -> None:
+        self.set_entry({"mode": "on", "full_suite": "nightly"})
+        self.decision = dict(self.scoped(), mode="full", argsfile="", reason="lock")
+        self.as_merge_group()
+        self.run_v2()
+        self.assertEqual(["make", "test"], self.argvs[-1])
+
+    def test_without_the_setting_or_off_or_killed_the_group_stays_whole(self) -> None:
+        for entry, kill in (
+            ({"mode": "on"}, False),
+            ({"mode": "on", "full_suite": "merge_group"}, False),
+            ({"mode": "shadow", "full_suite": "nightly"}, False),
+            ({"mode": "on", "full_suite": "nightly"}, True),
+        ):
+            with self.subTest(entry=entry, kill=kill):
+                self.tool_calls.clear()
+                self.set_entry(entry, kill=kill)
+                self.as_merge_group()
+                self.run_v2()
+                self.assertEqual([], self.tool_calls)
+
+    def test_a_malformed_setting_is_an_unavailable_scope(self) -> None:
+        for value in ("weekly", ["nightly"], None):
+            with self.subTest(value=value):
+                self.set_entry({"mode": "on", "full_suite": value})
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.merge_group_scoped(REPOSITORY)
+
+    def test_a_pull_request_is_unchanged_by_the_setting(self) -> None:
+        self.set_entry({"mode": "on", "full_suite": "nightly"})
+        self.run_v2()
+        self.assertEqual(1, len(self.tool_calls))
+        self.assertNotIn("whole_suite", self.scope_record())
+
+
 class DefaultModeTests(ScopeWiringCase):
     """CI-TEST-SCOPE: an unlisted repository takes the policy's default_mode.
 
@@ -902,7 +968,100 @@ class JudgeEvidenceBudgetTests(ScopedBudgetTests):
                 self.assertEqual([60], self._final_budgets())
 
 
+class RelaxedPolicyTests(ScopeWiringCase):
+    """CI-SELECTIVE-REUSE L1: the optional `relaxed` setting of an entry."""
+
+    def set_entry(self, entry: dict[str, object], *, kill: bool = False) -> None:
+        self.policy.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": kill,
+                    "default_mode": "on",
+                    "repositories": {REPOSITORY: entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_only_an_on_repository_set_to_on_is_relaxed(self) -> None:
+        cases = (
+            ({"mode": "on", "relaxed": "on"}, False, True),
+            ({"mode": "on", "relaxed": "shadow"}, False, False),
+            ({"mode": "on"}, False, False),
+            ({"mode": "shadow", "relaxed": "on"}, False, False),
+            ({"mode": "off", "relaxed": "on"}, False, False),
+            ({"mode": "on", "relaxed": "on"}, True, False),
+        )
+        for entry, kill, expected in cases:
+            with self.subTest(entry=entry, kill=kill):
+                self.set_entry(entry, kill=kill)
+                self.assertIs(expected, runner.test_scope_relaxed(REPOSITORY))
+        self.set_entry({"mode": "on", "relaxed": "on"})
+        self.assertFalse(runner.test_scope_relaxed("Quantum-L9/unlisted"))
+        self.assertFalse(runner.test_scope_relaxed(""))
+
+    def test_the_mode_reads_the_same_with_the_setting_present(self) -> None:
+        self.set_entry({"mode": "on", "relaxed": "on"})
+        self.assertEqual("on", runner.test_scope_mode(REPOSITORY))
+
+    def test_a_malformed_setting_is_an_unavailable_scope(self) -> None:
+        for entry in (
+            {"mode": "on", "relaxed": "yes"},
+            {"mode": "on", "relaxed": ["on"]},
+            {"mode": "on", "relaxed": "on", "extra": 1},
+        ):
+            with self.subTest(entry=entry):
+                self.set_entry(entry)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.test_scope_relaxed(REPOSITORY)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.test_scope_mode(REPOSITORY)
+
+    def test_the_tool_is_asked_for_the_relaxed_selection_only_when_on(self) -> None:
+        for entry, expected in (
+            ({"mode": "on", "relaxed": "on"}, True),
+            ({"mode": "on"}, False),
+            ({"mode": "shadow", "relaxed": "on"}, False),
+        ):
+            with self.subTest(entry=entry):
+                self.set_entry(entry)
+                self.tool_calls.clear()
+                self.run_v2()
+                self.assertEqual(expected, "--relaxed" in self.tool_calls[0])
+
+    def test_an_applied_relaxed_selection_is_recorded_and_runs_scoped(self) -> None:
+        self.set_entry({"mode": "on", "relaxed": "on"})
+        self.decision = dict(
+            self.scoped(),
+            relaxed=["make_paths"],
+            shadow={"causes": ["make_paths"], "would": "scoped", "would_select": 1},
+        )
+        self.run_v2()
+        self.assertIn("re-judged make_paths; would be scoped", self.summary_text())
+        self.assertIn("@", self.calls[-1][1] or "")
+
+
 class ShippedPolicyTests(unittest.TestCase):
+    def test_only_cursor_governance_runs_the_relaxed_selection(self) -> None:
+        # Founder, 2026-12-20 (CI-SELECTIVE-REUSE-01): activated for
+        # Cursor-Governance on the retro-qualification recorded in
+        # docs/campaigns/ci-selective-reuse-01/lanes/L1-SELECTION.md, the
+        # 48-hour window waived. Every other repository is a separate change.
+        data = json.loads(POLICY.read_text(encoding="utf-8"))
+        relaxed = {
+            name
+            for name in data["repositories"]
+            if runner.test_scope_relaxed(name, POLICY)
+        }
+        nightly = {
+            name
+            for name in data["repositories"]
+            if runner.merge_group_scoped(name, POLICY)
+        }
+        self.assertEqual({"Quantum-L9/Cursor-Governance"}, relaxed)
+        self.assertEqual({"Quantum-L9/Cursor-Governance"}, nightly)
+
     def test_shipped_policy_is_valid_and_defaults_on(self) -> None:
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
         # 2026-12-12, P1-E (master M-ASN-CI-211): the semantic compiler engine
@@ -921,7 +1080,13 @@ class ShippedPolicyTests(unittest.TestCase):
         self.assertEqual(
             {
                 "Quantum-L9/.github": {"mode": "off"},
-                "Quantum-L9/Cursor-Governance": {"mode": "on"},
+                # 2026-12-20, CI-SELECTIVE-REUSE-01 (Founder): the relaxed
+                # selection on, and the whole suite nightly only (D6).
+                "Quantum-L9/Cursor-Governance": {
+                    "mode": "on",
+                    "relaxed": "on",
+                    "full_suite": "nightly",
+                },
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
                 "Quantum-L9/l9-ci-core": {"mode": "shadow"},
                 "Quantum-L9/l9-ci-sdk": {"mode": "shadow"},

@@ -363,3 +363,30 @@ Reach: the entry is read by the `run-repository-verification` revision
 `org-ci.yml` pins, so it takes effect for the SDK only after a Core action pin
 advance past this change (AGENTS.md §16). Until then the pinned policy does not
 list the SDK and it takes that policy's default.
+
+## Amendment 2026-12-20: the whole suite runs nightly, per repository (founder decision D6)
+
+Supersedes, for a repository that sets it, the 2026-12-18 rule above that a
+merge group always runs the whole suite. The founder, 2026-12-20: "I don't want
+merge Que running the 30 minutes of tests either that defeats the purpose. Save
+it for nightly" (CI-SELECTIVE-REUSE-01).
+
+- A policy entry may carry `full_suite`: `merge_group` (an entry without it,
+  the rule above) or `nightly`. With `nightly`, and `mode: on`, a merge group
+  is scoped like a pull request: the scope tool diffs the group's commit from
+  `merge_group.base_sha` and the test phase runs the selection on the merge
+  commit, so the affected area is still tested where the changes combine.
+  Receipt reuse stays off in the merge group.
+- A group whose scope cannot be resolved still runs the whole suite (the
+  fail-safe of `full_suite_argv` is unchanged).
+- The whole suite then runs where it already runs every night:
+  `nightly-full-suite.yml` for every declared repository, Core's own catalog
+  in `nightly-deep.yml`. Their failures reach the Resolver through
+  `core-nightly-feedback.yml`.
+- The expense judge treats such a group as scoped, not as Core's whole suite,
+  only when its own policy and the pinned action's both say `nightly`.
+
+Cursor-Governance is the first repository set to `nightly`, together with
+`relaxed: on` (docs/pr-test-scope-docs-data.md, Activation). What is given up:
+a change no selection can bound merges without the whole suite having run, and
+a break it causes is found by the next nightly.
