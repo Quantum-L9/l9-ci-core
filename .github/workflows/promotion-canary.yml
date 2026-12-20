@@ -2046,7 +2046,7 @@ jobs:
     needs: [plan, head__scanners, head__codeql]
     if: ${{ !cancelled() && (needs.plan.outputs.applies == 'true' && needs.plan.outputs['head-current'] == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -3148,7 +3148,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.applies == 'true' && needs.plan.outputs['head-current'] == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -4143,7 +4143,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.applies == 'true' && needs.plan.outputs['head-current'] == 'true' && needs.plan.outputs.admitted != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -4620,7 +4620,7 @@ jobs:
     needs: [plan, base__scanners, base__codeql]
     if: ${{ !cancelled() && (needs.plan.outputs.applies == 'true' && needs.plan.outputs.differential == 'true' && needs.plan.outputs['base-current'] == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -5019,7 +5019,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.applies == 'true' && needs.plan.outputs.differential == 'true' && needs.plan.outputs['base-current'] == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:

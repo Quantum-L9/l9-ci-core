@@ -644,6 +644,14 @@ class ReusableJobTests(unittest.TestCase):
         self.assertEqual(pc.SIBLING_TIMEOUT, jobs["head__security"]["timeout-minutes"])
         self.assertEqual(pc.LEG_TIMEOUT, jobs["head"]["timeout-minutes"])
 
+    def test_a_leg_has_the_limit_of_the_job_whose_steps_it_runs(self) -> None:
+        # A leg that runs analyze's steps under a tighter limit than analyze
+        # is cancelled where the required check would have finished (#704).
+        org_ci = yaml.safe_load(
+            (ROOT / ".github/workflows/org-ci.yml").read_text("utf-8")
+        )
+        self.assertEqual(org_ci["jobs"]["analyze"]["timeout-minutes"], pc.LEG_TIMEOUT)
+
     def test_no_step_or_job_is_allowed_to_fail_open(self) -> None:
         """Core forbids continue-on-error (test_workflow_integrity_clean)."""
         for workflow in (self.workflow, (ROOT / pc.CANARY).read_text("utf-8")):
