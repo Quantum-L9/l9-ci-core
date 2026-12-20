@@ -330,152 +330,179 @@ class ScopeDecisionTests(unittest.TestCase):
 @unittest.skipUnless(
     _pytest_version() >= (8, 2), "needs pytest >= 8.2 (@argsfile) on this runner"
 )
-class DocsDataShadowTests(unittest.TestCase):
-    """CI-SELECTIVE-REUSE L1: documentation data no test names.
+class ShadowRecordTests(unittest.TestCase):
+    """CI-SELECTIVE-REUSE L1: three reasons for the whole suite, re-judged.
 
-    The decision is still the whole suite. ``docs_data`` records what the scope
-    would have been, and names what may read the file when something can.
+    The decision and its reason never change. ``shadow`` records what the
+    scope would have been.
     """
+
+    DATA = "docs/campaigns/brief/index.json"
 
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name) / "consumer"
         self.root.mkdir()
         self.repo = ScopeRepository(self.root)
+        self.serial = 0
 
     def tearDown(self) -> None:
         self.directory.cleanup()
 
-    def _full(self, files: dict[str, str | None]) -> dict[str, object]:
+    def given(self, files: dict[str, str | None]) -> None:
+        """Files that are part of the base, not of the change."""
+
+        self.repo.write(files)
+        self.repo.base = self.repo.commit("given")
+
+    def full(self, files: dict[str, str | None], reason: str) -> dict[str, object]:
         decision = self.repo.change(files)
         self.assertEqual("full", decision["mode"], decision["reason"])
-        self.assertIn("no test names the changed file", decision["reason"])
+        self.assertIn(reason, decision["reason"])
         return decision
 
-    def test_unread_docs_data_stays_full_and_would_be_none(self) -> None:
-        decision = self._full(
-            {
-                "docs/campaigns/brief/index.json": "{}\n",
-                "docs/campaigns/brief/pack.zip": "PK\n",
-            }
-        )
-        record = decision["docs_data"]
+    def data(self, files: dict[str, str | None] | None = None) -> dict[str, object]:
+        self.serial += 1
+        change = {self.DATA: f'{{"n": {self.serial}}}\n', **(files or {})}
+        record = self.full(change, "no test names the changed file")["shadow"]
+        self.assertIsInstance(record, dict)
+        return record
+
+    # --- documentation data ---------------------------------------------------
+
+    def test_unread_docs_data_would_select_nothing(self) -> None:
+        record = self.data({"docs/campaigns/brief/pack.zip": "PK\n"})
+        self.assertEqual(["docs_data"], record["causes"])
         self.assertEqual(
-            ["docs/campaigns/brief/index.json", "docs/campaigns/brief/pack.zip"],
-            record["paths"],
+            [self.DATA, "docs/campaigns/brief/pack.zip"], sorted(record["paths"])
         )
         self.assertEqual({}, record["readers"])
-        self.assertEqual("none", record["would"])
-        self.assertEqual(0, record["would_select"])
+        self.assertEqual(("none", 0), (record["would"], record["would_select"]))
 
     def test_docs_data_beside_code_would_be_the_code_scope(self) -> None:
-        decision = self._full(
-            {
-                "docs/notes/table.csv": "a,b\n",
-                "pkg/other.py": "def other():\n    return 3\n\n",
-            }
-        )
-        record = decision["docs_data"]
-        self.assertEqual("scoped", record["would"])
+        record = self.data({"pkg/other.py": "def other():\n    return 3\n\n"})
         # test_other imports it; the integration conftest does too.
-        self.assertEqual(2, record["would_select"])
+        self.assertEqual(("scoped", 2), (record["would"], record["would_select"]))
 
     def test_docs_data_beside_untested_code_would_be_full(self) -> None:
-        decision = self._full(
-            {"docs/notes/table.csv": "a,b\n", "pkg/lonely.py": "X = 1\n"}
-        )
-        self.assertEqual("full", decision["docs_data"]["would"])
+        record = self.data({"pkg/lonely.py": "X = 1\n"})
+        self.assertEqual("full", record["would"])
+        self.assertIn("pkg/lonely.py", record["reason"])
 
     def test_a_reader_module_selects_the_tests_that_reach_it(self) -> None:
-        self.repo.write(
+        self.given(
             {
                 "pkg/index.py": "ROOT = 'docs/campaigns'\n",
                 "tests/test_index.py": "from pkg.index import ROOT\n\n"
                 "def test_root():\n    assert ROOT\n",
             }
         )
-        self.repo.base = self.repo.commit("reader")
-        decision = self._full({"docs/campaigns/brief/index.json": "{}\n"})
-        record = decision["docs_data"]
-        self.assertEqual(
-            {"docs/campaigns/brief/index.json": ["pkg/index.py"]}, record["readers"]
-        )
-        self.assertEqual({}, record["runners"])
-        self.assertEqual([], record["unreached"])
-        self.assertEqual("scoped", record["would"])
-        self.assertEqual(1, record["would_select"])
+        record = self.data()
+        self.assertEqual({self.DATA: ["pkg/index.py"]}, record["readers"])
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
 
     def test_a_test_naming_the_directory_is_selected(self) -> None:
-        self.repo.write(
+        self.given(
             {
                 "tests/test_campaigns.py": "from pathlib import Path\n\n"
                 "def test_all():\n"
                 "    assert list(Path('docs/campaigns').rglob('*.json')) is not None\n"
             }
         )
-        self.repo.base = self.repo.commit("reader")
-        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
-        self.assertEqual("scoped", record["would"])
-        self.assertEqual(1, record["would_select"])
+        record = self.data()
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
 
     def test_a_reader_no_test_reaches_would_be_full(self) -> None:
-        self.repo.write({"tools/index.py": "ROOT = 'docs/campaigns'\n"})
-        self.repo.base = self.repo.commit("reader")
-        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.given({"tools/index.py": "ROOT = 'docs/campaigns'\n"})
+        record = self.data()
         self.assertEqual("full", record["would"])
-        self.assertEqual(["docs/campaigns/brief/index.json"], record["unreached"])
+        self.assertIn("no test reaches tools/index.py", record["reason"])
 
     def test_a_glob_over_docs_is_a_reader(self) -> None:
         sources = (
             "PATTERN = 'docs/**/*.json'\n",
             "from pathlib import Path\nFILES = Path('docs').rglob('*.json')\n",
         )
-        for index, source in enumerate(sources):
+        for source in sources:
             with self.subTest(source=source):
-                self.repo.write({"tools/walk.py": source})
-                self.repo.base = self.repo.commit("reader")
-                record = self._full(
-                    {"docs/campaigns/brief/index.json": f'{{"n": {index}}}\n'}
-                )["docs_data"]
-                self.assertEqual(
-                    ["tools/walk.py"],
-                    record["readers"]["docs/campaigns/brief/index.json"],
-                )
+                self.given({"tools/walk.py": source})
+                record = self.data()
                 self.assertEqual("full", record["would"])
+                self.assertIn("tools/walk.py", record["reason"])
 
     def test_a_literal_naming_another_file_there_is_not_a_reader(self) -> None:
-        self.repo.write({"tools/one.py": "P = 'docs/campaigns/brief/other.json'\n"})
-        self.repo.base = self.repo.commit("neighbour")
-        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.given({"tools/one.py": "P = 'docs/campaigns/brief/other.json'\n"})
+        record = self.data()
         self.assertEqual({}, record["readers"])
         self.assertEqual("none", record["would"])
 
-    def test_a_runner_file_reference_keeps_the_whole_suite(self) -> None:
-        for runner in ("ops/check.sh", ".github/workflows/docs.yml", "ops/make/x.mk"):
+    def test_a_make_file_that_names_the_data_keeps_the_whole_suite(self) -> None:
+        self.given({"ops/make/x.mk": "check:\n\tbiome check docs/campaigns/brief\n"})
+        record = self.data()
+        self.assertEqual("full", record["would"])
+        self.assertIn(f"ops/make/x.mk names {self.DATA}", record["reason"])
+
+    def test_a_script_or_workflow_is_followed_through_the_tests_naming_it(self) -> None:
+        for runner in ("ops/check.sh", ".github/workflows/docs.yml"):
             with self.subTest(runner=runner):
-                self.repo.write({runner: "biome check docs/campaigns/brief\n"})
-                self.repo.base = self.repo.commit("runner")
-                record = self._full(
-                    {"docs/campaigns/brief/index.json": f'"{runner}"\n'}
-                )["docs_data"]
-                self.assertIn(
-                    runner, record["runners"]["docs/campaigns/brief/index.json"]
+                self.given({runner: "biome check docs/campaigns/brief\n"})
+                # Named by no Python file: no test runs it.
+                self.assertEqual("none", self.data()["would"])
+                self.given(
+                    {
+                        "tests/test_runner.py": "def test_it():\n"
+                        f"    assert open({runner!r}).read()\n"
+                    }
                 )
-                self.assertEqual("full", record["would"])
+                record = self.data()
+                self.assertEqual(
+                    {self.DATA: ["tests/test_runner.py"]}, record["readers"]
+                )
+                self.assertEqual(
+                    ("scoped", 1), (record["would"], record["would_select"])
+                )
+                self.given({runner: None, "tests/test_runner.py": None})
 
     def test_records_and_prose_that_mention_the_path_are_not_readers(self) -> None:
-        self.repo.write(
+        self.given(
             {
-                "docs/campaigns/README.md": "See docs/campaigns/brief/index.json\n",
+                "docs/campaigns/README.md": f"See {self.DATA}\n",
+                "docs/campaigns/tool.py": "ROOT = 'docs/campaigns'\n",
                 "NOTES.md": "docs/campaigns/brief is where it lives\n",
                 "evidence/run.json": '{"dir": "docs/campaigns/brief"}\n',
             }
         )
-        self.repo.base = self.repo.commit("mentions")
-        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        record = self.data()
         self.assertEqual({}, record["readers"])
-        self.assertEqual({}, record["runners"])
         self.assertEqual("none", record["would"])
+
+    def test_too_many_paths_are_not_followed(self) -> None:
+        files = {
+            f"docs/bulk/item-{index}.json": "{}\n"
+            for index in range(scope.DOCS_DATA_MAX_PATHS + 1)
+        }
+        record = self.full(files, "no test names the changed file")["shadow"]
+        self.assertEqual("full", record["would"])
+        self.assertIn("more than", record["reason"])
+
+    def test_an_unnamed_file_outside_docs_has_no_record(self) -> None:
+        decision = self.full(
+            {"docs/notes/table.csv": "a,b\n", "config/unread.yaml": "b: 3\n"},
+            "config/unread.yaml",
+        )
+        self.assertIsNone(decision["shadow"])
+
+    def test_python_and_test_directories_under_docs_are_not_candidates(self) -> None:
+        self.assertFalse(scope.is_docs_data_candidate("docs/tools/run.py"))
+        self.assertFalse(scope.is_docs_data_candidate("docs/tests/data/a.json"))
+        self.assertFalse(scope.is_docs_data_candidate("docs"))
+        self.assertFalse(scope.is_docs_data_candidate("config/a.json"))
+        self.assertTrue(scope.is_docs_data_candidate("docs/a.json"))
+
+    def test_a_scoped_or_none_decision_has_no_record(self) -> None:
+        decision = self.repo.change({"docs/guide.md": "# Guide\n\nMore.\n"})
+        self.assertEqual("none", decision["mode"])
+        self.assertIsNone(decision["shadow"])
 
     def test_the_reference_globs_are_core_s(self) -> None:
         spec = importlib.util.spec_from_file_location(
@@ -489,33 +516,149 @@ class DocsDataShadowTests(unittest.TestCase):
         spec.loader.exec_module(pr_class)
         self.assertEqual(pr_class.REFERENCE_GLOBS, scope.REFERENCE_GLOBS)
 
-    def test_an_unnamed_file_outside_docs_has_no_record(self) -> None:
-        decision = self._full(
-            {"docs/notes/table.csv": "a,b\n", "config/unread.yaml": "b: 3\n"}
+    # --- Make files that list test paths ---------------------------------------
+
+    MAKE = "PATHS := \\\n\ttests/test_helper.py \\\n\ttests/test_other.py\n"
+
+    def make_record(self, text: str, extra: dict[str, str] | None = None):
+        self.given({"Repo.mk": self.MAKE + "test:\n\tpytest $(PATHS)\n"})
+        decision = self.full(
+            {"Repo.mk": text + "test:\n\tpytest $(PATHS)\n", **(extra or {})},
+            "a change to Repo.mk can change every test",
         )
-        self.assertIsNone(decision["docs_data"])
-        self.assertIn("config/unread.yaml", decision["reason"])
+        return decision["shadow"]
 
-    def test_python_and_test_directories_under_docs_are_not_candidates(self) -> None:
-        self.assertFalse(scope.is_docs_data_candidate("docs/tools/run.py"))
-        self.assertFalse(scope.is_docs_data_candidate("docs/tests/data/a.json"))
-        self.assertFalse(scope.is_docs_data_candidate("docs"))
-        self.assertFalse(scope.is_docs_data_candidate("config/a.json"))
-        self.assertTrue(scope.is_docs_data_candidate("docs/a.json"))
+    def test_a_listed_test_path_would_select_that_test(self) -> None:
+        record = self.make_record(self.MAKE + "PATHS += tests/test_leaf.py\n")
+        self.assertEqual(["make_paths"], record["causes"])
+        self.assertEqual(1, record["listed"])
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
 
-    def test_too_many_unnamed_files_are_not_judged(self) -> None:
-        files = {
-            f"docs/bulk/item-{index}.json": "{}\n"
-            for index in range(scope.DOCS_DATA_MAX_PATHS + 1)
-        }
-        decision = self._full(files)
-        self.assertEqual("full", decision["docs_data"]["would"])
-        self.assertIn("more than", decision["docs_data"]["reason"])
+    def test_a_listed_directory_would_select_its_tests(self) -> None:
+        record = self.make_record(self.MAKE + "PATHS += integration\n")
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
 
-    def test_a_scoped_or_none_decision_has_no_record(self) -> None:
-        decision = self.repo.change({"docs/guide.md": "# Guide\n\nMore.\n"})
-        self.assertEqual("none", decision["mode"])
-        self.assertIsNone(decision["docs_data"])
+    def test_a_removed_list_line_and_a_comment_are_a_list_too(self) -> None:
+        text = "# the fast paths\nPATHS := \\\n\ttests/test_helper.py\n"
+        record = self.make_record(text)
+        # The removed line's test and the rewritten line's test: both listed.
+        self.assertEqual(("scoped", 2), (record["would"], record["would_select"]))
+
+    def test_a_recipe_or_other_word_is_more_than_a_list(self) -> None:
+        for text in (
+            self.MAKE + "lint:\n\truff check .\n",
+            self.MAKE + "PATHS += $(EXTRA)\n",
+            self.MAKE + "PATHS += pkg/core.py\n",
+            self.MAKE + "FLAGS := -x\n",
+        ):
+            with self.subTest(text=text):
+                record = self.make_record(text)
+                self.assertEqual("full", record["would"])
+                self.assertIn("more than a list of test paths", record["reason"])
+
+    def test_a_list_change_beside_code_would_add_the_code_scope(self) -> None:
+        record = self.make_record(
+            self.MAKE + "PATHS += tests/test_leaf.py\n",
+            {"pkg/other.py": "def other():\n    return 3\n\n"},
+        )
+        self.assertEqual(("scoped", 3), (record["would"], record["would_select"]))
+
+    def test_another_forcing_file_has_no_record(self) -> None:
+        decision = self.full(
+            {"Repo.mk": "X := 1\n", "uv.lock": "# lock\n"}, "can change every test"
+        )
+        self.assertIsNone(decision["shadow"])
+
+    # --- paths added in a test directory ----------------------------------------
+
+    def test_an_added_test_file_would_select_itself(self) -> None:
+        decision = self.full(
+            {"tests/test_new.py": "def test_new():\n    assert True\n"},
+            "adding tests/test_new.py can change which tests CI collects",
+        )
+        record = decision["shadow"]
+        self.assertEqual(["added_paths"], record["causes"])
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
+
+    def test_a_guard_that_globs_the_test_tree_is_selected_too(self) -> None:
+        self.given(
+            {
+                "tests/test_guard.py": "from pathlib import Path\n\n"
+                "def test_every_test_is_listed():\n"
+                "    assert list(Path('tests').rglob('test_*.py'))\n"
+            }
+        )
+        decision = self.full(
+            {"tests/test_new.py": "def test_new():\n    assert True\n"},
+            "adding tests/test_new.py",
+        )
+        record = decision["shadow"]
+        self.assertEqual(
+            {"tests/test_new.py": ["tests/test_guard.py"]}, record["readers"]
+        )
+        self.assertEqual(("scoped", 2), (record["would"], record["would_select"]))
+
+    def test_added_test_data_follows_its_readers(self) -> None:
+        decision = self.full(
+            {"tests/data/extra.yaml": "c: 3\n"}, "adding tests/data/extra.yaml"
+        )
+        record = decision["shadow"]
+        # tests/test_data.py builds a path from 'data' and a file name: it
+        # names neither the directory nor this file, so nothing reaches it.
+        self.assertEqual(("none", 0), (record["would"], record["would_select"]))
+
+    def test_a_script_no_test_names_is_no_reader(self) -> None:
+        # No Python file names the script, so no test runs it.
+        self.given({"ops/run.sh": "pytest tests/extra\n"})
+        decision = self.full(
+            {"tests/extra/test_more.py": "def test_more():\n    assert True\n"},
+            "adding tests/extra/test_more.py",
+        )
+        record = decision["shadow"]
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
+
+    def test_a_script_a_test_names_is_followed_to_that_test(self) -> None:
+        self.given(
+            {
+                "ops/run.sh": "ls tests/extra\n",
+                "tests/test_script.py": "import subprocess\n\n"
+                "def test_script():\n"
+                "    assert subprocess.run(['bash', 'ops/run.sh']).returncode == 0\n",
+            }
+        )
+        decision = self.full(
+            {"tests/extra/test_more.py": "def test_more():\n    assert True\n"},
+            "adding tests/extra/test_more.py",
+        )
+        record = decision["shadow"]
+        self.assertEqual(
+            {"tests/extra/test_more.py": ["tests/test_script.py"]}, record["readers"]
+        )
+        self.assertEqual(("scoped", 2), (record["would"], record["would_select"]))
+
+    def test_a_make_recipe_that_names_the_path_would_be_full(self) -> None:
+        self.given({"ops/make/x.mk": "check:\n\tvalidate tests/extra\n"})
+        decision = self.full(
+            {"tests/extra/test_more.py": "def test_more():\n    assert True\n"},
+            "adding tests/extra/test_more.py",
+        )
+        self.assertEqual("full", decision["shadow"]["would"])
+        self.assertIn("ops/make/x.mk names", decision["shadow"]["reason"])
+
+    def test_a_list_change_with_its_new_test_would_be_scoped(self) -> None:
+        # The common pair: a new test file, and the Make line that lists it.
+        self.given({"Repo.mk": self.MAKE + "test:\n\tpytest $(PATHS)\n"})
+        decision = self.full(
+            {
+                "Repo.mk": self.MAKE
+                + "PATHS += tests/test_new.py\ntest:\n\tpytest $(PATHS)\n",
+                "tests/test_new.py": "def test_new():\n    assert True\n",
+            },
+            "a change to Repo.mk can change every test",
+        )
+        record = decision["shadow"]
+        self.assertEqual(["make_paths", "added_paths"], record["causes"])
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
 
 
 class ScopedPytestEndToEndTests(unittest.TestCase):

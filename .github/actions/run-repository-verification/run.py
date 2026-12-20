@@ -1721,23 +1721,24 @@ def compute_test_scope(
     return decision
 
 
-def _record_docs_data(decision: dict[str, object], record: dict[str, object]) -> None:
-    """Copy the scope tool's documentation-data shadow record (record only).
+def _record_shadow(decision: dict[str, object], record: dict[str, object]) -> None:
+    """Copy the scope tool's shadow record into the scope record (record only).
 
-    CI-SELECTIVE-REUSE L1 (docs/pr-test-scope-docs-data.md): a ``full`` decision caused
-    only by non-Python files under ``docs/`` that no test names says what the
+    CI-SELECTIVE-REUSE L1 (docs/pr-test-scope-docs-data.md): a ``full``
+    decision caused by a Make file that only lists test paths, a path added
+    in a test directory, or documentation data no test names says what the
     scope would have been. Nothing here changes what runs.
     """
 
-    shadow = decision.get("docs_data")
+    shadow = decision.get("shadow")
     if not isinstance(shadow, dict):
         return
-    record["docs_data"] = shadow
-    paths = shadow.get("paths")
-    count = len(paths) if isinstance(paths, list) else 0
+    record["shadow"] = shadow
+    causes = shadow.get("causes")
+    named = ", ".join(str(cause) for cause in causes) if causes else "none"
     _summary(
-        f"pr-test-scope (docs data, shadow, nothing changed): {count} unnamed "
-        f"docs file(s); would be {shadow.get('would')}"
+        "pr-test-scope (shadow record, nothing changed): re-judged "
+        f"{named}; would be {shadow.get('would')}"
     )
 
 
@@ -2018,7 +2019,7 @@ def plan_test_scope(
     total = decision.get("total") or 0
     count = len(selected) if isinstance(selected, list) else 0
     record.update({"reason": reason, "selected_files": count, "total_files": total})
-    _record_docs_data(decision, record)
+    _record_shadow(decision, record)
     if isinstance(selected, list) and all(isinstance(path, str) for path in selected):
         # The receipt restricts the expected test set to exactly these files.
         record["selected_paths"] = sorted(selected)
