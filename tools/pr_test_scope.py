@@ -508,6 +508,10 @@ def _names_directory(text: str, directory: str) -> bool:
     return re.search(pattern, text) is not None
 
 
+#: The git subcommand a file that walks the whole tracked tree names.
+TREE_LISTING = "ls-files"
+
+
 def _root(path: str) -> str:
     return PurePosixPath(path).parts[0]
 
@@ -540,7 +544,11 @@ def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
     for this file.
 
     ``Path("docs").rglob("*.json")`` reads every JSON file under ``docs``
-    through two literals, neither of which names a directory below it. The
+    through two literals, neither of which names a directory below it. A file
+    that lists the whole tree (``git ls-files``) and holds such a glob reads
+    it the same way, whatever the directory: Cursor-Governance's coverage
+    guards find every test file so, and failed on a head where the first form
+    of this rule had not selected them (retro-qualification, 6b01b849). The
     glob must carry the file's own suffix: a bare ``*`` beside the word
     ``docs`` is in too many files to mean anything, and is left to the
     qualification of the shadow records (docs/pr-test-scope-docs-data.md).
@@ -553,7 +561,7 @@ def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
     globs_name = False
     for literal in literals:
         text = literal.replace("\\", "/").strip().removeprefix("./")
-        if text.rstrip("/") == root:
+        if text.rstrip("/") == root or text == TREE_LISTING:
             names_root = True
         elif suffix and _is_glob(text):
             last = PurePosixPath(text.replace("**/", "")).name
@@ -582,7 +590,8 @@ def _python_readers(
         # literal can only read a path it shares the top-level directory's
         # name or the file's own name with.
         joined = "\n".join(found)
-        mentioned = {root for root in roots if root in joined}
+        lists_tree = TREE_LISTING in found
+        mentioned = {root for root in roots if lists_tree or root in joined}
         rooted = {
             root: [literal for literal in found if root in literal]
             for root in mentioned

@@ -625,6 +625,42 @@ class ShadowRecordTests(unittest.TestCase):
         )
         self.assertEqual(("scoped", 2), (record["would"], record["would_select"]))
 
+    def test_a_guard_that_lists_the_whole_tree_is_selected_too(self) -> None:
+        # Cursor-Governance 6b01b849: the coverage guard finds test files with
+        # `git ls-files`, naming no directory at all.
+        self.given(
+            {
+                "checks/test_coverage_guard.py": "import subprocess\n\n"
+                "PATTERNS = ('test_*.py', '*_test.py')\n\n"
+                "def test_every_test_runs():\n"
+                "    assert subprocess.run(['git', 'ls-files']).returncode == 0\n"
+            }
+        )
+        decision = self.full(
+            {"tests/test_new.py": "def test_new():\n    assert True\n"},
+            "adding tests/test_new.py",
+        )
+        record = decision["shadow"]
+        self.assertEqual(
+            {"tests/test_new.py": ["checks/test_coverage_guard.py"]}, record["readers"]
+        )
+        self.assertEqual(("scoped", 2), (record["would"], record["would_select"]))
+
+    def test_a_tree_listing_without_a_matching_glob_is_no_reader(self) -> None:
+        self.given(
+            {
+                "checks/test_lister.py": "import subprocess\n\n"
+                "PATTERN = '*.yaml'\n\n"
+                "def test_lists():\n"
+                "    assert subprocess.run(['git', 'ls-files']).returncode == 0\n"
+            }
+        )
+        decision = self.full(
+            {"tests/test_new.py": "def test_new():\n    assert True\n"},
+            "adding tests/test_new.py",
+        )
+        self.assertEqual({}, decision["shadow"]["readers"])
+
     def test_added_test_data_follows_its_readers(self) -> None:
         decision = self.full(
             {"tests/data/extra.yaml": "c: 3\n"}, "adding tests/data/extra.yaml"
