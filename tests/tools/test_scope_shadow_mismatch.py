@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -226,6 +227,79 @@ class CollectTests(unittest.TestCase):
     def test_an_unreadable_listing_is_an_error(self) -> None:
         with self.assertRaises(tool.MismatchError):
             tool.receipt_artifacts(lambda _: b"{}", REPOSITORY, 5)
+
+
+class MainTests(unittest.TestCase):
+    def test_main_writes_the_report_to_standard_output(self) -> None:
+        names = {1: tool.RECEIPT_PREFIX + "1-1-org"}
+        archives = {1: archive(shadow(), [session()])}
+        listing = {
+            "artifacts": [
+                {"id": 1, "name": names[1], "expired": False, "workflow_run": {}}
+            ]
+        }
+
+        def get(path: str) -> bytes:
+            return (
+                archives[1] if path.endswith("/zip") else json.dumps(listing).encode()
+            )
+
+        printed = io.StringIO()
+        with (
+            unittest.mock.patch.object(tool, "gh_transport", lambda: get),
+            unittest.mock.patch("sys.stdout", printed),
+        ):
+            self.assertEqual(0, tool.main(["--gh", "--repository", REPOSITORY]))
+        report = json.loads(printed.getvalue())
+        self.assertEqual(tool.SCHEMA, report["schema"])
+        self.assertEqual({"candidate": 0, "clean": 1, "unknown": 0, "not_applicable": 0},
+                         report["repositories"][0]["verdicts"])  # fmt: skip
+
+    def test_main_without_a_token_or_gh_refuses(self) -> None:
+        with (
+            unittest.mock.patch.dict("os.environ", {"L9_REPORT_READ_TOKEN": ""}),
+            unittest.mock.patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(2, tool.main(["--repository", REPOSITORY]))
+
+    def test_main_reports_an_unreadable_listing(self) -> None:
+        with (
+            unittest.mock.patch.object(tool, "gh_transport", lambda: lambda _: b"{}"),
+            unittest.mock.patch("sys.stderr", io.StringIO()) as errors,
+        ):
+            self.assertEqual(1, tool.main(["--gh", "--repository", REPOSITORY]))
+        self.assertIn("unreadable", errors.getvalue())
+
+    def test_gh_transport_returns_bytes_and_raises_on_failure(self) -> None:
+        done = unittest.mock.Mock(returncode=0, stdout=b"{}", stderr=b"")
+        failed = unittest.mock.Mock(returncode=1, stdout=b"", stderr=b"HTTP 404\n")
+        with unittest.mock.patch.object(tool.subprocess, "run", return_value=done):
+            self.assertEqual(b"{}", tool.gh_transport()("/x"))
+        with (
+            unittest.mock.patch.object(tool.subprocess, "run", return_value=failed),
+            self.assertRaises(tool.MismatchError) as raised,
+        ):
+            tool.gh_transport()("/x")
+        self.assertIn("HTTP 404", str(raised.exception))
+
+    def test_token_transport_sends_the_token_and_wraps_errors(self) -> None:
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b"data"
+        with unittest.mock.patch.object(
+            tool.urllib.request, "urlopen", return_value=response
+        ) as opened:
+            self.assertEqual(b"data", tool.token_transport("t0ken")("/x"))
+        request = opened.call_args[0][0]
+        self.assertEqual("Bearer t0ken", request.get_header("Authorization"))
+        with (
+            unittest.mock.patch.object(
+                tool.urllib.request,
+                "urlopen",
+                side_effect=tool.urllib.error.URLError("x"),
+            ),
+            self.assertRaises(tool.MismatchError),
+        ):
+            tool.token_transport("t0ken")("/x")
 
 
 if __name__ == "__main__":

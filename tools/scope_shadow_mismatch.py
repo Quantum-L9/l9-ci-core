@@ -118,6 +118,15 @@ def _json(transport: Transport, path: str) -> Any:
         raise MismatchError(f"GET {path}: {error}") from error
 
 
+def _is_receipt(artifact: object) -> bool:
+    return (
+        isinstance(artifact, dict)
+        and str(artifact.get("name", "")).startswith(RECEIPT_PREFIX)
+        and not artifact.get("expired")
+        and isinstance(artifact.get("id"), int)
+    )
+
+
 def receipt_artifacts(
     transport: Transport, repository: str, limit: int
 ) -> list[dict[str, Any]]:
@@ -132,19 +141,10 @@ def receipt_artifacts(
         batch = document.get("artifacts") if isinstance(document, dict) else None
         if not isinstance(batch, list):
             raise MismatchError(f"{repository}: the artifacts listing is unreadable")
-        for artifact in batch:
-            if (
-                isinstance(artifact, dict)
-                and str(artifact.get("name", "")).startswith(RECEIPT_PREFIX)
-                and not artifact.get("expired")
-                and isinstance(artifact.get("id"), int)
-            ):
-                found.append(artifact)
-                if len(found) >= limit:
-                    return found
-        if len(batch) < PER_PAGE:
+        found.extend(artifact for artifact in batch if _is_receipt(artifact))
+        if len(found) >= limit or len(batch) < PER_PAGE:
             break
-    return found
+    return found[:limit]
 
 
 def _member(archive: zipfile.ZipFile, name: str) -> bytes | None:
@@ -212,6 +212,27 @@ def _inside(test_file: str, selected: Sequence[str]) -> bool:
     return any(path == test_file or path.endswith("/" + test_file) for path in selected)
 
 
+def _not_passed(
+    controllers: Sequence[Mapping[str, Any]],
+) -> tuple[set[str] | None, str]:
+    """The test files that failed or errored, or ``(None, reason)`` when the
+    sessions cannot say."""
+
+    files: set[str] = set()
+    for line in controllers:
+        outcomes = line.get("outcomes")
+        if not isinstance(outcomes, Mapping):
+            return None, "a session records no per-test outcomes"
+        if line.get("collection_errors"):
+            return None, "the session had collection errors"
+        for state in ("failed", "errored"):
+            listed = outcomes.get(state)
+            if not isinstance(listed, list):
+                return None, f"no {state} list"
+            files.update(str(nodeid).split("::", 1)[0] for nodeid in listed)
+    return files, ""
+
+
 def judge(
     scope: Mapping[str, Any] | None, sessions: Sequence[Mapping[str, Any]] | None
 ) -> dict[str, Any]:
@@ -239,26 +260,9 @@ def judge(
             "verdict": "unknown",
             "reason": "no test session was recorded",
         }
-    not_passed: set[str] = set()
-    for line in controllers:
-        outcomes = line.get("outcomes")
-        if not isinstance(outcomes, Mapping):
-            return {
-                **record,
-                "verdict": "unknown",
-                "reason": "a session records no per-test outcomes",
-            }
-        for state in ("failed", "errored"):
-            listed = outcomes.get(state)
-            if not isinstance(listed, list):
-                return {**record, "verdict": "unknown", "reason": f"no {state} list"}
-            not_passed.update(str(nodeid).split("::", 1)[0] for nodeid in listed)
-        if line.get("collection_errors"):
-            return {
-                **record,
-                "verdict": "unknown",
-                "reason": "the session had collection errors",
-            }
+    not_passed, reason = _not_passed(controllers)
+    if not_passed is None:
+        return {**record, "verdict": "unknown", "reason": reason}
     outside = sorted(path for path in not_passed if not _inside(path, would))
     record["failed_files"] = len(not_passed)
     if outside:
