@@ -3998,6 +3998,13 @@ def _parse_make_tree(
     targets: dict[str, _Target] = {}
     variables: dict[str, str] = {}
     _parse_makefile(path, targets, variables, [], read)
+    # A recipe is expanded when make runs it, after every makefile is read, so
+    # an assignment below the rule (`PATHS += tests/late` after the rule that
+    # runs `pytest $(PATHS)`) is part of what the recipe runs. Expanding each
+    # line as it was read missed that path (Cursor-Governance Repo.mk,
+    # REPO_TEST_FAST_PATHS, CI-SELECTIVE-REUSE L1).
+    for target in targets.values():
+        target.recipe = [_expand_make(line, variables) for line in target.recipe]
     return targets, variables
 
 
@@ -4034,9 +4041,9 @@ def _parse_makefile(
         if raw.startswith("\t"):
             if current is None:
                 raise GuardParseError(f"{path.name} has a recipe outside a target")
-            targets[current].recipe.append(
-                _expand_make(raw[1:].lstrip("@+-"), variables)
-            )
+            # Kept unexpanded: make expands a recipe when it runs it, with
+            # every variable's final value (_parse_make_tree).
+            targets[current].recipe.append(raw[1:].lstrip("@+-"))
             continue
         stripped = _strip_assignment_modifiers(raw.strip())
         if stripped == "" or stripped.startswith("#"):

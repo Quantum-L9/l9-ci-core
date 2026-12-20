@@ -48,6 +48,15 @@ test-shaped file outside that scope, such as one under ``docs/`` or an archive
 the consumer excludes, is never selected, ignored or counted; the decision
 lists it under ``excluded``.
 
+Documentation data (CI-SELECTIVE-REUSE L1, shadow). A changed non-Python file
+under ``docs/`` that no test names still decides ``full``; the decision then
+also carries ``docs_data``, what the scope would have been had those files been
+followed to their readers: the tests that reach a Python module whose literals
+name the file, its directory or a glob over it. A workflow, Make, shell or tool
+configuration file that names it cannot be followed, and keeps ``full``
+(:func:`docs_data_readers`). The record changes nothing that runs: it is the
+evidence a later activation is judged on.
+
 ``testpaths`` is deliberately not applied. pytest uses it only for an
 invocation that names no path, and the consumer's test target names its own
 paths, so narrowing on ``testpaths`` could drop tests the phase runs. A path
@@ -63,7 +72,8 @@ Standard library only. It imports nothing from Core except its sibling
 
 It always exits 0 and prints one JSON object: ``mode``, ``reason``,
 ``selected``, ``ignored``, ``total``, ``changed``, ``no_cov``, ``excluded``,
-``discovery`` and ``argsfile`` (the written argsfile, or empty).
+``discovery``, ``docs_data`` (the shadow record above, or null) and
+``argsfile`` (the written argsfile, or empty).
 """
 
 from __future__ import annotations
@@ -143,7 +153,17 @@ COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class ScopeError(RuntimeError):
-    """The scope cannot be established; the caller runs the whole suite."""
+    """The scope cannot be established; the caller runs the whole suite.
+
+    ``docs_data`` is the shadow record of a ``full`` decision caused only by
+    documentation data no test names (CI-SELECTIVE-REUSE L1), else ``None``.
+    """
+
+    def __init__(
+        self, message: str, docs_data: dict[str, object] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.docs_data = docs_data
 
 
 def _git(workspace: Path, *args: str) -> str:
@@ -291,6 +311,278 @@ def changes_ci_collection(path: str) -> bool:
 
 def is_docs(path: str) -> bool:
     return path.startswith("docs/") and path.endswith(".md")
+
+
+# --- documentation data (CI-SELECTIVE-REUSE L1) --------------------------------
+
+DOCS_ROOT = "docs"
+#: A tracked file larger than this is not searched for a reference; a file
+#: that cannot be searched is treated as a possible reader.
+DOCS_DATA_SCAN_BYTES = 1_000_000
+#: More unnamed documentation data files than this is not judged.
+DOCS_DATA_MAX_PATHS = 50
+_GLOB_CHARACTERS = frozenset("*?[")
+
+
+def is_docs_data_candidate(path: str) -> bool:
+    """A non-Python file under ``docs/``, outside any test directory.
+
+    Only the shape: whether anything reads it is :func:`docs_data_readers`.
+    """
+
+    parts = PurePosixPath(path).parts
+    return (
+        len(parts) >= 2
+        and parts[0] == DOCS_ROOT
+        and not path.endswith(".py")
+        and not any(part in TEST_DIRECTORIES for part in parts[:-1])
+    )
+
+
+def _docs_ancestors(path: str) -> list[str]:
+    """Every directory of ``path`` below ``docs`` (``docs/a``, ``docs/a/b``)."""
+
+    parts = PurePosixPath(path).parts
+    return ["/".join(parts[:end]) for end in range(2, len(parts))]
+
+
+def _is_glob(text: str) -> bool:
+    return any(character in _GLOB_CHARACTERS for character in text)
+
+
+#: The non-Python files whose text names the paths they run or configure: the
+#: workflow, action and Make files of ``tools/pr_class.py`` ``REFERENCE_GLOBS``
+#: (tests/tools/test_pr_test_scope.py holds the two equal), and the shell,
+#: hook and tool configuration files a consumer's checks are started from. A
+#: reference in one of these cannot be followed to a test, so it keeps the
+#: whole suite. Any other non-Python file (a record, a manifest, prose) that
+#: mentions a path does not read it.
+REFERENCE_GLOBS = (
+    ".github/workflows/*.yml",
+    ".github/workflows/*.yaml",
+    "**/action.yml",
+    "**/action.yaml",
+    "**/Makefile",
+    "**/GNUmakefile",
+    "**/makefile",
+    "**/Repo.mk",
+    "**/*.mk",
+)
+RUNNER_GLOBS = (
+    "**/*.sh",
+    "**/*.bash",
+    "**/.pre-commit-config.yaml",
+    "**/package.json",
+    "**/pyproject.toml",
+    "**/setup.cfg",
+    "**/tox.ini",
+    "**/pytest.ini",
+    "**/biome.json",
+    "**/biome.jsonc",
+    "**/ruff.toml",
+    "**/.ruff.toml",
+)
+
+
+def _matches_any(path: str, patterns: Sequence[str]) -> bool:
+    rooted = "/" + path
+    return any(
+        fnmatch.fnmatchcase(path, pattern)
+        or (pattern.startswith("**/") and rooted.endswith("/" + pattern[3:]))
+        or (pattern.startswith("**/") and fnmatch.fnmatchcase(path, pattern[3:]))
+        for pattern in patterns
+    )
+
+
+def is_runner_file(path: str) -> bool:
+    """A non-Python file that starts or configures checks (see above)."""
+
+    return _matches_any(path, REFERENCE_GLOBS) or _matches_any(path, RUNNER_GLOBS)
+
+
+#: What may follow a directory's name where text refers to the directory
+#: itself, or to a glob inside it, and not to one other file below it.
+_DIRECTORY_END = r"(?=$|[\s\"'`)\]},:;]|/(?:$|[\s\"'`*?\[{$%]))"
+
+
+def _names_directory(text: str, directory: str) -> bool:
+    """True when ``text`` refers to ``directory`` itself or globs inside it.
+
+    ``docs/a`` and ``docs/a/`` and ``docs/a/*.json`` do; ``docs/a/other.json``
+    names one other file and does not.
+    """
+
+    pattern = r"(?<![\w.-])" + re.escape(directory) + _DIRECTORY_END
+    return re.search(pattern, text) is not None
+
+
+def _literal_reads(literal: str, path: str, ancestors: Sequence[str]) -> bool:
+    """True when a string literal can be a way to read ``path``.
+
+    The file by its path or basename, one of its directories below ``docs``,
+    or a glob over ``docs`` that matches it. Every doubt is a reader.
+    """
+
+    text = literal.replace("\\", "/").strip()
+    if not text or len(text) > 4096:
+        return False
+    if names_file(text, path):
+        return True
+    trimmed = text.removeprefix("./")
+    if (
+        _is_glob(trimmed)
+        and trimmed.startswith(DOCS_ROOT + "/")
+        and fnmatch.fnmatchcase(path, trimmed.replace("**/", "*").replace("**", "*"))
+    ):
+        return True
+    return any(_names_directory(trimmed, ancestor) for ancestor in ancestors)
+
+
+def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
+    """True when a file both names the ``docs`` root and a glob for this file.
+
+    ``Path("docs").rglob("*.json")`` reads every JSON file under ``docs``
+    through two literals, neither of which names a directory below it. The
+    glob must carry the file's own suffix: a bare ``*`` beside the word
+    ``docs`` is in too many files to mean anything, and is left to the
+    qualification of the shadow records (docs/pr-test-scope-docs-data.md).
+    """
+
+    name = PurePosixPath(path).name
+    suffix = PurePosixPath(path).suffix
+    names_root = False
+    globs_name = False
+    for literal in literals:
+        text = literal.replace("\\", "/").strip().removeprefix("./")
+        if text.rstrip("/") == DOCS_ROOT:
+            names_root = True
+        elif suffix and _is_glob(text):
+            last = PurePosixPath(text.replace("**/", "")).name
+            if last.endswith(suffix) and fnmatch.fnmatchcase(name, last):
+                globs_name = True
+    return names_root and globs_name
+
+
+def _python_readers(
+    paths: Sequence[str],
+    ancestors: dict[str, list[str]],
+    literals: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    """For each path, the Python files outside ``docs/`` whose literals may
+    read it."""
+
+    names = {path: PurePosixPath(path).name for path in paths}
+    readers: dict[str, set[str]] = {path: set() for path in paths}
+    for source, found in literals.items():
+        if source.startswith(DOCS_ROOT + "/"):
+            continue
+        # One pass per file decides which paths it can concern at all: a
+        # literal can only read a path it shares the word `docs` or the
+        # file's own name with.
+        joined = "\n".join(found)
+        mentions_docs = DOCS_ROOT in joined
+        rooted = [literal for literal in found if DOCS_ROOT in literal]
+        for path in paths:
+            if _source_reads(
+                found, rooted, joined, mentions_docs, path, names[path], ancestors[path]
+            ):
+                readers[path].add(source)
+    return readers
+
+
+def _source_reads(
+    found: set[str],
+    rooted: list[str],
+    joined: str,
+    mentions_docs: bool,
+    path: str,
+    name: str,
+    ancestors: Sequence[str],
+) -> bool:
+    if not mentions_docs and name not in joined:
+        return False
+    if mentions_docs and _walks_docs_for(found, path):
+        return True
+    relevant = rooted + [
+        literal for literal in found if name in literal and literal not in rooted
+    ]
+    return any(_literal_reads(literal, path, ancestors) for literal in relevant)
+
+
+def _runner_text(target: Path) -> str | None:
+    """A runner file's text; ``""`` when it cannot concern ``docs``, ``None``
+    when it is too large or unreadable to search."""
+
+    try:
+        if target.stat().st_size > DOCS_DATA_SCAN_BYTES:
+            return None
+        data = target.read_bytes()
+    except OSError:
+        return None
+    if (DOCS_ROOT + "/").encode() not in data:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
+def _runner_readers(
+    workspace: Path,
+    paths: Sequence[str],
+    ancestors: dict[str, list[str]],
+    tracked: Sequence[str],
+    unparsed: Iterable[str],
+) -> dict[str, set[str]]:
+    """For each path, the files a reference to it cannot be followed from."""
+
+    readers: dict[str, set[str]] = {path: set(unparsed) for path in paths}
+    for source in tracked:
+        if source.startswith(DOCS_ROOT + "/") or not is_runner_file(source):
+            continue
+        target = workspace / source
+        if not target.is_file() or target.is_symlink():
+            continue
+        text = _runner_text(target)
+        for path in paths:
+            if text is None or (
+                text
+                and (
+                    path in text
+                    or any(
+                        ancestor in text and _names_directory(text, ancestor)
+                        for ancestor in ancestors[path]
+                    )
+                )
+            ):
+                readers[path].add(source)
+    return readers
+
+
+def docs_data_readers(
+    workspace: Path,
+    paths: Sequence[str],
+    tracked: Sequence[str],
+    literals: dict[str, set[str]],
+    unparsed: Iterable[str],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """``(python, runners)``: for each documentation file, the tracked files
+    outside ``docs/`` that may read it. A file nothing may read has no entry.
+
+    ``python`` holds Python files, judged by their string literals. The tests
+    that reach such a module are the tests the file can affect, so the caller
+    selects them. ``runners`` holds the files a reference cannot be followed
+    from: a workflow, action, Make, shell or tool configuration file
+    (:func:`is_runner_file`) whose text names the file or one of its
+    directories below ``docs``, a Python file ``ast`` could not parse, and a
+    runner file too large or unreadable to search. Any entry there keeps the
+    whole suite. Every tracked file is read at most once.
+    """
+
+    ancestors = {path: _docs_ancestors(path) for path in paths}
+    python = _python_readers(paths, ancestors, literals)
+    runners = _runner_readers(workspace, paths, ancestors, tracked, unparsed)
+    return (
+        {path: sorted(found) for path, found in python.items() if found},
+        {path: sorted(found) for path, found in runners.items() if found},
+    )
 
 
 # --- executable scope (CCVC F-006) ---------------------------------------------
@@ -843,14 +1135,55 @@ def decide(
                 hits.add(test)
         return hits
 
+    unnamed: list[str] = []
     for path in changed:
         if path.endswith(".py"):
             selected |= referencing(path)
             continue
         hits = referencing(path)
         if not hits and not is_docs(path):
-            raise ScopeError(f"no test names the changed file {path}")
+            unnamed.append(path)
         selected |= hits
+
+    if unnamed and not all(is_docs_data_candidate(path) for path in unnamed):
+        blocking = next(path for path in unnamed if not is_docs_data_candidate(path))
+        raise ScopeError(f"no test names the changed file {blocking}")
+    docs_data: dict[str, object] | None = None
+    would_selected: set[str] = set(selected)
+    if unnamed:
+        # Shadow (CI-SELECTIVE-REUSE L1): the decision stays `full`. What is
+        # recorded is what reads these files, and the scope the change would
+        # have had by following the Python readers to the tests that reach
+        # them.
+        docs_data = {"paths": unnamed, "readers": {}, "runners": {}, "would": MODE_FULL}
+        if len(unnamed) <= DOCS_DATA_MAX_PATHS:
+            python, runners = docs_data_readers(
+                workspace, unnamed, tracked, graph.literals, graph.unparsed
+            )
+            docs_data["readers"] = {path: found[:5] for path, found in python.items()}
+            docs_data["runners"] = {path: found[:5] for path, found in runners.items()}
+            unreached = []
+            for path, found in python.items():
+                reached = graph.affected(set(found))
+                hits = {
+                    test
+                    for test in tests
+                    if test in reached
+                    or any(
+                        conftest in reached
+                        for conftest in _conftests_for(test, conftests)
+                    )
+                }
+                if not hits:
+                    # A reader no test reaches is untested by the selector's
+                    # evidence, not proven irrelevant (P0 C.1 G3).
+                    unreached.append(path)
+                would_selected |= hits
+            docs_data["unreached"] = unreached
+            if not runners and not unreached:
+                docs_data["would"] = None  # set from the decision below
+        else:
+            docs_data["reason"] = f"more than {DOCS_DATA_MAX_PATHS} unnamed files"
 
     if not selected:
         # P0 C.1 G3: an empty selection is authoritative only when nothing
@@ -869,8 +1202,22 @@ def decide(
             and not is_test_file(path)
             and not any(fnmatch.fnmatch(path, rule) for rule in NON_TEST_RELEVANT)
         )
-        if untested:
+        if untested and docs_data is None:
             raise ScopeError(f"no test reaches the changed Python file {untested[0]}")
+        if untested:
+            # The unnamed file is still the reported reason, as before; the
+            # record says the change would have been the whole suite anyway.
+            raise ScopeError(
+                f"no test names the changed file {unnamed[0]}",
+                _docs_data_record(docs_data, MODE_FULL, 0),
+            )
+
+    if docs_data is not None:
+        would = MODE_SCOPED if would_selected else MODE_NONE
+        raise ScopeError(
+            f"no test names the changed file {unnamed[0]}",
+            _docs_data_record(docs_data, would, len(would_selected)),
+        )
 
     ignored = sorted(set(tests) - selected)
     decision: dict[str, object] = {
@@ -880,6 +1227,7 @@ def decide(
         "total": len(tests),
         "changed": len(changed),
         "no_cov": uses_pytest_cov(workspace),
+        "docs_data": None,
         "excluded": excluded,
         "discovery": discovery.as_dict(),
     }
@@ -889,6 +1237,23 @@ def decide(
         else f"{len(changed)} changed path(s) reach no test file"
     )
     return decision
+
+
+def _docs_data_record(
+    record: dict[str, object] | None, would: str, selected: int
+) -> dict[str, object] | None:
+    """The shadow record with its would-be scope filled in.
+
+    A file a runner file names keeps ``full``, whatever the rest of the change
+    would have selected.
+    """
+
+    if record is None:
+        return None
+    if record["would"] is None:
+        record["would"] = would
+        record["would_select"] = selected
+    return record
 
 
 def write_argsfile(
@@ -925,6 +1290,7 @@ def run(
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``."""
 
+    docs_data: dict[str, object] | None = None
     try:
         # The default call is unchanged; only R2 passes the flag.
         decision = (
@@ -941,11 +1307,13 @@ def run(
         return decision
     except ScopeError as error:
         reason = str(error)
+        docs_data = error.docs_data
     except Exception as error:  # noqa: BLE001 - any doubt runs the whole suite
         reason = f"scope error: {error.__class__.__name__}: {error}"
     return {
         "mode": MODE_FULL,
         "reason": reason,
+        "docs_data": docs_data,
         "selected": [],
         "ignored": [],
         "total": 0,
