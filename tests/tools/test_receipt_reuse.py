@@ -46,6 +46,12 @@ IMAGE = ("ubuntu24", "20261214.1.0")
 WORKFLOW_ID = 346276019
 CURRENT_RUN = 9000
 SOURCE_RUN = 8000
+#: The clock every R1 and push decision is given, so a fixture's creation time
+#: stays inside the age bound whatever day the suite runs (AGENTS.md §82).
+NOW = reuse.datetime.datetime(2026, 12, 17, 0, 0, tzinfo=reuse.datetime.timezone.utc)
+#: A pull request's scope base, as its payload names it.
+SCOPE_BASE = "b" * 40
+SCOPED = b'{"action": "scoped"}\n'
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -165,9 +171,37 @@ class ReuseCase(unittest.TestCase):
             "matrix_id": MATRIX,
             "runner_image": f"{IMAGE[0]}/{IMAGE[1]}",
             "reused_from": None,
+            "scope_base": None,
         }
         key.update(overrides)
         return key
+
+    def scoped_archive(
+        self, key: dict[str, Any] | None = None, scope: bytes = SCOPED
+    ) -> bytes:
+        """A source whose test phase ran a selection: its receipt hash-binds a
+        ``test-scope.json`` naming that action."""
+
+        receipt = self.receipt()
+        receipt["raw_report"]["test_scope"] = {
+            "file": "test-scope.json",
+            "sha256": hashlib.sha256(scope).hexdigest(),
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("l9-core-analyze-receipt.json", json.dumps(receipt))
+            archive.writestr("l9-core-reuse-key.json", json.dumps(key or self.key()))
+            archive.writestr("phases.json", self.phases.decode())
+            archive.writestr("test-scope.json", scope.decode())
+        return buffer.getvalue()
+
+    def scope_payload(self, base: str | None = SCOPE_BASE) -> None:
+        """This job's pull request payload, naming its scope base."""
+
+        pull: dict[str, Any] = {"number": PR, "head": {"repo": {"full_name": REPO}}}
+        if base is not None:
+            pull["base"] = {"sha": base}
+        self.event_path.write_text(json.dumps({"pull_request": pull}), encoding="utf-8")
 
     def archive(
         self,
@@ -235,7 +269,9 @@ class ReuseCase(unittest.TestCase):
         return FakeApi(answers)
 
     def decide(self, api: FakeApi | None, **env: str) -> dict[str, Any]:
-        return reuse.decide(self.env(**env), self.workspace, api, lambda: _validate_ok)
+        return reuse.decide(
+            self.env(**env), self.workspace, api, lambda: _validate_ok, now=NOW
+        )
 
 
 class ReuseDecisionTests(ReuseCase):
@@ -322,7 +358,11 @@ class ReuseDecisionTests(ReuseCase):
 
     def test_an_invalid_receipt_is_refused(self) -> None:
         decision = reuse.decide(
-            self.env(), self.workspace, self.api(), lambda: lambda r: ["bad shape"]
+            self.env(),
+            self.workspace,
+            self.api(),
+            lambda: lambda r: ["bad shape"],
+            now=NOW,
         )
         self.assertFalse(decision["reused"])
         self.assertIn("the receipt is invalid", decision["refused"][0]["reason"])
@@ -407,6 +447,150 @@ class ReuseDecisionTests(ReuseCase):
 PUSH_CORE = "a" * 40
 PR_HEAD = "d" * 40
 CORE_TREE = "9" * 40
+
+
+class SourceAgeTests(ReuseCase):
+    """AGENTS.md §82: a source run older than seven days proves nothing here.
+    Reuse never lifts the organization's evidence age limit."""
+
+    ZIP = f"repos/{REPO}/actions/artifacts/77/zip"
+
+    def test_a_stale_or_undated_source_is_refused_before_its_artifact_is_read(
+        self,
+    ) -> None:
+        cases = {
+            "one second past seven days": "2026-12-09T23:59:59Z",
+            "a month old": "2026-11-17T00:00:00Z",
+            "no creation time": None,
+            "an unreadable creation time": "yesterday",
+            "a creation time with no zone": "2026-12-16T10:00:00",
+        }
+        for what, created in cases.items():
+            with self.subTest(case=what):
+                api = self.api(runs=[self.run_entry(created_at=created)])
+                decision = self.decide(api)
+                self.assertFalse(decision["reused"], decision)
+                self.assertEqual(
+                    [SOURCE_RUN], [item["run_id"] for item in decision["refused"]]
+                )
+                self.assertIn("younger than 7 days", decision["refused"][0]["reason"])
+                self.assertNotIn(self.ZIP, api.paths, "a stale source is not read")
+
+    def test_a_source_exactly_seven_days_old_is_still_reused(self) -> None:
+        api = self.api(runs=[self.run_entry(created_at="2026-12-10T00:00:00Z")])
+        self.assertTrue(self.decide(api)["reused"])
+
+    def test_a_stale_pass_on_another_tree_is_no_delta_base(self) -> None:
+        api = self.api(runs=[self.run_entry(created_at="2026-12-01T00:00:00Z")])
+        (self.workspace / "other.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.workspace, "add", "other.py")
+        _git(self.workspace, "commit", "-q", "-m", "a new head")
+        decision = self.decide(api)
+        self.assertFalse(decision["reused"], decision)
+        self.assertIsNone(decision["delta"], "stale evidence narrows nothing")
+
+    def test_a_dated_source_is_used_when_an_undated_one_is_refused(self) -> None:
+        # An undated run sorts first and is refused by age; the dated, fresh
+        # run after it is still read and reused.
+        undated = self.run_entry(id=SOURCE_RUN + 1, created_at=None)
+        api = self.api(runs=[self.run_entry()])
+        listing = (
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success&per_page=100"
+        )
+        api.answers[listing]["workflow_runs"].append(undated)
+        decision = self.decide(api)
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(SOURCE_RUN, decision["source_run_id"])
+        self.assertEqual(
+            [SOURCE_RUN + 1], [item["run_id"] for item in decision["refused"]]
+        )
+
+    def test_the_bound_is_the_nightly_bound(self) -> None:
+        self.assertEqual(7, reuse.MAX_SOURCE_AGE_DAYS)
+        self.assertEqual(reuse.MAX_SOURCE_AGE_DAYS, reuse.NIGHTLY_MAX_AGE_DAYS)
+
+
+class ScopeTests(ReuseCase):
+    """AGENTS.md §82: a narrower qualification never satisfies a stronger one.
+    A source whose test phase ran a selection proves a pull request only from
+    the same scope base; a source that ran the whole suite proves any."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.scope_payload()
+
+    def test_a_scoped_source_from_the_same_scope_base_is_reused(self) -> None:
+        api = self.api(archive=self.scoped_archive(self.key(scope_base=SCOPE_BASE)))
+        decision = self.decide(api)
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(SCOPE_BASE, decision["key"]["scope_base"])
+
+    def test_a_skipped_test_phase_counts_as_scoped(self) -> None:
+        archive = self.scoped_archive(self.key(), scope=b'{"action": "none"}\n')
+        decision = self.decide(self.api(archive=archive))
+        self.assertFalse(decision["reused"], decision)
+
+    def test_a_scoped_source_from_another_or_unknown_base_is_refused(self) -> None:
+        cases = {
+            "another base": "d" * 40,
+            "no base in the key": None,
+            "a branch name, not a revision": "main",
+            "a short revision": SCOPE_BASE[:12],
+        }
+        for what, base in cases.items():
+            with self.subTest(case=what):
+                api = self.api(archive=self.scoped_archive(self.key(scope_base=base)))
+                decision = self.decide(api)
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("another scope base", decision["refused"][0]["reason"])
+
+    def test_a_job_with_no_known_scope_base_refuses_a_scoped_source(self) -> None:
+        self.scope_payload(base=None)
+        decision = self.decide(self.api(archive=self.scoped_archive()))
+        self.assertFalse(decision["reused"], decision)
+        self.assertIsNone(decision["key"]["scope_base"])
+        self.assertIn("another scope base", decision["refused"][0]["reason"])
+
+    def test_a_full_source_is_reused_whatever_base_its_key_names(self) -> None:
+        for base in (SCOPE_BASE, "d" * 40, None):
+            with self.subTest(base=base):
+                api = self.api(archive=self.archive(key=self.key(scope_base=base)))
+                self.assertTrue(self.decide(api)["reused"])
+
+    def test_a_scoped_source_on_another_tree_is_still_the_delta_base(self) -> None:
+        # R2 is not narrowed: its delta diffs two whole trees, so the base a
+        # scoped source diffed from does not enter it (AGENTS.md §77).
+        api = self.api(archive=self.scoped_archive(self.key(scope_base="d" * 40)))
+        (self.workspace / "other.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.workspace, "add", "other.py")
+        _git(self.workspace, "commit", "-q", "-m", "a new head")
+        decision = self.decide(api)
+        self.assertFalse(decision["reused"], decision)
+        self.assertEqual(SOURCE_RUN, decision["delta"]["source_run_id"])
+
+    def test_verify_source_holds_the_same_rule(self) -> None:
+        key, _reason = reuse.current_key(self.env(), self.workspace)
+        api = self.api(archive=self.scoped_archive(self.key(scope_base="d" * 40)))
+        run = self.run_entry()
+        with self.assertRaisesRegex(reuse.ReuseRefused, "another scope base"):
+            reuse.verify_source(api, run, key, _validate_ok)
+
+    def test_the_key_beside_the_receipt_records_the_scope_base(self) -> None:
+        out = self.temp / "l9-analyze-receipt"
+        out.mkdir()
+        self.assertEqual(
+            0, reuse.cmd_key(self.env(RECEIPT_WORKSPACE=str(self.workspace)))
+        )
+        key = json.loads((out / "l9-core-reuse-key.json").read_text())
+        self.assertEqual(SCOPE_BASE, key["scope_base"])
+
+    def test_a_push_key_records_no_scope_base(self) -> None:
+        out = self.temp / "l9-analyze-receipt"
+        out.mkdir()
+        env = self.env(RECEIPT_WORKSPACE=str(self.workspace), GITHUB_EVENT_NAME="push")
+        self.assertEqual(0, reuse.cmd_key(env))
+        key = json.loads((out / "l9-core-reuse-key.json").read_text())
+        self.assertIsNone(key["scope_base"])
 
 
 class PushTests(ReuseCase):
@@ -504,6 +688,41 @@ class PushTests(ReuseCase):
                 self.assertFalse(decision["reused"], decision)
                 self.assertEqual([], api.paths, "no GitHub read before admission")
         self.push_payload()
+
+    def test_a_scoped_source_never_satisfies_a_push(self) -> None:
+        # AGENTS.md §82: a push is never scoped and owes the whole suite. The
+        # merged pull request's run proves it only if that run was full, even
+        # when its key names a scope base.
+        for scope in (SCOPED, b'{"action": "none"}\n'):
+            with self.subTest(scope=scope):
+                api = self.push_api()
+                api.answers[f"repos/{REPO}/actions/artifacts/77/zip"] = (
+                    self.scoped_archive(self.key(scope_base=SCOPE_BASE), scope=scope)
+                )
+                decision = self.decide(api, **self.push_env())
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn(
+                    "a push verifies the whole suite", decision["refused"][0]["reason"]
+                )
+
+    def test_a_shadow_source_ran_the_whole_suite_and_is_reused(self) -> None:
+        # Shadow records what "on" would do and runs everything: action full.
+        api = self.push_api()
+        api.answers[f"repos/{REPO}/actions/artifacts/77/zip"] = self.scoped_archive(
+            scope=b'{"action": "full", "shadow_action": "scoped"}\n'
+        )
+        self.assertTrue(self.decide(api, **self.push_env())["reused"])
+
+    def test_a_stale_source_never_satisfies_a_push(self) -> None:
+        api = self.push_api()
+        listing = (
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success"
+            f"&per_page=100&head_sha={PR_HEAD}"
+        )
+        api.answers[listing]["workflow_runs"][0]["created_at"] = "2026-12-01T00:00:00Z"
+        decision = self.decide(api, **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("younger than 7 days", decision["refused"][0]["reason"])
 
     def test_a_source_on_another_core_tree_is_refused(self) -> None:
         decision = self.decide(self.push_api(core_tree="8" * 40), **self.push_env())
@@ -991,6 +1210,23 @@ class NightlyTests(NightlyCase):
     """Step 2 (AGENTS.md §80): a nightly leg reuses a recent nightly pass of
     the same consumer revision on the same Core tree; never a reused leg."""
 
+    def test_a_scoped_source_leg_is_refused(self) -> None:
+        # AGENTS.md §82: a nightly leg owes the whole suite.
+        receipt = self.nreceipt()
+        receipt["raw_report"]["test_scope"] = {
+            "file": "test-scope.json",
+            "sha256": hashlib.sha256(SCOPED).hexdigest(),
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("l9-core-analyze-receipt.json", json.dumps(receipt))
+            archive.writestr("l9-core-reuse-key.json", json.dumps(self.nkey()))
+            archive.writestr("phases.json", self.phases.decode())
+            archive.writestr("test-scope.json", SCOPED.decode())
+        decision = self.decide_nightly(self.napi(archive=buffer.getvalue()))
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("not the whole suite", decision["refused"][0]["reason"])
+
     def test_a_recent_pass_of_the_same_leg_is_reused(self) -> None:
         decision = self.decide_nightly(self.napi())
         self.assertTrue(decision["reused"], decision)
@@ -1436,7 +1672,9 @@ class CommandTests(ReuseCase):
 
         def fake(env_: Any, workspace: Path, api: Any, loader: Any) -> Any:
             seen["workspace"] = workspace
-            return original(self.env(), workspace, self.api(), lambda: _validate_ok)
+            return original(
+                self.env(), workspace, self.api(), lambda: _validate_ok, now=NOW
+            )
 
         reuse.decide = fake
         try:

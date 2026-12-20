@@ -281,3 +281,64 @@ request's own copy of the canary, so it is never a trusted source. Step 4 of
 the 2026-12-17 plan is dropped, not deferred. The sentence above that says
 this "becomes buildable" if Core adopts a merge queue no longer describes a
 plan: reopening it needs a new Founder decision to queue Core's `main`.
+
+## Qualification bounds: scope and age on every path (2026-12-19)
+
+Founder policy (2026-12-19): reuse is the preferred behavior whenever an
+equivalent qualification is provable, and a narrower qualification never
+satisfies a stronger obligation. Authority: AGENTS.md §82. Two bounds now hold
+on the pull-request re-run (R1), on Core's push and on the nightly. Each fails
+closed, and each refusal is named in the decision's `refused` list.
+
+### Scope
+
+A job's obligation and what a source proved are compared before a skip:
+
+| This job | Owes | A source that ran the whole suite | A source whose test phase was scoped |
+|---|---|---|---|
+| `pull_request` | the scope law's selection from its scope base | reused | reused only from the same scope base |
+| `push` (Core's default branch) | the whole suite: a push is never scoped | reused | never reused |
+| nightly leg | the whole suite | reused | never reused |
+| `merge_group` | the whole suite | never reuses | never reuses |
+
+What a source ran is read from its own `test-scope.json`, which its receipt
+binds by sha256 (`_scope_rule`): `scoped` or `none` is a selection, anything
+else is the whole suite. A `shadow` run records `shadow_action` and runs
+everything, so it is a full source.
+
+The scope base is the revision a pull request's test scope diffs from
+(`scope_base_revision`, as run.py `scope_base` computes it). Every reuse key
+now records it as `scope_base`; it is `null` for an event that is never scoped.
+A scoped source is accepted for a pull request only when its key's `scope_base`
+is a full revision equal to this job's. A key written before this section has no
+`scope_base`, so a scoped source with such a key is refused once and the job
+verifies; a full source is unaffected.
+
+R2 is not narrowed. Its delta diffs two whole trees, so the base a scoped
+source diffed from does not enter the selection (§ R2 above). A scoped source
+on another tree is still offered as the delta base.
+
+Core's own scope mode is `shadow` today (`.l9/pr-test-scope.json`), so its pull
+request runs are full and its push still reuses. The push rule matters on the
+day that mode becomes `on`: from then a push whose pull request ran a selection
+verifies in full.
+
+### Age
+
+A source run created more than `MAX_SOURCE_AGE_DAYS` (7) days ago, or whose
+creation time is missing or unreadable, is refused before its artifact is
+read. It is neither reused nor offered as an R2 delta base. The nightly already
+held this bound; R1 and the push had only artifact expiry. The bound is the
+organization's: `Quantum-L9/.github` `semantics/receipt_catalog.yaml`
+`reuse_rule` (reuse does not lift an evidence age limit) and
+`policies/ORG_INVARIANTS.yaml` `evidence_freshness.default_maximum_age: P7D`.
+
+### What is deliberately not added
+
+A pull-request re-run and Core's push carry no drift key (Founder decision,
+2026-12-19). Their source is that pull request's own required check on the
+same merge tree, which GitHub already accepted for merge. The nightly keeps its
+drift key unchanged.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`ScopeTests`, `SourceAgeTests`,
+`PushTests`, `NightlyTests`).
