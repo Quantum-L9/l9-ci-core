@@ -32,8 +32,7 @@ figures below are from the corrected run. Every run's jobs were read (0 unread).
 - **The two test surfaces are 76 percent of the cost.** Organization CI and
   L9 Lint and Test on pull requests are 6,462 of 8,538 job minutes.
 - **The suite ran twice on 136 of 168 pull-request heads.** 133 of them are
-  `L9 Lint and Test / Test Suite / make test-fast` beside `Analyze (central
-  Core) / Run repository verification contract`. The second execution cost
+  `L9 Lint and Test / Test Suite / make test-fast` beside the required check's `Run repository verification contract` step. The second execution cost
   1,949 step minutes in two days, 23 percent of everything the repository ran.
 - **Revisions, not re-runs, drive the volume.** 49 pull requests had 168 heads
   (median 3, most 12). Only 16 runs were a second attempt of the same commit.
@@ -62,8 +61,7 @@ figures below are from the corrected run. Every run's jobs were read (0 unread).
 - **The promotion canary is 68 percent of Core's cost** (4,670 minutes), and
   22 of its 99 runs failed.
 - **Core's own contract ran twice on 77 of 80 heads**: `Core Phase 1
-  self-validation / Repository contract / make test` beside `Analyze (central
-  Core)`.
+  self-validation / Repository contract / make test` beside the required check.
 - 25 pull requests had 80 heads (median 3, most 7). 4 re-attempts.
 - All three nightly full-suite runs and all three nightly sink runs failed. Not
   diagnosed here.

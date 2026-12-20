@@ -78,6 +78,9 @@ def run(
 CORE = "Organization CI (Core)"
 LOCAL = "L9 Lint and Test"
 VERIFY = "Run repository verification contract"
+# A fixture job name. The required check's own name is written once, in
+# .l9/org-runtime-contract.yaml (tests/workflows/test_required_check_name.py).
+ANALYZE = "Central analysis"
 
 
 class SummarizeTests(unittest.TestCase):
@@ -90,7 +93,7 @@ class SummarizeTests(unittest.TestCase):
             run(5, CORE, "ddd", event="merge_group", pull=None),
         ]
         self.jobs = {
-            (1, 1): [job("Analyze (central Core)", 0, 26, [step(VERIFY, 1, 25)])],
+            (1, 1): [job(ANALYZE, 0, 26, [step(VERIFY, 1, 25)])],
             (2, 1): [
                 job("Lint and Type Check", 0, 1, [step("ruff check", 0, 1)]),
                 job("Test Suite", 0, 22, [step("make test-fast", 2, 21)]),
@@ -98,15 +101,15 @@ class SummarizeTests(unittest.TestCase):
             (3, 1): [
                 job("Scanners (central Core)", 0, 2, [step("gitleaks", 0, 1)]),
                 job(
-                    "Analyze (central Core)",
+                    ANALYZE,
                     0,
                     20,
                     [step(VERIFY, 1, 19, "failure")],
                     "failure",
                 ),
             ],
-            (4, 2): [job("Analyze (central Core)", 0, 5, [step(VERIFY, 1, 4)])],
-            (5, 1): [job("Analyze (central Core)", 0, 30, [step(VERIFY, 1, 29)])],
+            (4, 2): [job(ANALYZE, 0, 5, [step(VERIFY, 1, 4)])],
+            (5, 1): [job(ANALYZE, 0, 30, [step(VERIFY, 1, 29)])],
         }
         self.result = report.summarize(REPOSITORY, self.runs, self.jobs)
 
@@ -131,7 +134,7 @@ class SummarizeTests(unittest.TestCase):
             [
                 {
                     "workflow": CORE,
-                    "job": "Analyze (central Core)",
+                    "job": ANALYZE,
                     "step": VERIFY,
                     "runs": 1,
                     "job_minutes": 22,

@@ -35,7 +35,7 @@ approval once acceptance conditions hold.
 | Evidence grain | One receipt per job, keyed by whole tree (`tools/receipt_reuse.py`). Failed runs refused at 4 gates. No per-phase/per-test digest; per-test outcomes not persisted. Scanner and CodeQL results never reused; sidecar and phase-durations artifacts are uploaded and read by nothing. |
 | Selection | PR-TEST-SCOPE (import-graph, per test file) is `on` in most repos but falls back to full on any non-Python file no test names. CI-CLASS: `shadow` in 2 repos, `off` elsewhere; only `docs` changes execution. |
 | Provisioning | `scanners`/`codeql` do full-history checkout before any decision; class computed 3×; Core tools fetched 6× per run; no pip/uv/npm/tool cache (apt only); xdist used only in Cursor-Governance. |
-| Aggregation | The three Core jobs have no `needs`; scanner/CodeQL verdicts never reach `Analyze (central Core)`, the one org-required context. |
+| Aggregation | The three Core jobs have no `needs`; scanner/CodeQL verdicts never reach the one org-required context (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`). |
 | Law | Org receipt catalog (`.github/semantics/receipt_catalog.yaml`, v3.61.0 admitted) already defines `reuse_basis`/`reuse_rule`: consumer re-derives the key, outcome must itself be passing, no chains, age ≤ `P7D`. Core's receipt is unregistered, has no `reuse_basis`, and no P7D check was found. Merge group never reuses (AGENTS.md §77). |
 | Owners | No sibling can run "unit X under key K" (Harness is barred from the required path). Assurance has the control registry (shadow only). Debt-intelligence lists Core as a *planned* producer. |
 
@@ -76,7 +76,7 @@ carries no `reuse_basis` (no chains). Anything unreadable → execute.
    reuse lookups, scanner/CodeQL applicability — computed once, consumed via `needs`.
 2. Execution jobs provision only if the plan leaves them work; cheap units (`check`) gate
    expensive ones; test units shard across runners only where the policy threshold says it pays.
-3. `analyze` keeps the name `Analyze (central Core)` and becomes the aggregator: every
+3. `analyze` keeps its required check name and becomes the aggregator: every
    applicable unit must hold executed-or-reused passing evidence; completeness
    (`tools/expected_tests.py`) counts reused units; scanners and CodeQL verdicts join it.
 Merge group: no reuse (law unchanged); gains only from sharding, caches and ordering.
