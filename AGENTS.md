@@ -3254,3 +3254,16 @@ fails closed and names its refusal in the decision.
 Details: `docs/receipt-reuse.md` § Qualification bounds.
 Tests: `tests/tools/test_receipt_reuse.py` (`ScopeTests`, `SourceAgeTests`,
 `PushTests`, `NightlyTests`).
+
+## 83. The whole suite runs nightly for a repository that says so; Cursor-Governance first (2026-12-20)
+
+Founder decisions of 2026-12-20 (CI-SELECTIVE-REUSE-01, D6 and the 48-hour
+waiver): `.l9/pr-test-scope.json` entries may carry `relaxed: on` (the shadow
+record's relaxed selection becomes the decision on a pull request) and
+`full_suite: nightly` (the merge group is scoped like a pull request; the
+whole suite runs in `nightly-full-suite.yml`). This amends the 2026-12-18
+amendment of section 77 for those repositories only. Cursor-Governance sets
+both. Both settings reach a consumer only after the Core action pins advance
+past them (section 16). Records: `docs/pr-test-scope.md` (amendment
+2026-12-20), `docs/pr-test-scope-docs-data.md`,
+`docs/campaigns/ci-selective-reuse-01/lanes/L1-SELECTION.md`.

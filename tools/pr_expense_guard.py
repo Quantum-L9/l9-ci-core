@@ -2918,9 +2918,10 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
             # `relaxed` (shadow | on) is the action's setting for the relaxed
             # selection (CI-SELECTIVE-REUSE L1). The budget keys on the mode
             # alone, so the judge only has to accept the key the action reads.
-            or not {"mode"} <= set(entry) <= {"mode", "relaxed"}
+            or not {"mode"} <= set(entry) <= {"mode", "relaxed", "full_suite"}
             or not _is_scope_mode(entry["mode"])
             or entry.get("relaxed", "shadow") not in ("shadow", "on")
+            or entry.get("full_suite", "merge_group") not in ("merge_group", "nightly")
         ):
             return None
         if repository and name.casefold() == repository.casefold():
@@ -3017,6 +3018,35 @@ _CORE_FULL_SUITE = "the whole suite Core runs in the merge queue (CI-TEST-SCOPE)
 PINNED_SCOPE_POLICY_ENV = "L9_PINNED_SCOPE_POLICY"
 
 
+def nightly_full_suite(repository: str, policy: Path | None = None) -> bool:
+    """Whether the policy moves the repository's whole suite to nightly
+    (``full_suite: nightly``, founder decision D6); ``False`` when unreadable."""
+
+    if scope_mode(repository, policy) is None:
+        return False
+    path = SCOPE_POLICY if policy is None else policy
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data["kill_switch"] or not repository:
+        return False
+    for name, entry in data["repositories"].items():
+        if name.casefold() == repository.casefold():
+            return entry["mode"] == "on" and entry.get("full_suite") == "nightly"
+    return False
+
+
+def _merge_group_scoped() -> bool:
+    """Both readings, this module's and the pinned action's, move the whole
+    suite to nightly. Either alone is not enough (F-690-3)."""
+
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    raw = os.environ.get(PINNED_SCOPE_POLICY_ENV, "").strip()
+    return (
+        bool(raw)
+        and nightly_full_suite(repository)
+        and nightly_full_suite(repository, Path(raw))
+    )
+
+
 def pinned_scope_mode(repository: str) -> str | None:
     """The repository's mode in the pinned action's policy; ``None`` unknown."""
 
@@ -3056,6 +3086,8 @@ def core_scopes_phase(root: Path, event: str) -> bool:
     final phase only there.
     """
 
+    if event in _CORE_FULL_SUITE_EVENTS:
+        return _core_owns_selection(root) and _merge_group_scoped()
     return event in _CORE_SCOPED_EVENTS and _core_owns_selection(root)
 
 
@@ -3069,7 +3101,11 @@ def core_runs_full_suite(root: Path, event: str) -> bool:
     tree the judge had passed on its pull request (F-690-4).
     """
 
-    return event in _CORE_FULL_SUITE_EVENTS and _core_owns_selection(root)
+    return (
+        event in _CORE_FULL_SUITE_EVENTS
+        and _core_owns_selection(root)
+        and not _merge_group_scoped()
+    )
 
 
 def _is_whole_pytest(hit: _Hit) -> bool:

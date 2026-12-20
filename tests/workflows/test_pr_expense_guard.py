@@ -3187,6 +3187,67 @@ class ScopedRepositoryBudgetTests(unittest.TestCase):
             with self.subTest(entry=entry):
                 self.assertIsNone(mode(entry))
 
+    def test_a_nightly_whole_suite_needs_both_readings(self) -> None:
+        # Founder decision D6: `full_suite: nightly` scopes the merge group.
+        # The judge treats the group as scoped, not as Core's whole suite, only
+        # when its own policy and the pinned action's both say so (F-690-3).
+        here = self.temp / "here.json"
+        pinned = self.temp / "pinned.json"
+
+        def write(path: Path, entry: dict) -> None:
+            path.write_text(
+                json.dumps(
+                    {
+                        "schema": "l9.pr-test-scope/v1",
+                        "kill_switch": False,
+                        "repositories": {self.REPOSITORY: entry},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        nightly = {"mode": "on", "full_suite": "nightly"}
+        self.assertTrue(
+            guard.nightly_full_suite(self.REPOSITORY, self._write(here, nightly))
+        )
+        for entry in ({"mode": "on"}, {"mode": "shadow", "full_suite": "nightly"}):
+            with self.subTest(entry=entry):
+                write(here, entry)
+                self.assertFalse(guard.nightly_full_suite(self.REPOSITORY, here))
+        write(here, {"mode": "on", "full_suite": "weekly"})
+        self.assertIsNone(guard.scope_mode(self.REPOSITORY, here))
+        self.assertFalse(guard.nightly_full_suite(self.REPOSITORY, here))
+
+        write(pinned, nightly)
+        for local, pin, expected in ((nightly, True, True), (nightly, False, False),
+                                     ({"mode": "on"}, True, False)):  # fmt: skip
+            with self.subTest(local=local, pin=pin):
+                write(here, local)
+                env = {"GITHUB_REPOSITORY": self.REPOSITORY}
+                if pin:
+                    env[guard.PINNED_SCOPE_POLICY_ENV] = str(pinned)
+                with (
+                    unittest.mock.patch.object(guard, "SCOPE_POLICY", here),
+                    unittest.mock.patch.dict(os.environ, env),
+                ):
+                    if not pin:
+                        os.environ.pop(guard.PINNED_SCOPE_POLICY_ENV, None)
+                    self.assertIs(expected, guard._merge_group_scoped())
+
+    @staticmethod
+    def _write(path: Path, entry: dict) -> Path:
+        path.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": False,
+                    "repositories": {ScopedRepositoryBudgetTests.REPOSITORY: entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
     def test_shipped_policy_reads_and_core_itself_is_shadow(self) -> None:
         # P0 C.4 (CICV-M68): Core is enrolled in shadow, never `on` before the
         # shadow-mismatch gate; shadow keeps the budget on every judged event.

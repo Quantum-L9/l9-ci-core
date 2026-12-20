@@ -1442,6 +1442,13 @@ def _read_scope_policy(path: Path) -> dict[str, object]:
 #: meaning of an entry without it, records what the relaxed selection would
 #: run; ``on`` runs it, and only for a repository whose ``mode`` is ``on``.
 TEST_SCOPE_RELAXED = frozenset({"shadow", "on"})
+#: The optional ``full_suite`` setting of an entry (founder decision D6,
+#: 2026-12-20, docs/pr-test-scope.md amendment): where the repository's whole
+#: suite runs. ``merge_group``, the meaning of an entry without it, keeps the
+#: CI-TEST-SCOPE rule that the merge queue runs everything. ``nightly`` scopes
+#: the merge group like a pull request; the nightly full suite is then where
+#: every test runs.
+TEST_SCOPE_FULL_SUITE = frozenset({"merge_group", "nightly"})
 
 
 def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str, str]]:
@@ -1453,7 +1460,7 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
     for repository, entry in repositories.items():
         if (
             not isinstance(entry, dict)
-            or not {"mode"} <= set(entry) <= {"mode", "relaxed"}
+            or not {"mode"} <= set(entry) <= {"mode", "relaxed", "full_suite"}
             or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
@@ -1461,7 +1468,16 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
         relaxed = entry.get("relaxed", "shadow")
         if not isinstance(relaxed, str) or relaxed not in TEST_SCOPE_RELAXED:
             raise ScopeUnavailable(f"{name}: {repository} relaxed must be shadow or on")
-        entries[str(repository)] = {"mode": str(entry["mode"]), "relaxed": relaxed}
+        full_suite = entry.get("full_suite", "merge_group")
+        if not isinstance(full_suite, str) or full_suite not in TEST_SCOPE_FULL_SUITE:
+            raise ScopeUnavailable(
+                f"{name}: {repository} full_suite must be merge_group or nightly"
+            )
+        entries[str(repository)] = {
+            "mode": str(entry["mode"]),
+            "relaxed": relaxed,
+            "full_suite": full_suite,
+        }
     return entries
 
 
@@ -1472,6 +1488,24 @@ def _scope_policy_modes(name: str, repositories: object) -> dict[str, str]:
         repository: entry["mode"]
         for repository, entry in _scope_policy_entries(name, repositories).items()
     }
+
+
+def merge_group_scoped(repository: str, path: Path | None = None) -> bool:
+    """Whether a merge group of ``repository`` is scoped like a pull request.
+
+    Only a listed repository with ``mode: on`` and ``full_suite: nightly``
+    (founder decision D6); the kill switch turns it off. An unreadable policy
+    raises :class:`ScopeUnavailable`, and the caller runs the whole suite.
+    """
+
+    path = TEST_SCOPE_POLICY if path is None else path
+    data = _read_scope_policy(path)
+    if data["kill_switch"] or not repository:
+        return False
+    for name, entry in _scope_policy_entries(path.name, data["repositories"]).items():
+        if name.casefold() == repository.casefold():
+            return entry["mode"] == "on" and entry["full_suite"] == "nightly"
+    return False
 
 
 def test_scope_relaxed(repository: str, path: Path | None = None) -> bool:
@@ -2045,10 +2079,14 @@ def plan_test_scope(
         if mode == "off":
             record["reason"] = "scope off for this repository"
             return "full", ""
-        if event in FULL_SUITE_EVENTS:
+        if event in FULL_SUITE_EVENTS and not merge_group_scoped(repository):
             record["reason"] = f"a {event} always runs the whole suite"
             _summary(f"pr-test-scope: full test phase ({record['reason']})")
             return "full", ""
+        if event in FULL_SUITE_EVENTS:
+            # D6: the whole suite runs nightly. The merge group is scoped to
+            # its own change on its merge commit; receipt reuse stays off.
+            record["whole_suite"] = "nightly"
         base = scope_base(event, environ, workspace)
         # The default call is unchanged; only a repository whose relaxed
         # selection is activated passes the flag.
