@@ -330,6 +330,194 @@ class ScopeDecisionTests(unittest.TestCase):
 @unittest.skipUnless(
     _pytest_version() >= (8, 2), "needs pytest >= 8.2 (@argsfile) on this runner"
 )
+class DocsDataShadowTests(unittest.TestCase):
+    """CI-SELECTIVE-REUSE L1: documentation data no test names.
+
+    The decision is still the whole suite. ``docs_data`` records what the scope
+    would have been, and names what may read the file when something can.
+    """
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "consumer"
+        self.root.mkdir()
+        self.repo = ScopeRepository(self.root)
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def _full(self, files: dict[str, str | None]) -> dict[str, object]:
+        decision = self.repo.change(files)
+        self.assertEqual("full", decision["mode"], decision["reason"])
+        self.assertIn("no test names the changed file", decision["reason"])
+        return decision
+
+    def test_unread_docs_data_stays_full_and_would_be_none(self) -> None:
+        decision = self._full(
+            {
+                "docs/campaigns/brief/index.json": "{}\n",
+                "docs/campaigns/brief/pack.zip": "PK\n",
+            }
+        )
+        record = decision["docs_data"]
+        self.assertEqual(
+            ["docs/campaigns/brief/index.json", "docs/campaigns/brief/pack.zip"],
+            record["paths"],
+        )
+        self.assertEqual({}, record["readers"])
+        self.assertEqual("none", record["would"])
+        self.assertEqual(0, record["would_select"])
+
+    def test_docs_data_beside_code_would_be_the_code_scope(self) -> None:
+        decision = self._full(
+            {
+                "docs/notes/table.csv": "a,b\n",
+                "pkg/other.py": "def other():\n    return 3\n\n",
+            }
+        )
+        record = decision["docs_data"]
+        self.assertEqual("scoped", record["would"])
+        # test_other imports it; the integration conftest does too.
+        self.assertEqual(2, record["would_select"])
+
+    def test_docs_data_beside_untested_code_would_be_full(self) -> None:
+        decision = self._full(
+            {"docs/notes/table.csv": "a,b\n", "pkg/lonely.py": "X = 1\n"}
+        )
+        self.assertEqual("full", decision["docs_data"]["would"])
+
+    def test_a_reader_module_selects_the_tests_that_reach_it(self) -> None:
+        self.repo.write(
+            {
+                "pkg/index.py": "ROOT = 'docs/campaigns'\n",
+                "tests/test_index.py": "from pkg.index import ROOT\n\n"
+                "def test_root():\n    assert ROOT\n",
+            }
+        )
+        self.repo.base = self.repo.commit("reader")
+        decision = self._full({"docs/campaigns/brief/index.json": "{}\n"})
+        record = decision["docs_data"]
+        self.assertEqual(
+            {"docs/campaigns/brief/index.json": ["pkg/index.py"]}, record["readers"]
+        )
+        self.assertEqual({}, record["runners"])
+        self.assertEqual([], record["unreached"])
+        self.assertEqual("scoped", record["would"])
+        self.assertEqual(1, record["would_select"])
+
+    def test_a_test_naming_the_directory_is_selected(self) -> None:
+        self.repo.write(
+            {
+                "tests/test_campaigns.py": "from pathlib import Path\n\n"
+                "def test_all():\n"
+                "    assert list(Path('docs/campaigns').rglob('*.json')) is not None\n"
+            }
+        )
+        self.repo.base = self.repo.commit("reader")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual("scoped", record["would"])
+        self.assertEqual(1, record["would_select"])
+
+    def test_a_reader_no_test_reaches_would_be_full(self) -> None:
+        self.repo.write({"tools/index.py": "ROOT = 'docs/campaigns'\n"})
+        self.repo.base = self.repo.commit("reader")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual("full", record["would"])
+        self.assertEqual(["docs/campaigns/brief/index.json"], record["unreached"])
+
+    def test_a_glob_over_docs_is_a_reader(self) -> None:
+        sources = (
+            "PATTERN = 'docs/**/*.json'\n",
+            "from pathlib import Path\nFILES = Path('docs').rglob('*.json')\n",
+        )
+        for index, source in enumerate(sources):
+            with self.subTest(source=source):
+                self.repo.write({"tools/walk.py": source})
+                self.repo.base = self.repo.commit("reader")
+                record = self._full(
+                    {"docs/campaigns/brief/index.json": f'{{"n": {index}}}\n'}
+                )["docs_data"]
+                self.assertEqual(
+                    ["tools/walk.py"],
+                    record["readers"]["docs/campaigns/brief/index.json"],
+                )
+                self.assertEqual("full", record["would"])
+
+    def test_a_literal_naming_another_file_there_is_not_a_reader(self) -> None:
+        self.repo.write({"tools/one.py": "P = 'docs/campaigns/brief/other.json'\n"})
+        self.repo.base = self.repo.commit("neighbour")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual({}, record["readers"])
+        self.assertEqual("none", record["would"])
+
+    def test_a_runner_file_reference_keeps_the_whole_suite(self) -> None:
+        for runner in ("ops/check.sh", ".github/workflows/docs.yml", "ops/make/x.mk"):
+            with self.subTest(runner=runner):
+                self.repo.write({runner: "biome check docs/campaigns/brief\n"})
+                self.repo.base = self.repo.commit("runner")
+                record = self._full(
+                    {"docs/campaigns/brief/index.json": f'"{runner}"\n'}
+                )["docs_data"]
+                self.assertIn(
+                    runner, record["runners"]["docs/campaigns/brief/index.json"]
+                )
+                self.assertEqual("full", record["would"])
+
+    def test_records_and_prose_that_mention_the_path_are_not_readers(self) -> None:
+        self.repo.write(
+            {
+                "docs/campaigns/README.md": "See docs/campaigns/brief/index.json\n",
+                "NOTES.md": "docs/campaigns/brief is where it lives\n",
+                "evidence/run.json": '{"dir": "docs/campaigns/brief"}\n',
+            }
+        )
+        self.repo.base = self.repo.commit("mentions")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual({}, record["readers"])
+        self.assertEqual({}, record["runners"])
+        self.assertEqual("none", record["would"])
+
+    def test_the_reference_globs_are_core_s(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "l9_pr_class_for_scope", ROOT / "tools" / "pr_class.py"
+        )
+        assert spec is not None
+        assert spec.loader is not None
+        pr_class = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = pr_class
+        self.addCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(pr_class)
+        self.assertEqual(pr_class.REFERENCE_GLOBS, scope.REFERENCE_GLOBS)
+
+    def test_an_unnamed_file_outside_docs_has_no_record(self) -> None:
+        decision = self._full(
+            {"docs/notes/table.csv": "a,b\n", "config/unread.yaml": "b: 3\n"}
+        )
+        self.assertIsNone(decision["docs_data"])
+        self.assertIn("config/unread.yaml", decision["reason"])
+
+    def test_python_and_test_directories_under_docs_are_not_candidates(self) -> None:
+        self.assertFalse(scope.is_docs_data_candidate("docs/tools/run.py"))
+        self.assertFalse(scope.is_docs_data_candidate("docs/tests/data/a.json"))
+        self.assertFalse(scope.is_docs_data_candidate("docs"))
+        self.assertFalse(scope.is_docs_data_candidate("config/a.json"))
+        self.assertTrue(scope.is_docs_data_candidate("docs/a.json"))
+
+    def test_too_many_unnamed_files_are_not_judged(self) -> None:
+        files = {
+            f"docs/bulk/item-{index}.json": "{}\n"
+            for index in range(scope.DOCS_DATA_MAX_PATHS + 1)
+        }
+        decision = self._full(files)
+        self.assertEqual("full", decision["docs_data"]["would"])
+        self.assertIn("more than", decision["docs_data"]["reason"])
+
+    def test_a_scoped_or_none_decision_has_no_record(self) -> None:
+        decision = self.repo.change({"docs/guide.md": "# Guide\n\nMore.\n"})
+        self.assertEqual("none", decision["mode"])
+        self.assertIsNone(decision["docs_data"])
+
+
 class ScopedPytestEndToEndTests(unittest.TestCase):
     """The argsfile, through PYTEST_ADDOPTS, scopes a real pytest run."""
 

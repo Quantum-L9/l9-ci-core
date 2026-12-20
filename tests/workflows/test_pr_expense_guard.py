@@ -400,6 +400,18 @@ class KnownBadCases(unittest.TestCase):
         decision = judge(self.root, changed_files=("engine/a.py",))
         self.assert_static(decision, "BOUNDED_FAST")
 
+    def test_an_assignment_below_the_rule_is_part_of_its_recipe(self) -> None:
+        # make expands a recipe when it runs it. Cursor-Governance appends to
+        # REPO_TEST_FAST_PATHS below the rule that runs them; the judge read
+        # the recipe without that path (CI-SELECTIVE-REUSE L1).
+        write(
+            self.root,
+            "Makefile",
+            "PATHS := tests/unit\ntest:\n\tpytest $(PATHS)\nPATHS += tests/late\n",
+        )
+        targets, _variables = guard._parse_make_tree(self.root / "Makefile")
+        self.assertEqual(["pytest tests/unit tests/late"], targets["test"].recipe)
+
     def test_an_unresolved_include_word_stays_unknown(self) -> None:
         write(self.root, "Makefile", "include $(NOT_SET)\ntest:\n\tpytest tests\n")
         decision = judge(self.root, changed_files=("engine/a.py",))
