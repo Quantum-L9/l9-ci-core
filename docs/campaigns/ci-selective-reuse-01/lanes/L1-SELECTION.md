@@ -6,7 +6,7 @@ Status: first increment built, in shadow. Nothing that runs has changed.
 
 | Change | Where | Effect |
 |---|---|---|
-| Docs data shadow record | `tools/pr_test_scope.py` (`docs_data_readers`, `decide`), `run-repository-verification/run.py` (`_record_docs_data`) | A `full` decision caused only by non-Python files under `docs/` that no test names now records the scope the change would have had. Rule and fields: `docs/pr-test-scope.md`, amendment 2026-12-20. |
+| Docs data shadow record | `tools/pr_test_scope.py` (`docs_data_readers`, `decide`), `run-repository-verification/run.py` (`_record_docs_data`) | A `full` decision caused only by non-Python files under `docs/` that no test names now records the scope the change would have had. Rule and fields: `docs/pr-test-scope-docs-data.md`. |
 | Make recipes expanded after the tree is read | `tools/pr_expense_guard.py` (`_parse_make_tree`) | The expense judge now sees a path appended below the rule that runs it. Cursor-Governance `REPO_TEST_FAST_PATHS += tests/ops/command_center` was run by make and unseen by the judge. |
 
 ## Finding that changed the design

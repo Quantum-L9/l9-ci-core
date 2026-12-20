@@ -445,7 +445,7 @@ def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
     through two literals, neither of which names a directory below it. The
     glob must carry the file's own suffix: a bare ``*`` beside the word
     ``docs`` is in too many files to mean anything, and is left to the
-    qualification of the shadow records (docs/pr-test-scope.md).
+    qualification of the shadow records (docs/pr-test-scope-docs-data.md).
     """
 
     name = PurePosixPath(path).name

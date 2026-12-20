@@ -1724,7 +1724,7 @@ def compute_test_scope(
 def _record_docs_data(decision: dict[str, object], record: dict[str, object]) -> None:
     """Copy the scope tool's documentation-data shadow record (record only).
 
-    CI-SELECTIVE-REUSE L1 (docs/pr-test-scope.md): a ``full`` decision caused
+    CI-SELECTIVE-REUSE L1 (docs/pr-test-scope-docs-data.md): a ``full`` decision caused
     only by non-Python files under ``docs/`` that no test names says what the
     scope would have been. Nothing here changes what runs.
     """
