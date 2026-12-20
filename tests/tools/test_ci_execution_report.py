@@ -171,6 +171,10 @@ class SummarizeTests(unittest.TestCase):
         self.assertNotIn("ddd", str(self.result["repeated_tests"]))
 
 
+SINCE = datetime(2026, 12, 6, tzinfo=UTC)
+UNTIL = datetime(2026, 12, 20, tzinfo=UTC)
+
+
 class CollectTests(unittest.TestCase):
     def test_runs_are_paged_and_jobs_read_per_attempt(self) -> None:
         calls: list[str] = []
@@ -180,32 +184,64 @@ class CollectTests(unittest.TestCase):
             calls.append(path)
             if "/attempts/" in path:
                 return {"jobs": [job("Analyze", 0, 1, [])]}
-            return {"workflow_runs": first if "&page=1" in path else [first[0]]}
+            batch = first if "&page=1" in path else [run(999, CORE, "last")]
+            return {"workflow_runs": batch, "total_count": report.PER_PAGE + 1}
 
-        since = datetime(2026, 12, 6, tzinfo=UTC)
-        result = report.collect(transport, REPOSITORY, since)
+        result = report.collect(transport, REPOSITORY, SINCE, UNTIL)
         self.assertEqual(report.PER_PAGE + 1, result["runs"])
         self.assertEqual(0, result["runs_with_unread_jobs"])
-        self.assertIn("created=%3E%3D2026-12-06T00:00:00Z", calls[0])
+        self.assertIn("created=2026-12-06T00:00:00Z..2026-12-20T00:00:00Z", calls[0])
         self.assertTrue(any("/runs/0/attempts/1/jobs" in path for path in calls))
+
+    def test_a_range_over_the_listing_limit_is_halved_not_cut_short(self) -> None:
+        spans: list[str] = []
+
+        def transport(path: str) -> Any:
+            span = path.split("created=")[1].split("&")[0]
+            if span not in spans:
+                spans.append(span)
+            whole = span == "2026-12-06T00:00:00Z..2026-12-20T00:00:00Z"
+            if whole:
+                return {"workflow_runs": [], "total_count": report.LISTING_LIMIT + 1}
+            early = span.startswith("2026-12-06")
+            return {
+                "workflow_runs": [run(1 if early else 2, CORE, "aaa")],
+                "total_count": 1,
+            }
+
+        runs = report.window_runs(transport, REPOSITORY, SINCE, UNTIL)
+        self.assertEqual([1, 2], sorted(item["id"] for item in runs))
+        self.assertEqual(
+            [
+                "2026-12-06T00:00:00Z..2026-12-20T00:00:00Z",
+                "2026-12-06T00:00:00Z..2026-12-13T00:00:00Z",
+                "2026-12-13T00:00:01Z..2026-12-20T00:00:00Z",
+            ],
+            spans,
+        )
 
     def test_unreadable_jobs_are_counted_not_guessed(self) -> None:
         def transport(path: str) -> Any:
             if "/attempts/" in path:
                 raise report.ReportError("boom")
-            return {"workflow_runs": [run(1, CORE, "aaa")]}
+            return {"workflow_runs": [run(1, CORE, "aaa")], "total_count": 1}
 
-        result = report.collect(
-            transport, REPOSITORY, datetime(2026, 12, 6, tzinfo=UTC)
-        )
+        result = report.collect(transport, REPOSITORY, SINCE, UNTIL)
         self.assertEqual(1, result["runs_with_unread_jobs"])
         self.assertEqual(0, result["job_minutes"])
 
     def test_a_listing_without_runs_is_an_error(self) -> None:
         with self.assertRaises(report.ReportError):
-            report.window_runs(
-                lambda _: {}, REPOSITORY, datetime(2026, 12, 6, tzinfo=UTC)
-            )
+            report.window_runs(lambda _: {}, REPOSITORY, SINCE, UNTIL)
+
+    def test_a_run_without_a_pull_request_is_keyed_by_its_branch(self) -> None:
+        runs = [
+            dict(run(1, CORE, "aaa", pull=None), head_branch="feature"),
+            dict(run(2, CORE, "bbb", pull=None), head_branch="feature"),
+        ]
+        result = report.summarize(REPOSITORY, runs, {})
+        self.assertEqual(1, result["revisions"]["pull_requests"])
+        self.assertEqual(2, result["revisions"]["max_heads"])
 
 
 class TestStepTests(unittest.TestCase):

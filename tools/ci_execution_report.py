@@ -50,7 +50,7 @@ from typing import Any
 SCHEMA = "l9.core-ci-execution-report/v1"
 API = "https://api.github.com"
 PER_PAGE = 100
-#: A window's runs are read at most this many pages deep (10,000 runs).
+#: A run's jobs are read at most this many pages deep.
 MAX_PAGES = 100
 #: A step that runs a repository's tests. Core's verification contract runs the
 #: consumer's make phases; a repository-local workflow names its own step.
@@ -127,27 +127,64 @@ def gh_transport() -> Transport:
     return get
 
 
-def window_runs(
-    transport: Transport, repository: str, since: datetime
-) -> list[dict[str, Any]]:
-    """Every completed run created at or after ``since``, newest first."""
+#: GitHub lists at most this many runs for one query, whatever the paging.
+LISTING_LIMIT = 1000
+_STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
-    created = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def _range_runs(
+    transport: Transport, repository: str, since: datetime, until: datetime
+) -> list[dict[str, Any]]:
+    """Every completed run created in ``[since, until]``.
+
+    A range holding more runs than GitHub lists is halved until each half
+    fits, so a busy window is read whole and never silently cut short.
+    """
+
+    span = f"{since.strftime(_STAMP)}..{until.strftime(_STAMP)}"
     runs: list[dict[str, Any]] = []
-    for page in range(1, MAX_PAGES + 1):
+    for page in range(1, LISTING_LIMIT // PER_PAGE + 1):
         document = transport(
             f"/repos/{repository}/actions/runs?status=completed"
-            f"&created=%3E%3D{created}&per_page={PER_PAGE}&page={page}"
+            f"&created={span}&per_page={PER_PAGE}&page={page}"
         )
         batch = document.get("workflow_runs") if isinstance(document, dict) else None
-        if not isinstance(batch, list):
-            raise ReportError(f"{repository}: the runs listing has no workflow_runs")
+        total = document.get("total_count") if isinstance(document, dict) else None
+        if not isinstance(batch, list) or not isinstance(total, int):
+            raise ReportError(f"{repository}: the runs listing is unreadable")
+        if total > LISTING_LIMIT:
+            if until - since <= timedelta(seconds=1):
+                raise ReportError(
+                    f"{repository}: more than {LISTING_LIMIT} runs in one second"
+                )
+            middle = since + (until - since) / 2
+            middle = middle.replace(microsecond=0)
+            return _range_runs(transport, repository, since, middle) + _range_runs(
+                transport, repository, middle + timedelta(seconds=1), until
+            )
         runs.extend(run for run in batch if isinstance(run, dict))
-        if len(batch) < PER_PAGE:
-            return runs
-    raise ReportError(
-        f"{repository}: more than {MAX_PAGES * PER_PAGE} runs in the window"
-    )
+        if len(runs) >= total or len(batch) < PER_PAGE:
+            break
+    return runs
+
+
+def window_runs(
+    transport: Transport,
+    repository: str,
+    since: datetime,
+    until: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Every completed run created from ``since`` on, each exactly once."""
+
+    end = until or datetime.now(UTC)
+    seen: dict[int, dict[str, Any]] = {}
+    for run in _range_runs(
+        transport, repository, since.replace(microsecond=0), end.replace(microsecond=0)
+    ):
+        run_id = run.get("id")
+        if isinstance(run_id, int):
+            seen.setdefault(run_id, run)
+    return list(seen.values())
 
 
 def run_jobs(
@@ -217,12 +254,20 @@ def _test_steps(jobs: Iterable[Mapping[str, Any]]) -> list[tuple[str, float]]:
     return found
 
 
-def _pull_number(run: Mapping[str, Any]) -> int | None:
+def _pull_key(run: Mapping[str, Any]) -> str | None:
+    """What identifies the run's pull request: its number, else its branch.
+
+    GitHub leaves ``pull_requests`` empty for many pull-request runs (a fork, a
+    closed pull request), and the head branch then stands for it.
+    """
+
     pulls = run.get("pull_requests")
     if isinstance(pulls, list) and pulls and isinstance(pulls[0], dict):
         number = pulls[0].get("number")
-        return number if isinstance(number, int) else None
-    return None
+        if isinstance(number, int):
+            return f"#{number}"
+    branch = run.get("head_branch")
+    return f"branch:{branch}" if isinstance(branch, str) and branch else None
 
 
 def summarize(
@@ -235,7 +280,7 @@ def summarize(
     workflows: dict[tuple[str, str], dict[str, Any]] = {}
     failed: Counter[tuple[str, str, str]] = Counter()
     failed_minutes: defaultdict[tuple[str, str, str], float] = defaultdict(float)
-    heads: defaultdict[int, set[str]] = defaultdict(set)
+    heads: defaultdict[str, set[str]] = defaultdict(set)
     tests_on_head: defaultdict[str, list[tuple[str, float]]] = defaultdict(list)
     reattempts = 0
     total_minutes = 0.0
@@ -265,9 +310,9 @@ def summarize(
             failed_minutes[key] += minutes
         head = run.get("head_sha")
         if event == "pull_request" and isinstance(head, str):
-            number = _pull_number(run)
-            if number is not None:
-                heads[number].add(head)
+            pull = _pull_key(run)
+            if pull is not None:
+                heads[pull].add(head)
             tests_on_head[head].extend(
                 (f"{name} / {label}", spent) for label, spent in _test_steps(jobs)
             )
@@ -337,8 +382,13 @@ def summarize(
     }
 
 
-def collect(transport: Transport, repository: str, since: datetime) -> dict[str, Any]:
-    runs = window_runs(transport, repository, since)
+def collect(
+    transport: Transport,
+    repository: str,
+    since: datetime,
+    until: datetime | None = None,
+) -> dict[str, Any]:
+    runs = window_runs(transport, repository, since, until)
     jobs_of: dict[tuple[int, int], list[dict[str, Any]]] = {}
     unread: list[int] = []
     for run in runs:
@@ -377,7 +427,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     now = datetime.now(UTC)
     since = now - timedelta(days=args.days)
     try:
-        repositories = [collect(transport, name, since) for name in args.repository]
+        repositories = [
+            collect(transport, name, since, now) for name in args.repository
+        ]
     except ReportError as error:
         print(f"ci-execution-report: {error}", file=sys.stderr)
         return 1
