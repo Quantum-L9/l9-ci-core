@@ -214,7 +214,30 @@ class Reporter:
             "exitstatus": _exitstatus(result),
             "items": sorted(set(items.values())),
             "rootdir": self.rootdir,
+            "outcomes": self.outcomes(items, outcomes.states),
         }
+
+    @staticmethod
+    def outcomes(items: dict[int, str], states: dict[int, str]) -> dict[str, list[str]]:
+        """The tests that did not pass, by outcome, as the pytest plugin
+        writes them (``l9_analyze_report`` ``_Recorder.outcomes``).
+
+        ``unreported`` is a test the runner was given and never started.
+        Every other item passed.
+        """
+
+        listed: dict[str, list[str]] = {
+            "failed": [],
+            "errored": [],
+            "skipped": [],
+            "unreported": sorted({items[key] for key in items if key not in states}),
+        }
+        for key, state in states.items():
+            if state != "passed":
+                listed[state].append(items[key])
+        for state in ("failed", "errored", "skipped"):
+            listed[state] = sorted(set(listed[state]))
+        return listed
 
     def write(self, record: dict[str, Any]) -> None:
         try:
