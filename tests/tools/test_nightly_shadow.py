@@ -787,6 +787,535 @@ class FullSuiteCommandLineTests(FullSuiteJoinCase):
             )
 
 
+PR_WORKFLOW = ROOT / ".github" / "workflows" / "pr-receipt-shadow.yml"
+CORE = "Quantum-L9/l9-ci-core"
+#: Genuine org-ci.yml pull_request runs of l9-ci-core and their receipt verdict.
+PR_RUNS = {
+    "50154782022": "incomplete",  # pull request 677: green job
+    "50399899413": "fail",  # pull request 690: measured failure
+    "50400291270": "incomplete",  # pull request 694: green job
+}
+PR_INCOMPLETE, PR_FAILED = "50400291270", "50399899413"
+#: What the released Assurance decides for an incomplete green run and for a
+#: measured failure (real-tool replay, docs/campaigns/connect-intelligence).
+EVIDENCE_ERROR = [{"controlId": "L9.CI.TESTS", "status": "indeterminate",
+                   "reasons": [{"code": "CONTROL_EVIDENCE_ERROR"}]}]  # fmt: skip
+POSITIVE_FAILURE = [{"controlId": "L9.CI.TESTS", "status": "fail",
+                     "reasons": [{"code": "CONTROL_POSITIVE_FAILURE"}]}]  # fmt: skip
+
+
+def pr_fixture(run_id: str) -> Path:
+    return FIXTURES / f"pr-receipt-{run_id}-1"
+
+
+class PullRequestReceiptCase(unittest.TestCase):
+    """CONNECT-INTELLIGENCE WP4. REHEARSAL: the receipts under
+    tests/fixtures/nightly-shadow/pr-receipt-<run>-1 are the genuine Analyze
+    receipts of three natural org-ci.yml pull_request runs of l9-ci-core
+    (digests and the runs' times in SOURCE.json). The SDK projector, Harness
+    and Assurance are replaced by runners that keep their documented contracts;
+    their real operation on these same receipts is recorded in
+    docs/campaigns/connect-intelligence/WP4-PR-RECEIPT-REPLAY.md."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="l9-shadow-pr-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def source(self, run_id: str) -> dict[str, Any]:
+        return json.loads((pr_fixture(run_id) / "SOURCE.json").read_text("utf-8"))
+
+    def receipts(self, run_id: str) -> Path:
+        target = self.tmp / f"receipts-{run_id}"
+        if not target.exists():
+            shutil.copytree(pr_fixture(run_id), target,
+                            ignore=shutil.ignore_patterns("SOURCE.json"))  # fmt: skip
+        return target
+
+    def receipt_path(self, run_id: str) -> Path:
+        [path] = self.receipts(run_id).glob("*/l9-core-analyze-receipt.json")
+        return path
+
+    def merge_revision(self, run_id: str) -> str:
+        return json.loads(self.receipt_path(run_id).read_text())["tested_revision"]
+
+    def rewrite(self, run_id: str, **fields: Any) -> None:
+        path = self.receipt_path(run_id)
+        receipt = json.loads(path.read_text())
+        receipt.update(fields)
+        path.write_text(json.dumps(receipt))
+
+    def evaluate(
+        self,
+        run_id: str,
+        tools: FakeTools,
+        revision: str | None = None,
+        read_run: str | None = None,
+        attempt: str = "1",
+        out: str = "out",
+    ) -> dict[str, Any]:
+        source = self.source(run_id)
+        receipts = shadow.receipts_by_subject(
+            self.receipts(run_id), read_run or run_id, attempt
+        )
+        projector = shadow.Projector("l9-ci", "c" * 64, read_run or run_id,
+                                     source["started_at"], source["completed_at"])  # fmt: skip
+        matrix = {"include": [{"repository": CORE, "slug": "l9-ci-core",
+                               "revision": revision or self.merge_revision(run_id)}]}  # fmt: skip
+        result = shadow.evaluate(matrix, Path("/nonexistent"), attempt, "assurance",
+                                 "harness", self.tmp / out, tools, source="pr-receipt",
+                                 receipts=receipts, projector=projector)  # fmt: skip
+        [record] = result["subjects"]
+        return record
+
+    def tools(self, controls: list[dict[str, Any]], **faults: Any) -> FakeTools:
+        return FakeTools(verdict="indeterminate", controls=controls, **faults)
+
+
+class PullRequestReceiptFixtureTests(PullRequestReceiptCase):
+    def test_the_receipts_are_the_ones_github_served(self) -> None:
+        for run_id, verdict in PR_RUNS.items():
+            with self.subTest(run=run_id):
+                source = self.source(run_id)
+                self.assertEqual(
+                    (int(run_id), 1), (source["run_id"], source["run_attempt"])
+                )
+                [(name, entry)] = source["artifacts"].items()
+                self.assertEqual(
+                    f"l9-core-analyze-receipt-{run_id}-1-org-semgrep", name
+                )
+                data = (
+                    pr_fixture(run_id) / name / "l9-core-analyze-receipt.json"
+                ).read_bytes()
+                self.assertEqual(entry["files"]["l9-core-analyze-receipt.json"],
+                                 "sha256:" + hashlib.sha256(data).hexdigest())  # fmt: skip
+                receipt = json.loads(data)
+                self.assertEqual(verdict, receipt["verdict"]["result"])
+                self.assertEqual(
+                    receipt["requested_revision"], receipt["tested_revision"]
+                )
+                # A pull request is tested at its merge commit, not its head.
+                self.assertNotEqual(source["run_head_sha"], receipt["tested_revision"])
+
+    def test_a_green_job_is_not_a_passing_receipt(self) -> None:
+        for run_id in ("50154782022", PR_INCOMPLETE):
+            source = self.source(run_id)
+            receipt = json.loads(self.receipt_path(run_id).read_text())
+            self.assertEqual("success", source["run_conclusion"])
+            self.assertEqual("incomplete", receipt["verdict"]["result"])
+            self.assertFalse(receipt["completeness"]["complete"])
+
+
+class PullRequestReceiptDecisionTests(PullRequestReceiptCase):
+    def test_an_incomplete_green_run_routes_to_qualification_coverage(self) -> None:
+        tools = self.tools(EVIDENCE_ERROR)
+        record = self.evaluate(PR_INCOMPLETE, tools)
+        self.assertEqual("inconclusive-evidence", record["category"])
+        self.assertIn("CONTROL_EVIDENCE_ERROR", record["detail"])
+        self.assertEqual("incomplete", record["comparison"]["receiptVerdict"])
+        self.assertEqual(shadow.ROUTING["inconclusive-evidence"], record["routing"])
+        self.assertIn("qualification coverage", record["routing"])
+
+    def test_a_measured_failure_routes_to_diagnosis(self) -> None:
+        record = self.evaluate(PR_FAILED, self.tools(POSITIVE_FAILURE))
+        self.assertEqual("agreement", record["category"])
+        self.assertEqual(shadow.ROUTING["agreement"]["fail"], record["routing"])
+        self.assertIn("diagnose", record["routing"])
+
+    def test_a_complete_passing_run_is_recognized(self) -> None:
+        self.rewrite(PR_INCOMPLETE, verdict={"result": "pass"})
+        record = self.evaluate(PR_INCOMPLETE, self.tools(decision_controls("pass")))
+        self.assertEqual("agreement", record["category"])
+        self.assertEqual(shadow.ROUTING["agreement"]["pass"], record["routing"])
+
+    def test_a_pass_over_a_receipt_that_is_not_pass_is_never_agreement(self) -> None:
+        record = self.evaluate(PR_INCOMPLETE, self.tools(decision_controls("pass")))
+        self.assertEqual("disagreement", record["category"])
+        self.assertEqual(shadow.ROUTING["disagreement"], record["routing"])
+
+    def test_a_leg_with_no_verdict_is_not_comparable(self) -> None:
+        # A cancelled leg's receipt records no verdict.
+        self.rewrite(PR_FAILED, verdict=None)
+        record = self.evaluate(PR_FAILED, self.tools(POSITIVE_FAILURE))
+        self.assertEqual("not-comparable", record["category"])
+        self.assertEqual(shadow.ROUTING["not-comparable"], record["routing"])
+
+    def test_a_status_that_is_neither_pass_nor_fail_decides_nothing(self) -> None:
+        # Unknown counts, a skipped phase and an empty selection are the SDK's
+        # and Assurance's to tell apart; here none of them is a pass.
+        for status in ("skipped", "not-applicable", "conditional", "error"):
+            with self.subTest(status=status):
+                record = self.evaluate(PR_INCOMPLETE,
+                                       self.tools(decision_controls(status)), out=status)  # fmt: skip
+                self.assertEqual("not-comparable", record["category"])
+                self.assertNotIn("demonstrated", record["routing"])
+
+    def test_every_category_has_a_routing_and_none_is_a_merge_signal(self) -> None:
+        self.assertEqual(set(shadow.CATEGORIES), set(shadow.ROUTING))
+        for category in shadow.CATEGORIES:
+            for verdict in ("pass", "fail", "incomplete", None):
+                text = shadow.routing({"category": category,
+                                       "comparison": {"receiptVerdict": verdict}})  # fmt: skip
+                self.assertTrue(text)
+                for forbidden in ("merge", "rerun", "ready"):
+                    self.assertNotIn(forbidden, text)
+        # Only an agreement on a passing receipt says the tests are demonstrated.
+        self.assertNotIn("demonstrated", shadow.routing(
+            {"category": "agreement", "comparison": {"receiptVerdict": "incomplete"}}))  # fmt: skip
+
+
+class PullRequestReceiptBindingTests(PullRequestReceiptCase):
+    def test_the_observation_carries_the_runs_own_times_and_subject(self) -> None:
+        tools = self.tools(EVIDENCE_ERROR)
+        record = self.evaluate(PR_INCOMPLETE, tools)
+        source = self.source(PR_INCOMPLETE)
+        [args] = [args for exe, args in tools.calls if exe == "l9-ci"]
+        value = dict(zip(args, list(args[1:]) + [""]))
+        self.assertEqual(("observation", "project-tests"), args[:2])
+        self.assertEqual("shadow", value["--mode"])
+        self.assertEqual(CORE, value["--repository"])
+        self.assertEqual(self.merge_revision(PR_INCOMPLETE), value["--revision"])
+        self.assertEqual(PR_INCOMPLETE, value["--run-id"])
+        self.assertEqual(source["started_at"], value["--started-at"])
+        self.assertEqual(source["completed_at"], value["--completed-at"])
+        self.assertEqual(source["completed_at"], record["evaluationTime"])
+        self.assertNotIn("--status", args)
+        [directory] = (self.tmp / "out" / "observations").iterdir()
+        self.assertEqual(
+            "l9-assurance-observations-shadow-prreceipt-l9-ci-core-1", directory.name
+        )
+
+    def test_replaying_the_same_receipt_is_byte_identical(self) -> None:
+        with unittest.mock.patch.object(
+            shadow, "utc_now", side_effect=AssertionError("the wall clock was read")
+        ):
+            self.evaluate(PR_INCOMPLETE, self.tools(EVIDENCE_ERROR), out="one")
+            self.evaluate(PR_INCOMPLETE, self.tools(EVIDENCE_ERROR), out="two")
+        self.assertEqual((self.tmp / "one" / "shadow.json").read_bytes(),
+                         (self.tmp / "two" / "shadow.json").read_bytes())  # fmt: skip
+
+    def test_the_branch_head_is_never_relabelled_as_the_tested_revision(self) -> None:
+        tools = self.tools(EVIDENCE_ERROR)
+        head = self.source(PR_INCOMPLETE)["run_head_sha"]
+        record = self.evaluate(PR_INCOMPLETE, tools, revision=head)
+        self.assertEqual("not-comparable", record["category"])
+        self.assertEqual("revision drift", record["comparison"]["reason"])
+        self.assertEqual(head, record["comparison"]["plannedRevision"])
+        self.assertEqual([{"requested": self.merge_revision(PR_INCOMPLETE),
+                           "tested": self.merge_revision(PR_INCOMPLETE)}],
+                         record["comparison"]["receiptRevisions"])  # fmt: skip
+        self.assertEqual([], tools.calls)
+        self.assertNotIn("demonstrated", record["routing"])
+
+    def test_a_receipt_edited_to_another_tested_revision_is_drift(self) -> None:
+        self.rewrite(PR_FAILED, tested_revision="f" * 40)
+        tools = self.tools(POSITIVE_FAILURE)
+        record = self.evaluate(PR_FAILED, tools,
+                               revision=json.loads(self.receipt_path(PR_FAILED).read_text())["requested_revision"])  # fmt: skip
+        self.assertEqual("not-comparable", record["category"])
+        self.assertEqual([], tools.calls)
+
+    def test_another_runs_or_attempts_receipt_is_no_evidence(self) -> None:
+        for name, kwargs in (
+            ("run", {"read_run": "50400291271"}),
+            ("attempt", {"attempt": "2"}),
+        ):
+            with self.subTest(other=name):
+                tools = self.tools(EVIDENCE_ERROR)
+                record = self.evaluate(PR_INCOMPLETE, tools, out=name, **kwargs)
+                self.assertEqual("missing-evidence", record["category"])
+                self.assertEqual(shadow.NO_RECEIPT, record["detail"])
+                self.assertEqual([], tools.calls)
+
+    def test_a_receipt_that_is_no_longer_a_receipt_is_no_evidence(self) -> None:
+        revision = self.merge_revision(PR_INCOMPLETE)
+        self.receipt_path(PR_INCOMPLETE).write_text(
+            '{"schema": "l9.core-analyze-receipt/v4"'
+        )
+        record = self.evaluate(
+            PR_INCOMPLETE, self.tools(EVIDENCE_ERROR), revision=revision
+        )
+        self.assertEqual("missing-evidence", record["category"])
+
+    def test_two_receipts_for_the_subject_are_neither_authoritative(self) -> None:
+        revision = self.merge_revision(PR_INCOMPLETE)
+        source = self.receipt_path(PR_INCOMPLETE).parent
+        shutil.copytree(source, source.with_name(source.name + "-again"))
+        tools = self.tools(EVIDENCE_ERROR)
+        record = self.evaluate(PR_INCOMPLETE, tools, revision=revision)
+        self.assertEqual(("missing-evidence", shadow.TWO_RECEIPTS),
+                         (record["category"], record["detail"]))  # fmt: skip
+        self.assertEqual([], tools.calls)
+
+    def test_a_receipt_the_sdk_refuses_is_refused_qualification(self) -> None:
+        # The SDK checks the receipt's schema and raw report digests; a
+        # tampered receipt exits 5 or 6.
+        for code in (5, 6):
+            with self.subTest(exit=code):
+                record = self.evaluate(PR_INCOMPLETE,
+                                       self.tools(EVIDENCE_ERROR, project=code), out=str(code))  # fmt: skip
+                self.assertEqual("invalid-evidence", record["category"])
+                self.assertEqual(shadow.ROUTING["invalid-evidence"], record["routing"])
+                self.assertFalse((self.tmp / str(code) / "observations").exists()
+                                 and any((self.tmp / str(code) / "observations").iterdir()))  # fmt: skip
+
+    def test_a_tool_failure_is_a_malfunction_not_a_statement(self) -> None:
+        for fault in ({"project": 1}, {"collect": 3}, {"replay": 1}, {"admit": 1},
+                      {"evaluate": 2}, {"nondeterministic": True}, {"unverified": True}):  # fmt: skip
+            with self.subTest(fault=fault):
+                record = self.evaluate(PR_FAILED, self.tools(POSITIVE_FAILURE, **fault),
+                                       out="-".join(fault))  # fmt: skip
+                self.assertEqual("malfunction", record["category"])
+                self.assertEqual(shadow.ROUTING["malfunction"], record["routing"])
+
+    def test_other_sources_carry_no_routing(self) -> None:
+        receipts = shadow.receipts_by_subject(FULL_RUN, FULL_RUN_ID, "1")
+        result = shadow.evaluate(json.loads(FULL_PLAN.read_text()), Path("/nonexistent"),
+                                 "1", "assurance", "harness", self.tmp / "full",
+                                 FakeTools(verdict="indeterminate", controls=decision_controls("pass")),
+                                 source="full-suite", receipts=receipts,
+                                 projector=shadow.Projector("l9-ci", "c" * 64, FULL_RUN_ID))  # fmt: skip
+        for record in result["subjects"]:
+            self.assertNotIn("routing", record)
+        self.assertNotIn("Routing", shadow.summary(result, "success"))
+
+
+class PullRequestReceiptCommandLineTests(PullRequestReceiptCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = unittest.mock.patch.dict("os.environ", {"RUNNER_TEMP": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        source = self.source(PR_INCOMPLETE)
+        self.bound = ["--source", "pr-receipt",
+                      "--receipts", str(self.receipts(PR_INCOMPLETE)),
+                      "--run-id", PR_INCOMPLETE, "--project-with", "/nonexistent/l9-ci",
+                      "--configuration-digest", "c" * 64, "--repository", CORE,
+                      "--revision", self.merge_revision(PR_INCOMPLETE),
+                      "--started-at", source["started_at"],
+                      "--completed-at", source["completed_at"]]  # fmt: skip
+
+    def main(self, *extra: str) -> int:
+        return shadow.main(["--attempt", "1", "--assurance", "/nonexistent/a",
+                            "--harness", "/nonexistent/h",
+                            "--output", str(self.tmp / "out"),
+                            "--summary", str(self.tmp / "summary.md"), *extra])  # fmt: skip
+
+    def test_it_needs_every_binding(self) -> None:
+        for index in range(2, len(self.bound), 2):
+            with self.subTest(missing=self.bound[index]):
+                self.assertEqual(
+                    2, self.main(*self.bound[:index], *self.bound[index + 2 :])
+                )
+
+    def test_it_refuses_a_plan_artifacts_and_unordered_or_local_times(self) -> None:
+        plan = self.tmp / "plan.json"
+        plan.write_text('{"include": []}')
+        self.assertEqual(2, self.main(*self.bound, "--plan", str(plan)))
+        self.assertEqual(2, self.main(*self.bound, "--artifacts", str(self.tmp)))
+        for name, bad in (("--started-at", "2026-12-18T23:59:59Z"),
+                          ("--completed-at", "2026-12-18T22:23:01+00:00"),
+                          ("--started-at", "yesterday"), ("--run-id", "0x1"),
+                          ("--revision", "aa960c44"), ("--repository", "l9-ci-core")):  # fmt: skip
+            with self.subTest(bad=(name, bad)):
+                args = list(self.bound)
+                args[args.index(name) + 1] = bad
+                self.assertEqual(2, self.main(*args))
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_the_other_sources_refuse_its_arguments(self) -> None:
+        plan = self.tmp / "plan.json"
+        plan.write_text('{"include": []}')
+        for index in range(len(self.bound) - 8, len(self.bound), 2):
+            with self.subTest(argument=self.bound[index]):
+                self.assertEqual(2, self.main("--plan", str(plan), "--artifacts",
+                                              str(self.tmp), *self.bound[index : index + 2]))  # fmt: skip
+        self.assertEqual(2, self.main("--artifacts", str(self.tmp)))  # no --plan
+
+    def test_the_summary_names_the_routing_and_a_malfunction_exits_3(self) -> None:
+        self.assertEqual(3, self.main(*self.bound))  # the projector cannot run
+        result = json.loads((self.tmp / "out" / "shadow.json").read_text())
+        self.assertEqual("pr-receipt", result["source"])
+        [record] = result["subjects"]
+        self.assertEqual(("quantum-l9-l9-ci-core", CORE, "malfunction"),
+                         (record["slug"], record["repository"], record["category"]))  # fmt: skip
+        text = (self.tmp / "summary.md").read_text()
+        self.assertIn("never the run's verdict", text)
+        self.assertIn("no rerun, merge signal or readiness override", text)
+        self.assertIn(shadow.ROUTING["malfunction"], text)
+
+
+class BindRunTests(unittest.TestCase):
+    """The run and revision a pull-request receipt is bound to, from GitHub's
+    record of run 50400291270 (pull request 694) and git's record of the merge
+    commit it tested."""
+
+    BASE = "27bea12404dfe01e0f2a15f86597dffde380510e"
+    HEAD = "aa960c4403ca5917506f36fecdbfb894d36ab28a"
+    MERGE = "e5157104031623a42cab1053212eb6e82aa0cdb1"
+
+    def run_record(self, **changes: Any) -> dict[str, Any]:
+        record = {"path": ".github/workflows/org-ci.yml", "status": "completed",
+                  "conclusion": "success", "event": "pull_request",
+                  "head_sha": self.HEAD, "run_attempt": 1,
+                  "run_started_at": "2026-12-18T22:18:54Z",
+                  "updated_at": "2026-12-18T22:23:01Z"}  # fmt: skip
+        record.update(changes)
+        return record
+
+    def test_a_pull_request_run_binds_its_merge_commit(self) -> None:
+        bound = shadow.bind_run(self.run_record(), self.MERGE,
+                                [self.MERGE, self.BASE, self.HEAD])  # fmt: skip
+        self.assertEqual({"attempt": "1", "started-at": "2026-12-18T22:18:54Z",
+                          "completed-at": "2026-12-18T22:23:01Z",
+                          "conclusion": "success", "revision": self.MERGE}, bound)  # fmt: skip
+        source = json.loads((pr_fixture(PR_INCOMPLETE) / "SOURCE.json").read_text())
+        self.assertEqual((source["started_at"], source["completed_at"], source["run_head_sha"]),
+                         (bound["started-at"], bound["completed-at"], self.HEAD))  # fmt: skip
+
+    def test_a_revision_the_run_did_not_test_is_refused(self) -> None:
+        for name, revision, parents in (
+            ("the branch head", self.HEAD, [self.HEAD, self.BASE]),
+            ("a merge of another head", self.MERGE, [self.MERGE, self.BASE, "f" * 40]),
+            ("parents of another commit", self.MERGE, [self.BASE, self.HEAD]),
+            ("an octopus", self.MERGE, [self.MERGE, self.BASE, self.HEAD, "f" * 40]),
+            ("a short sha", self.MERGE[:8], [self.MERGE[:8], self.BASE, self.HEAD]),
+            ("no parents", self.MERGE, []),
+        ):
+            record = self.run_record()
+            with self.subTest(name), self.assertRaises(shadow.InputError):
+                shadow.bind_run(record, revision, parents)
+
+    def test_a_merge_group_run_binds_its_own_head(self) -> None:
+        run = self.run_record(event="merge_group", head_sha=self.MERGE)
+        self.assertEqual(
+            self.MERGE,
+            shadow.bind_run(run, self.MERGE, [self.MERGE, self.BASE])["revision"],
+        )
+        with self.assertRaises(shadow.InputError):
+            shadow.bind_run(run, self.HEAD, [self.HEAD, self.BASE])
+
+    def test_a_run_that_is_not_a_completed_org_ci_run_is_refused(self) -> None:
+        for change in ({"path": ".github/workflows/self-ci.yml"}, {"status": "in_progress"},
+                       {"event": "push"}, {"event": "workflow_dispatch"}, {"run_attempt": None},
+                       {"run_started_at": None}, {"updated_at": "2026-12-18T22:00:00Z"},
+                       {"conclusion": "success\nrevision=x"}, {"head_sha": "aa960c44"}):  # fmt: skip
+            record = self.run_record(**change)
+            parents = [self.MERGE, self.BASE, self.HEAD]
+            with self.subTest(change=change), self.assertRaises(shadow.InputError):
+                shadow.bind_run(record, self.MERGE, parents)
+
+    def test_the_command_prints_step_outputs_or_exits_2(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="l9-bind-run-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "run.json").write_text(json.dumps(self.run_record()))
+        good = ["--run", str(tmp / "run.json"), "--revision", self.MERGE,
+                "--parents", f"{self.MERGE} {self.BASE} {self.HEAD}"]  # fmt: skip
+
+        def command(
+            args: list[str], temp: Path = tmp
+        ) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-I", str(TOOL), "bind-run", *args],
+                                  capture_output=True, text=True, check=False,
+                                  env={"RUNNER_TEMP": str(temp)})  # fmt: skip
+
+        done = command(good)
+        self.assertEqual(0, done.returncode, done.stdout)
+        self.assertIn("attempt=1\n", done.stdout)
+        self.assertIn(f"revision={self.MERGE}\n", done.stdout)
+        done = command(good[:-1] + [f"{self.HEAD} {self.BASE}"])
+        self.assertEqual(2, done.returncode)
+        self.assertNotIn("attempt=", done.stdout)
+        # The run file is read only from inside the runner's temporary directory.
+        elsewhere = Path(tempfile.mkdtemp(prefix="l9-bind-run-other-"))
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        done = command(good, temp=elsewhere)
+        self.assertEqual(2, done.returncode)
+        self.assertIn("lies outside", done.stdout)
+        self.assertNotIn("attempt=", done.stdout)
+        (tmp / "run.json").write_text("[]")
+        with unittest.mock.patch.dict("os.environ", {"RUNNER_TEMP": str(tmp)}):
+            self.assertEqual(2, shadow.main(["bind-run", *good]))
+
+
+class PullRequestReceiptWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text = PR_WORKFLOW.read_text(encoding="utf-8")
+        self.workflow = yaml.safe_load(self.text)
+        self.job = self.workflow["jobs"]["shadow"]
+
+    def step(self, needle: str) -> dict[str, Any]:
+        [found] = [
+            s
+            for s in self.job["steps"]
+            if needle in (s.get("name") or s.get("uses", ""))
+        ]
+        return found
+
+    def test_it_is_manual_advisory_and_read_only(self) -> None:
+        # PyYAML reads the key `on` as True.
+        self.assertEqual(["workflow_dispatch"], list(self.workflow[True]))
+        self.assertEqual(["shadow"], list(self.workflow["jobs"]))
+        self.assertEqual({"contents": "read"}, self.workflow["permissions"])
+        self.assertEqual(
+            {"contents": "read", "actions": "read"}, self.job["permissions"]
+        )
+        self.assertEqual("github.repository == 'Quantum-L9/l9-ci-core'", self.job["if"])
+        for forbidden in ("pull-requests:", "checks:", "statuses:", "issues:",
+                          "gh pr ", "gh run rerun", "pytest", "semgrep "):  # fmt: skip
+            self.assertNotIn(forbidden, self.text)
+
+    def test_no_other_workflow_calls_or_needs_it(self) -> None:
+        for path in sorted(PR_WORKFLOW.parent.glob("*.yml")):
+            if path != PR_WORKFLOW:
+                self.assertNotIn(
+                    PR_WORKFLOW.name, path.read_text(encoding="utf-8"), path.name
+                )
+
+    def test_inputs_reach_the_shell_only_through_the_environment(self) -> None:
+        for step in self.job["steps"]:
+            self.assertNotIn("${{ inputs.", step.get("run", ""), step.get("name"))
+        bind = self.step("Bind the run")
+        self.assertIn("nightly_shadow.py bind-run", bind["run"])
+        self.assertIn('git rev-list --parents -n 1 "${REVISION}"', bind["run"])
+
+    def test_the_tools_are_the_nightly_shadows_pins(self) -> None:
+        pins = self.step("Read the nightly shadow's tool pins")
+        self.assertIn("nightly_sink.read_shadow_pins()", pins["run"])
+        self.assertEqual("${{ steps.pins.outputs.assurance }}",
+                         self.step("released evaluator")["with"]["ref"])  # fmt: skip
+        self.assertEqual("${{ steps.pins.outputs.harness }}",
+                         self.step("Check out Harness")["with"]["ref"])  # fmt: skip
+        # No second copy of a pin for the converge engine to miss.
+        self.assertNotRegex(
+            self.text, r"(?m)^\s+L9_(ASSURANCE_RELEASE|HARNESS_PIN): [0-9a-f]{40}"
+        )
+        for step in self.job["steps"]:
+            if "uses" in step and not step["uses"].startswith("./"):
+                self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+        nightly = yaml.safe_load(FULL_SUITE_WORKFLOW.read_text(encoding="utf-8"))
+        [sdk] = [s for s in nightly["jobs"]["shadow"]["steps"] if s.get("id") == "sdk"]
+        self.assertEqual(sdk["with"], self.step("Provision the admitted SDK")["with"])
+
+    def test_it_reads_one_receipt_of_the_named_run(self) -> None:
+        download = self.step("Download that run")
+        self.assertEqual(
+            "l9-core-analyze-receipt-${{ steps.run.outputs.run-id }}-"
+            "${{ steps.run.outputs.attempt }}-${{ steps.run.outputs.matrix-id }}",
+            download["with"]["pattern"],
+        )
+        self.assertEqual("${{ steps.run.outputs.run-id }}", download["with"]["run-id"])
+        self.assertEqual("${{ github.token }}", download["with"]["github-token"])
+        evaluate = self.step("Evaluate in shadow")
+        self.assertIn("--source pr-receipt", evaluate["run"])
+        self.assertIn('--repository "${GITHUB_REPOSITORY}"', evaluate["run"])
+        self.assertEqual(
+            "${{ steps.run.outputs.revision }}", evaluate["env"]["REVISION"]
+        )
+
+
+FULL_SUITE_WORKFLOW = ROOT / ".github" / "workflows" / "nightly-full-suite.yml"
+
+
 def shadow_pins() -> tuple[str, str]:
     sys.path.insert(0, str(ROOT / "tools"))
     import nightly_sink

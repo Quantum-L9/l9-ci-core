@@ -84,6 +84,12 @@ EXPECTED_WORKFLOWS = {
     # reads shadow runs back and publishes one count issue. Never part of the
     # org-CI required workflow; it changes no class and no mode.
     "shadow-mismatch.yml",
+    # Pull-request receipt shadow (CONNECT-INTELLIGENCE WP4,
+    # docs/nightly-full-suite.md § Pull-request receipt):
+    # manual dispatch only; evaluates one earlier org-ci.yml run's Analyze
+    # receipt with the nightly shadow's tools. Advisory, never part of the
+    # org-CI required workflow, and it runs no repository phase.
+    "pr-receipt-shadow.yml",
     # CORE-SAFECHECKOUT consumer fixture: workflow_call only and never called.
     # It is the shape CodeQL actions/untrusted-checkout flagged in consumers,
     # checked out through trusted-checkout, so Core's own CodeQL actions scan
