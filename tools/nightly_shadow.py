@@ -541,6 +541,70 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _bound_receipt(
+    repository: str,
+    revision: str,
+    receipts: Mapping[tuple[str, str], Receipt | None],
+) -> Receipt | dict[str, Any]:
+    """The unique receipt for this planned subject, or a terminal outcome."""
+    key = (repository, revision)
+    if key not in receipts:
+        return _drift(repository, revision, receipts) or {
+            "status": "absent",
+            "detail": NO_RECEIPT,
+        }
+    receipt = receipts[key]
+    if receipt is None:
+        return {"status": "absent", "detail": TWO_RECEIPTS}
+    if receipt.tested != revision:
+        # Asked for the planned revision, tested another: it binds no
+        # planned subject (CICV-M34 A-c), whatever its verdict says.
+        return {
+            "status": "drift",
+            "plannedRevision": revision,
+            "receiptRevisions": [{"requested": receipt.requested,
+                                  "tested": receipt.tested}],
+        }  # fmt: skip
+    return receipt
+
+
+def _project_bound_receipt(
+    receipt: Receipt,
+    slug: str,
+    repository: str,
+    revision: str,
+    observations: Path,
+    attempt: str,
+    projector: Projector,
+    run: Runner,
+    now: Callable[[], str],
+    prefix: str,
+) -> dict[str, Any]:
+    """Project one bound receipt into ``observations`` and record the outcome."""
+    directory = observations / f"{prefix}{slug}-{attempt}"
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / TESTS_FILE
+    when = "" if projector.started_at and projector.completed_at else now()
+    done = run(projector.executable, ["observation", "project-tests",
+               "--input", str(receipt.path), "--repository", repository,
+               "--revision", revision,
+               "--configuration-digest", projector.configuration_digest,
+               "--run-id", projector.run_id, "--attempt", attempt,
+               "--started-at", projector.started_at or when,
+               "--completed-at", projector.completed_at or when, "--mode", "shadow",
+               "--output", str(target), "--format", "json"])  # fmt: skip
+    outcome: dict[str, Any] = {
+        "receipt": sha256(receipt.path.read_bytes()),
+        "exit": done.returncode,
+    }
+    if done.returncode == 0 and target.is_file():
+        outcome["status"] = "projected"
+        return outcome
+    shutil.rmtree(directory)
+    outcome["status"] = "refused" if done.returncode in SDK_REFUSED else "malfunction"
+    return outcome
+
+
 def project_receipts(
     subjects: Mapping[str, tuple[str, str]],
     receipts: Mapping[tuple[str, str], Receipt | None],
@@ -555,51 +619,22 @@ def project_receipts(
     observation artifact under ``observations``; the outcome per slug."""
     outcomes: dict[str, dict[str, Any]] = {}
     for slug, (repository, revision) in sorted(subjects.items()):
-        key = (repository, revision)
-        if key not in receipts:
-            outcomes[slug] = _drift(repository, revision, receipts) or {
-                "status": "absent",
-                "detail": NO_RECEIPT,
-            }
+        bound = _bound_receipt(repository, revision, receipts)
+        if isinstance(bound, dict):
+            outcomes[slug] = bound
             continue
-        receipt = receipts[key]
-        if receipt is None:
-            outcomes[slug] = {"status": "absent", "detail": TWO_RECEIPTS}
-            continue
-        if receipt.tested != revision:
-            # Asked for the planned revision, tested another: it binds no
-            # planned subject (CICV-M34 A-c), whatever its verdict says.
-            outcomes[slug] = {
-                "status": "drift",
-                "plannedRevision": revision,
-                "receiptRevisions": [{"requested": receipt.requested,
-                                      "tested": receipt.tested}],
-            }  # fmt: skip
-            continue
-        directory = observations / f"{prefix}{slug}-{attempt}"
-        directory.mkdir(parents=True, exist_ok=True)
-        target = directory / TESTS_FILE
-        when = "" if projector.started_at and projector.completed_at else now()
-        done = run(projector.executable, ["observation", "project-tests",
-                   "--input", str(receipt.path), "--repository", repository,
-                   "--revision", revision,
-                   "--configuration-digest", projector.configuration_digest,
-                   "--run-id", projector.run_id, "--attempt", attempt,
-                   "--started-at", projector.started_at or when,
-                   "--completed-at", projector.completed_at or when, "--mode", "shadow",
-                   "--output", str(target), "--format", "json"])  # fmt: skip
-        outcome: dict[str, Any] = {
-            "receipt": sha256(receipt.path.read_bytes()),
-            "exit": done.returncode,
-        }
-        if done.returncode == 0 and target.is_file():
-            outcome["status"] = "projected"
-        else:
-            shutil.rmtree(directory)
-            outcome["status"] = (
-                "refused" if done.returncode in SDK_REFUSED else "malfunction"
-            )
-        outcomes[slug] = outcome
+        outcomes[slug] = _project_bound_receipt(
+            bound,
+            slug,
+            repository,
+            revision,
+            observations,
+            attempt,
+            projector,
+            run,
+            now,
+            prefix,
+        )
     return outcomes
 
 
@@ -1018,10 +1053,7 @@ def _pr_receipt_inputs(
     return receipts, projector
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["bind-run"]:
-        return bind_run_main(argv[1:])
+def _shadow_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
         "--plan", default="", help="file holding needs.plan.outputs.matrix"
@@ -1058,66 +1090,96 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--completed-at", default="", help="the run's end (pull-request receipt only)"
     )
-    args = parser.parse_args(argv)
-    try:
-        receipts = projector = None
-        pr_only = (args.repository, args.revision, args.started_at, args.completed_at)
-        full_only = (
-            args.receipts,
-            args.run_id,
-            args.project_with,
-            args.configuration_digest,
+    return parser
+
+
+def _full_suite_inputs(
+    args: argparse.Namespace, full_only: Sequence[str]
+) -> tuple[dict[tuple[str, str], Receipt | None], Projector]:
+    if (
+        not all(full_only)
+        or args.artifacts
+        or not POSITIVE.fullmatch(args.run_id)
+        or not SHA256_HEX.fullmatch(args.configuration_digest)
+    ):
+        raise InputError(
+            "the full suite needs --receipts, a numeric --run-id, "
+            "--project-with and a sha256 --configuration-digest, "
+            "and reads no --artifacts"
         )
-        if args.source != PR_RECEIPT and any(pr_only):
-            raise InputError(
-                "--repository, --revision, --started-at and --completed-at are "
-                "read for, and only for, a pull-request receipt"
-            )
-        if args.source != PR_RECEIPT and not args.plan:
-            raise InputError("the sink and the full suite need --plan")
-        if args.source == PR_RECEIPT:
-            receipts, projector = _pr_receipt_inputs(args, full_only, pr_only)
-        elif args.source == "full-suite":
-            if (
-                not all(full_only)
-                or args.artifacts
-                or not POSITIVE.fullmatch(args.run_id)
-                or not SHA256_HEX.fullmatch(args.configuration_digest)
-            ):
-                raise InputError(
-                    "the full suite needs --receipts, a numeric --run-id, "
-                    "--project-with and a sha256 --configuration-digest, "
-                    "and reads no --artifacts"
-                )
-            receipts = receipts_by_subject(
-                Path(args.receipts), args.run_id, args.attempt
-            )
-            projector = Projector(
-                args.project_with, args.configuration_digest, args.run_id
-            )
-        elif any(full_only) or not args.artifacts:
-            raise InputError(
-                "the sink reads --artifacts and none of the full suite's arguments"
-            )
-        roots = input_roots()
-        if args.source == PR_RECEIPT:
-            # One subject, named by the caller; plan_subjects refuses anything
-            # but owner/name at a full SHA.
-            slug = re.sub(r"[^a-z0-9]+", "-", args.repository.lower()).strip("-")
-            text = json.dumps({"include": [{"repository": args.repository,
-                                            "revision": args.revision, "slug": slug}]})  # fmt: skip
-        else:
-            text = confined(args.plan, roots).read_text(encoding="utf-8").strip()
-        matrix = json.loads(text) if text else {"include": []}
-        if not isinstance(matrix, dict):
-            raise InputError("the plan matrix is not an object")
-        output = confined(args.output, roots)
-        summary_path = confined(args.summary, roots) if args.summary else None
-        if output.exists():
-            shutil.rmtree(output)
-        result = evaluate(matrix, Path(args.artifacts), args.attempt, args.assurance,
-                          args.harness, output, source=args.source,
-                          receipts=receipts, projector=projector)  # fmt: skip
+    receipts = receipts_by_subject(Path(args.receipts), args.run_id, args.attempt)
+    projector = Projector(args.project_with, args.configuration_digest, args.run_id)
+    return receipts, projector
+
+
+def _cli_source_binding(
+    args: argparse.Namespace,
+) -> tuple[
+    dict[tuple[str, str], Receipt | None] | None,
+    Projector | None,
+]:
+    """Receipts and projector for this source, or ``InputError``."""
+    pr_only = (args.repository, args.revision, args.started_at, args.completed_at)
+    full_only = (
+        args.receipts,
+        args.run_id,
+        args.project_with,
+        args.configuration_digest,
+    )
+    if args.source != PR_RECEIPT and any(pr_only):
+        raise InputError(
+            "--repository, --revision, --started-at and --completed-at are "
+            "read for, and only for, a pull-request receipt"
+        )
+    if args.source != PR_RECEIPT and not args.plan:
+        raise InputError("the sink and the full suite need --plan")
+    if args.source == PR_RECEIPT:
+        return _pr_receipt_inputs(args, full_only, pr_only)
+    if args.source == "full-suite":
+        return _full_suite_inputs(args, full_only)
+    if any(full_only) or not args.artifacts:
+        raise InputError(
+            "the sink reads --artifacts and none of the full suite's arguments"
+        )
+    return None, None
+
+
+def _cli_plan_text(args: argparse.Namespace, roots: Sequence[Path]) -> str:
+    if args.source == PR_RECEIPT:
+        # One subject, named by the caller; plan_subjects refuses anything
+        # but owner/name at a full SHA.
+        slug = re.sub(r"[^a-z0-9]+", "-", args.repository.lower()).strip("-")
+        return json.dumps({"include": [{"repository": args.repository,
+                                        "revision": args.revision, "slug": slug}]})  # fmt: skip
+    return confined(args.plan, roots).read_text(encoding="utf-8").strip()
+
+
+def _evaluate_cli(
+    args: argparse.Namespace,
+) -> tuple[dict[str, Any], Path | None]:
+    receipts, projector = _cli_source_binding(args)
+    roots = input_roots()
+    text = _cli_plan_text(args, roots)
+    matrix = json.loads(text) if text else {"include": []}
+    if not isinstance(matrix, dict):
+        raise InputError("the plan matrix is not an object")
+    output = confined(args.output, roots)
+    summary_path = confined(args.summary, roots) if args.summary else None
+    if output.exists():
+        shutil.rmtree(output)
+    result = evaluate(matrix, Path(args.artifacts), args.attempt, args.assurance,
+                      args.harness, output, source=args.source,
+                      receipts=receipts, projector=projector)  # fmt: skip
+    return result, summary_path
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["bind-run"]:
+        return bind_run_main(argv[1:])
+    args = _shadow_parser().parse_args(argv)
+    try:
+        result, summary_path = _evaluate_cli(args)
     except (OSError, ValueError, InputError) as error:
         print(f"::error title=Shadow evaluation::input unreadable: {error}")
         return 2
