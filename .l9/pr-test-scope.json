@@ -15,6 +15,9 @@
 		"Quantum-L9/l9-ci-core": {
 			"mode": "shadow"
 		},
+		"Quantum-L9/l9-ci-sdk": {
+			"mode": "shadow"
+		},
 		"Quantum-L9/l9-constellation-ingest": {
 			"mode": "off"
 		},
