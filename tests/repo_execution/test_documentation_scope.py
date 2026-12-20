@@ -218,6 +218,101 @@ class PreCommitExcludeTests(unittest.TestCase):
             self.assertIsNone(pattern.search(path), path)
 
 
+# One dogfood tree for DOCS-OUT (Quantum-L9/.github ADR-0021): a root docs/
+# holding malformed YAML, a header-less YAML file and a Python syntax error.
+# Every stamped code-quality surface must skip all of it, and the very same
+# files outside docs/ must still fail.
+MALFORMED_YAML = "---\nkey: [1,2\n"
+HEADERLESS_YAML = "key: value\n"
+DOGFOOD = {
+    "malformed.yaml": MALFORMED_YAML,
+    "headerless.yml": HEADERLESS_YAML,
+    "bad_syntax.py": BAD_SYNTAX,
+    "test_dogfood.py": FAILING_TEST,
+}
+
+
+@REQUIRES_REAL_TOOLCHAIN
+class DocsDogfoodTests(_Workspace):
+    def _tree(self, prefix: str) -> list[str]:
+        files = {f"{prefix}/{name}": text for name, text in DOGFOOD.items()}
+        self.write(files)
+        return sorted(files)
+
+    def test_every_stamped_surface_skips_the_documentation_tree(self) -> None:
+        paths = self._tree("docs/dogfood")
+        self.write({"src/ok.py": "value: int = 1\n", "tests/test_ok.py": PASSING_TEST})
+        ruff, mypy, pytest = _tool("ruff"), _tool("mypy"), _tool("pytest")
+        python = [p for p in paths if p.endswith(".py")]
+        for argv in (
+            [*ruff, "check", "."],
+            [*ruff, "format", "--check", "."],
+            [*ruff, "check", *python],
+            [*mypy, "."],
+            [*pytest, "-q", "-p", "no:cacheprovider", "."],
+        ):
+            with self.subTest(argv=argv):
+                result = self.run_tool(*argv)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        exclude = re.compile(yaml.safe_load(render_file(PRE_COMMIT_PATH))["exclude"])
+        for path in paths:
+            self.assertIsNotNone(exclude.search(path), path)
+
+    def test_the_same_files_outside_documentation_still_fail(self) -> None:
+        paths = self._tree("src/dogfood")
+        ruff, mypy, pytest = _tool("ruff"), _tool("mypy"), _tool("pytest")
+        for argv in (
+            [*ruff, "check", "."],
+            [*mypy, "."],
+            [*pytest, "-q", "-p", "no:cacheprovider", "."],
+        ):
+            with self.subTest(argv=argv):
+                result = self.run_tool(*argv)
+                self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn("src/dogfood", result.stdout + result.stderr)
+        exclude = re.compile(yaml.safe_load(render_file(PRE_COMMIT_PATH))["exclude"])
+        for path in paths:
+            self.assertIsNone(exclude.search(path), path)
+
+
+class YamllintReferencePresetTests(unittest.TestCase):
+    """The yamllint preset is a reference a repository may adopt. Core neither
+    locks nor runs yamllint (AGENTS.md section 26), so these tests hold what
+    the file says and what it would ignore; they do not run yamllint.
+    """
+
+    PRESET = ROOT / "presets" / "yaml" / ".yamllint.yml"
+
+    def setUp(self) -> None:
+        self.text = self.PRESET.read_text(encoding="utf-8")
+        self.config = yaml.safe_load(self.text)
+
+    def test_it_claims_no_core_ownership(self) -> None:
+        header = self.text.split("extends:", 1)[0]
+        self.assertNotIn("Core-owned", header)
+        self.assertNotIn("Do not edit", header)
+        self.assertIn("Core does not lock or run yamllint", header)
+        ownership = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertRegex(
+            ownership, r"\| actionlint, markdownlint, yamllint \| not locked \|"
+        )
+
+    def test_nothing_stamps_or_runs_it(self) -> None:
+        for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+            self.assertNotIn("yamllint", path.read_text(encoding="utf-8"), path.name)
+        for path in (ROOT / "tools" / "l9_repo").rglob("*.py"):
+            self.assertNotIn(".yamllint", path.read_text(encoding="utf-8"), path.name)
+
+    def test_only_the_root_documentation_tree_is_ignored(self) -> None:
+        ignored = self.config["ignore"].split()
+        self.assertIn(
+            "/docs/", ignored, "root-anchored: a nested docs/ is still linted"
+        )
+        self.assertNotIn("docs/", ignored)
+        self.assertEqual("default", self.config["extends"])
+        self.assertEqual("enable", self.config["rules"]["key-duplicates"])
+
+
 class EverySurfaceCarriesTheExclusionTests(unittest.TestCase):
     """Drift guard: no generic code-quality surface Core owns drops it."""
 
