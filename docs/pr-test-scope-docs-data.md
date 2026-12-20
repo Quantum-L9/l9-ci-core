@@ -86,6 +86,7 @@ Prose and records that mention a path do not read it.
 | `causes` | The re-judged reasons that applied |
 | `would` | `scoped`, `none` or `full` |
 | `would_select` | The number of test files, when not `full` |
+| `would_paths` | Those test files, when not `full` |
 | `reason` | Why it would still be `full` |
 | `paths` | The added and unnamed paths that were followed |
 | `readers` | For each such path, up to five of its Python readers |

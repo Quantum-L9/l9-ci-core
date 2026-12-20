@@ -1504,6 +1504,9 @@ def _shadow(
         record["would"] = decision["mode"]
         selected = decision["selected"]
         record["would_select"] = len(selected) if isinstance(selected, list) else 0
+        # The files themselves: what tools/scope_shadow_mismatch.py compares
+        # with the tests that failed in the whole suite this run still ran.
+        record["would_paths"] = selected if isinstance(selected, list) else []
     record["causes"] = relaxed.causes
     record["paths"] = relaxed.paths
     record["readers"] = relaxed.readers

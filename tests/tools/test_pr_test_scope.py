@@ -400,6 +400,7 @@ class ShadowRecordTests(unittest.TestCase):
         record = self.data()
         self.assertEqual({self.DATA: ["pkg/index.py"]}, record["readers"])
         self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
+        self.assertEqual(["tests/test_index.py"], record["would_paths"])
 
     def test_a_test_naming_the_directory_is_selected(self) -> None:
         self.given(
