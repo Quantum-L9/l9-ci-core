@@ -571,8 +571,9 @@ class ScopeTests(ReuseCase):
     def test_verify_source_holds_the_same_rule(self) -> None:
         key, _reason = reuse.current_key(self.env(), self.workspace)
         api = self.api(archive=self.scoped_archive(self.key(scope_base="d" * 40)))
+        run = self.run_entry()
         with self.assertRaisesRegex(reuse.ReuseRefused, "another scope base"):
-            reuse.verify_source(api, self.run_entry(), key, _validate_ok)
+            reuse.verify_source(api, run, key, _validate_ok)
 
     def test_the_key_beside_the_receipt_records_the_scope_base(self) -> None:
         out = self.temp / "l9-analyze-receipt"
