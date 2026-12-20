@@ -386,15 +386,44 @@ class DocsDataShadowTests(unittest.TestCase):
         )
         self.assertEqual("full", decision["docs_data"]["would"])
 
-    def test_a_python_literal_naming_the_directory_is_a_reader(self) -> None:
-        self.repo.write({"tools/index.py": "ROOT = 'docs/campaigns'\n"})
+    def test_a_reader_module_selects_the_tests_that_reach_it(self) -> None:
+        self.repo.write(
+            {
+                "pkg/index.py": "ROOT = 'docs/campaigns'\n",
+                "tests/test_index.py": "from pkg.index import ROOT\n\n"
+                "def test_root():\n    assert ROOT\n",
+            }
+        )
         self.repo.base = self.repo.commit("reader")
         decision = self._full({"docs/campaigns/brief/index.json": "{}\n"})
         record = decision["docs_data"]
-        self.assertEqual("full", record["would"])
         self.assertEqual(
-            {"docs/campaigns/brief/index.json": ["tools/index.py"]}, record["readers"]
+            {"docs/campaigns/brief/index.json": ["pkg/index.py"]}, record["readers"]
         )
+        self.assertEqual({}, record["runners"])
+        self.assertEqual([], record["unreached"])
+        self.assertEqual("scoped", record["would"])
+        self.assertEqual(1, record["would_select"])
+
+    def test_a_test_naming_the_directory_is_selected(self) -> None:
+        self.repo.write(
+            {
+                "tests/test_campaigns.py": "from pathlib import Path\n\n"
+                "def test_all():\n"
+                "    assert list(Path('docs/campaigns').rglob('*.json')) is not None\n"
+            }
+        )
+        self.repo.base = self.repo.commit("reader")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual("scoped", record["would"])
+        self.assertEqual(1, record["would_select"])
+
+    def test_a_reader_no_test_reaches_would_be_full(self) -> None:
+        self.repo.write({"tools/index.py": "ROOT = 'docs/campaigns'\n"})
+        self.repo.base = self.repo.commit("reader")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual("full", record["would"])
+        self.assertEqual(["docs/campaigns/brief/index.json"], record["unreached"])
 
     def test_a_glob_over_docs_is_a_reader(self) -> None:
         sources = (
@@ -405,32 +434,59 @@ class DocsDataShadowTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.repo.write({"tools/walk.py": source})
                 self.repo.base = self.repo.commit("reader")
-                decision = self._full(
+                record = self._full(
                     {"docs/campaigns/brief/index.json": f'{{"n": {index}}}\n'}
+                )["docs_data"]
+                self.assertEqual(
+                    ["tools/walk.py"],
+                    record["readers"]["docs/campaigns/brief/index.json"],
                 )
-                self.assertEqual("full", decision["docs_data"]["would"])
+                self.assertEqual("full", record["would"])
+
+    def test_a_literal_naming_another_file_there_is_not_a_reader(self) -> None:
+        self.repo.write({"tools/one.py": "P = 'docs/campaigns/brief/other.json'\n"})
+        self.repo.base = self.repo.commit("neighbour")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual({}, record["readers"])
+        self.assertEqual("none", record["would"])
+
+    def test_a_runner_file_reference_keeps_the_whole_suite(self) -> None:
+        for runner in ("ops/check.sh", ".github/workflows/docs.yml", "ops/make/x.mk"):
+            with self.subTest(runner=runner):
+                self.repo.write({runner: "biome check docs/campaigns/brief\n"})
+                self.repo.base = self.repo.commit("runner")
+                record = self._full(
+                    {"docs/campaigns/brief/index.json": f'"{runner}"\n'}
+                )["docs_data"]
                 self.assertIn(
-                    "tools/walk.py",
-                    decision["docs_data"]["readers"]["docs/campaigns/brief/index.json"],
+                    runner, record["runners"]["docs/campaigns/brief/index.json"]
                 )
+                self.assertEqual("full", record["would"])
 
-    def test_a_workflow_or_make_reference_is_a_reader(self) -> None:
-        self.repo.write({"ops/check.sh": "biome check docs/campaigns/brief\n"})
-        self.repo.base = self.repo.commit("reader")
-        decision = self._full({"docs/campaigns/brief/index.json": "{}\n"})
-        self.assertEqual(
-            {"docs/campaigns/brief/index.json": ["ops/check.sh"]},
-            decision["docs_data"]["readers"],
-        )
-
-    def test_other_docs_files_are_not_readers(self) -> None:
+    def test_records_and_prose_that_mention_the_path_are_not_readers(self) -> None:
         self.repo.write(
-            {"docs/campaigns/README.md": "See docs/campaigns/brief/index.json\n"}
+            {
+                "docs/campaigns/README.md": "See docs/campaigns/brief/index.json\n",
+                "NOTES.md": "docs/campaigns/brief is where it lives\n",
+                "evidence/run.json": '{"dir": "docs/campaigns/brief"}\n',
+            }
         )
-        self.repo.base = self.repo.commit("prose")
-        decision = self._full({"docs/campaigns/brief/index.json": "{}\n"})
-        self.assertEqual({}, decision["docs_data"]["readers"])
-        self.assertEqual("none", decision["docs_data"]["would"])
+        self.repo.base = self.repo.commit("mentions")
+        record = self._full({"docs/campaigns/brief/index.json": "{}\n"})["docs_data"]
+        self.assertEqual({}, record["readers"])
+        self.assertEqual({}, record["runners"])
+        self.assertEqual("none", record["would"])
+
+    def test_the_reference_globs_are_core_s(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "l9_pr_class_for_scope", ROOT / "tools" / "pr_class.py"
+        )
+        assert spec is not None and spec.loader is not None
+        pr_class = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = pr_class
+        self.addCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(pr_class)
+        self.assertEqual(pr_class.REFERENCE_GLOBS, scope.REFERENCE_GLOBS)
 
     def test_an_unnamed_file_outside_docs_has_no_record(self) -> None:
         decision = self._full(
