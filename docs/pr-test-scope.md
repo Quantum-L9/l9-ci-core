@@ -349,3 +349,17 @@ evidence that the whole suite fits inside it.
 Core action pins in `org-ci.yml` advance past it (AGENTS.md §16). The expense
 judge is read at `workflow_sha`, and its `on` reading already keys the budget
 (R-CL-007).
+
+## Amendment 2026-12-19: l9-ci-sdk is listed, in shadow (CI-SDK-SCOPE)
+
+`.l9/pr-test-scope.json` lists `Quantum-L9/l9-ci-sdk` with `mode: shadow`. The
+shadow set is now `l9-ci-core`, `l9-semantic-compiler-engine` and `l9-ci-sdk`
+(the 2026-12-18 amendment above names the first two). In shadow the SDK's
+pull-request test phase runs exactly as before, and the step summary says what
+`on` would have selected. Nothing is scoped for it. It moves to `on` only with
+recorded shadow evidence that no test is missed, as for Core.
+
+Reach: the entry is read by the `run-repository-verification` revision
+`org-ci.yml` pins, so it takes effect for the SDK only after a Core action pin
+advance past this change (AGENTS.md §16). Until then the pinned policy does not
+list the SDK and it takes that policy's default.
