@@ -902,7 +902,90 @@ class JudgeEvidenceBudgetTests(ScopedBudgetTests):
                 self.assertEqual([60], self._final_budgets())
 
 
+class RelaxedPolicyTests(ScopeWiringCase):
+    """CI-SELECTIVE-REUSE L1: the optional `relaxed` setting of an entry."""
+
+    def set_entry(self, entry: dict[str, object], *, kill: bool = False) -> None:
+        self.policy.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": kill,
+                    "default_mode": "on",
+                    "repositories": {REPOSITORY: entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_only_an_on_repository_set_to_on_is_relaxed(self) -> None:
+        cases = (
+            ({"mode": "on", "relaxed": "on"}, False, True),
+            ({"mode": "on", "relaxed": "shadow"}, False, False),
+            ({"mode": "on"}, False, False),
+            ({"mode": "shadow", "relaxed": "on"}, False, False),
+            ({"mode": "off", "relaxed": "on"}, False, False),
+            ({"mode": "on", "relaxed": "on"}, True, False),
+        )
+        for entry, kill, expected in cases:
+            with self.subTest(entry=entry, kill=kill):
+                self.set_entry(entry, kill=kill)
+                self.assertIs(expected, runner.test_scope_relaxed(REPOSITORY))
+        self.set_entry({"mode": "on", "relaxed": "on"})
+        self.assertFalse(runner.test_scope_relaxed("Quantum-L9/unlisted"))
+        self.assertFalse(runner.test_scope_relaxed(""))
+
+    def test_the_mode_reads_the_same_with_the_setting_present(self) -> None:
+        self.set_entry({"mode": "on", "relaxed": "on"})
+        self.assertEqual("on", runner.test_scope_mode(REPOSITORY))
+
+    def test_a_malformed_setting_is_an_unavailable_scope(self) -> None:
+        for entry in (
+            {"mode": "on", "relaxed": "yes"},
+            {"mode": "on", "relaxed": ["on"]},
+            {"mode": "on", "relaxed": "on", "extra": 1},
+        ):
+            with self.subTest(entry=entry):
+                self.set_entry(entry)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.test_scope_relaxed(REPOSITORY)
+                with self.assertRaises(runner.ScopeUnavailable):
+                    runner.test_scope_mode(REPOSITORY)
+
+    def test_the_tool_is_asked_for_the_relaxed_selection_only_when_on(self) -> None:
+        for entry, expected in (
+            ({"mode": "on", "relaxed": "on"}, True),
+            ({"mode": "on"}, False),
+            ({"mode": "shadow", "relaxed": "on"}, False),
+        ):
+            with self.subTest(entry=entry):
+                self.set_entry(entry)
+                self.tool_calls.clear()
+                self.run_v2()
+                self.assertEqual(expected, "--relaxed" in self.tool_calls[0])
+
+    def test_an_applied_relaxed_selection_is_recorded_and_runs_scoped(self) -> None:
+        self.set_entry({"mode": "on", "relaxed": "on"})
+        self.decision = dict(
+            self.scoped(),
+            relaxed=["make_paths"],
+            shadow={"causes": ["make_paths"], "would": "scoped", "would_select": 1},
+        )
+        self.run_v2()
+        self.assertIn("re-judged make_paths; would be scoped", self.summary_text())
+        self.assertIn("@", self.calls[-1][1] or "")
+
+
 class ShippedPolicyTests(unittest.TestCase):
+    def test_no_shipped_entry_activates_the_relaxed_selection(self) -> None:
+        # Activation is its own change, with the qualification it rests on
+        # (docs/campaigns/ci-selective-reuse-01/lanes/L1-SELECTION.md).
+        data = json.loads(POLICY.read_text(encoding="utf-8"))
+        for repository, entry in data["repositories"].items():
+            with self.subTest(repository=repository):
+                self.assertNotIn("relaxed", entry)
+                self.assertFalse(runner.test_scope_relaxed(repository, POLICY))
+
     def test_shipped_policy_is_valid_and_defaults_on(self) -> None:
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
         # 2026-12-12, P1-E (master M-ASN-CI-211): the semantic compiler engine

@@ -1437,22 +1437,59 @@ def _read_scope_policy(path: Path) -> dict[str, object]:
     return data
 
 
-def _scope_policy_modes(name: str, repositories: object) -> dict[str, str]:
-    """Each listed repository's mode; any malformed entry raises."""
+#: The optional ``relaxed`` setting of a repository in the scope policy
+#: (CI-SELECTIVE-REUSE L1, docs/pr-test-scope-docs-data.md). ``shadow``, the
+#: meaning of an entry without it, records what the relaxed selection would
+#: run; ``on`` runs it, and only for a repository whose ``mode`` is ``on``.
+TEST_SCOPE_RELAXED = frozenset({"shadow", "on"})
+
+
+def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str, str]]:
+    """Each listed repository's entry; any malformed entry raises."""
 
     if not isinstance(repositories, dict):
         raise ScopeUnavailable(f"{name} repositories must be an object")
-    modes: dict[str, str] = {}
+    entries: dict[str, dict[str, str]] = {}
     for repository, entry in repositories.items():
         if (
             not isinstance(entry, dict)
-            or set(entry) != {"mode"}
+            or not {"mode"} <= set(entry) <= {"mode", "relaxed"}
             or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
             raise ScopeUnavailable(f"{name}: {repository} needs exactly a valid mode")
-        modes[str(repository)] = str(entry["mode"])
-    return modes
+        relaxed = entry.get("relaxed", "shadow")
+        if not isinstance(relaxed, str) or relaxed not in TEST_SCOPE_RELAXED:
+            raise ScopeUnavailable(f"{name}: {repository} relaxed must be shadow or on")
+        entries[str(repository)] = {"mode": str(entry["mode"]), "relaxed": relaxed}
+    return entries
+
+
+def _scope_policy_modes(name: str, repositories: object) -> dict[str, str]:
+    """Each listed repository's mode; any malformed entry raises."""
+
+    return {
+        repository: entry["mode"]
+        for repository, entry in _scope_policy_entries(name, repositories).items()
+    }
+
+
+def test_scope_relaxed(repository: str, path: Path | None = None) -> bool:
+    """Whether the relaxed selection is activated for ``repository``.
+
+    Only a listed repository with ``mode: on`` and ``relaxed: on``; the
+    policy's default never activates it, and the kill switch turns it off with
+    everything else. An unreadable policy raises :class:`ScopeUnavailable`.
+    """
+
+    path = TEST_SCOPE_POLICY if path is None else path
+    data = _read_scope_policy(path)
+    if data["kill_switch"] or not repository:
+        return False
+    for name, entry in _scope_policy_entries(path.name, data["repositories"]).items():
+        if name.casefold() == repository.casefold():
+            return entry["mode"] == "on" and entry["relaxed"] == "on"
+    return False
 
 
 def pull_request_base(environ: MutableMapping[str, str]) -> str:
@@ -1658,7 +1695,7 @@ def judge_scope_on(environ: MutableMapping[str, str]) -> bool:
 
 
 def compute_test_scope(
-    workspace: Path, base: str, *, tree_diff: bool = False
+    workspace: Path, base: str, *, tree_diff: bool = False, relaxed: bool = False
 ) -> dict[str, object]:
     """Run ``tools/pr_test_scope.py`` against the checked-out revision.
 
@@ -1693,6 +1730,7 @@ def compute_test_scope(
                 "--output-dir",
                 scratch,
                 *(["--tree-diff"] if tree_diff else []),
+                *(["--relaxed"] if relaxed and not tree_diff else []),
             ],
             capture_output=True,
             text=True,
@@ -1734,6 +1772,10 @@ def _record_shadow(decision: dict[str, object], record: dict[str, object]) -> No
     if not isinstance(shadow, dict):
         return
     record["shadow"] = shadow
+    applied = decision.get("relaxed")
+    if isinstance(applied, list):
+        # The relaxed selection is this run's decision, not only a record.
+        record["relaxed"] = applied
     causes = shadow.get("causes")
     named = ", ".join(str(cause) for cause in causes) if causes else "none"
     _summary(
@@ -2007,7 +2049,11 @@ def plan_test_scope(
             record["reason"] = f"a {event} always runs the whole suite"
             _summary(f"pr-test-scope: full test phase ({record['reason']})")
             return "full", ""
-        decision = compute_test_scope(workspace, scope_base(event, environ, workspace))
+        decision = compute_test_scope(
+            workspace,
+            scope_base(event, environ, workspace),
+            relaxed=mode == "on" and test_scope_relaxed(repository),
+        )
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
         record["reason"] = f"scope unavailable: {error}"

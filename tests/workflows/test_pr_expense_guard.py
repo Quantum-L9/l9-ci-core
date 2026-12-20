@@ -3157,6 +3157,36 @@ class ScopedRepositoryBudgetTests(unittest.TestCase):
                     _github_shape(root, 60)
                     self.assertEqual(expected, judge(root, event=event).status)
 
+    def test_the_relaxed_setting_is_read_past_and_never_changes_the_mode(self) -> None:
+        # CI-SELECTIVE-REUSE L1: the action reads an entry's optional
+        # `relaxed`. The judge keys the budget on the mode alone, and must
+        # not refuse a policy the action accepts.
+        policy = self.temp / "relaxed-policy.json"
+
+        def mode(entry: object) -> str | None:
+            policy.write_text(
+                json.dumps(
+                    {
+                        "schema": "l9.pr-test-scope/v1",
+                        "kill_switch": False,
+                        "repositories": {self.REPOSITORY: entry},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return guard.scope_mode(self.REPOSITORY, policy)
+
+        self.assertEqual("on", mode({"mode": "on", "relaxed": "on"}))
+        self.assertEqual("shadow", mode({"mode": "shadow", "relaxed": "shadow"}))
+        for entry in (
+            {"mode": "on", "relaxed": "yes"},
+            {"mode": "on", "relaxed": ["on"]},
+            {"mode": "on", "relaxed": "on", "extra": 1},
+            {"relaxed": "on"},
+        ):
+            with self.subTest(entry=entry):
+                self.assertIsNone(mode(entry))
+
     def test_shipped_policy_reads_and_core_itself_is_shadow(self) -> None:
         # P0 C.4 (CICV-M68): Core is enrolled in shadow, never `on` before the
         # shadow-mismatch gate; shadow keeps the budget on every judged event.

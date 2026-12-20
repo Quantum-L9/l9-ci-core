@@ -92,6 +92,22 @@ Prose and records that mention a path do not read it.
 | `readers` | For each such path, up to five of its Python readers |
 | `listed` | The number of tests the Make files list |
 
+## Activation
+
+An entry of `.l9/pr-test-scope.json` may carry `relaxed`: `shadow` (what an
+entry without it means) or `on`. With `relaxed: on`, and only for a repository
+whose `mode` is `on`, `run-repository-verification` asks the tool for the
+relaxed selection (`--relaxed`) and runs it: the decision is then `scoped` or
+`none`, marked `relaxed` with the reasons it re-judged, and the scope record
+carries `relaxed` beside `shadow`. A change the record keeps at `full` runs the
+whole suite as before. The policy's default never activates it, the kill
+switch turns it off with everything else, and RECEIPT-REUSE R2's delta stays
+strict. The expense judge reads past the key: its budget keys on the mode.
+
+No shipped entry sets it (`ShippedPolicyTests`). Setting one is a separate
+change that rests on the qualification below, and reaches a consumer only
+after the Core action pins advance past the readers that accept the key.
+
 ## Why shadow
 
 Reader detection is static. It is qualified against real runs before it may

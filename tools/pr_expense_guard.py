@@ -2915,8 +2915,12 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
     for name, entry in data["repositories"].items():
         if (
             not isinstance(entry, dict)
-            or set(entry) != {"mode"}
+            # `relaxed` (shadow | on) is the action's setting for the relaxed
+            # selection (CI-SELECTIVE-REUSE L1). The budget keys on the mode
+            # alone, so the judge only has to accept the key the action reads.
+            or not {"mode"} <= set(entry) <= {"mode", "relaxed"}
             or not _is_scope_mode(entry["mode"])
+            or entry.get("relaxed", "shadow") not in ("shadow", "on")
         ):
             return None
         if repository and name.casefold() == repository.casefold():

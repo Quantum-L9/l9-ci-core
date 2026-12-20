@@ -725,6 +725,75 @@ class ShadowRecordTests(unittest.TestCase):
         self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
 
 
+class RelaxedDecisionTests(unittest.TestCase):
+    """The relaxed selection as the decision: only when Core asks for it."""
+
+    MAKE = "PATHS := \\\n\ttests/test_helper.py \\\n\ttests/test_other.py\n"
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "consumer"
+        self.root.mkdir()
+        self.repo = ScopeRepository(self.root)
+        self.repo.write({"Repo.mk": self.MAKE})
+        self.repo.base = self.repo.commit("given")
+        self.out = self.root.parent / "out"
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def change(self, files: dict[str, str | None], *, relaxed: bool):
+        self.repo.write(files)
+        head = self.repo.commit("change")
+        return scope.run(self.root, self.repo.base, head, self.out, relaxed=relaxed)
+
+    def test_a_listed_test_is_the_decision_when_relaxed(self) -> None:
+        files = {"Repo.mk": self.MAKE + "PATHS += tests/test_leaf.py\n"}
+        decision = self.change(files, relaxed=True)
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(["tests/test_leaf.py"], decision["selected"])
+        self.assertEqual(["make_paths"], decision["relaxed"])
+        self.assertIn("relaxed (a change to Repo.mk", decision["reason"])
+        self.assertTrue(Path(decision["argsfile"]).is_file())
+        self.assertEqual("scoped", decision["shadow"]["would"])
+
+    def test_the_same_change_is_the_whole_suite_when_not_relaxed(self) -> None:
+        files = {"Repo.mk": self.MAKE + "PATHS += tests/test_leaf.py\n"}
+        decision = self.change(files, relaxed=False)
+        self.assertEqual("full", decision["mode"])
+        self.assertIsNone(decision["relaxed"])
+        self.assertEqual("scoped", decision["shadow"]["would"])
+
+    def test_relaxed_never_narrows_what_the_record_keeps_whole(self) -> None:
+        for files in (
+            {"Repo.mk": self.MAKE + "lint:\n\truff check .\n"},
+            {"uv.lock": "# lock\n"},
+            {"tests/conftest.py": "import os\n"},
+            {".github/workflows/ci.yml": "on: push\n"},
+        ):
+            with self.subTest(files=sorted(files)):
+                decision = self.change(files, relaxed=True)
+                self.assertEqual("full", decision["mode"], decision["reason"])
+                self.assertIsNone(decision["relaxed"])
+
+    def test_relaxed_changes_nothing_the_strict_selection_decides(self) -> None:
+        decision = self.change(
+            {"pkg/core.py": "def value():\n    return 2\n"}, relaxed=True
+        )
+        self.assertEqual("scoped", decision["mode"])
+        self.assertIsNone(decision["relaxed"])
+        self.assertIsNone(decision["shadow"])
+
+    def test_the_flag_reaches_the_tool_from_the_command_line(self) -> None:
+        self.repo.write({"Repo.mk": self.MAKE + "PATHS += tests/test_leaf.py\n"})
+        head = self.repo.commit("change")
+        argv = ["--workspace", str(self.root), "--base", self.repo.base, "--head", head]
+        argv += ["--output-dir", str(self.out), "--relaxed"]
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as printed:
+            self.assertEqual(0, scope.main(argv))
+        self.assertEqual("scoped", json.loads(printed.getvalue())["mode"])
+
+
 class ScopedPytestEndToEndTests(unittest.TestCase):
     """The argsfile, through PYTEST_ADDOPTS, scopes a real pytest run."""
 

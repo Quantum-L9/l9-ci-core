@@ -114,20 +114,30 @@ On 9 heads only the repository's own `test-fast` failed.
 Consequence for L6: the duplicate is retired only for pull requests into the
 default branch, and the unexplained head is resolved first.
 
-## Activation (not done here)
+## Activation
 
-1. Advance the Core action pins past this change (AGENTS.md section 16).
-2. Collect records over the qualification window. A record is a mismatch when
-   its run's whole suite failed a test the would-be selection left out and that
-   test passes at the base. The per-test outcomes of #701 make that readable
-   from the receipt artifact.
-3. With zero mismatches, add the per-repository mode reader-first (both policy
-   readers reject an unknown key today: `run-repository-verification/run.py`
-   `_scope_policy_modes` and `tools/pr_expense_guard.py` `scope_mode`), then
-   set Cursor-Governance on.
+Built, inert:
+
+- `tools/scope_shadow_mismatch.py` reads each run's `shadow` record and its own
+  per-test outcomes from the Analyze receipt artifact, and gives the run a
+  verdict: `candidate` (a failed test file outside the would-be selection),
+  `clean`, `unknown` or `not_applicable`. Run on 30 live Cursor-Governance
+  receipts on 2026-12-20 it read all 30 and found none applicable yet: the
+  unified record reaches consumers with the pin advance of #704.
+- The optional `relaxed: on` of a policy entry, read by both policy readers
+  (`run.py` `_scope_policy_entries`, `pr_expense_guard.py` `scope_mode`), and
+  `pr_test_scope.py --relaxed`, which makes the relaxed selection the decision.
+  No shipped entry sets it.
+
+Still to do, in order:
+
+1. Pin advance past the readers above (AGENTS.md section 16).
+2. A clean window of `scope_shadow_mismatch` verdicts on real runs: zero
+   candidates that pass at the base, and no unknowns left unexplained.
+3. Set Cursor-Governance `relaxed: on` in `.l9/pr-test-scope.json`, with the
+   record of that window beside it.
 
 ## Not built yet in this lane
 
-- The mismatch counter that reads the records (step 2).
+- A schedule and rolling issue for the counter, like `shadow-mismatch.yml`.
 - Scope for Core's own unittest suite to leave `shadow`.
-- The per-repository mode (step 3).
