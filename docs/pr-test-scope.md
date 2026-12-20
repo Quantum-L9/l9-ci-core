@@ -349,3 +349,36 @@ evidence that the whole suite fits inside it.
 Core action pins in `org-ci.yml` advance past it (AGENTS.md §16). The expense
 judge is read at `workflow_sha`, and its `on` reading already keys the budget
 (R-CL-007).
+
+## Amendment 2026-12-20: documentation data is recorded in shadow (CI-SELECTIVE-REUSE L1)
+
+**Observed.** Cursor-Governance #2241 changed 23 files under `docs/`, among them
+a JSON index and a ZIP archive. No test names either, so the rule above ("a
+changed non-Python file no test names") decided `full`, and the whole suite ran
+for a change with no executable content.
+
+**What changed.** Nothing that runs. When the only unnamed files of a change
+are non-Python files under `docs/`, outside any `tests`/`test` directory, the
+decision is still `full` with the same reason, and now carries `docs_data`:
+
+- `paths`: the unnamed files;
+- `readers`: for each file, up to five tracked files outside `docs/` that may
+  read it. A Python file is a reader when a string literal names the file, its
+  basename as a path component, one of its directories below `docs`, or a glob
+  over `docs` that matches it, or when the file holds both the literal `docs`
+  and a glob for the file's name (`Path("docs").rglob("*.json")`). Any other
+  tracked file is a reader when its text names the file or one of those
+  directories. A Python file `ast` cannot parse, and a file too large or
+  unreadable to search, is a reader;
+- `would`: `full` when any file has a reader, when a changed Python file reaches
+  no test, or when more than 50 files are unnamed; otherwise the scope the rest
+  of the change selects (`scoped` or `none`), with `would_select`.
+
+`run-repository-verification` copies the record into `test-scope.json` (uploaded
+with the Analyze receipt) and prints one summary line. A scanner that judges
+the file (Biome, gitleaks) is not a test and is unaffected either way.
+
+**Why shadow.** The rule exists because data under `docs/` is read by tools
+(DOC-CLASS, Cursor-Governance run 48206228780). Reader detection here is
+static, so it is qualified against real runs before it may narrow anything:
+activation is a later change, per repository, judged on these records.
