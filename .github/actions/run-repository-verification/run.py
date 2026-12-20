@@ -2049,11 +2049,13 @@ def plan_test_scope(
             record["reason"] = f"a {event} always runs the whole suite"
             _summary(f"pr-test-scope: full test phase ({record['reason']})")
             return "full", ""
-        decision = compute_test_scope(
-            workspace,
-            scope_base(event, environ, workspace),
-            relaxed=mode == "on" and test_scope_relaxed(repository),
-        )
+        base = scope_base(event, environ, workspace)
+        # The default call is unchanged; only a repository whose relaxed
+        # selection is activated passes the flag.
+        if mode == "on" and test_scope_relaxed(repository):
+            decision = compute_test_scope(workspace, base, relaxed=True)
+        else:
+            decision = compute_test_scope(workspace, base)
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
         record["reason"] = f"scope unavailable: {error}"
