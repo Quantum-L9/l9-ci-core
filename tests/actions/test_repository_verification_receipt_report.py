@@ -610,7 +610,7 @@ class RealPytestTests(ReportedPhaseCase):
             ),
         )
         for key in ("failed", "errored", "skipped"):
-            self.assertTrue(set(outcomes[key]) <= set(line["items"]), key)
+            self.assertLessEqual(set(outcomes[key]), set(line["items"]), key)
 
 
 if __name__ == "__main__":

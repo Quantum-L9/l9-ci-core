@@ -481,7 +481,8 @@ class DocsDataShadowTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location(
             "l9_pr_class_for_scope", ROOT / "tools" / "pr_class.py"
         )
-        assert spec is not None and spec.loader is not None
+        assert spec is not None
+        assert spec.loader is not None
         pr_class = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = pr_class
         self.addCleanup(sys.modules.pop, spec.name, None)

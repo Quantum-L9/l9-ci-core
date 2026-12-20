@@ -26,7 +26,7 @@ avoidable. Nothing is written to GitHub.
 
     L9_REPORT_READ_TOKEN=<actions: read> \\
         python3 tools/ci_execution_report.py --repository Quantum-L9/Cursor-Governance \\
-            [--days 14] [--output report.json]
+            [--days 14] > report.json
 
 ``--gh`` reads through the ``gh api`` command instead of a token.
 """
@@ -132,6 +132,33 @@ LISTING_LIMIT = 1000
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
+def _listing_page(
+    transport: Transport, repository: str, span: str, page: int
+) -> tuple[list[Any], int]:
+    """One page of a range's completed runs, and the range's total."""
+
+    document = transport(
+        f"/repos/{repository}/actions/runs?status=completed"
+        f"&created={span}&per_page={PER_PAGE}&page={page}"
+    )
+    batch = document.get("workflow_runs") if isinstance(document, dict) else None
+    total = document.get("total_count") if isinstance(document, dict) else None
+    if not isinstance(batch, list) or not isinstance(total, int):
+        raise ReportError(f"{repository}: the runs listing is unreadable")
+    return batch, total
+
+
+def _halved_runs(
+    transport: Transport, repository: str, since: datetime, until: datetime
+) -> list[dict[str, Any]]:
+    if until - since <= timedelta(seconds=1):
+        raise ReportError(f"{repository}: more than {LISTING_LIMIT} runs in one second")
+    middle = (since + (until - since) / 2).replace(microsecond=0)
+    return _range_runs(transport, repository, since, middle) + _range_runs(
+        transport, repository, middle + timedelta(seconds=1), until
+    )
+
+
 def _range_runs(
     transport: Transport, repository: str, since: datetime, until: datetime
 ) -> list[dict[str, Any]]:
@@ -144,24 +171,9 @@ def _range_runs(
     span = f"{since.strftime(_STAMP)}..{until.strftime(_STAMP)}"
     runs: list[dict[str, Any]] = []
     for page in range(1, LISTING_LIMIT // PER_PAGE + 1):
-        document = transport(
-            f"/repos/{repository}/actions/runs?status=completed"
-            f"&created={span}&per_page={PER_PAGE}&page={page}"
-        )
-        batch = document.get("workflow_runs") if isinstance(document, dict) else None
-        total = document.get("total_count") if isinstance(document, dict) else None
-        if not isinstance(batch, list) or not isinstance(total, int):
-            raise ReportError(f"{repository}: the runs listing is unreadable")
+        batch, total = _listing_page(transport, repository, span, page)
         if total > LISTING_LIMIT:
-            if until - since <= timedelta(seconds=1):
-                raise ReportError(
-                    f"{repository}: more than {LISTING_LIMIT} runs in one second"
-                )
-            middle = since + (until - since) / 2
-            middle = middle.replace(microsecond=0)
-            return _range_runs(transport, repository, since, middle) + _range_runs(
-                transport, repository, middle + timedelta(seconds=1), until
-            )
+            return _halved_runs(transport, repository, since, until)
         runs.extend(run for run in batch if isinstance(run, dict))
         if len(runs) >= total or len(batch) < PER_PAGE:
             break
@@ -270,29 +282,29 @@ def _pull_key(run: Mapping[str, Any]) -> str | None:
     return f"branch:{branch}" if isinstance(branch, str) and branch else None
 
 
-def summarize(
-    repository: str,
-    runs: Sequence[Mapping[str, Any]],
-    jobs_of: Mapping[tuple[int, int], Sequence[Mapping[str, Any]]],
-) -> dict[str, Any]:
-    """The report of one repository from its runs and their jobs."""
+class _Tally:
+    """What the runs of one repository add up to."""
 
-    workflows: dict[tuple[str, str], dict[str, Any]] = {}
-    failed: Counter[tuple[str, str, str]] = Counter()
-    failed_minutes: defaultdict[tuple[str, str, str], float] = defaultdict(float)
-    heads: defaultdict[str, set[str]] = defaultdict(set)
-    tests_on_head: defaultdict[str, list[tuple[str, float]]] = defaultdict(list)
-    reattempts = 0
-    total_minutes = 0.0
-    for run in runs:
-        run_id, attempt = run.get("id"), run.get("run_attempt") or 1
-        if not isinstance(run_id, int) or not isinstance(attempt, int):
-            continue
-        jobs = jobs_of.get((run_id, attempt), ())
+    def __init__(self) -> None:
+        self.workflows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.failed: Counter[tuple[str, str, str]] = Counter()
+        self.failed_minutes: defaultdict[tuple[str, str, str], float] = defaultdict(
+            float
+        )
+        self.heads: defaultdict[str, set[str]] = defaultdict(set)
+        self.tests_on_head: defaultdict[str, list[tuple[str, float]]] = defaultdict(
+            list
+        )
+        self.reattempts = 0
+        self.total_minutes = 0.0
+
+    def add(
+        self, run: Mapping[str, Any], attempt: int, jobs: Sequence[Mapping[str, Any]]
+    ) -> None:
         minutes = sum(_job_minutes(job) for job in jobs)
-        total_minutes += minutes
+        self.total_minutes += minutes
         name, event = str(run.get("name")), str(run.get("event"))
-        entry = workflows.setdefault(
+        entry = self.workflows.setdefault(
             (name, event),
             {"runs": 0, "conclusions": Counter(), "wall": [], "job_minutes": 0.0},
         )
@@ -303,19 +315,47 @@ def summarize(
         if wall is not None:
             entry["wall"].append(wall)
         if attempt > 1:
-            reattempts += 1
+            self.reattempts += 1
         if run.get("conclusion") == "failure":
             key = (name, *_first_failure(jobs))
-            failed[key] += 1
-            failed_minutes[key] += minutes
+            self.failed[key] += 1
+            self.failed_minutes[key] += minutes
+        if event == "pull_request":
+            self._add_head(run, name, jobs)
+
+    def _add_head(
+        self, run: Mapping[str, Any], name: str, jobs: Sequence[Mapping[str, Any]]
+    ) -> None:
         head = run.get("head_sha")
-        if event == "pull_request" and isinstance(head, str):
-            pull = _pull_key(run)
-            if pull is not None:
-                heads[pull].add(head)
-            tests_on_head[head].extend(
-                (f"{name} / {label}", spent) for label, spent in _test_steps(jobs)
-            )
+        if not isinstance(head, str):
+            return
+        pull = _pull_key(run)
+        if pull is not None:
+            self.heads[pull].add(head)
+        self.tests_on_head[head].extend(
+            (f"{name} / {label}", spent) for label, spent in _test_steps(jobs)
+        )
+
+
+def summarize(
+    repository: str,
+    runs: Sequence[Mapping[str, Any]],
+    jobs_of: Mapping[tuple[int, int], Sequence[Mapping[str, Any]]],
+) -> dict[str, Any]:
+    """The report of one repository from its runs and their jobs."""
+
+    tally = _Tally()
+    for run in runs:
+        run_id, attempt = run.get("id"), run.get("run_attempt") or 1
+        if isinstance(run_id, int) and isinstance(attempt, int):
+            tally.add(run, attempt, jobs_of.get((run_id, attempt), ()))
+    workflows, failed, failed_minutes = (
+        tally.workflows,
+        tally.failed,
+        tally.failed_minutes,
+    )
+    heads, tests_on_head = tally.heads, tally.tests_on_head
+    reattempts, total_minutes = tally.reattempts, tally.total_minutes
 
     repeated = {head: steps for head, steps in tests_on_head.items() if len(steps) > 1}
     repeated_minutes = sum(
@@ -411,7 +451,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--repository", action="append", required=True)
     parser.add_argument("--days", type=int, default=14)
-    parser.add_argument("--output", default="")
     parser.add_argument("--gh", action="store_true", help="read through `gh api`")
     args = parser.parse_args(argv)
     if args.days < 1:
@@ -439,12 +478,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "window_days": args.days,
         "repositories": repositories,
     }
-    text = json.dumps(document, indent=2, sort_keys=True) + "\n"
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as stream:
-            stream.write(text)
-    else:
-        sys.stdout.write(text)
+    # Standard output only: the caller decides where the report is kept, so no
+    # argument ever names a file this tool writes.
+    sys.stdout.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
     return 0
 
 

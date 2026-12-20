@@ -463,6 +463,99 @@ def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
     return names_root and globs_name
 
 
+def _python_readers(
+    paths: Sequence[str],
+    ancestors: dict[str, list[str]],
+    literals: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    """For each path, the Python files outside ``docs/`` whose literals may
+    read it."""
+
+    names = {path: PurePosixPath(path).name for path in paths}
+    readers: dict[str, set[str]] = {path: set() for path in paths}
+    for source, found in literals.items():
+        if source.startswith(DOCS_ROOT + "/"):
+            continue
+        # One pass per file decides which paths it can concern at all: a
+        # literal can only read a path it shares the word `docs` or the
+        # file's own name with.
+        joined = "\n".join(found)
+        mentions_docs = DOCS_ROOT in joined
+        rooted = [literal for literal in found if DOCS_ROOT in literal]
+        for path in paths:
+            if _source_reads(
+                found, rooted, joined, mentions_docs, path, names[path], ancestors[path]
+            ):
+                readers[path].add(source)
+    return readers
+
+
+def _source_reads(
+    found: set[str],
+    rooted: list[str],
+    joined: str,
+    mentions_docs: bool,
+    path: str,
+    name: str,
+    ancestors: Sequence[str],
+) -> bool:
+    if not mentions_docs and name not in joined:
+        return False
+    if mentions_docs and _walks_docs_for(found, path):
+        return True
+    relevant = rooted + [
+        literal for literal in found if name in literal and literal not in rooted
+    ]
+    return any(_literal_reads(literal, path, ancestors) for literal in relevant)
+
+
+def _runner_text(target: Path) -> str | None:
+    """A runner file's text; ``""`` when it cannot concern ``docs``, ``None``
+    when it is too large or unreadable to search."""
+
+    try:
+        if target.stat().st_size > DOCS_DATA_SCAN_BYTES:
+            return None
+        data = target.read_bytes()
+    except OSError:
+        return None
+    if (DOCS_ROOT + "/").encode() not in data:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
+def _runner_readers(
+    workspace: Path,
+    paths: Sequence[str],
+    ancestors: dict[str, list[str]],
+    tracked: Sequence[str],
+    unparsed: Iterable[str],
+) -> dict[str, set[str]]:
+    """For each path, the files a reference to it cannot be followed from."""
+
+    readers: dict[str, set[str]] = {path: set(unparsed) for path in paths}
+    for source in tracked:
+        if source.startswith(DOCS_ROOT + "/") or not is_runner_file(source):
+            continue
+        target = workspace / source
+        if not target.is_file() or target.is_symlink():
+            continue
+        text = _runner_text(target)
+        for path in paths:
+            if text is None or (
+                text
+                and (
+                    path in text
+                    or any(
+                        ancestor in text and _names_directory(text, ancestor)
+                        for ancestor in ancestors[path]
+                    )
+                )
+            ):
+                readers[path].add(source)
+    return readers
+
+
 def docs_data_readers(
     workspace: Path,
     paths: Sequence[str],
@@ -484,55 +577,8 @@ def docs_data_readers(
     """
 
     ancestors = {path: _docs_ancestors(path) for path in paths}
-    names = {path: PurePosixPath(path).name for path in paths}
-    python: dict[str, set[str]] = {path: set() for path in paths}
-    runners: dict[str, set[str]] = {path: set(unparsed) for path in paths}
-    for source, found in literals.items():
-        if source.startswith(DOCS_ROOT + "/"):
-            continue
-        # One pass per file decides which paths it can concern at all: a
-        # literal can only read a path it shares the word `docs` or the
-        # file's own name with.
-        joined = "\n".join(found)
-        mentions_docs = DOCS_ROOT in joined
-        rooted = [literal for literal in found if DOCS_ROOT in literal]
-        for path in paths:
-            name = names[path]
-            if not mentions_docs and name not in joined:
-                continue
-            relevant = rooted + [
-                literal
-                for literal in found
-                if name in literal and literal not in rooted
-            ]
-            if (mentions_docs and _walks_docs_for(found, path)) or any(
-                _literal_reads(literal, path, ancestors[path]) for literal in relevant
-            ):
-                python[path].add(source)
-    for source in tracked:
-        if source.startswith(DOCS_ROOT + "/") or not is_runner_file(source):
-            continue
-        target = workspace / source
-        try:
-            if not target.is_file() or target.is_symlink():
-                continue
-            oversized = target.stat().st_size > DOCS_DATA_SCAN_BYTES
-            data = b"" if oversized else target.read_bytes()
-        except OSError:
-            oversized, data = True, b""
-        if oversized:
-            for path in paths:
-                runners[path].add(source)
-            continue
-        if (DOCS_ROOT + "/").encode() not in data:
-            continue
-        text = data.decode("utf-8", "replace")
-        for path in paths:
-            if path in text or any(
-                ancestor in text and _names_directory(text, ancestor)
-                for ancestor in ancestors[path]
-            ):
-                runners[path].add(source)
+    python = _python_readers(paths, ancestors, literals)
+    runners = _runner_readers(workspace, paths, ancestors, tracked, unparsed)
     return (
         {path: sorted(found) for path, found in python.items() if found},
         {path: sorted(found) for path, found in runners.items() if found},
