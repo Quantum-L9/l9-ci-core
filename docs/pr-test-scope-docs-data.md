@@ -1,49 +1,100 @@
-# PR test scope: documentation data, recorded in shadow (CI-SELECTIVE-REUSE L1)
+# PR test scope: the shadow record (CI-SELECTIVE-REUSE L1)
 
-Amends `docs/pr-test-scope.md` (2026-12-20). The rule it amends is that
-document's "a changed non-Python file no test names" runs the whole suite.
+Amends `docs/pr-test-scope.md`. The file keeps its name from the first case it
+was written for, documentation data.
 
-**Observed.** Cursor-Governance #2241 changed 23 files under `docs/`, among them
-a JSON index and a ZIP archive. No test names either, so the rule above ("a
-changed non-Python file no test names") decided `full`, and the whole suite ran
-for a change with no executable content.
+**Nothing that runs changes.** For three of the reasons that document gives
+for running the whole suite, `tools/pr_test_scope.py` now also records what the
+scope would have been if the reason were judged more closely. The decision and
+its reason are unchanged. `run-repository-verification` copies the record into
+`test-scope.json` (uploaded with the Analyze receipt) as `shadow`, and prints
+one summary line.
 
-**What changed.** Nothing that runs. When the only unnamed files of a change
-are non-Python files under `docs/`, outside any `tests`/`test` directory, the
-decision is still `full` with the same reason, and now carries `docs_data`:
+## Why
 
-- `paths`: the unnamed files;
-- `readers`: for each file, up to five tracked Python files outside `docs/`
-  that may read it. A Python file is a reader when a string literal names the
-  file, its basename as a path component, one of its directories below `docs`
-  (the directory itself or a glob inside it, not one other file there), or a
-  glob over `docs` that matches it, or when the file holds both the literal
-  `docs` and a glob carrying the file's suffix (`Path("docs").rglob("*.json")`);
-- `runners`: for each file, up to five files a reference cannot be followed
-  from: a workflow, action or Make file (`tools/pr_class.py`
-  `REFERENCE_GLOBS`), a shell script, or a hook or tool configuration file
-  whose text names the file or one of those directories; a Python file `ast`
-  cannot parse; a runner file too large or unreadable to search;
-- `unreached`: the files whose readers no test reaches;
-- `would`: `full` when any file has a runner or is unreached, when a changed
-  Python file reaches no test, or when more than 50 files are unnamed;
-  otherwise the rest of the change's selection plus every test that is, or
-  transitively imports, a reader (`scoped` or `none`), with `would_select`.
+Scope decisions read from the receipts of 60 Cursor-Governance pull-request
+runs (2026-12-20): 38 ran the whole suite.
 
-A record, a manifest or prose that mentions the path does not read it, and is
-not a reader.
+| Reason for the whole suite | Runs |
+|---|---|
+| A Make file changed (`Repo.mk` 19, `ops/make/command-center.mk` 6) | 25 |
+| A path was added inside a test directory | 5 |
+| A non-Python file no test names (4 of them under `docs/`) | 7 |
+| A `conftest.py` changed | 1 |
 
-`run-repository-verification` copies the record into `test-scope.json` (uploaded
-with the Analyze receipt) and prints one summary line. A scanner that judges
-the file (Biome, gitleaks) is not a test and is unaffected either way.
+In that repository a new test is listed in `Repo.mk` (`REPO_TEST_FAST_PATHS`),
+so the change that adds a test also changes a Make file, and the rule "a Make
+file can change how every test runs" answers with the whole suite.
 
-**Why shadow.** The rule exists because data under `docs/` is read by tools
-(DOC-CLASS, Cursor-Governance run 48206228780). Reader detection here is
-static, so it is qualified against real runs before it may narrow anything:
-activation is a later change, per repository, judged on these records.
+## The three re-judged reasons
 
-**Measured on the Cursor-Governance tree (2026-12-20, 41 of its 569 candidate
-files, sampled).** 11 would stay `full` (shell scripts name their directory);
-the other 30 would run 8 to 342 of 1,139 test files. The index file of #2241
-has 23 Python readers and no runner. Reader detection for 41 files took 4.6
-seconds beside the 7 seconds the import graph already takes.
+`shadow.causes` names which applied.
+
+**`make_paths`.** Every Make file the change touches (`Makefile`, `Repo.mk`,
+`*.mk`) only adds or removes lines that list test paths. A line counts when,
+after an optional `NAME :=`, `NAME +=`, `NAME ?=` or `NAME =` and without its
+continuation backslash, every word is a candidate test file or a directory
+holding one; blank and comment lines count and list nothing. A recipe, a rule,
+a variable reference or any other word makes the change more than a list. The
+listed tests would be selected, a removed line's included.
+
+**`added_paths`.** A path added inside a `tests`/`test` directory. The rule it
+re-judges exists for coverage guards that glob the test tree, which no import
+reaches. The path is followed to its readers (below): a guard that globs the
+tree is one, and would be selected.
+
+**`unnamed_files`.** A changed non-Python file that no test names, below a
+top-level directory, outside every test directory, and not itself a workflow,
+Make, shell or tool configuration file (a changed runner file is never
+followed). Documentation data under `docs/` was the first case; a skill's
+reference page or a configuration record is judged the same way. Followed to
+its readers the same way.
+
+## Readers
+
+A path is read by:
+
+- a Python file with a string literal that names the path, its basename as a
+  path component, one of its directories below its top-level directory (the
+  directory itself or a glob inside it, not one other file there), or a glob
+  over that top-level directory that matches it; or that holds both the
+  top-level directory's name and a glob carrying the file's suffix
+  (`Path("docs").rglob("*.json")`). Under `docs/`, a Python file is not a
+  reader of documentation data;
+- a Python file that names a workflow, action, shell or tool configuration
+  file whose text names the path. Such a file reaches a test only through a
+  Python file that names it; named by none, it is run by no test.
+
+The tests that are, or transitively import, a reader would be selected.
+
+The record stays at `full`, with the `reason`, when:
+
+- a Make file names the path in anything but a list of test paths, a Python
+  file `ast` cannot parse exists, or a runner file is too large or unreadable
+  to search: nothing can be followed through them;
+- a reader exists that no test reaches: it is untested by this evidence, not
+  proven irrelevant;
+- more than 50 paths would have to be followed;
+- the rest of the change is the whole suite for any other reason.
+
+Prose and records that mention a path do not read it.
+
+## Fields
+
+| Field | Meaning |
+|---|---|
+| `causes` | The re-judged reasons that applied |
+| `would` | `scoped`, `none` or `full` |
+| `would_select` | The number of test files, when not `full` |
+| `reason` | Why it would still be `full` |
+| `paths` | The added and unnamed paths that were followed |
+| `readers` | For each such path, up to five of its Python readers |
+| `listed` | The number of tests the Make files list |
+
+## Why shadow
+
+Reader detection is static. It is qualified against real runs before it may
+narrow anything: a record is a mismatch when its run's whole suite failed a
+test the would-be selection left out and that test passes at the base.
+Activation is a later change, per repository, judged on these records. The
+merge queue runs the whole suite either way.

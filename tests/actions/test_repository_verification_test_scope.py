@@ -379,33 +379,35 @@ class ScopeNotAppliedTests(ScopeWiringCase):
         self.assert_unchanged()
         self.assertIn("would skip the test phase", self.summary_text())
 
-    def test_a_docs_data_shadow_record_is_reported_and_changes_nothing(self) -> None:
+    def test_a_shadow_record_is_reported_and_changes_nothing(self) -> None:
         # CI-SELECTIVE-REUSE L1: the tool's decision is still `full`.
         shadow = {
+            "causes": ["make_paths", "unnamed_files"],
             "paths": ["docs/campaigns/brief/index.json"],
             "readers": {},
-            "would": "none",
-            "would_select": 0,
+            "listed": 2,
+            "would": "scoped",
+            "would_select": 2,
         }
         self.decision = dict(
             self.scoped(),
             mode="full",
             argsfile="",
-            reason="no test names the changed file docs/campaigns/brief/index.json",
-            docs_data=shadow,
+            reason="a change to Repo.mk can change every test",
+            shadow=shadow,
         )
         self.run_v2()
         self.assert_unchanged()
         self.assertIn(
-            "(docs data, shadow, nothing changed): 1 unnamed docs file(s); "
-            "would be none",
+            "(shadow record, nothing changed): re-judged make_paths, unnamed_files; "
+            "would be scoped",
             self.summary_text(),
         )
 
-    def test_a_decision_without_a_docs_data_record_reports_none(self) -> None:
-        self.decision = dict(self.scoped(), docs_data=None)
+    def test_a_decision_without_a_shadow_record_reports_none(self) -> None:
+        self.decision = dict(self.scoped(), shadow=None)
         self.run_v2()
-        self.assertNotIn("docs data", self.summary_text())
+        self.assertNotIn("shadow record", self.summary_text())
 
     def test_off_unlisted_and_kill_switch_never_run_the_tool(self) -> None:
         for kwargs in (

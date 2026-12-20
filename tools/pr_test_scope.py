@@ -48,14 +48,25 @@ test-shaped file outside that scope, such as one under ``docs/`` or an archive
 the consumer excludes, is never selected, ignored or counted; the decision
 lists it under ``excluded``.
 
-Documentation data (CI-SELECTIVE-REUSE L1, shadow). A changed non-Python file
-under ``docs/`` that no test names still decides ``full``; the decision then
-also carries ``docs_data``, what the scope would have been had those files been
-followed to their readers: the tests that reach a Python module whose literals
-name the file, its directory or a glob over it. A workflow, Make, shell or tool
-configuration file that names it cannot be followed, and keeps ``full``
-(:func:`docs_data_readers`). The record changes nothing that runs: it is the
-evidence a later activation is judged on.
+The shadow record (CI-SELECTIVE-REUSE L1). Three reasons for ``full`` are
+re-judged, and the decision then also carries ``shadow``: what the scope would
+have been. Nothing that runs changes; the record is the evidence a later
+activation is judged on (docs/pr-test-scope-docs-data.md).
+
+* ``make_paths``: every Make file the change touches only adds or removes
+  test paths in a list (``REPO_TEST_FAST_PATHS += tests/x``). The listed tests
+  would be selected (:func:`make_path_list_change`).
+* ``added_paths``: a path added inside a test directory. The tests that reach
+  a Python module whose literals name the path, its directory or a glob over
+  it would be selected: a coverage guard that globs the test tree is such a
+  reader.
+* ``unnamed_files``: a changed non-Python file that no test names, below a
+  top-level directory, outside every test directory and not itself a runner
+  file. Followed to its readers the same way.
+
+A workflow, Make, shell or tool configuration file that names such a path
+cannot be followed to a test, and a reader no test reaches is untested by this
+evidence: either keeps the record at ``full`` (:func:`docs_data_readers`).
 
 ``testpaths`` is deliberately not applied. pytest uses it only for an
 invocation that names no path, and the consumer's test target names its own
@@ -72,8 +83,8 @@ Standard library only. It imports nothing from Core except its sibling
 
 It always exits 0 and prints one JSON object: ``mode``, ``reason``,
 ``selected``, ``ignored``, ``total``, ``changed``, ``no_cov``, ``excluded``,
-``discovery``, ``docs_data`` (the shadow record above, or null) and
-``argsfile`` (the written argsfile, or empty).
+``discovery``, ``shadow`` (the shadow record, or null) and ``argsfile`` (the
+written argsfile, or empty).
 """
 
 from __future__ import annotations
@@ -152,18 +163,23 @@ REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}|HEAD")
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
+#: Why a strict decision was ``full`` in a way the shadow record re-judges.
+CAUSE_MAKE = "make_paths"
+CAUSE_ADDED = "added_paths"
+CAUSE_DATA = "unnamed_files"
+
+
 class ScopeError(RuntimeError):
     """The scope cannot be established; the caller runs the whole suite.
 
-    ``docs_data`` is the shadow record of a ``full`` decision caused only by
-    documentation data no test names (CI-SELECTIVE-REUSE L1), else ``None``.
+    ``cause`` names a reason the shadow record re-judges (CI-SELECTIVE-REUSE
+    L1), else it is empty. ``shadow`` is that record once computed.
     """
 
-    def __init__(
-        self, message: str, docs_data: dict[str, object] | None = None
-    ) -> None:
+    def __init__(self, message: str, cause: str = "") -> None:
         super().__init__(message)
-        self.docs_data = docs_data
+        self.cause = cause
+        self.shadow: dict[str, object] | None = None
 
 
 def _git(workspace: Path, *args: str) -> str:
@@ -313,6 +329,76 @@ def is_docs(path: str) -> bool:
     return path.startswith("docs/") and path.endswith(".md")
 
 
+# --- Make files that only list test paths (CI-SELECTIVE-REUSE L1) --------------
+
+MAKE_BASENAMES = frozenset({"Makefile", "Repo.mk"})
+_MAKE_ASSIGNMENT = re.compile(r"^[A-Za-z0-9_.-]+\s*(?::=|\+=|\?=|=)\s*")
+
+
+def is_make_file(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return name in MAKE_BASENAMES or name.endswith(".mk")
+
+
+def _diff_lines(workspace: Path, spec: str, path: str) -> list[str]:
+    """The text of every line the change adds to or removes from ``path``."""
+
+    patch = _git(workspace, "diff", "--no-renames", "-U0", spec, "--", path)
+    return [
+        line[1:]
+        for line in patch.splitlines()
+        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+    ]
+
+
+def _listed_tests(
+    line: str, tests: Sequence[str], test_set: set[str]
+) -> list[str] | None:
+    """The candidate tests one Make line lists; ``[]`` for a blank or comment
+    line, ``None`` when the line is anything else than a list of test paths."""
+
+    text = line.strip().removesuffix("\\").strip()
+    if not text or text.startswith("#"):
+        return []
+    text = _MAKE_ASSIGNMENT.sub("", text, count=1)
+    listed: list[str] = []
+    for word in text.split():
+        bare = word.rstrip("/")
+        under = [test for test in tests if test.startswith(bare + "/")]
+        if bare in test_set:
+            listed.append(bare)
+        elif under and "$" not in bare:
+            listed.extend(under)
+        else:
+            return None
+    return listed
+
+
+def make_path_list_change(
+    workspace: Path, spec: str, path: str, tests: Sequence[str]
+) -> list[str] | None:
+    """The test files a Make file's change lists, or ``None`` when the change
+    is anything more than a list of test paths.
+
+    A changed line counts when, after an optional ``NAME :=`` / ``NAME +=``
+    and without its continuation backslash, every word is a candidate test
+    file or a directory holding one. Blank and comment lines count and list
+    nothing. A recipe line, a rule, a variable reference or any other word
+    makes the whole change unreadable, and the caller keeps the whole suite.
+    Returns the listed candidate test files (a removed line's included: they
+    are selected, never dropped).
+    """
+
+    test_set = set(tests)
+    listed: set[str] = set()
+    for raw in _diff_lines(workspace, spec, path):
+        found = _listed_tests(raw, tests, test_set)
+        if found is None:
+            return None
+        listed.update(found)
+    return sorted(listed)
+
+
 # --- documentation data (CI-SELECTIVE-REUSE L1) --------------------------------
 
 DOCS_ROOT = "docs"
@@ -325,22 +411,28 @@ _GLOB_CHARACTERS = frozenset("*?[")
 
 
 def is_docs_data_candidate(path: str) -> bool:
-    """A non-Python file under ``docs/``, outside any test directory.
+    """A changed file the shadow record may follow to its readers.
 
-    Only the shape: whether anything reads it is :func:`docs_data_readers`.
+    Any non-Python file below a top-level directory, outside every test
+    directory, that is not itself a runner file (a changed workflow, Make,
+    shell or tool configuration file starts or configures checks, and is
+    never followed). Only the shape: whether anything reads it is
+    :func:`docs_data_readers`. The name is from the first case this was built
+    for, documentation data.
     """
 
     parts = PurePosixPath(path).parts
     return (
         len(parts) >= 2
-        and parts[0] == DOCS_ROOT
         and not path.endswith(".py")
         and not any(part in TEST_DIRECTORIES for part in parts[:-1])
+        and not is_runner_file(path)
     )
 
 
 def _docs_ancestors(path: str) -> list[str]:
-    """Every directory of ``path`` below ``docs`` (``docs/a``, ``docs/a/b``)."""
+    """Every directory of ``path`` below its top-level directory
+    (``docs/a``, ``docs/a/b`` for ``docs/a/b/c.json``)."""
 
     parts = PurePosixPath(path).parts
     return ["/".join(parts[:end]) for end in range(2, len(parts))]
@@ -416,11 +508,16 @@ def _names_directory(text: str, directory: str) -> bool:
     return re.search(pattern, text) is not None
 
 
+def _root(path: str) -> str:
+    return PurePosixPath(path).parts[0]
+
+
 def _literal_reads(literal: str, path: str, ancestors: Sequence[str]) -> bool:
     """True when a string literal can be a way to read ``path``.
 
-    The file by its path or basename, one of its directories below ``docs``,
-    or a glob over ``docs`` that matches it. Every doubt is a reader.
+    The file by its path or basename, one of its directories below its
+    top-level directory, or a glob over that directory that matches it. Every
+    doubt is a reader.
     """
 
     text = literal.replace("\\", "/").strip()
@@ -431,7 +528,7 @@ def _literal_reads(literal: str, path: str, ancestors: Sequence[str]) -> bool:
     trimmed = text.removeprefix("./")
     if (
         _is_glob(trimmed)
-        and trimmed.startswith(DOCS_ROOT + "/")
+        and trimmed.startswith(_root(path) + "/")
         and fnmatch.fnmatchcase(path, trimmed.replace("**/", "*").replace("**", "*"))
     ):
         return True
@@ -439,7 +536,8 @@ def _literal_reads(literal: str, path: str, ancestors: Sequence[str]) -> bool:
 
 
 def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
-    """True when a file both names the ``docs`` root and a glob for this file.
+    """True when a file both names the path's top-level directory and a glob
+    for this file.
 
     ``Path("docs").rglob("*.json")`` reads every JSON file under ``docs``
     through two literals, neither of which names a directory below it. The
@@ -450,11 +548,12 @@ def _walks_docs_for(literals: Iterable[str], path: str) -> bool:
 
     name = PurePosixPath(path).name
     suffix = PurePosixPath(path).suffix
+    root = _root(path)
     names_root = False
     globs_name = False
     for literal in literals:
         text = literal.replace("\\", "/").strip().removeprefix("./")
-        if text.rstrip("/") == DOCS_ROOT:
+        if text.rstrip("/") == root:
             names_root = True
         elif suffix and _is_glob(text):
             last = PurePosixPath(text.replace("**/", "")).name
@@ -468,23 +567,40 @@ def _python_readers(
     ancestors: dict[str, list[str]],
     literals: dict[str, set[str]],
 ) -> dict[str, set[str]]:
-    """For each path, the Python files outside ``docs/`` whose literals may
-    read it."""
+    """For each path, the Python files whose literals may read it.
+
+    A file is never its own reader. Under ``docs/`` a Python file is not a
+    reader of documentation data either: it is not on any import path, and a
+    test that runs it names it.
+    """
 
     names = {path: PurePosixPath(path).name for path in paths}
+    roots = {_root(path) for path in paths}
     readers: dict[str, set[str]] = {path: set() for path in paths}
     for source, found in literals.items():
-        if source.startswith(DOCS_ROOT + "/"):
-            continue
         # One pass per file decides which paths it can concern at all: a
-        # literal can only read a path it shares the word `docs` or the
-        # file's own name with.
+        # literal can only read a path it shares the top-level directory's
+        # name or the file's own name with.
         joined = "\n".join(found)
-        mentions_docs = DOCS_ROOT in joined
-        rooted = [literal for literal in found if DOCS_ROOT in literal]
+        mentioned = {root for root in roots if root in joined}
+        rooted = {
+            root: [literal for literal in found if root in literal]
+            for root in mentioned
+        }
         for path in paths:
+            root = _root(path)
+            if source == path or (
+                root == DOCS_ROOT and source.startswith(DOCS_ROOT + "/")
+            ):
+                continue
             if _source_reads(
-                found, rooted, joined, mentions_docs, path, names[path], ancestors[path]
+                found,
+                rooted.get(root, []),
+                joined,
+                root in mentioned,
+                path,
+                names[path],
+                ancestors[path],
             ):
                 readers[path].add(source)
     return readers
@@ -509,8 +625,8 @@ def _source_reads(
     return any(_literal_reads(literal, path, ancestors) for literal in relevant)
 
 
-def _runner_text(target: Path) -> str | None:
-    """A runner file's text; ``""`` when it cannot concern ``docs``, ``None``
+def _runner_text(target: Path, roots: Iterable[str]) -> str | None:
+    """A runner file's text; ``""`` when it names none of ``roots``, ``None``
     when it is too large or unreadable to search."""
 
     try:
@@ -519,9 +635,29 @@ def _runner_text(target: Path) -> str | None:
         data = target.read_bytes()
     except OSError:
         return None
-    if (DOCS_ROOT + "/").encode() not in data:
+    if not any((root + "/").encode() in data for root in roots):
         return ""
     return data.decode("utf-8", "replace")
+
+
+def _mentions(text: str, path: str, ancestors: Sequence[str]) -> bool:
+    return path in text or any(
+        ancestor in text and _names_directory(text, ancestor) for ancestor in ancestors
+    )
+
+
+def _make_only_lists(
+    text: str, path: str, ancestors: Sequence[str], tests: Sequence[str]
+) -> bool:
+    """True when every line of a Make file that mentions the path is a list
+    of test paths: the file runs the tests there, and reads nothing else."""
+
+    test_set = set(tests)
+    return all(
+        _listed_tests(line, tests, test_set) is not None
+        for line in text.splitlines()
+        if _mentions(line, path, ancestors)
+    )
 
 
 def _runner_readers(
@@ -529,31 +665,60 @@ def _runner_readers(
     paths: Sequence[str],
     ancestors: dict[str, list[str]],
     tracked: Sequence[str],
+    literals: dict[str, set[str]],
     unparsed: Iterable[str],
-) -> dict[str, set[str]]:
-    """For each path, the files a reference to it cannot be followed from."""
+    tests: Sequence[str],
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """``(blocking, through)`` for each path.
 
-    readers: dict[str, set[str]] = {path: set(unparsed) for path in paths}
+    A runner file (:func:`is_runner_file`) whose text names the path is judged
+    by how a test could come to depend on it:
+
+    * a Make file whose mentions are all lists of test paths runs those tests
+      and reads nothing: it is no reader;
+    * any other Make file, a file too large or unreadable to search, and a
+      Python file ``ast`` could not parse are ``blocking``: nothing can be
+      followed through them;
+    * any other runner file reaches a test only through a Python file that
+      names it. Those Python files are ``through``; a runner file no Python
+      file names is run by no test, and is no reader.
+    """
+
+    roots = {_root(path) for path in paths}
+    blocking: dict[str, set[str]] = {path: set(unparsed) for path in paths}
+    through: dict[str, set[str]] = {path: set() for path in paths}
     for source in tracked:
-        if source.startswith(DOCS_ROOT + "/") or not is_runner_file(source):
+        if not is_runner_file(source):
             continue
         target = workspace / source
         if not target.is_file() or target.is_symlink():
             continue
-        text = _runner_text(target)
-        for path in paths:
-            if text is None or (
-                text
-                and (
-                    path in text
-                    or any(
-                        ancestor in text and _names_directory(text, ancestor)
-                        for ancestor in ancestors[path]
-                    )
-                )
-            ):
-                readers[path].add(source)
-    return readers
+        text = _runner_text(target, roots)
+        concerned = [
+            path
+            for path in paths
+            if source != path
+            and not (_root(path) == DOCS_ROOT and source.startswith(DOCS_ROOT + "/"))
+            and (text is None or (text and _mentions(text, path, ancestors[path])))
+        ]
+        if not concerned:
+            continue
+        namers: set[str] | None = None
+        for path in concerned:
+            if text is None:
+                blocking[path].add(source)
+            elif is_make_file(source):
+                if not _make_only_lists(text, path, ancestors[path], tests):
+                    blocking[path].add(source)
+            else:
+                if namers is None:
+                    namers = {
+                        module
+                        for module, found in literals.items()
+                        if any(names_file(literal, source) for literal in found)
+                    }
+                through[path] |= namers
+    return blocking, through
 
 
 def docs_data_readers(
@@ -562,26 +727,30 @@ def docs_data_readers(
     tracked: Sequence[str],
     literals: dict[str, set[str]],
     unparsed: Iterable[str],
+    tests: Sequence[str] = (),
 ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """``(python, runners)``: for each documentation file, the tracked files
-    outside ``docs/`` that may read it. A file nothing may read has no entry.
+    """``(python, blocking)``: for each path (a documentation data file, or a
+    path a change adds inside a test directory), the tracked files that may
+    read it. A file nothing may read has no entry.
 
-    ``python`` holds Python files, judged by their string literals. The tests
-    that reach such a module are the tests the file can affect, so the caller
-    selects them. ``runners`` holds the files a reference cannot be followed
-    from: a workflow, action, Make, shell or tool configuration file
-    (:func:`is_runner_file`) whose text names the file or one of its
-    directories below ``docs``, a Python file ``ast`` could not parse, and a
-    runner file too large or unreadable to search. Any entry there keeps the
+    ``python`` holds Python files: those whose string literals name the path,
+    its directory or a glob over it, and those that name a runner file which
+    names it. The tests that reach such a module are the tests the path can
+    affect, so the caller selects them. ``blocking`` holds what nothing can be
+    followed through (:func:`_runner_readers`); any entry there keeps the
     whole suite. Every tracked file is read at most once.
     """
 
     ancestors = {path: _docs_ancestors(path) for path in paths}
     python = _python_readers(paths, ancestors, literals)
-    runners = _runner_readers(workspace, paths, ancestors, tracked, unparsed)
+    blocking, through = _runner_readers(
+        workspace, paths, ancestors, tracked, literals, unparsed, tests
+    )
+    for path, found in through.items():
+        python[path] |= found - {path}
     return (
         {path: sorted(found) for path, found in python.items() if found},
-        {path: sorted(found) for path, found in runners.items() if found},
+        {path: sorted(found) for path, found in blocking.items() if found},
     )
 
 
@@ -1057,33 +1226,26 @@ def _conftests_for(test: str, conftests: set[str]) -> list[str]:
     return found
 
 
-def decide(
-    workspace: Path, base: str, head: str, *, tree_diff: bool = False
-) -> dict[str, object]:
-    """The scope decision; raises ``ScopeError`` for anything unknowable."""
+class _Relaxed:
+    """What a relaxed (shadow) selection assumed, for its record."""
 
-    changed = changed_paths(workspace, base, head, tree_diff=tree_diff)
-    if not changed:
-        raise ScopeError("the change lists no path")
-    if len(changed) > MAX_CHANGED:
-        raise ScopeError(f"{len(changed)} paths changed (more than {MAX_CHANGED})")
-    forcing = [path for path in changed if forces_full(path)]
-    if forcing:
-        shown = ", ".join(forcing[:3]) + (" ..." if len(forcing) > 3 else "")
-        raise ScopeError(f"a change to {shown} can change every test")
-    workflows = [path for path in changed if changes_ci_collection(path)]
-    if workflows:
-        raise ScopeError(
-            f"a change to {workflows[0]} can change which tests CI collects"
-        )
-    added = [
-        path
-        for path in added_paths(workspace, base, head, tree_diff=tree_diff)
-        if adds_to_collection(path)
-    ]
-    if added:
-        raise ScopeError(f"adding {added[0]} can change which tests CI collects")
-    tracked = tracked_files(workspace)
+    def __init__(self) -> None:
+        self.causes: list[str] = []
+        self.paths: list[str] = []
+        self.readers: dict[str, list[str]] = {}
+        self.listed = 0
+
+    def cause(self, name: str) -> None:
+        if name not in self.causes:
+            self.causes.append(name)
+
+
+def _candidates(
+    workspace: Path, tracked: Sequence[str], head: str
+) -> tuple[list[str], list[dict[str, str]], Any]:
+    """The candidate test files, the test-shaped files outside the consumer's
+    discovery scope, and the discovery they were read with."""
+
     discovery = read_discovery(workspace, _resolve_commit(workspace, head))
     tests: list[str] = []
     excluded: list[dict[str, str]] = []
@@ -1097,6 +1259,126 @@ def decide(
             # Test-shaped (or python_files-shaped) but outside the consumer's
             # discovery scope: never a candidate, listed with the reason.
             excluded.append({"path": path, "reason": reason or "python_files"})
+    return tests, excluded, discovery
+
+
+def _listed_by_make(
+    workspace: Path, spec: str, files: Sequence[str], tests: Sequence[str]
+) -> dict[str, list[str]]:
+    """The tests each Make file's change lists; raises when one is more than
+    a list of test paths."""
+
+    listed: dict[str, list[str]] = {}
+    for path in files:
+        found = make_path_list_change(workspace, spec, path, tests)
+        if found is None:
+            raise ScopeError(f"{path} changes more than a list of test paths")
+        listed[path] = found
+    return listed
+
+
+def _reached_tests(
+    graph: Graph, sources: Iterable[str], tests: Sequence[str], conftests: set[str]
+) -> set[str]:
+    """Every test that is, or transitively imports, one of ``sources``, or has
+    a conftest in one of its directories that does."""
+
+    reached = graph.affected(set(sources))
+    return {
+        test
+        for test in tests
+        if test in reached
+        or any(conftest in reached for conftest in _conftests_for(test, conftests))
+    }
+
+
+def _follow_readers(
+    workspace: Path,
+    paths: Sequence[str],
+    tracked: Sequence[str],
+    graph: Graph,
+    tests: Sequence[str],
+    conftests: set[str],
+    relaxed: _Relaxed,
+) -> set[str]:
+    """The tests that reach a reader of one of ``paths`` (relaxed mode).
+
+    A path a runner file names, or whose readers no test reaches, cannot be
+    followed, and raises: the relaxed scope is then the whole suite too.
+    """
+
+    if len(paths) > DOCS_DATA_MAX_PATHS:
+        raise ScopeError(f"more than {DOCS_DATA_MAX_PATHS} paths to follow")
+    python, runners = docs_data_readers(
+        workspace, paths, tracked, graph.literals, graph.unparsed, tests
+    )
+    for path, found in runners.items():
+        raise ScopeError(f"{found[0]} names {path}, and cannot be followed to a test")
+    selected: set[str] = set()
+    for path, found in python.items():
+        hits = _reached_tests(graph, found, tests, conftests)
+        if not hits:
+            # A reader no test reaches is untested by the selector's
+            # evidence, not proven irrelevant (P0 C.1 G3).
+            raise ScopeError(f"no test reaches {found[0]}, which may read {path}")
+        relaxed.readers[path] = found[:5]
+        selected |= hits
+    relaxed.paths.extend(paths)
+    return selected
+
+
+def _select(
+    workspace: Path,
+    base: str,
+    head: str,
+    tree_diff: bool,
+    relaxed: _Relaxed | None,
+) -> dict[str, object]:
+    """One selection. ``relaxed`` is ``None`` for the decision that runs.
+
+    With a ``relaxed`` record (the shadow), three reasons for the whole suite
+    are re-judged instead: a Make file whose change only lists test paths
+    selects those tests; a path added inside a test directory, and a
+    documentation data file no test names, select the tests that reach their
+    readers. Everything else is exactly the strict selection.
+    """
+
+    changed = changed_paths(workspace, base, head, tree_diff=tree_diff)
+    if not changed:
+        raise ScopeError("the change lists no path")
+    if len(changed) > MAX_CHANGED:
+        raise ScopeError(f"{len(changed)} paths changed (more than {MAX_CHANGED})")
+    tracked = tracked_files(workspace)
+    listed: dict[str, list[str]] = {}
+    forcing = [path for path in changed if forces_full(path)]
+    if forcing:
+        shown = ", ".join(forcing[:3]) + (" ..." if len(forcing) > 3 else "")
+        message = f"a change to {shown} can change every test"
+        make_only = all(is_make_file(path) for path in forcing)
+        if relaxed is None or not make_only:
+            raise ScopeError(message, CAUSE_MAKE if make_only else "")
+        tests_now = _candidates(workspace, tracked, head)[0]
+        spec = _diff_spec(workspace, base, head, tree_diff=tree_diff)
+        listed = _listed_by_make(workspace, spec, forcing, tests_now)
+        relaxed.cause(CAUSE_MAKE)
+        relaxed.listed = sum(len(found) for found in listed.values())
+    workflows = [path for path in changed if changes_ci_collection(path)]
+    if workflows:
+        raise ScopeError(
+            f"a change to {workflows[0]} can change which tests CI collects"
+        )
+    added = [
+        path
+        for path in added_paths(workspace, base, head, tree_diff=tree_diff)
+        if adds_to_collection(path)
+    ]
+    if added and relaxed is None:
+        raise ScopeError(
+            f"adding {added[0]} can change which tests CI collects", CAUSE_ADDED
+        )
+    if added and relaxed is not None:
+        relaxed.cause(CAUSE_ADDED)
+    tests, excluded, discovery = _candidates(workspace, tracked, head)
     if not tests:
         raise ScopeError("the repository tracks no pytest file pytest would collect")
     test_set = set(tests)
@@ -1114,17 +1396,10 @@ def decide(
     )
     if unreadable_tests:
         raise ScopeError(f"cannot parse {unreadable_tests[0]}")
-    affected = graph.affected(changed_python)
     conftests = {
         path for path in python_files if PurePosixPath(path).name == "conftest.py"
     }
-
-    selected: set[str] = set()
-    for test in tests:
-        if test in affected or any(
-            conftest in affected for conftest in _conftests_for(test, conftests)
-        ):
-            selected.add(test)
+    selected = _reached_tests(graph, changed_python, tests, conftests)
 
     def referencing(path: str) -> set[str]:
         hits = set()
@@ -1137,6 +1412,9 @@ def decide(
 
     unnamed: list[str] = []
     for path in changed:
+        if path in listed:
+            selected |= set(listed[path]) & test_set
+            continue
         if path.endswith(".py"):
             selected |= referencing(path)
             continue
@@ -1145,45 +1423,22 @@ def decide(
             unnamed.append(path)
         selected |= hits
 
-    if unnamed and not all(is_docs_data_candidate(path) for path in unnamed):
-        blocking = next(path for path in unnamed if not is_docs_data_candidate(path))
-        raise ScopeError(f"no test names the changed file {blocking}")
-    docs_data: dict[str, object] | None = None
-    would_selected: set[str] = set(selected)
-    if unnamed:
-        # Shadow (CI-SELECTIVE-REUSE L1): the decision stays `full`. What is
-        # recorded is what reads these files, and the scope the change would
-        # have had by following the Python readers to the tests that reach
-        # them.
-        docs_data = {"paths": unnamed, "readers": {}, "runners": {}, "would": MODE_FULL}
-        if len(unnamed) <= DOCS_DATA_MAX_PATHS:
-            python, runners = docs_data_readers(
-                workspace, unnamed, tracked, graph.literals, graph.unparsed
-            )
-            docs_data["readers"] = {path: found[:5] for path, found in python.items()}
-            docs_data["runners"] = {path: found[:5] for path, found in runners.items()}
-            unreached = []
-            for path, found in python.items():
-                reached = graph.affected(set(found))
-                hits = {
-                    test
-                    for test in tests
-                    if test in reached
-                    or any(
-                        conftest in reached
-                        for conftest in _conftests_for(test, conftests)
-                    )
-                }
-                if not hits:
-                    # A reader no test reaches is untested by the selector's
-                    # evidence, not proven irrelevant (P0 C.1 G3).
-                    unreached.append(path)
-                would_selected |= hits
-            docs_data["unreached"] = unreached
-            if not runners and not unreached:
-                docs_data["would"] = None  # set from the decision below
-        else:
-            docs_data["reason"] = f"more than {DOCS_DATA_MAX_PATHS} unnamed files"
+    # A path the change adds in a test directory is judged by its readers
+    # below, so it is not also an unnamed file.
+    unnamed = [path for path in unnamed if path not in added]
+    other = [path for path in unnamed if not is_docs_data_candidate(path)]
+    if other:
+        raise ScopeError(f"no test names the changed file {other[0]}")
+    if unnamed and relaxed is None:
+        raise ScopeError(f"no test names the changed file {unnamed[0]}", CAUSE_DATA)
+    if relaxed is not None:
+        if unnamed:
+            relaxed.cause(CAUSE_DATA)
+        for paths in (added, unnamed):
+            if paths:
+                selected |= _follow_readers(
+                    workspace, paths, tracked, graph, tests, conftests, relaxed
+                )
 
     if not selected:
         # P0 C.1 G3: an empty selection is authoritative only when nothing
@@ -1202,22 +1457,8 @@ def decide(
             and not is_test_file(path)
             and not any(fnmatch.fnmatch(path, rule) for rule in NON_TEST_RELEVANT)
         )
-        if untested and docs_data is None:
-            raise ScopeError(f"no test reaches the changed Python file {untested[0]}")
         if untested:
-            # The unnamed file is still the reported reason, as before; the
-            # record says the change would have been the whole suite anyway.
-            raise ScopeError(
-                f"no test names the changed file {unnamed[0]}",
-                _docs_data_record(docs_data, MODE_FULL, 0),
-            )
-
-    if docs_data is not None:
-        would = MODE_SCOPED if would_selected else MODE_NONE
-        raise ScopeError(
-            f"no test names the changed file {unnamed[0]}",
-            _docs_data_record(docs_data, would, len(would_selected)),
-        )
+            raise ScopeError(f"no test reaches the changed Python file {untested[0]}")
 
     ignored = sorted(set(tests) - selected)
     decision: dict[str, object] = {
@@ -1227,7 +1468,7 @@ def decide(
         "total": len(tests),
         "changed": len(changed),
         "no_cov": uses_pytest_cov(workspace),
-        "docs_data": None,
+        "shadow": None,
         "excluded": excluded,
         "discovery": discovery.as_dict(),
     }
@@ -1239,21 +1480,44 @@ def decide(
     return decision
 
 
-def _docs_data_record(
-    record: dict[str, object] | None, would: str, selected: int
-) -> dict[str, object] | None:
-    """The shadow record with its would-be scope filled in.
+def _shadow(
+    workspace: Path, base: str, head: str, tree_diff: bool
+) -> dict[str, object]:
+    """The record of what the relaxed selection would have decided."""
 
-    A file a runner file names keeps ``full``, whatever the rest of the change
-    would have selected.
+    relaxed = _Relaxed()
+    record: dict[str, object] = {"would": MODE_FULL}
+    try:
+        decision = _select(workspace, base, head, tree_diff, relaxed)
+    except ScopeError as error:
+        record["reason"] = str(error)
+    else:
+        record["would"] = decision["mode"]
+        selected = decision["selected"]
+        record["would_select"] = len(selected) if isinstance(selected, list) else 0
+    record["causes"] = relaxed.causes
+    record["paths"] = relaxed.paths
+    record["readers"] = relaxed.readers
+    record["listed"] = relaxed.listed
+    return record
+
+
+def decide(
+    workspace: Path, base: str, head: str, *, tree_diff: bool = False
+) -> dict[str, object]:
+    """The scope decision; raises ``ScopeError`` for anything unknowable.
+
+    A ``full`` decision for one of the three re-judged reasons carries the
+    shadow record (``ScopeError.shadow``). The record never changes the
+    decision.
     """
 
-    if record is None:
-        return None
-    if record["would"] is None:
-        record["would"] = would
-        record["would_select"] = selected
-    return record
+    try:
+        return _select(workspace, base, head, tree_diff, None)
+    except ScopeError as error:
+        if error.cause:
+            error.shadow = _shadow(workspace, base, head, tree_diff)
+        raise
 
 
 def write_argsfile(
@@ -1290,7 +1554,7 @@ def run(
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``."""
 
-    docs_data: dict[str, object] | None = None
+    shadow: dict[str, object] | None = None
     try:
         # The default call is unchanged; only R2 passes the flag.
         decision = (
@@ -1307,13 +1571,13 @@ def run(
         return decision
     except ScopeError as error:
         reason = str(error)
-        docs_data = error.docs_data
+        shadow = error.shadow
     except Exception as error:  # noqa: BLE001 - any doubt runs the whole suite
         reason = f"scope error: {error.__class__.__name__}: {error}"
     return {
         "mode": MODE_FULL,
         "reason": reason,
-        "docs_data": docs_data,
+        "shadow": shadow,
         "selected": [],
         "ignored": [],
         "total": 0,

@@ -231,6 +231,20 @@ class UnittestLineTests(UnittestPhaseCase):
         )  # fmt: skip
         self.assertIn("tests/test_shapes.py::BrokenSetup::test_never", line["items"])
         self.assertEqual(self.workspace.resolve(), Path(line["rootdir"]).resolve())
+        # CI-SELECTIVE-REUSE L2: which tests did not pass, by identity.
+        outcomes = line["outcomes"]
+        base = "tests/test_shapes.py::"
+        self.assertEqual([base + "BrokenSetup::test_never"], outcomes["unreported"])
+        self.assertEqual(
+            [base + "Shapes::test_fail", base + "Shapes::test_subtests",
+             base + "Shapes::test_unexpected"],
+            outcomes["failed"],
+        )  # fmt: skip
+        # The class setup error belongs to no test, so one test errored.
+        self.assertEqual([base + "Shapes::test_error"], outcomes["errored"])
+        self.assertEqual([base + "Shapes::test_skip"], outcomes["skipped"])
+        not_passed = {nodeid for listed in outcomes.values() for nodeid in listed}
+        self.assertEqual(line["passed"], len(set(line["items"]) - not_passed))
 
     def test_a_module_that_fails_to_import_is_a_collection_error(self) -> None:
         error = self.run_files({"tests/test_broken.py": "import nowhere_at_all\n"},
