@@ -214,7 +214,7 @@ jobs:
         name: Resolve governance (Core)
         # CORE_ACTIONS_PIN; this revision exports identity-map-directory and
         # includes the bundled map bytes in governance-digest.
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           profile: ${{ steps.contract.outputs.profile }}
           provider: semgrep
@@ -237,7 +237,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN — 44d85a6 adds github-read-token (AGENTS.md §27)
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -247,7 +247,7 @@ jobs:
         name: Detect repository language (SDK)
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           root: .
@@ -292,7 +292,7 @@ jobs:
         # source revision changing. The action ships a hash-locked closure and
         # fails closed on a version it has no lock for. org-ci.yml already
         # installs Semgrep this way; this is the same mechanism, not a second.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           semgrep-version: ${{ inputs.semgrep-version }}
       - name: Run + normalize semgrep (SDK)
@@ -300,7 +300,7 @@ jobs:
         # CORE_ACTIONS_PIN
         # `l9-ci semgrep run` (via invoke-sdk) runs Semgrep with the SDK's
         # packaged ruleset while Core passes the one verified provider binary.
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: semgrep-run
@@ -318,7 +318,7 @@ jobs:
       - name: Validate canonical bundle
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: .l9/runtime/${{ inputs.matrix-id }}/finding-bundle.json
@@ -364,7 +364,7 @@ jobs:
       - name: Project agent-review payload
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-agent-payload
@@ -374,7 +374,7 @@ jobs:
       - name: Project SARIF (SDK-owned)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           # The SDK deterministically projects the canonical bundle to SARIF;
@@ -387,7 +387,7 @@ jobs:
         name: Route artifacts
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           provider: semgrep
           matrix-id: ${{ inputs.matrix-id }}
@@ -407,7 +407,7 @@ jobs:
       - name: Build artifact manifest
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           provider: semgrep
           matrix-id: ${{ inputs.matrix-id }}
@@ -437,7 +437,7 @@ jobs:
         name: Create artifact handoff descriptor
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@98c1b31af863223278c4477585ce35bf70c453bb
         with:
           artifact-id: ${{ steps.upload.outputs.artifact-id }}
           artifact-name: ${{ steps.names.outputs['artifact-name'] }}
