@@ -382,7 +382,7 @@ class ScopeNotAppliedTests(ScopeWiringCase):
     def test_a_shadow_record_is_reported_and_changes_nothing(self) -> None:
         # CI-SELECTIVE-REUSE L1: the tool's decision is still `full`.
         shadow = {
-            "causes": ["make_paths", "docs_data"],
+            "causes": ["make_paths", "unnamed_files"],
             "paths": ["docs/campaigns/brief/index.json"],
             "readers": {},
             "listed": 2,
@@ -399,7 +399,7 @@ class ScopeNotAppliedTests(ScopeWiringCase):
         self.run_v2()
         self.assert_unchanged()
         self.assertIn(
-            "(shadow record, nothing changed): re-judged make_paths, docs_data; "
+            "(shadow record, nothing changed): re-judged make_paths, unnamed_files; "
             "would be scoped",
             self.summary_text(),
         )

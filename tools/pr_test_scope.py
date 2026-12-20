@@ -60,8 +60,9 @@ activation is judged on (docs/pr-test-scope-docs-data.md).
   a Python module whose literals name the path, its directory or a glob over
   it would be selected: a coverage guard that globs the test tree is such a
   reader.
-* ``docs_data``: a changed non-Python file under ``docs/`` that no test names,
-  followed to its readers the same way.
+* ``unnamed_files``: a changed non-Python file that no test names, below a
+  top-level directory, outside every test directory and not itself a runner
+  file. Followed to its readers the same way.
 
 A workflow, Make, shell or tool configuration file that names such a path
 cannot be followed to a test, and a reader no test reaches is untested by this
@@ -165,7 +166,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: Why a strict decision was ``full`` in a way the shadow record re-judges.
 CAUSE_MAKE = "make_paths"
 CAUSE_ADDED = "added_paths"
-CAUSE_DATA = "docs_data"
+CAUSE_DATA = "unnamed_files"
 
 
 class ScopeError(RuntimeError):
@@ -410,17 +411,22 @@ _GLOB_CHARACTERS = frozenset("*?[")
 
 
 def is_docs_data_candidate(path: str) -> bool:
-    """A non-Python file under ``docs/``, outside any test directory.
+    """A changed file the shadow record may follow to its readers.
 
-    Only the shape: whether anything reads it is :func:`docs_data_readers`.
+    Any non-Python file below a top-level directory, outside every test
+    directory, that is not itself a runner file (a changed workflow, Make,
+    shell or tool configuration file starts or configures checks, and is
+    never followed). Only the shape: whether anything reads it is
+    :func:`docs_data_readers`. The name is from the first case this was built
+    for, documentation data.
     """
 
     parts = PurePosixPath(path).parts
     return (
         len(parts) >= 2
-        and parts[0] == DOCS_ROOT
         and not path.endswith(".py")
         and not any(part in TEST_DIRECTORIES for part in parts[:-1])
+        and not is_runner_file(path)
     )
 
 
@@ -1370,6 +1376,8 @@ def _select(
         raise ScopeError(
             f"adding {added[0]} can change which tests CI collects", CAUSE_ADDED
         )
+    if added and relaxed is not None:
+        relaxed.cause(CAUSE_ADDED)
     tests, excluded, discovery = _candidates(workspace, tracked, head)
     if not tests:
         raise ScopeError("the repository tracks no pytest file pytest would collect")
@@ -1424,9 +1432,10 @@ def _select(
     if unnamed and relaxed is None:
         raise ScopeError(f"no test names the changed file {unnamed[0]}", CAUSE_DATA)
     if relaxed is not None:
-        for cause, paths in ((CAUSE_ADDED, added), (CAUSE_DATA, unnamed)):
+        if unnamed:
+            relaxed.cause(CAUSE_DATA)
+        for paths in (added, unnamed):
             if paths:
-                relaxed.cause(cause)
                 selected |= _follow_readers(
                     workspace, paths, tracked, graph, tests, conftests, relaxed
                 )

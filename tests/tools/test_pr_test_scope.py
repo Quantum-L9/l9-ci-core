@@ -372,7 +372,7 @@ class ShadowRecordTests(unittest.TestCase):
 
     def test_unread_docs_data_would_select_nothing(self) -> None:
         record = self.data({"docs/campaigns/brief/pack.zip": "PK\n"})
-        self.assertEqual(["docs_data"], record["causes"])
+        self.assertEqual(["unnamed_files"], record["causes"])
         self.assertEqual(
             [self.DATA, "docs/campaigns/brief/pack.zip"], sorted(record["paths"])
         )
@@ -485,18 +485,45 @@ class ShadowRecordTests(unittest.TestCase):
         self.assertEqual("full", record["would"])
         self.assertIn("more than", record["reason"])
 
-    def test_an_unnamed_file_outside_docs_has_no_record(self) -> None:
+    def test_an_unnamed_file_outside_docs_is_followed_too(self) -> None:
+        # A skill's reference page, a configuration record: the rule does not
+        # depend on the directory's name.
         decision = self.full(
-            {"docs/notes/table.csv": "a,b\n", "config/unread.yaml": "b: 3\n"},
-            "config/unread.yaml",
+            {"skills/audit/references/lane.md": "# Lane\n"},
+            "no test names the changed file skills/audit/references/lane.md",
         )
+        self.assertEqual(("none", 0), (decision["shadow"]["would"], 0))
+        self.given(
+            {
+                "pkg/pages.py": "PAGES = 'skills/audit/references'\n",
+                "tests/test_pages.py": "from pkg.pages import PAGES\n\n"
+                "def test_pages():\n    assert PAGES\n",
+            }
+        )
+        record = self.full(
+            {"skills/audit/references/lane.md": "# Lane\n\nMore.\n"},
+            "no test names the changed file",
+        )["shadow"]
+        self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
+
+    def test_what_is_never_followed_has_no_record(self) -> None:
+        for path in (
+            "README.txt",  # at the root: no directory to be read through
+            "tests/data/other.yaml",  # inside a test directory
+            "ops/check.sh",  # a runner file itself
+            ".github/actions/x/action.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(scope.is_docs_data_candidate(path))
+        self.given({"ops/check.sh": "true\n"})
+        decision = self.full({"ops/check.sh": "false\n"}, "ops/check.sh")
         self.assertIsNone(decision["shadow"])
 
     def test_python_and_test_directories_under_docs_are_not_candidates(self) -> None:
         self.assertFalse(scope.is_docs_data_candidate("docs/tools/run.py"))
         self.assertFalse(scope.is_docs_data_candidate("docs/tests/data/a.json"))
         self.assertFalse(scope.is_docs_data_candidate("docs"))
-        self.assertFalse(scope.is_docs_data_candidate("config/a.json"))
+        self.assertTrue(scope.is_docs_data_candidate("config/a.json"))
         self.assertTrue(scope.is_docs_data_candidate("docs/a.json"))
 
     def test_a_scoped_or_none_decision_has_no_record(self) -> None:

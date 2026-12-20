@@ -1,7 +1,7 @@
 # PR test scope: the shadow record (CI-SELECTIVE-REUSE L1)
 
-Amends `docs/pr-test-scope.md`. The file keeps its name from the first of the
-three cases below.
+Amends `docs/pr-test-scope.md`. The file keeps its name from the first case it
+was written for, documentation data.
 
 **Nothing that runs changes.** For three of the reasons that document gives
 for running the whole suite, `tools/pr_test_scope.py` now also records what the
@@ -43,8 +43,12 @@ re-judges exists for coverage guards that glob the test tree, which no import
 reaches. The path is followed to its readers (below): a guard that globs the
 tree is one, and would be selected.
 
-**`docs_data`.** A changed non-Python file under `docs/`, outside any test
-directory, that no test names. Followed to its readers the same way.
+**`unnamed_files`.** A changed non-Python file that no test names, below a
+top-level directory, outside every test directory, and not itself a workflow,
+Make, shell or tool configuration file (a changed runner file is never
+followed). Documentation data under `docs/` was the first case; a skill's
+reference page or a configuration record is judged the same way. Followed to
+its readers the same way.
 
 ## Readers
 
@@ -83,7 +87,7 @@ Prose and records that mention a path do not read it.
 | `would` | `scoped`, `none` or `full` |
 | `would_select` | The number of test files, when not `full` |
 | `reason` | Why it would still be `full` |
-| `paths` | The added and documentation paths that were followed |
+| `paths` | The added and unnamed paths that were followed |
 | `readers` | For each such path, up to five of its Python readers |
 | `listed` | The number of tests the Make files list |
 
