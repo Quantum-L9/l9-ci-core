@@ -1,8 +1,8 @@
 """Structured pytest counts for the Analyze receipt (CORE-RECEIPT, l9-ci-core#447).
 
-``run.py`` loads this plugin into the final test phase only
-(``l9_analyze_report`` in ``PYTEST_PLUGINS``, this directory on
-``PYTHONPATH``) and names a JSON Lines file in ``L9_ANALYZE_REPORT``. Each pytest
+``run.py`` loads this plugin into every phase of a V2 contract
+(``run_reported_phase``: ``l9_analyze_report`` in ``PYTEST_PLUGINS``, this
+directory on ``PYTHONPATH``) and names a JSON Lines file in ``L9_ANALYZE_REPORT``. Each pytest
 session appends one line when it finishes; ``tools/analyze_receipt.py`` reads
 them. Nothing here reads log text, changes a test's outcome or the session's
 exit status, or fails a run: every error writing the report is swallowed, and
@@ -16,7 +16,11 @@ Lines (schema ``l9.analyze-pytest-session/v2``; v1 lacked ``items`` and
     ``deselected``, per-outcome counts, ``collection_errors``, ``exitstatus``,
     ``items`` (the sorted node ids of the selected items, so the receipt can
     compare them with the tests the revision defines) and ``rootdir`` (the
-    directory those node ids are relative to). Under pytest-xdist ``selected`` comes from the workers'
+    directory those node ids are relative to) and ``outcomes`` (the node ids
+    that did not pass, as ``failed``, ``errored``, ``skipped`` and
+    ``unreported``, a selected item no report named; every other selected item
+    passed. CI-SELECTIVE-REUSE L2: the per-test record a later run can reuse
+    evidence from. A line written before it has no ``outcomes``). Under pytest-xdist ``selected`` comes from the workers'
     collection and ``deselected`` is ``null``: the workers deselect, and each
     writes its own ``worker`` line under the same ``testrunuid``.
 ``role: worker``
@@ -149,7 +153,28 @@ class _Recorder:
             record["exitstatus"] = int(exitstatus)
             record["items"] = sorted(self.items)
             record["rootdir"] = self.rootdir
+            record["outcomes"] = self.outcomes()
         return record
+
+    def outcomes(self) -> dict[str, list[str]]:
+        """The node ids that did not pass, by outcome.
+
+        ``unreported`` is a selected item no test report named: the session
+        ended before it ran. Every other selected item passed. A node id that
+        reported without being a selected item (a report pytest attributes to
+        a collector) is listed under its outcome all the same.
+        """
+
+        listed: dict[str, list[str]] = {
+            "failed": [],
+            "errored": [],
+            "skipped": [],
+            "unreported": sorted(self.items - set(self.results)),
+        }
+        for nodeid, state in sorted(self.results.items()):
+            if state != "passed":
+                listed[state].append(nodeid)
+        return listed
 
     def write(self, exitstatus: Any) -> None:
         try:
