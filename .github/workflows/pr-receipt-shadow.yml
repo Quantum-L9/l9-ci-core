@@ -1,0 +1,195 @@
+# Pull-request receipt shadow evaluation (CONNECT-INTELLIGENCE WP4;
+# docs/nightly-full-suite.md § Pull-request receipt).
+#
+# Every org-ci.yml Analyze job already uploads a receipt
+# (`l9.core-analyze-receipt/v4`, AGENTS.md §64). This workflow takes the receipt
+# of ONE earlier org-ci.yml run of this repository and evaluates it exactly as
+# the nightly full suite's shadow job evaluates a leg: projected by the admitted
+# SDK into one `l9.tests` observation, replayed by Harness, admitted and decided
+# by the released Assurance, and compared at `L9.CI.TESTS` with the receipt's
+# verdict (tools/nightly_shadow.py --source pr-receipt). Nothing is rerun.
+#
+# Manual dispatch only, advisory only. It is never a required check, no job
+# anywhere needs it, it changes no pull request, and it is red only when an
+# input cannot be read or a tool malfunctions. org-ci.yml is not touched.
+#
+# The subject is bound here, in trusted context, never from the receipt: the
+# run is read from GitHub's record, and the revision the dispatcher names must
+# be the revision that run tested (for a pull request, a merge commit whose
+# second parent is the run's head; otherwise the run's head itself). The
+# Assurance and Harness pins are the nightly shadow's, read from
+# nightly-full-suite.yml (tools/nightly_sink.py read_shadow_pins), so there is
+# no second copy to drift.
+name: Pull-request receipt shadow (advisory)
+on:
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: The org-ci.yml run of this repository whose Analyze receipt to evaluate
+        required: true
+        type: string
+      revision:
+        description: The full SHA that run tested (a pull request's merge commit, not its branch head)
+        required: true
+        type: string
+      matrix-id:
+        description: The Analyze job's matrix id in the receipt artifact's name
+        required: false
+        default: org-semgrep
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: pr-receipt-shadow-${{ inputs.run-id }}
+  cancel-in-progress: false
+jobs:
+  shadow:
+    name: Shadow evaluation of one pull-request receipt (advisory)
+    if: github.repository == 'Quantum-L9/l9-ci-core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - id: run
+        name: Bind the run and the revision it tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run-id }}
+          REVISION: ${{ inputs.revision }}
+          MATRIX_ID: ${{ inputs.matrix-id }}
+        run: |
+          set -euo pipefail
+          [[ "${RUN_ID}" =~ ^[1-9][0-9]*$ ]] || { echo "::error title=Pull-request receipt::run-id is not a run id"; exit 2; }
+          [[ "${REVISION}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error title=Pull-request receipt::revision is not a full lowercase SHA"; exit 2; }
+          [[ "${MATRIX_ID}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "::error title=Pull-request receipt::matrix-id is not a plain name"; exit 2; }
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" > "${RUNNER_TEMP}/l9-pr-receipt-run.json"
+          git fetch --quiet --no-tags --depth=2 origin "${REVISION}"
+          # bind-run refuses a run that is not a completed org-ci.yml run and
+          # a revision that run did not test (tools/nightly_shadow.py bind_run).
+          python3 -I tools/nightly_shadow.py bind-run \
+            --run "${RUNNER_TEMP}/l9-pr-receipt-run.json" \
+            --revision "${REVISION}" \
+            --parents "$(git rev-list --parents -n 1 "${REVISION}")" >> "${GITHUB_OUTPUT}"
+          # The configuration that ran: org-ci.yml at the tested revision.
+          digest="$(git show "${REVISION}:.github/workflows/org-ci.yml" | sha256sum | cut -d ' ' -f 1)"
+          {
+            echo "run-id=${RUN_ID}"
+            echo "matrix-id=${MATRIX_ID}"
+            echo "configuration-digest=${digest}"
+          } >> "${GITHUB_OUTPUT}"
+      - id: pins
+        name: Read the nightly shadow's tool pins
+        run: |
+          set -euo pipefail
+          python3 -I -c '
+          import sys
+          sys.path.insert(0, "tools")
+          import nightly_sink
+          assurance, harness = nightly_sink.read_shadow_pins()
+          print(f"assurance={assurance}")
+          print(f"harness={harness}")
+          ' >> "${GITHUB_OUTPUT}"
+      - name: Check out the released evaluator
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          repository: Quantum-L9/l9-assurance
+          ref: ${{ steps.pins.outputs.assurance }}
+          path: .l9-shadow/assurance
+          persist-credentials: false
+      - name: Check out Harness
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          repository: Quantum-L9/l9-harness
+          ref: ${{ steps.pins.outputs.harness }}
+          path: .l9-shadow/harness
+          persist-credentials: false
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.14"
+      - id: tools
+        name: Install the pinned evaluator and Harness
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+          L9_ASSURANCE_RELEASE: ${{ steps.pins.outputs.assurance }}
+          L9_HARNESS_PIN: ${{ steps.pins.outputs.harness }}
+        run: |
+          set -euo pipefail
+          for pin in "assurance:${L9_ASSURANCE_RELEASE}" "harness:${L9_HARNESS_PIN}"; do
+            dir=".l9-shadow/${pin%%:*}"
+            test "$(git -C "${dir}" rev-parse HEAD)" = "${pin#*:}"
+          done
+          "${PYTHON}" -m pip install --quiet --disable-pip-version-check --only-binary :all: "uv==0.13.8"
+          "${PYTHON}" -m uv sync --locked --no-build --no-dev --no-install-project \
+            --python "${PYTHON}" --project .l9-shadow/assurance
+          bin="${RUNNER_TEMP}/l9-shadow-bin"
+          mkdir -p "${bin}"
+          root="${GITHUB_WORKSPACE}/.l9-shadow"
+          printf '#!/bin/sh\nPYTHONPATH=%s/assurance/src exec %s/assurance/.venv/bin/python -m l9_assurance "$@"\n' "${root}" "${root}" > "${bin}/l9-assurance"
+          # Harness declares no dependencies.
+          printf '#!/bin/sh\nPYTHONPATH=%s/harness/src exec %s -m l9_harness "$@"\n' "${root}" "${PYTHON}" > "${bin}/l9-harness"
+          chmod +x "${bin}/l9-assurance" "${bin}/l9-harness"
+          echo "bin=${bin}" >> "${GITHUB_OUTPUT}"
+          echo "- Shadow tools: l9-assurance \`${L9_ASSURANCE_RELEASE}\`, l9-harness \`${L9_HARNESS_PIN}\`" >> "${GITHUB_STEP_SUMMARY}"
+      - id: sdk
+        name: Provision the admitted SDK (l9-ci 2.2.0)
+        uses: ./.github/actions/provision-sdk
+        with:
+          sdk-source: git
+          sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
+          # The nightly full suite's projector (a supported entry in
+          # .l9/sdk-compatibility.yaml; not the default).
+          sdk-revision: 02f6c832fa99ea652bdf7292f24a3f946a339405
+          # AGENTS.md §27: l9-ci-sdk is private. Read-only org secret; the
+          # action passes it to git only as a per-command header.
+          github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
+      - name: Download that run's Analyze receipt
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: l9-core-analyze-receipt-${{ steps.run.outputs.run-id }}-${{ steps.run.outputs.attempt }}-${{ steps.run.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-shadow-receipts
+          run-id: ${{ steps.run.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Evaluate in shadow (never a verdict)
+        env:
+          BIN: ${{ steps.tools.outputs.bin }}
+          L9_CI: ${{ steps.sdk.outputs.executable }}
+          RUN_ID: ${{ steps.run.outputs.run-id }}
+          ATTEMPT: ${{ steps.run.outputs.attempt }}
+          REVISION: ${{ steps.run.outputs.revision }}
+          STARTED_AT: ${{ steps.run.outputs.started-at }}
+          COMPLETED_AT: ${{ steps.run.outputs.completed-at }}
+          RUN_RESULT: ${{ steps.run.outputs.conclusion }}
+          DIGEST: ${{ steps.run.outputs.configuration-digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/l9-shadow-receipts"
+          python3 -I tools/nightly_shadow.py \
+            --source pr-receipt \
+            --repository "${GITHUB_REPOSITORY}" \
+            --revision "${REVISION}" \
+            --started-at "${STARTED_AT}" \
+            --completed-at "${COMPLETED_AT}" \
+            --receipts "${RUNNER_TEMP}/l9-shadow-receipts" \
+            --project-with "${L9_CI}" \
+            --configuration-digest "${DIGEST}" \
+            --run-id "${RUN_ID}" \
+            --attempt "${ATTEMPT}" \
+            --assurance "${BIN}/l9-assurance" \
+            --harness "${BIN}/l9-harness" \
+            --output "${RUNNER_TEMP}/l9-shadow" \
+            --sink-result "${RUN_RESULT}" \
+            --summary "${GITHUB_STEP_SUMMARY}"
+      - name: Upload the shadow evaluation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-pr-receipt-shadow-${{ inputs.run-id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/l9-shadow/
+          if-no-files-found: ignore
+          retention-days: 30
