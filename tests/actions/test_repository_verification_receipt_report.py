@@ -218,6 +218,20 @@ class PluginHookTests(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual(list("abcde"), line["items"])
         self.assertEqual("l9.analyze-pytest-session/v2", line["schema"])
+        # CI-SELECTIVE-REUSE L2: which tests did not pass, by node id.
+        outcomes = line["outcomes"]
+        self.assertEqual(
+            {"failed": 1, "errored": 2, "skipped": 1},
+            {key: len(outcomes[key]) for key in ("failed", "errored", "skipped")},
+        )
+        reported = {nodeid for nodeid, _when, _outcome in REPORTS}
+        self.assertEqual(sorted(set("abcde") - reported), outcomes["unreported"])
+        not_passed = {
+            nodeid
+            for key in ("failed", "errored", "skipped")
+            for nodeid in outcomes[key]
+        }
+        self.assertEqual(line["passed"], len(reported - not_passed))
         counts = writer.summarise(self.lines(), "full")
         self.assertEqual(
             (7, 5, 3), (counts["collected"], counts["executed"], counts["errored"])
@@ -587,6 +601,16 @@ class RealPytestTests(ReportedPhaseCase):
             tuple(line[k] for k in ("selected", "deselected", "passed", "failed", "errored", "skipped")),
         )  # fmt: skip
         self.assertEqual("plugin", record["report"])
+        outcomes = line["outcomes"]
+        self.assertEqual(
+            (1, 1, 1, 0),
+            tuple(
+                len(outcomes[key])
+                for key in ("failed", "errored", "skipped", "unreported")
+            ),
+        )
+        for key in ("failed", "errored", "skipped"):
+            self.assertTrue(set(outcomes[key]) <= set(line["items"]), key)
 
 
 if __name__ == "__main__":
