@@ -27,7 +27,13 @@ import unittest.mock
 from pathlib import Path
 from typing import Any
 
-from tests.tools.test_analyze_receipt import WriterCase, git, receipt_tool, session
+from tests.tools.test_analyze_receipt import (
+    WriterCase,
+    git,
+    last_phase_counts,
+    receipt_tool,
+    session,
+)
 
 expected_tests = receipt_tool.expected_tests
 ROOT = Path(__file__).resolve().parents[2]
@@ -1234,3 +1240,166 @@ class MultiRootdirTests(CompletenessCase):
         self.assertEqual("sub", attached["root"])
         self.assertEqual(["tests/test_a.py::test_x"], attached["tests"])
         self.assertNotIn("session_roots", attached)
+
+
+class DeclaredExclusionTests(CompletenessCase):
+    """CI-RECEIPT-INTEGRITY: a repository that deliberately leaves tests out of
+    its suite declares them (``test_exclusions`` in Core's .l9/pr-classes.json).
+
+    The receipt names the declaration and still reads incomplete: an excluded
+    test is never counted as passed. ``enforce`` lets such a leg stand green
+    only when every missing test is declared; an undeclared shortfall, an
+    unknown completeness or a failure keeps it red.
+    """
+
+    FILES = {
+        "tests/unit/test_a.py": "def test_a():\n    pass\n",
+        "tests/integration/test_b.py": "def test_b():\n    pass\n\n\ndef test_c():\n    pass\n",
+    }
+    UNIT = ["tests/unit/test_a.py::test_a"]
+    WHY = "needs a live Neo4j; runs in the integration job"
+
+    def declared(self, entry: dict[str, Any]) -> dict[str, str]:
+        data = {"schema": "l9.pr-classes/v1", "kill_switch": False,
+                "repositories": {"Quantum-L9/Consumer": {"mode": "off", **entry}}}  # fmt: skip
+        (self.core / ".l9").mkdir(exist_ok=True)
+        (self.core / ".l9/pr-classes.json").write_text(json.dumps(data), encoding="utf-8")
+        self.core_sha = commit(self.core, {})
+        self.blob = git(
+            self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
+        )
+        return {"CORE_SHA": self.core_sha}
+
+    def excluding(self, paths: list[str]) -> dict[str, str]:
+        return self.declared({"test_roots": ["tests/**"],
+                              "test_exclusions": [{"paths": paths, "why": self.WHY}]})  # fmt: skip
+
+    def judged(
+        self, items: list[str], env: dict[str, str], **fields: Any
+    ) -> tuple[dict[str, Any], bool, list[str]]:
+        self.head = commit(self.workspace, self.FILES)
+        line = session(**{"selected": len(items), "passed": len(items), "items": items,
+                          "rootdir": str(self.workspace), **fields})  # fmt: skip
+        self.write_report([line])
+        receipt = self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head, **env)
+        (self.out / receipt_tool.RECEIPT_FILE).write_text(
+            json.dumps(receipt), encoding="utf-8"
+        )
+        accepted, lines = receipt_tool.enforce(self.out)
+        return receipt, accepted, lines
+
+    def test_a_declared_exclusion_is_named_and_never_counted_as_passed(self) -> None:
+        receipt, accepted, lines = self.judged(
+            self.UNIT, self.excluding(["tests/integration/**"]), deselected=2
+        )
+        completeness = receipt["completeness"]
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertEqual((False, 3, 1, 2), (completeness["complete"], completeness["expected"],
+                                            completeness["collected"], completeness["missing"]))  # fmt: skip
+        self.assertIn("declared exclusions: 2 under tests/integration/**", completeness["reason"])
+        self.assertIn(self.WHY, completeness["reason"])
+        self.assertIn("none undeclared", completeness["reason"])
+        attached = json.loads((self.out / "expected-tests.json").read_text(encoding="utf-8"))
+        self.assertEqual([], attached["undeclared_missing"])
+        self.assertEqual(2, attached["exclusions"][0]["missing"])
+        self.assertEqual(1, last_phase_counts(receipt)["passed"])
+        self.assertTrue(accepted, lines)
+        self.assertIn("declared exclusions only", lines[0])
+
+    def test_an_undeclared_shortfall_is_not_green(self) -> None:
+        receipt, accepted, lines = self.judged(
+            self.UNIT, self.excluding(["tests/other/**"])
+        )
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertIn("2 undeclared", receipt["completeness"]["reason"])
+        self.assertFalse(accepted)
+        self.assertIn("fall under no declared exclusion", " ".join(lines))
+
+    def test_without_exclusions_a_shortfall_is_not_green(self) -> None:
+        env = self.declared({"test_roots": ["tests/**"]})
+        _, accepted, _ = self.judged(self.UNIT, env)
+        self.assertFalse(accepted)
+
+    def test_a_partly_declared_shortfall_is_not_green(self) -> None:
+        env = self.excluding(["tests/integration/test_b.py"])
+        self.FILES = {**self.FILES, "tests/e2e/test_d.py": "def test_d():\n    pass\n"}
+        receipt, accepted, lines = self.judged(self.UNIT, env)
+        self.assertEqual(3, receipt["completeness"]["missing"])
+        self.assertFalse(accepted)
+        self.assertIn("1 missing test(s) fall under no declared exclusion", " ".join(lines))
+
+    def test_a_run_that_stopped_early_is_not_green(self) -> None:
+        _, accepted, lines = self.judged(
+            self.UNIT, self.excluding(["tests/integration/**"]), passed=0
+        )
+        self.assertFalse(accepted)
+        self.assertIn("stopped before running every collected test", " ".join(lines))
+
+    def test_a_failing_test_is_never_green(self) -> None:
+        receipt, accepted, _ = self.judged(
+            self.UNIT, self.excluding(["tests/integration/**"]),
+            passed=0, failed=1, exitstatus=1,
+        )  # fmt: skip
+        self.assertEqual("fail", receipt["verdict"]["result"])
+        self.assertFalse(accepted)
+
+    def test_unknown_completeness_is_not_green(self) -> None:
+        env = self.declared({"test_roots": ["tests/**"]})
+        self.head = commit(self.workspace, self.FILES)
+        self.write_scope({"phase": "test", "action": "full", "scope_mode": "off",
+                          "reason": "scope off", "selected_files": None, "total_files": None,
+                          "report": "plugin", "phase_status": "pass"})  # fmt: skip
+        receipt = self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head, **env)
+        (self.out / receipt_tool.RECEIPT_FILE).write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertEqual("unknown", receipt["completeness"]["status"])
+        accepted, lines = receipt_tool.enforce(self.out)
+        self.assertFalse(accepted, lines)
+
+    def test_a_complete_run_is_green(self) -> None:
+        _, accepted, lines = self.judged(
+            [*self.UNIT, "tests/integration/test_b.py::test_b",
+             "tests/integration/test_b.py::test_c"],
+            self.excluding(["tests/integration/**"]),
+        )  # fmt: skip
+        self.assertTrue(accepted, lines)
+        self.assertIn("receipt pass", lines[0])
+
+    def test_a_tampered_expected_record_is_not_green(self) -> None:
+        self.judged(self.UNIT, self.excluding(["tests/integration/**"]))
+        path = self.out / "expected-tests.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["undeclared_missing"] = []
+        path.write_text(json.dumps(document) + " ", encoding="utf-8")
+        accepted, lines = receipt_tool.enforce(self.out)
+        self.assertFalse(accepted)
+        self.assertIn("does not match the receipt's sha256", " ".join(lines))
+
+    def test_a_reused_leg_is_green_only_with_its_proving_run(self) -> None:
+        env = self.declared({"test_roots": ["tests/**"]})
+        self.head = commit(self.workspace, self.FILES)
+        receipt = self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head,
+                             RECEIPT_VERIFY_OUTCOME="skipped", RECEIPT_VERIFY_STATUS="",
+                             **env)  # fmt: skip
+        self.out.mkdir(exist_ok=True)
+        (self.out / receipt_tool.RECEIPT_FILE).write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertFalse(receipt_tool.enforce(self.out)[0])
+        key = {"reused_from": {"run_id": 123, "receipt_sha256": "a" * 64}}
+        (self.out / receipt_tool.REUSE_KEY_FILE).write_text(json.dumps(key), encoding="utf-8")
+        accepted, lines = receipt_tool.enforce(self.out)
+        self.assertTrue(accepted, lines)
+        self.assertIn("run 123", lines[0])
+
+    def test_a_malformed_declaration_honours_nothing(self) -> None:
+        env = self.declared({"test_roots": ["tests/**"],
+                             "test_exclusions": [{"paths": ["tests/integration/**"]}]})  # fmt: skip
+        receipt, accepted, _ = self.judged(self.UNIT, env)
+        self.assertIn("malformed", receipt["completeness"]["reason"])
+        self.assertFalse(accepted)
+
+
+class EnforceCliTests(CompletenessCase):
+    def test_an_unreadable_receipt_exits_one(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            code = receipt_tool.main(["enforce", str(self.temp / "nowhere")])
+        self.assertEqual(1, code)
+        self.assertIn("::error title=Analyze receipt::", printed.getvalue())

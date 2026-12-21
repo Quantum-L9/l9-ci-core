@@ -1805,3 +1805,29 @@ class DeclaredTestPhaseConfigTests(unittest.TestCase):
         ):
             with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):
                 self.check(entry)
+
+
+class DeclaredTestExclusionsConfigTests(unittest.TestCase):
+    """``test_exclusions`` (CI-RECEIPT-INTEGRITY): each a non-empty list of
+    globs and a reason, under declared ``test_roots``."""
+
+    def check(self, entry: dict[str, object]) -> None:
+        pr_class._policy("Quantum-L9/Consumer", {"mode": "off", **entry})
+
+    def test_paths_with_a_reason_are_accepted(self) -> None:
+        self.check({"test_roots": ["tests/**"],
+                    "test_exclusions": [{"paths": ["tests/e2e/**"], "why": "live stack"}]})  # fmt: skip
+
+    def test_a_malformed_or_rootless_declaration_is_refused(self) -> None:
+        roots = {"test_roots": ["tests/**"]}
+        for entry in (
+            {**roots, "test_exclusions": []},
+            {**roots, "test_exclusions": {"paths": ["x/**"], "why": "w"}},
+            {**roots, "test_exclusions": [{"paths": ["x/**"]}]},
+            {**roots, "test_exclusions": [{"paths": [], "why": "w"}]},
+            {**roots, "test_exclusions": [{"paths": ["x/**"], "why": " "}]},
+            {**roots, "test_exclusions": [{"paths": ["x/**"], "why": "w", "tier": "t"}]},
+            {"test_exclusions": [{"paths": ["x/**"], "why": "w"}]},
+        ):
+            with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):
+                self.check(entry)

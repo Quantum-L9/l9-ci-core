@@ -569,6 +569,22 @@ def fetch_revision(workspace: pathlib.Path, revision: str) -> None:
     _git(["fetch", "--quiet", "--no-tags", "origin", revision], str(workspace))
 
 
+def complete_history(workspace: pathlib.Path) -> None:
+    """Give a shallow checkout its whole history (CI-RECEIPT-INTEGRITY).
+
+    binding-converge.yml checks the consumer out at depth 1. Fetching a pinned
+    revision brings that revision's ancestry, but HEAD's own parents stay cut
+    at the shallow boundary, so ``merge-base --is-ancestor pin HEAD`` answers
+    "no" for every pin below HEAD and a forward move reads as a backward one.
+    A complete checkout is left alone.
+    """
+    shallow = _git(
+        ["rev-parse", "--is-shallow-repository"], str(workspace)
+    ).strip()
+    if shallow == "true":
+        _git(["fetch", "--quiet", "--no-tags", "--unshallow", "origin"], str(workspace))
+
+
 def self_candidate(workspace: pathlib.Path) -> Candidate:
     """Compare Core's self-pins with the Core commit checked out in ``workspace``.
 
@@ -607,6 +623,7 @@ def self_candidate(workspace: pathlib.Path) -> Candidate:
             pinned.add(reference)
             if reference != current and file not in stale:
                 stale.append(file)
+    complete_history(workspace)
     for revision in sorted(pinned):
         fetch_revision(workspace, revision)
         forward = remote._git(

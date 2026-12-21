@@ -281,6 +281,37 @@ class DetectTests(Repository):
         )
 
 
+class ShallowCheckoutTests(Repository):
+    """binding-converge.yml checks the consumer out at depth 1 (actions/checkout's
+    default). Evaluated in such a checkout, core-self must reach the same
+    verdict as in a complete one: the pins' ancestry check must not read a
+    forward move as backward because HEAD's history is cut (CI-RECEIPT-INTEGRITY)."""
+
+    def shallow(self) -> pathlib.Path:
+        git(self.base, "--git-dir", str(self.origin), "config",
+            "uploadpack.allowReachableSHA1InWant", "true")  # fmt: skip
+        target = self.base / "shallow"
+        # A file:// URL: a plain path clone ignores --depth.
+        git(self.base, "clone", "--quiet", "--depth", "1",
+            f"file://{self.origin}", str(target))  # fmt: skip
+        self.assertEqual("true", git(target, "rev-parse", "--is-shallow-repository"))
+        return target
+
+    def test_the_advance_is_converged_in_a_depth_one_checkout(self) -> None:
+        verdict = converge.evaluate(self.binding, self.shallow(), None, consumer=CORE)
+        self.assertEqual(converge.CONVERGED, verdict.state, verdict.detail)
+        self.assertEqual(self.pinned, verdict.target)
+
+    def test_a_tools_change_drifts_in_a_depth_one_checkout(self) -> None:
+        self.write("tools/engine.py", "VALUE = 2\n")
+        head = self.commit("tools")
+        git(self.work, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        verdict = converge.evaluate(self.binding, self.shallow(), None, consumer=CORE)
+        self.assertEqual(converge.DRIFTED, verdict.state, verdict.detail)
+        self.assertEqual((self.pinned, head), (verdict.current, verdict.target))
+        self.assertIn("tools/engine.py", verdict.detail)
+
+
 class AdvanceTests(Repository):
     def drift(self) -> str:
         self.write("tools/engine.py", "VALUE = 2\n")

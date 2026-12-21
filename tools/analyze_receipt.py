@@ -643,6 +643,108 @@ def declared_roots(
     return list(roots), ""
 
 
+@dataclass(frozen=True)
+class Exclusion:
+    """Tests a repository deliberately leaves out of its suite, and why
+    (``test_exclusions`` in Core's ``.l9/pr-classes.json``, CI-RECEIPT-INTEGRITY)."""
+
+    paths: tuple[str, ...]
+    why: str
+
+
+def declared_exclusions(
+    core: Path | None, core_sha: str | None, repository: str
+) -> tuple[tuple[Exclusion, ...], str]:
+    """The repository's ``test_exclusions`` in Core's ``.l9/pr-classes.json`` at
+    ``core_sha``, and why a declaration could not be read (``""`` when it was,
+    or when there is none). An unreadable declaration declares nothing: every
+    missing test then stays an undeclared shortfall."""
+
+    if core is None or core_sha is None:
+        return (), ""
+    text = _git("show", f"{core_sha}:{PR_CLASSES_FILE}", cwd=core)
+    try:
+        data = json.loads(text) if text is not None else None
+    except ValueError:
+        data = None
+    entry = _get(data, "repositories", repository) if data is not None else None
+    if not isinstance(entry, dict) or "test_exclusions" not in entry:
+        return (), ""
+    value = entry["test_exclusions"]
+    malformed = (
+        f"the declared test_exclusions for {repository} in Core's "
+        f"{PR_CLASSES_FILE} are malformed, so none is honoured"
+    )
+    if not isinstance(value, list) or not value:
+        return (), malformed
+    parsed = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"paths", "why"}:
+            return (), malformed
+        paths, why = item["paths"], item["why"]
+        if (
+            not isinstance(paths, list)
+            or not paths
+            or not all(isinstance(path, str) and path for path in paths)
+            or not isinstance(why, str)
+            or not why.strip()
+        ):
+            return (), malformed
+        parsed.append(Exclusion(tuple(paths), why.strip()))
+    return tuple(parsed), ""
+
+
+def account_exclusions(
+    missing: Sequence[str], exclusions: Sequence[Exclusion], root: str
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Each missing test assigned to the first declared exclusion whose paths
+    hold its file, and the missing tests no exclusion declares. Ids are
+    relative to ``root``; exclusion globs to the repository."""
+
+    accounted: list[list[str]] = [[] for _ in exclusions]
+    undeclared: list[str] = []
+    for ident in missing:
+        path = _repository_path(root, ident.split("::", 1)[0])
+        index = next(
+            (
+                position
+                for position, exclusion in enumerate(exclusions)
+                if expected_tests.in_roots(path, exclusion.paths)
+            ),
+            None,
+        )
+        if index is None:
+            undeclared.append(ident)
+        else:
+            accounted[index].append(ident)
+    rows = [
+        {
+            "paths": list(exclusion.paths),
+            "why": exclusion.why,
+            "missing": len(ids),
+            "missing_sample": ids[:MISSING_SAMPLE],
+        }
+        for exclusion, ids in zip(exclusions, accounted, strict=True)
+    ]
+    return rows, undeclared
+
+
+def _declared_reason(rows: Sequence[dict[str, Any]], undeclared: int) -> str:
+    """The receipt's own words for a shortfall its exclusions account for."""
+
+    named = [
+        f"{row['missing']} under {', '.join(row['paths'])} ({row['why']})"
+        for row in rows
+        if row["missing"]
+    ]
+    text = "declared exclusions: " + "; ".join(named) if named else ""
+    if undeclared:
+        text += ("; " if text else "") + f"{undeclared} undeclared"
+    elif named:
+        text += "; none undeclared"
+    return text
+
+
 def declared_test_phase(
     core: Path | None, core_sha: str | None, repository: str
 ) -> tuple[str | None, str]:
@@ -758,6 +860,10 @@ class CompletenessInput:
     #: phase), and why a declaration could not be read.
     test_phase: str | None = None
     test_phase_reason: str = ""
+    #: The repository's declared exclusions (CI-RECEIPT-INTEGRITY), and why a
+    #: declaration could not be read.
+    exclusions: Sequence[Exclusion] = ()
+    exclusions_reason: str = ""
 
 
 def _repository_path(root: str, path: str) -> str:
@@ -989,6 +1095,14 @@ def completeness_for(
         uncovered = []
     partial = bool(counts["partial"])
     status, complete, state_reason = _state(action, partial, missing, uncovered)
+    exclusions, undeclared = account_exclusions(missing, given.exclusions, root)
+    if missing and given.exclusions:
+        # Declared exclusions explain a shortfall; they never make it complete.
+        state_reason = f"{state_reason}; {_declared_reason(exclusions, len(undeclared))}"
+    if given.exclusions_reason:
+        state_reason = "; ".join(
+            part for part in (state_reason, given.exclusions_reason) if part
+        )
     document: dict[str, Any] = {
         "schema": EXPECTED_SCHEMA,
         "revision": given.tested,
@@ -1003,6 +1117,10 @@ def completeness_for(
         "missing": missing,
         "uncovered_roots": uncovered,
         "empty_roots": empty,
+        # CI-RECEIPT-INTEGRITY: the declared exclusions each missing test falls
+        # under, and the ones none declares (an undeclared shortfall).
+        "exclusions": exclusions,
+        "undeclared_missing": undeclared,
     }
     if measurement.session_roots:
         # Several session rootdirs: ids are workspace-relative, and each
@@ -1222,10 +1340,14 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
         phases_reason = f"repository verification {verify_outcome}"
     roots, roots_reason = declared_roots(core, core_sha, repository)
     test_phase, test_phase_reason = declared_test_phase(core, core_sha, repository)
+    exclusions, exclusions_reason = declared_exclusions(core, core_sha, repository)
+    if exclusions_reason:
+        errors.append(exclusions_reason)
     completeness, expected_attachment = completeness_for(
         CompletenessInput(
             workspace, tested, phases, scope, suite["action"], report, out,
             roots, roots_reason, test_phase, test_phase_reason,
+            exclusions, exclusions_reason,
         )
     )  # fmt: skip
     verdict = verdict_for(env)
@@ -1782,6 +1904,150 @@ def _phase_summary(entry: dict[str, Any]) -> str:
     )
 
 
+# --- enforcement (CI-RECEIPT-INTEGRITY) ---------------------------------------
+
+#: Written beside the receipt by tools/receipt_reuse.py ``key``.
+REUSE_KEY_FILE = "l9-core-reuse-key.json"
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ReceiptError(f"{path.name} unreadable: {error}") from error
+
+
+def _reused_source(directory: Path) -> str | None:
+    """The proving run a reused leg names in its reuse key, or ``None``."""
+
+    try:
+        key = _read_json(directory / REUSE_KEY_FILE)
+    except ReceiptError:
+        return None
+    source = key.get("reused_from") if isinstance(key, dict) else None
+    if not isinstance(source, dict):
+        return None
+    run_id, digest = source.get("run_id"), source.get("receipt_sha256")
+    if not str(run_id or "").strip() or not SHA256.match(str(digest or "")):
+        return None
+    return f"run {run_id} (receipt sha256:{digest})"
+
+
+def _declared_shortfall(receipt: dict[str, Any], directory: Path) -> list[str]:
+    """Why an ``incomplete`` receipt's shortfall is not wholly declared;
+    empty when every missing test falls under a declared exclusion."""
+
+    problems = [
+        f"obligation {row['id']} is {row['status']}: {row['detail']}"
+        for row in receipt["obligations"]
+        if row["id"] != "collection_complete" and row["status"] != "satisfied"
+    ]
+    completeness = receipt["completeness"]
+    if completeness["status"] != "unscoped":
+        problems.append(
+            f"completeness is {completeness['status']}: {completeness['reason']}"
+        )
+        return problems
+    phase = next(
+        (p for p in receipt["phases"] if p["phase"] == completeness["phase"]), None
+    )
+    counts = (phase or {}).get("counts") or {}
+    if counts.get("status") != "known":
+        problems.append("the measured phase's counts are unknown")
+    elif counts["executed"] + counts["skipped"] < counts["collected"] - counts["deselected"]:
+        problems.append("the test phase stopped before running every collected test")
+    attachment = receipt["raw_report"].get("expected_tests")
+    if not isinstance(attachment, dict) or attachment.get("file") != EXPECTED_FILE:
+        problems.append("the receipt attaches no expected-tests record")
+        return problems
+    path = directory / EXPECTED_FILE
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        problems.append(f"{EXPECTED_FILE} unreadable: {error}")
+        return problems
+    if hashlib.sha256(data).hexdigest() != attachment.get("sha256"):
+        problems.append(f"{EXPECTED_FILE} does not match the receipt's sha256")
+        return problems
+    try:
+        document = json.loads(data)
+    except ValueError as error:
+        problems.append(f"{EXPECTED_FILE} is not JSON: {error}")
+        return problems
+    undeclared = document.get("undeclared_missing")
+    rows = document.get("exclusions")
+    if not isinstance(undeclared, list) or not isinstance(rows, list):
+        problems.append(
+            f"{EXPECTED_FILE} records no exclusion accounting (written before "
+            "CI-RECEIPT-INTEGRITY), so the shortfall is undeclared"
+        )
+        return problems
+    if undeclared:
+        sample = ", ".join(str(ident) for ident in undeclared[:5])
+        problems.append(
+            f"{len(undeclared)} missing test(s) fall under no declared exclusion "
+            f"({sample})"
+        )
+    declared = sum(int(row.get("missing") or 0) for row in rows if isinstance(row, dict))
+    if declared + len(undeclared) != completeness["missing"]:
+        problems.append(
+            f"the exclusion accounting ({declared} declared, {len(undeclared)} "
+            f"undeclared) does not add up to {completeness['missing']} missing"
+        )
+    return problems
+
+
+def enforce(directory: Path) -> tuple[bool, list[str]]:
+    """Whether a leg's receipt lets the leg stand green, and why.
+
+    A leg is green only on valid verification evidence (founder decision
+    2026-12-20): a ``pass`` receipt; a reused leg whose reuse key names the
+    proving run; or an ``incomplete`` receipt whose only unmet obligation is
+    ``collection_complete``, from a full run that did not stop early, every
+    missing test of which falls under a declared exclusion. The receipt still
+    reads ``incomplete``: an exclusion is declared, never counted as passed.
+    Everything else (``fail``, ``unknown``, an undeclared shortfall, counts
+    that cannot be read) is not green.
+    """
+
+    try:
+        receipt = _read_json(directory / RECEIPT_FILE)
+    except ReceiptError as error:
+        return False, [str(error)]
+    problems = validate(receipt)
+    if problems:
+        return False, [f"the receipt is invalid: {problem}" for problem in problems]
+    verdict = receipt["verdict"]
+    result = verdict["result"]
+    if result == "pass":
+        return True, ["receipt pass: every obligation is satisfied"]
+    if verdict.get("verification_outcome") == "skipped":
+        source = _reused_source(directory)
+        if source is not None:
+            return True, [f"verification reused the passing evidence of {source}"]
+        return False, ["verification was skipped and no proving run is named"]
+    if result != "incomplete":
+        return False, [f"receipt {result}: {receipt['completeness']['reason'] or ''}"]
+    problems = _declared_shortfall(receipt, directory)
+    if problems:
+        return False, [f"receipt incomplete: {problem}" for problem in problems]
+    return True, [
+        f"receipt incomplete with declared exclusions only: "
+        f"{receipt['completeness']['reason']}"
+    ]
+
+
+def _enforce(args: argparse.Namespace) -> int:
+    accepted, lines = enforce(Path(args.directory))
+    for line in lines:
+        if accepted:
+            print(f"::notice title=Analyze receipt::{line}")
+        else:
+            print(f"::error title=Analyze receipt::{line}")
+    return 0 if accepted else 1
+
+
 def _validate(args: argparse.Namespace) -> int:
     try:
         receipt = json.loads(Path(args.file).read_text(encoding="utf-8"))
@@ -1807,6 +2073,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     check = sub.add_parser("validate", help="validate a receipt")
     check.add_argument("file")
     check.set_defaults(func=_validate)
+    judge = sub.add_parser(
+        "enforce",
+        help="exit 1 unless the receipt in DIRECTORY is valid evidence for a green leg",
+    )
+    judge.add_argument("directory")
+    judge.set_defaults(func=_enforce)
     args = parser.parse_args(argv)
     return int(args.func(args))
 
