@@ -1362,7 +1362,9 @@ def _newest_runs(runs: Sequence[object]) -> dict[str, dict[str, Any]]:
     a run that names no workflow file is not one."""
     newest: dict[str, dict[str, Any]] = {}
     for run in runs:
-        path = run.get("path") if isinstance(run, dict) else None
+        if not isinstance(run, dict):
+            continue
+        path = run.get("path")
         if not isinstance(path, str) or not path:
             continue
         created = str(run.get("created_at") or "")
