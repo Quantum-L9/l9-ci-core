@@ -285,8 +285,12 @@ class UnitTestsJobTests(unittest.TestCase):
         runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
         self.assertIn("--experimental-test-coverage", runs)
         self.assertIn("tests/actions/node/*.test.mjs", runs)
-        self.assertIn("--test-reporter-destination=coverage-reports/coverage-node.info", runs)
-        uploads = [s for s in job["steps"] if "upload-artifact" in str(s.get("uses", ""))]
+        self.assertIn(
+            "--test-reporter-destination=coverage-reports/coverage-node.info", runs
+        )
+        uploads = [
+            s for s in job["steps"] if "upload-artifact" in str(s.get("uses", ""))
+        ]
         self.assertEqual(1, len(uploads))
         self.assertEqual("coverage-node", uploads[0]["with"]["name"])
         self.assertEqual("error", uploads[0]["with"]["if-no-files-found"])
