@@ -2027,6 +2027,13 @@ def enforce(directory: Path) -> tuple[bool, list[str]]:
         if source is not None:
             return True, [f"verification reused the passing evidence of {source}"]
         return False, ["verification was skipped and no proving run is named"]
+    if (
+        verdict.get("repository_verification") == "not_applicable"
+        and verdict.get("job_status") == "success"
+    ):
+        # The repository declares no verification contract: nothing claims a
+        # suite ran, and the receipt says so (nightly-full-suite.yml warns).
+        return True, ["no repository verification contract: no suite is claimed"]
     if result != "incomplete":
         return False, [f"receipt {result}: {receipt['completeness']['reason'] or ''}"]
     problems = _declared_shortfall(receipt, directory)

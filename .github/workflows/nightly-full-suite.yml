@@ -426,6 +426,21 @@ jobs:
           fi
           echo "Analyze receipt artifact ${RECEIPT_ARTIFACT_ID} sha256:${RECEIPT_ARTIFACT_DIGEST}"
 
+      # CI-RECEIPT-INTEGRITY (docs/campaigns/ci-selective-reuse-01/lanes/
+      # CI-RECEIPT-INTEGRITY.md): the receipt, not the commands' exit codes, is
+      # the leg's verdict. A leg stays green only on a pass receipt, a reused
+      # leg whose reuse key names its proving run, or an incomplete receipt
+      # whose whole shortfall falls under the repository's declared
+      # test_exclusions (Core's .l9/pr-classes.json). Anything else (an
+      # undeclared shortfall, unknown completeness or counts) fails the leg.
+      # It runs after the upload, so the receipt is published either way.
+      - name: Enforce the Analyze receipt
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/analyze_receipt.py" \
+            enforce "${RUNNER_TEMP}/l9-analyze-receipt"
+
 
   # CICV-A2 full-suite join (docs/nightly-full-suite.md § Shadow join): each
   # leg's Analyze receipt, this run's own artifact, is projected by the
