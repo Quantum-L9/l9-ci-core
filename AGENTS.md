@@ -3267,3 +3267,63 @@ both. Both settings reach a consumer only after the Core action pins advance
 past them (section 16). Records: `docs/pr-test-scope.md` (amendment
 2026-12-20), `docs/pr-test-scope-docs-data.md`,
 `docs/campaigns/ci-selective-reuse-01/lanes/L1-SELECTION.md`.
+
+## 84. Core's own pins advance through the binding engine (2026-12-20) — amends §16, §34 — CI-SELECTIVE-REUSE-01 L3
+
+Founder directive (2026-12-20): "STOP manually advancing pins. The binding
+convergence engine exists specifically to automate pin advancement. Use it.
+[…] Preserve the existing qualification authority, promotion canary,
+regression protection and merge controls. Automate qualification; do not
+bypass it." Two hand advances (#704's pins and #705) were the evidence.
+
+**What moves them.** Core declares a `core-self` binding in `.l9/bindings.yaml`
+(`tools/l9_bindings`, class `core-self`, version source `core-candidate`). It
+is not a core-ref binding: a core-ref target is the qualified revision, read
+from the very `org-ci.yml` pins it would move, so it could never drift.
+
+- **Detect.** `core_ref.self_candidate` compares the revision `org-ci.yml`
+  pins (`current`) with the checked-out Core `main` (`candidate`, which must
+  descend from every pin). It drifts when any runtime path differs between
+  them with Core self-pin SHAs masked, or when a self-pinned workflow
+  disagrees with `org-ci.yml`. Runtime is every path except `docs/**`,
+  `tests/**`, `*.md` and workflows no Core pin references, because a pinned
+  action reads Core files outside its directory (`tools/`, `.l9/`,
+  `requirements-ci.txt`). Masking makes the advance commit itself a no-op: a
+  merged advance never triggers another one.
+- **Advance.** One commit: every hand-written self-pin moves to the candidate
+  with `tools/advance_core_action_pins.py` `rewrite`, and `nightly-sink.yml`
+  and `promotion-canary.yml` are re-rendered by their own tools from the
+  checkout (`origin/main` fetched, so the canary embeds the base pins). The
+  tree may change those files only, every hand-written pin must equal the
+  candidate, and `promotion_canary.py render --check` must pass. Tests read the
+  pinned SHA from `org-ci.yml` (`tests/core_pin.py`), so an advance changes
+  workflows only.
+- **Qualify.** Always a pull request (`l9/binding/core-self/<sha>`), whatever
+  `.l9/binding-defaults.yaml` `delivery` says (it cannot name the class). The
+  binding requires proof `.github/workflows/promotion-canary.yml`: the engine's
+  MC-A545 gate merges only when the canary run on the live head is green, the
+  required `Analyze (central Core)` check is green and the branch is current.
+  A red canary leaves the proposal open and Core on its last qualified
+  revision. The canary itself is unchanged.
+- **One candidate at a time.** Proposing a newer candidate closes the engine's
+  older open core-self proposals (bot-opened, engine branch shape); anything
+  else is never touched. A behind proposal is updated and re-qualified.
+- **Converge.** `binding-converge.yml` runs Core's leg alone first
+  (`converge-core`, settle-wait as for every leg), and the consumer matrix
+  waits for it, so a merged advance reaches every consumer's core-ref binding
+  in the same run. The daily schedule remains the recovery path.
+
+**§16 as amended.** Activation is still a pin advance, but the engine makes it.
+`tools/advance_core_action_pins.py` remains the one rewriter and the `--check`
+verifier; a hand-authored pin-advance pull request is now a defect signal of a
+blocked core-self binding, not the procedure. §34's ancestry rule is enforced
+by the binding as well (forward only).
+
+**Not changed.** The promotion canary is still not a ruleset-required check;
+the engine requires it through `requires_proof`. Making it required is an
+organization-admin ruleset change, not taken here.
+
+Records: `docs/CONVERGENCE.md` § Core's own pins, and
+`docs/campaigns/ci-selective-reuse-01/lanes/L3-CORE-SELF-PROMOTION.md`.
+Tests: `tests/bindings/test_core_self.py`,
+`tests/workflows/test_binding_converge_core_first.py`.
