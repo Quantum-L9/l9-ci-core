@@ -120,15 +120,25 @@ jobs:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
           persist-credentials: false
-      - name: Prove the checkout is the requested Core commit
+      # WP1 (CodeQL #952-#954): qualify the caller and the revision before any
+      # credential exists. core-ref is caller-supplied; job.workflow_sha is
+      # the commit GitHub resolved this reusable workflow from (the caller's
+      # `uses:` pin), so requiring them equal means the engine that runs with
+      # the App token is exactly the pinned one (settings-runner.yml does the
+      # same). The caller is an organization repository on its main branch
+      # (the binding scheduler, l9-repo-template binding-schedule.yml).
+      - name: Prove the checkout is the pinned Core commit and the caller is trusted
         env:
           REQUESTED: ${{ inputs.core-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: |
+          set -euo pipefail
+          [[ "${REQUESTED}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::core-ref must be a 40-hex commit: '${REQUESTED}'"; exit 1; }
+          [ "${WORKFLOW_SHA}" = "${REQUESTED}" ] || { echo "::error::core-ref ${REQUESTED} != this workflow's commit '${WORKFLOW_SHA}' (the caller's uses: pin)"; exit 1; }
           actual="$(git rev-parse HEAD)"
-          if [ "$actual" != "$REQUESTED" ]; then
-            echo "::error::checked out $actual, not the requested $REQUESTED"
-            exit 1
-          fi
+          [ "$actual" = "$REQUESTED" ] || { echo "::error::checked out $actual, not the requested $REQUESTED"; exit 1; }
+          [ "${GITHUB_REPOSITORY_OWNER}" = "Quantum-L9" ] || { echo "::error::caller ${GITHUB_REPOSITORY} is not a Quantum-L9 repository"; exit 1; }
+          [ "${GITHUB_REF}" = "refs/heads/main" ] || { echo "::error::caller ref ${GITHUB_REF} is not refs/heads/main"; exit 1; }
       - name: Mint an organization read token
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -143,8 +153,21 @@ jobs:
           TARGET: ${{ inputs.consumer }}
         run: |
           if [ -n "$TARGET" ]; then
-            python3 -c 'import json,os; print(json.dumps([os.environ["TARGET"]]))' \
-              > consumers.json
+            # Repository identity: a target is one organization repository,
+            # named or owner/name; any other owner is refused (WP1).
+            python3 - > consumers.json <<'PY'
+          import json, os, re, sys
+          owner = os.environ["GITHUB_REPOSITORY_OWNER"]
+          target = os.environ["TARGET"].strip()
+          named_owner, _, name = target.rpartition("/")
+          if named_owner and named_owner.lower() != owner.lower():
+              print(f"::error::consumer {target!r} is not a {owner} repository", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+              print(f"::error::consumer {target!r} is not a repository name", file=sys.stderr)
+              sys.exit(1)
+          print(json.dumps([f"{owner}/{name}"]))
+          PY
           else
             # --token is a top-level option of l9-bindings (tools/l9_bindings/
             # converge.py _parser), so it precedes the stage, as in Converge.
@@ -182,11 +205,23 @@ jobs:
       matrix:
         consumer: ["Quantum-L9/l9-ci-core"]
     steps:
+      # WP1: before the write token is minted, the consumer must be an
+      # organization repository and core-ref the caller's `uses:` pin
+      # (job.workflow_sha), so the token is used only by the pinned engine on
+      # an organization repository.
       - name: Name the consumer repository
         id: name
         env:
           CONSUMER: ${{ matrix.consumer }}
-        run: echo "repo=${CONSUMER#*/}" >> "$GITHUB_OUTPUT"
+          REQUESTED: ${{ inputs.core-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${CONSUMER}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::consumer '${CONSUMER}' is not owner/name"; exit 1; }
+          owner="${CONSUMER%%/*}"
+          [ "${owner,,}" = "${GITHUB_REPOSITORY_OWNER,,}" ] || { echo "::error::consumer '${CONSUMER}' is not a ${GITHUB_REPOSITORY_OWNER} repository"; exit 1; }
+          [ "${WORKFLOW_SHA}" = "${REQUESTED}" ] || { echo "::error::core-ref ${REQUESTED} != this workflow's commit '${WORKFLOW_SHA}' (the caller's uses: pin)"; exit 1; }
+          echo "repo=${CONSUMER#*/}" >> "$GITHUB_OUTPUT"
       - name: Mint a write token for this consumer only
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -346,7 +381,7 @@ jobs:
           case "$status" in
             0|3) exit 0 ;;
             *)
-              echo "::error::binding-converge failed for ${{ matrix.consumer }} (exit $status)"
+              echo "::error::binding-converge failed for ${CONSUMER} (exit $status)"
               exit "$status"
               ;;
           esac
@@ -365,11 +400,23 @@ jobs:
       matrix:
         consumer: ${{ fromJSON(needs.plan.outputs.consumers) }}
     steps:
+      # WP1: before the write token is minted, the consumer must be an
+      # organization repository and core-ref the caller's `uses:` pin
+      # (job.workflow_sha), so the token is used only by the pinned engine on
+      # an organization repository.
       - name: Name the consumer repository
         id: name
         env:
           CONSUMER: ${{ matrix.consumer }}
-        run: echo "repo=${CONSUMER#*/}" >> "$GITHUB_OUTPUT"
+          REQUESTED: ${{ inputs.core-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${CONSUMER}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::consumer '${CONSUMER}' is not owner/name"; exit 1; }
+          owner="${CONSUMER%%/*}"
+          [ "${owner,,}" = "${GITHUB_REPOSITORY_OWNER,,}" ] || { echo "::error::consumer '${CONSUMER}' is not a ${GITHUB_REPOSITORY_OWNER} repository"; exit 1; }
+          [ "${WORKFLOW_SHA}" = "${REQUESTED}" ] || { echo "::error::core-ref ${REQUESTED} != this workflow's commit '${WORKFLOW_SHA}' (the caller's uses: pin)"; exit 1; }
+          echo "repo=${CONSUMER#*/}" >> "$GITHUB_OUTPUT"
       - name: Mint a write token for this consumer only
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -529,7 +576,7 @@ jobs:
           case "$status" in
             0|3) exit 0 ;;
             *)
-              echo "::error::binding-converge failed for ${{ matrix.consumer }} (exit $status)"
+              echo "::error::binding-converge failed for ${CONSUMER} (exit $status)"
               exit "$status"
               ;;
           esac
