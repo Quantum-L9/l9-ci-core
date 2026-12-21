@@ -1826,7 +1826,10 @@ class DeclaredTestExclusionsConfigTests(unittest.TestCase):
             {**roots, "test_exclusions": [{"paths": ["x/**"]}]},
             {**roots, "test_exclusions": [{"paths": [], "why": "w"}]},
             {**roots, "test_exclusions": [{"paths": ["x/**"], "why": " "}]},
-            {**roots, "test_exclusions": [{"paths": ["x/**"], "why": "w", "tier": "t"}]},
+            {
+                **roots,
+                "test_exclusions": [{"paths": ["x/**"], "why": "w", "tier": "t"}],
+            },
             {"test_exclusions": [{"paths": ["x/**"], "why": "w"}]},
         ):
             with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):

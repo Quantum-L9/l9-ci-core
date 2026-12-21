@@ -1253,7 +1253,9 @@ class JudgedCase(CompletenessCase):
         data = {"schema": "l9.pr-classes/v1", "kill_switch": False,
                 "repositories": {"Quantum-L9/Consumer": {"mode": "off", **entry}}}  # fmt: skip
         (self.core / ".l9").mkdir(exist_ok=True)
-        (self.core / ".l9/pr-classes.json").write_text(json.dumps(data), encoding="utf-8")
+        (self.core / ".l9/pr-classes.json").write_text(
+            json.dumps(data), encoding="utf-8"
+        )
         self.core_sha = commit(self.core, {})
         self.blob = git(
             self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
@@ -1303,10 +1305,14 @@ class DeclaredExclusionTests(JudgedCase):
         self.assertEqual("incomplete", receipt["verdict"]["result"])
         self.assertEqual((False, 3, 1, 2), (completeness["complete"], completeness["expected"],
                                             completeness["collected"], completeness["missing"]))  # fmt: skip
-        self.assertIn("declared exclusions: 2 under tests/integration/**", completeness["reason"])
+        self.assertIn(
+            "declared exclusions: 2 under tests/integration/**", completeness["reason"]
+        )
         self.assertIn(self.WHY, completeness["reason"])
         self.assertIn("none undeclared", completeness["reason"])
-        attached = json.loads((self.out / "expected-tests.json").read_text(encoding="utf-8"))
+        attached = json.loads(
+            (self.out / "expected-tests.json").read_text(encoding="utf-8")
+        )
         self.assertEqual([], attached["undeclared_missing"])
         self.assertEqual(2, attached["exclusions"][0]["missing"])
         self.assertEqual(1, last_phase_counts(receipt)["passed"])
@@ -1333,7 +1339,9 @@ class DeclaredExclusionTests(JudgedCase):
         receipt, accepted, lines = self.judged(self.UNIT, env)
         self.assertEqual(3, receipt["completeness"]["missing"])
         self.assertFalse(accepted)
-        self.assertIn("1 missing test(s) fall under no declared exclusion", " ".join(lines))
+        self.assertIn(
+            "1 missing test(s) fall under no declared exclusion", " ".join(lines)
+        )
 
     def test_a_run_that_stopped_early_is_not_green(self) -> None:
         _, accepted, lines = self.judged(
@@ -1357,7 +1365,9 @@ class DeclaredExclusionTests(JudgedCase):
                           "reason": "scope off", "selected_files": None, "total_files": None,
                           "report": "plugin", "phase_status": "pass"})  # fmt: skip
         receipt = self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head, **env)
-        (self.out / receipt_tool.RECEIPT_FILE).write_text(json.dumps(receipt), encoding="utf-8")
+        (self.out / receipt_tool.RECEIPT_FILE).write_text(
+            json.dumps(receipt), encoding="utf-8"
+        )
         self.assertEqual("unknown", receipt["completeness"]["status"])
         accepted, lines = receipt_tool.enforce(self.out)
         self.assertFalse(accepted, lines)
@@ -1388,10 +1398,14 @@ class DeclaredExclusionTests(JudgedCase):
                              RECEIPT_VERIFY_OUTCOME="skipped", RECEIPT_VERIFY_STATUS="",
                              **env)  # fmt: skip
         self.out.mkdir(exist_ok=True)
-        (self.out / receipt_tool.RECEIPT_FILE).write_text(json.dumps(receipt), encoding="utf-8")
+        (self.out / receipt_tool.RECEIPT_FILE).write_text(
+            json.dumps(receipt), encoding="utf-8"
+        )
         self.assertFalse(receipt_tool.enforce(self.out)[0])
         key = {"reused_from": {"run_id": 123, "receipt_sha256": "a" * 64}}
-        (self.out / receipt_tool.REUSE_KEY_FILE).write_text(json.dumps(key), encoding="utf-8")
+        (self.out / receipt_tool.REUSE_KEY_FILE).write_text(
+            json.dumps(key), encoding="utf-8"
+        )
         accepted, lines = receipt_tool.enforce(self.out)
         self.assertTrue(accepted, lines)
         self.assertIn("run 123", lines[0])
@@ -1444,20 +1458,30 @@ class FileRunnerTests(JudgedCase):
         receipt, accepted, _ = self.judged(
             ["tests/unit/a.test.ts::a", "tests/live/d.test.ts::d"], self.node(),
             runner="node-test")  # fmt: skip
-        self.assertEqual(["tests/unit/b.test.ts"], receipt["completeness"]["missing_sample"])
+        self.assertEqual(
+            ["tests/unit/b.test.ts"], receipt["completeness"]["missing_sample"]
+        )
         self.assertFalse(accepted)
 
     def test_a_declared_exclusion_covers_a_file(self) -> None:
-        env = self.node(test_exclusions=[{"paths": ["tests/live/**"], "why": "live services"}])
+        env = self.node(
+            test_exclusions=[{"paths": ["tests/live/**"], "why": "live services"}]
+        )
         receipt, accepted, lines = self.judged(
-            ["tests/unit/a.test.ts::a", "tests/unit/b.test.ts::b"], env, runner="node-test")
+            ["tests/unit/a.test.ts::a", "tests/unit/b.test.ts::b"],
+            env,
+            runner="node-test",
+        )
         self.assertEqual("incomplete", receipt["verdict"]["result"])
         self.assertTrue(accepted, lines)
 
     def test_an_unknown_runner_leaves_completeness_unknown(self) -> None:
-        env = self.declared({"test_roots": ["tests/**/*.test.ts"], "test_runner": "jest"})
-        receipt, accepted, _ = self.judged(["tests/unit/a.test.ts::a"], env, runner="jest")
+        env = self.declared(
+            {"test_roots": ["tests/**/*.test.ts"], "test_runner": "jest"}
+        )
+        receipt, accepted, _ = self.judged(
+            ["tests/unit/a.test.ts::a"], env, runner="jest"
+        )
         self.assertEqual("unknown", receipt["completeness"]["status"])
         self.assertIn("test_runner", receipt["completeness"]["reason"])
         self.assertFalse(accepted)
-

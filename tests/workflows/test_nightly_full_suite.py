@@ -902,7 +902,9 @@ class ReceiptEnforcementWiringTests(unittest.TestCase):
                  "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"},
                 RuntimeError("no contract"),
             )  # fmt: skip
-            (out / receipt_tool.RECEIPT_FILE).write_text(json.dumps(receipt), encoding="utf-8")
+            (out / receipt_tool.RECEIPT_FILE).write_text(
+                json.dumps(receipt), encoding="utf-8"
+            )
             accepted, lines = receipt_tool.enforce(out)
         self.assertTrue(accepted, lines)
         self.assertIn("no repository verification contract", lines[0])
