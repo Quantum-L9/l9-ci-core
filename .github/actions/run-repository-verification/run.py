@@ -129,6 +129,14 @@ V2_REQUIRED_PHASES = PHASES
 FAST_TEST_EVENTS = frozenset(
     {"pull_request", "pull_request_target", "merge_group", "push"}
 )
+#: The facade phases that run tests. TEST-NIGHTLY (founder decision
+#: 2026-12-21, docs/test-phase-nightly.md): when Core's scope policy says
+#: ``test_phase: nightly``, a judged event (FAST_TEST_EVENTS) runs neither of
+#: them, for every repository and facade; the nightly full suite runs ``test``.
+TEST_PHASES = frozenset({FAST_TEST_PHASE, "test"})
+#: Where the test phase of a judged event runs (TEST-NIGHTLY). ``pull_request``,
+#: the meaning of a policy without the field, keeps the phases above.
+TEST_PHASE_SETTINGS = frozenset({"pull_request", "nightly"})
 
 CONTRACT_ABSENT = "absent"
 CONTRACT_V1 = "v1"
@@ -990,15 +998,23 @@ def report_phase_failure(error: subprocess.CalledProcessError, workspace: Path) 
         )
 
 
-def v2_run_phases(facade: str, event_name: str) -> tuple[str, ...]:
+def v2_run_phases(
+    facade: str, event_name: str, *, nightly: bool = False
+) -> tuple[str, ...]:
     """The facade phases one verification run executes, in order.
 
     make-v1 runs its four phases on every event. make-v2 runs
     ``setup validate check test-fast`` on a judged event and
     ``setup validate check test`` on any other: a pull request never runs the
     whole suite, and the whole suite is never silently dropped elsewhere.
+
+    ``nightly`` (TEST-NIGHTLY, :func:`test_phase_nightly`): a judged event runs
+    ``setup validate check`` alone under either facade. The test phase is not
+    dropped: the nightly full suite runs it, on a ``schedule`` event.
     """
 
+    if nightly and event_name in FAST_TEST_EVENTS:
+        return ("setup", "validate", "check")
     if facade != "make-v2":
         return V2_REQUIRED_PHASES
     final = FAST_TEST_PHASE if event_name in FAST_TEST_EVENTS else "test"
@@ -1014,7 +1030,9 @@ def budgeted_phase(facade: str, event_name: str) -> str | None:
     budget.
     """
 
-    phase = v2_run_phases(facade, event_name)[-1]
+    phase = v2_run_phases(facade, event_name, nightly=test_phase_nightly())[-1]
+    if phase not in TEST_PHASES:
+        return None
     if facade == "make-v2" and phase != FAST_TEST_PHASE:
         return None
     return phase
@@ -1411,7 +1429,7 @@ def test_scope_mode(repository: str, path: Path | None = None) -> str:
 
 
 _SCOPE_POLICY_REQUIRED = frozenset({"schema", "kill_switch", "repositories"})
-_SCOPE_POLICY_FIELDS = _SCOPE_POLICY_REQUIRED | {"default_mode"}
+_SCOPE_POLICY_FIELDS = _SCOPE_POLICY_REQUIRED | {"default_mode", "test_phase"}
 
 
 def _read_scope_policy(path: Path) -> dict[str, object]:
@@ -1434,7 +1452,29 @@ def _read_scope_policy(path: Path) -> dict[str, object]:
     # membership test raises TypeError instead of ScopeUnavailable (F-690-6).
     if not isinstance(default, str) or default not in TEST_SCOPE_MODES:
         raise ScopeUnavailable(f"{path.name} default_mode must be off, shadow or on")
+    setting = data.get("test_phase", "pull_request")
+    if not isinstance(setting, str) or setting not in TEST_PHASE_SETTINGS:
+        raise ScopeUnavailable(
+            f"{path.name} test_phase must be pull_request or nightly"
+        )
     return data
+
+
+def test_phase_nightly(path: Path | None = None) -> bool:
+    """Whether a judged event leaves the test phase to the nightly full suite.
+
+    TEST-NIGHTLY (founder decision 2026-12-21): one rule for every repository,
+    read from the top-level ``test_phase`` of Core's scope policy. The kill
+    switch, which turns scoping off, does not touch it. A policy that cannot
+    be read keeps the test phase: an unreadable rule never removes testing.
+    """
+
+    path = TEST_SCOPE_POLICY if path is None else path
+    try:
+        data = _read_scope_policy(path)
+    except ScopeUnavailable:
+        return False
+    return data.get("test_phase") == "nightly"
 
 
 #: The optional ``relaxed`` setting of a repository in the scope policy
@@ -2332,7 +2372,25 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
         and budget_scope_mode(repository) == "on"
         and judge_scope_on(os.environ)
     )
-    phases = v2_run_phases(facade, event_name)
+    phases = v2_run_phases(facade, event_name, nightly=test_phase_nightly())
+    if phases[-1] not in TEST_PHASES:
+        # TEST-NIGHTLY: the record names where the test phase went, so the
+        # receipt says it was moved, never that it is missing.
+        write_scope_record(
+            {
+                "action": "nightly",
+                "phase": FAST_TEST_PHASE if facade == "make-v2" else "test",
+                "reason": (
+                    f"the test phase does not run on {event_name or 'this event'}: "
+                    "the nightly full suite runs it (TEST-NIGHTLY, "
+                    "docs/test-phase-nightly.md)"
+                ),
+            }
+        )
+        print(
+            f"TEST-NIGHTLY: no test phase on {event_name}; the nightly full suite runs it",
+            flush=True,
+        )
     # The reuse decision is read here, before any phase: the phases run the
     # repository's own make recipes, which can write RUNNER_TEMP and create
     # local commits, so a decision read after them proves nothing (F-681-3).
@@ -2347,7 +2405,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             argv = ["make", phase]
             phase_budget = budget if phase == bounded else None
             record = ledger.record(phase)
-            if phase == phases[-1]:
+            if phase == phases[-1] and phase in TEST_PHASES:
                 final = record
                 scope = plan_test_scope(
                     workspace, repository, os.environ, record, delta_base, proven_base
@@ -2810,16 +2868,21 @@ def main() -> int:
         return 0
 
     version = CONTRACT_INVALID
+    ran = "setup + validate + check + test"
     clear_failure_sidecar()
     try:
         document = load_contract(contract)
         version = classify_contract(document)
         if version == CONTRACT_V2:
             verify_v2(workspace, mode)
-            run_v2(
-                workspace,
-                str(document.get("facade", "make-v1")),
-                declared_test_budget(document),
+            facade = str(document.get("facade", "make-v1"))
+            run_v2(workspace, facade, declared_test_budget(document))
+            ran = " + ".join(
+                v2_run_phases(
+                    facade,
+                    os.environ.get("GITHUB_EVENT_NAME", "").strip(),
+                    nightly=test_phase_nightly(),
+                )
             )
         elif mode == REQUIRED_MODE:
             raise ContractError(
@@ -2846,10 +2909,7 @@ def main() -> int:
             version=version,
             failure=FAILURE_NONE,
         )
-        print(
-            f"repository verification: PASS ({mode}; {version}; "
-            "setup + validate + check + test)"
-        )
+        print(f"repository verification: PASS ({mode}; {version}; {ran})")
         return 0
 
     # Expected repository-verification failures become typed evidence so the

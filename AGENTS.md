@@ -3267,3 +3267,17 @@ both. Both settings reach a consumer only after the Core action pins advance
 past them (section 16). Records: `docs/pr-test-scope.md` (amendment
 2026-12-20), `docs/pr-test-scope-docs-data.md`,
 `docs/campaigns/ci-selective-reuse-01/lanes/L1-SELECTION.md`.
+
+## 84. TEST-NIGHTLY: no test phase on pull requests, the merge queue or push; one rule for every repository (2026-12-21) — narrows §83
+
+Founder decision 2026-12-21 (CI-SELECTIVE-REUSE-01). `.l9/pr-test-scope.json`
+carries `"test_phase": "nightly"`. On `pull_request`, `pull_request_target`,
+`merge_group` and `push`, repository verification runs `setup validate check`
+only, under make-v1 and make-v2, for every repository. The test phase runs in
+the nightly full suite. `Analyze (central Core)` stays the one required
+check. The expense judge waives the make test phase only when both its own
+policy and the pinned action's say `nightly` (F-690-3). The receipt records
+`selected_suite.action: nightly` and never reports the test obligations as
+passed. An unreadable or invalid field keeps the test phase. Record:
+`docs/test-phase-nightly.md`. Tests:
+`tests/actions/test_repository_verification_test_phase_nightly.py`.

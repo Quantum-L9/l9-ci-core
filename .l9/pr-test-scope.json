@@ -2,6 +2,7 @@
 	"schema": "l9.pr-test-scope/v1",
 	"kill_switch": false,
 	"default_mode": "on",
+	"test_phase": "nightly",
 	"repositories": {
 		"Quantum-L9/.github": {
 			"mode": "off"

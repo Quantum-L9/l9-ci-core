@@ -390,3 +390,12 @@ Cursor-Governance is the first repository set to `nightly`, together with
 `relaxed: on` (docs/pr-test-scope-docs-data.md, Activation). What is given up:
 a change no selection can bound merges without the whole suite having run, and
 a break it causes is found by the next nightly.
+
+## Amendment 2026-12-21 — TEST-NIGHTLY
+
+Founder decision: the scope this document selects is not run on a judged
+event while the policy's top-level `test_phase` is `nightly`. No test phase
+runs on a pull request, a merge group or a push, for any repository, and the
+nightly full suite runs every test. The selection, the relaxed rule and the
+`full_suite` setting stay in force for the moment the field returns to
+`pull_request`. Record: `docs/test-phase-nightly.md`.

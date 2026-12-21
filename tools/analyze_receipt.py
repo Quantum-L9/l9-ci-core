@@ -419,7 +419,11 @@ def selected_suite(scope: dict[str, Any] | None, verify_outcome: str) -> dict[st
     recorded = scope.get("action")
     selection = scope.get("selection")
     return {
-        "action": recorded if recorded in ("full", "scoped", "none") else "unknown",
+        # "nightly" (TEST-NIGHTLY): the event ran no test phase on purpose; the
+        # nightly full suite runs it. Recorded as such, never as a missing scope.
+        "action": recorded
+        if recorded in ("full", "scoped", "none", "nightly")
+        else "unknown",
         "phase": scope.get("phase") if isinstance(scope.get("phase"), str) else None,
         "scope_mode": scope.get("scope_mode")
         if isinstance(scope.get("scope_mode"), str)
@@ -1102,7 +1106,8 @@ def obligations_for(
     rows = [
         ("revision_bound", bound, bound_detail),
         ("scope_recorded",
-         "satisfied" if suite["action"] in ("full", "scoped", "none") else "unknown",
+         "satisfied" if suite["action"] in ("full", "scoped", "none", "nightly")
+         else "unknown",
          f"selected suite {suite['action']}"),
         ("expected_derived",
          "satisfied" if completeness["status"] != "unknown" else "unknown",

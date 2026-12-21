@@ -74,6 +74,9 @@ SCOPE_POLICY = Path(__file__).resolve().parents[1] / ".l9" / "pr-test-scope.json
 _SCOPE_SCHEMA = "l9.pr-test-scope/v1"
 _SCOPE_MODES = frozenset({"off", "shadow", "on"})
 _PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
+#: The finding of a make test phase the required workflow does not run on the
+#: event (TEST-NIGHTLY); never a failing status.
+_NIGHTLY = "TEST_PHASE_NIGHTLY"
 _PYTEST_COMMANDS = frozenset({"pytest", "py.test"})
 # How the judge words code that leaves the revision ("escapes", always kept
 # under a budget) and a node script or vitest config it cannot find there
@@ -463,7 +466,7 @@ def _verdict(hits: Sequence[_Hit], changed: Sequence[str]) -> GuardDecision:
     """The decision for a complete set of hits: any failing status first."""
 
     codes = {hit.code for hit in hits}
-    if "BOUNDED" in codes:
+    if "BOUNDED" in codes or _NIGHTLY in codes:
         codes.discard("SKIPPED_REQUIRED")
         codes.discard("ZERO_TESTS")
     for status in _STATUS_ORDER:
@@ -478,6 +481,8 @@ def _verdict(hits: Sequence[_Hit], changed: Sequence[str]) -> GuardDecision:
             changed=changed,
         )
     bounded = [hit for hit in hits if hit.code == "BOUNDED"]
+    if not bounded and _NIGHTLY in codes:
+        return _decide("NOT_APPLICABLE", hits, changed=changed)
     if bounded:
         return _decide(
             "BOUNDED_FAST",
@@ -2903,8 +2908,9 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
         or not (
             {"schema", "kill_switch", "repositories"}
             <= set(data)
-            <= {"schema", "kill_switch", "default_mode", "repositories"}
+            <= {"schema", "kill_switch", "default_mode", "test_phase", "repositories"}
         )
+        or data.get("test_phase", "pull_request") not in ("pull_request", "nightly")
         or data["schema"] != _SCOPE_SCHEMA
         or not isinstance(data["kill_switch"], bool)
         or not _is_scope_mode(data.get("default_mode", "off"))
@@ -3034,6 +3040,36 @@ def nightly_full_suite(repository: str, policy: Path | None = None) -> bool:
     return False
 
 
+def test_phase_nightly(policy: Path | None = None) -> bool:
+    """Whether the policy leaves every judged event's test phase to the nightly
+    full suite (``test_phase: nightly``, TEST-NIGHTLY); ``False`` when unreadable."""
+
+    if scope_mode("", policy) is None:
+        return False
+    path = SCOPE_POLICY if policy is None else policy
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data.get("test_phase") == "nightly"
+
+
+def core_defers_test_phase(event: str) -> bool:
+    """Whether the required workflow runs no make test phase on this event.
+
+    TEST-NIGHTLY (founder decision 2026-12-21, docs/test-phase-nightly.md):
+    both readings, this module's policy and the pinned action's, say
+    ``test_phase: nightly`` (F-690-3: either alone is not enough, because the
+    pinned action is what runs the phase). Then on every judged event
+    ``run-repository-verification`` runs ``setup validate check`` only.
+    """
+
+    raw = os.environ.get(PINNED_SCOPE_POLICY_ENV, "").strip()
+    return (
+        event in JUDGED_EVENTS
+        and bool(raw)
+        and test_phase_nightly()
+        and test_phase_nightly(Path(raw))
+    )
+
+
 def _merge_group_scoped() -> bool:
     """Both readings, this module's and the pinned action's, move the whole
     suite to nightly. Either alone is not enough (F-690-3)."""
@@ -3158,6 +3194,18 @@ def _walk_make_test(root: Path, hits: list[_Hit], event: str = "") -> None:
     if not makefile.is_file():
         return
     _walk_expense_phases(root, hits)
+    if core_defers_test_phase(event):
+        # TEST-NIGHTLY: the phase does not run on this event, so it is not
+        # pull-request expense. The phases that do run were walked above, and
+        # every consumer workflow is still judged.
+        hits.append(
+            _Hit(
+                _NIGHTLY,
+                "the required check runs no test phase on this event; "
+                "the nightly full suite runs it (TEST-NIGHTLY)",
+            )
+        )
+        return
     phase = required_test_phase(root)
     budget, invalid = required_test_budget(root)
     if budget is not None and not budget_waives(
