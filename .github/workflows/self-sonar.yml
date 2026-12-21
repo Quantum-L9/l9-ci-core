@@ -40,7 +40,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Both reports are required: a scan without one would read as 0% coverage
+      # Every report is required: a scan without one would read as 0% coverage
       # for the code that report measures, which is the false signal this
       # replaces.
       - name: Download coverage reports
@@ -52,7 +52,7 @@ jobs:
       - name: Require both coverage reports
         run: |
           set -euo pipefail
-          for report in coverage-unit-tests.xml coverage-repository-contract.xml; do
+          for report in coverage-unit-tests.xml coverage-repository-contract.xml coverage-node.info; do
             if [ ! -s "coverage-reports/${report}" ]; then
               echo "::error::coverage report ${report} is missing" >&2
               exit 1

@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -85,21 +86,17 @@ class DeclarationTests(unittest.TestCase):
 
 
 class OptionsTests(unittest.TestCase):
-    def test_the_default_reporter_is_kept_off_a_tty(self) -> None:
-        options = runner.node_test_options("--max-old-space-size=4096", tty=False)
-        self.assertTrue(
-            options.startswith("--max-old-space-size=4096 --test-reporter=tap ")
+    def test_only_the_reporter_is_added_and_it_writes_stdout(self) -> None:
+        # The default reporter depends on the Node version and the TTY, so it
+        # is chosen inside the runner (the reporter delegates to it), never here.
+        self.assertEqual(
+            "--max-old-space-size=4096 "
+            f"--test-reporter={REPORTER} --test-reporter-destination=stdout",
+            runner.node_test_options("--max-old-space-size=4096"),
         )
-        self.assertIn(
-            f"--test-reporter={REPORTER} --test-reporter-destination=stderr", options
-        )
-
-    def test_spec_on_a_tty(self) -> None:
-        self.assertIn("--test-reporter=spec --test-reporter-destination=stdout",
-                      runner.node_test_options("", tty=True))  # fmt: skip
 
     def test_a_run_that_chooses_its_reporters_is_left_alone(self) -> None:
-        self.assertIsNone(runner.node_test_options("--test-reporter=dot", tty=False))
+        self.assertIsNone(runner.node_test_options("--test-reporter=dot"))
 
     def test_only_a_declared_node_test_repository_gets_the_reporter(self) -> None:
         for declared, attached in (
@@ -142,7 +139,7 @@ class RealNodeTests(unittest.TestCase):
         env = {key: value for key, value in os.environ.items()
                if not key.startswith(("L9_ANALYZE", "NODE_"))}  # fmt: skip
         env.update({"L9_ANALYZE_REPORT": str(self.report),
-                    "NODE_OPTIONS": runner.node_test_options("", tty=False), **extra})  # fmt: skip
+                    "NODE_OPTIONS": runner.node_test_options(""), **extra})  # fmt: skip
         return subprocess.run([NODE, "--test", *files], cwd=self.directory, env=env,
                               capture_output=True, text=True, timeout=120, check=False)  # fmt: skip
 
@@ -155,7 +152,6 @@ class RealNodeTests(unittest.TestCase):
     def test_a_session_line_names_every_test_and_outcome(self) -> None:
         done = self.run_node("tests/sample.test.mjs", "tests/failing.test.mjs")
         self.assertEqual(1, done.returncode)
-        self.assertIn("TAP version 13", done.stdout)
         [line] = self.lines()
         self.assertEqual(("l9.analyze-pytest-session/v2", "session", "node-test"),
                          (line["schema"], line["role"], line["runner"]))  # fmt: skip
@@ -177,7 +173,13 @@ class RealNodeTests(unittest.TestCase):
                                check=False)  # fmt: skip
 
         def stable(text: str) -> list[str]:
-            return [line for line in text.splitlines() if "duration_ms" not in line]
+            # Timings differ run to run: tap's duration_ms lines, spec's
+            # "(0.42ms)" suffixes and its summary line.
+            return [
+                re.sub(r" \(\d+(?:\.\d+)?ms\)", "", line)
+                for line in text.splitlines()
+                if "duration_ms" not in line
+            ]
 
         self.assertEqual((0, 0), (plain.returncode, reported.returncode))
         self.assertEqual(stable(plain.stdout), stable(reported.stdout))

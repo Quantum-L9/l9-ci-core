@@ -341,9 +341,56 @@ jobs:
   # Core's own SonarQube Cloud analysis, with the coverage the two test jobs
   # above measured. The called workflow alone holds SONAR_TOKEN, runs no
   # repository code, and skips fork pull requests; it stays advisory.
+  # CI-RECEIPT-INTEGRITY: Core's one JavaScript module, the node:test session
+  # reporter (run-repository-verification/pytest_report), measured by Node's
+  # own coverage for Sonar: the Python reports cannot see code that runs inside
+  # Node. LCOV paths are made relative to the checkout so the Sonar job
+  # resolves them wherever it checks out.
+  node-reporter:
+    name: Node reporter tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout immutable event revision
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          # Basic auth with the token as password is what GitHub's
+          # git-over-HTTPS transport accepts (Bearer is API-only); the header is
+          # scoped to github.com so it is not replayed to another host on a
+          # redirect. Mirrors actions/checkout.
+          auth_header="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
+          git -c protocol.version=2 \
+              -c "http.https://github.com/.extraheader=${auth_header}" \
+              fetch --depth=1 origin "${REVISION}"
+          git checkout --detach FETCH_HEAD
+      - name: Node reporter tests, measured
+        run: |
+          set -euo pipefail
+          node --version
+          mkdir -p coverage-reports
+          node --test --experimental-test-coverage \
+            --test-coverage-include='.github/actions/run-repository-verification/pytest_report/*.mjs' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=coverage-reports/coverage-node.info \
+            tests/actions/node/*.test.mjs
+          sed -i "s#^SF:${GITHUB_WORKSPACE}/#SF:#" coverage-reports/coverage-node.info
+      - name: Upload coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-node
+          path: coverage-reports/coverage-node.info
+          if-no-files-found: error
+          retention-days: 3
   sonar:
     name: SonarQube Cloud
-    needs: [validate, repository-contract]
+    needs: [validate, repository-contract, node-reporter]
     # Not on a merge group: the queue's temporary branch is not an analysis
     # target, and this check is advisory, never a queue requirement.
     if: ${{ !cancelled() && github.event_name != 'merge_group' }}

@@ -1297,10 +1297,12 @@ def _report_plugin_path(workspace: Path | None) -> Iterator[None]:
 
 
 # CI-RECEIPT-INTEGRITY: node:test reports through its own reporter, attached
-# beside the run's default one through NODE_OPTIONS (Node accepts both reporter
-# flags there), only for a repository whose Core declaration says it runs
-# node:test (``test_runner`` in Core's .l9/pr-classes.json). The default
-# reporter is re-added first (tap off a TTY, spec on one) so the log is unchanged.
+# through NODE_OPTIONS (Node accepts both reporter flags there), only for a
+# repository whose Core declaration says it runs node:test (``test_runner`` in
+# Core's .l9/pr-classes.json). Naming a reporter replaces Node's default one,
+# which depends on the Node version and the TTY, so the reporter itself passes
+# every event to the default the running Node would have used and writes its
+# output to stdout: the log is unchanged.
 NODE_TEST_REPORTER = REPORT_PLUGIN_DIR / "l9_analyze_node_test.mjs"
 NODE_OPTIONS_ENV = "NODE_OPTIONS"
 CORE_PR_CLASSES = Path(__file__).resolve().parents[3] / ".l9" / "pr-classes.json"
@@ -1320,17 +1322,13 @@ def declared_test_runner(repository: str, classes: Path = CORE_PR_CLASSES) -> st
     return runner if isinstance(runner, str) and runner else "pytest"
 
 
-def node_test_options(existing: str, tty: bool) -> str | None:
+def node_test_options(existing: str) -> str | None:
     """``NODE_OPTIONS`` with the node:test report attached, or ``None`` when the
     run already chooses its own reporters (adding ours would change them)."""
 
     if "--test-reporter" in existing or not NODE_TEST_REPORTER.is_file():
         return None
-    default = "spec" if tty else "tap"
-    added = (
-        f"--test-reporter={default} --test-reporter-destination=stdout "
-        f"--test-reporter={NODE_TEST_REPORTER} --test-reporter-destination=stderr"
-    )
+    added = f"--test-reporter={NODE_TEST_REPORTER} --test-reporter-destination=stdout"
     return f"{existing} {added}".strip()
 
 
@@ -1342,9 +1340,7 @@ def _node_test_environment() -> Iterator[None]:
     )
     options = None
     if repository and declared_test_runner(repository) == "node-test":
-        options = node_test_options(
-            os.environ.get(NODE_OPTIONS_ENV, ""), sys.stdout.isatty()
-        )
+        options = node_test_options(os.environ.get(NODE_OPTIONS_ENV, ""))
     if options is None:
         yield
         return
