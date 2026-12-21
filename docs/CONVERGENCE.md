@@ -55,7 +55,17 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
   (a failing or pending required check reads `blocked`); the engine relies on
   it because its App holds no `checks` permission and cannot read check runs
   (MC-A557, run 49890715009). Any other state, or any read that fails (a 403
-  included), refuses the merge and logs why. The merge is
+  included), refuses the merge and logs why.
+- **A base that requires no check (CC-11).** The founder retired the
+  organization's required check (decision FO-11), so a base may name none.
+  "No required check" is never proof: the engine then reads every GitHub
+  Actions run on exactly the proposal's head (`actions:read`, which its token
+  already holds), the newest per workflow file, and merges only when at least
+  one succeeded, none is still running, every other one succeeded or was
+  skipped by its own condition, and GitHub still reports the pull request
+  `clean` (`_runs_refusal`). No run, a pending, failing or cancelled run, or
+  only skipped runs refuse. A binding that `requires_proof` still needs its
+  proof workflow green. The merge is
   `PUT /pulls/{n}/merge` with that head's `sha`, so a head that moved is
   refused. A proposal that is behind is brought current
   (`PUT /pulls/{n}/update-branch`, a merge, never a rebase) and merges on a
