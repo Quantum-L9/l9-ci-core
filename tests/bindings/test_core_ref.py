@@ -223,7 +223,7 @@ class NarrowingTests(unittest.TestCase):
     def test_an_unlisted_consumer_is_refused(self) -> None:
         binding = self.binding()
         with self.assertRaisesRegex(core_ref.CoreRefError, "not a listed consumer"):
-            core_ref.narrowing("Quantum-L9/Cursor-Governance", binding)
+            core_ref.narrowing(UNLISTED, binding)
 
     def test_another_workflow_of_a_listed_consumer_is_refused(self) -> None:
         binding = self.binding(file=".github/workflows/ci.yml")
@@ -647,7 +647,7 @@ class ConvergeTests(unittest.TestCase):
 
     def test_an_unlisted_consumer_is_blocked_before_core_is_read(self) -> None:
         self.start(GATE_BEFORE)
-        other = model.parse(document(BINDING, "Quantum-L9/Cursor-Governance"))
+        other = model.parse(document(BINDING, UNLISTED))
         answer = mock.Mock()
         with mock.patch.object(core_ref, "qualified_revision", answer):
             verdict = converge.evaluate(
@@ -845,6 +845,12 @@ ADMITTED_BY_MC_A487 = {
     (EIE, WORKFLOW): (ANALYZE, CONTAINER),
     (TEMPLATE, SETTINGS_CALLER): (SETTINGS_RUNNER,),
 }
+#: CG-RELEASE-C2: Cursor-Governance's release workflow (Cursor-Governance #2214).
+ADMITTED_BY_CG_RELEASE_C2 = {
+    ("Quantum-L9/Cursor-Governance", WORKFLOW): (ANALYZE, CONTAINER),
+}
+#: A repository the release plane does not list, for the refusal tests.
+UNLISTED = "Quantum-L9/not-a-release-plane-consumer"
 #: The engines' l9-release.yml byte for byte: Cognitive.Engine.Graphs 8eaa4847
 #: (blob 702ac819) and Enrichment.Inference.Engine bf904a5a (blob fc7a35fb).
 #: Both pin analyze-semgrep.yml at :62 and container-release at :93 on 89c9bc4e.
@@ -1014,6 +1020,7 @@ class StateBuildProofTests(unittest.TestCase):
                 (STATE, BUILD_PROOF): (CONTAINER,),
                 (GATE, SCAN_PROOF): (ANALYZE,),
                 **ADMITTED_BY_MC_A487,
+                **ADMITTED_BY_CG_RELEASE_C2,
             },
             admitted,
         )

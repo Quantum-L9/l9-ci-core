@@ -82,6 +82,11 @@ CHANNEL_CONSUMERS = {
     ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/l9-release.yml"): (
         CHANNEL_SURFACES
     ),
+    # CG-RELEASE-C2: Cursor-Governance's release workflow (#2214, ADR-0061).
+    (
+        "Quantum-L9/Cursor-Governance",
+        ".github/workflows/l9-release.yml",
+    ): CHANNEL_SURFACES,
 }
 
 
