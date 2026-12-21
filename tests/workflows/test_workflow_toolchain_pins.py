@@ -27,13 +27,14 @@ from pathlib import Path
 
 import yaml
 
+from tests.core_pin import CORE_PIN
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 LOCK = ROOT / ".github" / "actions" / "install-consumer-ci" / "toolchain-lock.json"
 
 LOCKED_SEMGREP_ACTION = (
-    "Quantum-L9/l9-ci-core/.github/actions/install-semgrep@"
-    "a86d0a3d5f98e46a04a5bcec2c888d0bfb5b68c9"
+    f"Quantum-L9/l9-ci-core/.github/actions/install-semgrep@{CORE_PIN}"
 )
 
 

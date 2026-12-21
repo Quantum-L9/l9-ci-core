@@ -625,8 +625,12 @@ class HeldRepositoryTests(Fixture):
 class PolicyTests(unittest.TestCase):
     def test_the_organization_delivers_every_class_directly(self) -> None:
         self.assertEqual(DIRECT, defaults.delivery())
+        # core-self has no delivery policy: Core's own pins always go through
+        # a canary-gated pull request (AGENTS.md section 84), so the policy
+        # cannot name it (CoreSelfDeliveryTests in tests/bindings/test_core_self.py).
         self.assertEqual(
-            set(defaults.DELIVERY_CLASSES), set(model.CLASSES) - {"deployed"}
+            set(defaults.DELIVERY_CLASSES),
+            set(model.CLASSES) - {"deployed", model.CORE_SELF},
         )
 
     def policy(self, body: str) -> pathlib.Path:
