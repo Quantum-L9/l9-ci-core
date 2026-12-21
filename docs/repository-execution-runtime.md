@@ -574,3 +574,13 @@ right after `tests/workflows/test_org_ci_receipt_reuse.py`. It covers the R2
 delta selection in `.github/actions/run-repository-verification/run.py`
 (`docs/receipt-reuse.md`). The same position in
 `tests/repo_execution/test_core_self_hosting.py` keeps the phase parity check.
+
+## TEST-NIGHTLY (2026-12-21) — narrows §"make-v2" and §"Budgeted full suite"
+
+When Core's `.l9/pr-test-scope.json` says `"test_phase": "nightly"` (it does,
+for every repository), a judged event (`pull_request`, `pull_request_target`,
+`merge_group`, `push`) runs `setup validate check` under either facade. No
+`test` or `test-fast` phase runs there, so no budget binds one. `test-fast`
+stays a required make-v2 leaf and is still the selection the expense judge
+holds bounded wherever the rule is off. The nightly full suite runs `test`.
+Record: `docs/test-phase-nightly.md`.

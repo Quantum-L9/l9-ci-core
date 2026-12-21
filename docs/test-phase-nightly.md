@@ -1,0 +1,63 @@
+# TEST-NIGHTLY — the test phase runs nightly, for every repository
+
+Founder decision, 2026-12-21: "does that move repository verification to
+nightly? making it required for all l9 repos? upstream one rule for all!?",
+answered "Nightly only". Campaign CI-SELECTIVE-REUSE-01. It supersedes the
+per-repository `test-fast` tier plan and the Step 4 split of Central Core, and
+it narrows `docs/pr-test-scope.md` and `docs/repository-execution-runtime.md`
+(§"make-v2", §"Budgeted full suite") on the events it names.
+
+## The rule
+
+One top-level field of Core's scope policy, `.l9/pr-test-scope.json`:
+
+```json
+"test_phase": "nightly"
+```
+
+On `pull_request`, `pull_request_target`, `merge_group` and `push`
+(`FAST_TEST_EVENTS`), repository verification runs `setup validate check` and
+no test phase, under `make-v1` and `make-v2` alike, for every repository Core
+verifies. No consumer edit is needed and none can opt out.
+
+Every other event keeps its phases. The nightly full suite
+(`.github/workflows/nightly-full-suite.yml`, a `schedule` event, every
+repository declared in `.l9/promotion-canary.json`) runs
+`setup validate check test`: the whole suite, with each repository's coverage
+floor. A failure there is routed by `core-nightly-feedback.yml`.
+
+`"pull_request"`, or no field, restores the earlier phases. The scope kill
+switch does not touch the field. A value that is not one of the two, or a
+policy that cannot be read, keeps the test phase: an unreadable rule never
+removes testing.
+
+## What still runs on a pull request
+
+- The one required check, under its name (`.l9/org-runtime-contract.yaml`
+  `entrypoint.required_check.name`). It fails
+  on a failed `setup`, `validate` or `check`, as before. Test work a consumer
+  puts in those phases still runs, and the expense judge still judges it.
+- Scanners and CodeQL (changed lines), unchanged.
+- A consumer's own workflows, unchanged, and still judged.
+
+## Who reads the field
+
+| Reader | Effect |
+|---|---|
+| `run-repository-verification/run.py` `test_phase_nightly`, `v2_run_phases` | the phases of a judged event; `budgeted_phase` binds no budget, since no test phase runs; a scope record with `action: nightly` and the reason |
+| `tools/pr_expense_guard.py` `core_defers_test_phase` | the make test phase is not pull-request expense (`TEST_PHASE_NIGHTLY`, `NOT_APPLICABLE`), only when this module's policy **and** the pinned action's policy both say `nightly` (F-690-3) |
+| `tools/analyze_receipt.py` `selected_suite` | the receipt records `selected_suite.action: nightly`; `scope_recorded` is satisfied, and the test obligations stay unknown with the reason, never pass |
+
+The verification action reads the policy at its pinned revision, so the rule
+reaches consumers at the §16 pin advance; the judge's two-reading condition
+keeps it unwaived until then.
+
+## Given up, stated once
+
+A break in a test reaches nobody before the next nightly. The founder chose
+this trade. A merge then lands untested by any test phase, and the nightly
+names the breaking repository. Running a test phase on demand remains
+`workflow_dispatch`, and the nightly's own `workflow_dispatch` input runs one
+repository.
+
+Tests: `tests/actions/test_repository_verification_test_phase_nightly.py`.

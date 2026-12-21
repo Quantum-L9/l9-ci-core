@@ -63,6 +63,14 @@ NONE: dict[str, object] = {"mode": "none", "reason": "no affected test"}
 
 class DeltaCase(unittest.TestCase):
     def setUp(self) -> None:
+        # R2 is the test phase's own narrowing: these cases run that phase on a
+        # pull request, so they hold TEST-NIGHTLY off (TestPhaseNightlyTests
+        # in test_repository_verification_test_phase_nightly.py owns the rule).
+        nightly = unittest.mock.patch.object(
+            runner, "test_phase_nightly", return_value=False
+        )
+        nightly.start()
+        self.addCleanup(nightly.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         tmp = Path(self._tmp.name)

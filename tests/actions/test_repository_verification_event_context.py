@@ -281,6 +281,11 @@ class ConsumerCommandsSeeTheContextTests(unittest.TestCase):
                     runner, "materialize_inherited", return_value=None
                 ),
                 unittest.mock.patch.object(runner.subprocess, "run", fake_run),
+                # Every phase sees the push context; TEST-NIGHTLY, which drops
+                # the test phase on a push, is held off so all four are seen.
+                unittest.mock.patch.object(
+                    runner, "test_phase_nightly", return_value=False
+                ),
             ):
                 (root / ".l9").mkdir()
                 (root / ".l9" / "repo-workflow.json").write_text("{}", encoding="utf-8")

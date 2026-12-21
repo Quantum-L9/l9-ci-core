@@ -146,6 +146,14 @@ class BudgetedPhaseTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
+        # The budget binds a test phase that runs on a judged event; these
+        # cases hold TEST-NIGHTLY off so that phase runs
+        # (test_repository_verification_test_phase_nightly.py owns the rule).
+        nightly = unittest.mock.patch.object(
+            runner, "test_phase_nightly", return_value=False
+        )
+        nightly.start()
+        self.addCleanup(nightly.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
