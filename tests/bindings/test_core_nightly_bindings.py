@@ -130,7 +130,7 @@ class DeclarationTests(unittest.TestCase):
         assert bindings is not None
         self.assertEqual(CORE, bindings.consumer)
         self.assertEqual(
-            ["shadow-assurance", "shadow-harness", "resolver-feedback"],
+            ["shadow-assurance", "shadow-harness", "resolver-feedback", "core-self"],
             [binding.id for binding in bindings.bindings],
         )
         for binding, key in zip(
@@ -234,8 +234,16 @@ class AdvanceTests(unittest.TestCase):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
             )
+        # The fixture carries no org-ci.yml, so Core's core-self binding has no
+        # self-pin to read and blocks without writing (tests/bindings/
+        # test_core_self.py covers it on a real Core tree).
         self.assertEqual(
-            [converge.PROPOSED, converge.CONVERGED, converge.CONVERGED],
+            [
+                converge.PROPOSED,
+                converge.CONVERGED,
+                converge.CONVERGED,
+                converge.BLOCKED,
+            ],
             [v.state for v in verdicts],
         )
         pull.assert_called_once()

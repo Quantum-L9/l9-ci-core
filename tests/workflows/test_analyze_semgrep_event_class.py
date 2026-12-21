@@ -7,9 +7,11 @@ from pathlib import Path
 
 import yaml
 
+from tests.core_pin import CORE_PIN
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "analyze-semgrep.yml"
-GOVERNANCE_RESOLVER_PIN = "a86d0a3d5f98e46a04a5bcec2c888d0bfb5b68c9"
+GOVERNANCE_RESOLVER_PIN = CORE_PIN
 
 
 def _workflow() -> dict:

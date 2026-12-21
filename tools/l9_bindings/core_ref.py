@@ -466,3 +466,178 @@ def rewrite(workspace: pathlib.Path, binding: Binding, revision: str) -> int:
         with path.open("w", encoding="utf-8", newline="") as handle:
             handle.write("\n".join(lines))
     return moved
+
+
+# --- core-self: Core's own pins (AGENTS.md §84) ------------------------------
+#
+# Core's workflows pin Core's actions and reusable workflows by full SHA, and
+# that SHA (org-ci.yml's) *is* the qualified revision every consumer follows
+# (``qualified_revision``). So a core-self binding cannot take its target from
+# the qualified revision: it would always be converged. Its target is the
+# *candidate*: the checked-out Core main commit, drifted only when what the
+# fleet would run at it differs from what it runs at the qualified revision.
+
+#: Generated workflows that carry Core self-pins. They are re-rendered by their
+#: own tools after the rewrite, never pin-rewritten: the canary's base leg must
+#: hold the base pins, which a blanket rewrite would move too.
+SELF_GENERATED = (
+    ".github/workflows/nightly-sink.yml",
+    ".github/workflows/promotion-canary.yml",
+)
+#: The renderer of each generated workflow, run from the Core checkout itself.
+SELF_RENDERERS = (
+    ("tools/nightly_sink.py", "render"),
+    ("tools/promotion_canary.py", "render"),
+)
+#: Paths whose change never reaches the fleet through a pin: documentation,
+#: tests, and workflows no Core pin references (they run from main, or are
+#: Core's own). Everything else counts as runtime, because a pinned action
+#: reads Core files outside its own directory (provision-sdk reads
+#: .l9/sdk-compatibility.yaml, run-repository-verification imports tools/ and
+#: reads .l9/pr-test-scope.json, container-release reads requirements-ci.txt):
+#: the closure fails toward advancing, never toward a stale fleet.
+_NON_RUNTIME_PREFIXES = ("docs/", "tests/")
+_WORKFLOWS = ".github/workflows/"
+#: The placeholder a self-pin SHA is masked with when two revisions' runtime is
+#: compared, so a commit that only moves self-pins (the advance itself) is not
+#: a runtime change and never triggers another advance.
+_MASK = "0" * 40
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Core's self-pin state: what its pins name, and what main would run."""
+
+    current: str
+    candidate: str
+    changed: tuple[str, ...]
+    stale: tuple[str, ...]
+
+
+def self_files(workspace: pathlib.Path) -> tuple[str, ...]:
+    """Every Core workflow carrying a Core self-pin, generated ones excluded."""
+    root = workspace / _WORKFLOWS
+    found: list[str] = []
+    for path in sorted(root.glob("*.y*ml")):
+        relative = path.relative_to(workspace).as_posix()
+        if relative in SELF_GENERATED or path.is_symlink() or not path.is_file():
+            continue
+        if PINS.edges(_read(path)):
+            found.append(relative)
+    if ".github/workflows/org-ci.yml" not in found:
+        raise CoreRefError(
+            f"{QUALIFIED_WORKFLOW} carries no Core self-pin; nothing is qualified"
+        )
+    return tuple(found)
+
+
+def _masked(text: str) -> str:
+    rewritten, _ = PINS.rewrite(text, _MASK)
+    return rewritten
+
+
+def _referenced(workspace: pathlib.Path, files: tuple[str, ...]) -> set[str]:
+    """The Core reusable workflows a self-pin references (masked, runtime)."""
+    return {
+        surface
+        for file in files
+        for _, surface, _ in PINS.edges(_read(workspace / file))
+        if surface.startswith(_WORKFLOWS)
+    }
+
+
+def _runtime(path: str, referenced: set[str]) -> bool:
+    if path.startswith(_NON_RUNTIME_PREFIXES) or path.endswith(".md"):
+        return False
+    if path.startswith(_WORKFLOWS):
+        return path in referenced
+    return True
+
+
+def _show(workspace: pathlib.Path, revision: str, path: str) -> str | None:
+    shown = remote._git(["show", f"{revision}:{path}"], None, cwd=str(workspace))
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def fetch_revision(workspace: pathlib.Path, revision: str) -> None:
+    """Make ``revision``'s objects present in a (possibly shallow) checkout."""
+    present = remote._git(
+        ["cat-file", "-e", f"{revision}^{{commit}}"], None, cwd=str(workspace)
+    )
+    if present.returncode == 0:
+        return
+    _git(["fetch", "--quiet", "--no-tags", "origin", revision], str(workspace))
+
+
+def self_candidate(workspace: pathlib.Path) -> Candidate:
+    """Compare Core's self-pins with the Core commit checked out in ``workspace``.
+
+    ``current`` is the one SHA every Core pin in ``org-ci.yml`` names (the
+    qualified revision); ``candidate`` is the checkout's HEAD, which must
+    descend from it (forward only). ``changed`` lists the runtime paths whose
+    content differs between them once self-pin SHAs are masked; ``stale``
+    lists the self-pinned workflows that do not pin ``current`` (a partial
+    earlier move), which must be descendants of the candidate's history too.
+    Either one non-empty means the pins drift.
+    """
+    candidate = _git(["rev-parse", "--verify", "HEAD^{commit}"], str(workspace)).strip()
+    files = self_files(workspace)
+    org_ci = PINS.edges(_read(workspace / QUALIFIED_WORKFLOW))
+    floating = [ref for _, _, ref in org_ci if not _full(ref)]
+    if floating:
+        raise CoreRefError(
+            f"{QUALIFIED_WORKFLOW} carries a floating Core reference {floating[0]!r}"
+        )
+    revisions = sorted({ref for _, _, ref in org_ci})
+    if len(revisions) != 1:
+        raise CoreRefError(
+            f"{QUALIFIED_WORKFLOW} pins Core at {len(revisions)} revisions "
+            f"({', '.join(r[:12] for r in revisions)}); only one coherent "
+            "revision is qualified"
+        )
+    current = revisions[0]
+    stale: list[str] = []
+    pinned: set[str] = {current}
+    for file in files:
+        for number, _, reference in PINS.edges(_read(workspace / file)):
+            if not _full(reference):
+                raise CoreRefError(
+                    f"{file}:{number} pins Core at floating {reference!r}"
+                )
+            pinned.add(reference)
+            if reference != current and file not in stale:
+                stale.append(file)
+    for revision in sorted(pinned):
+        fetch_revision(workspace, revision)
+        forward = remote._git(
+            ["merge-base", "--is-ancestor", revision, candidate],
+            None,
+            cwd=str(workspace),
+        )
+        if forward.returncode != 0:
+            raise CoreRefError(
+                f"Core pins {revision[:12]}, which is not an ancestor of the "
+                f"checked-out main {candidate[:12]}; a core-self move only goes "
+                "forward"
+            )
+    referenced = _referenced(workspace, files)
+    listing = _git(
+        ["diff", "--no-renames", "--name-only", current, candidate, "--"],
+        str(workspace),
+    )
+    changed: list[str] = []
+    for path in sorted({line for line in listing.splitlines() if line}):
+        if not _runtime(path, referenced):
+            continue
+        before = _show(workspace, current, path)
+        after = _show(workspace, candidate, path)
+        if path.startswith(_WORKFLOWS) and before is not None and after is not None:
+            if _masked(before) == _masked(after):
+                continue
+        changed.append(path)
+    return Candidate(
+        current=current,
+        candidate=candidate,
+        changed=tuple(changed),
+        stale=tuple(stale),
+    )

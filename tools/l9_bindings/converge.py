@@ -440,6 +440,83 @@ def _evaluate_core_ref(
     )
 
 
+def _core_self_identity(
+    binding: Binding, revision: str
+) -> tuple[ChannelHead, ReleaseIdentity]:
+    tag = f"{core_ref.QUALIFIED_BRANCH}@{revision[:12]}"
+    head = ChannelHead(
+        channel=binding.channel,
+        tag=tag,
+        version=revision,
+        commit=revision,
+        object_sha=None,
+    )
+    identity = ReleaseIdentity(
+        repository=binding.producer,
+        channel=binding.channel,
+        tag=tag,
+        version=revision,
+        commit=revision,
+        files={},
+        source=model.CORE_CANDIDATE,
+        release_url=None,
+    )
+    return head, identity
+
+
+def _evaluate_core_self(
+    binding: Binding, workspace: pathlib.Path, consumer: str | None
+) -> Verdict:
+    """Compare Core's own pins with the Core main commit checked out.
+
+    Drifted only when the fleet would run something different at the
+    checkout than at the revision Core's pins name (``core_ref.self_candidate``:
+    self-pin SHAs masked, documentation and tests excluded), or when a
+    self-pinned workflow disagrees with ``org-ci.yml``. The move itself goes
+    through a pull request whose promotion canary qualifies it (AGENTS.md §84).
+    """
+    if consumer is None or consumer.lower() != model.CORE_REPOSITORY.lower():
+        return Verdict(
+            binding,
+            BLOCKED,
+            f"a core-self binding moves {model.CORE_REPOSITORY}'s own pins only",
+        )
+    state = core_ref.self_candidate(workspace)
+    head, identity = _core_self_identity(binding, state.candidate)
+    if not state.changed and not state.stale:
+        return Verdict(
+            binding,
+            CONVERGED,
+            f"Core's self-pins name {state.current[:12]}; main "
+            f"{state.candidate[:12]} changes no runtime path since (documentation, "
+            "tests and self-pin SHAs do not count)",
+            current=state.current,
+            target=state.current,
+            head=head,
+            identity=identity,
+        )
+    reasons = []
+    if state.changed:
+        shown = ", ".join(state.changed[:5])
+        more = len(state.changed) - 5
+        reasons.append(
+            f"{len(state.changed)} runtime path(s) changed since "
+            f"{state.current[:12]} ({shown}{f', +{more} more' if more > 0 else ''})"
+        )
+    if state.stale:
+        reasons.append(f"{', '.join(state.stale)} do not pin {state.current[:12]}")
+    return Verdict(
+        binding,
+        DRIFTED,
+        f"Core's self-pins name {state.current[:12]}; candidate main "
+        f"{state.candidate[:12]}: " + "; ".join(reasons),
+        current=state.current,
+        target=state.candidate,
+        head=head,
+        identity=identity,
+    )
+
+
 def _evaluate_workflow_env(
     binding: Binding,
     workspace: pathlib.Path,
@@ -590,6 +667,11 @@ def evaluate(
     if binding.klass == model.CORE_REF:
         try:
             return _evaluate_core_ref(binding, workspace, consumer)
+        except core_ref.CoreRefError as error:
+            return Verdict(binding, BLOCKED, str(error))
+    if binding.klass == model.CORE_SELF:
+        try:
+            return _evaluate_core_self(binding, workspace, consumer)
         except core_ref.CoreRefError as error:
             return Verdict(binding, BLOCKED, str(error))
     if binding.klass == model.WORKFLOW_REF:
@@ -1994,6 +2076,10 @@ def _write_change(
             [v.binding for v in verdicts if v.binding.klass == model.CORE_REF],
             verdict.identity.commit,
         )
+    if binding.klass == model.CORE_SELF:
+        before, after, proof = _write_core_self(
+            workspace, binding, verdict.identity.commit, details
+        )
     if binding.klass == model.WORKFLOW_ENV:
         # Every declared key moves in this one commit; the targets are
         # located and checked again on the tree this branch holds.
@@ -2034,6 +2120,139 @@ def _write_change(
         else binding.id
     )
     return label, "; ".join(details), before, after, proof
+
+
+def _write_core_self(
+    workspace: pathlib.Path, binding: Binding, revision: str, details: list[str]
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """Move every Core self-pin to ``revision`` and re-render what is generated.
+
+    The hand-written workflows are rewritten by ``advance_core_action_pins``
+    (the one parser of Core pins); the generated ones are rendered by their own
+    tools from this checkout, with ``origin/main`` fetched so the promotion
+    canary embeds the pull request's base pins as its base leg. The tree may
+    then differ in exactly those files, every hand-written pin must equal
+    ``revision``, and the canary must verify against itself (``render
+    --check``), or nothing is proposed.
+    """
+    files = core_ref.self_files(workspace)
+    before: dict[str, str] = {}
+    after: dict[str, str] = {}
+    for file in files:
+        path = workspace / file
+        text = path.read_text(encoding="utf-8")
+        old = sorted({ref for _, _, ref in core_ref.PINS.edges(text)})
+        rewritten, changed = core_ref.PINS.rewrite(text, revision)
+        if changed:
+            path.write_text(rewritten, encoding="utf-8")
+            details.append(f"advanced {len(changed)} Core pin(s) in {file}")
+        before[file] = ",".join(old)
+        after[file] = revision
+    _git(
+        workspace,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "origin",
+        f"+refs/heads/{_BASE}:refs/remotes/origin/{_BASE}",
+    )
+    for tool, command in core_ref.SELF_RENDERERS:
+        result = subprocess.run(
+            [sys.executable, "-I", tool, command],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise writer.ApplyError(
+                f"binding {binding.id}: {tool} {command} failed with "
+                f"{result.returncode}: "
+                f"{(result.stderr or result.stdout).strip()[:400] or 'no output'}"
+            )
+        details.append(f"`python3 {tool} {command}`")
+    _only_changed(workspace, binding, set(files) | set(core_ref.SELF_GENERATED))
+    lines = [
+        f"Consistency proof: every hand-written Core self-pin equals `{revision}`."
+    ]
+    unequal = []
+    for file in files:
+        for number, surface, value in core_ref.PINS.edges(
+            (workspace / file).read_text(encoding="utf-8")
+        ):
+            if value != revision:
+                unequal.append(f"{file}:{number} {surface} pins {value}")
+    if unequal:
+        raise writer.ApplyError(
+            f"binding {binding.id}: Core self-pins would be unequal ("
+            + "; ".join(unequal)
+            + ")"
+        )
+    lines.append(f"- {len(files)} workflow(s): " + ", ".join(f"`{f}`" for f in files))
+    check = subprocess.run(
+        [sys.executable, "-I", "tools/promotion_canary.py", "render", "--check"],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check.returncode != 0:
+        raise writer.ApplyError(
+            f"binding {binding.id}: the re-rendered promotion canary does not "
+            f"verify: {(check.stderr or check.stdout).strip()[:400]}"
+        )
+    lines.append(
+        f"- `{model.CORE_SELF_PROOF}` re-rendered and verified; it is this "
+        "proposal's qualification and must pass on its head before the engine "
+        "merges it"
+    )
+    return before, after, lines
+
+
+def _close_superseded(
+    repository: str, token: str, binding: Binding, keep: str
+) -> list[int]:
+    """Close the engine's open proposals of ``binding`` for another candidate.
+
+    One core-self proposal is open at a time, for the newest candidate: an
+    older one would qualify, and then pin, a revision main has moved past. Only
+    pull requests whose head is the engine's own branch shape in ``repository``
+    (``_shape_refusal``) and that a bot opened are closed; their branches are
+    left as they are (the engine reuses or replaces its own branch later).
+    """
+    prefix = f"{_BRANCH_PREFIX}{binding.id}/"
+    closed: list[int] = []
+    page = 1
+    while True:
+        _, listing = _request(
+            "GET",
+            f"{API}/repos/{repository}/pulls?state=open&base={_BASE}"
+            f"&per_page=100&page={page}",
+            token,
+        )
+        batch: list[Any] = listing if isinstance(listing, list) else []
+        for pull in batch:
+            if not isinstance(pull, dict):
+                continue
+            ref = str((pull.get("head") or {}).get("ref") or "")
+            number = pull.get("number")
+            if (
+                not ref.startswith(prefix)
+                or ref == keep
+                or not isinstance(number, int)
+                or _shape_refusal(repository, pull) is not None
+            ):
+                continue
+            _request(
+                "PATCH",
+                f"{API}/repos/{repository}/pulls/{number}",
+                token,
+                {"state": "closed"},
+            )
+            closed.append(number)
+        if len(batch) < 100:
+            return closed
+        page += 1
 
 
 def converge(
@@ -2133,6 +2352,10 @@ def converge(
             armed_here
             and delivery is not None
             and delivery.get(verdict.binding.klass) == DIRECT
+            # Core's own pins define what the fleet runs; they are qualified
+            # by the promotion canary on a pull request, never committed
+            # directly, whatever the delivery policy says (AGENTS.md §84).
+            and verdict.binding.klass != model.CORE_SELF
         )
         if not direct and not verdict.binding.policy.auto_pr:
             continue
@@ -2191,6 +2414,17 @@ def converge(
             # engine's own (``_engine_owned``) it blocks and names the branch
             # instead of failing at the push. An engine-owned branch is reused
             # or replaced below, under a lease on the tip read here.
+            if binding.klass == model.CORE_SELF:
+                superseded = _close_superseded(
+                    bindings.consumer, token, binding, branch
+                )
+                if superseded:
+                    details_closed = ", ".join(f"#{n}" for n in superseded)
+                    print(
+                        f"{binding.id}: closed superseded proposal(s) "
+                        f"{details_closed} for candidate {verdict.identity.version}",
+                        file=sys.stderr,
+                    )
             tip = _remote_branch(workspace, branch)
             owned: str | None = None
             if tip is not None:

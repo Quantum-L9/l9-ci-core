@@ -292,6 +292,31 @@ and `repository_dispatch` `l9.deployed.v1`) runs the engine. A `core-ref`
 binding has no readiness source, so a deploy event never selects it. It moves
 on the schedule. A replay finds the open proposal and writes nothing.
 
+## Core's own pins: `core-self`
+
+Core's workflows pin Core's own actions and reusable workflows by full SHA,
+and `org-ci.yml`'s pin is the qualified revision every core-ref binding
+follows. The `core-self` binding (Core only, AGENTS.md section 84) moves them:
+
+- **Target.** `core-candidate`: the Core `main` commit checked out. It drifts
+  only when a runtime path differs from the pinned revision with self-pin SHAs
+  masked (`core_ref.self_candidate`; `docs/**`, `tests/**`, `*.md` and
+  workflows no Core pin references do not count), or when a self-pinned
+  workflow disagrees with `org-ci.yml`. A backward, unknown or incoherent pin
+  blocks.
+- **Change.** Every hand-written self-pin moves in one commit; `nightly-sink.yml`
+  and `promotion-canary.yml` are re-rendered by `tools/nightly_sink.py render`
+  and `tools/promotion_canary.py render`; the tree may change nothing else;
+  `render --check` must pass.
+- **Qualification.** Always a pull request, never `direct`. Its proof is the
+  promotion canary, so the auto-merge gate merges only once the canary is green
+  on the live head, with every required check green and the branch current.
+- **Supersede.** A newer candidate closes the engine's older open core-self
+  proposal.
+- **Order.** `binding-converge.yml` converges Core first (`converge-core`); the
+  consumer matrix runs after it, so consumers follow a revision qualified in
+  the same run.
+
 ## Workflow env pins: `workflow-env`
 
 Some workflows check a producer out at a pin held in an `env:` value: Core's

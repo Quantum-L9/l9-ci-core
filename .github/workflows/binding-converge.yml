@@ -111,6 +111,7 @@ jobs:
     environment: ${{ inputs.environment }}
     outputs:
       consumers: ${{ steps.list.outputs.consumers }}
+      core: ${{ steps.list.outputs.core }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -150,11 +151,213 @@ jobs:
             python3 -m tools.l9_bindings --token "$TOKEN" discover \
               --org "${GITHUB_REPOSITORY_OWNER}" > consumers.json
           fi
-          echo "consumers=$(cat consumers.json)" >> "$GITHUB_OUTPUT"
+          # Core converges first, in its own job (converge-core): its
+          # core-self binding advances Core's own pins through the promotion
+          # canary (AGENTS.md section 84), and the merge moves the qualified
+          # revision every other consumer's core-ref binding follows. So Core
+          # leaves the matrix, which waits for it, and consumers converge to
+          # the revision qualified in this same run.
+          python3 - consumers.json <<'PY'
+          import json, os, sys
+          core = "Quantum-L9/l9-ci-core"
+          names = json.load(open(sys.argv[1], encoding="utf-8"))
+          rest = [n for n in names if n.lower() not in (core.lower(), core.split("/")[1].lower())]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("consumers=" + json.dumps(rest) + "\n")
+              out.write("core=" + ("true" if len(rest) != len(names) else "false") + "\n")
+          PY
           cat consumers.json
-  converge:
+  # Core's own leg. Its steps are byte-identical to `converge`'s
+  # (tests/workflows/test_binding_converge_core_first.py fails otherwise; a YAML
+  # anchor would share them, but Core's PR expense guard reads workflows with a
+  # parser that takes none). It runs alone and before the matrix, and settles
+  # its core-self proposal within settle-wait when the canary passes.
+  converge-core:
     needs: plan
-    if: needs.plan.outputs.consumers != '[]'
+    if: needs.plan.outputs.core == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    strategy:
+      fail-fast: false
+      matrix:
+        consumer: ["Quantum-L9/l9-ci-core"]
+    steps:
+      - name: Name the consumer repository
+        id: name
+        env:
+          CONSUMER: ${{ matrix.consumer }}
+        run: echo "repo=${CONSUMER#*/}" >> "$GITHUB_OUTPUT"
+      - name: Mint a write token for this consumer only
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BIRTH_APP_ID }}
+          private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.name.outputs.repo }}
+          # Least privilege: only what converge does with this token. contents
+          # reads .l9/bindings.yaml and pushes the proposal branch; pull-requests
+          # finds and opens the proposal (and enables auto-merge where policy
+          # allows); workflows lets a core-ref proposal change a file under
+          # .github/workflows/, which GitHub refuses an App push without
+          # (run 49671337812, CI-B15); actions:read lets the MC-A545 merge gate
+          # read the proof workflow's runs on the proposal head (converge.py
+          # _proof_green, GET /actions/runs) for a binding that requires_proof.
+          # Check runs are not read (_checks_refusal uses the pull request's
+          # mergeable_state), so no checks permission is requested. Each must be
+          # granted to the installation: requesting one it lacks fails the mint.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+          permission-actions: read
+      - name: Check out the consumer
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: ${{ matrix.consumer }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: true
+          path: consumer
+      - name: Check out Core at the requested commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ inputs.core-ref }}
+          persist-credentials: false
+          path: core
+      - name: Prove the Core checkout is the requested Core commit
+        env:
+          REQUESTED: ${{ inputs.core-ref }}
+        working-directory: core
+        run: |
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$REQUESTED" ]; then
+            echo "::error::checked out $actual, not the requested $REQUESTED"
+            exit 1
+          fi
+      # A library binding's declared refresh runs here, in the consumer
+      # checkout, and the Gate SDK consumers' refreshes call uv (`uv lock
+      # --upgrade-package`, constellation-gate/scripts/lock_requirements.sh).
+      # ubuntu-latest ships no uv (runner image ubuntu-26.04 20261129.15.1,
+      # docs/campaigns/ccvc/C1C-CONVERGE-UV.md). Both selections are copies of
+      # toolchain-lock.json (`python`, `uv`), as in release-runner.yml, bound
+      # by tests/workflows/test_workflow_toolchain_pins.py.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          enable-cache: false
+      # tools/l9_bindings imports PyYAML (model.py). The setup-python
+      # interpreter above carries no third-party packages, unlike the image's
+      # system python3 the plan job uses, so install a hash-locked PyYAML into
+      # it before Converge. requirements-settings.txt is Core's existing
+      # hash-locked PyYAML closure for exactly this interpreter (CPython
+      # 3.12.14, linux x86_64; settings-runner.yml installs it the same way).
+      - name: Install Core-pinned binding engine dependencies
+        working-directory: core
+        run: >-
+          python -m pip install --quiet --disable-pip-version-check
+          --require-hashes --only-binary :all: --requirement requirements-settings.txt
+      # A workflow-ref binding reads a non-Core producer (git ls-remote, and a
+      # bare clone for the ancestry check), which may be private. The consumer
+      # token above is scoped to the consumer alone and is never widened, so
+      # the producers get their own token: contents:read, and only the
+      # repositories this consumer's Core-admitted workflow-ref bindings name
+      # (`producers`, tools/l9_bindings/workflow_ref.py). No such binding, no
+      # token. A failed mint fails the job with the action's own error.
+      - name: Name the workflow-ref producers
+        id: producers
+        env:
+          WORKSPACE: ${{ github.workspace }}/consumer
+          CONSUMER: ${{ matrix.consumer }}
+          OWNER: ${{ github.repository_owner }}
+        working-directory: core
+        run: |
+          python3 -m tools.l9_bindings --workspace "$WORKSPACE" \
+            --consumer "$CONSUMER" producers > "$RUNNER_TEMP/l9-producers.json"
+          python3 - "$RUNNER_TEMP/l9-producers.json" <<'PY'
+          import json, os, sys
+          owner = os.environ["OWNER"].lower()
+          names = json.load(open(sys.argv[1], encoding="utf-8"))
+          foreign = [n for n in names if n.partition("/")[0].lower() != owner]
+          if foreign:
+              print(f"::error::workflow-ref producers outside {owner}: {foreign}")
+              sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("repositories=" + ",".join(n.partition("/")[2] for n in names) + "\n")
+          PY
+          cat "$RUNNER_TEMP/l9-producers.json"
+      - name: Mint a producer read token
+        id: producer
+        if: steps.producers.outputs.repositories != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BIRTH_APP_ID }}
+          private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.producers.outputs.repositories }}
+          permission-contents: read
+      - name: Converge
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+          # Read-only, producers only; empty when no workflow-ref binding is
+          # admitted (converge.py PRODUCER_TOKEN_VARIABLE).
+          L9_PRODUCER_READ_TOKEN: ${{ steps.producer.outputs.token }}
+          WORKSPACE: ${{ github.workspace }}/consumer
+          # The matrix entry the plan job listed (owner/name), so organization
+          # defaults (.l9/binding-defaults.yaml) apply to a consumer that
+          # declares no .l9/bindings.yaml.
+          CONSUMER: ${{ matrix.consumer }}
+          DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+          DISPATCH: ${{ inputs.dispatch }}
+          DEPLOY_REPOSITORY: ${{ inputs.deploy-repository }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          SETTLE_WAIT: ${{ inputs.settle-wait }}
+          # Untrusted data: it reaches the engine only as standard input, from
+          # a file, never as shell text or an argument. event.py bounds and
+          # validates it.
+          EVENT: ${{ inputs.event }}
+        working-directory: core
+        run: |
+          args=(--workspace "$WORKSPACE" --token "$TOKEN" --consumer "$CONSUMER" converge)
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          else
+            args+=(--settle-wait "$SETTLE_WAIT")
+          fi
+          if [ -n "$EVENT" ]; then
+            printf '%s' "$EVENT" > "$RUNNER_TEMP/l9-deployed-event.json"
+            exec 0< "$RUNNER_TEMP/l9-deployed-event.json"
+            args+=(--event)
+          fi
+          if [ "$DISPATCH" = "true" ]; then
+            if [ -z "$DISPATCH_TOKEN" ]; then
+              echo "::error::dispatch requested but DEPLOY_DISPATCH_TOKEN is empty"
+              exit 1
+            fi
+            args+=(--dispatch --dispatch-token "$DISPATCH_TOKEN")
+            args+=(--deploy-repository "$DEPLOY_REPOSITORY")
+          fi
+          set +e
+          python3 -m tools.l9_bindings "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          set -e
+          case "$status" in
+            0|3) exit 0 ;;
+            *)
+              echo "::error::binding-converge failed for ${{ matrix.consumer }} (exit $status)"
+              exit "$status"
+              ;;
+          esac
+  converge:
+    needs: [plan, converge-core]
+    # Runs whether Core's leg ran, was skipped or failed: a Core proposal that
+    # did not merge in time leaves consumers on the previous qualified
+    # revision, never unconverged.
+    if: >-
+      always() && needs.plan.result == 'success' &&
+      needs.plan.outputs.consumers != '[]'
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     strategy:

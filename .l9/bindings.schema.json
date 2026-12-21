@@ -60,8 +60,8 @@
           "description": "Moving major channel. The head is the newest vMAJOR.MINOR.PATCH in it."
         },
         "class": {
-          "enum": ["library", "deployed", "contract", "core-ref", "workflow-env", "workflow-ref"],
-          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; auto-merged by default (MC-A545), all of a consumer's core-ref pins together at one revision. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; auto-merged by default (MC-A545). workflow-ref: one non-Core reusable-workflow uses: pin in one job of file, and the same-revision input it passes (call), move together to the producer branch head observed at converge time (version_source producer-head), only for edges Core's .l9/binding-defaults.yaml workflow_refs admits; auto-merges only when the binding declares auto_merge true."
+          "enum": ["library", "deployed", "contract", "core-ref", "workflow-env", "workflow-ref", "core-self"],
+          "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; never auto-merged. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; auto-merged by default (MC-A545), all of a consumer's core-ref pins together at one revision. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; auto-merged by default (MC-A545). workflow-ref: one non-Core reusable-workflow uses: pin in one job of file, and the same-revision input it passes (call), move together to the producer branch head observed at converge time (version_source producer-head), only for edges Core's .l9/binding-defaults.yaml workflow_refs admits; auto-merges only when the binding declares auto_merge true. core-self: Quantum-L9/l9-ci-core's own self-pins in every Core workflow move to the Core main commit checked out (version_source core-candidate) when its runtime differs from the revision those pins name, with the generated workflows re-rendered; declared by Core only, always a pull request, auto-merged only after its proof, the promotion canary, passes on the proposal head (AGENTS.md section 84)."
         },
         "call": {
           "type": "object",
@@ -138,7 +138,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
-          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one. core-qualified: the one full SHA every Core pin in Core main's org-ci.yml names, proven an ancestor of main; takes no other key and is the version source of a core-ref binding, or of a workflow-env binding whose producer is Quantum-L9/l9-ci-core (form commit), only. producer-head: the full SHA the producer's branch (branch) names when the engine runs, observed by git ls-remote and recorded in the verdict and pull request; the current pin must be its ancestor; the version source of a workflow-ref binding only.",
+          "description": "Where the target version is read. Absent: the newest release in the channel. deployed-readiness: the version the producer's readiness endpoint reports as deployed, resolved to exactly that published release (tag v<version>); any failure blocks, never falling back to the channel head. Not allowed on a deployed-class binding, which dispatches a release rather than following one. core-qualified: the one full SHA every Core pin in Core main's org-ci.yml names, proven an ancestor of main; takes no other key and is the version source of a core-ref binding, or of a workflow-env binding whose producer is Quantum-L9/l9-ci-core (form commit), only. producer-head: the full SHA the producer's branch (branch) names when the engine runs, observed by git ls-remote and recorded in the verdict and pull request; the current pin must be its ancestor; the version source of a workflow-ref binding only. core-candidate: the Core main commit checked out, when its runtime (self-pin SHAs masked; docs and tests excluded) differs from the revision Core's own pins name; the version source of a core-self binding only.",
           "allOf": [
             {
               "if": { "properties": { "kind": { "const": "deployed-readiness" } } },
@@ -149,13 +149,17 @@
               "then": { "maxProperties": 1 }
             },
             {
+              "if": { "properties": { "kind": { "const": "core-candidate" } } },
+              "then": { "maxProperties": 1 }
+            },
+            {
               "if": { "properties": { "kind": { "const": "producer-head" } } },
               "then": { "required": ["branch"], "maxProperties": 2 },
               "else": { "not": { "required": ["branch"] } }
             }
           ],
           "properties": {
-            "kind": { "enum": ["deployed-readiness", "core-qualified", "producer-head"] },
+            "kind": { "enum": ["deployed-readiness", "core-qualified", "producer-head", "core-candidate"] },
             "branch": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*$",
@@ -214,6 +218,45 @@
         {
           "if": { "properties": { "class": { "enum": ["library", "deployed"] } } },
           "then": { "not": { "required": ["file"] } }
+        },
+        {
+          "if": { "properties": { "class": { "const": "core-self" } }, "required": ["class"] },
+          "then": {
+            "required": ["version_source", "proof"],
+            "properties": {
+              "producer": { "const": "Quantum-L9/l9-ci-core" },
+              "proof": { "const": ".github/workflows/promotion-canary.yml" },
+              "version_source": {
+                "properties": { "kind": { "const": "core-candidate" } }
+              },
+              "policy": {
+                "properties": {
+                  "requires_proof": { "const": true },
+                  "auto_pr": { "const": true }
+                },
+                "required": ["requires_proof"]
+              }
+            },
+            "allOf": [
+              { "not": { "required": ["file"] } },
+              { "not": { "required": ["fields"] } },
+              { "not": { "required": ["lock"] } },
+              { "not": { "required": ["package"] } },
+              { "not": { "required": ["refresh"] } },
+              { "not": { "required": ["environment"] } },
+              { "not": { "required": ["artifact"] } },
+              { "not": { "required": ["env"] } },
+              { "not": { "required": ["form"] } },
+              { "not": { "required": ["call"] } }
+            ]
+          },
+          "else": {
+            "properties": {
+              "version_source": {
+                "properties": { "kind": { "not": { "const": "core-candidate" } } }
+              }
+            }
+          }
         },
         {
           "if": { "properties": { "class": { "const": "core-ref" } } },

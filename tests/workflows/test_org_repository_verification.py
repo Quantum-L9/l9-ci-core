@@ -10,6 +10,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from tests.core_pin import CORE_PIN
+
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_FIXTURE = (
     ROOT / "tests" / "fixtures" / "repository-registry" / "repository_registry.yaml"
@@ -17,7 +19,7 @@ REGISTRY_FIXTURE = (
 WORKFLOW = ROOT / ".github" / "workflows" / "org-ci.yml"
 ACTION = ROOT / ".github" / "actions" / "run-repository-verification" / "action.yml"
 RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
-PIN = "a86d0a3d5f98e46a04a5bcec2c888d0bfb5b68c9"
+PIN = CORE_PIN
 # The mocked V1 tests below only need the classifier to route to the V1
 # runtime; the bounded V1 executor is covered end to end by
 # tests/repo_execution/test_legacy_v1.py.

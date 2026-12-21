@@ -3,6 +3,8 @@ import re
 import unittest
 from pathlib import Path
 
+from tests.core_pin import CORE_PIN
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -21,12 +23,12 @@ class Phase3WorkflowTests(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         self.assertIn(
             "uses: Quantum-L9/l9-ci-core/.github/workflows/"
-            "normalize-semgrep-report.yml@a86d0a3d5f98e46a04a5bcec2c888d0bfb5b68c9",
+            f"normalize-semgrep-report.yml@{CORE_PIN}",
             text,
         )
         self.assertIn(
             "uses: Quantum-L9/l9-ci-core/.github/actions/"
-            "resolve-governance@a86d0a3d5f98e46a04a5bcec2c888d0bfb5b68c9",
+            f"resolve-governance@{CORE_PIN}",
             text,
         )
         self.assertIn(
