@@ -554,5 +554,84 @@ class ReplayMergeTests(unittest.TestCase):
         self.assertEqual([], github.writes())
 
 
+def run(
+    path: str, conclusion: str | None, created: str = "2", status: str = "completed"
+) -> dict:
+    return {
+        "path": path,
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": created,
+    }
+
+
+class NoRequiredCheckGateTests(unittest.TestCase):
+    """CC-11 (founder decision FO-11): the organization's required check is
+    retired, so a base may require none. A binding proposal there merges only
+    on its own repository's proof: every GitHub Actions run on exactly its
+    head, newest per workflow, completed, at least one succeeded and none
+    failed; and GitHub reports it clean. No run is never proof."""
+
+    CI = ".github/workflows/l9-lint-test.yml"
+    SCAN = ".github/workflows/codeql.yml"
+
+    def settle(self, github: GitHub) -> tuple[bool, str]:
+        with mock.patch.object(converge, "_request", github):
+            return converge._settle(CONSUMER, "token", 7, [one(LIBRARY)])
+
+    def test_every_run_green_and_clean_merges(self) -> None:
+        github = GitHub(required=(), workflow_runs=[run(self.CI, "success"),
+                                                    run(self.SCAN, "skipped")])  # fmt: skip
+        merged, detail = self.settle(github)
+        self.assertTrue(merged, detail)
+        self.assertEqual(
+            f"{converge.API}/repos/{CONSUMER}/pulls/7/merge", github.writes()[0][0]
+        )
+
+    def test_the_newest_run_of_a_workflow_decides(self) -> None:
+        github = GitHub(required=(), workflow_runs=[run(self.CI, "failure", "1"),
+                                                    run(self.CI, "success", "2")])  # fmt: skip
+        self.assertTrue(self.settle(github)[0])
+        github = GitHub(required=(), workflow_runs=[run(self.CI, "success", "1"),
+                                                    run(self.CI, "failure", "2")])  # fmt: skip
+        merged, detail = self.settle(github)
+        self.assertFalse(merged)
+        self.assertIn("not green", detail)
+
+    def test_refusals(self) -> None:
+        for label, runs, state, words in (
+            ("no run", [], "clean", "no workflow ran"),
+            ("only skipped", [run(self.CI, "skipped")], "clean", "every workflow"),
+            ("failing", [run(self.CI, "success"), run(self.SCAN, "failure")], "clean",
+             "not green: .github/workflows/codeql.yml"),
+            ("cancelled", [run(self.CI, "cancelled")], "clean", "not green"),
+            ("pending", [run(self.CI, None, status="in_progress")], "clean", "still running"),
+            ("not clean", [run(self.CI, "success")], "unstable", "not clean"),
+            ("conflict", [run(self.CI, "success")], "dirty", "conflicts"),
+        ):  # fmt: skip
+            with self.subTest(label):
+                github = GitHub(required=(), mergeable=state, workflow_runs=runs)
+                merged, detail = self.settle(github)
+                self.assertFalse(merged)
+                self.assertIn(words, detail)
+                self.assertEqual([], github.writes())
+
+    def test_a_base_that_requires_checks_is_judged_as_before(self) -> None:
+        # Runs never stand in for a required check the base names.
+        github = GitHub(mergeable="blocked", workflow_runs=[run(self.CI, "success")])
+        merged, detail = self.settle(github)
+        self.assertFalse(merged)
+        self.assertIn(REQUIRED, detail)
+
+    def test_a_required_proof_still_applies(self) -> None:
+        proven = one({**LIBRARY, "proof": ".github/workflows/sdk-proof.yml",
+                      "policy": {"requires_proof": True}})  # fmt: skip
+        github = GitHub(required=(), workflow_runs=[run(self.CI, "success")])
+        with mock.patch.object(converge, "_request", github):
+            merged, detail = converge._settle(CONSUMER, "token", 7, [proven])
+        self.assertFalse(merged)
+        self.assertIn("proof", detail)
+
+
 if __name__ == "__main__":
     unittest.main()
