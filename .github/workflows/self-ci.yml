@@ -374,12 +374,20 @@ jobs:
           set -euo pipefail
           node --version
           mkdir -p coverage-reports
+          # An explicit --test-coverage-exclude replaces Node's default, which
+          # (Node 24) drops every file named like a test, the reporter
+          # l9_analyze_node_test.mjs included, and left the report empty.
           node --test --experimental-test-coverage \
             --test-coverage-include='.github/actions/run-repository-verification/pytest_report/*.mjs' \
+            --test-coverage-exclude='tests/**' \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination=coverage-reports/coverage-node.info \
             tests/actions/node/*.test.mjs
           sed -i "s#^SF:${GITHUB_WORKSPACE}/#SF:#" coverage-reports/coverage-node.info
+          # A report that does not measure the reporter is no report.
+          grep -qx 'SF:.github/actions/run-repository-verification/pytest_report/l9_analyze_node_test.mjs' \
+            coverage-reports/coverage-node.info \
+            || { echo "::error::coverage-node.info does not measure the node:test reporter"; exit 1; }
       - name: Upload coverage report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

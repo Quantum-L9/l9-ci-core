@@ -288,6 +288,14 @@ class UnitTestsJobTests(unittest.TestCase):
         self.assertIn(
             "--test-reporter-destination=coverage-reports/coverage-node.info", runs
         )
+        # Node 24's default exclusion drops the reporter (named like a test):
+        # the exclusion is explicit, and an empty report fails the job.
+        self.assertIn("--test-coverage-exclude='tests/**'", runs)
+        self.assertIn(
+            "grep -qx 'SF:.github/actions/run-repository-verification/pytest_report/"
+            "l9_analyze_node_test.mjs'",
+            runs,
+        )
         uploads = [
             s for s in job["steps"] if "upload-artifact" in str(s.get("uses", ""))
         ]
