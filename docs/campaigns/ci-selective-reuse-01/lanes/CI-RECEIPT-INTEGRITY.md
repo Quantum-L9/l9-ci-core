@@ -109,15 +109,15 @@ fixes them (outside this lane):
   receipts read counts unknown, and their legs red, until then. Raised as a
   CTO-QUESTION.
 
-## Ruleset gap (BLOCKER for the operator)
+## Merge protection
 
-Main-branch protection does not enforce any CI verdict on pull requests. Read
-2026-12-21 (`gh api repos/Quantum-L9/l9-ci-core/rulesets/21895545`, "L9
-canonical CI required", active): its `required_status_checks` rule lists **no
-contexts** (`required_status_checks: []`, strict policy true), and there is no
-required-workflow rule. So "Analyze (central Core)" no longer gates a merge
-(l9-repo-template#149 reads `mergeable_state: clean` without it). Rulesets are
-operator-owned; this lane changes none.
+Org ruleset 21895545 ("L9 canonical CI required") lists no required status
+check and no required workflow (read 2026-12-21). The operator retired the old
+Core required check deliberately and will not restore it (decision FO-11:
+"get the pr's to merge without it"). So the nightly receipt verdict this lane
+makes authoritative is the test evidence; it does not gate a pull-request
+merge, and nothing here depends on the ruleset. Rulesets are operator-owned;
+this lane changes none.
 
 ## Acceptance
 
