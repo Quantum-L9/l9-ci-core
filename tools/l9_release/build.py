@@ -37,7 +37,7 @@ import subprocess
 import tarfile
 from dataclasses import dataclass
 
-from . import gitops
+from . import gitops, suite_receipt
 from .config import (
     ROOT_PACKAGE_DIR,
     ReleaseConfig,
@@ -54,6 +54,10 @@ BUILD_RECORD = "build-record.json"
 BUILD_RECORD_SCHEMA = "l9.release-build/v1"
 PHASES = ("setup", "validate", "check", "test")
 PHASE_MODES = ("verified-upstream", "run")
+#: The phases a qualified receipt of main's own CI may prove for the exact
+#: commit and tree (``suite_receipt``). Only the test suite: ``setup``,
+#: ``validate`` and ``check`` always run.
+REUSABLE_PHASES = frozenset({"test"})
 
 
 def sha256(data: bytes) -> str:
@@ -246,7 +250,11 @@ def build_round(
 
 
 def run_phases(
-    workspace: pathlib.Path, commit: str, epoch: int, scratch: pathlib.Path
+    workspace: pathlib.Path,
+    commit: str,
+    epoch: int,
+    scratch: pathlib.Path,
+    skip: frozenset[str] = frozenset(),
 ) -> None:
     """Run each make-v1 phase as its own Make invocation, in order, fail-fast.
 
@@ -260,14 +268,70 @@ def run_phases(
     phase would run under it. The first failing phase refuses the build;
     later phases do not run. ``test`` is the full suite in both facades
     (make-v2's ``test-fast`` is the pull-request selection, never a release
-    gate).
+    gate). ``skip`` names phases already proven for this exact commit and
+    tree (only ``test``, by :func:`prove_test_phase`); every other phase
+    runs.
     """
 
+    if not skip <= REUSABLE_PHASES:
+        raise ReleaseRefused(f"only {sorted(REUSABLE_PHASES)} may be skipped")
     source = scratch / "phases"
     gitops.clean_clone(workspace, source, commit)
     environment = _environment(epoch)
     for phase in PHASES:
+        if phase in skip:
+            print(f"make-v1 phase {phase}: proven by a qualified receipt; not run")
+            continue
         _run(["make", phase], source, environment, f"make-v1 phase {phase}")
+
+
+def prove_test_phase(
+    workspace: pathlib.Path,
+    repository: str | None,
+    commit: str,
+    path: pathlib.Path | None,
+) -> dict[str, object]:
+    """What proves the ``test`` phase: a qualified receipt, or running it.
+
+    ``path`` is the record ``suite_receipt.qualify`` wrote. It lets the build
+    skip ``test`` only when it is a qualified record of this schema naming
+    this repository, this exact commit and the tree this checkout computes
+    for it. Anything else, an absent or unreadable file included, means the
+    phase runs; the reason is recorded either way.
+    """
+
+    ran: dict[str, object] = {"ran": True, "receipt": None}
+    if path is None:
+        return {**ran, "reason": "no test receipt was offered"}
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return {**ran, "reason": f"the test receipt record is unreadable: {error}"}
+    if not isinstance(record, dict) or record.get("schema") != suite_receipt.SCHEMA:
+        return {
+            **ran,
+            "reason": f"the test receipt record is not {suite_receipt.SCHEMA}",
+        }
+    if record.get("qualified") is not True:
+        return {
+            **ran,
+            "reason": f"not qualified: {record.get('reason') or 'no reason'}",
+        }
+    tree = suite_receipt.tree_of(workspace, commit)
+    receipt = record.get("receipt")
+    for field, recorded, actual in (
+        ("repository", record.get("repository"), repository),
+        ("commit", record.get("commit"), commit),
+        ("tree", record.get("tree"), tree),
+        ("receipt commit", (receipt or {}).get("commit"), commit),
+        ("receipt tree", (receipt or {}).get("tree"), tree),
+    ):
+        if not isinstance(receipt, dict) or actual is None or recorded != actual:
+            return {
+                **ran,
+                "reason": f"the test receipt {field} {recorded!r} is not {actual!r}",
+            }
+    return {"ran": False, "receipt": receipt, "reason": record.get("reason")}
 
 
 def sums_text(files: dict[str, bytes]) -> str:
@@ -361,9 +425,13 @@ def build(
     out_dir: pathlib.Path,
     scratch: pathlib.Path,
     phases: str,
+    test_receipt: pathlib.Path | None = None,
+    repository: str | None = None,
 ) -> BuildResult:
     if phases not in PHASE_MODES:
         raise ReleaseRefused(f"--phases must be one of {PHASE_MODES}")
+    if test_receipt is not None and phases != "run":
+        raise ReleaseRefused("--test-receipt applies to --phases run only")
     gitops.require_clean(workspace)
     commit = gitops.resolve_commit(workspace, commit)
     epoch = gitops.commit_epoch(workspace, commit)
@@ -373,8 +441,12 @@ def build(
     if out_dir.exists() and any(out_dir.iterdir()):
         raise ReleaseRefused(f"output directory {out_dir} is not empty")
     scratch.mkdir(parents=True, exist_ok=True)
+    test_phase: dict[str, object] | None = None
     if phases == "run":
-        run_phases(workspace, commit, epoch, scratch)
+        test_phase = prove_test_phase(workspace, repository, commit, test_receipt)
+        print(f"make-v1 phase test: {test_phase['reason']}")
+        skip = frozenset() if test_phase["ran"] else frozenset({"test"})
+        run_phases(workspace, commit, epoch, scratch, skip)
 
     first = build_round(
         workspace,
@@ -423,6 +495,11 @@ def build(
         "phases": phases,
         "artifacts": artifacts,
     }
+    if test_phase is not None:
+        # How the test phase was proven: ran here, or the exact receipt of
+        # main's own CI it relied on (run, attempt, commit, tree, verdict and
+        # the receipt's sha256).
+        record["test_phase"] = test_phase
     # The record is not an asset: publish uploads only the files SHA256SUMS
     # names, plus SHA256SUMS itself, and reads the record for provenance.
     (out_dir / BUILD_RECORD).write_text(

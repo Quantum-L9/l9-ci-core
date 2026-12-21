@@ -4,11 +4,16 @@
                                 [--commit REV] [--remote NAME] STAGE [...]
 
     plan                                      decide pending work (read-only)
+    qualify-tests --out FILE                  qualify main's nightly test receipt
+                                              for the exact commit (never fails)
     build   --out DIR --scratch DIR --phases {verified-upstream,run}
+            [--test-receipt FILE]             skip only `test` when FILE qualifies
     publish --dist DIR                        perform pending work, then verify
     verify  [--dist DIR]                      re-download and check everything
 
-``plan`` writes its decision to ``$GITHUB_OUTPUT`` when set (``configured``
+``qualify-tests`` reads Core's nightly receipts with the token in
+``L9_RELEASE_RECEIPT_TOKEN`` and always writes its record and exits ``0``: a
+refused qualification means the build runs every phase. ``plan`` writes its decision to ``$GITHUB_OUTPUT`` when set (``configured``
 is ``false`` for a repository without ``.l9/release.json``, which is not an
 error). Exit codes: ``0`` done, ``1`` refused by a precondition, ``2`` tool,
 transport or contract failure.
@@ -23,7 +28,7 @@ import pathlib
 import sys
 from collections.abc import Sequence
 
-from . import gitops
+from . import gitops, suite_receipt
 from .build import PHASE_MODES, build
 from .config import ReleaseConfig, load_config, refuse_core_repository
 from .errors import ReleaseInfrastructureError, ReleaseRefused
@@ -44,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     build_stage.add_argument("--out", type=pathlib.Path, required=True)
     build_stage.add_argument("--scratch", type=pathlib.Path, required=True)
     build_stage.add_argument("--phases", choices=PHASE_MODES, required=True)
+    build_stage.add_argument("--test-receipt", type=pathlib.Path)
+    qualify_stage = stages.add_parser("qualify-tests")
+    qualify_stage.add_argument("--out", type=pathlib.Path, required=True)
     publish_stage = stages.add_parser("publish")
     publish_stage.add_argument("--dist", type=pathlib.Path, required=True)
     verify_stage = stages.add_parser("verify")
@@ -108,12 +116,27 @@ def run(
             arguments.out.resolve(),
             arguments.scratch.resolve(),
             arguments.phases,
+            arguments.test_receipt.resolve() if arguments.test_receipt else None,
+            arguments.repository,
         )
         for name, digest in result.artifacts.items():
             print(f"{digest}  {name}")
         print(
             f"build: {result.version} at {result.commit} reproducible across 2 rounds"
         )
+    elif arguments.stage == "qualify-tests":
+        record = suite_receipt.qualify(
+            workspace,
+            arguments.repository or "",
+            commit,
+            suite_receipt.api_from_token(
+                os.environ.get("L9_RELEASE_RECEIPT_TOKEN", "")
+            ),
+        )
+        text = json.dumps(record, indent=2, sort_keys=True) + "\n"
+        arguments.out.parent.mkdir(parents=True, exist_ok=True)
+        arguments.out.write_text(text, encoding="utf-8")
+        print(text, end="")
     elif arguments.stage == "publish":
         publish(
             workspace,

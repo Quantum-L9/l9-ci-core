@@ -242,6 +242,27 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         self.assertIn("publish --dist", runs)
         self.assertNotIn("${{", runs)  # expressions arrive through env only
 
+    def test_build_offers_main_test_receipt_qualified_first(self) -> None:
+        """Part D: the job qualifies main's own nightly receipt for the exact
+        commit, never fails on it, and offers it to the build, which still
+        runs ``--phases run`` and decides for itself."""
+
+        steps = self.jobs["release"]["steps"]
+        names = [step.get("name") for step in steps]
+        qualify = steps[names.index("Qualify main's test receipt for this commit")]
+        built = steps[names.index("Build (make-v1 phases, then two clean rounds)")]
+        self.assertLess(steps.index(qualify), steps.index(built))
+        self.assertIs(True, qualify["continue-on-error"])
+        self.assertEqual("steps.plan.outputs.work_pending == 'true'", qualify["if"])
+        self.assertEqual(
+            "${{ github.token }}", qualify["env"]["L9_RELEASE_RECEIPT_TOKEN"]
+        )
+        self.assertIn("qualify-tests --out", qualify["run"])
+        self.assertIn("--phases run", built["run"])
+        self.assertIn("--test-receipt", built["run"])
+        self.assertNotIn("L9_RELEASE_RECEIPT_TOKEN", built.get("env", {}))
+        self.assertEqual({"contents": "read"}, self.jobs["release"]["permissions"])
+
     def test_org_ci_carries_no_release_job(self) -> None:
         text = ORG_CI.read_text(encoding="utf-8")
         self.assertNotIn("release-engine", text)

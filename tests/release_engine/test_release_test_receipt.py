@@ -1,0 +1,474 @@
+"""The release reuses main's own test receipt for the exact commit and tree.
+
+``suite_receipt.qualify`` finds the nightly full-suite leg receipt Core's own
+CI wrote for the release commit; ``build --phases run --test-receipt`` then
+skips the make-v1 ``test`` phase, and only that phase, and records the receipt
+it relied on in the build record and the release notes. Every doubt refuses,
+and a refusal runs every phase: each refusal case and the reuse case are
+proven here. GitHub is the only fake (``FakeApi``, answers by path); git, Make
+and the build run for real.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import io
+import json
+import os
+import pathlib
+import sys
+import unittest
+import unittest.mock as mock
+import zipfile
+from typing import Any
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from support import REPOSITORY, FakeGitHub, Fixture, temporary  # noqa: E402
+from test_build_phases import consumer  # noqa: E402
+
+from l9_release import build, publish, suite_receipt  # noqa: E402
+from l9_release.__main__ import run  # noqa: E402
+from l9_release.errors import ReleaseRefused  # noqa: E402
+
+CORE = suite_receipt.CORE_REPOSITORY
+RUN = 50778413742
+NOW = datetime.datetime(2026, 12, 21, 12, tzinfo=datetime.timezone.utc)
+LEG = suite_receipt.matrix_id(REPOSITORY)
+REUSE = suite_receipt.reuse_module()
+RUNS_PATH = (
+    f"repos/{CORE}/actions/workflows/{suite_receipt.NIGHTLY_WORKFLOW}/runs"
+    f"?status=completed&per_page={suite_receipt.RUNS_PAGE}"
+)
+PHASES = b'{"phases": []}\n'
+
+
+def _valid(receipt: Any) -> list[str]:
+    return []
+
+
+class FakeApi:
+    """GitHub answers by path; an unknown path is a failed read."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+        self.paths: list[str] = []
+
+    def _get(self, path: str) -> Any:
+        self.paths.append(path)
+        if path not in self.answers:
+            raise REUSE.ReuseRefused(f"GitHub read failed ({path}): 404")
+        return self.answers[path]
+
+    def json(self, path: str) -> Any:
+        return self._get(path)
+
+    def read(self, path: str, limit: int = 0) -> bytes:
+        value = self._get(path)
+        assert isinstance(value, bytes)
+        return value
+
+
+class QualifyCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = temporary()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = pathlib.Path(self._tmp.name)
+        self.fixture = Fixture(self.base)
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                **self.fixture.env(),
+                "PHASE_LOG": str(self.base / "phases.log"),
+                "FAIL_PHASE": "",
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.commit = consumer(self.fixture, "make-v1", "rev-a")
+        self.tree = suite_receipt.tree_of(self.fixture.work, self.commit)
+        assert self.tree is not None
+
+    # --- what Core's nightly run serves ---------------------------------------
+
+    def receipt(self, **overrides: Any) -> dict[str, Any]:
+        receipt: dict[str, Any] = {
+            "schema": "l9.core-analyze-receipt/v4",
+            "repository": REPOSITORY,
+            "run_id": RUN,
+            "run_attempt": 1,
+            "event": "schedule",
+            "matrix_id": LEG,
+            "tested_revision": self.commit,
+            "verdict": {"result": "pass", "repository_verification": "pass"},
+            "raw_report": {
+                "phases": {
+                    "file": "phases.json",
+                    "sha256": hashlib.sha256(PHASES).hexdigest(),
+                },
+                "test_scope": None,
+            },
+        }
+        receipt.update(overrides)
+        return receipt
+
+    def key(self, **overrides: Any) -> dict[str, Any]:
+        key: dict[str, Any] = {
+            "schema": "l9.core-reuse-key/v1",
+            "repository": REPOSITORY,
+            "tested_revision": self.commit,
+            "tree": self.tree,
+            "matrix_id": LEG,
+            "reused_from": None,
+        }
+        key.update(overrides)
+        return key
+
+    def archive(
+        self,
+        receipt: dict[str, Any] | None = None,
+        key: dict[str, Any] | None = None,
+        extra: dict[str, bytes] | None = None,
+        phases: bytes = PHASES,
+    ) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(REUSE.RECEIPT_FILE, json.dumps(receipt or self.receipt()))
+            archive.writestr(REUSE.KEY_FILE, json.dumps(key or self.key()))
+            archive.writestr("phases.json", phases)
+            for name, data in (extra or {}).items():
+                archive.writestr(name, data)
+        return buffer.getvalue()
+
+    def run_entry(self, run_id: int = RUN, **overrides: Any) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "id": run_id,
+            "run_attempt": 1,
+            "status": "completed",
+            "event": "schedule",
+            "path": f".github/workflows/{suite_receipt.NIGHTLY_WORKFLOW}",
+            "head_branch": "main",
+            "created_at": "2026-12-20T03:00:00Z",
+            "html_url": f"https://github.com/{CORE}/actions/runs/{run_id}",
+        }
+        entry.update(overrides)
+        return entry
+
+    def api(
+        self,
+        archive: bytes | None = None,
+        runs: list[dict[str, Any]] | None = None,
+        archives: dict[int, bytes] | None = None,
+    ) -> FakeApi:
+        runs = runs if runs is not None else [self.run_entry()]
+        answers: dict[str, Any] = {
+            f"repos/{CORE}": {"default_branch": "main"},
+            RUNS_PATH: {"workflow_runs": runs},
+        }
+        served = archives if archives is not None else {RUN: archive or self.archive()}
+        for run_id, data in served.items():
+            name = f"{REUSE.RECEIPT_ARTIFACT_PREFIX}{run_id}-1-{LEG}"
+            answers[f"repos/{CORE}/actions/runs/{run_id}/artifacts?per_page=100"] = {
+                "artifacts": [{"id": run_id + 1, "name": name, "expired": False}]
+            }
+            answers[f"repos/{CORE}/actions/artifacts/{run_id + 1}/zip"] = data
+        return FakeApi(answers)
+
+    def qualify(self, api: Any, **overrides: Any) -> dict[str, Any]:
+        arguments: dict[str, Any] = {
+            "workspace": self.fixture.work,
+            "repository": REPOSITORY,
+            "commit": self.commit,
+            "api": api,
+            "reuse": REUSE,
+            "validate": _valid,
+            "now": NOW,
+        }
+        arguments.update(overrides)
+        return suite_receipt.qualify(**arguments)
+
+    def refused(self, record: dict[str, Any], reason: str) -> None:
+        self.assertIs(False, record["qualified"], record)
+        self.assertIsNone(record["receipt"])
+        found = [record["reason"], *(item["reason"] for item in record["refused"])]
+        self.assertTrue(
+            any(reason in text for text in found), f"{reason!r} not in {found}"
+        )
+
+
+class ReuseTests(QualifyCase):
+    def test_a_passing_full_leg_at_the_exact_commit_and_tree_qualifies(self) -> None:
+        data = self.archive()
+        record = self.qualify(self.api(data))
+        self.assertIs(True, record["qualified"], record)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            receipt_bytes = archive.read(REUSE.RECEIPT_FILE)
+        self.assertEqual(
+            {
+                "run_id": RUN,
+                "run_attempt": 1,
+                "run_url": f"https://github.com/{CORE}/actions/runs/{RUN}",
+                "run_event": "schedule",
+                "run_created_at": "2026-12-20T03:00:00Z",
+                "matrix_id": LEG,
+                "commit": self.commit,
+                "tree": self.tree,
+                "verdict": "pass",
+                "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+            },
+            record["receipt"],
+        )
+        self.assertEqual(suite_receipt.SCHEMA, record["schema"])
+        self.assertEqual(self.tree, record["tree"])
+
+    def test_a_refused_newer_run_falls_through_to_an_older_qualifying_one(
+        self,
+    ) -> None:
+        newer = self.run_entry(RUN + 10, created_at="2026-12-21T03:00:00Z")
+        stale_receipt = self.receipt(run_id=RUN + 10, verdict={"result": "incomplete"})
+        api = self.api(
+            runs=[self.run_entry(), newer],
+            archives={
+                RUN + 10: self.archive(stale_receipt),
+                RUN: self.archive(),
+            },
+        )
+        record = self.qualify(api)
+        self.assertIs(True, record["qualified"], record)
+        self.assertEqual(RUN, record["receipt"]["run_id"])
+        self.assertEqual([RUN + 10], [item["run_id"] for item in record["refused"]])
+
+    def test_a_workflow_dispatch_run_qualifies(self) -> None:
+        api = self.api(runs=[self.run_entry(event="workflow_dispatch")])
+        self.assertIs(True, self.qualify(api)["qualified"])
+
+
+class RefusalTests(QualifyCase):
+    def test_no_receipt_for_the_leg(self) -> None:
+        api = self.api()
+        del api.answers[f"repos/{CORE}/actions/runs/{RUN}/artifacts?per_page=100"]
+        self.refused(self.qualify(api), "404")
+
+    def test_no_nightly_run(self) -> None:
+        self.refused(self.qualify(self.api(runs=[])), "no nightly run")
+
+    def test_each_verdict_but_pass(self) -> None:
+        for verdict in (
+            {"result": "incomplete", "repository_verification": "pass"},
+            {"result": "fail", "repository_verification": "fail"},
+            {"result": "cancelled", "repository_verification": "cancelled"},
+            {"result": "unknown", "repository_verification": "unknown"},
+        ):
+            with self.subTest(verdict=verdict["result"]):
+                data = self.archive(self.receipt(verdict=verdict))
+                self.refused(self.qualify(self.api(data)), "verdict is not pass")
+
+    def test_a_verification_that_did_not_run_to_pass(self) -> None:
+        for state in ("skipped", "not_applicable", "fail"):
+            with self.subTest(repository_verification=state):
+                verdict = {"result": "pass", "repository_verification": state}
+                data = self.archive(self.receipt(verdict=verdict))
+                self.refused(
+                    self.qualify(self.api(data)), "did not run repository verification"
+                )
+
+    def test_a_skipped_leg_that_reused_another_run(self) -> None:
+        key = self.key(reused_from={"run_id": RUN - 1})
+        self.refused(
+            self.qualify(self.api(self.archive(key=key))),
+            "skipped verification and reused",
+        )
+
+    def test_another_commit(self) -> None:
+        other = "f" * 40
+        data = self.archive(self.receipt(tested_revision=other))
+        self.refused(self.qualify(self.api(data)), "tested_revision")
+        data = self.archive(key=self.key(tested_revision=other))
+        self.refused(self.qualify(self.api(data)), "reuse key tested_revision")
+
+    def test_another_tree(self) -> None:
+        data = self.archive(key=self.key(tree="e" * 40))
+        self.refused(self.qualify(self.api(data)), "reuse key tree")
+
+    def test_another_repository(self) -> None:
+        data = self.archive(self.receipt(repository="Quantum-L9/other"))
+        self.refused(self.qualify(self.api(data)), "receipt repository")
+        data = self.archive(key=self.key(repository="Quantum-L9/other"))
+        self.refused(self.qualify(self.api(data)), "reuse key repository")
+
+    def test_another_leg_or_run_identity(self) -> None:
+        for field, value in (("matrix_id", "nightly-full-suite-x-y"), ("run_id", 1)):
+            with self.subTest(field=field):
+                data = self.archive(self.receipt(**{field: value}))
+                self.refused(self.qualify(self.api(data)), f"receipt {field}")
+
+    def test_a_stale_run(self) -> None:
+        old = self.run_entry(created_at="2026-12-13T11:59:59Z")
+        self.refused(self.qualify(self.api(runs=[old])), "no nightly run")
+
+    def test_a_run_off_the_default_branch_or_from_another_event(self) -> None:
+        for override in (
+            {"head_branch": "feature"},
+            {"event": "pull_request"},
+            {"event": "push"},
+            {"status": "in_progress"},
+            {"path": ".github/workflows/org-ci.yml"},
+        ):
+            with self.subTest(override=override):
+                api = self.api(runs=[self.run_entry(**override)])
+                self.refused(self.qualify(api), "no nightly run")
+
+    def test_a_raw_report_that_does_not_match_its_digest(self) -> None:
+        data = self.archive(phases=b'{"phases": ["tampered"]}\n')
+        self.refused(self.qualify(self.api(data)), "does not match its recorded sha256")
+
+    def test_a_scoped_test_phase(self) -> None:
+        scope = b'{"action": "scoped"}\n'
+        receipt = self.receipt()
+        receipt["raw_report"]["test_scope"] = {
+            "file": "test-scope.json",
+            "sha256": hashlib.sha256(scope).hexdigest(),
+        }
+        data = self.archive(receipt, extra={"test-scope.json": scope})
+        self.refused(self.qualify(self.api(data)), "ran a scope")
+
+    def test_an_invalid_receipt(self) -> None:
+        record = self.qualify(self.api(), validate=lambda receipt: ["schema mismatch"])
+        self.refused(record, "the receipt is invalid")
+
+    def test_a_reuse_key_of_another_schema(self) -> None:
+        data = self.archive(key=self.key(schema="l9.core-reuse-key/v0"))
+        self.refused(self.qualify(self.api(data)), "reuse key schema")
+
+    def test_no_token(self) -> None:
+        self.refused(self.qualify(None), "no GitHub token")
+        self.assertIsNone(suite_receipt.api_from_token(""))
+
+    def test_core_unreadable(self) -> None:
+        self.refused(self.qualify(FakeApi({})), "could not be read")
+
+    def test_inputs_that_name_nothing(self) -> None:
+        self.refused(self.qualify(self.api(), repository="not-a-repo"), "owner/name")
+        self.refused(self.qualify(self.api(), commit="HEAD"), "full lowercase")
+        self.refused(self.qualify(self.api(), commit="a" * 40), "could not be read")
+
+
+class ReleaseBuildReuseTests(QualifyCase):
+    """``build --phases run --test-receipt`` end to end."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.log = self.base / "phases.log"
+
+    def record(self, **overrides: Any) -> pathlib.Path:
+        record = self.qualify(self.api())
+        record.update(overrides)
+        path = self.base / "qualified.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return path
+
+    def build(
+        self, receipt: pathlib.Path | None, phases: str = "run", label: str = "1"
+    ) -> pathlib.Path:
+        out = self.base / f"dist-{label}"
+        arguments = [
+            "--workspace",
+            str(self.fixture.work),
+            "--repository",
+            REPOSITORY,
+            "build",
+            "--out",
+            str(out),
+            "--scratch",
+            str(self.base / f"scratch-{label}"),
+            "--phases",
+            phases,
+        ]
+        if receipt is not None:
+            arguments += ["--test-receipt", str(receipt)]
+        self.assertEqual(0, run(arguments, transport=FakeGitHub()))
+        return out
+
+    def ran(self) -> list[str]:
+        return [line.split()[0] for line in self.log.read_text().splitlines()]
+
+    def test_a_qualified_receipt_skips_only_the_test_phase(self) -> None:
+        out = self.build(self.record())
+        self.assertEqual(["setup", "validate", "check"], self.ran())
+        written = json.loads((out / build.BUILD_RECORD).read_text())
+        phase = written["test_phase"]
+        self.assertIs(False, phase["ran"])
+        self.assertEqual(RUN, phase["receipt"]["run_id"])
+        self.assertEqual(self.commit, phase["receipt"]["commit"])
+        self.assertEqual(self.tree, phase["receipt"]["tree"])
+        self.assertEqual("pass", phase["receipt"]["verdict"])
+        notes = publish.phase_provenance(written)
+        self.assertIn(f"run {RUN} attempt 1", notes)
+        self.assertIn(phase["receipt"]["receipt_sha256"], notes)
+        self.assertIn(self.tree, notes)
+
+    def test_every_doubt_runs_the_test_phase(self) -> None:
+        cases: dict[str, pathlib.Path | None] = {
+            "no record offered": None,
+            "unreadable": self.base / "absent.json",
+            "not qualified": self.record(qualified=False, reason="refused"),
+            "another schema": self.record(schema="l9.release-test-receipt/v0"),
+            "another commit": self.record(commit="a" * 40),
+            "another tree": self.record(tree="b" * 40),
+            "another repository": self.record(repository="Quantum-L9/other"),
+        }
+        bad_receipt = self.qualify(self.api())
+        bad_receipt["receipt"]["tree"] = "c" * 40
+        inner = self.base / "inner.json"
+        inner.write_text(json.dumps(bad_receipt), encoding="utf-8")
+        cases["receipt names another tree"] = inner
+        for number, (label, path) in enumerate(cases.items()):
+            with self.subTest(case=label):
+                if self.log.exists():
+                    self.log.unlink()
+                out = self.build(path, label=str(number))
+                self.assertEqual(["setup", "validate", "check", "test"], self.ran())
+                written = json.loads((out / build.BUILD_RECORD).read_text())
+                self.assertIs(True, written["test_phase"]["ran"])
+                self.assertIsNone(written["test_phase"]["receipt"])
+                self.assertIn("ran in a clean clone", publish.phase_provenance(written))
+
+    def test_a_receipt_with_verified_upstream_is_refused(self) -> None:
+        with self.assertRaisesRegex(ReleaseRefused, "--phases run only"):
+            self.build(self.record(), phases="verified-upstream")
+
+    def test_only_the_test_phase_may_be_skipped(self) -> None:
+        with self.assertRaisesRegex(ReleaseRefused, "may be skipped"):
+            build.run_phases(
+                self.fixture.work,
+                self.commit,
+                0,
+                self.base / "s",
+                frozenset({"check"}),
+            )
+
+    def test_qualify_tests_stage_writes_its_record_and_never_fails(self) -> None:
+        out = self.base / "record" / "q.json"
+        with mock.patch.dict(os.environ, {"L9_RELEASE_RECEIPT_TOKEN": ""}):
+            code = run(
+                [
+                    "--workspace",
+                    str(self.fixture.work),
+                    "--repository",
+                    REPOSITORY,
+                    "qualify-tests",
+                    "--out",
+                    str(out),
+                ],
+                transport=FakeGitHub(),
+            )
+        self.assertEqual(0, code)
+        written = json.loads(out.read_text())
+        self.assertIs(False, written["qualified"])
+        self.assertIn("no GitHub token", written["reason"])
+        self.assertEqual(self.commit, written["commit"])
+
+
+if __name__ == "__main__":
+    unittest.main()
