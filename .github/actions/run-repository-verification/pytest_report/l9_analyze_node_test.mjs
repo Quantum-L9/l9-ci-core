@@ -67,8 +67,7 @@ function outcome(event) {
   const data = event.data;
   if (data.skip !== undefined || data.todo !== undefined) return "skipped";
   if (event.type !== "test:fail") return "passed";
-  const error = (data.details || {}).error;
-  return error && SETUP_FAILURES.has(error.failureType) ? "errored" : "failed";
+  return SETUP_FAILURES.has(data.details?.error?.failureType) ? "errored" : "failed";
 }
 
 // One event into `state`: test:start opens a name at its nesting level; a
@@ -84,7 +83,7 @@ function record(state, event) {
     return;
   }
   if (event.type !== "test:pass" && event.type !== "test:fail") return;
-  if ((data.details || {}).type === "suite") return;
+  if (data.details?.type === "suite") return;
   const ancestry = (state.open.get(file) || []).slice(0, data.nesting);
   state.results.set(identity(state.rootdir, file, ancestry, data.name), outcome(event));
 }

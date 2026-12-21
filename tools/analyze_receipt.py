@@ -707,21 +707,25 @@ def declared_exclusions(
     )
     if not isinstance(value, list) or not value:
         return (), malformed
-    parsed = []
-    for item in value:
-        if not isinstance(item, dict) or set(item) != {"paths", "why"}:
-            return (), malformed
-        paths, why = item["paths"], item["why"]
-        if (
-            not isinstance(paths, list)
-            or not paths
-            or not all(isinstance(path, str) and path for path in paths)
-            or not isinstance(why, str)
-            or not why.strip()
-        ):
-            return (), malformed
-        parsed.append(Exclusion(tuple(paths), why.strip()))
-    return tuple(parsed), ""
+    parsed = [_exclusion(item) for item in value]
+    if any(exclusion is None for exclusion in parsed):
+        return (), malformed
+    return tuple(exclusion for exclusion in parsed if exclusion is not None), ""
+
+
+def _exclusion(item: object) -> Exclusion | None:
+    """One declared exclusion, or ``None`` when it is malformed."""
+
+    if not isinstance(item, dict) or set(item) != {"paths", "why"}:
+        return None
+    paths, why = item["paths"], item["why"]
+    if not isinstance(paths, list) or not paths:
+        return None
+    if not all(isinstance(path, str) and path for path in paths):
+        return None
+    if not isinstance(why, str) or not why.strip():
+        return None
+    return Exclusion(tuple(paths), why.strip())
 
 
 def account_exclusions(
@@ -1073,6 +1077,23 @@ def measured_phase(
     return next((p for p in phases if p["phase"] == declared), None)
 
 
+def _with_exclusions(
+    reason: str | None,
+    given: CompletenessInput,
+    rows: Sequence[dict[str, Any]],
+    undeclared: int,
+    missing: bool,
+) -> str | None:
+    """The completeness reason with the declared exclusions that explain a
+    shortfall (they never make it complete) and any unreadable declaration."""
+
+    if missing and given.exclusions:
+        reason = f"{reason}; {_declared_reason(rows, undeclared)}"
+    if given.exclusions_reason:
+        reason = "; ".join(part for part in (reason, given.exclusions_reason) if part)
+    return reason
+
+
 def completeness_for(
     given: CompletenessInput,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -1142,15 +1163,9 @@ def completeness_for(
     partial = bool(counts["partial"])
     status, complete, state_reason = _state(action, partial, missing, uncovered)
     exclusions, undeclared = account_exclusions(missing, given.exclusions, root)
-    if missing and given.exclusions:
-        # Declared exclusions explain a shortfall; they never make it complete.
-        state_reason = (
-            f"{state_reason}; {_declared_reason(exclusions, len(undeclared))}"
-        )
-    if given.exclusions_reason:
-        state_reason = "; ".join(
-            part for part in (state_reason, given.exclusions_reason) if part
-        )
+    state_reason = _with_exclusions(
+        state_reason, given, exclusions, len(undeclared), bool(missing)
+    )
     document: dict[str, Any] = {
         "schema": EXPECTED_SCHEMA,
         "revision": given.tested,
@@ -1983,6 +1998,74 @@ def _reused_source(directory: Path) -> str | None:
     return f"run {run_id} (receipt sha256:{digest})"
 
 
+def _counts_problem(receipt: dict[str, Any]) -> str | None:
+    """Why the measured phase's counts do not show a whole run, or None."""
+
+    completeness = receipt["completeness"]
+    phase = next(
+        (p for p in receipt["phases"] if p["phase"] == completeness["phase"]), None
+    )
+    counts = (phase or {}).get("counts") or {}
+    if counts.get("status") != "known":
+        return "the measured phase's counts are unknown"
+    ran = counts["executed"] + counts["skipped"]
+    if ran < counts["collected"] - counts["deselected"]:
+        return "the test phase stopped before running every collected test"
+    return None
+
+
+def _expected_record(
+    receipt: dict[str, Any], directory: Path
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The expected-tests record the receipt binds by sha256, or why not."""
+
+    attachment = receipt["raw_report"].get("expected_tests")
+    if not isinstance(attachment, dict) or attachment.get("file") != EXPECTED_FILE:
+        return None, "the receipt attaches no expected-tests record"
+    try:
+        data = (directory / EXPECTED_FILE).read_bytes()
+    except OSError as error:
+        return None, f"{EXPECTED_FILE} unreadable: {error}"
+    if hashlib.sha256(data).hexdigest() != attachment.get("sha256"):
+        return None, f"{EXPECTED_FILE} does not match the receipt's sha256"
+    try:
+        document = json.loads(data)
+    except ValueError as error:
+        return None, f"{EXPECTED_FILE} is not JSON: {error}"
+    if not isinstance(document, dict):
+        return None, f"{EXPECTED_FILE} is not an object"
+    return document, None
+
+
+def _accounting_problems(document: dict[str, Any], missing: int) -> list[str]:
+    """Why the record's exclusion accounting does not declare every missing
+    test; empty when it does."""
+
+    undeclared = document.get("undeclared_missing")
+    rows = document.get("exclusions")
+    if not isinstance(undeclared, list) or not isinstance(rows, list):
+        return [
+            f"{EXPECTED_FILE} records no exclusion accounting (written before "
+            "CI-RECEIPT-INTEGRITY), so the shortfall is undeclared"
+        ]
+    problems = []
+    if undeclared:
+        sample = ", ".join(str(ident) for ident in undeclared[:5])
+        problems.append(
+            f"{len(undeclared)} missing test(s) fall under no declared exclusion "
+            f"({sample})"
+        )
+    declared = sum(
+        int(row.get("missing") or 0) for row in rows if isinstance(row, dict)
+    )
+    if declared + len(undeclared) != missing:
+        problems.append(
+            f"the exclusion accounting ({declared} declared, {len(undeclared)} "
+            f"undeclared) does not add up to {missing} missing"
+        )
+    return problems
+
+
 def _declared_shortfall(receipt: dict[str, Any], directory: Path) -> list[str]:
     """Why an ``incomplete`` receipt's shortfall is not wholly declared;
     empty when every missing test falls under a declared exclusion."""
@@ -1998,58 +2081,14 @@ def _declared_shortfall(receipt: dict[str, Any], directory: Path) -> list[str]:
             f"completeness is {completeness['status']}: {completeness['reason']}"
         )
         return problems
-    phase = next(
-        (p for p in receipt["phases"] if p["phase"] == completeness["phase"]), None
-    )
-    counts = (phase or {}).get("counts") or {}
-    if counts.get("status") != "known":
-        problems.append("the measured phase's counts are unknown")
-    elif (
-        counts["executed"] + counts["skipped"]
-        < counts["collected"] - counts["deselected"]
-    ):
-        problems.append("the test phase stopped before running every collected test")
-    attachment = receipt["raw_report"].get("expected_tests")
-    if not isinstance(attachment, dict) or attachment.get("file") != EXPECTED_FILE:
-        problems.append("the receipt attaches no expected-tests record")
+    counts = _counts_problem(receipt)
+    if counts is not None:
+        problems.append(counts)
+    document, record = _expected_record(receipt, directory)
+    if document is None:
+        problems.append(str(record))
         return problems
-    path = directory / EXPECTED_FILE
-    try:
-        data = path.read_bytes()
-    except OSError as error:
-        problems.append(f"{EXPECTED_FILE} unreadable: {error}")
-        return problems
-    if hashlib.sha256(data).hexdigest() != attachment.get("sha256"):
-        problems.append(f"{EXPECTED_FILE} does not match the receipt's sha256")
-        return problems
-    try:
-        document = json.loads(data)
-    except ValueError as error:
-        problems.append(f"{EXPECTED_FILE} is not JSON: {error}")
-        return problems
-    undeclared = document.get("undeclared_missing")
-    rows = document.get("exclusions")
-    if not isinstance(undeclared, list) or not isinstance(rows, list):
-        problems.append(
-            f"{EXPECTED_FILE} records no exclusion accounting (written before "
-            "CI-RECEIPT-INTEGRITY), so the shortfall is undeclared"
-        )
-        return problems
-    if undeclared:
-        sample = ", ".join(str(ident) for ident in undeclared[:5])
-        problems.append(
-            f"{len(undeclared)} missing test(s) fall under no declared exclusion "
-            f"({sample})"
-        )
-    declared = sum(
-        int(row.get("missing") or 0) for row in rows if isinstance(row, dict)
-    )
-    if declared + len(undeclared) != completeness["missing"]:
-        problems.append(
-            f"the exclusion accounting ({declared} declared, {len(undeclared)} "
-            f"undeclared) does not add up to {completeness['missing']} missing"
-        )
-    return problems
+    return problems + _accounting_problems(document, completeness["missing"])
 
 
 def enforce(directory: Path) -> tuple[bool, list[str]]:

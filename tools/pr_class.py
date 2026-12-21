@@ -305,6 +305,27 @@ def load_config(path: Path) -> dict[str, object]:
     return config
 
 
+def _test_declarations(name: str, entry: dict[str, object]) -> None:
+    """Validate the keys that say how a repository's suite is measured
+    (``test_phase``, ``test_exclusions``, ``test_runner``); each needs
+    ``test_roots``."""
+
+    declared = [
+        key for key in ("test_phase", "test_exclusions", "test_runner") if key in entry
+    ]
+    for key in declared:
+        if "test_roots" not in entry:
+            raise ClassError(f"{name}.{key} needs test_roots to measure")
+    if "test_phase" in entry:
+        phase = entry["test_phase"]
+        if not isinstance(phase, str) or not PHASE_NAME.fullmatch(phase):
+            raise ClassError(f"{name}.test_phase must be a make phase name")
+    if "test_exclusions" in entry:
+        parse_test_exclusions(name, entry["test_exclusions"])
+    if "test_runner" in entry and entry["test_runner"] not in TEST_RUNNERS:
+        raise ClassError(f"{name}.test_runner must be one of {list(TEST_RUNNERS)}")
+
+
 def _policy(name: str, entry: object) -> Policy:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", name):
         raise ClassError(f"repository key {name!r} is not owner/name")
@@ -318,21 +339,7 @@ def _policy(name: str, entry: object) -> Policy:
         raise ClassError(f"{name}: mode must be one of {list(MODES)}")
     if "audit_intensity" in entry:
         _audit_policy(name, entry["audit_intensity"])
-    if "test_phase" in entry:
-        phase = entry["test_phase"]
-        if not isinstance(phase, str) or not PHASE_NAME.fullmatch(phase):
-            raise ClassError(f"{name}.test_phase must be a make phase name")
-        if "test_roots" not in entry:
-            raise ClassError(f"{name}.test_phase needs test_roots to measure")
-    if "test_exclusions" in entry:
-        if "test_roots" not in entry:
-            raise ClassError(f"{name}.test_exclusions needs test_roots to exclude from")
-        parse_test_exclusions(name, entry["test_exclusions"])
-    if "test_runner" in entry:
-        if entry["test_runner"] not in TEST_RUNNERS:
-            raise ClassError(f"{name}.test_runner must be one of {list(TEST_RUNNERS)}")
-        if "test_roots" not in entry:
-            raise ClassError(f"{name}.test_runner needs test_roots to measure")
+    _test_declarations(name, entry)
     return Policy(
         mode=str(mode),
         docs_allowlist=_globs(
