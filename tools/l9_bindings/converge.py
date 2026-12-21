@@ -1357,6 +1357,20 @@ def _checks_refusal(
 _NEUTRAL = frozenset({"skipped"})
 
 
+def _newest_runs(runs: Sequence[object]) -> dict[str, dict[str, Any]]:
+    """The newest workflow run of each workflow file, by its creation time;
+    a run that names no workflow file is not one."""
+    newest: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        path = run.get("path") if isinstance(run, dict) else None
+        if not isinstance(path, str) or not path:
+            continue
+        created = str(run.get("created_at") or "")
+        if path not in newest or created > str(newest[path].get("created_at") or ""):
+            newest[path] = run
+    return newest
+
+
 def _runs_refusal(
     repository: str,
     token: str,
@@ -1386,15 +1400,7 @@ def _runs_refusal(
     runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
     if not isinstance(runs, list):
         return f"#{number}'s workflow runs at {head[:12]} are unreadable"
-    newest: dict[str, dict[str, Any]] = {}
-    for run in runs:
-        path = run.get("path") if isinstance(run, dict) else None
-        if not isinstance(path, str) or not path:
-            continue
-        if path not in newest or str(run.get("created_at") or "") > str(
-            newest[path].get("created_at") or ""
-        ):
-            newest[path] = run
+    newest = _newest_runs(runs)
     if not newest:
         return (
             f"{base} requires no status check and no workflow ran on "
