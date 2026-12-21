@@ -190,6 +190,26 @@ version already tagged elsewhere is a no-op (§2).
 It runs `build --phases run`: the phases execute in a clean clone of the exact
 commit before anything is built.
 
+**The test phase may be proven by main's own CI.** Core's nightly full suite
+does evaluate default-branch commits. Before the build, the runner's
+`qualify-tests` stage (`tools/l9_release/suite_receipt.py`) looks for that
+suite's leg receipt for the target at the exact release commit: a completed
+`schedule` or `workflow_dispatch` run of `nightly-full-suite.yml` on Core's
+default branch, at most 7 days old. The receipt must validate and name this
+repository, run, attempt and leg. Its verdict and repository verification must
+both be `pass`, and every raw report must match its sha256. The reuse key
+beside it must name the release commit and its tree as git computes it here,
+and must have reused nothing. The test phase must have run the full suite.
+Only then does `build --phases run --test-receipt FILE` skip the `test` phase.
+`setup`, `validate` and `check` always run. The build record's `test_phase`
+and the release notes' provenance name the receipt relied on: run, attempt,
+leg, commit, tree, verdict and the receipt's sha256. Every doubt fails closed
+to running the phase, including a read failure, a stale or skipped leg, an
+`incomplete` verdict and another commit or tree. `qualify-tests` records any
+refusal and exits 0, so the step needs no `continue-on-error` (which workflow
+integrity forbids). Core is public, so the job token reads the receipts and no credential
+is added.
+
 ### Credential resolution (recorded evidence)
 
 GitHub documentation, read 2026-11-15:
