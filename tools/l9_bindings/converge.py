@@ -1271,7 +1271,10 @@ def _merge_ready(
     * the base branch requires at least one status check (its rules), and
       GitHub reports the pull request ``clean`` on the LIVE head this call
       reads (MC-A557: its merge verdict, since the App cannot read check
-      runs); any other state, and any unreadable answer, refuses;
+      runs); any other state, and any unreadable answer, refuses. Where the
+      base requires none (FO-11 retired the organization's required check),
+      every GitHub Actions run on that head must prove it green instead
+      (``_runs_refusal``); no run is never proof;
     * every member that requires a proof has its proof workflow green there.
     """
     refusal = _policy_refusal(repository, members)
@@ -1301,7 +1304,8 @@ def _merge_ready(
         return Readiness(False, refusal, head)
     return Readiness(
         True,
-        f"GitHub reports {head[:12]} clean against {base}'s required checks",
+        f"GitHub reports {head[:12]} clean, and {base}'s required checks or, "
+        "where it requires none, every workflow run on the head prove it green",
         head,
     )
 
@@ -1338,12 +1342,82 @@ def _checks_refusal(
     """
     required = _required_contexts(repository, token, base)
     if not required:
-        return f"{base} requires no status check, so nothing proves #{number} green"
+        return _runs_refusal(repository, token, base, head, number, state)
     if state != _CLEAN:
         why = _UNCLEAN.get(str(state), "its merge state is not clean")
         return (
             f"#{number} at {head[:12]} is {state or 'of unknown merge state'}, "
             f"not clean: {why} (required: {', '.join(required)})"
+        )
+    return None
+
+
+#: A workflow run that neither proves nor disproves its head: every job was
+#: skipped by its own condition. It never counts as the run that proves green.
+_NEUTRAL = frozenset({"skipped"})
+
+
+def _runs_refusal(
+    repository: str,
+    token: str,
+    base: str,
+    head: str,
+    number: int,
+    state: object,
+) -> str | None:
+    """Why the repository's own CI does not prove ``head`` green when ``base``
+    names no required check; else None (CC-11, founder decision FO-11: the
+    organization's required check is retired, and binding proposals still
+    merge only on proof).
+
+    No required check is never itself proof. The evidence is every GitHub
+    Actions run on exactly ``head``, newest per workflow file (``actions:read``,
+    which the App holds; MC-A557 denies check runs): at least one ran and
+    succeeded, none is still running, and every other one succeeded or was
+    skipped by its own condition. GitHub must also report the pull request
+    ``clean`` (no conflict, no failing status). A run that fails, is pending,
+    is cancelled, or no run at all, refuses.
+    """
+    _, listing = _request(
+        "GET",
+        f"{API}/repos/{repository}/actions/runs?head_sha={head}&per_page=100",
+        token,
+    )
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    if not isinstance(runs, list):
+        return f"#{number}'s workflow runs at {head[:12]} are unreadable"
+    newest: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        path = run.get("path") if isinstance(run, dict) else None
+        if not isinstance(path, str) or not path:
+            continue
+        if path not in newest or str(run.get("created_at") or "") > str(
+            newest[path].get("created_at") or ""
+        ):
+            newest[path] = run
+    if not newest:
+        return (
+            f"{base} requires no status check and no workflow ran on "
+            f"{head[:12]}, so nothing proves #{number} green"
+        )
+    pending = sorted(p for p, r in newest.items() if r.get("status") != "completed")
+    if pending:
+        return f"#{number} at {head[:12]} has workflows still running: {', '.join(pending)}"
+    failing = sorted(
+        p for p, r in newest.items() if r.get("conclusion") not in _GREEN | _NEUTRAL
+    )
+    if failing:
+        return f"#{number} at {head[:12]} has workflows not green: {', '.join(failing)}"
+    if not any(r.get("conclusion") in _GREEN for r in newest.values()):
+        return (
+            f"{base} requires no status check and every workflow on {head[:12]} "
+            f"was skipped, so nothing proves #{number} green"
+        )
+    if state != _CLEAN:
+        why = _UNCLEAN.get(str(state), "its merge state is not clean")
+        return (
+            f"#{number} at {head[:12]} is {state or 'of unknown merge state'}, "
+            f"not clean: {why}"
         )
     return None
 
