@@ -2230,7 +2230,7 @@ def _close_superseded(
             f"&per_page=100&page={page}",
             token,
         )
-        batch = listing if isinstance(listing, list) else []
+        batch: list[Any] = listing if isinstance(listing, list) else []
         for pull in batch:
             if not isinstance(pull, dict):
                 continue
