@@ -410,6 +410,19 @@ def package_tree_name(path: str, version: str) -> str:
     return f"{pathlib.PurePosixPath(path).name}-{version}{PACKAGE_TREE_SUFFIX}"
 
 
+def _require_reproducible(first: dict[str, bytes], second: dict[str, bytes]) -> None:
+    """Refuse unless two build rounds produced byte-identical files."""
+
+    if first == second:
+        return
+    lines = [
+        f"  {name}: {sha256(first[name]) if name in first else '-'} vs "
+        f"{sha256(second[name]) if name in second else '-'}"
+        for name in sorted(set(first) | set(second))
+    ]
+    raise ReleaseRefused("build is not reproducible:\n" + "\n".join(lines))
+
+
 def _run_proven_phases(
     workspace: pathlib.Path,
     repository: str | None,
@@ -481,13 +494,7 @@ def build(
         scratch / "round-2",
         config.package_dir,
     )
-    if first != second:
-        lines = [
-            f"  {name}: {sha256(first[name]) if name in first else '-'} vs "
-            f"{sha256(second[name]) if name in second else '-'}"
-            for name in sorted(set(first) | set(second))
-        ]
-        raise ReleaseRefused("build is not reproducible:\n" + "\n".join(lines))
+    _require_reproducible(first, second)
 
     if config.package_digest_path is not None:
         # The package digest is attested as one more asset, named in SHA256SUMS

@@ -469,5 +469,23 @@ class ReleaseBuildReuseTests(QualifyCase):
         self.assertEqual(self.commit, written["commit"])
 
 
+class ReproducibilityTests(unittest.TestCase):
+    """``build._require_reproducible``: two rounds must be byte-identical."""
+
+    def test_identical_rounds_pass(self) -> None:
+        build._require_reproducible({"a.whl": b"x"}, {"a.whl": b"x"})
+
+    def test_differing_or_missing_files_refuse_naming_each(self) -> None:
+        first = {"a.whl": b"x", "b.tar.gz": b"y"}
+        second = {"a.whl": b"z", "c.txt": b"w"}
+        with self.assertRaises(ReleaseRefused) as raised:
+            build._require_reproducible(first, second)
+        message = str(raised.exception)
+        self.assertIn("build is not reproducible", message)
+        for name in ("a.whl", "b.tar.gz", "c.txt"):
+            self.assertIn(f"  {name}: ", message)
+        self.assertIn(" vs -", message)
+
+
 if __name__ == "__main__":
     unittest.main()
