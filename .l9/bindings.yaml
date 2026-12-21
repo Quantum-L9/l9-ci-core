@@ -59,3 +59,22 @@ bindings:
     policy:
       auto_merge: true
       requires_proof: true
+  - id: core-self
+    description: >-
+      Core's own self-pins (AGENTS.md section 84). Every
+      Quantum-L9/l9-ci-core uses: pin in Core's workflows moves to the Core
+      main commit checked out, when what the fleet would run there differs
+      from what it runs at the revision those pins name; nightly-sink.yml and
+      promotion-canary.yml are re-rendered. Always a pull request: the
+      promotion canary on its head is the qualification, and the engine merges
+      it only once that canary and every required check are green. The merge
+      moves the qualified revision every consumer's core-ref binding follows.
+    producer: Quantum-L9/l9-ci-core
+    channel: v2
+    class: core-self
+    version_source:
+      kind: core-candidate
+    proof: .github/workflows/promotion-canary.yml
+    policy:
+      auto_merge: true
+      requires_proof: true

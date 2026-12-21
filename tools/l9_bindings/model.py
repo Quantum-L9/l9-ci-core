@@ -26,6 +26,11 @@ SCHEMA = "l9.bindings/v1"
 PATH = pathlib.Path(".l9/bindings.yaml")
 
 CORE_REF = "core-ref"
+# Core's own self-pins (``uses: Quantum-L9/l9-ci-core/.github/actions/<x>@<sha>``
+# in Core's workflows), advanced to the Core main revision whose runtime the
+# qualified one lacks (core_ref.self_candidate), on a pull request the promotion
+# canary must pass. Core alone may declare it (AGENTS.md §84).
+CORE_SELF = "core-self"
 # A pin written as the value of a workflow ``env:`` key (workflow- or
 # job-level): the commit or tag a workflow checks a producer out at
 # (tools/l9_bindings/workflow_env.py). Never auto-merged.
@@ -33,7 +38,15 @@ WORKFLOW_ENV = "workflow-env"
 # A reusable-workflow ``uses:`` pin on a non-Core producer, moved with the
 # same-revision input its job passes (tools/l9_bindings/workflow_ref.py).
 WORKFLOW_REF = "workflow-ref"
-CLASSES = ("library", "deployed", "contract", CORE_REF, WORKFLOW_ENV, WORKFLOW_REF)
+CLASSES = (
+    "library",
+    "deployed",
+    "contract",
+    CORE_REF,
+    WORKFLOW_ENV,
+    WORKFLOW_REF,
+    CORE_SELF,
+)
 # The value a workflow-env binding writes: the release's full 40-hex commit, or
 # its release tag (vMAJOR.MINOR.PATCH).
 FORM_COMMIT = "commit"
@@ -51,7 +64,12 @@ CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 #: Classes whose proposal auto-merges unless the binding opts out (MC-A545).
 #: A contract never does: its pin carries prose invariants a field rewrite
 #: cannot regenerate. A deployed binding opens no pull request.
-AUTO_MERGE_DEFAULT_CLASSES = frozenset({"library", "core-ref", "workflow-env"})
+AUTO_MERGE_DEFAULT_CLASSES = frozenset(
+    {"library", "core-ref", "workflow-env", CORE_SELF}
+)
+#: The one proof a core-self binding names: the promotion canary, which judges
+#: the candidate pins against the fleet before they merge (AGENTS.md §40).
+CORE_SELF_PROOF = ".github/workflows/promotion-canary.yml"
 #: Repositories whose engine proposals are never merged by the engine, whatever
 #: the binding says: their merges are reserved to the Founder (MC-A545). A
 #: proposal there stops at green and waits (converge.py _merge_ready).
@@ -102,7 +120,17 @@ CORE_QUALIFIED = "core-qualified"
 # such in the verdict and the pull request. It is the source of a workflow-ref
 # binding only; a qualified-release kind can sit beside it later.
 PRODUCER_HEAD = "producer-head"
-VERSION_SOURCE_KINDS = (DEPLOYED_READINESS, CORE_QUALIFIED, PRODUCER_HEAD)
+# ``core-candidate`` is the Core main commit whose runtime differs from the
+# revision Core's own pins name (core_ref.self_candidate): never the qualified
+# revision itself, which those pins define. The source of a core-self binding
+# only; the promotion canary on its proposal is what qualifies it.
+CORE_CANDIDATE = "core-candidate"
+VERSION_SOURCE_KINDS = (
+    DEPLOYED_READINESS,
+    CORE_QUALIFIED,
+    PRODUCER_HEAD,
+    CORE_CANDIDATE,
+)
 _VERSION_SOURCE_KEYS = {"kind", "url", "field", "environment", "branch"}
 _CORE_QUALIFIED_KEYS = {"kind"}
 _ENVIRONMENT = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -433,10 +461,10 @@ def _version_source(raw: object, where: str) -> VersionSource:
     kind = _string(raw.get("kind"), f"{where}.kind")
     if kind not in VERSION_SOURCE_KINDS:
         raise _fail(f"{where}.kind", f"must be one of {list(VERSION_SOURCE_KINDS)}")
-    if kind == CORE_QUALIFIED:
+    if kind in (CORE_QUALIFIED, CORE_CANDIDATE):
         extra = sorted(set(raw) - _CORE_QUALIFIED_KEYS)
         if extra:
-            raise _fail(where, f"a {CORE_QUALIFIED} source takes no key {extra}")
+            raise _fail(where, f"a {kind} source takes no key {extra}")
         return VersionSource(kind=kind)
     if kind == PRODUCER_HEAD:
         extra = sorted(set(raw) - {"kind", "branch"})
@@ -745,6 +773,38 @@ def _check_core_ref(binding: Binding, where: str) -> None:
         )
 
 
+def _check_core_self(binding: Binding, where: str) -> None:
+    """A core-self binding: Core's own pins, advanced through the canary.
+
+    It names no file (the engine moves every Core self-pin in Core's workflows
+    and re-renders the generated ones), takes the ``core-candidate`` source
+    only, and always requires the promotion canary as its proof: the canary is
+    the qualification, so a core-self proposal never merges without it. Only
+    Core may declare one (``parse``).
+    """
+    if binding.producer != CORE_REPOSITORY:
+        raise _fail(f"{where}.producer", f"a core-self binding names {CORE_REPOSITORY}")
+    for name in ("file", "lock", "package", "refresh", "environment", "artifact"):
+        if getattr(binding, name) is not None:
+            raise _fail(where, f"a core-self binding names no {name}")
+    if binding.fields:
+        raise _fail(where, "a core-self binding moves uses: pins, not document fields")
+    source = binding.version_source
+    if source is None or source.kind != CORE_CANDIDATE:
+        raise _fail(
+            f"{where}.version_source",
+            f"a core-self binding requires version_source kind {CORE_CANDIDATE}",
+        )
+    if binding.proof != CORE_SELF_PROOF or not binding.policy.requires_proof:
+        raise _fail(
+            where,
+            f"a core-self binding requires proof {CORE_SELF_PROOF} and "
+            "requires_proof: true; the promotion canary qualifies the candidate",
+        )
+    if not binding.policy.auto_pr:
+        raise _fail(where, "a core-self binding is delivered by pull request only")
+
+
 def _check_evidence(binding: Binding, where: str) -> None:
     if not binding.evidence:
         return
@@ -782,6 +842,14 @@ def _check_class(binding: Binding, where: str) -> None:
         raise _fail(
             f"{where}.version_source",
             f"{PRODUCER_HEAD} is the version source of a workflow-ref binding only",
+        )
+    if binding.klass == CORE_SELF:
+        _check_core_self(binding, where)
+        return
+    if source is not None and source.kind == CORE_CANDIDATE:
+        raise _fail(
+            f"{where}.version_source",
+            f"{CORE_CANDIDATE} is the version source of a core-self binding only",
         )
     if binding.klass == CORE_REF:
         _check_core_ref(binding, where)
@@ -918,6 +986,13 @@ def parse(
                 )
             )
             continue
+        if binding.klass == CORE_SELF and consumer != CORE_REPOSITORY:
+            # Not isolated: a consumer naming Core's own pins as its binding
+            # is a file that claims authority it does not have.
+            raise _fail(
+                f"{source}.bindings[{binding.id}]",
+                f"only {CORE_REPOSITORY} may declare a core-self binding",
+            )
         # A binding that parsed declared a well-formed id, already counted.
         parsed.append(binding)
     return Bindings(

@@ -84,8 +84,16 @@ def parse_problem(argv: list[str]) -> str | None:
 def workflow_invocations() -> list[list[str]]:
     document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     found = []
+    # converge-core and converge run identical steps (held equal by
+    # tests/workflows/test_binding_converge_core_first.py), so each distinct
+    # step list is read once: the invocations are the workflow's, not per job.
+    seen: list[object] = []
     for job in document["jobs"].values():
-        for step in job.get("steps", []):
+        steps = job.get("steps", [])
+        if steps in seen:
+            continue
+        seen.append(steps)
+        for step in steps:
             found.extend(invocations(str(step.get("run", ""))))
     return found
 

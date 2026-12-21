@@ -139,7 +139,15 @@ class ConvergeTokenScopeTests(unittest.TestCase):
         _, checkout = named(self.document, "Check out the consumer")
         self.assertEqual("${{ steps.app.outputs.token }}", checkout["with"]["token"])
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(1, text.count("steps.producer.outputs.token"))
+        # Once per converge leg: converge-core and converge run identical steps
+        # (tests/workflows/test_binding_converge_core_first.py).
+        legs = [
+            job
+            for job in self.document["jobs"].values()
+            if any(step.get("name") == "Converge" for step in job.get("steps", []))
+        ]
+        self.assertEqual(2, len(legs))
+        self.assertEqual(len(legs), text.count("steps.producer.outputs.token"))
 
     def test_a_wider_producer_token_is_caught(self) -> None:
         for name, inputs in {

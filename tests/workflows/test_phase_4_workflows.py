@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.core_pin import CORE_PIN
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PUBLICATION = ROOT / ".github/workflows/publish-analysis.yml"
 SARIF_PUBLICATION = ROOT / ".github/workflows/publish-sarif.yml"
@@ -105,7 +107,7 @@ class Phase4WorkflowTests(unittest.TestCase):
                     "handoff-descriptor: ${{ inputs.artifact-handoff }}", text
                 )
                 self.assertIn(
-                    "retrieve-artifacts@a86d0a3d5f98e46a04a5bcec2c888d0bfb5b68c9",
+                    f"retrieve-artifacts@{CORE_PIN}",
                     text,
                 )
 
