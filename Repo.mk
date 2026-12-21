@@ -166,6 +166,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_org_nightly_dispatch.py \
 	tests/workflows/test_binding_converge_cli_args.py \
 	tests/workflows/test_binding_converge_toolchain.py \
+	tests/workflows/test_binding_converge_trust.py \
 	tests/workflows/test_core_checkout_repository.py \
 	tests/workflows/test_org_ci_verification_venv.py \
 	tests/workflows/test_pip_audit_specimen_verdict.py \
