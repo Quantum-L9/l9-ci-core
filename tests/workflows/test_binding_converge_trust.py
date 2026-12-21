@@ -44,7 +44,9 @@ def step(job: str, name_prefix: str) -> dict[str, Any]:
     return found
 
 
-def run(script: str, env: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def run(
+    script: str, env: dict[str, str], cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "output"
         output.touch()
@@ -84,7 +86,9 @@ class ConsumerLegTests(unittest.TestCase):
             names = [s.get("name") for s in steps]
             with self.subTest(job=job):
                 self.assertEqual("Name the consumer repository", names[0])
-                self.assertEqual("${{ job.workflow_sha }}", steps[0]["env"]["WORKFLOW_SHA"])
+                self.assertEqual(
+                    "${{ job.workflow_sha }}", steps[0]["env"]["WORKFLOW_SHA"]
+                )
                 self.assertEqual("${{ inputs.core-ref }}", steps[0]["env"]["REQUESTED"])
 
     def test_an_organization_consumer_at_the_pinned_revision_is_named(self) -> None:
@@ -114,7 +118,9 @@ class ConsumerLegTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: subprocess.run(["rm", "-r", "--", str(self.directory)], check=False))
+        self.addCleanup(
+            lambda: subprocess.run(["rm", "-r", "--", str(self.directory)], check=False)
+        )
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit",
                                       "-q", "--allow-empty", "-m", "core"]):  # fmt: skip
             subprocess.run(["git", *args], cwd=self.directory, check=True)
@@ -137,8 +143,14 @@ class PlanTests(unittest.TestCase):
         for label, overrides in (
             ("core-ref is not the uses: pin", {"WORKFLOW_SHA": "b" * 40}),
             ("core-ref is not a commit", {"REQUESTED": "main", "WORKFLOW_SHA": "main"}),
-            ("checkout is another commit", {"REQUESTED": "c" * 40, "WORKFLOW_SHA": "c" * 40}),
-            ("caller outside the organization", {"GITHUB_REPOSITORY_OWNER": "attacker"}),
+            (
+                "checkout is another commit",
+                {"REQUESTED": "c" * 40, "WORKFLOW_SHA": "c" * 40},
+            ),
+            (
+                "caller outside the organization",
+                {"GITHUB_REPOSITORY_OWNER": "attacker"},
+            ),
             ("caller off main", {"GITHUB_REF": "refs/heads/feature"}),
         ):
             with self.subTest(label):
@@ -148,7 +160,9 @@ class PlanTests(unittest.TestCase):
 
     def test_the_proof_precedes_the_first_token(self) -> None:
         names = [s.get("name") for s in workflow()["jobs"]["plan"]["steps"]]
-        proof = next(i for i, n in enumerate(names) if str(n).startswith("Prove the checkout"))
+        proof = next(
+            i for i, n in enumerate(names) if str(n).startswith("Prove the checkout")
+        )
         self.assertLess(proof, names.index("Mint an organization read token"))
 
 
