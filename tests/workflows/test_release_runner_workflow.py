@@ -244,7 +244,7 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
 
     def test_build_offers_main_test_receipt_qualified_first(self) -> None:
         """Part D: the job qualifies main's own nightly receipt for the exact
-        commit, never fails on it, and offers it to the build, which still
+        commit, records a refusal instead of failing, and offers it to the build, which still
         runs ``--phases run`` and decides for itself."""
 
         steps = self.jobs["release"]["steps"]
@@ -252,7 +252,9 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         qualify = steps[names.index("Qualify main's test receipt for this commit")]
         built = steps[names.index("Build (make-v1 phases, then two clean rounds)")]
         self.assertLess(steps.index(qualify), steps.index(built))
-        self.assertIs(True, qualify["continue-on-error"])
+        # Fail-closed workflow integrity: the stage itself never refuses, so
+        # no step is fail-open (tools/check_workflow_integrity.py).
+        self.assertNotIn("continue-on-error", qualify)
         self.assertEqual("steps.plan.outputs.work_pending == 'true'", qualify["if"])
         self.assertEqual(
             "${{ github.token }}", qualify["env"]["L9_RELEASE_RECEIPT_TOKEN"]

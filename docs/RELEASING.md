@@ -205,8 +205,9 @@ Only then does `build --phases run --test-receipt FILE` skip the `test` phase.
 and the release notes' provenance name the receipt relied on: run, attempt,
 leg, commit, tree, verdict and the receipt's sha256. Every doubt fails closed
 to running the phase, including a read failure, a stale or skipped leg, an
-`incomplete` verdict and another commit or tree. The qualify step never fails
-the job. Core is public, so the job token reads the receipts and no credential
+`incomplete` verdict and another commit or tree. `qualify-tests` records any
+refusal and exits 0, so the step needs no `continue-on-error` (which workflow
+integrity forbids). Core is public, so the job token reads the receipts and no credential
 is added.
 
 ### Credential resolution (recorded evidence)
