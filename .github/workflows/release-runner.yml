@@ -284,7 +284,7 @@ jobs:
           COMMIT: ${{ steps.target.outputs.commit }}
         run: >-
           python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}"
-          --commit "${COMMIT}" qualify-tests --out "${RUNNER_TEMP}/l9-release-test-receipt.json"
+          --commit "${COMMIT}" qualify-tests > "${RUNNER_TEMP}/l9-release-test-receipt.json"
       - name: Build (make-v1 phases, then two clean rounds)
         if: steps.plan.outputs.work_pending == 'true'
         working-directory: core

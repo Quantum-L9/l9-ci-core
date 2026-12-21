@@ -11,6 +11,7 @@ and the build run for real.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import io
@@ -435,22 +436,22 @@ class ReleaseBuildReuseTests(QualifyCase):
                 self.assertIn("ran in a clean clone", publish.phase_provenance(written))
 
     def test_a_receipt_with_verified_upstream_is_refused(self) -> None:
+        record = self.record()
         with self.assertRaisesRegex(ReleaseRefused, "--phases run only"):
-            self.build(self.record(), phases="verified-upstream")
+            self.build(record, phases="verified-upstream")
 
     def test_only_the_test_phase_may_be_skipped(self) -> None:
+        workspace, scratch = self.fixture.work, self.base / "s"
+        skip = frozenset({"check"})
         with self.assertRaisesRegex(ReleaseRefused, "may be skipped"):
-            build.run_phases(
-                self.fixture.work,
-                self.commit,
-                0,
-                self.base / "s",
-                frozenset({"check"}),
-            )
+            build.run_phases(workspace, self.commit, 0, scratch, skip)
 
-    def test_qualify_tests_stage_writes_its_record_and_never_fails(self) -> None:
-        out = self.base / "record" / "q.json"
-        with mock.patch.dict(os.environ, {"L9_RELEASE_RECEIPT_TOKEN": ""}):
+    def test_qualify_tests_stage_prints_its_record_and_never_refuses(self) -> None:
+        printed = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"L9_RELEASE_RECEIPT_TOKEN": ""}),
+            contextlib.redirect_stdout(printed),
+        ):
             code = run(
                 [
                     "--workspace",
@@ -458,13 +459,11 @@ class ReleaseBuildReuseTests(QualifyCase):
                     "--repository",
                     REPOSITORY,
                     "qualify-tests",
-                    "--out",
-                    str(out),
                 ],
                 transport=FakeGitHub(),
             )
         self.assertEqual(0, code)
-        written = json.loads(out.read_text())
+        written = json.loads(printed.getvalue())
         self.assertIs(False, written["qualified"])
         self.assertIn("no GitHub token", written["reason"])
         self.assertEqual(self.commit, written["commit"])

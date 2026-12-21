@@ -259,7 +259,7 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         self.assertEqual(
             "${{ github.token }}", qualify["env"]["L9_RELEASE_RECEIPT_TOKEN"]
         )
-        self.assertIn("qualify-tests --out", qualify["run"])
+        self.assertIn("qualify-tests > ", qualify["run"])
         self.assertIn("--phases run", built["run"])
         self.assertIn("--test-receipt", built["run"])
         self.assertNotIn("L9_RELEASE_RECEIPT_TOKEN", built.get("env", {}))

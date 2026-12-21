@@ -410,6 +410,24 @@ def package_tree_name(path: str, version: str) -> str:
     return f"{pathlib.PurePosixPath(path).name}-{version}{PACKAGE_TREE_SUFFIX}"
 
 
+def _run_proven_phases(
+    workspace: pathlib.Path,
+    repository: str | None,
+    commit: str,
+    epoch: int,
+    scratch: pathlib.Path,
+    test_receipt: pathlib.Path | None,
+) -> dict[str, object]:
+    """Run the make-v1 phases, skipping ``test`` only when a qualified
+    receipt proves it (:func:`prove_test_phase`); return that evidence."""
+
+    test_phase = prove_test_phase(workspace, repository, commit, test_receipt)
+    print(f"make-v1 phase test: {test_phase['reason']}")
+    skip = frozenset() if test_phase["ran"] else frozenset({"test"})
+    run_phases(workspace, commit, epoch, scratch, skip)
+    return test_phase
+
+
 @dataclass(frozen=True)
 class BuildResult:
     version: str
@@ -443,10 +461,9 @@ def build(
     scratch.mkdir(parents=True, exist_ok=True)
     test_phase: dict[str, object] | None = None
     if phases == "run":
-        test_phase = prove_test_phase(workspace, repository, commit, test_receipt)
-        print(f"make-v1 phase test: {test_phase['reason']}")
-        skip = frozenset() if test_phase["ran"] else frozenset({"test"})
-        run_phases(workspace, commit, epoch, scratch, skip)
+        test_phase = _run_proven_phases(
+            workspace, repository, commit, epoch, scratch, test_receipt
+        )
 
     first = build_round(
         workspace,

@@ -4,15 +4,15 @@
                                 [--commit REV] [--remote NAME] STAGE [...]
 
     plan                                      decide pending work (read-only)
-    qualify-tests --out FILE                  qualify main's nightly test receipt
-                                              for the exact commit (never fails)
+    qualify-tests                             print the qualification of main's
+                                              nightly test receipt (never refuses)
     build   --out DIR --scratch DIR --phases {verified-upstream,run}
             [--test-receipt FILE]             skip only `test` when FILE qualifies
     publish --dist DIR                        perform pending work, then verify
     verify  [--dist DIR]                      re-download and check everything
 
 ``qualify-tests`` reads Core's nightly receipts with the token in
-``L9_RELEASE_RECEIPT_TOKEN`` and always writes its record and exits ``0``: a
+``L9_RELEASE_RECEIPT_TOKEN`` and always prints its record to stdout and exits ``0``: a
 refused qualification means the build runs every phase. ``plan`` writes its decision to ``$GITHUB_OUTPUT`` when set (``configured``
 is ``false`` for a repository without ``.l9/release.json``, which is not an
 error). Exit codes: ``0`` done, ``1`` refused by a precondition, ``2`` tool,
@@ -50,8 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     build_stage.add_argument("--scratch", type=pathlib.Path, required=True)
     build_stage.add_argument("--phases", choices=PHASE_MODES, required=True)
     build_stage.add_argument("--test-receipt", type=pathlib.Path)
-    qualify_stage = stages.add_parser("qualify-tests")
-    qualify_stage.add_argument("--out", type=pathlib.Path, required=True)
+    stages.add_parser("qualify-tests")
     publish_stage = stages.add_parser("publish")
     publish_stage.add_argument("--dist", type=pathlib.Path, required=True)
     verify_stage = stages.add_parser("verify")
@@ -133,10 +132,9 @@ def run(
                 os.environ.get("L9_RELEASE_RECEIPT_TOKEN", "")
             ),
         )
-        text = json.dumps(record, indent=2, sort_keys=True) + "\n"
-        arguments.out.parent.mkdir(parents=True, exist_ok=True)
-        arguments.out.write_text(text, encoding="utf-8")
-        print(text, end="")
+        # The record goes to stdout only: the engine writes no file at a path
+        # it was handed, and the caller redirects it where it wants it.
+        print(json.dumps(record, indent=2, sort_keys=True))
     elif arguments.stage == "publish":
         publish(
             workspace,

@@ -230,6 +230,30 @@ def _leg(
     }
 
 
+def _input_refusal(repository: str, commit: str) -> str | None:
+    """Why the inputs name nothing to qualify, or None."""
+
+    if not REPOSITORY.match(repository or ""):
+        return "the repository is not owner/name"
+    if not SHA.match(commit or ""):
+        return "the commit is not a full lowercase revision"
+    return None
+
+
+def _nightly_runs(api: Any, core: str) -> tuple[str, Any]:
+    """Core's default branch and its completed nightly runs, or raise."""
+
+    described = api.json(f"repos/{core}")
+    branch = described.get("default_branch") if isinstance(described, dict) else None
+    if not isinstance(branch, str) or not branch:
+        raise Refused("Core's default branch could not be read")
+    listing = api.json(
+        f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
+        f"?status=completed&per_page={RUNS_PAGE}"
+    )
+    return branch, listing.get("workflow_runs") if isinstance(listing, dict) else None
+
+
 def qualify(
     workspace: pathlib.Path,
     repository: str,
@@ -256,15 +280,10 @@ def qualify(
         "receipt": None,
         "refused": [],
     }
-    if not REPOSITORY.match(repository or ""):
-        record["reason"] = "the repository is not owner/name"
-        return record
-    if not SHA.match(commit or ""):
-        record["reason"] = "the commit is not a full lowercase revision"
-        return record
-    tree = tree_of(workspace, commit)
+    refusal = _input_refusal(repository, commit)
+    tree = None if refusal else tree_of(workspace, commit)
     if tree is None:
-        record["reason"] = f"the tree of {commit} could not be read"
+        record["reason"] = refusal or f"the tree of {commit} could not be read"
         return record
     record["tree"] = tree
     if api is None:
@@ -273,20 +292,10 @@ def qualify(
     try:
         reuse = reuse or reuse_module()
         validate = validate or reuse.load_validator(_CORE_TOOLS.parent)
-        described = api.json(f"repos/{core}")
-        branch = (
-            described.get("default_branch") if isinstance(described, dict) else None
-        )
-        if not isinstance(branch, str) or not branch:
-            raise Refused("Core's default branch could not be read")
-        listing = api.json(
-            f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
-            f"?status=completed&per_page={RUNS_PAGE}"
-        )
+        branch, runs = _nightly_runs(api, core)
     except Exception as error:  # noqa: BLE001 - any read failure is no reuse
         record["reason"] = f"Core's nightly runs could not be read: {error}"
         return record
-    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
     moment = now or datetime.datetime.now(datetime.timezone.utc)
     for run in candidates(runs, branch, moment):
         try:
