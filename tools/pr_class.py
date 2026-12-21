@@ -61,9 +61,14 @@ REPOSITORY_KEYS = frozenset(
         "test_roots",
         "test_phase",
         "test_exclusions",
+        "test_runner",
         "audit_intensity",
     }
 )
+#: The runner whose session lines measure a repository's suite; ``pytest``
+#: when undeclared. The others are file-grained (tools/expected_tests.py
+#: FILE_RUNNERS), and their ``test_roots`` name the runner's test files.
+TEST_RUNNERS = ("pytest", "node-test", "vitest")
 #: CI-RECEIPT-INTEGRITY: a test the repository deliberately leaves out of its
 #: suite is declared, with the reason, so the Analyze receipt can tell a
 #: declared exclusion from an undeclared shortfall (tools/analyze_receipt.py).
@@ -323,6 +328,11 @@ def _policy(name: str, entry: object) -> Policy:
         if "test_roots" not in entry:
             raise ClassError(f"{name}.test_exclusions needs test_roots to exclude from")
         parse_test_exclusions(name, entry["test_exclusions"])
+    if "test_runner" in entry:
+        if entry["test_runner"] not in TEST_RUNNERS:
+            raise ClassError(f"{name}.test_runner must be one of {list(TEST_RUNNERS)}")
+        if "test_roots" not in entry:
+            raise ClassError(f"{name}.test_runner needs test_roots to measure")
     return Policy(
         mode=str(mode),
         docs_allowlist=_globs(
@@ -407,7 +417,9 @@ def _tier(value: object, name: str) -> str:
     return str(value)
 
 
-def parse_test_exclusions(name: str, value: object) -> tuple[tuple[tuple[str, ...], str], ...]:
+def parse_test_exclusions(
+    name: str, value: object
+) -> tuple[tuple[tuple[str, ...], str], ...]:
     """Validate a repository's ``test_exclusions``: each ``{"paths": [globs],
     "why": reason}``, the tests under ``paths`` deliberately left out of the
     suite and why. Returns ``((paths, why), ...)`` in declaration order."""

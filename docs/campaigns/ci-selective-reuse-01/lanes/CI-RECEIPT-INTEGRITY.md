@@ -87,13 +87,27 @@ fixes them (outside this lane):
 
 ## Non-pytest runners (B)
 
-- l9-cognitive-runtime runs pytest: the new `test_roots` entry is all it needs.
-- Website-Bot (`node:test`, Node 22): Node accepts `--test-reporter` and
-  `--test-reporter-destination` in `NODE_OPTIONS`
-  (`process.allowedNodeEnvironmentFlags`, Node 22.23.5), so Core can attach a
-  session-line reporter without a consumer change.
-- SEO-Bot, l9-meta-injector (vitest 5.1.2): no environment path adds a
-  reporter; each consumer needs a one-line opt-in. Raised as a CTO-QUESTION.
+- `test_runner` (`pytest` default, `node-test`, `vitest`) in Core's
+  `.l9/pr-classes.json`. A file-grained runner's tests are often generated at
+  run time and are not Python, so its expected set is every file under its
+  declared roots (`tools/expected_tests.py` `derive_files`), and a file is
+  collected when any test from it ran (the session line's `runner`). Derived
+  from the real trees: Website-Bot 230 files, SEO-Bot 157 (5 under the
+  declared `tests/live/**` exclusion), l9-meta-injector 238.
+- l9-cognitive-runtime runs pytest: its new `test_roots` entry is all it needs.
+- Website-Bot (`node --import tsx --test`, Node 22): `l9_analyze_node_test.mjs`
+  writes the same `l9.analyze-pytest-session/v2` session line, tagged
+  `runner: node-test`. run.py attaches it through `NODE_OPTIONS` only for a
+  repository declared `node-test`, and re-adds the default reporter first (tap
+  off a TTY, spec on one), so the log is unchanged apart from durations
+  (`RealNodeTests`). Node accepts both reporter flags in `NODE_OPTIONS`
+  (`process.allowedNodeEnvironmentFlags`, Node 22.23.5). A run that names its
+  own reporters is left alone. A test that runs the test runner adds no line.
+- SEO-Bot, l9-meta-injector (vitest 5.1.2): vitest has no environment or
+  `NODE_OPTIONS` path that adds a reporter (its defaults are hard-coded), so
+  each consumer needs a one-line opt-in. Their declarations are in place; their
+  receipts read counts unknown, and their legs red, until then. Raised as a
+  CTO-QUESTION.
 
 ## Ruleset gap (BLOCKER for the operator)
 

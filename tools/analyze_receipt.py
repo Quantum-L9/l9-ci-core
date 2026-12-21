@@ -643,6 +643,36 @@ def declared_roots(
     return list(roots), ""
 
 
+TEST_RUNNERS = ("pytest", *expected_tests.FILE_RUNNERS)
+
+
+def declared_test_runner(
+    core: Path | None, core_sha: str | None, repository: str
+) -> tuple[str, str]:
+    """The repository's ``test_runner`` in Core's ``.l9/pr-classes.json`` at
+    ``core_sha`` (``pytest`` when undeclared), and why a declaration could not
+    be read. A runner Core does not know is a reason, and completeness is then
+    unknown rather than judged by the wrong rules."""
+
+    if core is None or core_sha is None:
+        return "pytest", ""
+    text = _git("show", f"{core_sha}:{PR_CLASSES_FILE}", cwd=core)
+    try:
+        data = json.loads(text) if text is not None else None
+    except ValueError:
+        data = None
+    entry = _get(data, "repositories", repository) if data is not None else None
+    if not isinstance(entry, dict) or "test_runner" not in entry:
+        return "pytest", ""
+    runner = entry["test_runner"]
+    if runner not in TEST_RUNNERS:
+        return "pytest", (
+            f"the declared test_runner {runner!r} for {repository} in Core's "
+            f"{PR_CLASSES_FILE} is not one of {list(TEST_RUNNERS)}"
+        )
+    return str(runner), ""
+
+
 @dataclass(frozen=True)
 class Exclusion:
     """Tests a repository deliberately leaves out of its suite, and why
@@ -810,8 +840,13 @@ def _collected_by_root(
                 f"the pytest rootdir {rootdir} is outside the workspace"
             ) from error
         root = "" if str(relative) == "." else relative.as_posix()
+        # A file-grained runner's tests are compared by their file
+        # (expected_tests.FILE_RUNNERS, CI-RECEIPT-INTEGRITY).
+        by_file = line.get("runner") in expected_tests.FILE_RUNNERS
         by_root.setdefault(root, set()).update(
-            expected_tests.identity(str(nodeid))
+            str(nodeid).split("::", 1)[0]
+            if by_file
+            else expected_tests.identity(str(nodeid))
             for nodeid in line["items"]
             if isinstance(nodeid, str)
         )
@@ -864,6 +899,10 @@ class CompletenessInput:
     #: declaration could not be read.
     exclusions: Sequence[Exclusion] = ()
     exclusions_reason: str = ""
+    #: The repository's declared test runner, and why a declaration could not
+    #: be read.
+    runner: str = "pytest"
+    runner_reason: str = ""
 
 
 def _repository_path(root: str, path: str) -> str:
@@ -945,7 +984,12 @@ def _derive_for_root(given: CompletenessInput, action: str, root: str) -> Any:
     in the selected scope, relative to ``root``."""
 
     assert given.roots is not None and given.tested is not None
-    return expected_tests.derive(
+    deriver = (
+        expected_tests.derive_files
+        if given.runner in expected_tests.FILE_RUNNERS
+        else expected_tests.derive
+    )
+    return deriver(
         given.workspace,
         given.tested,
         roots=given.roots,
@@ -1003,6 +1047,8 @@ def _why_unknown(
         return given.roots_reason
     if given.test_phase_reason:
         return given.test_phase_reason
+    if given.runner_reason:
+        return given.runner_reason
     if given.test_phase is not None and not any(
         p["phase"] == given.test_phase for p in given.phases
     ):
@@ -1098,7 +1144,9 @@ def completeness_for(
     exclusions, undeclared = account_exclusions(missing, given.exclusions, root)
     if missing and given.exclusions:
         # Declared exclusions explain a shortfall; they never make it complete.
-        state_reason = f"{state_reason}; {_declared_reason(exclusions, len(undeclared))}"
+        state_reason = (
+            f"{state_reason}; {_declared_reason(exclusions, len(undeclared))}"
+        )
     if given.exclusions_reason:
         state_reason = "; ".join(
             part for part in (state_reason, given.exclusions_reason) if part
@@ -1343,11 +1391,12 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
     exclusions, exclusions_reason = declared_exclusions(core, core_sha, repository)
     if exclusions_reason:
         errors.append(exclusions_reason)
+    runner, runner_reason = declared_test_runner(core, core_sha, repository)
     completeness, expected_attachment = completeness_for(
         CompletenessInput(
             workspace, tested, phases, scope, suite["action"], report, out,
             roots, roots_reason, test_phase, test_phase_reason,
-            exclusions, exclusions_reason,
+            exclusions, exclusions_reason, runner, runner_reason,
         )
     )  # fmt: skip
     verdict = verdict_for(env)
@@ -1955,7 +2004,10 @@ def _declared_shortfall(receipt: dict[str, Any], directory: Path) -> list[str]:
     counts = (phase or {}).get("counts") or {}
     if counts.get("status") != "known":
         problems.append("the measured phase's counts are unknown")
-    elif counts["executed"] + counts["skipped"] < counts["collected"] - counts["deselected"]:
+    elif (
+        counts["executed"] + counts["skipped"]
+        < counts["collected"] - counts["deselected"]
+    ):
         problems.append("the test phase stopped before running every collected test")
     attachment = receipt["raw_report"].get("expected_tests")
     if not isinstance(attachment, dict) or attachment.get("file") != EXPECTED_FILE:
@@ -1989,7 +2041,9 @@ def _declared_shortfall(receipt: dict[str, Any], directory: Path) -> list[str]:
             f"{len(undeclared)} missing test(s) fall under no declared exclusion "
             f"({sample})"
         )
-    declared = sum(int(row.get("missing") or 0) for row in rows if isinstance(row, dict))
+    declared = sum(
+        int(row.get("missing") or 0) for row in rows if isinstance(row, dict)
+    )
     if declared + len(undeclared) != completeness["missing"]:
         problems.append(
             f"the exclusion accounting ({declared} declared, {len(undeclared)} "

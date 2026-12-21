@@ -268,6 +268,73 @@
 				]
 			}
 		},
+		"Quantum-L9/SEO-Bot": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**/*.test.ts"
+			],
+			"test_exclusions": [
+				{
+					"paths": [
+						"tests/live/**"
+					],
+					"why": "live third-party API tests: vitest.config.ts excludes tests/live/**"
+				}
+			],
+			"test_runner": "vitest",
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/Website-Bot": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/unit/*.test.ts",
+				"tests/integration/local/*.test.ts"
+			],
+			"test_runner": "node-test",
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
 		"Quantum-L9/l9-assurance": {
 			"mode": "off",
 			"docs_allowlist": [
@@ -656,6 +723,35 @@
 			"test_roots": [
 				"tests/**"
 			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-meta-injector": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**/*.test.ts"
+			],
+			"test_runner": "vitest",
 			"audit_intensity": {
 				"default": "standard",
 				"rules": [

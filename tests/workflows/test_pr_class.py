@@ -1831,3 +1831,14 @@ class DeclaredTestExclusionsConfigTests(unittest.TestCase):
         ):
             with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):
                 self.check(entry)
+
+    def test_a_known_runner_with_roots_is_accepted_and_others_refused(self) -> None:
+        for runner in pr_class.TEST_RUNNERS:
+            self.check({"test_roots": ["tests/**"], "test_runner": runner})
+        for entry in (
+            {"test_roots": ["tests/**"], "test_runner": "jest"},
+            {"test_roots": ["tests/**"], "test_runner": ["vitest"]},
+            {"test_runner": "vitest"},
+        ):
+            with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):
+                self.check(entry)

@@ -578,9 +578,7 @@ def complete_history(workspace: pathlib.Path) -> None:
     "no" for every pin below HEAD and a forward move reads as a backward one.
     A complete checkout is left alone.
     """
-    shallow = _git(
-        ["rev-parse", "--is-shallow-repository"], str(workspace)
-    ).strip()
+    shallow = _git(["rev-parse", "--is-shallow-repository"], str(workspace)).strip()
     if shallow == "true":
         _git(["fetch", "--quiet", "--no-tags", "--unshallow", "origin"], str(workspace))
 

@@ -1242,21 +1242,11 @@ class MultiRootdirTests(CompletenessCase):
         self.assertNotIn("session_roots", attached)
 
 
-class DeclaredExclusionTests(CompletenessCase):
-    """CI-RECEIPT-INTEGRITY: a repository that deliberately leaves tests out of
-    its suite declares them (``test_exclusions`` in Core's .l9/pr-classes.json).
+class JudgedCase(CompletenessCase):
+    """A Core declaration, a committed tree, one session line, the receipt it
+    yields and ``enforce``'s judgement of it."""
 
-    The receipt names the declaration and still reads incomplete: an excluded
-    test is never counted as passed. ``enforce`` lets such a leg stand green
-    only when every missing test is declared; an undeclared shortfall, an
-    unknown completeness or a failure keeps it red.
-    """
-
-    FILES = {
-        "tests/unit/test_a.py": "def test_a():\n    pass\n",
-        "tests/integration/test_b.py": "def test_b():\n    pass\n\n\ndef test_c():\n    pass\n",
-    }
-    UNIT = ["tests/unit/test_a.py::test_a"]
+    FILES: dict[str, str] = {}
     WHY = "needs a live Neo4j; runs in the integration job"
 
     def declared(self, entry: dict[str, Any]) -> dict[str, str]:
@@ -1287,6 +1277,23 @@ class DeclaredExclusionTests(CompletenessCase):
         )
         accepted, lines = receipt_tool.enforce(self.out)
         return receipt, accepted, lines
+
+
+class DeclaredExclusionTests(JudgedCase):
+    """CI-RECEIPT-INTEGRITY: a repository that deliberately leaves tests out of
+    its suite declares them (``test_exclusions`` in Core's .l9/pr-classes.json).
+
+    The receipt names the declaration and still reads incomplete: an excluded
+    test is never counted as passed. ``enforce`` lets such a leg stand green
+    only when every missing test is declared; an undeclared shortfall, an
+    unknown completeness or a failure keeps it red.
+    """
+
+    FILES = {
+        "tests/unit/test_a.py": "def test_a():\n    pass\n",
+        "tests/integration/test_b.py": "def test_b():\n    pass\n\n\ndef test_c():\n    pass\n",
+    }
+    UNIT = ["tests/unit/test_a.py::test_a"]
 
     def test_a_declared_exclusion_is_named_and_never_counted_as_passed(self) -> None:
         receipt, accepted, lines = self.judged(
@@ -1403,3 +1410,54 @@ class EnforceCliTests(CompletenessCase):
             code = receipt_tool.main(["enforce", str(self.temp / "nowhere")])
         self.assertEqual(1, code)
         self.assertIn("::error title=Analyze receipt::", printed.getvalue())
+
+
+class FileRunnerTests(JudgedCase):
+    """CI-RECEIPT-INTEGRITY: a ``node-test`` or ``vitest`` repository is
+    measured by file. The expected set is every file under the declared roots
+    (which name the runner's own test files); a file is collected when any test
+    from it ran (its session line says ``runner``)."""
+
+    FILES = {
+        "tests/unit/a.test.ts": "test('a', () => {})\n",
+        "tests/unit/b.test.ts": "test('b', () => {})\n",
+        "tests/unit/helper.ts": "export const x = 1\n",
+        "tests/unit/node_modules/c.test.ts": "vendored\n",
+        "tests/live/d.test.ts": "test('d', () => {})\n",
+    }
+
+    def node(self, **entry: Any) -> dict[str, str]:
+        return self.declared({"test_roots": ["tests/**/*.test.ts"],
+                              "test_runner": "node-test", **entry})  # fmt: skip
+
+    def test_every_test_file_ran_is_complete(self) -> None:
+        receipt, accepted, lines = self.judged(
+            ["tests/unit/a.test.ts::a", "tests/unit/b.test.ts::group::b",
+             "tests/live/d.test.ts::d"], self.node(), runner="node-test")  # fmt: skip
+        completeness = receipt["completeness"]
+        self.assertEqual(("unscoped", True, 3, 3, 0), tuple(completeness[k] for k in (
+            "status", "complete", "expected", "collected", "missing")))  # fmt: skip
+        self.assertEqual("pass", receipt["verdict"]["result"])
+        self.assertTrue(accepted, lines)
+
+    def test_a_file_that_ran_nothing_is_missing(self) -> None:
+        receipt, accepted, _ = self.judged(
+            ["tests/unit/a.test.ts::a", "tests/live/d.test.ts::d"], self.node(),
+            runner="node-test")  # fmt: skip
+        self.assertEqual(["tests/unit/b.test.ts"], receipt["completeness"]["missing_sample"])
+        self.assertFalse(accepted)
+
+    def test_a_declared_exclusion_covers_a_file(self) -> None:
+        env = self.node(test_exclusions=[{"paths": ["tests/live/**"], "why": "live services"}])
+        receipt, accepted, lines = self.judged(
+            ["tests/unit/a.test.ts::a", "tests/unit/b.test.ts::b"], env, runner="node-test")
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertTrue(accepted, lines)
+
+    def test_an_unknown_runner_leaves_completeness_unknown(self) -> None:
+        env = self.declared({"test_roots": ["tests/**/*.test.ts"], "test_runner": "jest"})
+        receipt, accepted, _ = self.judged(["tests/unit/a.test.ts::a"], env, runner="jest")
+        self.assertEqual("unknown", receipt["completeness"]["status"])
+        self.assertIn("test_runner", receipt["completeness"]["reason"])
+        self.assertFalse(accepted)
+

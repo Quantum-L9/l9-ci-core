@@ -515,6 +515,51 @@ def derive(
     return Expected(rules, tuple(files), frozenset(tests))
 
 
+#: CI-RECEIPT-INTEGRITY: runners with no Python test graph (``test_runner`` in
+#: Core's .l9/pr-classes.json). Their tests are often generated at run time
+#: (``.each``, loops, template names) and their source is not Python, so the
+#: expected set is file-grained: every test file under the declared roots, and
+#: a file counts as collected when any test from it ran. The roots name the
+#: runner's own file patterns (``tests/**/*.test.ts``).
+FILE_RUNNERS = ("node-test", "vitest")
+
+
+def derive_files(
+    workspace: Path,
+    revision: str,
+    *,
+    roots: Sequence[str],
+    root: str = "",
+    only: Callable[[str], bool] | None = None,
+) -> Expected:
+    """The expected test files at ``revision`` for a file-grained runner,
+    relative to ``root``: each tree file under a declared root, outside the
+    default ``norecursedirs`` (``node_modules``, ``dist`` ...) below the roots'
+    literal prefix. The identity of a file's tests is its path."""
+
+    if not roots:
+        raise DerivationError("no declared test roots")
+    tree = Tree.at(workspace, revision)
+    rules = Rules(roots=tuple(roots))
+    prefix = f"{root.strip('/')}/" if root.strip("/") else ""
+    files = []
+    for name in tree.files:
+        if not name.startswith(prefix) or not in_roots(name, rules.roots):
+            continue
+        path = name[len(prefix) :]
+        named = _named_parts(name, rules.roots) - len(PurePosixPath(prefix).parts)
+        if any(
+            fnmatch.fnmatchcase(part, pattern)
+            for part in PurePosixPath(path).parent.parts[max(named, 0) :]
+            for pattern in DEFAULT_NORECURSE
+        ):
+            continue
+        if only is None or only(path):
+            files.append(path)
+    files.sort()
+    return Expected(rules, tuple(files), frozenset(files))
+
+
 def identity(nodeid: str) -> str:
     """The test a collected node id names: its xdist group suffix and its
     parametrization dropped (CCVC L4: an ``@group`` id counted as missing)."""
