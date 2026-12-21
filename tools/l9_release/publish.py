@@ -96,6 +96,26 @@ def load_build(dist: pathlib.Path, commit: str, version: str) -> LocalBuild:
     return LocalBuild(sums_text=sums_text, sums=sums, record=record, files=files)
 
 
+def phase_provenance(record: dict[str, object]) -> str:
+    """How the build proved the target's ``test`` phase, for the notes."""
+
+    phase = record.get("test_phase")
+    if record.get("phases") != "run":
+        return "verified upstream by the caller"
+    if not isinstance(phase, dict) or phase.get("ran") is not False:
+        return "ran in a clean clone of this commit"
+    receipt = phase.get("receipt")
+    if not isinstance(receipt, dict):
+        return "ran in a clean clone of this commit"
+    return (
+        f"proven by main's nightly full suite, run {receipt.get('run_id')} "
+        f"attempt {receipt.get('run_attempt')} (`{receipt.get('matrix_id')}`), "
+        f"verdict `{receipt.get('verdict')}` at commit `{receipt.get('commit')}` "
+        f"tree `{receipt.get('tree')}`, receipt sha256 "
+        f"`{receipt.get('receipt_sha256')}`"
+    )
+
+
 def release_notes(
     repository: str,
     commit: str,
@@ -118,6 +138,7 @@ def release_notes(
         f"(CHANGELOG dated {date})\n"
         f"- Build: `{config.adapter}`, two clean rounds byte-identical, "
         f"`SOURCE_DATE_EPOCH={build.record.get('source_date_epoch')}`\n"
+        f"- Test phase: {phase_provenance(build.record)}\n"
         f"- Release engine: `Quantum-L9/l9-ci-core@{engine}`\n"
         f"- Workflow run: {run}\n\n"
         f"```text\n{build.sums_text}```\n"

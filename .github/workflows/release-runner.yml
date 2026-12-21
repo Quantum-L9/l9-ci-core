@@ -267,6 +267,24 @@ jobs:
           COMMIT: ${{ steps.target.outputs.commit }}
           L9_RELEASE_ENGINE_REVISION: ${{ inputs.core-ref }}
         run: python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}" --commit "${COMMIT}" plan
+      # Main's own CI may already prove the target's test phase for this exact
+      # commit and tree: a nightly full-suite leg receipt in Core
+      # (tools/l9_release/suite_receipt.py). Core is public, so the job token
+      # reads it; no credential is added. The stage never refuses: any doubt,
+      # a read failure included, is recorded as an unqualified record (exit
+      # 0), and the build then runs every phase. A genuine engine failure
+      # (no checkout, an unwritable record) still fails the job: nothing here
+      # is fail-open.
+      - name: Qualify main's test receipt for this commit
+        if: steps.plan.outputs.work_pending == 'true'
+        working-directory: core
+        env:
+          L9_RELEASE_RECEIPT_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ matrix.repository }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+        run: >-
+          python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}"
+          --commit "${COMMIT}" qualify-tests > "${RUNNER_TEMP}/l9-release-test-receipt.json"
       - name: Build (make-v1 phases, then two clean rounds)
         if: steps.plan.outputs.work_pending == 'true'
         working-directory: core
@@ -277,6 +295,7 @@ jobs:
           python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}"
           --commit "${COMMIT}" build --out "${RUNNER_TEMP}/l9-release-dist"
           --scratch "${RUNNER_TEMP}/l9-release-scratch" --phases run
+          --test-receipt "${RUNNER_TEMP}/l9-release-test-receipt.json"
       - name: Publish and verify
         if: steps.plan.outputs.work_pending == 'true'
         working-directory: core
