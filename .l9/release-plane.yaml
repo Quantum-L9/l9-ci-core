@@ -135,6 +135,16 @@ core_release:
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release
+      # CG-RELEASE-C2 (Cursor-Governance #2214, ADR-0061): Cursor-Governance's
+      # release workflow pins both surfaces by full SHA (705ce837; l9-release.yml
+      # job `analysis` analyze-semgrep.yml, job `release` container-release),
+      # mirroring Constellation.Gate. Listing it lets the binding engine keep those
+      # pins current through the `core` core-ref binding in its .l9/bindings.yaml.
+      - repository: Quantum-L9/Cursor-Governance
+        workflow: .github/workflows/l9-release.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
     safeguards:
       - human_reviewed_core_pin_file_change_before_retag
       # MC-A545, Founder ruling 2026-12-16, verbatim: "Repo specific: false / Org
