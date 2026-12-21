@@ -33,7 +33,8 @@ removes testing.
 
 ## What still runs on a pull request
 
-- `Analyze (central Core)`, the one required check, under its name. It fails
+- The one required check, under its name (`.l9/org-runtime-contract.yaml`
+  `entrypoint.required_check.name`). It fails
   on a failed `setup`, `validate` or `check`, as before. Test work a consumer
   puts in those phases still runs, and the expense judge still judges it.
 - Scanners and CodeQL (changed lines), unchanged.

@@ -412,6 +412,12 @@ class CliAndBridgeTests(InheritedConfigCase):
         with (
             unittest.mock.patch.dict(os.environ, consumer),
             unittest.mock.patch.object(bridge, "test_scope_mode", return_value="off"),
+            # Every phase, the test phase included, must see the materialized
+            # config: TEST-NIGHTLY, which drops that phase on a judged event,
+            # is held off so all four run.
+            unittest.mock.patch.object(
+                bridge, "test_phase_nightly", return_value=False
+            ),
             unittest.mock.patch.object(bridge.subprocess, "run", fake_run),
         ):
             with contextlib.redirect_stdout(io.StringIO()):
