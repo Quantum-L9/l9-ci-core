@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import pathlib
 import subprocess
+import urllib.parse
 from collections.abc import Mapping
 
 from .errors import ReleaseInfrastructureError, ReleaseRefused
@@ -104,11 +105,34 @@ def fetch_commit(repository: pathlib.Path, remote: str, commit: str) -> None:
         git(repository, "fetch", "--no-tags", "--depth=1", remote, commit)
 
 
+def _carries_credentials(url: str) -> bool:
+    """True when an http(s) remote URL embeds a user or password.
+
+    Such a URL is never copied into the phases clone, whose tests can read
+    their origin: the release's own target step authenticates through an
+    ``http.extraheader`` (not copied by a clone) and names a bare URL.
+    """
+
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.scheme in {"http", "https"} and bool(
+        parsed.username or parsed.password
+    )
+
+
 def clean_clone(source: pathlib.Path, destination: pathlib.Path, commit: str) -> None:
     """Clone ``source`` into ``destination`` and detach at ``commit``.
 
     A full local clone (``--no-local`` copies objects instead of hard-linking),
     so build residue in ``destination`` can never reach the source repository.
+
+    The clone's ``origin`` is then given the source's own ``origin`` URL. A
+    local clone otherwise names the source *directory* as its origin, and a
+    repository's tests that read their identity from ``git remote get-url
+    origin`` (Cursor-Governance's campaign intake, memory namespace and plan
+    renderer) lose it: Core's 4.0.0 build of Cursor-Governance failed its
+    test phase on exactly that (l9-repo-template run 50957512085), while the
+    same suites passed in the nightly's ordinary checkout. Only the URL is
+    copied; nothing is fetched from it.
     """
 
     try:
@@ -133,6 +157,11 @@ def clean_clone(source: pathlib.Path, destination: pathlib.Path, commit: str) ->
         raise ReleaseInfrastructureError(
             f"git clone failed: {completed.stderr.strip()}"
         )
+    # The stored value, not `remote get-url`, which applies url.*.insteadOf.
+    source_origin = git(source, "config", "--get", "remote.origin.url", check=False)
+    url = source_origin.stdout.strip()
+    if source_origin.returncode == 0 and url and not _carries_credentials(url):
+        git(destination, "remote", "set-url", "origin", url)
     git(
         destination,
         "-c",

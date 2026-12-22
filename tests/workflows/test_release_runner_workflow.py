@@ -345,6 +345,70 @@ class TargetCheckoutBranchRefTests(unittest.TestCase):
             )
             self.assertEqual(expected, resolved)
             self.assertEqual(expected, _git(phases, env, "rev-parse", "HEAD"))
+            # The phases clone names the target's GitHub origin, not the
+            # target directory: Cursor-Governance's 4.0.0 test phase failed
+            # where its tests read their identity from origin (run 50957512085).
+            self.assertEqual(
+                "https://github.com/Quantum-L9/fixture.git",
+                _git(phases, env, "config", "--get", "remote.origin.url"),
+            )
+            # The token lives only in the target's local http.extraheader,
+            # which a clone never carries.
+            self.assertNotIn(
+                "fixture-token",
+                (phases / ".git" / "config").read_text(encoding="utf-8"),
+            )
+
+
+class CleanCloneOriginTests(unittest.TestCase):
+    """``gitops.clean_clone`` copies the source's origin URL, never credentials."""
+
+    def _source(self, base: pathlib.Path, env: dict[str, str], origin: str | None):
+        source = base / "source"
+        source.mkdir()
+        _git(source, env, "init", "--quiet", "-b", "main")
+        (source / "README").write_text("fixture\n", encoding="utf-8")
+        _git(source, env, "add", "README")
+        _git(source, env, "commit", "--quiet", "-m", "seed")
+        if origin is not None:
+            _git(source, env, "remote", "add", "origin", origin)
+        return source, _git(source, env, "rev-parse", "HEAD")
+
+    def _env(self, base: pathlib.Path) -> dict[str, str]:
+        return {
+            "PATH": os.environ["PATH"],
+            "HOME": str(base),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.test",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.test",
+        }
+
+    def _clone_origin(self, origin: str | None) -> tuple[str, pathlib.Path]:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            env = self._env(base)
+            source, commit = self._source(base, env, origin)
+            phases = base / "phases"
+            gitops.clean_clone(source, phases, commit)
+            return _git(phases, env, "remote", "get-url", "origin"), source
+
+    def test_the_source_origin_url_is_copied(self) -> None:
+        url, _ = self._clone_origin("https://github.com/Quantum-L9/fixture.git")
+        self.assertEqual("https://github.com/Quantum-L9/fixture.git", url)
+
+    def test_a_url_with_credentials_is_not_copied(self) -> None:
+        url, source = self._clone_origin(
+            "https://x-access-token:secret@github.com/Quantum-L9/fixture.git"
+        )
+        self.assertNotIn("secret", url)
+        self.assertEqual(str(source), url)
+
+    def test_a_source_without_origin_keeps_the_local_origin(self) -> None:
+        url, source = self._clone_origin(None)
+        self.assertEqual(str(source), url)
 
 
 if __name__ == "__main__":
