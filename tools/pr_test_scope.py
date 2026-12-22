@@ -32,11 +32,15 @@ when Core's ``.l9/pr-test-scope.json`` has the repository in ``shadow`` or
 A test file is selected when it is changed itself, when it transitively
 imports a changed Python module, when a ``conftest.py`` in one of its
 directories does, or when one of its string literals names a changed file
-(its repository path, or its basename as a path component). Imports are read
-statically with ``ast``; an import that resolves to no module of the
-repository is matched by its dotted suffix (``l9_repo.contract`` reaches
-``tools/l9_repo/contract.py``), and a file ``ast`` cannot parse is assumed to
-import every changed module. Every approximation selects more, never less.
+(its repository path, or its basename as a path component). A changed file that
+is not Python also selects every test that reaches a Python file whose string
+literals may read it (:func:`_data_readers`): product code can load a data
+file that only one test names. Imports are read statically with ``ast``; an
+import that resolves to no module of the repository is matched by its dotted
+suffix (``l9_repo.contract`` reaches ``tools/l9_repo/contract.py``), and a file
+``ast`` cannot parse is assumed to import every changed module. Each of these
+approximations selects more, never less; what is not followed at all is listed in
+docs/pr-test-scope.md.
 
 The candidates are the consumer's executable tests (CCVC F-006): the tracked
 files pytest's own recursion from the rootdir would collect under the
@@ -624,6 +628,32 @@ def _python_readers(
                 ancestors[path],
             ):
                 readers[path].add(source)
+    return readers
+
+
+def _data_readers(
+    paths: Sequence[str], tracked: Sequence[str], literals: dict[str, set[str]]
+) -> dict[str, set[str]]:
+    """:func:`_python_readers` for changed files that a test names.
+
+    A basename several tracked files share (``README.md``) says which one only
+    together with a directory: its reader names the file's own directory, or lies
+    below it and so can reach it from its own path.
+    """
+
+    readers = _python_readers(
+        paths, {path: _docs_ancestors(path) for path in paths}, literals
+    )
+    for path, found in readers.items():
+        name, parent = PurePosixPath(path).name, PurePosixPath(path).parent
+        if sum(PurePosixPath(other).name == name for other in tracked) < 2:
+            continue
+        readers[path] = {
+            source
+            for source in found
+            if parent in PurePosixPath(source).parents
+            or any(_names_directory(text, parent.name) for text in literals[source])
+        }
     return readers
 
 
@@ -1652,6 +1682,7 @@ def _select(
         return hits
 
     unnamed: list[str] = []
+    data: list[str] = []
     for path in changed:
         if path in followed:
             continue
@@ -1665,6 +1696,14 @@ def _select(
         if not hits and not is_docs(path):
             unnamed.append(path)
         selected |= hits
+        if hits:
+            data.append(path)
+
+    # A test that names a data file is not the only one it can break: product code
+    # can load the file, and that code's tests need not name it. A file no test
+    # names is the whole suite already.
+    for readers in _data_readers(data, tracked, graph.literals).values():
+        selected |= _reached_tests(graph, readers, tests, conftests)
 
     # A path the change adds in a test directory is judged by its readers
     # below, so it is not also an unnamed file.

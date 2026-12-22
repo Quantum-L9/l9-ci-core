@@ -60,9 +60,19 @@ A tracked `test_*.py` / `*_test.py` is selected when:
   matches by dotted suffix, so `sys.path`-style imports such as
   `l9_repo.contract` reach `tools/l9_repo/contract.py`; importing a module also
   depends on its parent packages' `__init__.py`);
-- a `conftest.py` in one of its directories does; or
+- a `conftest.py` in one of its directories does;
 - one of its string literals names a changed file, by its repository path or
-  as its basename (`ACTION / "run.py"` names `.../run.py`).
+  as its basename (`ACTION / "run.py"` names `.../run.py`); or
+- the changed file is not Python, and it reaches (as above) a Python file whose
+  string literals may read that file: by its path or basename, a directory it is
+  in, or a glob that matches it. A basename several tracked files share counts
+  only beside the file's own directory. Product code can load a data file that only one
+  test names (l9-graphiti-memory `93ea56b` selected 3 of 343 test files for two
+  files the product reads its grants from).
+
+Not followed: a data file read only through a shell script or Make recipe that no
+Python file names, or by a name built at run time. A `docs/**/*.md` file no test
+names still selects nothing.
 
 The whole suite runs (`full`) when any of these holds:
 
