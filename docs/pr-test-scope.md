@@ -128,7 +128,8 @@ should run.
   plugin loaded by entry point) is not selected by a change to that code. The
   nightly full suite and the unscoped `merge_group` run catch it before and
   after merge.
-- Core's own `make test` is unittest, not pytest, and Core is not listed.
+- Core's own `make test` is unittest, not pytest. Core is listed in `shadow`
+  (amendments 2026-12-18 and 2026-12-22).
 
 ## Amendment 2026-12-03: Cursor-Governance on, pins advanced
 
@@ -399,3 +400,39 @@ runs on a pull request, a merge group or a push, for any repository, and the
 nightly full suite runs every test. The selection, the relaxed rule and the
 `full_suite` setting stay in force for the moment the field returns to
 `pull_request`. Record: `docs/test-phase-nightly.md`.
+
+## Amendment 2026-12-22: a changed workflow can select its readers (P2 L-C)
+
+`tools/pr_test_scope.py --follow-workflows`, off by default. A changed workflow
+then selects the tests that reach a Python module that may read it, instead of
+every test. Core's tests read workflows as data, so an edit to one is not an
+unknowable change there.
+
+- **Who may use it:** Core's own test jobs only. No consumer's decision passes
+  the flag, and `run-repository-verification` does not know it. A consumer's
+  workflow can decide which tests run.
+- **Still the whole suite:** `org-ci.yml` and `self-ci.yml`, which start Core's
+  test jobs; any other forcing change beside the workflow; a workflow no test
+  can read.
+- **A reader** names the file, its basename or its stem; or lists files and
+  names `.github` or `workflows`, or holds a matching glob; or names a data file
+  (`.json`, `.yaml`, `.yml`, `.toml`) that names the workflow. Users of a reader
+  count by import and by a literal that names it, such as a script a test runs.
+
+**Replay of the last 30 mainline commits** (to `749e823`): 21 full before, 15
+after. Of the 15, 11 change `org-ci.yml` or `self-ci.yml`, 3 more change
+`Repo.mk` and 1 adds a test fixture. The 6 that moved select 134 to 142 of about 212 files.
+
+**Replay of real failures.** The last 300 failed self-ci pull-request runs give
+130 heads whose logs name failing test modules. 23 change a workflow without
+touching `org-ci.yml` or `self-ci.yml`: 9 are full, 14 are scoped. In 11 of the
+14 every failing module of the repository is selected. The other 3 share the
+base `d50e4fad`, where the unselected failing modules
+(`test_blocking_check_classification`, `test_org_nightly_dispatch`) already
+failed. The first version of this rule missed two real cases, tests that run a
+reader by its path; `_users_by_name` is the fix.
+
+**Not on.** Nothing in CI passes the flag yet. Next is a shadow record in
+self-ci's two test jobs: run everything, and count a failing module the
+selection left out. It turns on only after that count is zero over real pull
+requests.

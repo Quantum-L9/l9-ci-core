@@ -102,7 +102,7 @@ GUARDS = [
 ]
 
 
-class CollectionChangeTests(unittest.TestCase):
+class ScopeCase(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.temp = Path(self.directory.name)
@@ -136,6 +136,8 @@ class CollectionChangeTests(unittest.TestCase):
         head = self.commit("change")
         return scope.run(self.root, self.base, head, self.temp / "out")
 
+
+class CollectionChangeTests(ScopeCase):
     def test_cg_1959_runs_the_full_suite(self) -> None:
         decision = self.change(CG_1959)
         self.assertEqual("full", decision["mode"], decision["reason"])
@@ -200,6 +202,83 @@ class CollectionChangeTests(unittest.TestCase):
     def test_a_deleted_test_file_is_still_scoped(self) -> None:
         decision = self.change({"tests/unrelated/test_unrelated.py": None})
         self.assertNotEqual("full", decision["mode"], decision["reason"])
+
+
+#: A repository whose tests read workflow files as data, one test per way.
+READERS = {
+    ".github/workflows/lane.yml": "on: push\n",
+    ".github/workflows/org-ci.yml": "on: pull_request\n",
+    ".github/workflows/orphan.yaml": "on: push\n",
+    ".l9/runs.json": '{"workflow": "lane.yml"}\n',
+    "tools/scan.py": (
+        "from pathlib import Path\n\n"
+        "FOUND = sorted((Path('.github') / 'workflows').glob('*.yml'))\n"
+    ),
+    "tests/test_by_name.py": "LANE = '.github/workflows/lane.yml'\n",
+    "tests/test_by_stem.py": "from pathlib import Path\nLANE = Path('x') / ('lane' + '.yml')\n",
+    "tests/test_by_glob.py": "from pathlib import Path\nW = Path('.').rglob('*.y*ml')\n",
+    "tests/test_by_data.py": "RUNS = '.l9/runs.json'\n",
+    "tests/test_by_import.py": "import sys\nsys.path.insert(0, 'tools')\nimport scan\n",
+    "tests/test_by_script.py": "SCRIPT = ['python3', 'tools/scan.py']\n",
+    "tests/test_other_workflow.py": "ORG = '.github/workflows/org-ci.yml'\n",
+    "tests/test_plain.py": "def test_p():\n    assert True\n",
+}  # fmt: skip
+
+
+class FollowWorkflowsTests(ScopeCase):
+    """``--follow-workflows``: a changed workflow selects its readers (P2 L-C)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write(READERS)
+        self.base = self.commit("readers")
+
+    def follow(self, files: dict[str, str | None], **flags: bool) -> dict[str, object]:
+        self.write(files)
+        head = self.commit("change")
+        flags.setdefault("follow_workflows", True)
+        return scope.run(self.root, self.base, head, self.root.parent, **flags)
+
+    def test_every_way_to_read_the_workflow_is_selected(self) -> None:
+        decision = self.follow({".github/workflows/lane.yml": "on: pull_request\n"})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        selected = decision["selected"]
+        for way in ("name", "stem", "glob", "data", "import", "script"):
+            self.assertIn(f"tests/test_by_{way}.py", selected)
+        self.assertNotIn("tests/test_plain.py", selected)
+        self.assertNotIn("tests/test_other_workflow.py", selected)
+
+    def test_it_is_off_unless_asked_for(self) -> None:
+        change: dict[str, str | None] = {".github/workflows/lane.yml": "on: x\n"}
+        decision = self.follow(change, follow_workflows=False)
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("can change which tests CI collects", str(decision["reason"]))
+
+    def test_the_workflows_that_run_the_tests_stay_full(self) -> None:
+        self.assertEqual(
+            {".github/workflows/org-ci.yml", ".github/workflows/self-ci.yml"},
+            set(scope.WHOLE_SUITE_WORKFLOWS),
+        )
+        decision = self.follow(
+            {
+                ".github/workflows/lane.yml": "on: x\n",
+                ".github/workflows/org-ci.yml": "on: y\n",
+            }
+        )
+        self.assertEqual("full", decision["mode"])
+
+    def test_a_workflow_no_test_can_read_is_full(self) -> None:
+        self.write({path: None for path in ("tools/scan.py", "tests/test_by_glob.py")})
+        self.base = self.commit("no walkers")
+        decision = self.follow({".github/workflows/orphan.yaml": "on: x\n"})
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("no test reaches a reader of", str(decision["reason"]))
+
+    def test_another_forcing_change_is_still_full(self) -> None:
+        decision = self.follow(
+            {".github/workflows/lane.yml": "on: x\n", "Repo.mk": "x:\n"}
+        )
+        self.assertEqual("full", decision["mode"])
 
 
 if __name__ == "__main__":

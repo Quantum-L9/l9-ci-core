@@ -48,6 +48,13 @@ test-shaped file outside that scope, such as one under ``docs/`` or an archive
 the consumer excludes, is never selected, ignored or counted; the decision
 lists it under ``excluded``.
 
+``--follow-workflows`` (off by default; Core's own test jobs only). A changed
+workflow selects the tests that reach a module that may read it
+(:func:`workflow_readers`) instead of the whole suite. It is for a repository
+whose tests read workflow files as data and whose test jobs live in the
+:data:`WHOLE_SUITE_WORKFLOWS`, which keep selecting the whole suite. No
+consumer's selection passes it.
+
 The shadow record (CI-SELECTIVE-REUSE L1). Three reasons for ``full`` are
 re-judged, and the decision then also carries ``shadow``: what the scope would
 have been. Nothing that runs changes; the record is the evidence a later
@@ -142,6 +149,11 @@ NON_TEST_RELEVANT: tuple[str, ...] = ()
 TEST_DIRECTORIES = frozenset({"tests", "test"})
 #: A change here can change which tests a required check runs.
 WORKFLOW_PREFIX = ".github/workflows/"
+#: With ``--follow-workflows``, the workflows that still select the whole suite:
+#: they start Core's own test jobs (CI-SELECTIVE-REUSE P2 L-C).
+WHOLE_SUITE_WORKFLOWS = frozenset(
+    {".github/workflows/org-ci.yml", ".github/workflows/self-ci.yml"}
+)
 
 #: Where a repository's pytest-cov use is visible without running anything.
 COVERAGE_FILES = (
@@ -763,6 +775,94 @@ def docs_data_readers(
     )
 
 
+# --- workflow files read as data (CI-SELECTIVE-REUSE P2 L-C) --------------------
+
+#: A call that lists files, so a reader need not name the one it reads.
+_LISTS_FILES = re.compile(
+    r"\b(?:glob|rglob|iglob|iterdir|listdir|scandir|walk|ls-files|ls-tree)\b"
+)
+_WORKFLOW_DIRECTORIES = frozenset({".github", "workflows"})
+#: Data files that can hand a workflow's name to the Python that reads them.
+_NAMING_SUFFIXES = frozenset({".json", ".yaml", ".yml", ".toml"})
+
+
+def _may_read_workflow(path: str, literals: Iterable[str], source: str) -> bool:
+    """True when a Python file with these literals can read the workflow.
+
+    It names the file (path, basename, or the stem as a whole literal), or it
+    lists files and names ``.github`` or ``workflows``, lists the tracked tree,
+    or holds a glob the file matches. Every doubt is a reader.
+    """
+
+    name = PurePosixPath(path).name
+    stem = PurePosixPath(path).stem
+    lists = _LISTS_FILES.search(source) is not None
+    for literal in literals:
+        text = literal.replace("\\", "/").strip()
+        if len(text) > 4096:
+            continue
+        if text == stem or names_file(text, path):
+            return True
+        if lists and (
+            text in {TREE_LISTING, "ls-tree"}
+            or not _WORKFLOW_DIRECTORIES.isdisjoint(text.split("/"))
+            or (_is_glob(text) and fnmatch.fnmatchcase(name, text.rsplit("/", 1)[-1]))
+        ):
+            return True
+    return False
+
+
+def workflow_readers(
+    workspace: Path, path: str, tracked: Sequence[str], graph: "Graph"
+) -> list[str]:
+    """The Python files that may read the workflow at ``path``.
+
+    Also the readers of any data file that names it, one step away: a test that
+    loops over ``tool-ownership.json`` opens the workflows that file lists and
+    names none of them.
+    """
+
+    named_in = []
+    needle = PurePosixPath(path).name
+    for other in tracked:
+        if other == path or PurePosixPath(other).suffix not in _NAMING_SUFFIXES:
+            continue
+        try:
+            if needle in (workspace / other).read_text("utf-8", errors="replace"):
+                named_in.append(other)
+        except OSError:
+            continue
+    readers = set()
+    for source, literals in graph.literals.items():
+        text = (workspace / source).read_text("utf-8", errors="replace")
+        if _may_read_workflow(path, literals, text) or any(
+            names_file(literal, other) for literal in literals for other in named_in
+        ):
+            readers.add(source)
+    return sorted(readers)
+
+
+def _users_by_name(graph: "Graph", readers: Iterable[str]) -> set[str]:
+    """``readers`` and every Python file that uses one, by import or by name.
+
+    A test can run a reader as a script or load it from its path; the import
+    graph does not show that, a literal naming the file does.
+    """
+
+    users = set(readers)
+    while True:
+        reached = {path for path in graph.affected(users) if path in graph.literals}
+        names = {PurePosixPath(path).name for path in reached} - {"__init__.py"}
+        reached |= {
+            source
+            for source, literals in graph.literals.items()
+            if any(literal.rsplit("/", 1)[-1] in names for literal in literals)
+        }
+        if reached <= users:
+            return users
+        users |= reached
+
+
 # --- executable scope (CCVC F-006) ---------------------------------------------
 
 
@@ -1342,6 +1442,7 @@ def _select(
     head: str,
     tree_diff: bool,
     relaxed: _Relaxed | None,
+    follow_workflows: bool = False,
 ) -> dict[str, object]:
     """One selection. ``relaxed`` is ``None`` for the decision that runs.
 
@@ -1372,6 +1473,9 @@ def _select(
         relaxed.cause(CAUSE_MAKE)
         relaxed.listed = sum(len(found) for found in listed.values())
     workflows = [path for path in changed if changes_ci_collection(path)]
+    followed: list[str] = []
+    if follow_workflows and WHOLE_SUITE_WORKFLOWS.isdisjoint(workflows):
+        followed, workflows = workflows, []
     if workflows:
         raise ScopeError(
             f"a change to {workflows[0]} can change which tests CI collects"
@@ -1409,6 +1513,13 @@ def _select(
         path for path in python_files if PurePosixPath(path).name == "conftest.py"
     }
     selected = _reached_tests(graph, changed_python, tests, conftests)
+    for path in followed:
+        readers = workflow_readers(workspace, path, tracked, graph)
+        users = _users_by_name(graph, readers)
+        hits = _reached_tests(graph, users, tests, conftests)
+        if not hits:
+            raise ScopeError(f"no test reaches a reader of {path}")
+        selected |= hits
 
     def referencing(path: str) -> set[str]:
         hits = set()
@@ -1421,6 +1532,8 @@ def _select(
 
     unnamed: list[str] = []
     for path in changed:
+        if path in followed:
+            continue
         if path in listed:
             selected |= set(listed[path]) & test_set
             continue
@@ -1491,7 +1604,11 @@ def _select(
 
 
 def _shadow(
-    workspace: Path, base: str, head: str, tree_diff: bool
+    workspace: Path,
+    base: str,
+    head: str,
+    tree_diff: bool,
+    follow_workflows: bool = False,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
     """The record of what the relaxed selection would have decided, and that
     decision itself when it is narrower than the whole suite."""
@@ -1500,7 +1617,7 @@ def _shadow(
     record: dict[str, object] = {"would": MODE_FULL}
     decision: dict[str, object] | None = None
     try:
-        decision = _select(workspace, base, head, tree_diff, relaxed)
+        decision = _select(workspace, base, head, tree_diff, relaxed, follow_workflows)
     except ScopeError as error:
         record["reason"] = str(error)
     else:
@@ -1524,6 +1641,7 @@ def decide(
     *,
     tree_diff: bool = False,
     relaxed: bool = False,
+    follow_workflows: bool = False,
 ) -> dict[str, object]:
     """The scope decision; raises ``ScopeError`` for anything unknowable.
 
@@ -1536,11 +1654,13 @@ def decide(
     """
 
     try:
-        return _select(workspace, base, head, tree_diff, None)
+        return _select(workspace, base, head, tree_diff, None, follow_workflows)
     except ScopeError as error:
         if not error.cause:
             raise
-        error.shadow, decision = _shadow(workspace, base, head, tree_diff)
+        error.shadow, decision = _shadow(
+            workspace, base, head, tree_diff, follow_workflows
+        )
         if relaxed and decision is not None:
             decision["shadow"] = error.shadow
             decision["relaxed"] = error.shadow["causes"]
@@ -1581,6 +1701,7 @@ def run(
     *,
     tree_diff: bool = False,
     relaxed: bool = False,
+    follow_workflows: bool = False,
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``.
 
@@ -1591,8 +1712,12 @@ def run(
     shadow: dict[str, object] | None = None
     try:
         # The default call is unchanged; R2 and an activated relaxed selection
-        # each pass their own flag, never both.
-        if tree_diff:
+        # each pass their own flag, never both. ``follow_workflows`` is Core's own.
+        if follow_workflows:
+            decision = decide(
+                workspace.resolve(), base, head, relaxed=relaxed, follow_workflows=True
+            )
+        elif tree_diff:
             decision = decide(workspace.resolve(), base, head, tree_diff=True)
         elif relaxed:
             decision = decide(workspace.resolve(), base, head, relaxed=True)
@@ -1642,7 +1767,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="apply the relaxed selection where the strict one is the whole suite",
     )
+    parser.add_argument(
+        "--follow-workflows",
+        action="store_true",
+        help="select the tests that may read a changed workflow, not every test",
+    )
     args = parser.parse_args(argv)
+    if args.follow_workflows and args.tree_diff:
+        parser.error("--follow-workflows does not combine with --tree-diff")
     output_dir = Path(
         args.output_dir or os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
     )
@@ -1653,6 +1785,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir,
         tree_diff=args.tree_diff,
         relaxed=args.relaxed,
+        follow_workflows=args.follow_workflows,
     )
     json.dump(decision, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")
