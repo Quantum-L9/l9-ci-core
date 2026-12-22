@@ -124,9 +124,12 @@ the workflow and reports the result without blocking, and a pass there still
 counts once the rule is active. It needs GitHub Enterprise.
 
 1. Merge the `Quantum-L9/.github` record (`rulesets/`).
-2. Decide the administrator bypass. Live has `OrganizationAdmin`, `always`. The
-   record has none, because org law denies a standing bypass (L9-ORG-013), so
-   **applying the record removes it**.
+2. The administrator bypass stays (founder decision 2026-12-22). The record now
+   carries the live entry, `OrganizationAdmin`, `always`, so applying it changes
+   nothing there. Org law as written does not admit it: L9-ORG-013 allows only
+   break-glass, and it is critical, so it cannot be exempted. Amending that rule,
+   or dropping the entry later, is an open owner decision; it does not block the
+   steps below.
 3. From a `Quantum-L9/.github` checkout, add an evaluate copy beside the live
    ruleset. The live one is not touched:
 
