@@ -19,7 +19,7 @@ license = { text = "Proprietary" }
 # Names are PEP 503-normalized (lowercase), as uv.lock records them: with
 # "PyYAML" here Dependabot's uv updater could not rewrite the pin and failed
 # with dependency_file_content_not_changed (run 49508806958).
-dev = ["pyyaml==6.0.5", "types-pyyaml==6.0.12.20260724"]
+dev = ["pyyaml==6.0.5", "types-pyyaml==6.0.12.20261206"]
 
 [tool.mypy]
 # Type gate for Core's own control-plane code. Scoped to the executable
