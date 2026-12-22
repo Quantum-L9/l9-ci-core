@@ -416,7 +416,8 @@ LEG = """\
               "digest": env["DIGEST"],
               "repository": env["REPOSITORY"],
               "revision": env["REVISION"],
-              # Not judged: a coordinate of the leg's reuse key (canary_reuse.py).
+              # Not judged: what the leg's reuse key needs (canary_reuse.py).
+              "core_revision": env.get("GITHUB_SHA", ""),
               "runner_image": "/".join(
                   env.get(name, "") for name in ("ImageOS", "ImageVersion")
               ).strip("/"),
@@ -583,49 +584,6 @@ VERDICT = """\
         run: |
           set -euo pipefail
           python3 -I tools/promotion_canary.py verdict
-"""
-
-# P2 L-E (docs/canary-reuse.md). A job of its own, after the verdict: the verdict
-# neither needs it nor reads it, and keeps its permissions.
-REUSE_SHADOW = """\
-
-  # SHADOW: record each leg's key and result, and whether an earlier canary run
-  # of this same pull request already passed the same leg. It reuses nothing.
-  reuse-shadow:
-    name: Canary reuse (shadow, no verdict)
-    needs: [plan, verdict]
-    if: ${{ always() && github.event_name == 'pull_request' && needs.plan.outputs.applies == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      # Earlier canary runs' own key artifacts.
-      actions: read
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          persist-credentials: false
-      - name: Download this run's leg records
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: promotion-canary-*
-          path: ${{ runner.temp }}/promotion-canary
-          merge-multiple: true
-      - name: Record the canary's reuse key (shadow)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANARY_PULL_REQUEST: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          python3 -I tools/canary_reuse.py record \\
-            || echo "canary reuse shadow: not recorded: the tool did not finish"
-      - name: Keep the canary's reuse key (shadow)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: l9-canary-reuse-key-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/l9-canary-reuse-key/
-          if-no-files-found: ignore
-          retention-days: 14
 """
 
 
@@ -1461,7 +1419,6 @@ def render(
         + expand(base)
         + "\n"
         + _fill(VERDICT, TEXT_EDIT=TEXT_EDIT)
-        + REUSE_SHADOW
     )
 
 
