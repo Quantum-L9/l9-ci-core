@@ -16,9 +16,10 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from collections.abc import Mapping
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -29,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import nightly_sink as sink  # noqa: E402
+import sink_reuse  # noqa: E402
 
 REPO = "Quantum-L9/Example"
 SHA = "a" * 40
@@ -61,6 +63,8 @@ def alert(
 
 
 FINGERPRINT = "f" * 64
+#: Recorded beside the sink's own steps; never part of its chain (P2 L-G).
+SHADOW_STEPS = ("Record the scan key (shadow)", "Keep the scan key (shadow)")
 
 
 def finding(
@@ -1127,9 +1131,33 @@ class WorkflowTests(unittest.TestCase):
                 "${{ !cancelled() && steps.sink_token.outcome == 'success' }}",
                 "${{ !cancelled() && steps.upload_sarif.outcome == 'success' }}",
             ],
-            [s.get("if") for s in steps[start:]],
+            [s.get("if") for s in steps[start:] if s.get("name") not in SHADOW_STEPS],
         )
         self.assertNotIn("pip_audit", " ".join(str(s.get("if")) for s in steps[start:]))
+
+    def test_the_scan_key_shadow_cannot_change_the_night(self) -> None:
+        steps = self.sink_job_steps()
+        shadow = [s for s in steps if s.get("name") in SHADOW_STEPS]
+        self.assertEqual(list(SHADOW_STEPS), [s["name"] for s in shadow])
+        record, keep = shadow
+        self.assertIn("|| echo", record["run"])
+        self.assertNotIn("::error", record["run"])
+        self.assertEqual("ignore", keep["with"]["if-no-files-found"])
+        for step in steps:
+            if step is not keep:
+                self.assertNotIn("scan_key", json.dumps(step.get("if")))
+        # The comparison looks a key up by the name it was uploaded under.
+        name = sink_reuse.artifact_name("REVISION", 7, "SLUG")
+        for value, expression in (
+            ("REVISION", "matrix.revision"),
+            ("7", "github.run_attempt"),
+            ("SLUG", "matrix.slug"),
+        ):
+            name = name.replace(value, "${{ " + expression + " }}")
+        self.assertEqual(name, keep["with"]["name"])
+        # The recorder holds the run's own read token, never the sink's.
+        self.assertEqual("${{ github.token }}", record["env"]["GH_TOKEN"])
+        self.assertNotIn("secrets.", json.dumps(record))
 
     def test_the_report_step_receives_the_audit(self) -> None:
         [step] = [
@@ -1183,7 +1211,7 @@ class WorkflowTests(unittest.TestCase):
         workflow = yaml.safe_load(self.committed)
         self.assertEqual({"contents": "read"}, workflow["permissions"])
         job = workflow["jobs"]["sink"]
-        self.assertEqual({"contents": "read"}, job["permissions"])
+        self.assertEqual({"contents": "read", "actions": "read"}, job["permissions"])
         mint = next(s for s in job["steps"] if s.get("id") == "sink_token")
         self.assertEqual(
             {
@@ -3441,6 +3469,370 @@ class RatchetIdentityTests(unittest.TestCase):
                 ]
             ),
         )
+
+
+class SinkReuseShadowTests(unittest.TestCase):
+    """P2 L-G: what an unchanged revision would not need rescanned, on record."""
+
+    RUN = 51014977326
+    SLUG = "quantum-l9-example"
+    CORE = "repos/Quantum-L9/l9-ci-core"
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.workspace = self.temp / "scanned"
+        (self.workspace / "src").mkdir(parents=True)
+        (self.workspace / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        for args in (("init", "-q"), ("add", "src/a.py")):
+            subprocess.run(["git", *args], cwd=self.workspace, check=True)
+        self.sarif = self.temp / "nightly-sarif"
+        self.sarif.mkdir()
+        self.core = self.temp / "core"
+        self.workflow((ROOT / sink.WORKFLOW).read_text(encoding="utf-8"))
+        self.write("codeql-python", ("py/a", "src/a.py", 3))
+        self.write("bandit", ("B404", "src/a.py", 1))
+        self.write("gitleaks", ("generic-api-key", "src/a.py", 1))
+        self.env = {
+            "ImageOS": "ubuntu24",
+            "ImageVersion": "20261129.29.1",
+            "SCAN_REPOSITORY": REPO,
+            "SCAN_REVISION": SHA,
+            "SCAN_SLUG": self.SLUG,
+            "GITHUB_RUN_ID": "9",
+        }
+        self.runs: list[dict[str, Any]] = []
+        self.run_: dict[str, Any] = {
+            "id": self.RUN,
+            "run_attempt": 1,
+            "event": "schedule",
+            "path": ".github/workflows/nightly-sink.yml",
+            "created_at": "2026-12-22T08:50:20Z",
+            "head_branch": "main",
+        }
+
+    def workflow(self, text: str) -> None:
+        path = self.core / sink.WORKFLOW
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def write(self, name: str, *results: tuple[str, str, int]) -> None:
+        rows = []
+        for rule, uri, line in results:
+            place = {"artifactLocation": {"uri": uri}, "region": {"startLine": line}}
+            rows.append({"ruleId": rule, "locations": [{"physicalLocation": place}]})
+        body = {"version": "2.1.0", "runs": [{"results": rows}]}
+        (self.sarif / f"{name}.sarif").write_text(json.dumps(body), encoding="utf-8")
+
+    def key(self, **env: str) -> dict[str, Any]:
+        found: dict[str, Any] = sink_reuse.build(
+            {**self.env, **env}, self.core, self.workspace, self.sarif
+        )
+        return found
+
+    def api(self, *kept: tuple[int, int, Mapping[str, Any] | bytes]) -> mock.Mock:
+        """GitHub with ``self.runs`` and the keys ``(run id, attempt, key)`` they
+        uploaded; bytes are an artifact that is not a key."""
+
+        artifacts, bodies = [], {}
+        for number, (run_id, attempt, key) in enumerate(kept, start=1):
+            revision = key["revision"] if isinstance(key, Mapping) else SHA
+            name = sink_reuse.artifact_name(revision, attempt, self.SLUG)
+            artifacts.append(
+                {"id": number, "name": name, "workflow_run": {"id": run_id}}
+            )
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr(sink_reuse.KEY_FILE, json.dumps(key, default=str))
+            body = key if isinstance(key, bytes) else buffer.getvalue()
+            bodies[f"{self.CORE}/actions/artifacts/{number}/zip"] = body
+
+        def answer(path: str) -> Any:
+            if path == self.CORE:
+                return {"default_branch": "main"}
+            if path == (
+                f"{self.CORE}/actions/workflows/nightly-sink.yml/runs"
+                "?status=completed&per_page=100"
+            ):
+                return {"workflow_runs": self.runs[:100]}
+            prefix, name = path.split("&name=")
+            self.assertEqual(f"{self.CORE}/actions/artifacts?per_page=100", prefix)
+            return {"artifacts": [a for a in artifacts if a["name"] == name]}
+
+        api = mock.Mock()
+        api.json.side_effect = answer
+        api.read.side_effect = bodies.__getitem__
+        return api
+
+    def compared(self, *kept: tuple[int, int, Mapping[str, Any] | bytes]) -> Any:
+        now = datetime(2026, 12, 23, 9, tzinfo=timezone.utc)
+        return sink_reuse.compare(self.key(), self.api(*kept), 9, self.SLUG, now)
+
+    def shadow(self, source: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Tonight's comparison with one earlier run whose key is ``source``."""
+
+        self.runs = [self.run_]
+        found: dict[str, Any] = self.compared((self.RUN, 1, source or self.key()))[
+            "would_reuse"
+        ]
+        return found
+
+    def test_the_same_revision_scanned_the_same_way_would_be_reused(self) -> None:
+        hit = {"run_id": self.RUN, "agrees": True}
+        self.assertEqual({"codeql": hit, "bandit": hit}, self.shadow())
+
+    def test_a_scan_that_finds_something_else_is_a_mismatch(self) -> None:
+        source = self.key()
+        self.write("codeql-python", ("py/a", "src/a.py", 3), ("py/b", "src/a.py", 4))
+        shadow = self.shadow(source)
+        self.assertFalse(shadow["codeql"]["agrees"])
+        self.assertTrue(shadow["bandit"]["agrees"])
+
+    def test_a_language_that_vanished_is_a_mismatch(self) -> None:
+        self.write("codeql-actions")
+        source = self.key()
+        (self.sarif / "codeql-actions.sarif").unlink()
+        self.assertFalse(self.shadow(source)["codeql"]["agrees"])
+
+    def test_each_changed_input_rescans(self) -> None:
+        for field, value in (
+            ("revision", "b" * 40),
+            ("repository", "Quantum-L9/Other"),
+            ("runner_image", "ubuntu24/20270101.1.0"),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual({}, self.shadow({**self.key(), field: value}))
+        source = self.key()
+        text = (ROOT / sink.WORKFLOW).read_text(encoding="utf-8")
+        self.assertIn('CODEQL_VERSION="', text)
+        self.workflow(text.replace('CODEQL_VERSION="', 'CODEQL_VERSION="9', 1))
+        self.assertEqual({"bandit"}, set(self.shadow(source)))
+
+    def test_only_a_recent_run_of_the_default_branch_is_a_source(self) -> None:
+        for field, value in (
+            ("head_branch", "other"),
+            ("created_at", "2026-12-15T08:50:20Z"),
+            ("created_at", None),
+            ("event", "pull_request"),
+            ("path", ".github/workflows/other.yml"),
+            ("id", 9),
+        ):
+            with self.subTest(field=field, value=value):
+                kept = dict(self.run_)
+                self.run_[field] = value
+                self.assertEqual({}, self.shadow())
+                self.run_ = kept
+
+    def test_the_live_scanners_and_untracked_results_are_left_out(self) -> None:
+        self.write("codeql-python", ("py/a", ".l9/runtime/sdk/x.py", 3))
+        self.write("python", ("semgrep.rule", "src/a.py", 2))
+        scanners = self.key()["scanners"]
+        self.assertEqual({"codeql", "bandit", "semgrep"}, set(scanners))
+        self.assertEqual(0, scanners["codeql"]["count"])
+        for live in ("gitleaks", "pip-audit", "pip_audit"):
+            self.assertNotIn(live, sink_reuse.SCANNERS)
+
+    def test_a_core_pin_advance_rescans_what_it_pins_and_no_more(self) -> None:
+        text = (ROOT / sink.WORKFLOW).read_text(encoding="utf-8")
+        import re  # noqa: PLC0415
+
+        advanced = re.sub(r"(l9-ci-core/\S+@)[0-9a-f]{40}", r"\g<1>" + "9" * 40, text)
+        before, after = (sink_reuse.step_blocks(t) for t in (text, advanced))
+        moved = {
+            name
+            for name in sink_reuse.SCANNERS
+            if sink_reuse.inputs_digest(before, name)
+            != sink_reuse.inputs_digest(after, name)
+        }
+        self.assertEqual({"semgrep", "biome"}, moved)
+
+    def test_a_missing_step_or_unknown_image_records_nothing(self) -> None:
+        with self.assertRaises(sink_reuse.ReuseRefused):
+            self.key(ImageVersion="")
+        text = (ROOT / sink.WORKFLOW).read_text(encoding="utf-8")
+        self.workflow(text.replace("        id: codeql_analyze\n", "", 1))
+        with self.assertRaisesRegex(sink_reuse.ReuseRefused, "codeql_analyze"):
+            self.key()
+
+    def moved(self, old: str, new: str) -> set[str]:
+        """The scanners whose key changes when ``old`` becomes ``new``."""
+
+        text = (ROOT / sink.WORKFLOW).read_text(encoding="utf-8")
+        self.assertEqual(1, text.count(old), old)
+        before, after = (
+            sink_reuse.step_blocks(t) for t in (text, text.replace(old, new))
+        )
+        return {
+            name
+            for name in sink_reuse.SCANNERS
+            if sink_reuse.inputs_digest(before, name)
+            != sink_reuse.inputs_digest(after, name)
+        }
+
+    def test_every_step_that_decides_a_finding_is_in_the_key(self) -> None:
+        """F-743-1: also the steps with no id, and what a shared one decides."""
+
+        every = set(sink_reuse.SCANNERS)
+        for old, new, scanners in (
+            ('python-version: "3.12"\n', 'python-version: "3.13"\n', {"bandit"}),
+            (
+                '"3.12.14"\n\n      - id: semgrep\n',
+                '"3.12.99"\n\n      - id: semgrep\n',
+                {"semgrep", "codeql"},
+            ),
+            ("pip-audit==2.9.0", "pip-audit==2.9.1", {"bandit"}),
+            ('/head-${language}.sarif" "${RUNNER', '/x.sarif" "${RUNNER', {"codeql"}),
+            ('artifact["uri"] = uri[len(root):]', "pass", {"biome"}),
+            ("operation: bundle-project-sarif", "operation: other", {"semgrep"}),
+            ("git checkout --detach FETCH_HEAD", "git checkout FETCH_HEAD", every),
+            ("    timeout-minutes: 90\n", "    env: {A: b}\n", every),
+            # What only judges or publishes is in no key.
+            ("name: bandit-${{ matrix.slug }}", "name: b-${{ matrix.slug }}", set()),
+        ):
+            with self.subTest(old=old):
+                self.assertEqual(scanners, self.moved(old, new))
+
+    def test_a_step_nobody_placed_is_an_error_not_an_omission(self) -> None:
+        text = (ROOT / sink.WORKFLOW).read_text(encoding="utf-8")
+        anchor = "      - name: Detect project languages\n"
+        self.assertEqual(1, text.count(anchor))
+        for step, message in (
+            (
+                "      - name: Pick a ruleset\n        run: x\n",
+                "'Pick a ruleset' is in",
+            ),
+            ("      - id: rules\n        run: x\n", "'rules' is in no scanner"),
+            ("      - run: x\n", "neither an id nor a name"),
+        ):
+            with (
+                self.subTest(step=step),
+                self.assertRaisesRegex(sink_reuse.ReuseRefused, message),
+            ):
+                sink_reuse.step_blocks(text.replace(anchor, step + anchor))
+        with self.assertRaisesRegex(sink_reuse.ReuseRefused, "workflow-wide env"):
+            sink_reuse.step_blocks("env:\n  A: b\n" + text)
+        # A step in both tables would be called harmless and counted at once.
+        for steps in sink_reuse.SCANNERS.values():
+            self.assertEqual(frozenset(), steps & sink_reuse.OTHER_STEPS)
+
+    def test_every_run_of_the_week_is_checked(self) -> None:
+        """F-743-2: runs without this repository's key never hide one that has it."""
+
+        old = {**self.run_, "created_at": "2026-12-16T09:50:20Z"}
+        dispatches = [
+            {**self.run_, "id": 100 + n, "event": "workflow_dispatch"} for n in range(9)
+        ]
+        self.runs = [*dispatches, old]
+        found = self.compared((self.RUN, 1, self.key()))
+        hit = {"run_id": self.RUN, "agrees": True}
+        self.assertEqual({"codeql": hit, "bandit": hit}, found["would_reuse"])
+        self.assertEqual((10, 1, []), tuple(found[k] for k in self.CHECKED))
+
+    CHECKED = ("runs", "keys_read", "unread")
+
+    def test_a_key_written_at_an_earlier_attempt_is_found(self) -> None:
+        """A re-run of failed legs leaves the other legs' keys at attempt 1."""
+
+        self.runs = [{**self.run_, "run_attempt": 3}]
+        found = self.compared((self.RUN, 1, self.key()))
+        self.assertTrue(found["would_reuse"]["codeql"]["agrees"])
+        # The leg's newest key of this revision is the one compared.
+        first = self.key()
+        self.write("bandit")
+        found = self.compared((self.RUN, 1, first), (self.RUN, 2, self.key()))
+        self.assertTrue(found["would_reuse"]["bandit"]["agrees"])
+
+    def test_no_equal_scan_is_claimed_only_of_what_was_read(self) -> None:
+        self.runs = [self.run_]
+        found = self.compared()
+        self.assertEqual((1, 0, []), tuple(found[k] for k in self.CHECKED))
+        line = sink_reuse.verdict(found, "codeql")
+        self.assertIn("0 key(s) read for this revision, from 1 other sink run", line)
+        self.assertNotIn("NOT READ", line)
+
+        found = self.compared((self.RUN, 1, b"not a zip"))
+        self.assertEqual({}, found["would_reuse"])
+        self.assertIn(
+            f"NOT READ: the key of run {self.RUN}: the artifact is not a zip",
+            sink_reuse.verdict(found, "codeql"),
+        )
+
+        # A page that ends inside the 7 days leaves older runs unlisted.
+        self.runs = [{**self.run_, "id": 1000 + n} for n in range(100)] + [self.run_]
+        found = self.compared((self.RUN, 1, self.key()))
+        self.assertEqual({}, found["would_reuse"])
+        self.assertIn(
+            "NOT READ: runs older than the newest 100",
+            sink_reuse.verdict(found, "codeql"),
+        )
+
+    def recorded(self, api: mock.Mock) -> tuple[str, str]:
+        """What ``main()`` prints and the key file it leaves."""
+
+        checkout = self.core / "tools" / "sink_reuse.py"
+        env = {
+            **self.env,
+            "RUNNER_TEMP": str(self.temp),
+            "GITHUB_WORKSPACE": str(self.workspace),
+        }
+        printed = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(sink_reuse, "__file__", str(checkout)),
+            mock.patch.object(sink_reuse.receipt_reuse, "Api", return_value=api),
+            redirect_stdout(printed),
+        ):
+            self.assertEqual(0, sink_reuse.main(["record"]))
+        target = self.temp / "l9-sink-scan-key" / sink_reuse.KEY_FILE
+        return printed.getvalue(), target.read_text(encoding="utf-8")
+
+    def test_the_record_survives_an_unreadable_history_and_holds_no_finding(
+        self,
+    ) -> None:
+        """F-743-2: the log and the key say the key was kept and nothing compared."""
+
+        api = mock.Mock()
+        api.json.side_effect = sink_reuse.ReuseRefused("403")
+        printed, text = self.recorded(api)
+        self.assertIn("key recorded; not compared: 403", printed)
+        self.assertIn("codeql: 1 finding(s); recorded, not compared", printed)
+        self.assertNotIn("not recorded", printed)
+        self.assertNotIn("no equal scan", printed)
+        key = json.loads(text)
+        self.assertIn("codeql", key["scanners"])
+        self.assertEqual(
+            {"rule": sink_reuse.RULE, "compared": False, "reason": "403"},
+            key["shadow"],
+        )
+        self.assertNotIn("src/a.py", text)
+        self.assertNotIn("py/a", text)
+
+    def test_a_malformed_history_is_a_failed_comparison(self) -> None:
+        for answer in ([], {}, {"default_branch": "main"}, {"workflow_runs": [1]}):
+            api = mock.Mock()
+            api.json.side_effect = lambda _path, answer=answer: answer
+            with self.subTest(answer=answer):
+                _printed, text = self.recorded(api)
+                self.assertIs(False, json.loads(text)["shadow"]["compared"])
+
+    def test_a_crash_after_the_key_leaves_a_key_that_says_so(self) -> None:
+        api = mock.Mock()
+        api.json.side_effect = RuntimeError("boom")
+        with self.assertRaises(RuntimeError):
+            self.recorded(api)
+        target = self.temp / "l9-sink-scan-key" / sink_reuse.KEY_FILE
+        shadow = json.loads(target.read_text(encoding="utf-8"))["shadow"]
+        self.assertEqual("the comparison did not finish", shadow["reason"])
+
+    def test_a_compared_night_is_recorded_with_what_it_read(self) -> None:
+        self.runs = [
+            {**self.run_, "created_at": datetime.now(timezone.utc).isoformat()}
+        ]
+        printed, text = self.recorded(self.api((self.RUN, 1, self.key())))
+        self.assertIn(f"codeql: 1 finding(s); agrees: run {self.RUN}", printed)
+        shadow = json.loads(text)["shadow"]
+        self.assertEqual((True, 1), (shadow["compared"], shadow["keys_read"]))
 
 
 if __name__ == "__main__":
