@@ -57,6 +57,15 @@ CHANNEL_SURFACES = [
 #: its permitted surfaces. CICV-M131 records the three release consumers that
 #: already bound both surfaces; MC-A390 adds l9-state's build-only image proof,
 #: which may reference container-release alone (no analyze-semgrep).
+ANALYSIS_SURFACES = [
+    ".github/actions/build-artifact-manifest",
+    ".github/actions/invoke-sdk",
+    ".github/actions/provision-sdk",
+    ".github/actions/resolve-governance",
+    ".github/actions/route-artifacts",
+    ".github/actions/validate-bundle",
+    ".github/workflows/publish-analysis.yml",
+]
 CHANNEL_CONSUMERS = {
     ("Quantum-L9/l9-cognitive-runtime", ".github/workflows/release-staging.yml"): (
         CHANNEL_SURFACES
@@ -87,6 +96,28 @@ CHANNEL_CONSUMERS = {
         "Quantum-L9/Cursor-Governance",
         ".github/workflows/l9-release.yml",
     ): CHANNEL_SURFACES,
+    # CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
+    # 2026-12-21: the three admitted analysis callers and the consumer-facing
+    # action pins, each with exactly the surfaces it pinned that day.
+    ("Quantum-L9/LLM-Router", ".github/workflows/l9-analysis.yml"): ANALYSIS_SURFACES,
+    ("Quantum-L9/l9-pr-repair", ".github/workflows/l9-analysis.yml"): (
+        ANALYSIS_SURFACES
+    ),
+    ("Quantum-L9/l9-dependency-template", ".github/workflows/l9-analysis.yml"): (
+        ANALYSIS_SURFACES
+    ),
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/sonar.yml"): [
+        ".github/actions/run-sonar"
+    ],
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/deep-plan.yml"): [
+        ".github/actions/checkout-external"
+    ],
+    ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/ci.yml"): [
+        ".github/actions/install-consumer-ci"
+    ],
+    ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/pr-pipeline.yml"): [
+        ".github/actions/install-consumer-ci"
+    ],
 }
 
 

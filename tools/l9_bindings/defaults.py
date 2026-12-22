@@ -24,6 +24,7 @@ malformed policy fails closed: no consumer is converged on a guess.
 from __future__ import annotations
 
 import pathlib
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -45,6 +46,7 @@ _TOP_KEYS = {
     "contracts",
     "workflow_refs",
     "delivery",
+    "exceptions",
 }
 #: The binding classes that write a consumer file, each delivered one way
 #: (``delivery``). ``deployed`` dispatches a deployment and writes nothing.
@@ -152,6 +154,65 @@ def delivery(path: pathlib.Path = POLICY) -> dict[str, str]:
                 f"{path}.delivery.{klass} is {mode!r}; one of {list(DELIVERY_MODES)}"
             )
     return {str(klass): str(mode) for klass, mode in raw.items()}
+
+
+#: The kinds of census exception (``exceptions``): a reference Core declines to
+#: manage (``unadmitted``) or deliberately holds where it is (``frozen``).
+EXCEPTION_KINDS = ("unadmitted", "frozen")
+_EXCEPTION_KEYS = {"repository", "file", "kind", "reason", "decided"}
+_EXCEPTION_REQUIRED = {"repository", "kind", "reason", "decided"}
+_DECIDED = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+@dataclass(frozen=True)
+class Exception_:
+    """One reference set the census reports as explained but unmanaged.
+
+    ``file`` absent covers every workflow of the repository. Every entry names
+    why and when it was decided, so an exception is never an unexplained pin.
+    """
+
+    repository: str
+    kind: str
+    reason: str
+    decided: str
+    file: str | None = None
+
+    def covers(self, repository: str, file: str) -> bool:
+        return self.repository.lower() == repository.lower() and (
+            self.file is None or self.file == file
+        )
+
+
+def exceptions(path: pathlib.Path = POLICY) -> tuple[Exception_, ...]:
+    """The policy's ``exceptions`` list; raises ``DefaultsInvalid`` if malformed."""
+    try:
+        document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        raise DefaultsInvalid(f"{path} is not readable YAML: {error}") from error
+    raw = document.get("exceptions", []) if isinstance(document, dict) else None
+    if not isinstance(raw, list):
+        raise DefaultsInvalid(f"{path}.exceptions must be a list")
+    found: list[Exception_] = []
+    for position, entry in enumerate(raw):
+        where = f"{path}.exceptions[{position}]"
+        if not isinstance(entry, dict):
+            raise DefaultsInvalid(f"{where} must be a mapping")
+        keys = set(entry)
+        if keys - _EXCEPTION_KEYS or _EXCEPTION_REQUIRED - keys:
+            raise DefaultsInvalid(
+                f"{where} must name {sorted(_EXCEPTION_REQUIRED)} and may name file"
+            )
+        if not all(isinstance(entry[key], str) and entry[key] for key in keys):
+            raise DefaultsInvalid(f"{where}: every value must be a non-empty string")
+        if entry["kind"] not in EXCEPTION_KINDS:
+            raise DefaultsInvalid(
+                f"{where}.kind must be one of {list(EXCEPTION_KINDS)}"
+            )
+        if not _DECIDED.match(entry["decided"]):
+            raise DefaultsInvalid(f"{where}.decided must be a YYYY-MM-DD date")
+        found.append(Exception_(**{key: entry[key] for key in keys}))
+    return tuple(found)
 
 
 def _contracts(raw: object, path: pathlib.Path) -> tuple[dict[str, Any], ...]:
