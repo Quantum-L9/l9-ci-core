@@ -6,6 +6,7 @@ mock that records the PATCH. Nothing reaches GitHub.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
@@ -179,3 +180,40 @@ class CensusReadTests(unittest.TestCase):
         )
         self.assertEqual("l9.binding-census/v1", converge._read_census(path)["schema"])
         self.assertIsNone(converge._read_census(folder / "absent.json"))
+
+
+class ConfinedPathTests(unittest.TestCase):
+    """CLI-named files stay under the working or temp directories (Sonar S8707)."""
+
+    def test_a_temp_path_is_accepted(self) -> None:
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.assertEqual(
+            pathlib.Path(os.path.realpath(folder / "x.json")),
+            converge._confined(folder / "x.json"),
+        )
+
+    def test_an_escaping_path_is_refused(self) -> None:
+        for path in ("/etc/passwd", "../../../../etc/shadow"):
+            with self.subTest(path=path):
+                with self.assertRaises(converge.PathRefused):
+                    converge._confined(pathlib.Path(path))
+
+    def test_a_refused_census_is_no_census(self) -> None:
+        self.assertIsNone(converge._read_census(pathlib.Path("/etc/passwd")))
+
+    def test_the_report_stage_refuses_an_escaping_out(self) -> None:
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        code = converge.main(
+            [
+                "--token",
+                "t",
+                "report",
+                "--verdicts",
+                str(folder),
+                "--out",
+                "/etc/l9-report.json",
+            ]
+        )
+        self.assertEqual(2, code)

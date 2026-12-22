@@ -2973,15 +2973,41 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+class PathRefused(writer.ApplyError):
+    """A CLI-named file lies outside the directories the engine may use."""
+
+
+def _confined(path: pathlib.Path) -> pathlib.Path:
+    """``path`` resolved, refused unless it lies under an allowed directory.
+
+    The engine's file options (``--census``, ``--report``, ``--out``,
+    ``--verdicts``) name files the workflow writes under ``$RUNNER_TEMP``. A
+    path must resolve inside the working directory, the system temp directory
+    or the runner's temp directory; anything that escapes them is refused,
+    never read or written (the rule of ``tools/l9_release/runner.py``
+    ``_confined``).
+    """
+    resolved = pathlib.Path(os.path.realpath(path))
+    roots = [pathlib.Path.cwd(), pathlib.Path(tempfile.gettempdir())]
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if runner_temp:
+        roots.append(pathlib.Path(runner_temp))
+    for root in roots:
+        base = pathlib.Path(os.path.realpath(root))
+        if resolved == base or resolved.is_relative_to(base):
+            return resolved
+    raise PathRefused(f"{path} is outside the working and temp directories")
+
+
 def _read_census(path: pathlib.Path | None) -> dict[str, Any] | None:
-    """The census document at ``path``; None when absent or unreadable."""
+    """The census document at ``path``; None when absent, unreadable or refused."""
     if path is None:
         return None
     from . import census
 
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        document = json.loads(_confined(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, PathRefused):
         return None
     # A failed census leaves a marker with another schema: no census.
     if not isinstance(document, dict) or document.get("schema") != census.SCHEMA:
@@ -3020,9 +3046,12 @@ def _census_main(arguments: argparse.Namespace, token: str) -> int:
         print(f"bindings: census: {error}", file=sys.stderr)
         return 2
     if arguments.out is not None:
-        arguments.out.write_text(
-            json.dumps(document, indent=2) + "\n", encoding="utf-8"
-        )
+        try:
+            out = _confined(arguments.out)
+        except PathRefused as error:
+            print(f"bindings: census: {error}", file=sys.stderr)
+            return 2
+        out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if arguments.json:
         print(json.dumps(document, indent=2))
     else:
@@ -3050,13 +3079,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             except writer.ApplyError:
                 return 599, {}
 
-        document = report.build(
-            _read_census(arguments.census), arguments.verdicts, token, read
-        )
-        if arguments.out is not None:
-            arguments.out.write_text(
-                json.dumps(document, indent=2) + "\n", encoding="utf-8"
-            )
+        try:
+            verdicts = _confined(arguments.verdicts)
+            out = _confined(arguments.out) if arguments.out is not None else None
+        except PathRefused as error:
+            print(f"bindings: report: {error}", file=sys.stderr)
+            return 2
+        document = report.build(_read_census(arguments.census), verdicts, token, read)
+        if out is not None:
+            out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         for line in report.lines(document):
             print(line)
         return 1 if report.failed(document) else 0
@@ -3164,6 +3195,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     report_path = getattr(arguments, "report", None)
     if report_path is not None:
+        # Confined before writing (the leg names a file under $RUNNER_TEMP).
+        try:
+            report_path = _confined(report_path)
+        except PathRefused as error:
+            print(f"bindings: --report: {error}", file=sys.stderr)
+            return 2
         # The leg's evidence for the run's convergence report (report.py):
         # what the table below prints, as data, whatever the exit code.
         report_path.write_text(
