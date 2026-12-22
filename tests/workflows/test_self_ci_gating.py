@@ -24,6 +24,7 @@ Full discovery runs only from ``nightly-deep.yml`` via ``make test-deep``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -227,33 +228,28 @@ class UnitTestsJobTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("make"), "GNU make is not installed")
     def test_both_lanes_fail_closed_and_run_exactly_their_modules(self) -> None:
         lanes = parse(MODULES_MK.read_text(encoding="utf-8"))
+        # The job that runs this test sets REPO_TEST_RUNNER: judge the default.
+        outer = ("REPO_TEST_RUNNER", "MAKEFLAGS", "MAKELEVEL", "MFLAGS")
+        env = {key: value for key, value in os.environ.items() if key not in outer}
+
+        def make(*arguments: str) -> "subprocess.CompletedProcess[str]":
+            command = ["make", "--no-print-directory", "PYTHON=python3", *arguments]
+            return subprocess.run(
+                command, cwd=ROOT, env=env, capture_output=True, text=True
+            )
+
         for target, lane in (("test", REPO), ("test-unit", UNIT)):
             with self.subTest(target=target):
-                planned = subprocess.run(
-                    ["make", "--no-print-directory", "-n", target, "PYTHON=python3"],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout.splitlines()
+                planned = make("-n", target)
+                self.assertEqual(0, planned.returncode, planned.stderr)
                 self.assertEqual(
                     "python3 -m unittest --verbose " + " ".join(lanes[lane]),
-                    planned[-1],
+                    planned.stdout.splitlines()[-1],
                 )
-                empty = subprocess.run(
-                    ["make", "--no-print-directory", target, f"{lane}="],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                )
+                empty = make(target, f"{lane}=")
                 self.assertNotEqual(0, empty.returncode)
                 self.assertIn("collection is zero", empty.stderr)
-                missing = subprocess.run(
-                    ["make", "--no-print-directory", target, f"{lane}=tests/none.py"],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                )
+                missing = make(target, f"{lane}=tests/none.py")
                 self.assertNotEqual(0, missing.returncode)
                 self.assertIn("missing tests/none.py", missing.stderr)
 
