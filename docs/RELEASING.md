@@ -189,9 +189,10 @@ version already tagged elsewhere is a no-op (§2).
 It runs `build --phases run`: the phases execute in a clean clone of the exact
 commit before anything is built.
 
-**A red nightly leg blocks that repository's releases** (founder decision
-2026-12-22; it does not gate merges, which stay report-only). A release needs
-test proof for its exact commit, and only two things are proof:
+**A red nightly leg is never test proof** (founder decision 2026-12-22: a red
+leg blocks that repository's releases, while merges stay report-only). As
+enforced here, a release needs test proof for its exact commit, and only two
+things are proof:
 
 - a qualifying nightly receipt, as the next paragraphs define it; or
 - the release's own passing `test` phase, which the build runs whenever no
@@ -200,8 +201,14 @@ test proof for its exact commit, and only two things are proof:
 A leg that failed, was cancelled, or is incomplete with any undeclared missing
 test is never proof. If the tests then fail in the release's own run too, the
 build stops and nothing is tagged. `publish` reads the build record and refuses
-a build that carries neither proof. A release whose own full run passes at the
-exact commit is released, even when an earlier nightly leg was red.
+a build that carries neither proof.
+
+The two proofs are not equally strong. A receipt is measured for completeness:
+every expected test ran or is declared. The release's own run is judged by the
+exit code of `make test` alone, and nothing compares the tests that ran with the
+expected ones. So **a leg that is red only because undeclared tests are missing
+does not block a release whose own `make test` exits 0**, and neither does a red
+leg at an earlier commit. Such a leg only costs the release its reuse.
 
 **The test phase may be proven by main's own CI.** Core's nightly full suite
 does evaluate default-branch commits. Before the build, the runner's

@@ -630,36 +630,52 @@ class RedNightlyBlocksReleaseTests(QualifyCase):
         self.engine("build", "--out", str(out), "--scratch", scratch, *options)
         return out
 
-    def red_receipts(self) -> dict[str, dict[str, Any]]:
-        verified = {"repository_verification": "pass"}
+    def red_records(self) -> dict[str, pathlib.Path]:
+        """What ``qualify`` records for a failed leg, and for one whose tests
+        passed but left one test missing under no declared exclusion."""
+
+        failed = self.receipt(
+            verdict={"result": "fail", "repository_verification": "fail"}
+        )
+        undeclared = json.dumps(
+            {"undeclared_missing": ["a/test_x.py::T::test_y"], "exclusions": []}
+        ).encode()
+        incomplete, extra = DeclaredShortfallTests.incomplete(
+            self, undeclared, missing=1
+        )
         return {
-            "fail": self.receipt(
-                verdict={"result": "fail", "repository_verification": "fail"}
-            ),
-            "undeclared incomplete": self.receipt(
-                verdict={"result": "incomplete", **verified}
+            "fail": self.record_of(self.archive(failed), "fail"),
+            "undeclared incomplete": self.record_of(
+                self.archive(incomplete, extra=extra), "undeclared"
             ),
         }
 
-    def record_of(self, receipt: dict[str, Any]) -> pathlib.Path:
-        record = self.qualify(self.api(self.archive(receipt)))
-        path = self.base / "qualified.json"
-        path.write_text(json.dumps(record), encoding="utf-8")
+    def record_of(self, archive: bytes, name: str = "qualified") -> pathlib.Path:
+        path = self.base / f"{name}.json"
+        path.write_text(json.dumps(self.qualify(self.api(archive))), encoding="utf-8")
         return path
 
     def nothing_released(self) -> None:
         self.assertEqual({}, gitops.remote_tags(self.fixture.work, "origin"))
         self.assertEqual({}, self.github.releases)
 
+    def test_each_red_leg_is_refused_for_its_own_reason(self) -> None:
+        reasons = {
+            "fail": "verdict is not pass",
+            "undeclared incomplete": "fall under no declared exclusion",
+        }
+        for label, path in self.red_records().items():
+            with self.subTest(receipt=label):
+                self.refused(json.loads(path.read_text()), reasons[label])
+
     def test_a_red_leg_is_no_proof_so_a_failing_test_phase_stops_the_release(
         self,
     ) -> None:
-        for label, receipt in self.red_receipts().items():
+        for label, path in self.red_records().items():
             with (
                 self.subTest(receipt=label),
                 mock.patch.dict(os.environ, {"FAIL_PHASE": "test"}),
             ):
-                path = self.record_of(receipt)
                 self.assertIs(False, json.loads(path.read_text())["qualified"])
                 options = ("--phases", "run", "--test-receipt", str(path))
                 with self.assertRaisesRegex(ReleaseRefused, "phase test failed"):
@@ -668,16 +684,23 @@ class RedNightlyBlocksReleaseTests(QualifyCase):
                 self.nothing_released()
 
     def test_a_red_leg_and_an_own_passing_test_phase_release(self) -> None:
-        path = self.record_of(self.red_receipts()["fail"])
-        out = self.build("--phases", "run", "--test-receipt", str(path))
-        ran = [line.split()[0] for line in self.log.read_text().splitlines()]
-        self.assertIn("test", ran)
-        self.assertEqual(0, self.engine("publish", "--dist", str(out)))
-        (release,) = self.github.releases.values()
-        self.assertIn("ran in a clean clone of this commit", release["body"])
+        # docs/RELEASING.md §4: the release's own `make test` is proof by its
+        # exit code. It is not measured for missing tests, so a leg that is red
+        # only for undeclared missing tests does not stop such a release.
+        for label, path in self.red_records().items():
+            with self.subTest(receipt=label):
+                self.log.unlink(missing_ok=True)
+                self.github = FakeGitHub()
+                options = ("--phases", "run", "--test-receipt", str(path))
+                out = self.build(*options, label=label)
+                ran = [line.split()[0] for line in self.log.read_text().splitlines()]
+                self.assertIn("test", ran)
+                self.assertEqual(0, self.engine("publish", "--dist", str(out)))
+                (release,) = self.github.releases.values()
+                self.assertIn("ran in a clean clone of this commit", release["body"])
 
     def test_a_qualifying_receipt_releases(self) -> None:
-        path = self.record_of(self.receipt())
+        path = self.record_of(self.archive())
         out = self.build("--phases", "run", "--test-receipt", str(path))
         self.assertEqual(0, self.engine("publish", "--dist", str(out)))
         (release,) = self.github.releases.values()
@@ -690,7 +713,7 @@ class RedNightlyBlocksReleaseTests(QualifyCase):
         self.nothing_released()
 
     def test_a_record_whose_proof_does_not_hold_is_never_published(self) -> None:
-        path = self.record_of(self.receipt())
+        path = self.record_of(self.archive())
         out = self.build("--phases", "run", "--test-receipt", str(path))
         written = out / build.BUILD_RECORD
         good = json.loads(written.read_text())
