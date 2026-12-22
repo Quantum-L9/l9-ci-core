@@ -3413,3 +3413,21 @@ Tests: `tests/bindings/test_census.py`, `tests/bindings/test_report.py`,
 `tests/bindings/test_core_self_tag.py`, `tests/bindings/test_direct_delivery.py`
 (`PullOnlyTests`), `tests/bindings/test_core_ref.py`,
 `tests/workflows/test_release_plane.py`.
+
+## 87. Core's check is required again on every repository (2026-12-22) — amends §85 — CI-SELECTIVE-REUSE-01 P2 L-K
+
+Founder decision, 2026-12-22: Core's check, as it runs today (scanners, CodeQL
+on changed lines, `make setup`, `make validate`, `make check`; no test phase),
+is required again on every repository.
+
+- **Correction to §85.** §85 says the check "stays the one required check". That
+  stopped being true on the live organization ruleset (21895545) later the same
+  day, 2026-12-21, when the operator removed the required workflow and the check.
+- **Record.** `Quantum-L9/.github` `rulesets/l9-canonical-ci-required.json`
+  carries the approved state. Until the operator applies it, the ruleset runs
+  the check on no consumer pull request. No agent edits the live ruleset.
+- **Not changed.** TEST-NIGHTLY: no test phase on a pull request, a merge group
+  or a push, and the nightly stays the test authority.
+
+Preflight per repository and the operator's steps:
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`.
