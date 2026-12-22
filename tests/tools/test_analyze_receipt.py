@@ -45,8 +45,14 @@ SESSION = "l9.analyze-pytest-session/v1"
 
 
 def git(root: Path, *args: str) -> str:
+    # Throwaway commits: never signed, whatever the developer's git signs, and no
+    # background maintenance that could still hold a lock while a test copies them.
+    settings = ("-c", "commit.gpgsign=false", "-c", "maintenance.auto=false")
     return subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+        ["git", *settings, "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 

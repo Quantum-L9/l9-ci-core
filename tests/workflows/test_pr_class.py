@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -46,8 +47,11 @@ SHORT = "steps.pr_class.outputs.codeql != 'short'"
 
 
 def _git(root: Path, *args: str, stdin: bytes | None = None) -> str:
+    # Throwaway commits: never signed, whatever the developer's git signs, and no
+    # background maintenance that could still hold a lock while a test copies them.
+    settings = ("-c", "commit.gpgsign=false", "-c", "maintenance.auto=false")
     completed = subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", *settings, "-C", str(root), *args],
         check=True,
         capture_output=True,
         input=stdin,
@@ -71,6 +75,13 @@ class Repo:
         self.write("README.md", "# Example\n")
         self.write("src/app.py", "print('app')\n")
         self.base = self.commit("base")
+
+    def copy(self, directory: Path) -> Repo:
+        """An independent repository at ``directory`` with this one's history."""
+        shutil.copytree(self.root, directory, dirs_exist_ok=True)
+        clone = object.__new__(Repo)
+        clone.root, clone.base = directory, self.base
+        return clone
 
     def write(self, path: str, text: str, mode: int | None = None) -> None:
         target = self.root / path
@@ -116,13 +127,28 @@ def write_config(
     return path
 
 
-class ClassifierCase(unittest.TestCase):
+class RepoCase(unittest.TestCase):
+    """The base repository, built once per class; every test changes its own copy."""
+
+    built: Repo
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.built = Repo(Path(directory.name))
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
-        (self.tmp / "repo").mkdir()
-        self.repo = Repo(self.tmp / "repo")
+        self.repo = self.built.copy(self.tmp / "repo")
+
+
+class ClassifierCase(RepoCase):
+    def setUp(self) -> None:
+        super().setUp()
         self.config = write_config(self.tmp)
 
     def classify(
@@ -250,7 +276,7 @@ class AbuseCaseTests(ClassifierCase):
         ):
             with self.subTest(referrer=path):
                 with tempfile.TemporaryDirectory() as directory:
-                    repo = Repo(Path(directory))
+                    repo = self.built.copy(Path(directory))
                     repo.write(path, text)
                     base = repo.commit("referrer")
                     repo.write("docs/check.md", "# not docs\n")
@@ -801,8 +827,7 @@ class KillSwitchTests(ClassifierCase):
         for repository, path, expected, would in cases:
             with self.subTest(repository=repository, path=path):
                 repo_dir = self.tmp / f"r-{abs(hash((repository, path)))}"
-                repo_dir.mkdir()
-                repo = Repo(repo_dir)
+                repo = self.built.copy(repo_dir)
                 repo.write(path, "# changed\n")
                 head = repo.commit(path)
                 result = pr_class.classify(
@@ -1159,15 +1184,11 @@ class EnforceLeanAcceptanceTests(unittest.TestCase):
                 self.assertNotIn("class:not_applicable", completed.stdout)
 
 
-class ClassStepExecutionTests(unittest.TestCase):
+class ClassStepExecutionTests(RepoCase):
     """The class step itself, run with a git that serves Core from this tree."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.tmp = Path(self._tmp.name)
-        (self.tmp / "repo").mkdir()
-        self.repo = Repo(self.tmp / "repo")
+        super().setUp()
         self.repo.write("docs/guide.md", "# Guide\n")
         self.head = self.repo.commit("docs")
         self.bin = self.tmp / "bin"
