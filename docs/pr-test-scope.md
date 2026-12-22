@@ -404,8 +404,7 @@ nightly full suite runs every test. The selection, the relaxed rule and the
 ## Amendment 2026-12-22: a changed workflow can select its readers (P2 L-C)
 
 `tools/pr_test_scope.py --follow-workflows`, off by default. A changed workflow
-then selects the tests that reach a Python module that may read it, instead of
-every test. Core's tests read workflows as data, so an edit to one is not an
+then selects the tests that reach a file that may read it, instead of every test. Core's tests read workflows as data, so an edit to one is not an
 unknowable change there.
 
 - **Who may use it:** Core's own test jobs only. No consumer's decision passes
@@ -414,14 +413,27 @@ unknowable change there.
 - **Still the whole suite:** `org-ci.yml` and `self-ci.yml`, which start Core's
   test jobs; any other forcing change beside the workflow; a workflow no test
   can read.
-- **A reader** names the file, its basename or its stem; or lists files and
-  names `.github` or `workflows`, or holds a matching glob; or names a data file
-  (`.json`, `.yaml`, `.yml`, `.toml`) that names the workflow. Users of a reader
-  count by import and by a literal that names it, such as a script a test runs.
+- **A reader** is any tracked file, of any type or size, whose text names the
+  workflow, names `.github` or `workflows` as a directory, holds a glob the
+  workflow matches, or lists the tracked tree (`git ls-files`). It need not list
+  files itself: another module, a script or `grep -r` may. A file that cannot be
+  read is a reader. A path to one other workflow, or to another directory of
+  `.github`, is not.
+- **A user of a reader** imports it or names it: a test that runs a shell or Node
+  script, a script that runs another script, a test that loads a data file. The
+  tests among the users are selected. A record or prose file (`.json`, `.yaml`,
+  `.md` and the like) that only names a reader runs nothing and is not a user.
+- **Known misses**, to weigh before any job passes the flag: a walk over the
+  whole tree that names no directory, no glob and no `ls-files` (`copytree(ROOT)`,
+  `grep -r x .`); a data file found by a glob and not by its name; a workflow
+  name put together from parts, with its directory named nowhere; a command
+  inside a YAML or JSON file that runs a script which reads the workflow.
 
 **Replay of the last 30 mainline commits** (to `749e823`): 21 full before, 15
 after. Of the 15, 11 change `org-ci.yml` or `self-ci.yml`, 3 more change
-`Repo.mk` and 1 adds a test fixture. The 6 that moved select 134 to 142 of about 212 files.
+`Repo.mk` and 1 adds a test fixture. The 6 that moved select 181 to 184 of about 212
+files; before readers were followed through scripts, data and helpers (F-740-1)
+they selected 134 to 142, and none of those tests is dropped.
 
 **Replay of real failures.** The last 300 failed self-ci pull-request runs give
 130 heads whose logs name failing test modules. 23 change a workflow without
@@ -430,7 +442,8 @@ touching `org-ci.yml` or `self-ci.yml`: 9 are full, 14 are scoped. In 11 of the
 base `d50e4fad`, where the unselected failing modules
 (`test_blocking_check_classification`, `test_org_nightly_dispatch`) already
 failed. The first version of this rule missed two real cases, tests that run a
-reader by its path; `_users_by_name` is the fix.
+reader by its path; following users by name (`workflow_users`) is the fix. This
+replay was not repeated for F-740-1, which only adds readers.
 
 **Not on.** Nothing in CI passes the flag yet. Next is a shadow record in
 self-ci's two test jobs: run everything, and count a failing module the

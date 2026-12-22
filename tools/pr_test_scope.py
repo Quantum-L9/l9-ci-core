@@ -49,7 +49,7 @@ the consumer excludes, is never selected, ignored or counted; the decision
 lists it under ``excluded``.
 
 ``--follow-workflows`` (off by default; Core's own test jobs only). A changed
-workflow selects the tests that reach a module that may read it
+workflow selects the tests that reach a file that may read it
 (:func:`workflow_readers`) instead of the whole suite. It is for a repository
 whose tests read workflow files as data and whose test jobs live in the
 :data:`WHOLE_SUITE_WORKFLOWS`, which keep selecting the whole suite. No
@@ -781,86 +781,207 @@ def docs_data_readers(
 _LISTS_FILES = re.compile(
     r"\b(?:glob|rglob|iglob|iterdir|listdir|scandir|walk|ls-files|ls-tree)\b"
 )
+_LISTS_TREE = re.compile(r"\bls-(?:files|tree)\b")
 _WORKFLOW_DIRECTORIES = frozenset({".github", "workflows"})
-#: Data files that can hand a workflow's name to the Python that reads them.
-_NAMING_SUFFIXES = frozenset({".json", ".yaml", ".yml", ".toml"})
+#: A path-shaped word. Its last part is the file it names.
+_PATH_WORD = re.compile(r"[\w./-]+")
+#: One part of a path, ``{a,b}`` and ``${x}`` included.
+_PATH_PART = re.compile(r"(?:\{[^{}\s\"'`/]*\}|[^\s\"'`/,(){}|])+")
+_CHOICE = re.compile(r"\{([^{}]*,[^{}]*)\}")
+_VARIABLE = re.compile(r"\$?\{[^{}]*\}")
+_BRACKETS = re.compile(r"\[[^\]]*\]?")
+#: Text that names the workflow directory, or ``.github`` itself, and not one
+#: other file below it. A name that stops short of ``.yml``, or holds a glob or
+#: a variable, is not one other file. ``Quantum-L9/.github`` is a repository.
+_ONE_WORKFLOW = r"/+[\w.-]+\.ya?ml(?![\w.*?\[{$%-])"
+_NAMES_WORKFLOW_DIRECTORY = re.compile(
+    r"(?<![\w.-])(?<!Quantum-L9/)\.github(?![\w-])"
+    r"(?!/+(?!workflows(?![\w.-])|\.)[\w.-]+(?![\w.*?\[{$%-]))"
+    rf"(?!/+workflows{_ONE_WORKFLOW})"
+    rf"|^/*workflows(?=/|$)(?!{_ONE_WORKFLOW})",
+    re.MULTILINE,
+)
+#: Records and prose: read as data, they run nothing they name.
+_RECORD_SUFFIXES = frozenset(
+    {".csv", ".json", ".log", ".md", ".toml", ".tsv", ".txt", ".yaml", ".yml"}
+)
 
 
-def _may_read_workflow(path: str, literals: Iterable[str], source: str) -> bool:
-    """True when a Python file with these literals can read the workflow.
+class _Mentions(NamedTuple):
+    """What one tracked file's text can lead to."""
 
-    It names the file (path, basename, or the stem as a whole literal), or it
-    lists files and names ``.github`` or ``workflows``, lists the tracked tree,
-    or holds a glob the file matches. Every doubt is a reader.
+    #: The last part of every path-shaped word.
+    names: frozenset[str]
+    #: The last part of every string literal in a Python file.
+    literals: frozenset[str]
+    globs: frozenset[str]
+    #: It can reach any workflow without naming one.
+    any_workflow: bool
+
+
+def _path_literals(tree: ast.AST) -> set[str]:
+    """The string literals, with ``a / "b" / "c"`` joined into ``b/c``.
+
+    ``ROOT / ".github" / "actions"`` names one other directory; its parts alone
+    would read as ``.github`` itself. An unknown part ends a join.
+    """
+
+    found: set[str] = set()
+    joined: set[int] = set()
+    for node in ast.walk(tree):
+        if id(node) in joined:
+            continue
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
+            continue
+        parts: list[ast.AST] = []
+        left: ast.AST = node
+        while isinstance(left, ast.BinOp) and isinstance(left.op, ast.Div):
+            joined.add(id(left))
+            parts.insert(0, left.right)
+            left = left.left
+        if isinstance(left, ast.Call) and len(left.args) == 1:
+            left = left.args[0]
+        run: list[str] = []
+        for part in [left, *parts]:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                joined.add(id(part))
+                run.append(part.value)
+            elif run:
+                found.add("/".join(run))
+                run = []
+        if run:
+            found.add("/".join(run))
+    return found
+
+
+def _globs_in(text: str) -> set[str]:
+    """Every glob in ``text``, its last part only: ``{a,b}`` as each choice, a
+    variable as ``*``. A pattern with no letter outside its brackets matches any
+    name, so it says nothing and is left out."""
+
+    globs = set()
+    for part in _PATH_PART.findall(text):
+        if not ("{" in part or _is_glob(part)):
+            continue
+        choice = _CHOICE.search(part)
+        options = choice[1].split(",") if choice else [""]
+        for option in options:
+            glob = part.replace(choice[0], option, 1) if choice else part
+            glob = _VARIABLE.sub("*", glob)
+            # ``[*.yml, x]`` is also a list, not only a character class.
+            globs |= {
+                form
+                for form in (glob, glob.strip("[]"))
+                if re.search(r"\w", _BRACKETS.sub("", form))
+            }
+    return globs
+
+
+def _mentions_of(text: str) -> _Mentions:
+    """``text`` is a file's own, or a Python file's literals one per line."""
+
+    text = text.replace("\\", "/")
+    return _Mentions(
+        names=frozenset(
+            word.rstrip("./").rsplit("/", 1)[-1] for word in _PATH_WORD.findall(text)
+        ),
+        literals=frozenset(),
+        globs=frozenset(_globs_in(text)),
+        any_workflow=_NAMES_WORKFLOW_DIRECTORY.search(text) is not None
+        or _LISTS_TREE.search(text) is not None,
+    )
+
+
+def _python_mentions(source: str) -> _Mentions:
+    literals = _path_literals(ast.parse(source))
+    found = _mentions_of("\n".join(literals))
+    last = frozenset(text.rsplit("/", 1)[-1] for text in literals)
+    found = found._replace(names=found.names | last, literals=last)
+    if not _LISTS_FILES.search(source):
+        return found
+    # It lists files, so any path under the directory, or a bare ``*``, will do.
+    parts = {part for text in literals for part in text.split("/")}
+    return found._replace(
+        globs=found.globs | {text for text in last if _is_glob(text)},
+        any_workflow=found.any_workflow or not _WORKFLOW_DIRECTORIES.isdisjoint(parts),
+    )
+
+
+def workflow_mentions(
+    workspace: Path, tracked: Sequence[str], graph: "Graph"
+) -> dict[str, _Mentions]:
+    """What every tracked file can lead to, whatever its type or size."""
+
+    mentions = {}
+    for path in tracked:
+        try:
+            text = (workspace / path).read_text("utf-8", errors="replace")
+        except OSError:
+            mentions[path] = _Mentions(frozenset(), frozenset(), frozenset(), True)
+            continue
+        if path in graph.literals:
+            mentions[path] = _python_mentions(text)
+        else:
+            # An escaped newline in a JSON string is not part of a name.
+            mentions[path] = _mentions_of(re.sub(r"\\[nrt]", " ", text))
+    return mentions
+
+
+def workflow_readers(path: str, mentions: dict[str, _Mentions]) -> set[str]:
+    """The tracked files, of any type, that can lead to the workflow at ``path``.
+
+    A file does when it names the workflow (its basename, or its stem as a
+    whole literal), names ``.github`` or ``workflows`` as a directory, holds a
+    glob the workflow matches, or lists the tracked tree. Every doubt is a
+    reader.
     """
 
     name = PurePosixPath(path).name
     stem = PurePosixPath(path).stem
-    lists = _LISTS_FILES.search(source) is not None
-    for literal in literals:
-        text = literal.replace("\\", "/").strip()
-        if len(text) > 4096:
-            continue
-        if text == stem or names_file(text, path):
-            return True
-        if lists and (
-            text in {TREE_LISTING, "ls-tree"}
-            or not _WORKFLOW_DIRECTORIES.isdisjoint(text.split("/"))
-            or (_is_glob(text) and fnmatch.fnmatchcase(name, text.rsplit("/", 1)[-1]))
-        ):
-            return True
-    return False
+    return {
+        source
+        for source, found in mentions.items()
+        if source != path
+        and (
+            found.any_workflow
+            or name in found.names
+            or stem in found.literals
+            or any(fnmatch.fnmatchcase(name, glob) for glob in found.globs)
+        )
+    }
 
 
-def workflow_readers(
-    workspace: Path, path: str, tracked: Sequence[str], graph: "Graph"
-) -> list[str]:
-    """The Python files that may read the workflow at ``path``.
+def workflow_users(
+    path: str, mentions: dict[str, _Mentions], graph: "Graph"
+) -> set[str]:
+    """The readers of ``path`` and every file that uses one, by import or name.
 
-    Also the readers of any data file that names it, one step away: a test that
-    loops over ``tool-ownership.json`` opens the workflows that file lists and
-    names none of them.
+    A test can run a reader as a script, load it from its path or parse it as
+    data; the import graph does not show that, a name does. A record or prose
+    that only names a reader runs nothing, so it is not itself a user.
     """
 
-    named_in = []
-    needle = PurePosixPath(path).name
-    for other in tracked:
-        if other == path or PurePosixPath(other).suffix not in _NAMING_SUFFIXES:
-            continue
-        try:
-            if needle in (workspace / other).read_text("utf-8", errors="replace"):
-                named_in.append(other)
-        except OSError:
-            continue
-    readers = set()
-    for source, literals in graph.literals.items():
-        text = (workspace / source).read_text("utf-8", errors="replace")
-        if _may_read_workflow(path, literals, text) or any(
-            names_file(literal, other) for literal in literals for other in named_in
-        ):
-            readers.add(source)
-    return sorted(readers)
-
-
-def _users_by_name(graph: "Graph", readers: Iterable[str]) -> set[str]:
-    """``readers`` and every Python file that uses one, by import or by name.
-
-    A test can run a reader as a script or load it from its path; the import
-    graph does not show that, a literal naming the file does.
-    """
-
-    users = set(readers)
+    users = workflow_readers(path, mentions)
     while True:
-        reached = {path for path in graph.affected(users) if path in graph.literals}
-        names = {PurePosixPath(path).name for path in reached} - {"__init__.py"}
+        reached = users | graph.affected(users & graph.literals.keys())
+        names = {PurePosixPath(user).name for user in reached} - {"__init__.py"}
+        # ``python3 -m tools.scan``
+        names |= {
+            user.removesuffix(".py").replace("/", ".")
+            for user in reached
+            if user.endswith(".py") and "/" in user
+        }
         reached |= {
             source
-            for source, literals in graph.literals.items()
-            if any(literal.rsplit("/", 1)[-1] in names for literal in literals)
+            for source, found in mentions.items()
+            if PurePosixPath(source).suffix not in _RECORD_SUFFIXES
+            and not names.isdisjoint(found.names)
         }
-        if reached <= users:
+        if reached == users:
             return users
-        users |= reached
+        users = reached
 
 
 # --- executable scope (CCVC F-006) ---------------------------------------------
@@ -1513,9 +1634,9 @@ def _select(
         path for path in python_files if PurePosixPath(path).name == "conftest.py"
     }
     selected = _reached_tests(graph, changed_python, tests, conftests)
+    mentions = workflow_mentions(workspace, tracked, graph) if followed else {}
     for path in followed:
-        readers = workflow_readers(workspace, path, tracked, graph)
-        users = _users_by_name(graph, readers)
+        users = workflow_users(path, mentions, graph)
         hits = _reached_tests(graph, users, tests, conftests)
         if not hits:
             raise ScopeError(f"no test reaches a reader of {path}")
