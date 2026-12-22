@@ -1,0 +1,19 @@
+name: Run Python lint
+description: >
+  Ruff check and format check on the Python a pull request or merge group
+  changes, in the checkout at the workspace root (docs/python-lint-check.md).
+  Uses the repository's own Ruff pin and configuration, else Core's; installs
+  Ruff only at a recorded sha256; needs no .l9/repo-workflow.json. Whatever
+  keeps it from judging the change is a failure.
+runs:
+  using: composite
+  steps:
+    - name: Judge the changed Python
+      shell: bash
+      env:
+        L9_LINT_EVENT: ${{ github.event_name }}
+        L9_LINT_REVISION: ${{ github.sha }}
+        L9_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        L9_LINT_HEAD: ${{ github.event.pull_request.head.sha }}
+        L9_LINT_TOKEN: ${{ github.token }}
+      run: python3 -I "${GITHUB_ACTION_PATH}/python_lint.py"

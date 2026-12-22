@@ -13,3 +13,9 @@ paths:
       # The same job-context property, for the same reason: WP1 binds the
       # caller-supplied core-ref to it. Only this message, only this file.
       - 'property "workflow_sha" is not defined in object type'
+  .github/workflows/org-python-lint.yml:
+    ignore:
+      # `$/<path>` is GitHub's documented self repository reference (workflow
+      # syntax reference, jobs.<job_id>.steps[*].uses; AGENTS.md §58);
+      # actionlint 1.7.12 does not know it. Only this action, only this file.
+      - 'specifying action "\$/\.github/actions/run-python-lint" in invalid format'
