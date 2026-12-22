@@ -106,7 +106,7 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
       - id: sdk
         name: Provision immutable SDK
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -114,7 +114,7 @@ jobs:
           # AGENTS.md §27: private l9-ci-sdk; read-only org token, header-only.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
       - name: Normalize provider report
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: semgrep-normalize
@@ -130,7 +130,7 @@ jobs:
           dirty: ${{ inputs.dirty }}
           revision: ${{ github.sha }}
       - name: Validate canonical bundle
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: ${{ steps.names.outputs.bundle }}
@@ -174,7 +174,7 @@ jobs:
           L9_BUNDLE: ${{ steps.names.outputs.bundle }}
           L9_STRICT: ${{ inputs.strict }}
       - name: Project agent-review payload
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-agent-payload
@@ -183,7 +183,7 @@ jobs:
           strict: ${{ inputs.strict }}
       - id: route
         name: Route artifacts
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           provider: semgrep
           matrix-id: ${{ inputs.matrix-id }}
@@ -192,7 +192,7 @@ jobs:
           agent-payload: ${{ steps.names.outputs.payload }}
           destination-root: artifacts
       - name: Revalidate routed canonical bundle
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: ${{ steps.route.outputs.bundle }}
@@ -206,7 +206,7 @@ jobs:
           cp "${L9_WORK}/gate-result.json" \
             "artifacts/l9/${MATRIX_ID}/gate-result.json"
       - name: Build artifact manifest
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           provider: semgrep
           matrix-id: ${{ inputs.matrix-id }}
@@ -233,7 +233,7 @@ jobs:
           include-hidden-files: true
       - id: handoff
         name: Create artifact handoff descriptor
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@f0a4e02d65de5fb43cd3fd1dc8decde8f49f6291
+        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@e0d4c9b34063327334e8fb31205a1f42170f59b6
         with:
           artifact-id: ${{ steps.upload.outputs.artifact-id }}
           artifact-name: ${{ steps.names.outputs.artifact-name }}
