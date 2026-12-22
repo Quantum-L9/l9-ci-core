@@ -3288,7 +3288,12 @@ from the very `org-ci.yml` pins it would move, so it could never drift.
   disagrees with `org-ci.yml`. Runtime is every path except `docs/**`,
   `tests/**`, `*.md` and workflows no Core pin references, because a pinned
   action reads Core files outside its directory (`tools/`, `.l9/`,
-  `requirements-ci.txt`). Masking makes the advance commit itself a no-op: a
+  `requirements-ci.txt`). An unreferenced workflow that declares (or declared)
+  `on: workflow_call` is runtime too: a consumer calls it at the qualified
+  revision through its core-ref binding (`release-runner.yml`; #724 never
+  reached the release because it moved nothing). The self-generated
+  `nightly-sink.yml` and `promotion-canary.yml` stay excluded, since the
+  advance itself re-renders them. Masking makes the advance commit itself a no-op: a
   merged advance never triggers another one.
 - **Advance.** One commit: every hand-written self-pin moves to the candidate
   with `tools/advance_core_action_pins.py` `rewrite`, and `nightly-sink.yml`
