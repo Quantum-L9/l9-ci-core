@@ -39,6 +39,7 @@ import importlib.util
 import pathlib
 import re
 import subprocess
+import tempfile
 import sys
 import zipfile
 from collections.abc import Callable, Mapping
@@ -122,16 +123,78 @@ def accepts(
     """Raise unless the receipt's verdict proves the test phase.
 
     The one acceptance rule, kept in one place: a valid receipt naming
-    ``expected`` whose verdict is ``pass`` with repository verification
-    ``pass``, and whose raw report files match their digests
-    (``receipt_reuse.check_pass``). ``incomplete``, ``fail``, ``cancelled``,
-    ``unknown``, ``not_applicable`` and a skipped verification are refused.
+    ``expected`` whose raw report files match their digests and whose
+    repository verification ran to ``pass``, with either
+
+    * verdict ``pass`` (``receipt_reuse.check_pass``), or
+    * verdict ``incomplete`` whose whole shortfall is declared: every
+      obligation but ``collection_complete`` satisfied, the measured phase ran
+      every collected test, and every missing test falls under a declared
+      exclusion in the bound expected-tests record. This is exactly what
+      ``analyze_receipt.enforce`` lets stand green in the nightly
+      (``_declared_shortfall``), so the release reuses no less than the
+      nightly accepted (L-2, CTO directive).
+
+    ``fail``, ``cancelled``, ``unknown``, ``not_applicable``, a skipped
+    verification and an undeclared shortfall are refused.
     """
 
     try:
         reuse.check_pass(receipt, expected, archive, validate)
+        return
+    except reuse.ReuseRefused as error:
+        verdict = receipt.get("verdict")
+        if not isinstance(verdict, dict) or verdict.get("result") != "incomplete":
+            raise Refused(str(error)) from error
+    _accept_declared_shortfall(reuse, receipt, expected, archive, validate)
+
+
+def analyze_module(core_tools: pathlib.Path = _CORE_TOOLS) -> ModuleType:
+    """Core's ``tools/analyze_receipt.py`` at this engine's own revision."""
+
+    return _load("l9_release_analyze_receipt", core_tools / "analyze_receipt.py")
+
+
+def _accept_declared_shortfall(
+    reuse: ModuleType,
+    receipt: Mapping[str, Any],
+    expected: Mapping[str, Any],
+    archive: zipfile.ZipFile,
+    validate: Callable[[Any], list[str]],
+) -> None:
+    """Raise unless an ``incomplete`` receipt's shortfall is wholly declared."""
+
+    problems = validate(receipt)
+    if problems:
+        raise Refused("the receipt is invalid: " + "; ".join(problems[:3]))
+    for field, value in expected.items():
+        if receipt.get(field) != value:
+            raise Refused(f"receipt {field} {receipt.get(field)!r} is not {value!r}")
+    verdict = receipt["verdict"]
+    if verdict.get("repository_verification") != "pass":
+        raise Refused("the source run did not run repository verification to pass")
+    if verdict.get("verification_outcome") == "skipped":
+        raise Refused("the source run skipped verification")
+    try:
+        reuse._check_raw_report(receipt.get("raw_report"), archive)
     except reuse.ReuseRefused as error:
         raise Refused(str(error)) from error
+    analyze = analyze_module()
+    with tempfile.TemporaryDirectory(prefix="l9-release-receipt-") as raw:
+        directory = pathlib.Path(raw)
+        try:
+            data = archive.read(analyze.EXPECTED_FILE)
+        except KeyError:
+            raise Refused(
+                f"the incomplete receipt's archive holds no {analyze.EXPECTED_FILE}"
+            ) from None
+        (directory / analyze.EXPECTED_FILE).write_bytes(data)
+        try:
+            shortfall = analyze._declared_shortfall(dict(receipt), directory)
+        except (KeyError, TypeError, ValueError) as error:
+            raise Refused(f"the incomplete receipt is malformed: {error!r}") from error
+    if shortfall:
+        raise Refused("receipt incomplete: " + "; ".join(shortfall[:3]))
 
 
 def _timestamp(value: Any) -> datetime.datetime | None:
