@@ -84,6 +84,7 @@ UNIT_TEST_MODULES = (
     "tests/bindings/test_converge_git.py",
     "tests/bindings/test_census.py",
     "tests/bindings/test_core_self_tag.py",
+    "tests/bindings/test_report.py",
     "tests/bindings/test_core_ref.py",
     "tests/bindings/test_core_self.py",
     "tests/bindings/test_contract_defaults.py",

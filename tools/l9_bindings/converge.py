@@ -2903,6 +2903,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--json", action="store_true")
     run.add_argument(
+        "--report",
+        type=pathlib.Path,
+        default=None,
+        help="also write this leg's verdicts as JSON here, for the run's report",
+    )
+    run.add_argument(
         "--census",
         type=pathlib.Path,
         default=None,
@@ -2948,6 +2954,13 @@ def _parser() -> argparse.ArgumentParser:
     counted.add_argument("--org", required=True)
     counted.add_argument("--out", type=pathlib.Path, help="also write the JSON here")
     counted.add_argument("--json", action="store_true")
+    reporting = stages.add_parser(
+        "report",
+        help="merge the census and every leg's verdicts (l9.binding-convergence/v1)",
+    )
+    reporting.add_argument("--census", type=pathlib.Path, default=None)
+    reporting.add_argument("--verdicts", type=pathlib.Path, required=True)
+    reporting.add_argument("--out", type=pathlib.Path, default=None)
     stages.add_parser("validate", help="parse and validate the declared bindings")
     stages.add_parser(
         "producers",
@@ -2964,11 +2977,16 @@ def _read_census(path: pathlib.Path | None) -> dict[str, Any] | None:
     """The census document at ``path``; None when absent or unreadable."""
     if path is None:
         return None
+    from . import census
+
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return document if isinstance(document, dict) else None
+    # A failed census leaves a marker with another schema: no census.
+    if not isinstance(document, dict) or document.get("schema") != census.SCHEMA:
+        return None
+    return document
 
 
 def _qualified_here() -> str:
@@ -3021,6 +3039,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if arguments.stage == "census":
         return _census_main(arguments, token)
+    if arguments.stage == "report":
+        from . import report
+
+        def read(url: str, read_token: str) -> tuple[int, Any]:
+            # A failed read degrades the report (an unknown age, an unreadable
+            # count) and never fails it: the report only fails on its gate.
+            try:
+                return _optional(url, read_token)
+            except writer.ApplyError:
+                return 599, {}
+
+        document = report.build(
+            _read_census(arguments.census), arguments.verdicts, token, read
+        )
+        if arguments.out is not None:
+            arguments.out.write_text(
+                json.dumps(document, indent=2) + "\n", encoding="utf-8"
+            )
+        for line in report.lines(document):
+            print(line)
+        return 1 if report.failed(document) else 0
     if arguments.stage == "discover":
         if not token:
             print("bindings: discover needs a token", file=sys.stderr)
@@ -3122,6 +3161,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             # checkout (.l9/binding-defaults.yaml `delivery`).
             delivery=defaults.delivery(),
             tag_census=_read_census(arguments.census),
+        )
+    report_path = getattr(arguments, "report", None)
+    if report_path is not None:
+        # The leg's evidence for the run's convergence report (report.py):
+        # what the table below prints, as data, whatever the exit code.
+        report_path.write_text(
+            json.dumps(
+                {
+                    "consumer": bindings.consumer,
+                    "verdicts": [verdict.as_dict() for verdict in verdicts]
+                    + [entry.as_dict() for entry in bindings.rejected],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
         )
     if event is not None and not verdicts and not arguments.json:
         print(

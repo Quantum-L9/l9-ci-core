@@ -57,6 +57,7 @@ UNEXPLAINED = "unexplained"
 UNTRACKED = "untracked"
 CLASSES = (MANAGED, EXCEPTED, OBSOLETE, BROKEN, UNEXPLAINED, UNTRACKED)
 TAG = "v2"
+RELEASE_PLANE = core_ref.RELEASE_PLANE
 
 #: A ``uses:`` reference to any Quantum-L9 producer. The surface is captured
 #: loosely (anything up to ``@``), so a malformed reference is seen and
@@ -137,9 +138,13 @@ class Admissions:
     @classmethod
     def load(
         cls,
-        plane: pathlib.Path = core_ref.RELEASE_PLANE,
-        policy: pathlib.Path = defaults.POLICY,
+        plane: pathlib.Path | None = None,
+        policy: pathlib.Path | None = None,
     ) -> Admissions:
+        # The field `core_ref` shadows the module inside this class body, so
+        # the defaults are resolved here rather than in the signature.
+        plane = plane or RELEASE_PLANE
+        policy = policy or defaults.POLICY
         document: Any = yaml.safe_load(plane.read_text(encoding="utf-8"))
         entries = [
             *document["core_release"]["optional_integration_channel"]["consumers"],

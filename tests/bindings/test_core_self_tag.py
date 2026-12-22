@@ -163,3 +163,19 @@ class ContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CensusReadTests(unittest.TestCase):
+    def test_only_a_census_document_is_read(self) -> None:
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = folder / "c.json"
+        path.write_text(
+            '{"schema": "l9.binding-census/failed", "exit": 2}', encoding="utf-8"
+        )
+        self.assertIsNone(converge._read_census(path))
+        path.write_text(
+            '{"schema": "l9.binding-census/v1", "references": []}', encoding="utf-8"
+        )
+        self.assertEqual("l9.binding-census/v1", converge._read_census(path)["schema"])
+        self.assertIsNone(converge._read_census(folder / "absent.json"))
