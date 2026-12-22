@@ -60,9 +60,19 @@ REPOSITORY_KEYS = frozenset(
         "code_docs",
         "test_roots",
         "test_phase",
+        "test_exclusions",
+        "test_runner",
         "audit_intensity",
     }
 )
+#: The runner whose session lines measure a repository's suite; ``pytest``
+#: when undeclared. The others are file-grained (tools/expected_tests.py
+#: FILE_RUNNERS), and their ``test_roots`` name the runner's test files.
+TEST_RUNNERS = ("pytest", "node-test", "vitest")
+#: CI-RECEIPT-INTEGRITY: a test the repository deliberately leaves out of its
+#: suite is declared, with the reason, so the Analyze receipt can tell a
+#: declared exclusion from an undeclared shortfall (tools/analyze_receipt.py).
+TEST_EXCLUSION_KEYS = frozenset({"paths", "why"})
 #: A make phase name (a facade target), as run-repository-verification names
 #: its per-phase session files.
 PHASE_NAME = re.compile(r"[a-z][a-z0-9-]*")
@@ -295,6 +305,27 @@ def load_config(path: Path) -> dict[str, object]:
     return config
 
 
+def _test_declarations(name: str, entry: dict[str, object]) -> None:
+    """Validate the keys that say how a repository's suite is measured
+    (``test_phase``, ``test_exclusions``, ``test_runner``); each needs
+    ``test_roots``."""
+
+    declared = [
+        key for key in ("test_phase", "test_exclusions", "test_runner") if key in entry
+    ]
+    for key in declared:
+        if "test_roots" not in entry:
+            raise ClassError(f"{name}.{key} needs test_roots to measure")
+    if "test_phase" in entry:
+        phase = entry["test_phase"]
+        if not isinstance(phase, str) or not PHASE_NAME.fullmatch(phase):
+            raise ClassError(f"{name}.test_phase must be a make phase name")
+    if "test_exclusions" in entry:
+        parse_test_exclusions(name, entry["test_exclusions"])
+    if "test_runner" in entry and entry["test_runner"] not in TEST_RUNNERS:
+        raise ClassError(f"{name}.test_runner must be one of {list(TEST_RUNNERS)}")
+
+
 def _policy(name: str, entry: object) -> Policy:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", name):
         raise ClassError(f"repository key {name!r} is not owner/name")
@@ -308,12 +339,7 @@ def _policy(name: str, entry: object) -> Policy:
         raise ClassError(f"{name}: mode must be one of {list(MODES)}")
     if "audit_intensity" in entry:
         _audit_policy(name, entry["audit_intensity"])
-    if "test_phase" in entry:
-        phase = entry["test_phase"]
-        if not isinstance(phase, str) or not PHASE_NAME.fullmatch(phase):
-            raise ClassError(f"{name}.test_phase must be a make phase name")
-        if "test_roots" not in entry:
-            raise ClassError(f"{name}.test_phase needs test_roots to measure")
+    _test_declarations(name, entry)
     return Policy(
         mode=str(mode),
         docs_allowlist=_globs(
@@ -396,6 +422,32 @@ def _tier(value: object, name: str) -> str:
     if value not in TIERS:
         raise ClassError(f"{name} must be one of {list(TIERS)}")
     return str(value)
+
+
+def parse_test_exclusions(
+    name: str, value: object
+) -> tuple[tuple[tuple[str, ...], str], ...]:
+    """Validate a repository's ``test_exclusions``: each ``{"paths": [globs],
+    "why": reason}``, the tests under ``paths`` deliberately left out of the
+    suite and why. Returns ``((paths, why), ...)`` in declaration order."""
+
+    if not isinstance(value, list) or not value:
+        raise ClassError(f"{name}.test_exclusions must be a non-empty list")
+    parsed = []
+    for index, exclusion in enumerate(value):
+        label = f"{name}.test_exclusions[{index}]"
+        if not isinstance(exclusion, dict) or set(exclusion) != TEST_EXCLUSION_KEYS:
+            raise ClassError(
+                f"{label} must have exactly the keys {sorted(TEST_EXCLUSION_KEYS)}"
+            )
+        paths = _globs(exclusion["paths"], f"{label}.paths")
+        if not paths:
+            raise ClassError(f"{label}.paths must name at least one glob")
+        why = exclusion["why"]
+        if not isinstance(why, str) or not why.strip():
+            raise ClassError(f"{label}.why must be a non-empty string")
+        parsed.append((paths, why.strip()))
+    return tuple(parsed)
 
 
 def _audit_policy(name: str, value: object) -> AuditPolicy:

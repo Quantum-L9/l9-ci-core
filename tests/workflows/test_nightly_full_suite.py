@@ -381,7 +381,9 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual([enforce + 1, enforce + 2, enforce + 3], indices)
         confirm = self.steps[enforce + 4]
         self.assertEqual("Confirm the Analyze receipt artifact", confirm["name"])
-        self.assertEqual(len(self.steps), enforce + 5)
+        # CI-RECEIPT-INTEGRITY: the receipt, once published, is the leg's verdict.
+        self.assertEqual("Enforce the Analyze receipt", self.steps[enforce + 5]["name"])
+        self.assertEqual(len(self.steps), enforce + 6)
         for step in self.steps[enforce + 1 :]:
             with self.subTest(step=step.get("name")):
                 self.assertEqual("always()", step["if"])
@@ -862,3 +864,47 @@ class NightlySkipSafeStepTests(unittest.TestCase):
                 ),
                 matrix_id,
             )
+
+
+class ReceiptEnforcementWiringTests(unittest.TestCase):
+    """CI-RECEIPT-INTEGRITY: the leg's receipt is its verdict.
+
+    After the receipt is written and uploaded, every leg runs
+    ``analyze_receipt.py enforce`` from the Core checkout the writer used, on
+    the directory it wrote, whatever happened before (``always()``). Its
+    semantics are tests/tools/test_receipt_completeness.py
+    DeclaredExclusionTests.
+    """
+
+    def test_the_receipt_is_enforced_after_its_upload_on_every_leg(self) -> None:
+        steps = workflow()["jobs"]["suite"]["steps"]
+        names = [step.get("name") for step in steps]
+        enforce = names.index("Enforce the Analyze receipt")
+        self.assertGreater(enforce, names.index("Confirm the Analyze receipt artifact"))
+        self.assertGreater(enforce, _suite_index("receipt_upload"))
+        step = steps[enforce]
+        self.assertEqual("always()", step["if"])
+        self.assertIn(
+            'python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/analyze_receipt.py"',
+            step["run"],
+        )
+        self.assertIn('enforce "${RUNNER_TEMP}/l9-analyze-receipt"', step["run"])
+        writer = suite_step("Write the Analyze receipt")["run"]
+        self.assertIn('core="${RUNNER_TEMP}/l9-ci-core-receipt"', writer)
+        self.assertIn('out="${RUNNER_TEMP}/l9-analyze-receipt"', writer)
+
+    def test_no_contract_stays_a_declared_disposition(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            receipt = receipt_tool.fallback(
+                {"RECEIPT_REPOSITORY": "Quantum-L9/Consumer", "RECEIPT_JOB_STATUS": "success",
+                 "RECEIPT_VERIFY_STATUS": "not_applicable", "RECEIPT_VERIFY_OUTCOME": "success",
+                 "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"},
+                RuntimeError("no contract"),
+            )  # fmt: skip
+            (out / receipt_tool.RECEIPT_FILE).write_text(
+                json.dumps(receipt), encoding="utf-8"
+            )
+            accepted, lines = receipt_tool.enforce(out)
+        self.assertTrue(accepted, lines)
+        self.assertIn("no repository verification contract", lines[0])

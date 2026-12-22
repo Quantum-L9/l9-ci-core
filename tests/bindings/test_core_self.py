@@ -281,6 +281,71 @@ class DetectTests(Repository):
         )
 
 
+class ShallowCheckoutTests(Repository):
+    """binding-converge.yml checks the consumer out at depth 1 (actions/checkout's
+    default). Evaluated in such a checkout, core-self must reach the same
+    verdict as in a complete one: the pins' ancestry check must not read a
+    forward move as backward because HEAD's history is cut (CI-RECEIPT-INTEGRITY)."""
+
+    def shallow(self) -> pathlib.Path:
+        git(self.base, "--git-dir", str(self.origin), "config",
+            "uploadpack.allowReachableSHA1InWant", "true")  # fmt: skip
+        target = self.base / "shallow"
+        # A file:// URL: a plain path clone ignores --depth.
+        git(self.base, "clone", "--quiet", "--depth", "1",
+            f"file://{self.origin}", str(target))  # fmt: skip
+        self.assertEqual("true", git(target, "rev-parse", "--is-shallow-repository"))
+        return target
+
+    def test_the_advance_is_converged_in_a_depth_one_checkout(self) -> None:
+        verdict = converge.evaluate(self.binding, self.shallow(), None, consumer=CORE)
+        self.assertEqual(converge.CONVERGED, verdict.state, verdict.detail)
+        self.assertEqual(self.pinned, verdict.target)
+
+    def test_a_tools_change_drifts_in_a_depth_one_checkout(self) -> None:
+        self.write("tools/engine.py", "VALUE = 2\n")
+        head = self.commit("tools")
+        git(self.work, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        verdict = converge.evaluate(self.binding, self.shallow(), None, consumer=CORE)
+        self.assertEqual(converge.DRIFTED, verdict.state, verdict.detail)
+        self.assertEqual((self.pinned, head), (verdict.current, verdict.target))
+        self.assertIn("tools/engine.py", verdict.detail)
+
+    def test_a_checkout_that_stays_shallow_refuses_rather_than_guesses(self) -> None:
+        """When the history cannot be completed, ancestry is unknown: the
+        binding blocks with that reason, never "not an ancestor"."""
+
+        target = self.shallow()
+        real = core_ref._git
+
+        def no_unshallow(arguments, cwd=None):  # type: ignore[no-untyped-def]
+            if "--unshallow" in arguments:
+                return ""  # the fetch "succeeds" but brings nothing
+            return real(arguments, cwd)
+
+        with mock.patch.object(core_ref, "_git", side_effect=no_unshallow):
+            verdict = converge.evaluate(self.binding, target, None, consumer=CORE)
+        self.assertEqual(converge.BLOCKED, verdict.state, verdict.detail)
+        self.assertIn("still shallow", verdict.detail)
+        self.assertNotIn("not an ancestor", verdict.detail)
+
+    def test_an_unanswerable_ancestry_check_is_unknown_not_backward(self) -> None:
+        real = core_ref.remote._git
+
+        def broken_merge_base(arguments, *rest, **options):  # type: ignore[no-untyped-def]
+            if arguments[:2] == ["merge-base", "--is-ancestor"]:
+                return subprocess.CompletedProcess(
+                    arguments, 128, "", "fatal: bad object"
+                )
+            return real(arguments, *rest, **options)
+
+        with mock.patch.object(core_ref.remote, "_git", side_effect=broken_merge_base):
+            verdict = converge.evaluate(self.binding, self.work, None, consumer=CORE)
+        self.assertEqual(converge.BLOCKED, verdict.state, verdict.detail)
+        self.assertIn("is unknown", verdict.detail)
+        self.assertNotIn("not an ancestor", verdict.detail)
+
+
 class AdvanceTests(Repository):
     def drift(self) -> str:
         self.write("tools/engine.py", "VALUE = 2\n")

@@ -133,6 +133,7 @@ REPO_TEST_MODULES := \
 	tests/actions/test_f001_selection_catalog_omission.py \
 	tests/actions/test_repository_verification_receipt_report.py \
 	tests/actions/test_repository_verification_unittest_report.py \
+	tests/actions/test_repository_verification_node_test_report.py \
 	tests/tools/test_analyze_receipt.py \
 	tests/tools/test_receipt_completeness.py \
 	tests/workflows/test_analyze_receipt_workflow.py \

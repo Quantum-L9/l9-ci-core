@@ -1296,6 +1296,58 @@ def _report_plugin_path(workspace: Path | None) -> Iterator[None]:
                 path.unlink(missing_ok=True)
 
 
+# CI-RECEIPT-INTEGRITY: node:test reports through its own reporter, attached
+# through NODE_OPTIONS (Node accepts both reporter flags there), only for a
+# repository whose Core declaration says it runs node:test (``test_runner`` in
+# Core's .l9/pr-classes.json). Naming a reporter replaces Node's default one,
+# which depends on the Node version and the TTY, so the reporter itself passes
+# every event to the default the running Node would have used and writes its
+# output to stdout: the log is unchanged.
+NODE_TEST_REPORTER = REPORT_PLUGIN_DIR / "l9_analyze_node_test.mjs"
+NODE_OPTIONS_ENV = "NODE_OPTIONS"
+CORE_PR_CLASSES = Path(__file__).resolve().parents[3] / ".l9" / "pr-classes.json"
+
+
+def declared_test_runner(repository: str, classes: Path = CORE_PR_CLASSES) -> str:
+    """The repository's ``test_runner`` in this Core checkout's declaration;
+    ``pytest`` when undeclared or unreadable."""
+
+    try:
+        data = json.loads(classes.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "pytest"
+    entries = data.get("repositories") if isinstance(data, dict) else None
+    entry = entries.get(repository) if isinstance(entries, dict) else None
+    runner = entry.get("test_runner") if isinstance(entry, dict) else None
+    return runner if isinstance(runner, str) and runner else "pytest"
+
+
+def node_test_options(existing: str) -> str | None:
+    """``NODE_OPTIONS`` with the node:test report attached, or ``None`` when the
+    run already chooses its own reporters (adding ours would change them)."""
+
+    if "--test-reporter" in existing or not NODE_TEST_REPORTER.is_file():
+        return None
+    added = f"--test-reporter={NODE_TEST_REPORTER} --test-reporter-destination=stdout"
+    return f"{existing} {added}".strip()
+
+
+@contextlib.contextmanager
+def _node_test_environment() -> Iterator[None]:
+    repository = (
+        os.environ.get(EVENT_REPOSITORY_ENV, "").strip()
+        or os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
+    )
+    options = None
+    if repository and declared_test_runner(repository) == "node-test":
+        options = node_test_options(os.environ.get(NODE_OPTIONS_ENV, ""))
+    if options is None:
+        yield
+        return
+    with _phase_environment(NODE_OPTIONS_ENV, options):
+        yield
+
+
 @contextlib.contextmanager
 def _report_environment(phase: str, workspace: Path | None = None) -> Iterator[bool]:
     """The phase's environment with the report plugin, when a runner has one."""
@@ -1318,6 +1370,7 @@ def _report_environment(phase: str, workspace: Path | None = None) -> Iterator[b
             PLUGINS_ENV, ",".join(p for p in (plugins, REPORT_PLUGIN) if p)
         ),
         _report_plugin_path(workspace),
+        _node_test_environment(),
     ):
         yield True
 

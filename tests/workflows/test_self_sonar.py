@@ -124,7 +124,9 @@ class SonarCoverageTests(unittest.TestCase):
     def test_sonar_is_called_after_both_test_jobs_with_the_named_token(self) -> None:
         caller = job_named(self.self_ci, "SonarQube Cloud")
         self.assertEqual("./.github/workflows/self-sonar.yml", caller["uses"])
-        self.assertEqual(["validate", "repository-contract"], caller["needs"])
+        self.assertEqual(
+            ["validate", "repository-contract", "node-reporter"], caller["needs"]
+        )
         self.assertEqual(
             {"SONAR_TOKEN": "${{ secrets.SONAR_TOKEN }}"}, caller["secrets"]
         )

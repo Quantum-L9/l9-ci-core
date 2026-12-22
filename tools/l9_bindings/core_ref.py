@@ -569,6 +569,28 @@ def fetch_revision(workspace: pathlib.Path, revision: str) -> None:
     _git(["fetch", "--quiet", "--no-tags", "origin", revision], str(workspace))
 
 
+def complete_history(workspace: pathlib.Path) -> None:
+    """Give a shallow checkout its whole history (CI-RECEIPT-INTEGRITY).
+
+    binding-converge.yml checks the consumer out at depth 1. Fetching a pinned
+    revision brings that revision's ancestry, but HEAD's own parents stay cut
+    at the shallow boundary, so ``merge-base --is-ancestor pin HEAD`` answers
+    "no" for every pin below HEAD and a forward move reads as a backward one.
+    A complete checkout is left alone. A checkout that stays shallow after the
+    fetch refuses (fails closed): its ancestry answers would be unknowable, and
+    an unknown "no" must never read as "backward" or as "forward".
+    """
+    shallow = _git(["rev-parse", "--is-shallow-repository"], str(workspace)).strip()
+    if shallow == "true":
+        _git(["fetch", "--quiet", "--no-tags", "--unshallow", "origin"], str(workspace))
+        still = _git(["rev-parse", "--is-shallow-repository"], str(workspace)).strip()
+        if still != "false":
+            raise CoreRefError(
+                "the Core checkout is still shallow after fetching its whole "
+                "history; core-self ancestry is unknown"
+            )
+
+
 def self_candidate(workspace: pathlib.Path) -> Candidate:
     """Compare Core's self-pins with the Core commit checked out in ``workspace``.
 
@@ -607,6 +629,7 @@ def self_candidate(workspace: pathlib.Path) -> Candidate:
             pinned.add(reference)
             if reference != current and file not in stale:
                 stale.append(file)
+    complete_history(workspace)
     for revision in sorted(pinned):
         fetch_revision(workspace, revision)
         forward = remote._git(
@@ -614,6 +637,15 @@ def self_candidate(workspace: pathlib.Path) -> Candidate:
             None,
             cwd=str(workspace),
         )
+        if forward.returncode not in (0, 1):
+            # 1 is git's "not an ancestor"; anything else (a missing object, a
+            # corrupt history) is an unknown answer, never a backward move.
+            raise CoreRefError(
+                f"ancestry of Core pin {revision[:12]} against the checked-out "
+                f"main {candidate[:12]} is unknown: git merge-base exited "
+                f"{forward.returncode}: "
+                f"{(forward.stderr or forward.stdout or '').strip()[:300] or 'no output'}"
+            )
         if forward.returncode != 0:
             raise CoreRefError(
                 f"Core pins {revision[:12]}, which is not an ancestor of the "

@@ -42,6 +42,21 @@
 			"test_roots": [
 				"tests/**"
 			],
+			"test_exclusions": [
+				{
+					"paths": [
+						"tests/integration/**",
+						"tests/performance/**"
+					],
+					"why": "Neo4j-backed integration and performance tests: make test runs pytest -m unit (Repo.mk repo-test, no Docker, no Neo4j); they run only through make test-integration (docker compose) and no CI workflow runs them"
+				},
+				{
+					"paths": [
+						"tests/unit/test_l9_org_pack_audit.py"
+					],
+					"why": "its real-graph cases are marked integration, which make test -m unit deselects; they need Neo4j"
+				}
+			],
 			"audit_intensity": {
 				"default": "standard",
 				"rules": [
@@ -69,6 +84,16 @@
 			],
 			"test_roots": [
 				"constellation-gate/tests/**"
+			],
+			"test_exclusions": [
+				{
+					"paths": [
+						"constellation-gate/tests/e2e/seam/test_two_writer_contract.py",
+						"constellation-gate/tests/e2e/seam/test_converge_v2.py",
+						"constellation-gate/tests/e2e/seam/test_bidirectional_seam.py"
+					],
+					"why": "live seam tests of the CEG configuration this run does not exercise: tests/e2e/seam/conftest.py deselects them by L9_SEAM_CONFIGURATION, each configuration being its own run (lane 4k)"
+				}
 			],
 			"audit_intensity": {
 				"default": "standard",
@@ -111,6 +136,38 @@
 				"**/test_*.py",
 				"**/*_test.py",
 				"**/conftest.py"
+			],
+			"test_exclusions": [
+				{
+					"paths": [
+						"**/_archived/**"
+					],
+					"why": "archived code: pyproject.toml norecursedirs _archived"
+				},
+				{
+					"paths": [
+						"docs/**"
+					],
+					"why": "campaign evidence harnesses with their own reproduce scripts: pyproject.toml norecursedirs docs"
+				},
+				{
+					"paths": [
+						"skills/*/scripts/*self_test.py"
+					],
+					"why": "run by the skill-contracts suite of ops/config/python-contract.json as scripts with their own runners, which write no session report the receipt can read"
+				},
+				{
+					"paths": [
+						"environment/program-execution/adapters/**",
+						"environment/program-execution/campaigns/scripts/**",
+						"environment/program-execution/compiler/tests/**",
+						"environment/program-execution/core/tests/**",
+						"environment/program-execution/integrations/**",
+						"environment/program-execution/mission/tests/**",
+						"environment/program-execution/peer_execution/tests/**"
+					],
+					"why": "program-execution eviction target (CANONICAL_LAW.md): the root conftest.py collect_ignore leaves these out and no suite in ops/config/python-contract.json runs them, so they run nowhere"
+				}
 			],
 			"audit_intensity": {
 				"default": "standard",
@@ -155,6 +212,14 @@
 			"test_roots": [
 				"tests/**"
 			],
+			"test_exclusions": [
+				{
+					"paths": [
+						"tests/e2e/**"
+					],
+					"why": "real-process EIE+Gate+CEG+Neo4j rails, opt-in: tests/e2e/conftest.py and tests/e2e/gate_loop/conftest.py collect_ignore them unless EIE_E2E=1 or the gate-loop switch is set"
+				}
+			],
 			"audit_intensity": {
 				"default": "standard",
 				"rules": [
@@ -183,6 +248,73 @@
 			"test_roots": [
 				"tests/**"
 			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/SEO-Bot": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**/*.test.ts"
+			],
+			"test_exclusions": [
+				{
+					"paths": [
+						"tests/live/**"
+					],
+					"why": "live third-party API tests: vitest.config.ts excludes tests/live/**"
+				}
+			],
+			"test_runner": "vitest",
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/Website-Bot": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/unit/*.test.ts",
+				"tests/integration/local/*.test.ts"
+			],
+			"test_runner": "node-test",
 			"audit_intensity": {
 				"default": "standard",
 				"rules": [
@@ -407,6 +539,34 @@
 				]
 			}
 		},
+		"Quantum-L9/l9-cognitive-runtime": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**"
+			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
 		"Quantum-L9/l9-conformance": {
 			"mode": "off",
 			"docs_allowlist": [
@@ -527,6 +687,14 @@
 			"test_roots": [
 				"tests/**"
 			],
+			"test_exclusions": [
+				{
+					"paths": [
+						"tests/qualification/**"
+					],
+					"why": "live provider qualification: each module calls pytest.importorskip('graphiti_core') (graphiti-core==0.30.2), which the suite environment does not install, so the modules skip at collection"
+				}
+			],
 			"audit_intensity": {
 				"default": "standard",
 				"rules": [
@@ -555,6 +723,35 @@
 			"test_roots": [
 				"tests/**"
 			],
+			"audit_intensity": {
+				"default": "standard",
+				"rules": [
+					{
+						"tier": "critical",
+						"paths": [
+							".github/workflows/**"
+						],
+						"why": "CI workflows"
+					},
+					{
+						"tier": "routine",
+						"paths": [
+							"docs/**"
+						],
+						"why": "documentation no check reads"
+					}
+				]
+			}
+		},
+		"Quantum-L9/l9-meta-injector": {
+			"mode": "off",
+			"docs_allowlist": [
+				"docs/**"
+			],
+			"test_roots": [
+				"tests/**/*.test.ts"
+			],
+			"test_runner": "vitest",
 			"audit_intensity": {
 				"default": "standard",
 				"rules": [

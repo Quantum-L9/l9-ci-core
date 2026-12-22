@@ -270,10 +270,39 @@ class UnitTestsJobTests(unittest.TestCase):
                 "Lint and Type Check",
                 "Unit tests",
                 "Repository contract",
+                # CI-RECEIPT-INTEGRITY: the node:test reporter's own tests,
+                # measured for Sonar (the Python reports cannot see Node code).
+                "Node reporter tests",
                 "SonarQube Cloud",
             ],
             names,
         )
+
+    def test_the_node_reporter_job_runs_its_tests_measured_and_uploads_one_report(
+        self,
+    ) -> None:
+        job = self.workflow["jobs"]["node-reporter"]
+        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        self.assertIn("--experimental-test-coverage", runs)
+        self.assertIn("tests/actions/node/*.test.mjs", runs)
+        self.assertIn(
+            "--test-reporter-destination=coverage-reports/coverage-node.info", runs
+        )
+        # Node 24's default exclusion drops the reporter (named like a test):
+        # the exclusion is explicit, and an empty report fails the job.
+        self.assertIn("--test-coverage-exclude='tests/**'", runs)
+        self.assertIn(
+            "grep -qx 'SF:.github/actions/run-repository-verification/pytest_report/"
+            "l9_analyze_node_test.mjs'",
+            runs,
+        )
+        uploads = [
+            s for s in job["steps"] if "upload-artifact" in str(s.get("uses", ""))
+        ]
+        self.assertEqual(1, len(uploads))
+        self.assertEqual("coverage-node", uploads[0]["with"]["name"])
+        self.assertEqual("error", uploads[0]["with"]["if-no-files-found"])
+        self.assertNotIn("secrets.", yaml.safe_dump(job))
 
     def test_unit_tests_install_the_requirements_before_the_suite(self) -> None:
         steps = self.unit["steps"]
