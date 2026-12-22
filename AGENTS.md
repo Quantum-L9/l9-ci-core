@@ -3172,6 +3172,19 @@ Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
 `tests/workflows/test_org_ci_receipt_reuse.py`,
 `tests/workflows/test_promotion_canary.py`.
 
+> **2026-12-22 amendment (additive).** In practice no push reuses its merged
+> pull request's run; every push verifies again. Two checks each refuse it:
+>
+> 1. `source_runs` needs the source run's `pull_requests` to name the pull
+>    request, and GitHub empties that list once the pull request is merged. The
+>    log says `no successful earlier run of this pull request`.
+> 2. `check_pass` needs the receipt's verdict to be `pass`. Since §85 a pull
+>    request runs no test phase, so its receipt reads `incomplete`.
+>
+> Both fail closed and stay as they are. Making push reuse work is an activation
+> decision for the founder, not a repair. Evidence:
+> `docs/campaigns/ci-selective-reuse-01/lanes/P2-LD-SCENARIOS.md`.
+
 ## 79. RECEIPT-REUSE base proof: record whether the scope base passed (2026-12-17) — record only
 
 Operator ruling (2026-12-17, reuse steps 1–4 plan, step 3 "Record only
