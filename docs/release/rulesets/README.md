@@ -127,3 +127,6 @@ in `analyze`, and gitleaks and pip-audit in `scanners`. The job
 `Lint and Type Check` is gone; `self-security.yml` keeps Bandit, which is
 advisory. `Repository contract` no longer runs `make validate` and
 `make check`, and stays the only pull-request run of Repo.mk's test list.
+
+Later the same day both test lists moved to `tests/pr-modules.mk`: `Unit tests`
+runs `make test-unit` and `Repository contract` runs `make test`.

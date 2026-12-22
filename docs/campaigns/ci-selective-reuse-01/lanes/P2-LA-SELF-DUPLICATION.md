@@ -42,7 +42,15 @@ read 2026-12-22). The unapplied payload
 Until the operator applies the L-K record, ruff, mypy and `make validate` run
 on every Core pull request but block no merge, exactly as before this change.
 
-## Left for the next change
+## One list of test modules
 
-One generated manifest for the two literal test lists (`Repo.mk`,
-`self-ci.yml`).
+`tests/pr-modules.mk` names every `tests/**/test_*.py` file once, in
+`REPO_TEST_MODULES` (`make test`) or `UNIT_TEST_MODULES` (`make test-unit`).
+`tools/render_test_modules.py` generates it and `--check` fails when it is
+stale. It replaces four hand-kept copies: the lists in `Repo.mk` and
+`self-ci.yml`, and their frozen copies in two test files.
+
+- A new test file joins `UNIT_TEST_MODULES` when the tool is run, and fails
+  `tests/tools/test_render_test_modules.py` until it is.
+- Both targets keep the guards: a missing file or a collection of zero fails.
+- `REPO_TEST_FAST_PATHS` stays in `Repo.mk`: the merge policy reads it there.
