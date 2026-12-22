@@ -140,6 +140,11 @@ reverting that pin advance.
 
 ## Push: Core's own default-branch push (2026-12-17)
 
+**2026-12-22: no push reuses today.** GitHub lists no pull request on a merged
+pull request's run, and since TEST-NIGHTLY that run's receipt reads
+`incomplete`. Each refuses the reuse (AGENTS.md §78, note of 2026-12-22). The
+rules below are what the tool checks.
+
 Only Core verifies its pushes: `org-ci-default-branch-push.yml` calls
 `org-ci.yml` with `event: push` on every push to main. A consumer's ruleset
 runs `org-ci.yml` on `pull_request` and `merge_group` only

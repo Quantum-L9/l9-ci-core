@@ -15,17 +15,33 @@ Job minutes are Core's unless the row names another repository. "Contract" is
 
 | Scenario | Evidence (head) | Executed | Reused | Unresolved |
 |---|---|---|---|---|
-| Docs only | #732 (`27732e11`), 11.7 min | contract, scanners, CodeQL, both test lanes | none | a docs change still runs every Core test |
-| Python tests | #737 (`9dfabef5`), 15.8 min | the same | none | selection not on |
-| Shared library | #730 (`2c5949ba`), 15.6 min | the same | none | selection not on |
-| Workflow | #734 (`2b34caf3`), 16.0 min | the same; contract once | none | selection not on (L-C) |
-| Dependency | #726 (`1afab725`), 12.9 min | the same, and supply chain | none | none |
+| Docs only | #732 (`27732e11`), 11.7 min | contract, scanners, both test lanes. CodeQL skipped (6 s): no analysed language changed | none | a docs change still runs every Core test |
+| Python tests | #737 (`9dfabef5`), 15.8 min | the same, and CodeQL (113 s) | none | selection not on |
+| Shared library | #730 (`2c5949ba`), 15.6 min | the same, and CodeQL (109 s) | none | selection not on |
+| Workflow | #734 (`2b34caf3`), 16.0 min | the same, and CodeQL (92 s); contract once | none | selection not on (L-C) |
+| Dependency | #726 (`1afab725`), 12.9 min | as docs only, and supply chain. CodeQL skipped (9 s): no analysed language changed | none | none |
 | Governance contract | none in the window | | | no head measured |
 | TypeScript | l9-meta-injector #265, against `0b419ff3` before | `smoke` once; the second type check and Vitest run are gone (2.9 min) | none | the required check does not run there until the L-K record is applied |
-| Default-branch push | `e0d4c9b3`, 16.6 min | everything again, contract included (run 51112371250) | none | §78 lets a push reuse its pull request; it did not here, cause not established |
-| Merge group | Core has no merge group runs. `.github` 50646395897 (2026-12-20) | the required check, in full | never, by law | none |
+| Default-branch push | `e0d4c9b3`, 16.6 min | everything again, contract included (run 51112371250) | none | no push reuses: §78 cannot take effect. The log says `no successful earlier run of this pull request`. Causes below |
+| Merge group | Core has no merge group runs. `.github` 50646395897 (2026-12-20), its newest | setup, validate, check and test: this run is older than §85 | never, by law | a merge group now runs no test phase (§85); no run since then shows it |
 | Nightly full suite | 51031810112, 28 legs | 28 legs in full | 0 | cause below |
-| Release | 51044198737 | | | not in l9-ci-core and not readable from this session; the 3,470 s figure is not re-verified |
+| Release | 51044198737 (`l9-repo-template`), as recorded in [CI-RECEIPT-INTEGRITY.md](CI-RECEIPT-INTEGRITY.md) § Release reuse in practice | released Cursor-Governance `22aae7f1` and ran its tests for 3,470 s | none | reuse needs the exact commit the nightly tested, and that leg green; two commits had landed since. Why the release takes 1.9 times the nightly's time is open there |
+
+## Why no push reuses its pull request
+
+Two checks in `tools/receipt_reuse.py` each refuse it. Neither is changed here:
+turning push reuse on is the founder's activation decision (AGENTS.md §78, note
+of 2026-12-22).
+
+1. **No source is found.** `source_runs` keeps a run only when its
+   `pull_requests` names the pull request. GitHub empties that list once the
+   pull request is merged: it is empty on runs 51110614754 (#730), 51099537313
+   (#731) and 51118441608 (#733), which all succeeded. All 35 pushes to main
+   from 2026-12-19T23:23Z to 2026-12-22T21:02Z log the same reason.
+2. **The receipt would be refused.** `check_pass` needs the verdict `pass`. All
+   60 successful pull-request runs from 2026-12-21T23:42Z to 2026-12-22T21:05Z
+   carry `incomplete`. This check also guards a re-run of a pull request (§76),
+   so none of those could be reused there either.
 
 ## Before and after, by lane
 
@@ -57,9 +73,15 @@ give the same split.
 | 12 | No nightly of the last 7 days proves this leg |
 
 The hypothesis for L-F was that Core's tree, which moves daily, is the only
-blocker. It can be the blocker for 12 legs at most. The other 16 refuse before
-any key is compared, so a narrower Core key does not reach them. `drift` is
-`null` in exactly those 16 keys, and a key without it is never a source.
+blocker. It is not, for any leg:
+
+- **The 12 legs that compare keys** differ in two inputs, not one: Core's tree,
+  and the commit of `Quantum-L9/.github` (`8f25fd24` on 50778413742, `1eeddcc0`
+  on 51031810112, in all 12). A narrower Core key alone would have reused none
+  of them that night. #742 (L-F) records the same for the night before.
+- **The other 16** refuse before any key is compared, so a narrower Core key
+  does not reach them. `drift` is `null` in exactly those 16 keys, and a key
+  without it is never a source.
 
 Several of the 16 name files the leg does not install, such as archived skills
 and test fixtures. Whether to stop reading those is part of L-F.
@@ -86,5 +108,12 @@ transport packet, which lowers the bar. That needs the founder's decision.
   Website-Bot, l9-deploy, l9-ci-debt-resolver (test phase failed);
   Quantum-Website-Cursor (no contract).
 - **Control plane attestation** failed on `e0d4c9b3` (run 51112371251).
+- **Core's pull-request receipts cannot be built under §85.** `selected_suite` in
+  `tools/analyze_receipt.py` records the action `nightly`, and the same file's
+  `ACTIONS` does not allow it, so its own validation fails and the job writes
+  the fallback receipt: no tested revision, no phases, verdict `incomplete`. All
+  60 receipts named above read "the receipt could not be built". Fixing that
+  alone would not give `pass`: with no test phase the test obligations stay
+  unknown.
 - `tools/receipt_reuse.py` still says a push "verifies the whole suite". Under
   TEST-NIGHTLY it runs no test phase. L-F touches that file.
