@@ -10,9 +10,12 @@ witnessed only by a natural hosted sink run (CTO ANSWER CICV-M4).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +23,7 @@ import tempfile
 import unittest
 import unittest.mock
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +48,9 @@ def _load():
 
 
 shadow = _load()
+sys.path.insert(0, str(ROOT / "tools"))
+
+import revision_decision  # noqa: E402
 
 
 def as_decided(
@@ -1380,6 +1387,189 @@ def shadow_pins() -> tuple[str, str]:
     import nightly_sink
 
     return nightly_sink.read_shadow_pins()
+
+
+class RevisionDecisionTests(unittest.TestCase):
+    """One decision per revision (docs/revision-decision.md). Harness and Assurance
+    are the contract-keeping runners above; the pinned tools were run over a real
+    night (docs/revision-decision.md, What it says today)."""
+
+    SLUG = "quantum-l9-gate-sdk"
+    REPO = "Quantum-L9/Gate_SDK"
+    REVISION = "a" * 40
+    OTHER = "b" * 40
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="l9-revision-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.findings = self.tmp / "findings"
+        self.tests = self.tmp / "tests"
+        self.leg = {"repository": self.REPO, "slug": self.SLUG}
+        self.put_findings()
+        self.put_tests()
+
+    def observe(self, path: Path, revision: str, repository: str = "") -> None:
+        owner, name = (repository or self.REPO).split("/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = {
+            "subject": {
+                "repository": {"owner": owner, "name": name},
+                "revision": {"commit": revision},
+            },
+            "execution": {"completedAt": "2026-12-22T10:00:00Z"},
+        }
+        path.write_text(json.dumps(body), encoding="utf-8")
+
+    def put_findings(self, revision: str = REVISION, attempt: int = 1) -> Path:
+        name = f"l9-assurance-observations-shadow-nightly-{self.SLUG}-{attempt}"
+        for file in ("mandatory-findings.json", "sdk-validation.json"):
+            self.observe(self.findings / name / file, revision)
+        return self.findings / name
+
+    def put_tests(self, revision: str = REVISION) -> Path:
+        name = f"{shadow.SOURCES['full-suite']}{self.SLUG}-1"
+        self.observe(self.tests / name / "tests.json", revision)
+        return self.tests / name
+
+    def decide(self, tools: FakeTools | None = None) -> dict[str, Any]:
+        self.tools = tools or FakeTools(verdict="pass")
+        out = Path(tempfile.mkdtemp(dir=self.tmp))
+        matrix = {"include": [{**self.leg, "revision": self.REVISION}]}
+        result = revision_decision.decide(
+            matrix, self.findings, self.tests, "7", "assurance", "harness", out,
+            self.tools,
+        )  # fmt: skip
+        written = json.loads((out / "decisions.json").read_text(encoding="utf-8"))
+        self.assertEqual(result, written)
+        self.assertEqual(1, sum(result["counts"].values()))
+        [record] = result["subjects"]
+        self.assertEqual(1, result["counts"][record["state"]])
+        self.assertIn(record["reason"], revision_decision.summary(result))
+        self.record_dir = out / "subjects" / self.SLUG
+        return dict(record)
+
+    def test_one_revision_is_judged_once_over_both_evidence_sets(self) -> None:
+        record = self.decide()
+        self.assertEqual("proven", record["state"])
+        self.assertEqual(
+            {"mandatory-findings.json", "sdk-validation.json", "tests.json"},
+            set(record["observations"]),
+        )
+        # Byte for byte, and one decision (evaluated twice to prove replay).
+        [source] = self.tests.glob("*/tests.json")
+        copied = self.record_dir / "evidence" / "tests.json"
+        self.assertEqual(source.read_bytes(), copied.read_bytes())
+        self.assertEqual(2, self.tools.evaluations)
+
+    def test_different_revisions_are_never_combined(self) -> None:
+        for findings, tests in (
+            (self.OTHER, self.REVISION),
+            (self.REVISION, self.OTHER),
+            (self.OTHER, self.OTHER),
+        ):
+            with self.subTest(findings=findings[:1], tests=tests[:1]):
+                self.put_findings(findings)
+                self.put_tests(tests)
+                record = self.decide()
+                self.assertEqual("not-proven", record["state"])
+                self.assertIn(self.OTHER, record["reason"])
+                self.assertNotIn("verdict", record)
+                self.assertEqual(0, self.tools.evaluations)
+                self.assertFalse((self.record_dir / "evidence").exists())
+
+    def test_one_stray_observation_spoils_the_set(self) -> None:
+        directory = self.put_findings()
+        self.observe(directory / "repository-metadata.json", self.OTHER)
+        record = self.decide()
+        self.assertEqual("not-proven", record["state"])
+        self.assertIn("never combined", record["reason"])
+        self.observe(directory / "repository-metadata.json", self.REVISION, "Q/Other")
+        self.assertIn("another repository", self.decide()["reason"])
+
+    def test_missing_or_unreadable_evidence_is_not_proven(self) -> None:
+        directory = self.put_findings()
+        (directory / "sdk-validation.json").write_text("{}", encoding="utf-8")
+        self.assertIn("unreadable", self.decide()["reason"])
+        shutil.rmtree(self.findings)
+        record = self.decide()
+        self.assertEqual("not-proven", record["state"])
+        self.assertIn("no findings evidence", record["reason"])
+        self.put_findings()
+        shutil.rmtree(self.tests)
+        self.assertIn("no test evidence", self.decide()["reason"])
+
+    def test_the_verdict_maps_to_three_states_and_names_every_gap(self) -> None:
+        def control(name: str, status: str, unknown: str = "") -> dict[str, Any]:
+            found: dict[str, Any] = {"controlId": name, "status": status}
+            return {**found, "unknown": unknown} if unknown else found
+
+        lint = control("L9.CI.LINT", "indeterminate", "missing-evidence")
+        failed = control("L9.CI.TESTS", "fail")
+        passed = control("L9.CI.SDK_VALIDATION", "pass")
+        record = self.decide(
+            FakeTools(verdict="indeterminate", controls=[passed, lint])
+        )
+        self.assertEqual("not-proven", record["state"])
+        self.assertEqual("undecided: L9.CI.LINT (missing-evidence)", record["reason"])
+        record = self.decide(FakeTools(verdict="fail", controls=[failed, lint]))
+        self.assertEqual("failed", record["state"])
+        self.assertEqual(
+            "failed: L9.CI.TESTS (fail); undecided: L9.CI.LINT (missing-evidence)",
+            record["reason"],
+        )
+
+    def test_a_tool_that_does_not_finish_proves_nothing(self) -> None:
+        for fault in ({"admit": 3}, {"rejected": 1}, {"nondeterministic": True},
+                      {"unverified": True}, {"collect": 10}):  # fmt: skip
+            with self.subTest(fault=fault):
+                record = self.decide(FakeTools(verdict="pass", **fault))
+                self.assertEqual("not-proven", record["state"])
+
+    def test_the_newest_attempt_of_a_leg_is_its_evidence(self) -> None:
+        self.put_findings(self.OTHER, attempt=1)
+        self.put_findings(self.REVISION, attempt=12)
+        self.assertEqual("proven", self.decide()["state"])
+
+    def test_the_nights_findings_run_is_a_recent_scheduled_run_of_main(self) -> None:
+        now = datetime(2026, 12, 22, 10, 30, tzinfo=timezone.utc)
+        good = {
+            "id": 5,
+            "path": ".github/workflows/nightly-sink.yml",
+            "event": "schedule",
+            "status": "completed",
+            "conclusion": "failure",
+            "head_branch": "main",
+            "created_at": "2026-12-22T08:50:20Z",
+        }
+        older = {**good, "id": 9, "created_at": "2026-12-21T10:50:20Z"}
+        find = revision_decision.findings_run
+        self.assertEqual("5", find({"workflow_runs": [older, good]}, now))
+        for field, value in (
+            ("path", ".github/workflows/other.yml"),
+            ("event", "workflow_dispatch"),
+            ("status", "in_progress"),
+            ("head_branch", "other"),
+            ("created_at", "2026-12-21T08:50:20Z"),
+            ("created_at", "2026-12-22T11:00:00Z"),
+            ("created_at", None),
+        ):
+            with self.subTest(field=field, value=value):
+                self.assertEqual(
+                    "", find({"workflow_runs": [{**good, field: value}]}, now)
+                )
+        self.assertEqual("", find({}, now))
+
+    def test_an_unreadable_listing_still_writes_a_well_formed_output(self) -> None:
+        listing = self.tmp / "runs.json"
+        listing.write_text("not json", encoding="utf-8")
+        out = io.StringIO()
+        with (
+            unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.tmp)}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = revision_decision.main(["findings-run", "--runs", str(listing)])
+        self.assertEqual((0, "run-id=\n"), (code, out.getvalue()))
 
 
 if __name__ == "__main__":

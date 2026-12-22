@@ -55,7 +55,9 @@ class WiringTests(unittest.TestCase):
         for name, job in data["jobs"].items():
             with self.subTest(job=name):
                 expected = {"contents": "read"}
-                if name == "suite":
+                if name in ("suite", "shadow"):
+                    # The shadow reads the night's findings evidence
+                    # (docs/revision-decision.md).
                     # RECEIPT-REUSE nightly (AGENTS.md §80): earlier nightly
                     # runs and their leg receipts, read by the reuse step only.
                     expected["actions"] = "read"
@@ -482,13 +484,51 @@ class ShadowJoinTests(unittest.TestCase):
         [found] = [s for s in self.steps if needle in yaml.safe_dump(s)]
         return found
 
+    #: The one-decision steps (docs/revision-decision.md) read the night's
+    #: findings run; every other step reads this run only.
+    DECISION = (
+        "Find the night's findings run",
+        "Download that run's observations",
+        "Decide each revision once, over both evidence sets",
+    )
+
+    def own_steps(self) -> list[dict[str, Any]]:
+        return [s for s in self.steps if s.get("name") not in self.DECISION]
+
+    def test_each_revision_is_decided_once_after_the_join(self) -> None:
+        names = [s.get("name") for s in self.steps]
+        start = names.index(self.DECISION[0])
+        self.assertEqual(
+            "Evaluate in shadow (never the suite verdict)", names[start - 1]
+        )
+        self.assertEqual(
+            [*self.DECISION, "Upload the shadow evaluation"], names[start : start + 4]
+        )
+        find, download, decide = self.steps[start : start + 3]
+        self.assertIn("nightly-sink.yml/runs?branch=main&event=schedule", find["run"])
+        self.assertIn("|| echo '{}'", find["run"])
+        self.assertEqual(
+            "${{ steps.findings.outputs.run-id }}", download["with"]["run-id"]
+        )
+        self.assertEqual("${{ github.token }}", download["with"]["github-token"])
+        # A night without findings is still decided: every subject not proven.
+        self.assertNotIn("findings_evidence", decide["if"])
+        for part in ("--findings ", "--tests ", "/l9-shadow/observations", "--plan "):
+            self.assertIn(part, decide["run"])
+        for step in (find, download, decide):
+            self.assertIn("!cancelled()", step["if"])
+            self.assertNotIn("secrets.", yaml.safe_dump(step))
+            self.assertNotIn("::error", yaml.safe_dump(step))
+
     def test_the_shadow_job_reads_this_run_only_and_is_advisory(self) -> None:
         self.assertEqual(["plan", "suite"], self.shadow["needs"])
         self.assertEqual(
             "always() && needs.plan.outputs.matrix != ''", self.shadow["if"]
         )
-        self.assertEqual({"contents": "read"}, self.shadow["permissions"])
-        text = yaml.safe_dump(self.shadow)
+        self.assertEqual(
+            {"contents": "read", "actions": "read"}, self.shadow["permissions"]
+        )
+        text = yaml.safe_dump({**self.shadow, "steps": self.own_steps()})
         for forbidden in ("github.token", "schedule", "pytest", "continue-on-error"):
             self.assertNotIn(forbidden, text)
         # The organization read token this workflow already holds reaches only
@@ -509,8 +549,10 @@ class ShadowJoinTests(unittest.TestCase):
         for needle in ("project-tests", "provision-sdk", "l9-assurance-observations"):
             self.assertNotIn(needle, legs)
 
-    def test_it_downloads_only_this_runs_receipts(self) -> None:
-        [download] = [s for s in self.steps if "download-artifact" in s.get("uses", "")]
+    def test_the_join_downloads_only_this_runs_receipts(self) -> None:
+        [download] = [
+            s for s in self.own_steps() if "download-artifact" in s.get("uses", "")
+        ]
         self.assertEqual(
             "l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*",
             download["with"]["pattern"],
