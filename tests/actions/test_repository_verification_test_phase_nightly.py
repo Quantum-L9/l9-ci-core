@@ -337,9 +337,9 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual("unknown", status[obligation])
 
     def test_every_action_the_writer_records_is_one_the_validators_allow(self) -> None:
-        schema = json.loads(SCHEMA.read_text(encoding="utf-8"))["properties"]
-        suite = schema["selected_suite"]["properties"]["action"]["enum"]
-        scope = schema["completeness"]["properties"]["scope"]["enum"]
+        schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+        suite = schema["properties"]["selected_suite"]["properties"]["action"]["enum"]
+        scope = schema["$defs"]["completeness"]["properties"]["scope"]["enum"]
         self.assertEqual(list(receipt.ACTIONS), suite)
         self.assertEqual([None, *receipt.ACTIONS], scope)
         for action in ("full", "scoped", "none", "nightly"):
