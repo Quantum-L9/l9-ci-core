@@ -103,12 +103,11 @@ The two rounds must be byte-identical. The build then writes the artifacts,
 `SHA256SUMS`, and `build-record.json` (`l9.release-build/v1`, provenance only,
 not an asset).
 
-**make-v1 phases are a precondition.** `build --phases verified-upstream`
-reuses a result that a preceding job already produced at the same SHA: org
-CI's required check (`.l9/org-runtime-contract.yaml`,
-`entrypoint.required_check.name`) runs repository verification
-(`setup validate check test`). `build --phases run` executes the phases in a
-clean clone first. There is no default.
+**make-v1 phases are a precondition.** `build --phases run` executes `setup
+validate check test` in a clean clone first (§4 says when a nightly receipt
+stands in for `test`). `build --phases verified-upstream` runs none of them and
+builds the artifacts only: `publish` refuses such a build, because it carries no
+test proof. There is no default.
 
 **publish**:
 
@@ -190,14 +189,29 @@ version already tagged elsewhere is a no-op (§2).
 It runs `build --phases run`: the phases execute in a clean clone of the exact
 commit before anything is built.
 
+**A red nightly leg blocks that repository's releases** (founder decision
+2026-12-22; it does not gate merges, which stay report-only). A release needs
+test proof for its exact commit, and only two things are proof:
+
+- a qualifying nightly receipt, as the next paragraphs define it; or
+- the release's own passing `test` phase, which the build runs whenever no
+  receipt qualifies.
+
+A leg that failed, was cancelled, or is incomplete with any undeclared missing
+test is never proof. If the tests then fail in the release's own run too, the
+build stops and nothing is tagged. `publish` reads the build record and refuses
+a build that carries neither proof. A release whose own full run passes at the
+exact commit is released, even when an earlier nightly leg was red.
+
 **The test phase may be proven by main's own CI.** Core's nightly full suite
 does evaluate default-branch commits. Before the build, the runner's
 `qualify-tests` stage (`tools/l9_release/suite_receipt.py`) looks for that
 suite's leg receipt for the target at the exact release commit: a completed
 `schedule` or `workflow_dispatch` run of `nightly-full-suite.yml` on Core's
 default branch, at most 7 days old. The receipt must validate and name this
-repository, run, attempt and leg. Its verdict and repository verification must
-both be `pass`, and every raw report must match its sha256. The reuse key
+repository, run, attempt and leg. Its repository verification must be `pass`,
+and its verdict `pass`, or `incomplete` with every missing test under a declared
+exclusion. Every raw report must match its sha256. The reuse key
 beside it must name the release commit and its tree as git computes it here,
 and must have reused nothing. The test phase must have run the full suite.
 Only then does `build --phases run --test-receipt FILE` skip the `test` phase.
@@ -205,7 +219,7 @@ Only then does `build --phases run --test-receipt FILE` skip the `test` phase.
 and the release notes' provenance name the receipt relied on: run, attempt,
 leg, commit, tree, verdict and the receipt's sha256. Every doubt fails closed
 to running the phase, including a read failure, a stale or skipped leg, an
-`incomplete` verdict and another commit or tree. `qualify-tests` records any
+undeclared shortfall and another commit or tree. `qualify-tests` records any
 refusal and exits 0, so the step needs no `continue-on-error` (which workflow
 integrity forbids). Core is public, so the job token reads the receipts and no credential
 is added.

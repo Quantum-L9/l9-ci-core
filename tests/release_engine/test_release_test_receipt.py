@@ -29,7 +29,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from support import REPOSITORY, FakeGitHub, Fixture, temporary  # noqa: E402
 from test_build_phases import consumer  # noqa: E402
 
-from l9_release import build, publish, suite_receipt  # noqa: E402
+from l9_release import build, gitops, publish, suite_receipt  # noqa: E402
 from l9_release.__main__ import run  # noqa: E402
 from l9_release.errors import ReleaseRefused  # noqa: E402
 
@@ -606,6 +606,110 @@ class ReleaseBuildReuseTests(QualifyCase):
         self.assertIs(False, written["qualified"])
         self.assertIn("no GitHub token", written["reason"])
         self.assertEqual(self.commit, written["commit"])
+
+
+class RedNightlyBlocksReleaseTests(QualifyCase):
+    """R-3 (founder decision 2026-12-22, docs/RELEASING.md §4): a release needs
+    test proof for its exact commit, a qualifying nightly receipt or its own
+    passing test phase. A red or undeclared-incomplete leg is never proof, and
+    ``publish`` releases no build that carries none."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.log = self.base / "phases.log"
+        self.github = FakeGitHub()
+
+    def engine(self, *argv: str) -> int:
+        arguments = ["--workspace", str(self.fixture.work), "--repository", REPOSITORY]
+        with contextlib.redirect_stdout(io.StringIO()):
+            return run([*arguments, *argv], transport=self.github)
+
+    def build(self, *options: str, label: str = "1") -> pathlib.Path:
+        out = self.base / f"dist-{label}"
+        scratch = str(self.base / f"scratch-{label}")
+        self.engine("build", "--out", str(out), "--scratch", scratch, *options)
+        return out
+
+    def red_receipts(self) -> dict[str, dict[str, Any]]:
+        verified = {"repository_verification": "pass"}
+        return {
+            "fail": self.receipt(
+                verdict={"result": "fail", "repository_verification": "fail"}
+            ),
+            "undeclared incomplete": self.receipt(
+                verdict={"result": "incomplete", **verified}
+            ),
+        }
+
+    def record_of(self, receipt: dict[str, Any]) -> pathlib.Path:
+        record = self.qualify(self.api(self.archive(receipt)))
+        path = self.base / "qualified.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return path
+
+    def nothing_released(self) -> None:
+        self.assertEqual({}, gitops.remote_tags(self.fixture.work, "origin"))
+        self.assertEqual({}, self.github.releases)
+
+    def test_a_red_leg_is_no_proof_so_a_failing_test_phase_stops_the_release(
+        self,
+    ) -> None:
+        for label, receipt in self.red_receipts().items():
+            with (
+                self.subTest(receipt=label),
+                mock.patch.dict(os.environ, {"FAIL_PHASE": "test"}),
+            ):
+                path = self.record_of(receipt)
+                self.assertIs(False, json.loads(path.read_text())["qualified"])
+                options = ("--phases", "run", "--test-receipt", str(path))
+                with self.assertRaisesRegex(ReleaseRefused, "phase test failed"):
+                    self.build(*options, label=label)
+                self.assertFalse((self.base / f"dist-{label}").exists())
+                self.nothing_released()
+
+    def test_a_red_leg_and_an_own_passing_test_phase_release(self) -> None:
+        path = self.record_of(self.red_receipts()["fail"])
+        out = self.build("--phases", "run", "--test-receipt", str(path))
+        ran = [line.split()[0] for line in self.log.read_text().splitlines()]
+        self.assertIn("test", ran)
+        self.assertEqual(0, self.engine("publish", "--dist", str(out)))
+        (release,) = self.github.releases.values()
+        self.assertIn("ran in a clean clone of this commit", release["body"])
+
+    def test_a_qualifying_receipt_releases(self) -> None:
+        path = self.record_of(self.receipt())
+        out = self.build("--phases", "run", "--test-receipt", str(path))
+        self.assertEqual(0, self.engine("publish", "--dist", str(out)))
+        (release,) = self.github.releases.values()
+        self.assertIn(f"nightly full suite, run {RUN}", release["body"])
+
+    def test_a_build_without_test_proof_is_never_published(self) -> None:
+        out = self.build("--phases", "verified-upstream")
+        with self.assertRaisesRegex(ReleaseRefused, "carries no test proof"):
+            self.engine("publish", "--dist", str(out))
+        self.nothing_released()
+
+    def test_a_record_whose_proof_does_not_hold_is_never_published(self) -> None:
+        path = self.record_of(self.receipt())
+        out = self.build("--phases", "run", "--test-receipt", str(path))
+        written = out / build.BUILD_RECORD
+        good = json.loads(written.read_text())
+        receipt = good["test_phase"]["receipt"]
+        reused = {"ran": False, "reason": "x"}
+        for label, phase in {
+            "absent": None,
+            "neither ran nor reused": {"receipt": None},
+            "reused without a receipt": {**reused, "receipt": None},
+            "reused for another commit": {
+                **reused,
+                "receipt": {**receipt, "commit": "a" * 40},
+            },
+        }.items():
+            with self.subTest(case=label):
+                written.write_text(json.dumps({**good, "test_phase": phase}))
+                with self.assertRaisesRegex(ReleaseRefused, "carries no test proof"):
+                    self.engine("publish", "--dist", str(out))
+                self.nothing_released()
 
 
 class ReproducibilityTests(unittest.TestCase):
