@@ -1305,6 +1305,11 @@ def _report_plugin_path(workspace: Path | None) -> Iterator[None]:
 # output to stdout: the log is unchanged.
 NODE_TEST_REPORTER = REPORT_PLUGIN_DIR / "l9_analyze_node_test.mjs"
 NODE_OPTIONS_ENV = "NODE_OPTIONS"
+# vitest takes a reporter only from its own config or command line, so a vitest
+# repository opts in with one config line that reads this variable
+# (l9_analyze_vitest.mjs). It is set only for a repository declared ``vitest``.
+VITEST_REPORTER = REPORT_PLUGIN_DIR / "l9_analyze_vitest.mjs"
+VITEST_REPORTER_ENV = "L9_ANALYZE_VITEST_REPORTER"
 CORE_PR_CLASSES = Path(__file__).resolve().parents[3] / ".l9" / "pr-classes.json"
 
 
@@ -1334,12 +1339,20 @@ def node_test_options(existing: str) -> str | None:
 
 @contextlib.contextmanager
 def _node_test_environment() -> Iterator[None]:
+    """The declared JavaScript runner's report: node:test through
+    ``NODE_OPTIONS``, vitest through the variable its config reads."""
+
     repository = (
         os.environ.get(EVENT_REPOSITORY_ENV, "").strip()
         or os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     )
+    declared = declared_test_runner(repository) if repository else "pytest"
+    if declared == "vitest" and VITEST_REPORTER.is_file():
+        with _phase_environment(VITEST_REPORTER_ENV, str(VITEST_REPORTER)):
+            yield
+        return
     options = None
-    if repository and declared_test_runner(repository) == "node-test":
+    if declared == "node-test":
         options = node_test_options(os.environ.get(NODE_OPTIONS_ENV, ""))
     if options is None:
         yield

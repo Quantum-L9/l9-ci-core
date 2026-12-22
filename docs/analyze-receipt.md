@@ -223,6 +223,27 @@ reported process, and runs the consumer's own `sitecustomize` after its own.
 A unittest runner other than `TextTestRunner`, or an interpreter started with
 `-I`/`-S`, writes no line, and its phase stays `complete: "unknown"`.
 
+**JavaScript test phases** (CI-RECEIPT-INTEGRITY). A repository declares
+`"test_runner": "node-test"` or `"vitest"` in its `.l9/pr-classes.json` entry,
+and its completeness is then measured by test file. node:test needs nothing in
+the consumer: Core attaches `l9_analyze_node_test.mjs` through `NODE_OPTIONS`.
+vitest accepts a reporter only from its own config, so a vitest repository opts
+in with one line under `test`:
+
+```ts
+reporters: [...configDefaults.reporters, process.env.L9_ANALYZE_VITEST_REPORTER ?? ""].filter(Boolean),
+```
+
+Core sets `L9_ANALYZE_VITEST_REPORTER` to `l9_analyze_vitest.mjs` for a
+repository declared `vitest`. Everywhere else it is unset and the config means
+what it did. Extend `configDefaults` (from `vitest/config`): a list naming only
+`"default"` drops the `github-actions` reporter vitest adds on GitHub Actions.
+The reporter prints nothing and never fails a run. It counts a
+module that failed before defining a test as a collection error, a test whose
+suite's `beforeAll` failed as errored, a test left out by a name filter (`-t`)
+as deselected, and leaves a test the run never finished without an outcome.
+Without the line the phase's counts stay unknown.
+
 A test file run directly as a script, which `unittest.main()` runs through the
 same `TextTestRunner`, writes the same line (CICV-M116). The file must be named
 as pytest names test files (`test_*.py` or `*_test.py`), and the interpreter's

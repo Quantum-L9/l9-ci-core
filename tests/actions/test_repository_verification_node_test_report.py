@@ -7,6 +7,11 @@ the reporter appends one ``l9.analyze-pytest-session/v2`` session line, tagged
 ``runner: node-test``, to the phase's report file, which the Analyze receipt
 reads like any other session. Nothing about what runs, or its output, changes.
 
+vitest takes a reporter only from its own config, so a repository declared
+``vitest`` gets the path of ``l9_analyze_vitest.mjs`` in
+``L9_ANALYZE_VITEST_REPORTER`` instead, which its config names. The reporter's
+own tests are ``tests/actions/node/l9_analyze_vitest*.test.mjs``.
+
 ``RealNodeTests`` run real Node where it is installed.
 """
 
@@ -117,6 +122,28 @@ class OptionsTests(unittest.TestCase):
                 self.assertEqual(
                     attached, "--test-reporter" in os.environ["NODE_OPTIONS"]
                 )
+
+    def test_only_a_declared_vitest_repository_gets_the_vitest_reporter(self) -> None:
+        self.assertTrue(runner.VITEST_REPORTER.is_file())
+        for declared, expected in (
+            ("vitest", str(runner.VITEST_REPORTER)),
+            ("node-test", None),
+            ("pytest", None),
+        ):
+            env = {"L9_VERIFICATION_REPOSITORY": "Quantum-L9/Site", "NODE_OPTIONS": ""}
+            with (
+                self.subTest(declared=declared),
+                unittest.mock.patch.dict(os.environ, env),
+                unittest.mock.patch.object(
+                    runner, "declared_test_runner", return_value=declared
+                ),
+            ):
+                os.environ.pop(runner.VITEST_REPORTER_ENV, None)
+                with runner._node_test_environment():
+                    self.assertEqual(
+                        expected, os.environ.get(runner.VITEST_REPORTER_ENV)
+                    )
+                self.assertNotIn(runner.VITEST_REPORTER_ENV, os.environ)
 
 
 @unittest.skipIf(NODE is None, "node is not installed")
