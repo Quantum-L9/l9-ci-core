@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# EMERGENCY RECOVERY ONLY since AGENTS.md section 86. The routine writer of v2 is
+# the binding engine (tools/l9_bindings/converge.py _advance_tag), which moves it
+# forward to the qualified revision. Kept, unwired, per the Founder rule of
+# 2026-12-21 that nothing is retired.
+#
 # Point the floating v2 tag at HEAD after a merged pin-file change.
 # Does not push. Prints the exact push command. Record PREV_SHA before moving.
 #
