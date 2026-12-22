@@ -34,7 +34,6 @@ def workflow() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
-JOIN_SDK = "02f6c832fa99ea652bdf7292f24a3f946a339405"
 SDK_MANIFEST = ROOT / ".l9" / "sdk-compatibility.yaml"
 
 
@@ -519,13 +518,17 @@ class ShadowJoinTests(unittest.TestCase):
         self.assertNotIn("github-token", download["with"])
         self.assertNotIn("run-id", download["with"])
 
-    def test_the_sdk_is_the_admitted_2_2_0_revision_and_not_the_default(self) -> None:
+    def test_the_pinned_sdk_is_admitted_and_projects_tests(self) -> None:
+        """The binding engine moves this pin (.l9/bindings.yaml `shadow-sdk`). A
+        release Core has not admitted fails here, before a nightly finds out."""
         provision = self.step("provision-sdk")
         self.assertEqual("./.github/actions/provision-sdk", provision["uses"])
-        self.assertEqual(JOIN_SDK, provision["with"]["sdk-revision"])
+        self.assertEqual(
+            "${{ env.L9_SHADOW_SDK_REVISION }}", provision["with"]["sdk-revision"]
+        )
+        pin = self.shadow["env"]["L9_SHADOW_SDK_REVISION"]
         manifest = yaml.safe_load(SDK_MANIFEST.read_text(encoding="utf-8"))
-        self.assertNotEqual(JOIN_SDK, manifest["default"]["revision"])
-        [entry] = [e for e in manifest["supported"] if e["revision"] == JOIN_SDK]
+        [entry] = [e for e in manifest["supported"] if e["revision"] == pin]
         self.assertIn("observation project-tests", entry["required_cli_paths"])
 
     def test_the_tools_are_the_sinks_pins(self) -> None:
