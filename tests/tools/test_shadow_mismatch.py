@@ -12,6 +12,7 @@ Cursor-Governance org-ci run 46858121610 (tests/fixtures/shadow_mismatch).
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import re
@@ -22,7 +23,7 @@ import unittest
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -56,12 +57,14 @@ CODEQL_PASS = "2026-12-02T10:17:43.9234152Z - CodeQL (blocking at error / high):
 
 
 def _git(root: Path, *args: str) -> str:
+    # Throwaway commits: never signed, whatever the developer's git signs.
+    command = ["git", "-c", "commit.gpgsign=false", "-C", str(root), *args]
     return subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+        command, check=True, capture_output=True, text=True
     ).stdout.strip()
 
 
-def class_step_output(
+def live_class_step_output(
     job: str, path: str = "docs/note.md", mode: str = "shadow"
 ) -> str:
     """What the real class step prints for one job on a one-file change."""
@@ -126,6 +129,18 @@ def class_step_output(
     )
 
 
+@functools.cache
+def class_step_output(job: str, path: str, mode: str = "shadow") -> str:
+    """``live_class_step_output``, run once per (job, path, mode).
+
+    The arguments are its whole input: it builds its own repository, policy,
+    event and step environment, and the result is an immutable string. A test
+    that changes ``pr_class`` or the process environment calls the live one,
+    and so does at least one test per path."""
+
+    return live_class_step_output(job, path, mode)
+
+
 def recorded_jobs() -> list[dict[str, Any]]:
     jobs = json.loads((FIXTURES / "jobs.json").read_text(encoding="utf-8"))["jobs"]
     for job in jobs:
@@ -138,10 +153,11 @@ def shadow_logs(
     path: str = "docs/note.md",
     verification: str = VERIFIED,
     codeql: str = CODEQL_PASS,
+    step: Callable[[str, str], str] = class_step_output,
 ) -> dict[int, str | None]:
     logs: dict[int, str | None] = {}
     for job in recorded_jobs():
-        text = class_step_output(JOB_LOGS[job["name"]], path)
+        text = step(JOB_LOGS[job["name"]], path)
         if job["name"] == REQUIRED_CHECK:
             text += "\n" + verification
         if job["name"] == "CodeQL":
@@ -210,7 +226,7 @@ class JudgeRunTests(unittest.TestCase):
         self.assertIn("unknown: CodeQL reports no verdict line", record["reasons"])
 
     def test_a_non_docs_run_is_listed_and_not_counted(self) -> None:
-        record = self.judge(path="src/app.py")
+        record = self.judge(path="src/app.py", step=live_class_step_output)
         self.assertEqual(("code", "not_docs"), (record["class"], record["verdict"]))
         counts = counter.tally([{**record, "repository": REPO}])[REPO]
         self.assertEqual((0, 1), (counts["docs"], counts["not_docs"]))
@@ -232,7 +248,7 @@ class JudgeRunTests(unittest.TestCase):
         )
 
     def test_the_class_line_is_read_as_the_classifier_prints_it(self) -> None:
-        record = counter.class_record(class_step_output("analyze"))
+        record = counter.class_record(live_class_step_output("analyze"))
         assert record is not None
         self.assertEqual(
             {"class": "docs", "mode": "shadow", "lean": "false", "codeql": "full"},
@@ -615,6 +631,7 @@ class ReviewFindingTests(unittest.TestCase):
         # under `on` too, so its results are no lean-versus-full mismatch.
         logs = shadow_logs(
             path="docs/tool.py",
+            step=live_class_step_output,
             codeql="2026-12-02T10:17:43Z - CodeQL (blocking at error / high): pass: 2 new result(s), none at error / high or above",
         )
         record = counter.judge_run(recorded_run(), recorded_jobs(), logs)
@@ -2258,7 +2275,7 @@ class RulesClockTests(unittest.TestCase):
     """DOC-CLASS (a): the exit clock restarts at the rules being measured."""
 
     def test_the_class_line_carries_the_rules_it_was_classed_under(self) -> None:
-        found = counter.class_record(class_step_output("analyze"))
+        found = counter.class_record(live_class_step_output("analyze"))
         self.assertRegex(found["rules"], r"^[0-9a-f]{64}$")
         record = counter.judge_run(recorded_run(), recorded_jobs(), shadow_logs())
         self.assertEqual(found["rules"], record["rules"])
