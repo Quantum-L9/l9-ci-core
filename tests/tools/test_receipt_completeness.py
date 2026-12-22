@@ -19,8 +19,10 @@ import io
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 import unittest.mock
@@ -63,15 +65,41 @@ def passing_ids() -> list[str]:
     return [f"tests/test_m{index}.py::test_pass" for index in range(MODULES)]
 
 
-class WitnessTests(WriterCase):
-    """Failing first: before the fix the receipt passed this run."""
+class CopiedWriterCase(WriterCase):
+    """``WriterCase``'s fixture with ``DECLARED`` as Core's test roots, built
+    once per class. Every test gets its own copy, so it may change anything."""
+
+    DECLARED: tuple[str, ...] = ()
+    built: WriterCase
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.built = built = WriterCase()
+        WriterCase.setUp(built)
+        cls.addClassCleanup(built.doCleanups)
+        built.core_sha = declare_roots(
+            built.core, {"Quantum-L9/Consumer": list(cls.DECLARED)}
+        )
+        built.blob = git(
+            built.core, "rev-parse", f"{built.core_sha}:.github/workflows/org-ci.yml"
+        )
 
     def setUp(self) -> None:
-        super().setUp()
-        self.core_sha = declare_roots(self.core, {"Quantum-L9/Consumer": ["tests/**"]})
-        self.blob = git(
-            self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
-        )
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        built, self.temp = self.built, Path(self.directory.name)
+        shutil.copytree(built.temp, self.temp, dirs_exist_ok=True)
+        for name in ("workspace", "runner_temp", "report", "out", "event", "core"):
+            path = getattr(built, name).relative_to(built.temp)
+            setattr(self, name, self.temp / path)
+        self.head, self.core_sha, self.blob = built.head, built.core_sha, built.blob
+
+
+class WitnessTests(CopiedWriterCase):
+    """Failing first: before the fix the receipt passed this run."""
+
+    DECLARED = ("tests/**",)
 
     def restricted_run(self) -> dict[str, Any]:
         self.head = commit(self.workspace, eight_modules())
@@ -107,7 +135,7 @@ class WitnessTests(WriterCase):
         )
 
 
-class CompletenessCase(WriterCase):
+class CompletenessCase(CopiedWriterCase):
     """A committed tree and a test-phase report naming the collected ids.
 
     Core declares the whole consumer tree as its test root unless a test
@@ -115,13 +143,7 @@ class CompletenessCase(WriterCase):
     """
 
     ROOTS: tuple[str, ...] = ("**",)
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.core_sha = declare_roots(self.core, {"Quantum-L9/Consumer": ["**"]})
-        self.blob = git(
-            self.core, "rev-parse", f"{self.core_sha}:.github/workflows/org-ci.yml"
-        )
+    DECLARED = ROOTS
 
     def run_with(
         self,

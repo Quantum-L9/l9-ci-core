@@ -41,12 +41,21 @@ def _load():
 
 receipt_tool = _load()
 SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+# jsonschema.validate, without checking the constant SCHEMA again on every call
+# (test_the_schema_is_a_valid_draft_2020_12_schema checks it).
+VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 SESSION = "l9.analyze-pytest-session/v1"
 
 
 def git(root: Path, *args: str) -> str:
+    # Throwaway commits: never signed, whatever the developer's git signs, and no
+    # background maintenance that could still hold a lock while a test copies them.
+    settings = ("-c", "commit.gpgsign=false", "-c", "maintenance.auto=false")
     return subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+        ["git", *settings, "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
@@ -185,7 +194,7 @@ class WriterCase(unittest.TestCase):
     def build(self, **overrides: str) -> dict[str, Any]:
         receipt = receipt_tool.build(self.env(**overrides), self.out, self.core)
         self.assertEqual([], receipt_tool.validate(receipt), receipt)
-        jsonschema.validate(receipt, SCHEMA)
+        VALIDATOR.validate(receipt)
         return receipt
 
 
