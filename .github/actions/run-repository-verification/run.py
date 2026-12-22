@@ -1342,8 +1342,11 @@ def _node_test_environment() -> Iterator[None]:
     """The declared JavaScript runner's report: node:test through
     ``NODE_OPTIONS``, vitest through the variable its config reads."""
 
+    # The verified repository. A nightly or canary leg runs in Core, whose own
+    # name is L9_REPOSITORY_IDENTITY; apply_event_context has by now consumed
+    # EVENT_REPOSITORY_ENV and stated the consumer in GITHUB_REPOSITORY.
     repository = (
-        os.environ.get(EVENT_REPOSITORY_ENV, "").strip()
+        os.environ.get("GITHUB_REPOSITORY", "").strip()
         or os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     )
     declared = declared_test_runner(repository) if repository else "pytest"

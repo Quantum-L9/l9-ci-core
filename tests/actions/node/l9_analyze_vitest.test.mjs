@@ -13,7 +13,11 @@ const directory = scratch();
 const report = path.join(directory, "report.jsonl");
 process.env.L9_ANALYZE_REPORT = report;
 delete process.env.L9_ANALYZE_REPORT_OWNER;
-const { default: Reporter, sessionLine } = await import(
+const {
+  default: Reporter,
+  isFiltered,
+  sessionLine,
+} = await import(
   "../../../.github/actions/run-repository-verification/pytest_report/l9_analyze_vitest.mjs"
 );
 
@@ -26,7 +30,7 @@ function container(type, fields, parent, errors) {
 }
 
 const moduleOf = (id, errors = []) =>
-  container("module", { relativeModuleId: id }, undefined, errors);
+  container("module", { moduleId: `/repo/${id}`, relativeModuleId: id }, undefined, errors);
 const suiteOf = (parent, name, errors = []) => container("suite", { name }, parent, errors);
 
 function add(testModule, parent, name, state, mode = "run") {
@@ -96,10 +100,41 @@ test("a test the run never finished has no outcome", () => {
   assert.deepEqual(line.outcomes.unreported, ["tests/p.test.ts::left"]);
 });
 
-test("a name filter's leftovers are deselected and not listed", () => {
-  const line = sessionLine([sample()], [], "passed", { ...CONFIG, testNamePattern: /a/ });
+test("a filter's leftovers are deselected and not listed", () => {
+  const line = sessionLine([sample()], [], "passed", CONFIG, true);
   assert.deepEqual(counts(line), [2, 3, 1, 1, 0, 0, 0]);
   assert.deepEqual(line.items, ["tests/a.test.ts::boom", "tests/a.test.ts::group::inner::a"]);
+});
+
+test("a name, tag, line, id or per-file name filter is a filter", () => {
+  assert.equal(isFiltered(CONFIG, [{ testLines: undefined }]), false);
+  assert.equal(isFiltered({ ...CONFIG, tagsFilter: [] }, [{ testIds: [] }]), false);
+  assert.equal(isFiltered({ ...CONFIG, testNamePattern: /a/ }, []), true);
+  assert.equal(isFiltered({ ...CONFIG, tagsFilter: ["fast"] }, []), true);
+  for (const spec of [
+    { testLines: [3] },
+    { testIds: ["1"] },
+    { testNames: ["a"] },
+    { testNamePattern: /a/ },
+    { testTagsFilter: ["fast"] },
+  ]) {
+    assert.equal(isFiltered(CONFIG, [{}, spec]), true);
+  }
+});
+
+test("projects with the same file name keep their own paths", () => {
+  const files = ["packages/a/tests/x.test.ts", "packages/b/tests/x.test.ts"];
+  const testModules = files.map((file) => {
+    const testModule = moduleOf(file);
+    testModule.relativeModuleId = "tests/x.test.ts";
+    add(testModule, testModule, "t", "passed");
+    return testModule;
+  });
+  const line = sessionLine(testModules, [], "passed", CONFIG, false);
+  assert.deepEqual(
+    line.items,
+    files.map((file) => `${file}::t`),
+  );
 });
 
 test("an unhandled error is not a clean exit", () => {
@@ -110,6 +145,7 @@ test("an unhandled error is not a clean exit", () => {
 test("the reporter appends one line, and a nested or unreported run none", () => {
   const drive = (reporter) => {
     reporter.onInit({ config: CONFIG });
+    reporter.onTestRunStart([{ testLines: [3] }]);
     reporter.onTestRunEnd([sample()], [], "failed");
   };
   try {
@@ -121,10 +157,18 @@ test("the reporter appends one line, and a nested or unreported run none", () =>
     drive(new Reporter());
     const lines = readFileSync(report, "utf8").trim().split("\n");
     assert.equal(lines.length, 1);
-    assert.equal(JSON.parse(lines[0]).runner, "vitest");
+    const line = JSON.parse(lines[0]);
+    assert.deepEqual([line.runner, line.deselected], ["vitest", 3]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("a selection that cannot be read counts skips as left out", () => {
+  const reporter = new Reporter();
+  reporter.onInit({ config: CONFIG });
+  reporter.onTestRunStart(undefined);
+  assert.equal(reporter.filtered, true);
 });
 
 test("an unwritable report never fails the run", () => {

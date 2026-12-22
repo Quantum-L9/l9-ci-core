@@ -6,7 +6,10 @@
 //   reporters: [...configDefaults.reporters, process.env.L9_ANALYZE_VITEST_REPORTER ?? ""].filter(Boolean),
 //
 // (`configDefaults` from "vitest/config": a bare "default" would drop the
-// github-actions reporter vitest adds on GitHub Actions.)
+// github-actions reporter vitest adds on GitHub Actions.) It needs vitest 5 or
+// later: `configDefaults.reporters` is empty before that, so the line would
+// drop the normal output, and vitest before 3.2 cannot load a reporter from
+// outside the project.
 //
 // run.py sets that variable to this file for a repository Core declares
 // `vitest`; anywhere else it is unset and the config is what it was.
@@ -17,8 +20,8 @@
 // prints nothing, changes no outcome and never fails a run: every error is
 // swallowed, and a missing report is recorded by the receipt as counts unknown.
 //
-// Identities are `path::suite::...::test`, the path relative to the vitest root
-// (`rootdir`). Skip and todo count as skipped. A test vitest skipped because
+// Identities are `path::suite::...::test`, the path relative to `rootdir`, the
+// root of the whole run (a `projects` workspace has one, its projects others). Skip and todo count as skipped. A test vitest skipped because
 // its suite's or module's beforeAll failed is errored, as a pytest setup error
 // is. A test that never finished (an interrupted run, bail) is named in
 // `items` and `outcomes.unreported` with no outcome, so the receipt sees a
@@ -27,6 +30,7 @@
 // naming another process and records nothing.
 
 import { appendFileSync } from "node:fs";
+import path from "node:path";
 
 const SCHEMA = "l9.analyze-pytest-session/v2";
 const REPORT_ENV = "L9_ANALYZE_REPORT";
@@ -49,12 +53,14 @@ function ancestors(test) {
   return found;
 }
 
-function identity(testModule, test) {
+function identity(rootdir, testModule, test) {
   const names = ancestors(test)
     .filter((node) => node.type === "suite")
     .map((suite) => suite.name);
   names.reverse();
-  return [testModule.relativeModuleId, ...names, test.name].join("::");
+  // relativeModuleId is relative to the module's project, not to rootdir.
+  const file = path.relative(rootdir, testModule.moduleId).split(path.sep).join("/");
+  return [file, ...names, test.name].join("::");
 }
 
 function outcome(test) {
@@ -68,17 +74,36 @@ function outcome(test) {
 
 const byCodeUnit = (a, b) => (a < b ? -1 : Number(a > b));
 
-// Each test's identity and outcome, and how many tests a name filter left out.
-// With a name filter (`-t`) vitest reports those as skipped. As with pytest, a
-// deselected test is counted, never listed, so a filtered run never reads whole.
-function results(testModules, filtered) {
+// Whether the run was asked for only some tests: by name (`-t`), by tag
+// (`--tags-filter`), or per file by line (`a.test.ts:3`), id or name.
+export function isFiltered(config, specifications) {
+  const some = (value) => (Array.isArray(value) ? value.length > 0 : Boolean(value));
+  return (
+    some(config.testNamePattern) ||
+    some(config.tagsFilter) ||
+    specifications.some((spec) =>
+      [
+        spec.testNamePattern,
+        spec.testTagsFilter,
+        spec.testLines,
+        spec.testIds,
+        spec.testNames,
+      ].some(some),
+    )
+  );
+}
+
+// Each test's identity and outcome, and how many tests a filter left out.
+// vitest reports those as skipped. As with pytest, a deselected test is
+// counted, never listed, so a filtered run never reads whole.
+function results(rootdir, testModules, filtered) {
   const found = [];
   let deselected = 0;
   for (const testModule of testModules) {
     for (const test of testModule.children.allTests()) {
       const result = outcome(test);
       if (filtered && result === "skipped") deselected += 1;
-      else found.push({ id: identity(testModule, test), result });
+      else found.push({ id: identity(rootdir, testModule, test), result });
     }
   }
   return { found, deselected };
@@ -88,8 +113,8 @@ function failedToLoad(testModule) {
   return testModule.errors().length > 0 && [...testModule.children.allTests()].length === 0;
 }
 
-export function sessionLine(testModules, unhandledErrors, reason, config) {
-  const { found, deselected } = results(testModules, Boolean(config.testNamePattern));
+export function sessionLine(testModules, unhandledErrors, reason, config, filtered) {
+  const { found, deselected } = results(config.root, testModules, filtered);
   const named = (result) =>
     found
       .filter((test) => test.result === result)
@@ -124,6 +149,7 @@ export function sessionLine(testModules, unhandledErrors, reason, config) {
 
 export default class L9AnalyzeVitest {
   config = null;
+  filtered = false;
 
   constructor() {
     // Claimed when vitest creates its reporters, before it starts a worker:
@@ -135,10 +161,19 @@ export default class L9AnalyzeVitest {
     this.config = vitest.config;
   }
 
+  onTestRunStart(specifications) {
+    try {
+      this.filtered = isFiltered(this.config, specifications);
+    } catch {
+      // Unknown selection: count what vitest skipped as left out, not as run.
+      this.filtered = true;
+    }
+  }
+
   onTestRunEnd(testModules, unhandledErrors, reason) {
     if (this.report === null) return;
     try {
-      const line = sessionLine(testModules, unhandledErrors, reason, this.config);
+      const line = sessionLine(testModules, unhandledErrors, reason, this.config, this.filtered);
       appendFileSync(this.report, `${JSON.stringify(line)}\n`, "utf8");
     } catch {
       // never fail a run over its report
