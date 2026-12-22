@@ -1,7 +1,7 @@
 # Small pull-request checks and scoped tests: design and measurements (2026-12-22)
 
 **Status: proposal. Nothing here is built or on.** Founder direction of 2026-12-22: after the
-single `Analyze (central Core)` check is replaced, every repository gets light, cheap, fast
+single required `Analyze` check is replaced, every repository gets light, cheap, fast
 checks on a pull request, scoped to the change, with long tests kept for the nightly. It
 would amend AGENTS.md §85 (TEST-NIGHTLY), which runs no test phase on a pull request.
 
@@ -23,7 +23,7 @@ would amend AGENTS.md §85 (TEST-NIGHTLY), which runs no test phase on a pull re
 - **Receipts, reuse, the change class and the expense judge** keep working per job. No new
   framework.
 - **Names.** The organization ruleset requires the `org-ci.yml` workflow and the check name
-  `Analyze (central Core)`. During the change `Analyze` stays as a last job that only reads
+  the check named by `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`. During the change `Analyze` stays as a last job that only reads
   the others' results. Requiring the new names is a ruleset change, so it is the Founder's.
 
 ## Where the time goes
