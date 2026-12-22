@@ -184,3 +184,30 @@ workflow_refs:
     job: feedback
     producer: Quantum-L9/l9-ci-debt-resolver
     workflow: .github/workflows/resolver-feedback.yml
+
+# Census exceptions (AGENTS.md section 86). The census (tools/l9_bindings/
+# census.py) classifies every Quantum-L9 uses: reference in the organization; a
+# Core reference no binding manages and no entry here explains is
+# "unexplained", which fails the convergence report. Each entry names a
+# repository (and optionally one workflow file), a kind (unadmitted: Core
+# declines to manage it; frozen: deliberately held), the reason and the date
+# it was decided. An entry never moves a pin.
+exceptions:
+  - repository: Quantum-L9/DeckhouseOdoo
+    kind: unadmitted
+    reason: >-
+      Founder decision: of the unadmitted analysis callers only LLM-Router,
+      l9-pr-repair and l9-dependency-template are admitted
+    decided: "2026-12-21"
+  - repository: Quantum-L9/igorbot
+    kind: unadmitted
+    reason: >-
+      Founder decision: of the unadmitted analysis callers only LLM-Router,
+      l9-pr-repair and l9-dependency-template are admitted
+    decided: "2026-12-21"
+  - repository: Quantum-L9/infisical-config
+    kind: unadmitted
+    reason: >-
+      Founder decision: of the unadmitted analysis callers only LLM-Router,
+      l9-pr-repair and l9-dependency-template are admitted
+    decided: "2026-12-21"
