@@ -3080,12 +3080,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 599, {}
 
         try:
-            verdicts = _confined(arguments.verdicts)
+            verdict_folder = _confined(arguments.verdicts)
             out = _confined(arguments.out) if arguments.out is not None else None
         except PathRefused as error:
             print(f"bindings: report: {error}", file=sys.stderr)
             return 2
-        document = report.build(_read_census(arguments.census), verdicts, token, read)
+        document = report.build(
+            _read_census(arguments.census), verdict_folder, token, read
+        )
         if out is not None:
             out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         for line in report.lines(document):
