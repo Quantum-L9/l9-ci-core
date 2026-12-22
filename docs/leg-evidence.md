@@ -64,4 +64,4 @@ The projector ships in the next `l9-ci-sdk` release, and "not applicable" in the
 `l9-assurance` release. Until the pinned SDK has the projector the shadow job says so and
 projects nothing. The binding engine moves the SDK pin.
 
-Tests: `tests/tools/test_leg_evidence.py`, `tests/workflows/test_nightly_full_suite.py`.
+Tests: `tests/workflows/test_assurance_shadow_observations.py`, `tests/workflows/test_nightly_full_suite.py`.
