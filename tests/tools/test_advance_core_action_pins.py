@@ -173,8 +173,10 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         # of it (3295); the §16 pin advance to e5f21d72 (which replaces #692's
         # target e72a5c57, a commit main does not contain) re-renders the base
         # pins leg's siblings ahead of it (3292); the §16 pin advance to 98c1b31a
-        # (CI-SELECTIVE-REUSE-01, #701) re-renders them again (3293).
-        (PIN1_CANARY, 3293),
+        # (CI-SELECTIVE-REUSE-01, #701) re-renders them again (3293);
+        # P2 L-E adds the leg record's runner image and Core revision, and the
+        # anchors the re-embedded base legs share, ahead of it (3301).
+        (PIN1_CANARY, 3301),
     }
 )
 #: Test constants that held the default as a literal on main.

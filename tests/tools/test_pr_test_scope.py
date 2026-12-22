@@ -11,6 +11,7 @@ import io
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,8 +44,14 @@ def _pytest_version() -> tuple[int, ...]:
 
 
 def git(root: Path, *args: str) -> str:
+    # Throwaway commits: never signed, whatever the developer's git signs, and no
+    # background maintenance that could still hold a lock while a test copies them.
+    settings = ("-c", "commit.gpgsign=false", "-c", "maintenance.auto=false")
     return subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+        ["git", *settings, "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
@@ -85,6 +92,13 @@ class ScopeRepository:
         self.write(BASE_FILES)
         self.base = self.commit("base")
 
+    def copy(self, root: Path) -> ScopeRepository:
+        """An independent repository at ``root`` with this one's history."""
+        shutil.copytree(self.root, root)
+        clone = object.__new__(ScopeRepository)
+        clone.root, clone.base = root, self.base
+        return clone
+
     def write(self, files: dict[str, str | None]) -> None:
         for relative, text in files.items():
             path = self.root / relative
@@ -105,16 +119,33 @@ class ScopeRepository:
         return scope.run(self.root, self.base, head, self.root.parent / "out")
 
 
-class ScopeDecisionTests(unittest.TestCase):
+class ConsumerCase(unittest.TestCase):
+    """The base consumer, built once per class; every test changes its own copy."""
+
+    built: ScopeRepository
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        root = Path(directory.name) / "consumer"
+        root.mkdir()
+        cls.built = ScopeRepository(root)
+        cls.extend(cls.built)
+
+    @classmethod
+    def extend(cls, repo: ScopeRepository) -> None:
+        """History every test of the class starts from, beyond the base."""
+
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name) / "consumer"
-        self.root.mkdir()
-        self.repo = ScopeRepository(self.root)
+        self.repo = self.built.copy(self.root)
 
-    def tearDown(self) -> None:
-        self.directory.cleanup()
 
+class ScopeDecisionTests(ConsumerCase):
     def test_changed_module_selects_its_transitive_importers_only(self) -> None:
         decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
         self.assertEqual("scoped", decision["mode"], decision["reason"])
@@ -330,7 +361,7 @@ class ScopeDecisionTests(unittest.TestCase):
 @unittest.skipUnless(
     _pytest_version() >= (8, 2), "needs pytest >= 8.2 (@argsfile) on this runner"
 )
-class ShadowRecordTests(unittest.TestCase):
+class ShadowRecordTests(ConsumerCase):
     """CI-SELECTIVE-REUSE L1: three reasons for the whole suite, re-judged.
 
     The decision and its reason never change. ``shadow`` records what the
@@ -340,14 +371,8 @@ class ShadowRecordTests(unittest.TestCase):
     DATA = "docs/campaigns/brief/index.json"
 
     def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name) / "consumer"
-        self.root.mkdir()
-        self.repo = ScopeRepository(self.root)
+        super().setUp()
         self.serial = 0
-
-    def tearDown(self) -> None:
-        self.directory.cleanup()
 
     def given(self, files: dict[str, str | None]) -> None:
         """Files that are part of the base, not of the change."""
@@ -725,22 +750,19 @@ class ShadowRecordTests(unittest.TestCase):
         self.assertEqual(("scoped", 1), (record["would"], record["would_select"]))
 
 
-class RelaxedDecisionTests(unittest.TestCase):
+class RelaxedDecisionTests(ConsumerCase):
     """The relaxed selection as the decision: only when Core asks for it."""
 
     MAKE = "PATHS := \\\n\ttests/test_helper.py \\\n\ttests/test_other.py\n"
 
-    def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name) / "consumer"
-        self.root.mkdir()
-        self.repo = ScopeRepository(self.root)
-        self.repo.write({"Repo.mk": self.MAKE})
-        self.repo.base = self.repo.commit("given")
-        self.out = self.root.parent / "out"
+    @classmethod
+    def extend(cls, repo: ScopeRepository) -> None:
+        repo.write({"Repo.mk": cls.MAKE})
+        repo.base = repo.commit("given")
 
-    def tearDown(self) -> None:
-        self.directory.cleanup()
+    def setUp(self) -> None:
+        super().setUp()
+        self.out = self.root.parent / "out"
 
     def change(self, files: dict[str, str | None], *, relaxed: bool):
         self.repo.write(files)
@@ -794,19 +816,13 @@ class RelaxedDecisionTests(unittest.TestCase):
         self.assertEqual("scoped", json.loads(printed.getvalue())["mode"])
 
 
-class ScopedPytestEndToEndTests(unittest.TestCase):
+class ScopedPytestEndToEndTests(ConsumerCase):
     """The argsfile, through PYTEST_ADDOPTS, scopes a real pytest run."""
 
-    def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name) / "consumer"
-        self.root.mkdir()
-        self.repo = ScopeRepository(self.root)
-        self.repo.write({"Makefile": "test:\n\tpython -m pytest tests\n"})
-        self.repo.base = self.repo.commit("no coverage")
-
-    def tearDown(self) -> None:
-        self.directory.cleanup()
+    @classmethod
+    def extend(cls, repo: ScopeRepository) -> None:
+        repo.write({"Makefile": "test:\n\tpython -m pytest tests\n"})
+        repo.base = repo.commit("no coverage")
 
     def pytest(self, argsfile: str, *paths: str) -> subprocess.CompletedProcess[str]:
         env = {
@@ -905,20 +921,11 @@ EXCLUDED_BY_CONFIG = {
 CORE_CHANGE: dict[str, str | None] = {"pkg/core.py": "def value():\n    return 1\n\n"}
 
 
-class ExecutableScopeTests(unittest.TestCase):
+class ExecutableScopeTests(ConsumerCase):
     """Only tests the consumer's own pytest configuration collects are
     candidates (CCVC F-006): ``norecursedirs``, ``addopts`` ``--ignore`` and
     ``--ignore-glob``, and ``python_files``, read from the consumer's
     configuration at the head revision."""
-
-    def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name) / "consumer"
-        self.root.mkdir()
-        self.repo = ScopeRepository(self.root)
-
-    def tearDown(self) -> None:
-        self.directory.cleanup()
 
     def configure(self, files: dict[str, str | None]) -> None:
         self.repo.write({**EXCLUDED_BY_CONFIG, **files})
@@ -1053,18 +1060,9 @@ CG_SHAPE = {
 }
 
 
-class CollectIgnoreTests(unittest.TestCase):
+class CollectIgnoreTests(ConsumerCase):
     """The root ``conftest.py``'s literal ``collect_ignore`` and
     ``collect_ignore_glob`` exclude candidates as pytest does (CICV MC-A232)."""
-
-    def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name) / "consumer"
-        self.root.mkdir()
-        self.repo = ScopeRepository(self.root)
-
-    def tearDown(self) -> None:
-        self.directory.cleanup()
 
     def configure(self, conftest: str, files: dict[str, str | None]) -> None:
         self.repo.write({"conftest.py": conftest, **files})
@@ -1145,8 +1143,7 @@ class CollectIgnoreTests(unittest.TestCase):
             with self.subTest(name):
                 # A fresh consumer per case: the same change twice is no change.
                 self.root = Path(self.directory.name) / name.replace(" ", "-")
-                self.root.mkdir()
-                self.repo = ScopeRepository(self.root)
+                self.repo = self.built.copy(self.root)
                 self.configure(conftest, CG_SHAPE)
                 decision = self.decide()
                 self.assertEqual("full", decision["mode"])
@@ -1227,7 +1224,7 @@ class AnalyzeTimeoutTests(unittest.TestCase):
             self.assertIn(evidence, text)
 
 
-class TreeDiffTests(unittest.TestCase):
+class TreeDiffTests(ConsumerCase):
     """RECEIPT-REUSE R2: ``--tree-diff`` diffs two trees exactly.
 
     The base here is a pull request's earlier merge commit. It shares the
@@ -1236,27 +1233,24 @@ class TreeDiffTests(unittest.TestCase):
     must diff tree to tree.
     """
 
-    def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name) / "consumer"
-        self.root.mkdir()
-        self.repo = ScopeRepository(self.root)
-        main0 = self.repo.base
-        git(self.root, "checkout", "-q", "-b", "feature")
-        self.repo.write({"pkg/helper.py": BASE_FILES["pkg/helper.py"] + "# a\n"})
-        feature = self.repo.commit("pull request change")
-        git(self.root, "checkout", "-q", "--detach", main0)
-        git(self.root, "merge", "-q", "--no-ff", "-m", "merge 1", feature)
-        self.first = git(self.root, "rev-parse", "HEAD")
-        git(self.root, "checkout", "-q", "main")
-        self.repo.write({"pkg/other.py": BASE_FILES["pkg/other.py"] + "# b\n"})
-        main1 = self.repo.commit("main moves")
-        git(self.root, "checkout", "-q", "--detach", main1)
-        git(self.root, "merge", "-q", "--no-ff", "-m", "merge 2", feature)
-        self.second = git(self.root, "rev-parse", "HEAD")
+    first: str
+    second: str
 
-    def tearDown(self) -> None:
-        self.directory.cleanup()
+    @classmethod
+    def extend(cls, repo: ScopeRepository) -> None:
+        main0 = repo.base
+        git(repo.root, "checkout", "-q", "-b", "feature")
+        repo.write({"pkg/helper.py": BASE_FILES["pkg/helper.py"] + "# a\n"})
+        feature = repo.commit("pull request change")
+        git(repo.root, "checkout", "-q", "--detach", main0)
+        git(repo.root, "merge", "-q", "--no-ff", "-m", "merge 1", feature)
+        cls.first = git(repo.root, "rev-parse", "HEAD")
+        git(repo.root, "checkout", "-q", "main")
+        repo.write({"pkg/other.py": BASE_FILES["pkg/other.py"] + "# b\n"})
+        main1 = repo.commit("main moves")
+        git(repo.root, "checkout", "-q", "--detach", main1)
+        git(repo.root, "merge", "-q", "--no-ff", "-m", "merge 2", feature)
+        cls.second = git(repo.root, "rev-parse", "HEAD")
 
     def test_tree_diff_is_two_dot_even_with_a_merge_base(self) -> None:
         spec = scope._diff_spec(self.root, self.first, self.second, tree_diff=True)

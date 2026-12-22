@@ -416,6 +416,11 @@ LEG = """\
               "digest": env["DIGEST"],
               "repository": env["REPOSITORY"],
               "revision": env["REVISION"],
+              # Not judged: what the leg's reuse key needs (canary_reuse.py).
+              "core_revision": env.get("GITHUB_SHA", ""),
+              "runner_image": "/".join(
+                  env.get(name, "") for name in ("ImageOS", "ImageVersion")
+              ).strip("/"),
               "status": status,
               "job_status": env["JOB_STATUS"],
               "aggregate": aggregate,

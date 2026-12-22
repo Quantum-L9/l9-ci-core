@@ -17,7 +17,7 @@
     },
     {
       "path": "tools/l9_repo/tool_ownership.py",
-      "sha256": "sha256:5682ff9259532d1bedbbf145b207a4c06269595ab51b3dc70a587ac4936630c3"
+      "sha256": "sha256:6037aa1c45dcaa8af428f5e0486e02910b37ea73569e7a0892711db26147580b"
     }
   ],
   "profiles": [
@@ -144,9 +144,9 @@
       ],
       "runs": [
         {
-          "workflow": "self-ci.yml",
-          "job": "lint",
-          "step": "mypy"
+          "workflow": "org-ci.yml",
+          "job": "analyze",
+          "step": "Run repository verification contract"
         }
       ],
       "action_runs": []
@@ -244,14 +244,9 @@
       ],
       "runs": [
         {
-          "workflow": "self-ci.yml",
-          "job": "lint",
-          "step": "ruff check"
-        },
-        {
-          "workflow": "self-ci.yml",
-          "job": "lint",
-          "step": "ruff format --check"
+          "workflow": "org-ci.yml",
+          "job": "analyze",
+          "step": "Run repository verification contract"
         }
       ],
       "action_runs": []

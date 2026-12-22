@@ -357,8 +357,8 @@ class GateResolutionTests(unittest.TestCase):
 
     Restoring the ``repo-check`` leaf to a bare ``ruff check .`` is valid Make
     and passes every structural check, so without this nothing would notice
-    the guarantee disappearing. The same applies to the CI lint job, which is
-    the step that actually gates a merge.
+    the guarantee disappearing. The leaf is also the only place CI runs these
+    gates, through `make check` in the organization's check.
     """
 
     REPO_MK = ROOT / "Repo.mk"
@@ -388,26 +388,20 @@ class GateResolutionTests(unittest.TestCase):
                     "runs; resolve through the interpreter instead",
                 )
 
-    def test_ci_lint_job_does_not_invoke_bare_tools(self) -> None:
-        bare = re.compile(r"^\s*run:\s*(ruff|mypy)\b")
+    def test_self_ci_runs_no_second_copy_of_the_gate(self) -> None:
+        """The gate is `make check`, run by the organization's check of Core.
+
+        A ruff or mypy step in self-ci.yml would be a second, separately
+        resolved copy of it: bare or not, it is not the leaf the tests above
+        hold to the preflight and the interpreter.
+        """
+        gate = re.compile(r"\b(ruff (check|format)|-m mypy|make check)\b")
         offenders = [
             f"self-ci.yml:{number}: {line.strip()}"
             for number, line in significant_lines(self.SELF_CI)
-            if bare.search(line)
+            if gate.search(line)
         ]
-        self.assertEqual(
-            [],
-            offenders,
-            "the lint job gates merges; a bare name there reintroduces the "
-            "PATH ambiguity the check contract removes",
-        )
-
-    def test_ci_lint_job_runs_the_preflight(self) -> None:
-        self.assertIn(
-            "python tools/check_toolchain_versions.py",
-            self.SELF_CI.read_text(encoding="utf-8"),
-            "the merge-gating lint job must assert its toolchain too",
-        )
+        self.assertEqual([], offenders)
 
 
 if __name__ == "__main__":
