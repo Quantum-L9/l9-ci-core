@@ -70,6 +70,7 @@ image), and the runner's own ``GITHUB_REPOSITORY``, ``GITHUB_RUN_ID``,
 from __future__ import annotations
 
 import argparse
+import base64
 import dataclasses
 import datetime
 import hashlib
@@ -582,7 +583,7 @@ def check_scope(key: Key, source: Source) -> None:
         return
     if key.core_tree is not None:
         raise ReuseRefused(
-            "the source ran a scoped test phase; a push verifies the whole suite"
+            "the source ran a scoped test phase; it proves no push (AGENTS.md §82)"
         )
     if key.scope_base is None or source.scope_base != key.scope_base:
         raise ReuseRefused(
@@ -1219,11 +1220,41 @@ def _nightly_key_fields(env: Mapping[str, str]) -> dict[str, Any]:
     if not isinstance(decision, dict) or decision.get("rule") != NIGHTLY_RULE:
         return {}
     drift = decision.get("drift")
+    shadow = decision.get("shadow")
+    if not isinstance(shadow, dict):
+        shadow = {}
     return {
         "drift": drift if isinstance(drift, dict) else None,
         "leg_class": decision.get("leg_class"),
         "force_full": decision.get("force_full") is True,
+        "core_inputs": shadow.get("core_inputs"),
+        "drift_inputs": shadow.get("drift_inputs"),
+        "shadow_reuse": (
+            {
+                "run_id": shadow.get("source_run_id"),
+                "receipt_sha256": shadow.get("source_receipt_sha256"),
+                "rule": NIGHTLY_INPUTS_RULE,
+            }
+            if shadow.get("would_reuse") is True
+            else None
+        ),
     }
+
+
+def _report_shadow(env: Mapping[str, str], key: Mapping[str, Any]) -> None:
+    """One plain line when the shadow rule would have skipped this leg: whether
+    the full run agrees with the pass it would have reused. Not an annotation,
+    so the failure output the nightly feedback reads is unchanged."""
+
+    shadow = key.get("shadow_reuse")
+    if not isinstance(shadow, dict):
+        return
+    status = env.get("RECEIPT_VERIFY_STATUS", "").strip() or "unavailable"
+    verdict = "agrees" if status == "pass" else "MISMATCH"
+    print(
+        f"Receipt reuse shadow: {verdict}: {NIGHTLY_INPUTS_RULE} would have reused "
+        f"run {shadow.get('run_id')}; this full run ended {status}"
+    )
 
 
 def cmd_key(env: Mapping[str, str]) -> int:
@@ -1236,9 +1267,11 @@ def cmd_key(env: Mapping[str, str]) -> int:
             "::error title=Receipt reuse key::RUNNER_TEMP is not set", file=sys.stderr
         )
         return 1
+    key = build_key(env)
+    _report_shadow(env, key)
     try:
         (temp / RECEIPT_DIR / KEY_FILE).write_text(
-            json.dumps(build_key(env), indent=2, sort_keys=True) + "\n",
+            json.dumps(key, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
     except OSError as error:
@@ -1252,6 +1285,8 @@ def cmd_key(env: Mapping[str, str]) -> int:
 #: revision on the same Core tree, matrix leg and runner image. Equal Core
 #: trees mean the same workflow file, and with it the same SDK and shadow pins.
 NIGHTLY_RULE = "nightly_same_tree"
+#: The same leg on the same executed inputs (P2 L-F): recorded, not acted on.
+NIGHTLY_INPUTS_RULE = "nightly_same_inputs"
 NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 NIGHTLY_MAX_AGE_DAYS = MAX_SOURCE_AGE_DAYS
@@ -1507,6 +1542,7 @@ def decide_nightly(
     api: Api | None,
     validate_loader: Callable[[], Validator],
     now: datetime.datetime | None = None,
+    core_checkout: Path | None = None,
 ) -> dict[str, Any]:
     """Whether this nightly leg may skip verification; never raises.
 
@@ -1533,6 +1569,8 @@ def decide_nightly(
         "leg_class": env.get("REUSE_LEG_CLASS", "").strip().lower() or None,
         "drift": None,
         "drift_unknown": [],
+        # P2 L-F: what the executed-inputs rule would have decided (a record).
+        "shadow": None,
     }
     core = env.get("GITHUB_REPOSITORY", "").strip()
     consumer = env.get("RECEIPT_REPOSITORY", "").strip()
@@ -1627,7 +1665,8 @@ def decide_nightly(
         ):
             candidates.append(run)
     candidates.sort(key=lambda run: str(run.get("created_at", "")), reverse=True)
-    for run in candidates[:MAX_SOURCES]:
+    candidates = candidates[:MAX_SOURCES]
+    for run in candidates:
         try:
             digest = _nightly_source(
                 api, run, core, core_tree, decision["key"], validate
@@ -1650,7 +1689,189 @@ def decide_nightly(
     decision["reason"] = (
         f"no nightly run of the last {NIGHTLY_MAX_AGE_DAYS} days proves this leg"
     )
+    if core_checkout is not None:
+        decision["shadow"] = _shadow_inputs(
+            api, core_checkout, core, decision["key"], candidates, validate, workspace
+        )
     return decision
+
+
+# --- the executed inputs (CI-SELECTIVE-REUSE P2 L-F, shadow) --------------------
+
+#: The Core files no nightly leg reads. Everything else in Core's tree is an
+#: executed input, a path nobody listed here included. This list is itself in
+#: tools/receipt_reuse.py, an input, so changing it changes every digest.
+#: tests/tools/test_receipt_reuse.py proves that no module a leg runs imports or
+#: names one of the listed Python paths or policy files.
+CORE_NOT_EXECUTED = (
+    re.compile(r"^(?:docs|tests|reports)/"),
+    re.compile(r"^[^/]+\.md$"),
+    re.compile(r"^\.github/workflows/(?!nightly-full-suite\.yml$)"),
+    re.compile(r"^tools/(?:l9_bindings|l9_release|l9_settings|audit_replay)/"),
+    # Core's own operator, scheduler and self-check tools.
+    re.compile(
+        r"^tools/(?:advance_core_action_pins|audit_core_toolchain|"
+        r"check_core_pin_ancestry|check_release_writers|check_toolchain_versions|"
+        r"check_workflow_integrity|ci_execution_report|ci_runtime_invariants|"
+        r"nightly_apply|nightly_dispatch|nightly_shadow|nightly_sink|"
+        r"pr_class_promotion|pr_class_readers|pr_class_replay|pr_expense_guard|"
+        r"project_required_repositories|promotion_canary|publish_consumer_ci_tag|"
+        r"render_sdk_pins|render_tool_ownership|scope_shadow_mismatch|"
+        r"shadow_mismatch|signal_law|verify_control_plane)\.(?:py|sh)$"
+    ),
+    re.compile(r"^\.l9/(?:bindings(?:\.schema)?|binding-defaults|release-plane)\."),
+    re.compile(r"^(?:Repo\.mk|sonar-project\.properties|\.github/actionlint\.yaml)$"),
+)
+REGISTRY_FILE = "semantics/repository_registry.yaml"
+VERIFICATION_RUN = ".github/actions/run-repository-verification/run.py"
+
+
+def executed_by_a_leg(path: str) -> bool:
+    return not any(pattern.search(path) for pattern in CORE_NOT_EXECUTED)
+
+
+def _inputs_digest(entries: Sequence[tuple[str, str, str]]) -> str:
+    """``sha256:`` over the sorted ``(path, mode, object id)`` of every input."""
+
+    lines = sorted(f"{p}\0{m}\0{s}\n" for p, m, s in entries if executed_by_a_leg(p))
+    if not lines:
+        raise ReuseRefused("Core's tree lists no executed input")
+    return "sha256:" + _sha256("".join(lines).encode("utf-8"))
+
+
+def core_inputs_digest(core: Path, revision: str) -> str:
+    """The digest of the Core files a nightly leg executes, at ``revision``.
+
+    Read from the git objects of the checkout ``core``, never from its files or
+    from a receipt. Two revisions with equal digests run a leg identically,
+    whatever else differs between them. Raises :class:`ReuseRefused`."""
+
+    listing = _git_text(core, "ls-tree", "-r", "-z", revision)
+    entries = []
+    for line in (listing or "").split("\0"):
+        head, tab, path = line.partition("\t")
+        fields = head.split()
+        if tab and len(fields) == 3:
+            entries.append((path, fields[0], fields[2]))
+    if not entries:
+        raise ReuseRefused(f"Core's tree at {revision} could not be listed")
+    return _inputs_digest(entries)
+
+
+def _recorded_inputs_digest(api: Api, core: str, revision: str) -> str:
+    """The same digest from GitHub's own record of ``revision`` (F-685-2)."""
+
+    answer = api.json(f"repos/{core}/git/trees/{revision}?recursive=1")
+    tree = answer.get("tree") if isinstance(answer, dict) else None
+    if not isinstance(tree, list) or answer.get("truncated") is not False:
+        raise ReuseRefused(f"GitHub lists no whole tree for Core {revision}")
+    entries = []
+    for item in tree:
+        if not isinstance(item, dict) or item.get("type") == "tree":
+            continue
+        entries.append((str(item["path"]), str(item["mode"]), str(item["sha"])))
+    return _inputs_digest(entries)
+
+
+def _registry_lifecycle(api: Api, core: Path, consumer: str, revision: str) -> str:
+    """What the registry at ``revision`` says of ``consumer``: its lifecycle, or
+    ``absent``. It is all a leg takes from that file (run.py ``parse_registry_members``,
+    the parser used here too); a registry run.py cannot parse is refused."""
+
+    owner = NIGHTLY_FLOATING_REFS[0][0]
+    answer = api.json(f"repos/{owner}/contents/{REGISTRY_FILE}?ref={revision}")
+    try:
+        text = base64.b64decode(answer["content"]).decode("utf-8")
+    except (KeyError, TypeError, ValueError):
+        raise ReuseRefused("the repository registry could not be read") from None
+    spec = importlib.util.spec_from_file_location(
+        "l9_reuse_verification", core / VERIFICATION_RUN
+    )
+    if spec is None or spec.loader is None:
+        raise ReuseRefused("Core's verification action is unreadable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+        members = module.parse_registry_members(text)
+    except Exception as error:  # noqa: BLE001 - any failure is no reuse
+        raise ReuseRefused(f"the registry was not parsed: {error}") from error
+    found = [life for name, life in members if name.casefold() == consumer.casefold()]
+    return str(found[0]) if found else "absent"
+
+
+def _surface_names(workspace: Path, needle: str) -> bool:
+    """A file that names what the consumer's suite runs mentions ``needle``.
+    An unreadable tree or file counts as yes."""
+
+    listing = _git_text(workspace, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    if listing is None:
+        return True
+    for path in filter(None, listing.split("\0")):
+        base = path.rsplit("/", 1)[-1]
+        if base in NIGHTLY_SURFACE_NAMES or base.endswith(NIGHTLY_SURFACE_SUFFIXES):
+            text = _git_text(workspace, "show", f"HEAD:{path}")
+            if text is None or needle in text:
+                return True
+    return False
+
+
+def _narrow_drift(
+    api: Api, core: Path, key: Mapping[str, Any], workspace: Path
+) -> dict[str, Any]:
+    """The leg's drift with the ``.github`` commit replaced by what the leg
+    reads there. The commit stays too when the consumer's suite names it."""
+
+    inputs = dict(key["drift"]["inputs"])
+    for repository, ref in NIGHTLY_FLOATING_REFS:
+        name = f"ref:{repository}@refs/{ref}"
+        lifecycle = _registry_lifecycle(api, core, key["repository"], inputs[name])
+        if not _surface_names(workspace, repository):
+            del inputs[name]
+        inputs[f"registry:{key['repository']}"] = lifecycle
+    return {"inputs": inputs}
+
+
+def _shadow_inputs(
+    api: Api,
+    core_checkout: Path,
+    core: str,
+    key: Mapping[str, Any],
+    candidates: Sequence[Mapping[str, Any]],
+    validate: Validator,
+    workspace: Path,
+) -> dict[str, Any]:
+    """What the rule on executed inputs would have decided for a leg the tree
+    rule runs in full. A record only: it never skips anything, never raises."""
+
+    shadow: dict[str, Any] = {
+        "rule": NIGHTLY_INPUTS_RULE,
+        "would_reuse": False,
+        "core_inputs": None,
+        "drift_inputs": None,
+        "source_run_id": None,
+        "source_receipt_sha256": None,
+        "refused": [],
+    }
+    try:
+        shadow["core_inputs"] = core_inputs_digest(core_checkout, key["core_sha"])
+        shadow["drift_inputs"] = _narrow_drift(api, core_checkout, key, workspace)
+    except (ReuseRefused, KeyError, ValueError) as error:
+        shadow["reason"] = str(error)
+        return shadow
+    for run in candidates:
+        try:
+            digest = _nightly_source(api, run, core, "", key, validate, shadow)
+        except (ReuseRefused, KeyError, ValueError) as error:
+            shadow["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            continue
+        shadow.update(
+            would_reuse=True,
+            source_run_id=run.get("id"),
+            source_receipt_sha256=digest,
+        )
+        break
+    return shadow
 
 
 def _nightly_source(
@@ -1660,8 +1881,12 @@ def _nightly_source(
     core_tree: str,
     key: Mapping[str, Any],
     validate: Validator,
+    inputs: Mapping[str, Any] | None = None,
 ) -> str:
-    """The leg receipt's sha256 when ``run`` proves this exact leg, else raise."""
+    """The leg receipt's sha256 when ``run`` proves this exact leg, else raise.
+
+    ``inputs`` (the shadow rule) compares the executed Core inputs and the
+    narrowed drift instead of Core's whole tree and the ``.github`` commit."""
 
     if not isinstance(key.get("drift"), dict):
         raise ReuseRefused("this leg's external drift is unknown")
@@ -1693,7 +1918,11 @@ def _nightly_source(
             "runner_image": key["runner_image"],
             # NIGHTLY-SKIP-SAFE: every external input, resolved, is equal; a
             # source key with no drift (older, or unknown) never matches.
-            "drift": key["drift"],
+            **(
+                {"drift": key["drift"]}
+                if inputs is None
+                else {"drift_inputs": inputs["drift_inputs"]}
+            ),
         },
         "reuse key",
     )
@@ -1711,11 +1940,12 @@ def _nightly_source(
         raise ReuseRefused(
             "the source receipt's Core revision is not the run's recorded head"
         )
-    if (
-        source_core != key["core_sha"]
-        and _commit_tree(api, core, source_core) != core_tree
-    ):
-        raise ReuseRefused(f"Core {source_core} has another tree")
+    if source_core != key["core_sha"]:
+        if inputs is not None:
+            if _recorded_inputs_digest(api, core, source_core) != inputs["core_inputs"]:
+                raise ReuseRefused(f"Core {source_core} has other executed inputs")
+        elif _commit_tree(api, core, source_core) != core_tree:
+            raise ReuseRefused(f"Core {source_core} has another tree")
     return _sha256(receipt_bytes)
 
 
@@ -1728,7 +1958,9 @@ def cmd_nightly(env: Mapping[str, str]) -> int:
     api = Api(api_base, token) if token else None
     core = _workspace(env, "GITHUB_WORKSPACE")
     workspace = _workspace(env, "RECEIPT_WORKSPACE")
-    decision = decide_nightly(env, workspace, api, lambda: load_validator(core))
+    decision = decide_nightly(
+        env, workspace, api, lambda: load_validator(core), core_checkout=core
+    )
     temp = _runner_temp(env)
     if temp is not None:
         (temp / DECISION_FILE).write_text(
