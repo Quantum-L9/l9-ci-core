@@ -35,7 +35,7 @@ removes testing.
 
 - Core's check, under its name (`.l9/org-runtime-contract.yaml`
   `entrypoint.required_check.name`). The founder decided on 2026-12-22 that it
-  is required on every repository; the live ruleset has not required it since
+  is to be required on every repository; the live ruleset has not required it since
   2026-12-21 and does so again once the operator applies the record
   (`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`). It fails
   on a failed `setup`, `validate` or `check`, as before. Test work a consumer
