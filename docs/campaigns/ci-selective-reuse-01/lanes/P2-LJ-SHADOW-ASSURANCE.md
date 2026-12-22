@@ -2,13 +2,13 @@
 
 Contract: CI-SELECTIVE-REUSE-01/P2-REUSE-ACTIVATION (reissue 2). Gate B confirmed and
 the hold on this lane released by the founder 2026-12-22. Evidence: the 57 published
-decisions of sink run 51014977326 (28 subjects) and full-suite run 51031810112 (29).
+decisions of sink run 51014977326 (29 subjects) and full-suite run 51031810112 (28).
 
 | Item | State |
 |---|---|
 | C1 the reader looked for a field no decision has | confirmed, fixed |
 | C2 the shadow's SDK is installed by a hand pin | confirmed, bound to the engine; 2.5.0 admitted |
-| C3 one revision is judged as two decisions, neither can pass | confirmed; founder decision needed |
+| C3 one revision is judged as two decisions, neither can pass | confirmed; decided: one decision per revision |
 | C4 the pull-request shadow has never run | confirmed; waits for L-K |
 | C5 repository metadata fails for three repositories | proposal refused as written: it runs consumer code in the sink |
 | C6 full-suite failures reach the Resolver without an analysis | confirmed; shape decided, held |
@@ -37,19 +37,34 @@ night. `test_the_pinned_sdk_is_admitted_and_projects_tests` stops that proposal.
 admitted here (default unchanged): requirements.txt is byte-identical to 2.4.0's, and all
 18 required CLI paths answered `--help` at 471942ee.
 
-## C3 — a founder decision
+## C3 — one decision per revision (founder decision 2026-12-22)
 
-0 of 57 decisions pass, and none can. The sink judges findings and the full suite judges
-tests, each against all seven mandatory controls, so each always lacks the other's
-evidence. Two controls have no evidence anywhere: `L9.CI.LINT` and
-`L9.CI.TRANSPORT_PACKET` are undecided in all 57.
+The sink judges findings and the full suite judges tests, each against all seven
+mandatory controls, so each always lacks the other's evidence. 0 of 57 decisions pass and
+none can.
 
-| Choice | Effect |
+Decided: **one decision per revision, over both evidence sets, with all seven controls
+mandatory. Evidence about two different revisions is never combined; that revision is
+reported as not proven.** This replaces an earlier relayed choice of two profiles.
+
+| Control | Evidence on these runs |
 |---|---|
-| One decision per revision over both evidence sets | keeps all seven controls. Still cannot pass until lint and transport-packet evidence exists |
-| Two profiles, each naming only the controls its run can satisfy | can pass now, but covers five of seven: lint and transport-packet are dropped |
+| Evidence revision consistency | passes on all |
+| Mandatory findings absent | 24 of 29 pass, 5 fail |
+| SDK validation | 29 of 29 pass |
+| Tests | 17 of 28 pass, 3 fail, 8 undecided |
+| Repository metadata | 1 passes, 8 fail, 20 have no evidence |
+| Lint | none on any subject |
+| Transport packet | none on any subject |
 
-Recommended: the first. Two profiles would turn "not proven" into "assured" by asking less.
+Two profiles would have passed on 1 of 28 repositories, because of repository metadata,
+while dropping lint and transport packet.
+
+Built in its own pull request. Follow-ups, each separate, neither control dropped:
+
+1. **Lint evidence.** Core receipts carry no typed lint outcome (tool, command, coverage,
+   result) and the SDK has no `l9.lint` projector.
+2. **Transport-packet evidence.** No producer emits `l9.transport-packet`.
 
 ## C4
 
