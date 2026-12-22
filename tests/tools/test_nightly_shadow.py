@@ -1431,20 +1431,34 @@ class RevisionDecisionTests(unittest.TestCase):
         self.observe(self.tests / name / "tests.json", revision)
         return self.tests / name
 
-    def decide(self, tools: FakeTools | None = None) -> dict[str, Any]:
+    def decide(
+        self,
+        tools: FakeTools | None = None,
+        lookup: str = "found",
+        listed: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """``listed`` defaults to the artifacts that were downloaded."""
+        if listed is None and self.findings.is_dir():
+            listed = sorted(p.name for p in self.findings.iterdir())
+        return self.decide_listed(tools, lookup, listed or [])
+
+    def decide_listed(
+        self, tools: FakeTools | None, lookup: str, listed: list[str] | None
+    ) -> dict[str, Any]:
         self.tools = tools or FakeTools(verdict="pass")
         out = Path(tempfile.mkdtemp(dir=self.tmp))
         matrix = {"include": [{**self.leg, "revision": self.REVISION}]}
         result = revision_decision.decide(
-            matrix, self.findings, self.tests, "7", "assurance", "harness", out,
-            self.tools,
+            matrix, self.findings, self.tests, "7" if lookup == "found" else "",
+            "assurance", "harness", out, self.tools, lookup=lookup, listed=listed,
         )  # fmt: skip
+        self.result, self.summary = result, revision_decision.summary(result)
         written = json.loads((out / "decisions.json").read_text(encoding="utf-8"))
         self.assertEqual(result, written)
         self.assertEqual(1, sum(result["counts"].values()))
         [record] = result["subjects"]
         self.assertEqual(1, result["counts"][record["state"]])
-        self.assertIn(record["reason"], revision_decision.summary(result))
+        self.assertIn(record["reason"], self.summary)
         self.record_dir = out / "subjects" / self.SLUG
         return dict(record)
 
@@ -1557,19 +1571,113 @@ class RevisionDecisionTests(unittest.TestCase):
                 self.assertEqual(
                     "", find({"workflow_runs": [{**good, field: value}]}, now)
                 )
-        self.assertEqual("", find({}, now))
+        self.assertEqual("", find({"workflow_runs": []}, now))
 
-    def test_an_unreadable_listing_still_writes_a_well_formed_output(self) -> None:
-        listing = self.tmp / "runs.json"
-        listing.write_text("not json", encoding="utf-8")
+    def main(self, *argv: str) -> str:
         out = io.StringIO()
         with (
             unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.tmp)}),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            code = revision_decision.main(["findings-run", "--runs", str(listing)])
-        self.assertEqual((0, "run-id=\n"), (code, out.getvalue()))
+            revision_decision.main(argv)
+        return out.getvalue()
+
+    def test_a_failed_lookup_is_not_a_night_without_a_run(self) -> None:
+        listing = self.tmp / "runs.json"
+        for body, lookup in (
+            ("not json", "failed"),
+            ("{}", "failed"),  # what the step leaves when the request failed
+            ('{"message": "Forbidden", "status": "403"}', "failed"),
+            ("[]", "failed"),
+            ('{"total_count": 0, "workflow_runs": []}', "none"),
+        ):
+            with self.subTest(body=body):
+                listing.write_text(body, encoding="utf-8")
+                self.assertEqual(
+                    f"run-id=\nlookup={lookup}\n",
+                    self.main("findings-run", "--runs", str(listing)),
+                )
+
+    def test_a_failed_lookup_is_named_as_one(self) -> None:
+        shutil.rmtree(self.findings)
+        record = self.decide(lookup="failed")
+        self.assertEqual("not-proven", record["state"])
+        self.assertIn("could not be looked up", record["reason"])
+        self.assertEqual("failed", self.result["findingsLookup"])
+        self.assertIn("Findings run: unknown, the lookup failed", self.summary)
+        for absence in ("none in the last 24 hours", "no findings evidence"):
+            self.assertNotIn(absence, self.summary)
+        # A night without a run is still said to be one.
+        self.assertIn("no findings evidence", self.decide(lookup="none")["reason"])
+        self.assertEqual("none", self.result["findingsLookup"])
+        self.assertIn("none in the last 24 hours", self.summary)
+
+    @staticmethod
+    def pages(*names: str) -> list[dict[str, Any]]:
+        """A sink run's listing: a full first page, then ``names`` on the second."""
+        first = [{"name": f"bandit-{n}"} for n in range(100)]
+        second = [{"name": name} for name in names]
+        total = len(first) + len(second)
+        return [{"total_count": total, "artifacts": p} for p in (first, second)]
+
+    def test_the_second_page_of_the_findings_artifacts_is_read(self) -> None:
+        name = f"l9-assurance-observations-shadow-nightly-{self.SLUG}-1"
+        pages = self.pages(name, "l9-instance-bundles-nightly-x-1")
+        self.assertEqual([name], revision_decision.listed_findings(pages))
+        for broken in (pages[:1], [], {}, [{}], [{"artifacts": None}], None):
+            with self.subTest(broken=str(broken)[:20]), self.assertRaises(ValueError):
+                revision_decision.listed_findings(broken)
+
+    def test_an_incomplete_download_is_not_an_absence(self) -> None:
+        name = self.put_findings().name
+        self.assertEqual("proven", self.decide(listed=[name])["state"])
+        self.assertIn("Findings artifacts: 1 of 1 downloaded", self.summary)
+        # A newer attempt that was not downloaded is not replaced by an older one.
+        newer = name.removesuffix("1") + "2"
+        record = self.decide(listed=[name, newer])
+        self.assertEqual("not-proven", record["state"])
+        self.assertIn(f"{newer} is listed but was not downloaded", record["reason"])
+        self.assertEqual(
+            {"listed": 2, "downloaded": 1}, self.result["findingsArtifacts"]
+        )
+        shutil.rmtree(self.findings)
+        reason = self.decide(listed=[name])["reason"]
+        self.assertIn(f"{name} is listed but was not downloaded", reason)
+        self.assertNotIn("no findings evidence", self.summary)
+
+    def test_an_incomplete_listing_is_not_an_absence(self) -> None:
+        # What was downloaded is still evidence; what was not is unknown.
+        self.assertEqual("proven", self.decide_listed(None, "found", None)["state"])
+        shutil.rmtree(self.findings)
+        record = self.decide_listed(None, "found", None)
+        self.assertIn("could not be listed in full", record["reason"])
+        self.assertIsNone(self.result["findingsArtifacts"])
+        self.assertIn("Findings artifacts: unknown", self.summary)
+        self.assertNotIn("no findings evidence", self.summary)
+
+    def test_the_command_reads_the_listing_the_step_wrote(self) -> None:
+        shutil.rmtree(self.findings)
+        plan, listing = self.tmp / "plan.json", self.tmp / "artifacts.json"
+        leg = {**self.leg, "revision": self.REVISION}
+        plan.write_text(json.dumps({"include": [leg]}), encoding="utf-8")
+        name = f"l9-assurance-observations-shadow-nightly-{self.SLUG}-1"
+        for body, reason in (
+            (self.pages(name), f"{name} is listed but was not downloaded"),
+            (self.pages("other"), "no findings evidence"),
+            (self.pages(name)[:1], "could not be listed in full"),
+            ([], "could not be listed in full"),
+        ):
+            with self.subTest(reason=reason):
+                listing.write_text(json.dumps(body), encoding="utf-8")
+                text = self.main(
+                    "decide", "--plan", str(plan), "--findings", str(self.findings),
+                    "--tests", str(self.tests), "--assurance", "a", "--harness", "h",
+                    "--output", str(self.tmp / "out"), "--findings-run", "7",
+                    "--findings-lookup", "found", "--findings-artifacts", str(listing),
+                    "--summary", str(self.tmp / "summary.md"),
+                )  # fmt: skip
+                self.assertIn(reason, text)
 
 
 if __name__ == "__main__":
