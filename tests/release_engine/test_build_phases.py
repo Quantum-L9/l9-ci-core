@@ -20,8 +20,11 @@ witness exercises the make-v1 and make-v2 ABIs as consumers stamp them.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import pathlib
+import re
 import sys
 import textwrap
 import unittest
@@ -173,6 +176,63 @@ class SeparatePhaseInvocationTests(unittest.TestCase):
                         )
                 logged = self.log.read_text().splitlines() if self.log.exists() else []
                 self.assertEqual(ran, [line.split()[0] for line in logged])
+
+
+class PhaseProgressTests(unittest.TestCase):
+    """Every phase writes a flushed start line and an end line with its
+    duration, even when it fails: a release job cancelled at its time limit
+    must still show which phase it was in (run 50926563106 showed none)."""
+
+    def setUp(self) -> None:
+        self._tmp = temporary()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = pathlib.Path(self._tmp.name)
+        self.fixture = Fixture(self.base)
+        self.log = self.base / "phases.log"
+        patcher = mock.patch.dict(
+            os.environ,
+            {**self.fixture.env(), "PHASE_LOG": str(self.log), "FAIL_PHASE": ""},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def lines(self, head: str, scratch: str) -> list[str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            build.run_phases(self.fixture.work, head, 0, self.base / scratch)
+        return out.getvalue().splitlines()
+
+    def test_each_phase_reports_start_and_end_in_order(self) -> None:
+        head = consumer(self.fixture, "make-v1", "rev-a")
+        lines = self.lines(head, "s")
+        expected = []
+        for phase in build.PHASES:
+            expected += [
+                f"make-v1 phase {phase}: started",
+                f"make-v1 phase {phase}: ended",
+            ]
+        self.assertEqual(
+            expected, [re.sub(r" after \d+s$", "", line) for line in lines]
+        )
+        for line in lines[1::2]:
+            self.assertRegex(line, r"ended after \d+s$")
+
+    def test_a_failing_phase_still_reports_its_end(self) -> None:
+        head = consumer(self.fixture, "make-v1", "rev-a")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"FAIL_PHASE": "check"}):
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(ReleaseRefused):
+                    build.run_phases(self.fixture.work, head, 0, self.base / "f")
+        lines = out.getvalue().splitlines()
+        self.assertEqual("make-v1 phase check: started", lines[-2])
+        self.assertRegex(lines[-1], r"^make-v1 phase check: ended after \d+s$")
+        self.assertNotIn("make-v1 phase test: started", lines)
+
+    def test_progress_is_flushed_as_it_is_printed(self) -> None:
+        with mock.patch("builtins.print") as printed:
+            build.progress("make-v1 phase test: started")
+        printed.assert_called_once_with("make-v1 phase test: started", flush=True)
 
 
 class ReleaseBuildWithPhasesTests(unittest.TestCase):
