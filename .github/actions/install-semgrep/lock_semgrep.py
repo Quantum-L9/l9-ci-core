@@ -30,7 +30,7 @@ same closure check on the downloaded wheels' metadata, so a stale or
 undeclared conflict never reaches a lock.
 
     python3 .github/actions/install-semgrep/lock_semgrep.py --version 1.188.0 \\
-        --override mcp==1.30.0 --override wcmatch==11.2
+        --override mcp==1.30.0 --override wcmatch==13.0.2
 """
 
 from __future__ import annotations

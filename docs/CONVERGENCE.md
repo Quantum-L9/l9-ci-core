@@ -58,6 +58,9 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
   included), refuses the merge and logs why.
 - **A base that requires no check (CC-11).** The founder retired the
   organization's required check (decision FO-11), so a base may name none.
+  (2026-12-22: the founder reversed FO-11 that day; the check is to be required
+  again, but no ruleset requires it until the operator applies the record,
+  `AGENTS.md` §87.)
   "No required check" is never proof: the engine then reads every GitHub
   Actions run on exactly the proposal's head (`actions:read`, which its token
   already holds), the newest per workflow file, and merges only when at least
