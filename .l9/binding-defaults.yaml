@@ -130,6 +130,18 @@ workflow_refs:
     job: topology-acceptance
     producer: Quantum-L9/l9-constellation-topology
     workflow: .github/workflows/accept-fed-packets.yml
+  # Meta -> Topology publication (Founder ruling 2026-12-21: Meta and Topology
+  # must not be blocked): Meta's second call of a Topology workflow, compile.yml,
+  # pinned in its own release.yml job. A second workflow of the same producer
+  # needs its own entry and moves in its own pull request (workflow_ref.locate).
+  # Like every edge, it blocks until the producer workflow and the consumer's
+  # pinned call both exist; at Core b10ed38 Meta main has no topology-publication
+  # job yet, so the binding waits for it.
+  - consumer: Quantum-L9/l9-meta-injector
+    file: .github/workflows/release.yml
+    job: topology-publication
+    producer: Quantum-L9/l9-constellation-topology
+    workflow: .github/workflows/compile.yml
   # 2. EIE -> Gate
   - consumer: Quantum-L9/Enrichment.Inference.Engine
     file: .github/workflows/l9-release.yml

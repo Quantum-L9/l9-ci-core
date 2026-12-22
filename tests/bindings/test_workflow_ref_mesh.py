@@ -100,6 +100,14 @@ META = (
     "Quantum-L9/l9-constellation-topology",
     ".github/workflows/accept-fed-packets.yml",
 )
+# Meta's second Topology call: the publication pin (Founder ruling 2026-12-21).
+META_PUBLICATION = (
+    "Quantum-L9/l9-meta-injector",
+    ".github/workflows/release.yml",
+    "topology-publication",
+    "Quantum-L9/l9-constellation-topology",
+    ".github/workflows/compile.yml",
+)
 
 
 def binding(job: str, producer: str, workflow: str) -> dict:
@@ -158,8 +166,9 @@ class MeshAdmissionTests(unittest.TestCase):
     def test_cores_policy_lists_exactly_meta_the_four_mesh_and_two_resolver_edges(
         self,
     ) -> None:
-        """Meta, the four admitted mesh edges and CI-MESH's two resolver edges:
-        seven, nothing else. Edges 1 and 6 stay withheld (WITHHELD).
+        """Meta's two Topology edges (acceptance and publication), the four admitted
+        mesh edges and CI-MESH's two resolver edges: eight, nothing else. Edges 1 and
+        6 stay withheld (WITHHELD).
 
         The resolver edges are held in detail by test_workflow_ref_resolver.py.
         """
@@ -171,12 +180,12 @@ class MeshAdmissionTests(unittest.TestCase):
             for e in policy["workflow_refs"]
         }
         expected = (
-            {META}
+            {META, META_PUBLICATION}
             | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
             | set(RESOLVER_EDGES)
         )
         self.assertEqual(expected, listed)
-        self.assertEqual(7, len(policy["workflow_refs"]))
+        self.assertEqual(8, len(policy["workflow_refs"]))
         for consumer, job, producer, workflow in WITHHELD:
             self.assertNotIn((consumer, file_of(job), job, producer, workflow), listed)
 
