@@ -97,6 +97,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      # The scan-key shadow reads earlier sink runs' own keys; nothing else does.
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -2424,6 +2426,31 @@ jobs:
               fetch -q --depth=1 origin "${REVISION}"
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "${REVISION}"
+
+      # SHADOW (docs/receipt-reuse.md, tools/sink_reuse.py): record what each
+      # scanner was given and what it found, and whether an earlier night already
+      # scanned this revision the same way. It skips nothing, no sink step waits on
+      # it, and the key holds digests and counts, no finding.
+      - id: scan_key
+        name: Record the scan key (shadow)
+        if: ${{ !cancelled() && steps.sink_tool.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_REPOSITORY: ${{ matrix.repository }}
+          SCAN_REVISION: ${{ matrix.revision }}
+          SCAN_SLUG: ${{ matrix.slug }}
+        run: |
+          set -euo pipefail
+          python3 -I "${RUNNER_TEMP}/nightly-core/tools/sink_reuse.py" record             || echo "sink reuse shadow: not recorded: the tool did not finish"
+
+      - name: Keep the scan key (shadow)
+        if: ${{ !cancelled() && steps.scan_key.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-sink-scan-key-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slug }}
+          path: ${{ runner.temp }}/l9-sink-scan-key/
+          if-no-files-found: ignore
+          retention-days: 14
 
       # Minting fails when the App's installation lacks a requested
       # permission or the repository, so a missing grant stops here.
