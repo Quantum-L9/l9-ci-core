@@ -59,14 +59,21 @@ That is a stamp change to every consumer, so it is recorded here and not made.
 1. At least three nightlies with `core_inputs` in their keys. The first cannot
    match, because its sources carry no `drift_inputs`.
 2. No `MISMATCH` line. One is read as a wrong key until its cause is shown.
-3. An AGENTS.md amendment to §80 and §81, and a switch to turn the rule off.
+3. A decision on what the `.github` search cannot see (docs/receipt-reuse.md): a name
+   built from smaller pieces, and a dependency that reads the repository itself. Until
+   then a consumer the search clears is cleared on its text only.
+4. An AGENTS.md amendment to §80 and §81, and a switch to turn the rule off.
 
 ## Verification
 
 - `tests/tools/test_receipt_reuse.py`: an equal set of inputs would reuse; each
   executed file, an unlisted file, a file mode, the registry entry, the consumer, the
   image, the dependencies, a failed or reused source and a truncated tree each force
-  the leg. Every case asserts the leg is still not skipped.
+  the leg. Every case asserts the leg is still not skipped. `agrees` needs the leg's own
+  receipt to be a pass, a failure inside the shadow leaves the decision as it was, and a
+  script the Makefile runs that clones `Quantum-L9/.github` keeps its commit.
+- The `.github` search on 16 consumers' default branches on 2026-12-22: 7 drop the
+  commit; 9 keep it because a fixture, a script or a manifest names the repository.
 - The digest from git objects equals the digest from GitHub's tree API for
   `749e823`.
 - Full suite NOT RUN (gate): it is CI's.
