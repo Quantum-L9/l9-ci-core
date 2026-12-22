@@ -70,7 +70,7 @@ jobs:
             "https://github.com/${REPOSITORY}.git"
       - id: governance
         name: Resolve governance
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@48a08067210be8175685d4647f9964a84e25a550
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@8d96578e1e67e7ff33643c24ebecaf2ebbd2536c
         with:
           profile: ${{ inputs.profile }}
           provider: semgrep
@@ -99,7 +99,7 @@ jobs:
     needs:
       - governance
     if: needs.governance.outputs.enabled == 'true'
-    uses: Quantum-L9/l9-ci-core/.github/workflows/normalize-semgrep-report.yml@48a08067210be8175685d4647f9964a84e25a550
+    uses: Quantum-L9/l9-ci-core/.github/workflows/normalize-semgrep-report.yml@8d96578e1e67e7ff33643c24ebecaf2ebbd2536c
     with:
       report-path: ${{ inputs.report-path }}
       snapshot-id: ${{ inputs.snapshot-id }}
