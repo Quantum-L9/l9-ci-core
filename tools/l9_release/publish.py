@@ -96,12 +96,38 @@ def load_build(dist: pathlib.Path, commit: str, version: str) -> LocalBuild:
     return LocalBuild(sums_text=sums_text, sums=sums, record=record, files=files)
 
 
+def require_test_proof(record: dict[str, object], commit: str) -> None:
+    """Refuse a build whose record proves no passing tests at ``commit``.
+
+    Test proof is one of two things (docs/RELEASING.md §4): the build ran the
+    ``test`` phase itself (``build`` writes no record unless it passed), or it
+    skipped it for a qualified nightly receipt naming this commit. A
+    ``verified-upstream`` build carries neither: org CI runs no test phase on
+    a pull request, a merge group or a push (AGENTS.md §85).
+    """
+
+    phase = record.get("test_phase")
+    if record.get("phases") == "run" and isinstance(phase, dict):
+        receipt = phase.get("receipt")
+        if phase.get("ran") is True:
+            return
+        if (
+            phase.get("ran") is False
+            and isinstance(receipt, dict)
+            and receipt.get("commit") == commit
+        ):
+            return
+    raise ReleaseRefused(
+        f"the build of {commit} carries no test proof: publish needs its own "
+        "passing test phase or a qualified nightly receipt for that commit "
+        "(build --phases run)"
+    )
+
+
 def phase_provenance(record: dict[str, object]) -> str:
     """How the build proved the target's ``test`` phase, for the notes."""
 
     phase = record.get("test_phase")
-    if record.get("phases") != "run":
-        return "verified upstream by the caller"
     if not isinstance(phase, dict) or phase.get("ran") is not False:
         return "ran in a clean clone of this commit"
     receipt = phase.get("receipt")
@@ -166,6 +192,7 @@ def publish(
         gitops.file_at(workspace, commit, config.changelog), decided.version
     )
     local = load_build(dist, commit, decided.version)
+    require_test_proof(local.record, commit)
     epoch = gitops.commit_epoch(workspace, commit)
     document = encode_identity(
         identity_document(

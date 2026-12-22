@@ -107,6 +107,10 @@ EXPECTED_WORKFLOWS = {
     # tools/promotion_canary.py; runs a Core pull request's org-ci revision
     # against the main heads in .l9/promotion-canary.json (AGENTS.md §40).
     "promotion-canary.yml",
+    # The canary's reuse shadow (docs/canary-reuse.md): workflow_run on
+    # promotion-canary.yml, records what a pull request's own earlier legs
+    # would have saved. Read-only, Core-only, never a check.
+    "canary-reuse-shadow.yml",
     # The nightly findings sink (X4): generated from org-ci.yml's analyze job
     # by tools/nightly_sink.py; scans each declared repository's main as a
     # nightly event and publishes to its code scanning and one rolling issue.

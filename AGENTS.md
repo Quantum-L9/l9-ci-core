@@ -3172,6 +3172,19 @@ Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
 `tests/workflows/test_org_ci_receipt_reuse.py`,
 `tests/workflows/test_promotion_canary.py`.
 
+> **2026-12-22 amendment (additive).** In practice no push reuses its merged
+> pull request's run; every push verifies again. Two checks each refuse it:
+>
+> 1. `source_runs` needs the source run's `pull_requests` to name the pull
+>    request, and GitHub empties that list once the pull request is merged. The
+>    log says `no successful earlier run of this pull request`.
+> 2. `check_pass` needs the receipt's verdict to be `pass`. Since §85 a pull
+>    request runs no test phase, so its receipt reads `incomplete`.
+>
+> Both fail closed and stay as they are. Making push reuse work is an activation
+> decision for the founder, not a repair. Evidence:
+> `docs/campaigns/ci-selective-reuse-01/lanes/P2-LD-SCENARIOS.md`.
+
 ## 79. RECEIPT-REUSE base proof: record whether the scope base passed (2026-12-17) — record only
 
 Operator ruling (2026-12-17, reuse steps 1–4 plan, step 3 "Record only
@@ -3475,3 +3488,24 @@ Tests: `tests/workflows/test_compatibility_inputs.py` (`CoreHistoryScanTests`),
 `tests/workflows/test_self_ci_gating.py`,
 `tests/workflows/test_self_toolchain_audit.py`,
 `tests/workflows/test_workflow_toolchain_pins.py`.
+
+## 89. One generated list of Core's pull-request test modules (2026-12-22) — amends §11, §14 — CI-SELECTIVE-REUSE-01 P2 L-A
+
+`tests/pr-modules.mk` names every `tests/**/test_*.py` file once, in one of two
+lists. `Repo.mk` includes it. Each list has one make target:
+
+- `make test` (`repo-test`) runs `REPO_TEST_MODULES`: self-ci.yml's
+  `Repository contract` job.
+- `make test-unit` runs `UNIT_TEST_MODULES`: self-ci.yml's `Unit tests` job. It is
+  a Core-local target, like `test-deep`, outside the portable ABI.
+
+After adding or deleting a test file, run `python3 tools/render_test_modules.py`
+and commit the manifest. A new file joins `UNIT_TEST_MODULES`. To move a module,
+move its line and render. The tool refuses (exit 2) a manifest with a conflict
+marker or a broken list and leaves the file unchanged: resolve it first.
+`make test` alone is not every pull-request test; run both targets, or
+`make test-deep` for the full discover.
+
+Tests: `tests/tools/test_render_test_modules.py`,
+`tests/repo_execution/test_core_self_hosting.py`,
+`tests/workflows/test_self_ci_gating.py`.

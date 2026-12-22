@@ -94,14 +94,23 @@ unittest subset. `test-deep` is the full discover.
 | `setup` | `pip install -r requirements-ci.txt`, `pip install -r requirements-repo-runtime.txt` |
 | `validate` | `tools.l9_repo validate`, `tools.l9_repo core-validate`, `tools/check_workflow_integrity.py` |
 | `check` | `tools/check_toolchain_versions.py`, `ruff check .`, `ruff format --check .`, `mypy` |
-| `test` | explicit `python -m unittest --verbose` of the PR modules named in `repo-test` |
+| `test` | explicit `python -m unittest --verbose` of `REPO_TEST_MODULES` (`tests/pr-modules.mk`) |
+| `test-unit` | the same of `UNIT_TEST_MODULES`: the other pull-request modules (`self-ci.yml`'s `Unit tests`) |
 | `test-deep` | `python -m unittest discover --start-directory tests --pattern 'test_*.py' --verbose` |
 
 `repo-test` does not use `unittest discover`. It fails if any listed path is
-missing or if collection is zero. `test-deep` is the only full discover.
+missing or if collection is zero, and so does `test-unit`. `test-deep` is the only
+full discover.
+
+`tests/pr-modules.mk` names every `tests/**/test_*.py` file once, in one of the
+two lists. After adding or deleting a test file, run
+`python3 tools/render_test_modules.py`; a new file joins `UNIT_TEST_MODULES`. The
+tool refuses (exit 2) a manifest with conflict markers or a broken list, and
+leaves it unchanged.
+
 Every command runs through `$(PYTHON)`; see "The check gate resolves its
 toolchain, then proves it" below. Core-local targets outside the portable ABI
-also live in `Repo.mk`: `test-deep`, `lint` (alias of `repo-check`), `doctor`,
+also live in `Repo.mk`: `test-unit`, `test-deep`, `lint` (alias of `repo-check`), `doctor`,
 `clean`, `status`, `change-policy`, `agent-check`, `core-validate`,
 `reconcile`, `attest-control-plane`, and `check-release-writers`.
 
@@ -125,6 +134,7 @@ interpreter running the tool) or one of the pinned toolchain `ruff`, `mypy`,
 - `make check`: toolchain preflight, `ruff check`, `ruff format --check`,
   `mypy`.
 - `make test`: `repo-test`, the explicit PR unittest subset.
+- `make test-unit`: the other pull-request test modules.
 - `make test-deep`: the full `unittest discover` over `tests/`.
 - `make doctor`: verify the local execution toolchain (`git`, `make`) and the
   contract. GitHub reachability and credential state are publication concerns

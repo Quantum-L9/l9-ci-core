@@ -48,6 +48,13 @@ test-shaped file outside that scope, such as one under ``docs/`` or an archive
 the consumer excludes, is never selected, ignored or counted; the decision
 lists it under ``excluded``.
 
+``--follow-workflows`` (off by default; Core's own test jobs only). A changed
+workflow selects the tests that reach a file that may read it
+(:func:`workflow_readers`) instead of the whole suite. It is for a repository
+whose tests read workflow files as data and whose test jobs live in the
+:data:`WHOLE_SUITE_WORKFLOWS`, which keep selecting the whole suite. No
+consumer's selection passes it.
+
 The shadow record (CI-SELECTIVE-REUSE L1). Three reasons for ``full`` are
 re-judged, and the decision then also carries ``shadow``: what the scope would
 have been. Nothing that runs changes; the record is the evidence a later
@@ -142,6 +149,11 @@ NON_TEST_RELEVANT: tuple[str, ...] = ()
 TEST_DIRECTORIES = frozenset({"tests", "test"})
 #: A change here can change which tests a required check runs.
 WORKFLOW_PREFIX = ".github/workflows/"
+#: With ``--follow-workflows``, the workflows that still select the whole suite:
+#: they start Core's own test jobs (CI-SELECTIVE-REUSE P2 L-C).
+WHOLE_SUITE_WORKFLOWS = frozenset(
+    {".github/workflows/org-ci.yml", ".github/workflows/self-ci.yml"}
+)
 
 #: Where a repository's pytest-cov use is visible without running anything.
 COVERAGE_FILES = (
@@ -763,6 +775,215 @@ def docs_data_readers(
     )
 
 
+# --- workflow files read as data (CI-SELECTIVE-REUSE P2 L-C) --------------------
+
+#: A call that lists files, so a reader need not name the one it reads.
+_LISTS_FILES = re.compile(
+    r"\b(?:glob|rglob|iglob|iterdir|listdir|scandir|walk|ls-files|ls-tree)\b"
+)
+_LISTS_TREE = re.compile(r"\bls-(?:files|tree)\b")
+_WORKFLOW_DIRECTORIES = frozenset({".github", "workflows"})
+#: A path-shaped word. Its last part is the file it names.
+_PATH_WORD = re.compile(r"[\w./-]+")
+#: One part of a path, ``{a,b}`` and ``${x}`` included.
+_PATH_PART = re.compile(r"(?:\{[^{}\s\"'`/]*\}|[^\s\"'`/,(){}|])+")
+_CHOICE = re.compile(r"\{([^{}]*,[^{}]*)\}")
+_VARIABLE = re.compile(r"\$?\{[^{}]*\}")
+_BRACKETS = re.compile(r"\[[^\]]*\]?")
+#: Text that names the workflow directory, or ``.github`` itself, and not one
+#: other file below it. A name that stops short of ``.yml``, or holds a glob or
+#: a variable, is not one other file. ``Quantum-L9/.github`` is a repository.
+_ONE_WORKFLOW = r"/+[\w.-]+\.ya?ml(?![\w.*?\[{$%-])"
+_NAMES_WORKFLOW_DIRECTORY = re.compile(
+    r"(?<![\w.-])(?<!Quantum-L9/)\.github(?![\w-])"
+    r"(?!/+(?!workflows(?![\w.-])|\.)[\w.-]+(?![\w.*?\[{$%-]))"
+    rf"(?!/+workflows{_ONE_WORKFLOW})"
+    rf"|^/*workflows(?=/|$)(?!{_ONE_WORKFLOW})",
+    re.MULTILINE,
+)
+#: Records and prose: read as data, they run nothing they name.
+_RECORD_SUFFIXES = frozenset(
+    {".csv", ".json", ".log", ".md", ".toml", ".tsv", ".txt", ".yaml", ".yml"}
+)
+
+
+class _Mentions(NamedTuple):
+    """What one tracked file's text can lead to."""
+
+    #: The last part of every path-shaped word.
+    names: frozenset[str]
+    #: The last part of every string literal in a Python file.
+    literals: frozenset[str]
+    globs: frozenset[str]
+    #: It can reach any workflow without naming one.
+    any_workflow: bool
+
+
+def _path_literals(tree: ast.AST) -> set[str]:
+    """The string literals, with ``a / "b" / "c"`` joined into ``b/c``.
+
+    ``ROOT / ".github" / "actions"`` names one other directory; its parts alone
+    would read as ``.github`` itself. An unknown part ends a join.
+    """
+
+    found: set[str] = set()
+    joined: set[int] = set()
+    for node in ast.walk(tree):
+        if id(node) in joined:
+            continue
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
+            continue
+        parts: list[ast.AST] = []
+        left: ast.AST = node
+        while isinstance(left, ast.BinOp) and isinstance(left.op, ast.Div):
+            joined.add(id(left))
+            parts.insert(0, left.right)
+            left = left.left
+        if isinstance(left, ast.Call) and len(left.args) == 1:
+            left = left.args[0]
+        run: list[str] = []
+        for part in [left, *parts]:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                joined.add(id(part))
+                run.append(part.value)
+            elif run:
+                found.add("/".join(run))
+                run = []
+        if run:
+            found.add("/".join(run))
+    return found
+
+
+def _globs_in(text: str) -> set[str]:
+    """Every glob in ``text``, its last part only: ``{a,b}`` as each choice, a
+    variable as ``*``. A pattern with no letter outside its brackets matches any
+    name, so it says nothing and is left out."""
+
+    globs = set()
+    for part in _PATH_PART.findall(text):
+        if not ("{" in part or _is_glob(part)):
+            continue
+        choice = _CHOICE.search(part)
+        options = choice[1].split(",") if choice else [""]
+        for option in options:
+            glob = part.replace(choice[0], option, 1) if choice else part
+            glob = _VARIABLE.sub("*", glob)
+            # ``[*.yml, x]`` is also a list, not only a character class.
+            globs |= {
+                form
+                for form in (glob, glob.strip("[]"))
+                if re.search(r"\w", _BRACKETS.sub("", form))
+            }
+    return globs
+
+
+def _mentions_of(text: str) -> _Mentions:
+    """``text`` is a file's own, or a Python file's literals one per line."""
+
+    text = text.replace("\\", "/")
+    return _Mentions(
+        names=frozenset(
+            word.rstrip("./").rsplit("/", 1)[-1] for word in _PATH_WORD.findall(text)
+        ),
+        literals=frozenset(),
+        globs=frozenset(_globs_in(text)),
+        any_workflow=_NAMES_WORKFLOW_DIRECTORY.search(text) is not None
+        or _LISTS_TREE.search(text) is not None,
+    )
+
+
+def _python_mentions(source: str) -> _Mentions:
+    literals = _path_literals(ast.parse(source))
+    found = _mentions_of("\n".join(literals))
+    last = frozenset(text.rsplit("/", 1)[-1] for text in literals)
+    found = found._replace(names=found.names | last, literals=last)
+    if not _LISTS_FILES.search(source):
+        return found
+    # It lists files, so any path under the directory, or a bare ``*``, will do.
+    parts = {part for text in literals for part in text.split("/")}
+    return found._replace(
+        globs=found.globs | {text for text in last if _is_glob(text)},
+        any_workflow=found.any_workflow or not _WORKFLOW_DIRECTORIES.isdisjoint(parts),
+    )
+
+
+def workflow_mentions(
+    workspace: Path, tracked: Sequence[str], graph: "Graph"
+) -> dict[str, _Mentions]:
+    """What every tracked file can lead to, whatever its type or size."""
+
+    mentions = {}
+    for path in tracked:
+        try:
+            text = (workspace / path).read_text("utf-8", errors="replace")
+        except OSError:
+            mentions[path] = _Mentions(frozenset(), frozenset(), frozenset(), True)
+            continue
+        if path in graph.literals:
+            mentions[path] = _python_mentions(text)
+        else:
+            # An escaped newline in a JSON string is not part of a name.
+            mentions[path] = _mentions_of(re.sub(r"\\[nrt]", " ", text))
+    return mentions
+
+
+def workflow_readers(path: str, mentions: dict[str, _Mentions]) -> set[str]:
+    """The tracked files, of any type, that can lead to the workflow at ``path``.
+
+    A file does when it names the workflow (its basename, or its stem as a
+    whole literal), names ``.github`` or ``workflows`` as a directory, holds a
+    glob the workflow matches, or lists the tracked tree. Every doubt is a
+    reader.
+    """
+
+    name = PurePosixPath(path).name
+    stem = PurePosixPath(path).stem
+    return {
+        source
+        for source, found in mentions.items()
+        if source != path
+        and (
+            found.any_workflow
+            or name in found.names
+            or stem in found.literals
+            or any(fnmatch.fnmatchcase(name, glob) for glob in found.globs)
+        )
+    }
+
+
+def workflow_users(
+    path: str, mentions: dict[str, _Mentions], graph: "Graph"
+) -> set[str]:
+    """The readers of ``path`` and every file that uses one, by import or name.
+
+    A test can run a reader as a script, load it from its path or parse it as
+    data; the import graph does not show that, a name does. A record or prose
+    that only names a reader runs nothing, so it is not itself a user.
+    """
+
+    users = workflow_readers(path, mentions)
+    while True:
+        reached = users | graph.affected(users & graph.literals.keys())
+        names = {PurePosixPath(user).name for user in reached} - {"__init__.py"}
+        # ``python3 -m tools.scan``
+        names |= {
+            user.removesuffix(".py").replace("/", ".")
+            for user in reached
+            if user.endswith(".py") and "/" in user
+        }
+        reached |= {
+            source
+            for source, found in mentions.items()
+            if PurePosixPath(source).suffix not in _RECORD_SUFFIXES
+            and not names.isdisjoint(found.names)
+        }
+        if reached == users:
+            return users
+        users = reached
+
+
 # --- executable scope (CCVC F-006) ---------------------------------------------
 
 
@@ -1342,6 +1563,7 @@ def _select(
     head: str,
     tree_diff: bool,
     relaxed: _Relaxed | None,
+    follow_workflows: bool = False,
 ) -> dict[str, object]:
     """One selection. ``relaxed`` is ``None`` for the decision that runs.
 
@@ -1372,6 +1594,9 @@ def _select(
         relaxed.cause(CAUSE_MAKE)
         relaxed.listed = sum(len(found) for found in listed.values())
     workflows = [path for path in changed if changes_ci_collection(path)]
+    followed: list[str] = []
+    if follow_workflows and WHOLE_SUITE_WORKFLOWS.isdisjoint(workflows):
+        followed, workflows = workflows, []
     if workflows:
         raise ScopeError(
             f"a change to {workflows[0]} can change which tests CI collects"
@@ -1409,6 +1634,13 @@ def _select(
         path for path in python_files if PurePosixPath(path).name == "conftest.py"
     }
     selected = _reached_tests(graph, changed_python, tests, conftests)
+    mentions = workflow_mentions(workspace, tracked, graph) if followed else {}
+    for path in followed:
+        users = workflow_users(path, mentions, graph)
+        hits = _reached_tests(graph, users, tests, conftests)
+        if not hits:
+            raise ScopeError(f"no test reaches a reader of {path}")
+        selected |= hits
 
     def referencing(path: str) -> set[str]:
         hits = set()
@@ -1421,6 +1653,8 @@ def _select(
 
     unnamed: list[str] = []
     for path in changed:
+        if path in followed:
+            continue
         if path in listed:
             selected |= set(listed[path]) & test_set
             continue
@@ -1491,7 +1725,11 @@ def _select(
 
 
 def _shadow(
-    workspace: Path, base: str, head: str, tree_diff: bool
+    workspace: Path,
+    base: str,
+    head: str,
+    tree_diff: bool,
+    follow_workflows: bool = False,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
     """The record of what the relaxed selection would have decided, and that
     decision itself when it is narrower than the whole suite."""
@@ -1500,7 +1738,7 @@ def _shadow(
     record: dict[str, object] = {"would": MODE_FULL}
     decision: dict[str, object] | None = None
     try:
-        decision = _select(workspace, base, head, tree_diff, relaxed)
+        decision = _select(workspace, base, head, tree_diff, relaxed, follow_workflows)
     except ScopeError as error:
         record["reason"] = str(error)
     else:
@@ -1524,6 +1762,7 @@ def decide(
     *,
     tree_diff: bool = False,
     relaxed: bool = False,
+    follow_workflows: bool = False,
 ) -> dict[str, object]:
     """The scope decision; raises ``ScopeError`` for anything unknowable.
 
@@ -1536,11 +1775,13 @@ def decide(
     """
 
     try:
-        return _select(workspace, base, head, tree_diff, None)
+        return _select(workspace, base, head, tree_diff, None, follow_workflows)
     except ScopeError as error:
         if not error.cause:
             raise
-        error.shadow, decision = _shadow(workspace, base, head, tree_diff)
+        error.shadow, decision = _shadow(
+            workspace, base, head, tree_diff, follow_workflows
+        )
         if relaxed and decision is not None:
             decision["shadow"] = error.shadow
             decision["relaxed"] = error.shadow["causes"]
@@ -1581,6 +1822,7 @@ def run(
     *,
     tree_diff: bool = False,
     relaxed: bool = False,
+    follow_workflows: bool = False,
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``.
 
@@ -1591,8 +1833,12 @@ def run(
     shadow: dict[str, object] | None = None
     try:
         # The default call is unchanged; R2 and an activated relaxed selection
-        # each pass their own flag, never both.
-        if tree_diff:
+        # each pass their own flag, never both. ``follow_workflows`` is Core's own.
+        if follow_workflows:
+            decision = decide(
+                workspace.resolve(), base, head, relaxed=relaxed, follow_workflows=True
+            )
+        elif tree_diff:
             decision = decide(workspace.resolve(), base, head, tree_diff=True)
         elif relaxed:
             decision = decide(workspace.resolve(), base, head, relaxed=True)
@@ -1642,7 +1888,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="apply the relaxed selection where the strict one is the whole suite",
     )
+    parser.add_argument(
+        "--follow-workflows",
+        action="store_true",
+        help="select the tests that may read a changed workflow, not every test",
+    )
     args = parser.parse_args(argv)
+    if args.follow_workflows and args.tree_diff:
+        parser.error("--follow-workflows does not combine with --tree-diff")
     output_dir = Path(
         args.output_dir or os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
     )
@@ -1653,6 +1906,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir,
         tree_diff=args.tree_diff,
         relaxed=args.relaxed,
+        follow_workflows=args.follow_workflows,
     )
     json.dump(decision, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")
