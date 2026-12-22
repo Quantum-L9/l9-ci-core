@@ -448,8 +448,11 @@ jobs:
   # released Assurance and Harness (the nightly sink's pins,
   # tools/nightly_sink.py), and Assurance's L9.CI.TESTS result is compared with
   # the receipt's verdict, the authoritative leg verdict (CICV-M4). The legs
-  # are untouched. No other run, no new schedule; the organization read token
-  # this workflow already holds reaches only the private SDK checkout. Advisory
+  # are untouched. The organization read token this workflow already holds
+  # reaches only the private SDK checkout. The job then decides each planned
+  # revision once, over this run's test evidence and the findings evidence of
+  # the night's sink run (docs/revision-decision.md): that is the one other run
+  # it reads, and what `actions: read` is for. No new schedule. Advisory
   # only: no job needs it, it is never a required check, and it is red only
   # when an input is unreadable or a tool malfunctions.
   shadow:
@@ -460,6 +463,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      # The findings half of each revision's evidence is another run's artifact.
+      actions: read
     env:
       L9_ASSURANCE_RELEASE: 58d78b658f348e5d4b0850e499a822efdd87da62
       L9_HARNESS_PIN: 2849072d14ab772d9cdf7f02a2360d537994f6ed
@@ -554,6 +559,71 @@ jobs:
             --output "${RUNNER_TEMP}/l9-shadow" \
             --sink-result "${SUITE_RESULT}" \
             --summary "${GITHUB_STEP_SUMMARY}"
+      # One decision per revision (founder decision 2026-12-22,
+      # docs/revision-decision.md): this run's test evidence and the night's
+      # findings evidence, judged once against all seven mandatory controls.
+      # Evidence about different revisions is never combined. Advisory: no
+      # verdict fails the job, and no earlier step waits on these.
+      - id: findings
+        name: Find the night's findings run
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="${RUNNER_TEMP}/l9-findings-runs.json"
+          # A failed request leaves no workflow_runs, which reads as lookup=failed.
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly-sink.yml/runs?branch=main&event=schedule&status=completed&per_page=10" > "${runs}" \
+            || echo '{}' > "${runs}"
+          python3 -I tools/revision_decision.py findings-run --runs "${runs}" | tee -a "${GITHUB_OUTPUT}"
+      # Not actions/download-artifact: up to v5 it never reads the last page of
+      # another run's artifacts (the sink uploads more than 100), and from v5 on
+      # a single match is extracted without its own directory. `gh run download`
+      # reads every page and always makes one directory per artifact.
+      - id: findings_evidence
+        name: Download that run's observations
+        if: ${{ !cancelled() && steps.findings.outputs.run-id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINDINGS_RUN: ${{ steps.findings.outputs.run-id }}
+          PREFIX: l9-assurance-observations-shadow-nightly-
+        run: |
+          set -euo pipefail
+          listing="${RUNNER_TEMP}/l9-findings-artifacts.json"
+          # The decision compares this listing with what was downloaded.
+          if gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${FINDINGS_RUN}/artifacts?per_page=100" > "${listing}"; then
+            observations="$(grep -cF -- "\"${PREFIX}" "${listing}" || [ "$?" = 1 ])"
+          else
+            echo '[]' > "${listing}"
+            observations=unknown
+          fi
+          # A run without observations is not an error; gh would call it one.
+          if [ "${observations}" != 0 ]; then
+            gh run download "${FINDINGS_RUN}" --repo "${GITHUB_REPOSITORY}" \
+              --pattern "${PREFIX}*" --dir "${RUNNER_TEMP}/l9-findings-observations"
+          fi
+      - name: Decide each revision once, over both evidence sets
+        if: ${{ !cancelled() && steps.findings.outcome == 'success' }}
+        env:
+          BIN: ${{ steps.tools.outputs.bin }}
+          FINDINGS_RUN: ${{ steps.findings.outputs.run-id }}
+          FINDINGS_LOOKUP: ${{ steps.findings.outputs.lookup }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/l9-findings-observations"
+          summary="${RUNNER_TEMP}/l9-revision-decision.md"
+          python3 -I tools/revision_decision.py decide \
+            --plan "${RUNNER_TEMP}/l9-shadow-plan.json" \
+            --findings "${RUNNER_TEMP}/l9-findings-observations" \
+            --tests "${RUNNER_TEMP}/l9-shadow/observations" \
+            --findings-run "${FINDINGS_RUN}" \
+            --findings-lookup "${FINDINGS_LOOKUP}" \
+            --findings-artifacts "${RUNNER_TEMP}/l9-findings-artifacts.json" \
+            --assurance "${BIN}/l9-assurance" \
+            --harness "${BIN}/l9-harness" \
+            --output "${RUNNER_TEMP}/l9-shadow/revision-decision" \
+            --summary "${summary}"
+          [ ! -s "${summary}" ] || cat -- "${summary}" >> "${GITHUB_STEP_SUMMARY}"
       - name: Upload the shadow evaluation
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

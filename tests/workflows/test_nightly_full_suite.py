@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,7 +56,9 @@ class WiringTests(unittest.TestCase):
         for name, job in data["jobs"].items():
             with self.subTest(job=name):
                 expected = {"contents": "read"}
-                if name == "suite":
+                if name in ("suite", "shadow"):
+                    # The shadow reads the night's findings evidence
+                    # (docs/revision-decision.md).
                     # RECEIPT-REUSE nightly (AGENTS.md §80): earlier nightly
                     # runs and their leg receipts, read by the reuse step only.
                     expected["actions"] = "read"
@@ -477,18 +480,149 @@ class ShadowJoinTests(unittest.TestCase):
         self.jobs = workflow()["jobs"]
         self.shadow = self.jobs["shadow"]
         self.steps = self.shadow["steps"]
+        self.tmp = Path(tempfile.mkdtemp(prefix="l9-shadow-steps-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def step(self, needle: str) -> dict[str, Any]:
         [found] = [s for s in self.steps if needle in yaml.safe_dump(s)]
         return found
+
+    #: The one-decision steps (docs/revision-decision.md) read the night's
+    #: findings run; every other step reads this run only.
+    DECISION = (
+        "Find the night's findings run",
+        "Download that run's observations",
+        "Decide each revision once, over both evidence sets",
+    )
+
+    def own_steps(self) -> list[dict[str, Any]]:
+        return [s for s in self.steps if s.get("name") not in self.DECISION]
+
+    def test_each_revision_is_decided_once_after_the_join(self) -> None:
+        names = [s.get("name") for s in self.steps]
+        start = names.index(self.DECISION[0])
+        self.assertEqual(
+            "Evaluate in shadow (never the suite verdict)", names[start - 1]
+        )
+        self.assertEqual(
+            [*self.DECISION, "Upload the shadow evaluation"], names[start : start + 4]
+        )
+        find, download, decide = self.steps[start : start + 3]
+        self.assertIn("nightly-sink.yml/runs?branch=main&event=schedule", find["run"])
+        self.assertIn("|| echo '{}'", find["run"])
+        for step in (download, decide):
+            self.assertEqual(
+                "${{ steps.findings.outputs.run-id }}", step["env"]["FINDINGS_RUN"]
+            )
+        self.assertEqual("${{ github.token }}", download["env"]["GH_TOKEN"])
+        self.assertEqual(
+            "${{ steps.findings.outputs.lookup }}", decide["env"]["FINDINGS_LOOKUP"]
+        )
+        # A night without findings is still decided: every subject not proven.
+        self.assertNotIn("findings_evidence", decide["if"])
+        for part in ("--findings ", "--tests ", "/l9-shadow/observations", "--plan "):
+            self.assertIn(part, decide["run"])
+        for step in (find, download, decide):
+            self.assertIn("!cancelled()", step["if"])
+            self.assertNotIn("secrets.", yaml.safe_dump(step))
+            self.assertNotIn("::error", yaml.safe_dump(step))
+
+    #: `gh` as the findings steps call it. FAIL names the command that fails.
+    GH = """#!/bin/sh
+echo "$*" >> "$LOG"
+case "$FAIL" in "$1") echo "HTTP 403" >&2; exit 1;; esac
+case "$1 $*" in
+  *actions/workflows/*) cat "$SERVED/runs.json" ;;
+  api\\ *--paginate\\ --slurp*) cat "$SERVED/pages.json" ;;
+  api\\ *) echo "only the first page" >&2; exit 9 ;;
+esac
+"""
+
+    def run_step(self, name: str, fail: str = "", **env: str) -> dict[str, str]:
+        """Run one step's own script with ``GH`` as gh; its outputs and calls."""
+        [step] = [s for s in self.steps if s.get("name") == name]
+        gh, log, out = self.tmp / "gh", self.tmp / "log", self.tmp / "outputs"
+        gh.write_text(self.GH, encoding="utf-8")
+        gh.chmod(0o755)
+        for path in (log, out):
+            path.write_text("", encoding="utf-8")
+        done = subprocess.run(
+            ["bash", "-c", step["run"]],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                "PATH": f"{self.tmp}{os.pathsep}{os.environ['PATH']}",
+                "RUNNER_TEMP": str(self.tmp),
+                "GITHUB_OUTPUT": str(out),
+                "GITHUB_REPOSITORY": "Quantum-L9/l9-ci-core",
+                "PREFIX": step["env"].get("PREFIX", ""),
+                "SERVED": str(self.tmp),
+                "LOG": str(log),
+                "FAIL": fail,
+                **env,
+            },
+        )
+        lines = [x.split("=", 1) for x in out.read_text("utf-8").splitlines()]
+        return {
+            **dict(lines),
+            "exit": str(done.returncode),
+            "calls": log.read_text("utf-8"),
+        }
+
+    def test_a_failed_findings_lookup_is_an_output_of_its_own(self) -> None:
+        find = self.DECISION[0]
+        (self.tmp / "runs.json").write_text('{"workflow_runs": []}', encoding="utf-8")
+        for fail, lookup in (("", "none"), ("api", "failed")):
+            with self.subTest(fail=fail):
+                result = self.run_step(find, fail)
+                self.assertEqual(
+                    ("0", "", lookup),
+                    (result["exit"], result["run-id"], result["lookup"]),
+                )
+
+    def test_every_page_of_the_findings_run_is_listed_and_downloaded(self) -> None:
+        listing = self.tmp / "l9-findings-artifacts.json"
+        name = "l9-assurance-observations-shadow-nightly-q-l9-1"
+        pages = [
+            {"total_count": 101, "artifacts": [{"name": "bandit"}] * 100},
+            {"total_count": 101, "artifacts": [{"name": name}]},
+        ]
+        served = self.tmp / "pages.json"
+        served.write_text(json.dumps(pages), encoding="utf-8")
+        download = self.DECISION[1]
+        result = self.run_step(download, FINDINGS_RUN="7")
+        self.assertEqual("0", result["exit"])
+        self.assertEqual(pages, json.loads(listing.read_text("utf-8")))
+        self.assertIn(
+            "run download 7 --repo Quantum-L9/l9-ci-core --pattern "
+            "l9-assurance-observations-shadow-nightly-* --dir "
+            f"{self.tmp}/l9-findings-observations",
+            result["calls"],
+        )
+        # A listing that failed is no listing, and the download is still tried.
+        result = self.run_step(download, "api", FINDINGS_RUN="7")
+        self.assertEqual("0", result["exit"])
+        self.assertEqual([], json.loads(listing.read_text("utf-8")))
+        self.assertIn("run download", result["calls"])
+        # A download that breaks fails its step.
+        self.assertEqual("1", self.run_step(download, "run", FINDINGS_RUN="7")["exit"])
+        # A run without observations is not an error.
+        served.write_text(json.dumps(pages[:1]), encoding="utf-8")
+        result = self.run_step(download, FINDINGS_RUN="7")
+        self.assertEqual("0", result["exit"])
+        self.assertNotIn("run download", result["calls"])
 
     def test_the_shadow_job_reads_this_run_only_and_is_advisory(self) -> None:
         self.assertEqual(["plan", "suite"], self.shadow["needs"])
         self.assertEqual(
             "always() && needs.plan.outputs.matrix != ''", self.shadow["if"]
         )
-        self.assertEqual({"contents": "read"}, self.shadow["permissions"])
-        text = yaml.safe_dump(self.shadow)
+        self.assertEqual(
+            {"contents": "read", "actions": "read"}, self.shadow["permissions"]
+        )
+        text = yaml.safe_dump({**self.shadow, "steps": self.own_steps()})
         for forbidden in ("github.token", "schedule", "pytest", "continue-on-error"):
             self.assertNotIn(forbidden, text)
         # The organization read token this workflow already holds reaches only
@@ -509,8 +643,10 @@ class ShadowJoinTests(unittest.TestCase):
         for needle in ("project-tests", "provision-sdk", "l9-assurance-observations"):
             self.assertNotIn(needle, legs)
 
-    def test_it_downloads_only_this_runs_receipts(self) -> None:
-        [download] = [s for s in self.steps if "download-artifact" in s.get("uses", "")]
+    def test_the_join_downloads_only_this_runs_receipts(self) -> None:
+        [download] = [
+            s for s in self.own_steps() if "download-artifact" in s.get("uses", "")
+        ]
         self.assertEqual(
             "l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*",
             download["with"]["pattern"],

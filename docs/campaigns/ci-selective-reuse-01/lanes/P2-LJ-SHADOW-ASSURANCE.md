@@ -60,7 +60,11 @@ reported as not proven.** This replaces an earlier relayed choice of two profile
 Two profiles would have passed on 1 of 28 repositories, because of repository metadata,
 while dropping lint and transport packet.
 
-Built in its own pull request. Follow-ups, each separate, neither control dropped:
+Built in `tools/revision_decision.py` (docs/revision-decision.md). Replayed over the same two
+runs with the pinned tools: 28 repositories, 12 failed, 16 not proven, 0 proven. The sink's
+own per-run evaluation is unchanged; it is a check of that run's evidence, not a decision.
+
+Follow-ups, each separate, neither control dropped:
 
 1. **Lint evidence.** Core receipts carry no typed lint outcome (tool, command, coverage,
    result) and the SDK has no `l9.lint` projector.

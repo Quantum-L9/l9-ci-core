@@ -54,14 +54,16 @@ Core decides only that it runs every night.
   `pass`. Artifact: `l9-core-analyze-receipt-<run_id>-<run_attempt>-nightly-full-suite-<owner>-<name>`.
   The write, upload and confirmation steps are org-ci.yml's; a receipt that
   cannot be written or uploaded fails the leg.
-- **Read-only.** Every job holds `contents: read`. The organization read token
+- **Read-only.** Every job holds `contents: read`; `suite` and `shadow` also hold
+  `actions: read`, to read other runs' artifacts. The organization read token
   reaches private checkouts and the action's registry and composer steps,
   which run before and apart from the consumer's make (AGENTS.md §27).
 
 ### Shadow join (CICV-A2, advisory)
 
-A same-run `shadow` job (`needs: [plan, suite]`, `contents: read`) compares
-an independent evaluation of each leg with that leg's receipt. It downloads
+A same-run `shadow` job (`needs: [plan, suite]`, `contents: read` and
+`actions: read`) compares an independent evaluation of each leg with that leg's
+receipt, then decides each planned revision once. The comparison downloads
 this run's receipts, provisions the l9-ci release its `L9_SHADOW_SDK_REVISION`
 names (moved by the binding engine, `.l9/bindings.yaml` `shadow-sdk`; it must be
 a supported entry in `.l9/sdk-compatibility.yaml`) with the local
@@ -89,12 +91,17 @@ full-suite`. For every planned leg the tool:
 | the SDK refuses the receipt (exit 5 or 6) | `invalid-evidence` |
 | any other projector or tool behaviour outside its contract | `malfunction` |
 
+After the comparison the same job reads one other run, the night's findings sink
+run (`nightly-sink.yml`), which is what `actions: read` is for: it downloads that
+run's findings observations and judges each planned revision once over both evidence
+sets. [`revision-decision.md`](revision-decision.md) owns that decision.
+
 The configuration digest of each observation is the sha256 of this workflow
 file at the run's Core revision. The job uploads
 `l9-full-suite-shadow-<run_id>-<run_attempt>` (the observations, each
-subject's evaluation and `shadow.json`). It is advisory only: no job needs
+subject's evaluation, `shadow.json` and `revision-decision/`). It is advisory only: no job needs
 it, it is never a required check, it never changes a leg, and it is red only
-when an input is unreadable or a tool malfunctions. Its one secret is the
+when an input is unreadable, a download breaks or a tool malfunctions. Its one secret is the
 organization read token this workflow already holds, passed only to the SDK
 checkout.
 
