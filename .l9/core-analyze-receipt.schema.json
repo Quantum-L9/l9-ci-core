@@ -129,6 +129,7 @@
             "full",
             "scoped",
             "none",
+            "nightly",
             "not_run",
             "unknown"
           ]
@@ -589,6 +590,7 @@
             "full",
             "scoped",
             "none",
+            "nightly",
             "not_run",
             "unknown"
           ]

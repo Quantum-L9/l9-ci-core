@@ -15,15 +15,20 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
+import jsonschema
+
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
 POLICY = ROOT / ".l9" / "pr-test-scope.json"
+SCHEMA = ROOT / ".l9" / "core-analyze-receipt.schema.json"
 MAKE_V1 = ROOT / "tools" / "l9_repo" / "facades" / "make-v1.mk"
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -269,6 +274,78 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual("satisfied", status["scope_recorded"])
         self.assertNotEqual("unsatisfied", status["tests_passed"])
         self.assertNotEqual("fail", receipt.final_result("success", rows))
+
+    def built(self, scope: dict[str, object]) -> dict[str, object]:
+        """The receipt the writer builds for a judged event's records, as
+        run 51172998087 left them: no test phase, a ``nightly`` scope."""
+
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        root = directory / "consumer"
+        root.mkdir()
+        (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+        for args in (("init", "-q", "-b", "main"), ("add", "--all"),
+                     ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                      "commit", "-q", "-m", "x")):  # fmt: skip
+            subprocess.run(
+                ["git", "-C", str(root), *args], check=True, capture_output=True
+            )
+        report = directory / receipt.REPORT_DIR
+        report.mkdir()
+        (report / receipt.SCOPE_RECORD_FILE).write_text(json.dumps(scope), "utf-8")
+        phases = [
+            {"phase": phase, "phase_status": "pass", "report": "plugin"}
+            for phase in ("setup", "validate", "check")
+        ]
+        (report / receipt.PHASES_RECORD_FILE).write_text(json.dumps(phases), "utf-8")
+        env = {
+            "RECEIPT_REPOSITORY": "Quantum-L9/Consumer",
+            "RECEIPT_WORKSPACE": str(root),
+            "RECEIPT_MATRIX_ID": "org-semgrep",
+            "RECEIPT_JOB_STATUS": "success",
+            "RECEIPT_VERIFY_STATUS": "pass",
+            "RECEIPT_VERIFY_OUTCOME": "success",
+            "RECEIPT_VERIFY_MODE": "required",
+            "RECEIPT_VERIFY_FAILURE": "none",
+            "CORE_SHA": "c" * 40,
+            "GITHUB_RUN_ID": "1",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_JOB": "analyze",
+            "RUNNER_TEMP": str(directory),
+        }
+        return receipt.build(env, directory / "out", None)
+
+    def test_the_writers_nightly_receipt_is_valid(self) -> None:
+        built = self.built(
+            {"action": "nightly", "phase": "test", "reason": "TEST-NIGHTLY"}
+        )
+        self.assertEqual([], receipt.validate(built))
+        schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+        jsonschema.validate(built, schema)
+        self.assertEqual("nightly", built["selected_suite"]["action"])
+        self.assertEqual(3, len(built["phases"]))
+
+    def test_a_nightly_receipt_never_proves_the_tests(self) -> None:
+        built = self.built(
+            {"action": "nightly", "phase": "test", "reason": "TEST-NIGHTLY"}
+        )
+        self.assertEqual("incomplete", built["verdict"]["result"])
+        status = {row["id"]: row["status"] for row in built["obligations"]}
+        self.assertEqual("satisfied", status["scope_recorded"])
+        for obligation in ("expected_derived", "collection_complete", "tests_passed"):
+            self.assertEqual("unknown", status[obligation])
+
+    def test_every_action_the_writer_records_is_one_the_validators_allow(self) -> None:
+        schema = json.loads(SCHEMA.read_text(encoding="utf-8"))["properties"]
+        suite = schema["selected_suite"]["properties"]["action"]["enum"]
+        scope = schema["completeness"]["properties"]["scope"]["enum"]
+        self.assertEqual(list(receipt.ACTIONS), suite)
+        self.assertEqual([None, *receipt.ACTIONS], scope)
+        for action in ("full", "scoped", "none", "nightly"):
+            recorded = receipt.selected_suite({"action": action}, "success")["action"]
+            self.assertEqual(action, recorded)
+            self.assertIn(recorded, receipt.ACTIONS)
 
 
 if __name__ == "__main__":

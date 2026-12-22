@@ -123,7 +123,8 @@ COUNT_FIELDS = (
     "deselected",
 )
 OUTCOMES = ("passed", "failed", "errored", "skipped")
-ACTIONS = ("full", "scoped", "none", "not_run", "unknown")
+#: ``nightly`` (AGENTS.md §85): the event ran no test phase on purpose.
+ACTIONS = ("full", "scoped", "none", "nightly", "not_run", "unknown")
 RESULTS = ("pass", "fail", "cancelled", "incomplete", "unknown")
 GIT_TIMEOUT_SECONDS = 30
 
