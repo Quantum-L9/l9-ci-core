@@ -1,10 +1,19 @@
-# Self-only dogfood caller for the v1 security kernel (gitleaks + pip-audit).
-# Read-only; does not publish checks or code-scanning results.
+# Core's own Bandit scan (advisory: it reports and never fails) and, on every
+# push to main, gitleaks over the whole Git history (it fails on a finding).
+#
+# A pull request and a merge group get no gitleaks or pip-audit here: org-ci.yml's
+# `scanners` job judges the commits they add, so this workflow repeated them on
+# the same head (lane P2-LA). That job reads only an event's own commits, and the
+# nightly findings sink reads only the current files and never fails, so the
+# `history` job below is the one automatic scan of the history. It is
+# security.yml unchanged, so its Bandit is the push's Bandit. A newer push may
+# cancel it: that push scans the same history and more
+# (tests/workflows/test_compatibility_inputs.py).
+#
+# The Bandit step below is security.yml's own, byte for byte apart from its input.
 name: Core self security
 on:
   pull_request:
-  # Core main uses a merge queue (docs/release/rulesets/README.md, 2026-11-20
-  # revision): every required check must also report on the merge group.
   merge_group:
   push:
     branches:
@@ -16,8 +25,9 @@ concurrency:
   group: core-self-security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  security:
-    name: Security scan
+  history:
+    name: Whole-history secret scan
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/security.yml
     permissions:
       contents: read
@@ -25,3 +35,43 @@ jobs:
       python-version: "3.12"
       source-dir: "."
       run-npm-audit: false
+      gitleaks-scope: history
+  bandit:
+    name: Bandit (advisory)
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Python static security scan (bandit)
+        id: bandit
+        env:
+          SOURCE_DIR: "."
+        run: |
+          set -euo pipefail
+          pip install --only-binary :all: "bandit==1.8.6"
+          status=0
+          bandit -r "$SOURCE_DIR" -ll -f screen \
+            --exclude ./venv,./.venv,./tests,./build,./dist \
+            || status=$?
+          case "${status}" in
+            0)
+              outcome="executed_no_findings"
+              echo "::notice::Bandit (advisory) completed with no findings at medium severity or above"
+              ;;
+            1)
+              outcome="executed_findings"
+              echo "::warning::Bandit (advisory) reported findings; an advisory scan does not fail this job"
+              ;;
+            *)
+              outcome="not_executed"
+              echo "::warning::Bandit (advisory) did not complete (exit ${status}); no Bandit result exists for this revision"
+              ;;
+          esac
+          echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"

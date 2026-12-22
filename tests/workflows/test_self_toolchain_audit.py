@@ -1,15 +1,15 @@
 """``self-toolchain-audit.yml``: Core's pinned toolchain is audited.
 
-The workflow always reports on a pull request and merge group, audits when
-the change touches the toolchain lock, an audited install or the audit itself
-(a known vulnerability then blocks), and audits nightly and by dispatch
-regardless. Its scope step runs here against a real git history.
+The workflow runs on a pull request only when it touches the toolchain lock, an
+audited install or the audit itself (a known vulnerability then blocks),
+reports on every merge group, and audits nightly and by dispatch regardless. Its scope step runs here against a real git history.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +20,25 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "self-toolchain-audit.yml"
+
+
+#: One file per alternative the scope step's pattern watches.
+AUDITED = (
+    ".github/actions/install-consumer-ci/toolchain-lock.json",
+    ".github/actions/install-consumer-ci/core-owned-tools.json",
+    ".github/actions/install-consumer-ci/requirements-consumer-ci.txt",
+    ".github/actions/install-semgrep/locks/semgrep-1.172.0.txt",
+    ".github/actions/install-consumer-ci/install.sh",
+    ".github/actions/install-consumer-ci/action.yml",
+    ".github/actions/install-consumer-ci/action.yaml",
+    ".github/actions/install-semgrep/install.sh",
+    ".github/actions/install-semgrep/action.yml",
+    ".github/actions/install-semgrep/action.yaml",
+    ".github/actions/install-semgrep/audit-exceptions.yaml",
+    ".github/workflows/security.yml",
+    "tools/audit_core_toolchain.py",
+    ".github/workflows/self-toolchain-audit.yml",
+)
 
 
 def workflow() -> dict[object, object]:
@@ -41,9 +60,22 @@ def git(root: Path, *args: str) -> str:
 
 
 class TriggerTests(unittest.TestCase):
-    def test_it_always_reports_on_changes_and_runs_nightly(self) -> None:
+    def test_it_runs_on_audited_paths_merge_groups_and_nightly(self) -> None:
         on = workflow()[True]
-        self.assertIsNone(on["pull_request"])  # no paths filter: always reports
+        self.assertEqual(["paths"], list(on["pull_request"]))
+        # The filter admits exactly what the scope step watches: a watched file
+        # the filter dropped would never be audited on its pull request.
+        run = str(step("scope")["run"])
+        watched = re.compile(re.search(r"watched='([^']*)'", run).group(1))
+        paths = on["pull_request"]["paths"]
+        for path in paths:
+            self.assertRegex(path.replace("**", "x.txt"), watched)
+        globs = [p for p in paths if "*" in p]
+        self.assertEqual([".github/actions/install-semgrep/locks/**"], globs)
+        for path in AUDITED:
+            self.assertTrue(
+                path in paths or path.startswith(globs[0].removesuffix("**")), path
+            )
         self.assertIn("merge_group", on)
         self.assertIn("workflow_dispatch", on)
         self.assertEqual(1, len(on["schedule"]))
@@ -122,20 +154,7 @@ class ScopeTests(unittest.TestCase):
         return line
 
     def test_a_change_to_an_audited_file_is_audited(self) -> None:
-        for path in (
-            ".github/actions/install-consumer-ci/toolchain-lock.json",
-            ".github/actions/install-consumer-ci/core-owned-tools.json",
-            ".github/actions/install-consumer-ci/requirements-consumer-ci.txt",
-            ".github/actions/install-semgrep/locks/semgrep-1.172.0.txt",
-            ".github/actions/install-consumer-ci/install.sh",
-            ".github/actions/install-consumer-ci/action.yml",
-            ".github/actions/install-semgrep/install.sh",
-            ".github/actions/install-semgrep/action.yml",
-            ".github/actions/install-semgrep/audit-exceptions.yaml",
-            ".github/workflows/security.yml",
-            "tools/audit_core_toolchain.py",
-            ".github/workflows/self-toolchain-audit.yml",
-        ):
+        for path in AUDITED:
             with self.subTest(path=path):
                 self.change(path)
                 for event in ("pull_request", "merge_group"):

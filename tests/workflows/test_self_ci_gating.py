@@ -15,7 +15,9 @@ C. The Core main-protection ruleset payload required the bare context
 
 ``Unit tests`` runs the frozen explicit module list below. It does not run
 ``unittest discover`` or ``make test``. A missing listed file or a zero
-collection fails that job. ``Repository contract`` still runs ``make test``.
+collection fails that job. ``Repository contract`` runs ``make test``; ruff,
+mypy, ``make validate`` and ``make check`` run once, in the organization's
+check of Core (lane P2-LA).
 Full discovery runs only from ``nightly-deep.yml`` via ``make test-deep``.
 """
 
@@ -186,13 +188,11 @@ SUITE_MARKER = "-m unittest"
 #: The exact check-run names the ruleset payload must require. Reusable-workflow
 #: callers are named ``<caller job name> / <called job name>`` by GitHub.
 EXPECTED_CONTEXTS = [
-    "Lint and Type Check",
     "Unit tests",
     "Repository contract",
     "Governance validate",
     "sdk-contract",
     "Analyze (semgrep) / Analyze (semgrep -> SDK)",
-    "Security scan / security",
 ]
 
 
@@ -253,24 +253,23 @@ class UnitTestsJobTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.workflow = load(SELF_CI)
-        self.lint = job_named(self.workflow, "Lint and Type Check")
+        self.contract = job_named(self.workflow, "Repository contract")
         self.unit = job_named(self.workflow, "Unit tests")
 
-    def test_unit_tests_use_the_lint_jobs_pinned_python(self) -> None:
-        lint_python = setup_python(self.lint["steps"])
+    def test_both_test_jobs_use_the_same_pinned_python(self) -> None:
+        contract_python = setup_python(self.contract["steps"])
         unit_python = setup_python(self.unit["steps"])
         self.assertRegex(unit_python["uses"], r"^actions/setup-python@[0-9a-f]{40}$")
-        self.assertEqual(lint_python["uses"], unit_python["uses"])
-        self.assertEqual(lint_python["with"], unit_python["with"])
+        self.assertEqual(contract_python["uses"], unit_python["uses"])
+        self.assertEqual(contract_python["with"], unit_python["with"])
         self.assertEqual("3.12", unit_python["with"]["python-version"])
 
-    def test_job_names_are_the_three_gates_and_the_sonar_caller(self) -> None:
+    def test_job_names_are_the_two_test_gates_and_the_sonar_caller(self) -> None:
         names = [
             job.get("name", job_id) for job_id, job in self.workflow["jobs"].items()
         ]
         self.assertEqual(
             [
-                "Lint and Type Check",
                 "Unit tests",
                 "Repository contract",
                 # CI-RECEIPT-INTEGRITY: the node:test reporter's own tests,
@@ -320,7 +319,7 @@ class UnitTestsJobTests(unittest.TestCase):
                 self.assertLess(setup, install)
                 self.assertLess(install, suite)
 
-    def test_unit_tests_install_what_the_lint_job_installs(self) -> None:
+    def test_unit_tests_install_every_requirement_file(self) -> None:
         def installs(job: dict[str, Any]) -> set[str]:
             return {
                 requirement
@@ -329,8 +328,7 @@ class UnitTestsJobTests(unittest.TestCase):
                 if f"-r {requirement}" in str(step.get("run", ""))
             }
 
-        self.assertEqual(set(REQUIREMENT_FILES), installs(self.lint))
-        self.assertEqual(installs(self.lint), installs(self.unit))
+        self.assertEqual(set(REQUIREMENT_FILES), installs(self.unit))
 
     def test_suite_runs_the_explicit_census_modules(self) -> None:
         matches = [
@@ -388,7 +386,12 @@ class UnitTestsJobTests(unittest.TestCase):
 
 
 class RepositoryContractJobTests(unittest.TestCase):
-    """Defect B: Core's make-v1 contract runs at the event revision."""
+    """Defect B: Core's make-v1 contract runs at the event revision.
+
+    ``make validate`` and ``make check`` run once, in the organization's check
+    (org-ci.yml ``analyze``); the test phase runs here, because that check runs
+    no test phase on a pull request.
+    """
 
     def setUp(self) -> None:
         self.workflow = load(SELF_CI)
@@ -406,13 +409,15 @@ class RepositoryContractJobTests(unittest.TestCase):
         self.assertIn('fetch --depth=1 origin "${REVISION}"', checkout["run"])
 
     def test_uses_the_same_pinned_python(self) -> None:
-        lint = job_named(self.workflow, "Lint and Type Check")
+        unit = job_named(self.workflow, "Unit tests")
         self.assertEqual(
-            setup_python(lint["steps"])["uses"], setup_python(self.steps)["uses"]
+            setup_python(unit["steps"])["uses"], setup_python(self.steps)["uses"]
         )
         self.assertEqual("3.12", setup_python(self.steps)["with"]["python-version"])
 
-    def test_runs_every_declared_phase_in_order_one_step_each(self) -> None:
+    def test_runs_setup_and_test_and_leaves_the_rest_to_the_organization_check(
+        self,
+    ) -> None:
         phases = json.loads(REPO_WORKFLOW.read_text(encoding="utf-8"))[
             "required_phases"
         ]
@@ -423,17 +428,30 @@ class RepositoryContractJobTests(unittest.TestCase):
             str(step["run"]).strip()
             for step in self.steps
             if "run" in step
-            and step.get("name") != "Core self-pins are ancestors of main"
+            and step.get("name")
+            not in (
+                "Core self-pins are ancestors of main",
+                "SDK revision mirrors render the manifest",
+            )
         ][1:]
         makes = [run for run in runs if run.startswith("make ")]
-        self.assertEqual([f"make {phase}" for phase in phases], makes)
+        self.assertEqual(["make setup", "make test"], makes)
+        # validate and check are not dropped: org-ci.yml runs the contract on
+        # every Core pull request (its events are pinned below).
+        org = load(WORKFLOWS / "org-ci.yml")
+        self.assertIn("pull_request", triggers_of(org))
+        self.assertIn("merge_group", triggers_of(org))
+        self.assertIn(
+            "Run repository verification contract",
+            [step.get("name") for step in org["jobs"]["analyze"]["steps"]],
+        )
         # The only other steps measure `make test` for Core's Sonar analysis:
         # install the hash-pinned coverage after setup, write the report after
         # the test phase. Neither replaces or repeats a phase.
         others = [run for run in runs if not run.startswith("make ")]
         self.assertEqual(2, len(others))
         self.assertLess(runs.index("make setup"), runs.index(others[0]))
-        self.assertLess(runs.index(others[0]), runs.index("make validate"))
+        self.assertLess(runs.index(others[0]), runs.index("make test"))
         self.assertIn("--require-hashes", others[0])
         self.assertIn("-r requirements-coverage.txt", others[0])
         self.assertLess(runs.index("make test"), runs.index(others[1]))
@@ -548,9 +566,9 @@ class NightlyDeepWorkflowTests(unittest.TestCase):
         self.assertIn('test "$(git rev-parse HEAD)" = "${REVISION}"', checkout["run"])
 
     def test_runs_make_test_deep_fail_closed_on_the_pinned_interpreter(self) -> None:
-        lint = job_named(load(SELF_CI), "Lint and Type Check")
+        unit = job_named(load(SELF_CI), "Unit tests")
         nightly_python = setup_python(self.steps)
-        self.assertEqual(setup_python(lint["steps"])["uses"], nightly_python["uses"])
+        self.assertEqual(setup_python(unit["steps"])["uses"], nightly_python["uses"])
         self.assertEqual("3.12", nightly_python["with"]["python-version"])
         self.assertGreaterEqual(self.job["timeout-minutes"], 10)
         runs = [str(step.get("run", "")) for step in self.steps]
@@ -627,7 +645,7 @@ class HashLockTests(unittest.TestCase):
         # declaration, once per job that installs it, never anything else.
         unlocked = [line for line in installs if "--require-hashes" not in line]
         self.assertEqual(
-            [f"pip install --only-binary :all: {UNLOCKED_INSTALL}"] * 2, unlocked
+            [f"pip install --only-binary :all: {UNLOCKED_INSTALL}"], unlocked
         )
         for line in installs:
             with self.subTest(line=line):

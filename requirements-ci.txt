@@ -1,7 +1,8 @@
 # CI / local-gate dependencies for l9-ci-core's own Python control-plane code.
 #
-# Installed by Core `self-ci.yml` lint job (and local `make check`) before
-# ruff/mypy run — not a phantom lint-test workflow.
+# Installed by `make setup`, before `make check` runs ruff and mypy, and by Core's
+# `self-ci.yml` test jobs through its hash-locked closure
+# (requirements-ci-locked.txt).
 #
 # The only third-party import across .github/actions/ and tools/ is `yaml`
 # (PyYAML). types-PyYAML supplies the mypy stubs so the type gate resolves

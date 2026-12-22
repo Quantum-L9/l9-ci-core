@@ -241,7 +241,7 @@ are different problems, and only resolution decides what runs. Routing through
 the interpreter settles it: the interpreter, not `PATH`, selects the code.
 
 Two residues remain, and `tools/check_toolchain_versions.py` — the first
-recipe line of `repo-check`, and the first step of the CI lint job — closes
+recipe line of `repo-check`, which the organization's check of Core runs — closes
 both. The interpreter itself may have been provisioned from something other
 than the pin files, so the check compares `importlib.metadata.version()` for
 ruff and mypy against `.github/actions/install-consumer-ci/toolchain-lock.json`.
@@ -252,8 +252,9 @@ the gate while metadata still reported the pinned version. The check therefore
 also resolves each module under the gate's own search path and confirms it
 belongs to the pinned distribution.
 
-The same contract applies in CI: `self-ci.yml`'s lint job runs the preflight
-first and invokes `python -m ruff` / `python -m mypy`. The lock is the
+The same contract applies in CI: the organization's check runs
+`make check` on Core too, so the preflight runs first there and then
+`python -m ruff` / `python -m mypy`. The lock is the
 canonical owner of tool versions; `tests/actions/test_install_consumer_ci.py`
 binds every other copy (installer pins, `requirements-repo-runtime.txt`, the
 pre-commit `rev`, the Biome schema, inline workflow `pytest` literals) back to
