@@ -247,11 +247,14 @@ jobs:
           cd target
           git remote add origin "https://github.com/${REPOSITORY}.git"
           # Basic auth with the token as password, scoped to github.com, as
-          # actions/checkout does. The engine's tag pushes reuse it; the
-          # directory is discarded with the runner.
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
-          git config "http.https://github.com/.extraheader" "${auth}"
-          git -c protocol.version=2 fetch --quiet --no-tags origin "refs/heads/${BRANCH}"
+          # actions/checkout does, for this fetch only: it is never written
+          # to the target's git config, so the build's make-v1 phases (the
+          # target's own code) find no credential on disk. Plan and publish
+          # pass their own header through GIT_CONFIG_* for their process only.
+          basic="$(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${basic}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
+            -c protocol.version=2 fetch --quiet --no-tags origin "refs/heads/${BRANCH}"
           git checkout --quiet --detach FETCH_HEAD
           # Record the default branch as a local branch: the build's clean
           # clone (gitops.clean_clone) copies refs/heads/* only, and a target
@@ -266,7 +269,16 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           COMMIT: ${{ steps.target.outputs.commit }}
           L9_RELEASE_ENGINE_REVISION: ${{ inputs.core-ref }}
-        run: python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}" --commit "${COMMIT}" plan
+        # The engine reads the remote tags (git ls-remote): the header reaches
+        # git through GIT_CONFIG_* in this process only.
+        run: |
+          set -euo pipefail
+          basic="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${basic}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
+          python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}" --commit "${COMMIT}" plan
       # Main's own CI may already prove the target's test phase for this exact
       # commit and tree: a nightly full-suite leg receipt in Core
       # (tools/l9_release/suite_receipt.py). Core is public, so the job token
@@ -301,17 +313,39 @@ jobs:
           --commit "${COMMIT}" build --out "${RUNNER_TEMP}/l9-release-dist"
           --scratch "${RUNNER_TEMP}/l9-release-scratch" --phases run
           --test-receipt "${RUNNER_TEMP}/l9-release-test-receipt.json"
+      # An installation token lives one hour, and the build (make-v1 phases,
+      # then two clean rounds) can outlast it: run 50998119912 published 69
+      # minutes after minting and git fell back to a disabled username prompt.
+      # Publish mints its own token after the build, for this repository only.
+      - id: publish_app
+        if: steps.plan.outputs.work_pending == 'true'
+        name: Mint a fresh contents:write token for publish
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BIRTH_APP_ID }}
+          private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.name }}
+          permission-contents: write
       - name: Publish and verify
         if: steps.plan.outputs.work_pending == 'true'
         working-directory: core
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.publish_app.outputs.token }}
           REPOSITORY: ${{ matrix.repository }}
           COMMIT: ${{ steps.target.outputs.commit }}
           L9_RELEASE_ENGINE_REVISION: ${{ inputs.core-ref }}
-        run: >-
-          python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}"
-          --commit "${COMMIT}" publish --dist "${RUNNER_TEMP}/l9-release-dist"
+        # Tag reads and pushes authenticate to the target origin with the
+        # fresh token, through GIT_CONFIG_* in this process only.
+        run: |
+          set -euo pipefail
+          basic="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${basic}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
+          python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}" \
+            --commit "${COMMIT}" publish --dist "${RUNNER_TEMP}/l9-release-dist"
 
   report:
     name: Release runner result
