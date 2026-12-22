@@ -11,6 +11,7 @@ App installation token; one repository's failure never blocks another.
 
 from __future__ import annotations
 
+import base64
 import os
 import pathlib
 import re
@@ -143,7 +144,7 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         )
         self.assertEqual({"vars.BIRTH_APP_ID"}, set(re.findall(r"vars\.[A-Z_]+", text)))
         self.assertNotIn("release-runner", yaml.safe_dump(self.jobs))
-        for name, count in (("discover", 2), ("release", 1)):
+        for name, count in (("discover", 2), ("release", 2)):
             steps = app_steps(self.jobs[name])
             self.assertEqual(count, len(steps), name)
             for step in steps:
@@ -208,19 +209,50 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         )
 
     def test_release_token_is_one_repository_contents_write(self) -> None:
-        (step,) = app_steps(self.jobs["release"])
-        self.assertEqual("${{ matrix.name }}", step["with"]["repositories"])
-        self.assertEqual("write", step["with"]["permission-contents"])
+        steps = app_steps(self.jobs["release"])
+        self.assertEqual(["app", "publish_app"], [step["id"] for step in steps])
+        for step in steps:
+            with self.subTest(step=step["id"]):
+                self.assertEqual("${{ matrix.name }}", step["with"]["repositories"])
+                self.assertEqual("write", step["with"]["permission-contents"])
+                self.assertEqual(
+                    {
+                        "app-id",
+                        "private-key",
+                        "owner",
+                        "repositories",
+                        "permission-contents",
+                    },
+                    set(step["with"]),
+                )
+
+    def test_publish_mints_its_own_token_after_the_build(self) -> None:
+        """An installation token lives one hour; the build can outlast it.
+
+        Run 50998119912 published 69 minutes after the job's token was minted
+        and git fell back to a disabled username prompt. Publish uses a token
+        minted after the build, and the build step carries no credential.
+        """
+
+        steps = self.jobs["release"]["steps"]
+        names = [step.get("name") for step in steps]
+        built = steps[names.index("Build (make-v1 phases, then two clean rounds)")]
+        published = steps[names.index("Publish and verify")]
+        by_id = {step.get("id"): step for step in steps}
+        fresh = by_id["publish_app"]
+        self.assertEqual(steps.index(published) - 1, steps.index(fresh))
+        self.assertLess(steps.index(built), steps.index(fresh))
+        self.assertEqual(published["if"], fresh["if"])
         self.assertEqual(
-            {
-                "app-id",
-                "private-key",
-                "owner",
-                "repositories",
-                "permission-contents",
-            },
-            set(step["with"]),
+            "${{ steps.publish_app.outputs.token }}", published["env"]["GH_TOKEN"]
         )
+        self.assertEqual(
+            "${{ steps.app.outputs.token }}", by_id["plan"]["env"]["GH_TOKEN"]
+        )
+        for key in built.get("env", {}):
+            self.assertNotIn("TOKEN", key)
+        self.assertNotIn("GIT_CONFIG", built["run"])
+        self.assertNotIn("extraheader", built["run"])
 
     def test_failure_isolation_and_per_repository_concurrency(self) -> None:
         release = self.jobs["release"]
@@ -352,12 +384,72 @@ class TargetCheckoutBranchRefTests(unittest.TestCase):
                 "https://github.com/Quantum-L9/fixture.git",
                 _git(phases, env, "config", "--get", "remote.origin.url"),
             )
-            # The token lives only in the target's local http.extraheader,
-            # which a clone never carries.
-            self.assertNotIn(
-                "fixture-token",
-                (phases / ".git" / "config").read_text(encoding="utf-8"),
+            # The fetch credential is never written to disk: neither the target
+            # nor the phases clone the target's own code runs in holds it.
+            basic = base64.b64encode(b"x-access-token:fixture-token").decode()
+            for checkout in (runner / "target", phases):
+                config = (checkout / ".git" / "config").read_text(encoding="utf-8")
+                self.assertNotIn("extraheader", config)
+                self.assertNotIn(basic, config)
+
+
+class RemoteCredentialStepTests(unittest.TestCase):
+    """Plan and publish authenticate git to the target origin themselves.
+
+    Each step's shell runs here verbatim with a stand-in ``python3`` that
+    records the http.extraheader git would send from that process. Without
+    it, an origin read or tag push is unauthenticated: run 50998119912 failed
+    publish with "could not read Username for 'https://github.com'".
+    """
+
+    def _header_seen(self, step_name: str, token: str) -> str:
+        steps = load()["jobs"]["release"]["steps"]
+        [step] = [s for s in steps if s.get("name") == step_name]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            bin_dir = base / "bin"
+            bin_dir.mkdir()
+            seen = base / "seen"
+            stub = bin_dir / "python3"
+            stub.write_text(
+                "#!/bin/sh\n"
+                "git config --get http.https://github.com/.extraheader"
+                f' > "{seen}" || : > "{seen}"\n',
+                encoding="utf-8",
             )
+            stub.chmod(0o755)
+            env = {
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                "HOME": str(base),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GH_TOKEN": token,
+                "REPOSITORY": "Quantum-L9/fixture",
+                "COMMIT": "0" * 40,
+                "RUNNER_TEMP": str(base),
+            }
+            subprocess.run(
+                ["bash", "-c", step["run"]],
+                cwd=base,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return seen.read_text(encoding="utf-8").strip()
+
+    def test_publish_sends_the_fresh_token_to_the_origin(self) -> None:
+        basic = base64.b64encode(b"x-access-token:publish-token").decode()
+        self.assertEqual(
+            f"AUTHORIZATION: basic {basic}",
+            self._header_seen("Publish and verify", "publish-token"),
+        )
+
+    def test_plan_sends_its_token_to_the_origin(self) -> None:
+        basic = base64.b64encode(b"x-access-token:plan-token").decode()
+        self.assertEqual(
+            f"AUTHORIZATION: basic {basic}", self._header_seen("Plan", "plan-token")
+        )
 
 
 class CleanCloneOriginTests(unittest.TestCase):
