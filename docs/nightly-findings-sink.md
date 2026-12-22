@@ -132,7 +132,7 @@ with `contents: read` and no token, scan or schedule of its own.
     verdict, as `not-comparable`: never an agreement, and never missing
     evidence.
   - An `indeterminate` decision is `missing-evidence` only when every
-    undecided control's `unknownCategory` is `missing-evidence`. Otherwise it
+    undecided control's `unknowns` entries are `missing-evidence`. Otherwise it
     is `inconclusive-evidence`: an observation reported an error, a skip, or a
     status the control does not admit. The detail names each undecided control
     with its reason codes.

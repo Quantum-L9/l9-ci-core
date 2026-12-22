@@ -13,16 +13,22 @@ C. The Core main-protection ruleset payload required the bare context
    ``validate``, which ``governance-ci.yml`` and ``release-validation.yml``
    both produce, and omitted the contract, analysis and security checks.
 
-``Unit tests`` runs the frozen explicit module list below. It does not run
-``unittest discover`` or ``make test``. A missing listed file or a zero
-collection fails that job. ``Repository contract`` still runs ``make test``.
+``Unit tests`` runs ``make test-unit``, the second lane of the generated manifest
+tests/pr-modules.mk. It does not run ``unittest discover`` or ``make test``. A
+missing listed file or a zero collection fails that job. ``Repository contract`` runs ``make test``; ruff,
+mypy, ``make validate`` and ``make check`` run once, in the organization's
+check of Core (lane P2-LA).
 Full discovery runs only from ``nightly-deep.yml`` via ``make test-deep``.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -30,6 +36,11 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from render_test_modules import REPO, UNIT, parse  # noqa: E402
+
+MODULES_MK = ROOT / "tests" / "pr-modules.mk"
 WORKFLOWS = ROOT / ".github" / "workflows"
 SELF_CI = WORKFLOWS / "self-ci.yml"
 GOVERNANCE_CI = WORKFLOWS / "governance-ci.yml"
@@ -59,140 +70,20 @@ CONSUMER_PINS = (
     / ("requirements-consumer-ci.txt")
 )
 
-# Frozen PR-fast census, Unit tests job. Exact and ordered.
-UNIT_TEST_MODULES = (
-    "tests/actions/test_check_toolchain_alignment.py",
-    "tests/actions/test_consumer_ci_binary_locks.py",
-    "tests/actions/test_core_sonar.py",
-    "tests/actions/test_detect_language.py",
-    "tests/actions/test_install_biome.py",
-    "tests/actions/test_install_consumer_ci.py",
-    "tests/actions/test_install_semgrep.py",
-    "tests/actions/test_repository_verification_event_context.py",
-    "tests/actions/test_run_biome_check.py",
-    "tests/actions/test_run_sonar.py",
-    "tests/actions/test_trusted_checkout.py",
-    "tests/architecture/test_control_plane_boundary.py",
-    "tests/architecture/test_external_action_pins.py",
-    "tests/architecture/test_forbidden_sdk_ownership.py",
-    "tests/artifacts/test_artifact_handoff.py",
-    "tests/artifacts/test_artifact_integrity.py",
-    "tests/artifacts/test_artifact_protocol.py",
-    "tests/artifacts/test_retrieve_action.py",
-    "tests/artifacts/test_route_artifacts.py",
-    "tests/bindings/test_units.py",
-    "tests/bindings/test_converge_git.py",
-    "tests/bindings/test_census.py",
-    "tests/bindings/test_core_self_tag.py",
-    "tests/bindings/test_report.py",
-    "tests/bindings/test_core_ref.py",
-    "tests/bindings/test_core_self.py",
-    "tests/bindings/test_contract_defaults.py",
-    "tests/bindings/test_defaults.py",
-    "tests/bindings/test_workflow_env.py",
-    "tests/bindings/test_workflow_ref.py",
-    "tests/bindings/test_workflow_ref_resolver.py",
-    "tests/bindings/test_workflow_ref_mesh.py",
-    "tests/bindings/test_direct_delivery.py",
-    "tests/bindings/test_core_nightly_bindings.py",
-    "tests/bindings/test_auto_merge.py",
-    "tests/bindings/test_settle.py",
-    "tests/bindings/test_settle_wait.py",
-    "tests/bindings/test_release_evidence.py",
-    "tests/governance/test_constellation_scope.py",
-    "tests/governance/test_consumer_metadata.py",
-    "tests/governance/test_finding_waiver_ledger.py",
-    "tests/governance/test_governance_boundary.py",
-    "tests/governance/test_org_governance_defaults.py",
-    "tests/governance/test_release_profile_strict.py",
-    "tests/governance/test_resolve_governance.py",
-    "tests/governance/test_self_analysis_governance_pack.py",
-    "tests/governance/test_semgrep_policy_file_permissions.py",
-    "tests/governance/test_semgrep_policy_logging.py",
-    "tests/invocation/test_invoke_sdk.py",
-    "tests/invocation/test_invoke_sdk_baseline_consumer.py",
-    "tests/invocation/test_invoke_sdk_finding_waivers.py",
-    "tests/invocation/test_validate_bundle.py",
-    "tests/provisioning/test_compatibility_manifest.py",
-    "tests/provisioning/test_external_checkout.py",
-    "tests/provisioning/test_private_repository_auth.py",
-    "tests/provisioning/test_required_cli_probing.py",
-    "tests/provisioning/test_runtime_directory_safety.py",
-    "tests/provisioning/test_runtime_shim_path.py",
-    "tests/provisioning/test_sdk_revision_validation.py",
-    "tests/provisioning/test_sdk_runtime_lock.py",
-    "tests/provisioning/test_sdk_source_validation.py",
-    "tests/publication/test_publication_boundary.py",
-    "tests/publication/test_publish_check.py",
-    "tests/release/test_control_plane_attestation.py",
-    "tests/release/test_release_contract.py",
-    "tests/release/test_release_writers.py",
-    "tests/release/test_validate_release_action.py",
-    "tests/release_engine/test_contract_wiring.py",
-    "tests/release_engine/test_integration.py",
-    "tests/release_engine/test_runner.py",
-    "tests/release_engine/test_units.py",
-    "tests/settings_engine/test_engine.py",
-    "tests/workflows/test_analyze_semgrep_event_class.py",
-    "tests/workflows/test_binding_converge_core_first.py",
-    "tests/workflows/test_binding_converge_token_scope.py",
-    "tests/workflows/test_artifact_handoff_producers.py",
-    "tests/workflows/test_caller_profile_event_compatibility.py",
-    "tests/workflows/test_compatibility_inputs.py",
-    "tests/workflows/test_consumer_defaulting.py",
-    "tests/workflows/test_container_image_scan.py",
-    "tests/workflows/test_container_release_action.py",
-    "tests/workflows/test_org_ci_apt_archive_cache.py",
-    "tests/workflows/test_org_ci_base_retarget.py",
-    "tests/workflows/test_org_ci_event_resolution.py",
-    "tests/workflows/test_org_ci_runtime_environment.py",
-    "tests/workflows/test_org_ci_toolchain_steps.py",
-    "tests/workflows/test_org_policy_pin.py",
-    "tests/workflows/test_org_repository_verification.py",
-    "tests/workflows/test_org_runtime_contract.py",
-    "tests/workflows/test_org_runtime_interface.py",
-    "tests/workflows/test_phase_2_workflow.py",
-    "tests/workflows/test_phase_3_workflows.py",
-    "tests/workflows/test_phase_4_workflows.py",
-    "tests/workflows/test_phase_scope.py",
-    "tests/workflows/test_private_sdk_read_token.py",
-    "tests/workflows/test_promotion_canary.py",
-    "tests/workflows/test_registry_required_mode.py",
-    "tests/workflows/test_release_plane.py",
-    "tests/workflows/test_release_runner_workflow.py",
-    "tests/workflows/test_repository_execution_v2_bridge.py",
-    "tests/workflows/test_reusable_workflow_outputs.py",
-    "tests/workflows/test_reusable_workflow_permission_chain.py",
-    "tests/workflows/test_sdk_contract_check_revision.py",
-    "tests/workflows/test_sdk_contract_smoke_verdict.py",
-    "tests/workflows/test_self_ci_gating.py",
-    "tests/workflows/test_self_toolchain_audit.py",
-    "tests/workflows/test_self_sonar.py",
-    "tests/workflows/test_settings_runner_workflow.py",
-    "tests/workflows/test_typescript_biome_convergence.py",
-    "tests/workflows/test_workflow_integrity_clean.py",
-    "tests/workflows/test_workflow_permissions.py",
-    "tests/workflows/test_workflow_toolchain_pins.py",
-)
-
 NIGHTLY = WORKFLOWS / "nightly-deep.yml"
-# The census run, measured for Core's Sonar analysis (requirements-coverage.txt,
+# Each lane's run, measured for Core's Sonar analysis (requirements-coverage.txt,
 # .coveragerc). Coverage wraps the one run; it adds no second test run.
-UNITTEST_COMMAND = (
-    'python -m coverage run --parallel-mode -m unittest "${modules[@]}" --verbose'
-)
-SUITE_MARKER = "-m unittest"
+COVERED_RUNNER = "python -m coverage run --parallel-mode -m unittest"
+SUITE = "make test-unit"
 
 #: The exact check-run names the ruleset payload must require. Reusable-workflow
 #: callers are named ``<caller job name> / <called job name>`` by GitHub.
 EXPECTED_CONTEXTS = [
-    "Lint and Type Check",
     "Unit tests",
     "Repository contract",
     "Governance validate",
     "sdk-contract",
     "Analyze (semgrep) / Analyze (semgrep -> SDK)",
-    "Security scan / security",
 ]
 
 
@@ -230,13 +121,6 @@ def setup_python(steps: list[dict[str, Any]]) -> dict[str, Any]:
     ]
 
 
-def listed_modules(run: str) -> list[str]:
-    match = re.search(r"modules=\((.*?)\)", run, re.S)
-    if match is None:
-        raise AssertionError("Unit tests job has no modules array")
-    return re.findall(r"tests/\S+\.py", match.group(1))
-
-
 def triggers_of(workflow: dict[str, Any]) -> dict[str, Any]:
     triggers = workflow.get(True, workflow.get("on"))
     assert isinstance(triggers, dict)
@@ -253,24 +137,23 @@ class UnitTestsJobTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.workflow = load(SELF_CI)
-        self.lint = job_named(self.workflow, "Lint and Type Check")
+        self.contract = job_named(self.workflow, "Repository contract")
         self.unit = job_named(self.workflow, "Unit tests")
 
-    def test_unit_tests_use_the_lint_jobs_pinned_python(self) -> None:
-        lint_python = setup_python(self.lint["steps"])
+    def test_both_test_jobs_use_the_same_pinned_python(self) -> None:
+        contract_python = setup_python(self.contract["steps"])
         unit_python = setup_python(self.unit["steps"])
         self.assertRegex(unit_python["uses"], r"^actions/setup-python@[0-9a-f]{40}$")
-        self.assertEqual(lint_python["uses"], unit_python["uses"])
-        self.assertEqual(lint_python["with"], unit_python["with"])
+        self.assertEqual(contract_python["uses"], unit_python["uses"])
+        self.assertEqual(contract_python["with"], unit_python["with"])
         self.assertEqual("3.12", unit_python["with"]["python-version"])
 
-    def test_job_names_are_the_three_gates_and_the_sonar_caller(self) -> None:
+    def test_job_names_are_the_two_test_gates_and_the_sonar_caller(self) -> None:
         names = [
             job.get("name", job_id) for job_id, job in self.workflow["jobs"].items()
         ]
         self.assertEqual(
             [
-                "Lint and Type Check",
                 "Unit tests",
                 "Repository contract",
                 # CI-RECEIPT-INTEGRITY: the node:test reporter's own tests,
@@ -310,7 +193,7 @@ class UnitTestsJobTests(unittest.TestCase):
     def test_unit_tests_install_the_requirements_before_the_suite(self) -> None:
         steps = self.unit["steps"]
         setup = step_index(steps, lambda s: "setup-python" in str(s.get("uses", "")))
-        suite = step_index(steps, lambda s: SUITE_MARKER in str(s.get("run", "")))
+        suite = step_index(steps, lambda s: str(s.get("run", "")).strip() == SUITE)
         self.assertNotIn("unittest discover", str(steps[suite].get("run", "")))
         for requirement in REQUIREMENT_FILES:
             with self.subTest(requirement=requirement):
@@ -320,7 +203,7 @@ class UnitTestsJobTests(unittest.TestCase):
                 self.assertLess(setup, install)
                 self.assertLess(install, suite)
 
-    def test_unit_tests_install_what_the_lint_job_installs(self) -> None:
+    def test_unit_tests_install_every_requirement_file(self) -> None:
         def installs(job: dict[str, Any]) -> set[str]:
             return {
                 requirement
@@ -329,66 +212,55 @@ class UnitTestsJobTests(unittest.TestCase):
                 if f"-r {requirement}" in str(step.get("run", ""))
             }
 
-        self.assertEqual(set(REQUIREMENT_FILES), installs(self.lint))
-        self.assertEqual(installs(self.lint), installs(self.unit))
+        self.assertEqual(set(REQUIREMENT_FILES), installs(self.unit))
 
-    def test_suite_runs_the_explicit_census_modules(self) -> None:
-        matches = [
-            str(step["run"])
-            for step in self.unit["steps"]
-            if SUITE_MARKER in str(step.get("run", ""))
-        ]
-        self.assertEqual(1, len(matches))
-        run = matches[0]
-        pre, post = run.split(UNITTEST_COMMAND, 1)
-        self.assertEqual(list(UNIT_TEST_MODULES), listed_modules(run))
-        self.assertNotIn("unittest discover", run)
-        self.assertNotIn("make test", run)
-        self.assertNotIn("python3 -m unittest", run)
-        self.assertIn("missing listed test module", pre)
-        self.assertIn("unit test collection is zero", pre)
-        self.assertIn("unit test collection is zero", post)
-        self.assertIn("set -euo pipefail", run)
-        self.assertNotIn("|| true", run)
+    def test_suite_is_the_unit_lane_of_the_manifest(self) -> None:
+        suites = [s for s in self.unit["steps"] if "make " in str(s.get("run", ""))]
+        self.assertEqual([SUITE], [str(step["run"]).strip() for step in suites])
+        self.assertEqual({"REPO_TEST_RUNNER": COVERED_RUNNER}, suites[0]["env"])
+        text = SELF_CI.read_text(encoding="utf-8")
+        self.assertNotIn("unittest discover", text)
+        self.assertNotIn("tests/", re.sub(r"(?m)^\s*#.*$", "", text.split("node-")[0]))
         self.assertNotIn("continue-on-error", self.unit)
         for step in self.unit["steps"]:
             self.assertNotIn("continue-on-error", step)
 
-    def test_every_discovered_module_is_classified_once(self) -> None:
-        """A new tests/**/test_*.py file fails this check until it is listed.
+    @unittest.skipUnless(shutil.which("make"), "GNU make is not installed")
+    def test_both_lanes_fail_closed_and_run_exactly_their_modules(self) -> None:
+        lanes = parse(MODULES_MK.read_text(encoding="utf-8"))
+        # The job that runs this test sets REPO_TEST_RUNNER: judge the default.
+        outer = ("REPO_TEST_RUNNER", "MAKEFLAGS", "MAKELEVEL", "MFLAGS")
+        env = {key: value for key, value in os.environ.items() if key not in outer}
 
-        PR lanes are Repo.mk ``REPO_TEST_MODULES`` and the Unit tests job.
-        ``NIGHTLY_ONLY_MODULES`` is the only other bucket, and it is empty:
-        security, governance, SDK, release, and false-green witnesses stay on
-        a pull request. Nightly ``test-deep`` still reruns the full tree.
-        """
-        unit = listed_modules(
-            next(
-                str(step["run"])
-                for step in self.unit["steps"]
-                if SUITE_MARKER in str(step.get("run", ""))
+        def make(*arguments: str) -> "subprocess.CompletedProcess[str]":
+            command = ["make", "--no-print-directory", "PYTHON=python3", *arguments]
+            return subprocess.run(
+                command, cwd=ROOT, env=env, capture_output=True, text=True
             )
-        )
-        repo_text = (ROOT / "Repo.mk").read_text(encoding="utf-8")
-        repo_block = repo_text.split("REPO_TEST_MODULES :=", 1)[1].split(
-            "repo-test:", 1
-        )[0]
-        repo = re.findall(r"tests/\S+\.py", repo_block)
-        nightly: list[str] = []
-        discovered = sorted(
-            path.relative_to(ROOT).as_posix()
-            for path in (ROOT / "tests").rglob("test_*.py")
-            if path.is_file()
-        )
-        classified = unit + repo + nightly
-        self.assertEqual(sorted(classified), discovered)
-        self.assertEqual(len(classified), len(set(classified)))
-        self.assertIn("tests/workflows/test_self_sonar.py", unit)
-        self.assertEqual([], nightly)
+
+        for target, lane in (("test", REPO), ("test-unit", UNIT)):
+            with self.subTest(target=target):
+                planned = make("-n", target)
+                self.assertEqual(0, planned.returncode, planned.stderr)
+                self.assertEqual(
+                    "python3 -m unittest --verbose " + " ".join(lanes[lane]),
+                    planned.stdout.splitlines()[-1],
+                )
+                empty = make(target, f"{lane}=")
+                self.assertNotEqual(0, empty.returncode)
+                self.assertIn("collection is zero", empty.stderr)
+                missing = make(target, f"{lane}=tests/none.py")
+                self.assertNotEqual(0, missing.returncode)
+                self.assertIn("missing tests/none.py", missing.stderr)
 
 
 class RepositoryContractJobTests(unittest.TestCase):
-    """Defect B: Core's make-v1 contract runs at the event revision."""
+    """Defect B: Core's make-v1 contract runs at the event revision.
+
+    ``make validate`` and ``make check`` run once, in the organization's check
+    (org-ci.yml ``analyze``); the test phase runs here, because that check runs
+    no test phase on a pull request.
+    """
 
     def setUp(self) -> None:
         self.workflow = load(SELF_CI)
@@ -406,13 +278,15 @@ class RepositoryContractJobTests(unittest.TestCase):
         self.assertIn('fetch --depth=1 origin "${REVISION}"', checkout["run"])
 
     def test_uses_the_same_pinned_python(self) -> None:
-        lint = job_named(self.workflow, "Lint and Type Check")
+        unit = job_named(self.workflow, "Unit tests")
         self.assertEqual(
-            setup_python(lint["steps"])["uses"], setup_python(self.steps)["uses"]
+            setup_python(unit["steps"])["uses"], setup_python(self.steps)["uses"]
         )
         self.assertEqual("3.12", setup_python(self.steps)["with"]["python-version"])
 
-    def test_runs_every_declared_phase_in_order_one_step_each(self) -> None:
+    def test_runs_setup_and_test_and_leaves_the_rest_to_the_organization_check(
+        self,
+    ) -> None:
         phases = json.loads(REPO_WORKFLOW.read_text(encoding="utf-8"))[
             "required_phases"
         ]
@@ -423,17 +297,30 @@ class RepositoryContractJobTests(unittest.TestCase):
             str(step["run"]).strip()
             for step in self.steps
             if "run" in step
-            and step.get("name") != "Core self-pins are ancestors of main"
+            and step.get("name")
+            not in (
+                "Core self-pins are ancestors of main",
+                "SDK revision mirrors render the manifest",
+            )
         ][1:]
         makes = [run for run in runs if run.startswith("make ")]
-        self.assertEqual([f"make {phase}" for phase in phases], makes)
+        self.assertEqual(["make setup", "make test"], makes)
+        # validate and check are not dropped: org-ci.yml runs the contract on
+        # every Core pull request (its events are pinned below).
+        org = load(WORKFLOWS / "org-ci.yml")
+        self.assertIn("pull_request", triggers_of(org))
+        self.assertIn("merge_group", triggers_of(org))
+        self.assertIn(
+            "Run repository verification contract",
+            [step.get("name") for step in org["jobs"]["analyze"]["steps"]],
+        )
         # The only other steps measure `make test` for Core's Sonar analysis:
         # install the hash-pinned coverage after setup, write the report after
         # the test phase. Neither replaces or repeats a phase.
         others = [run for run in runs if not run.startswith("make ")]
         self.assertEqual(2, len(others))
         self.assertLess(runs.index("make setup"), runs.index(others[0]))
-        self.assertLess(runs.index(others[0]), runs.index("make validate"))
+        self.assertLess(runs.index(others[0]), runs.index("make test"))
         self.assertIn("--require-hashes", others[0])
         self.assertIn("-r requirements-coverage.txt", others[0])
         self.assertLess(runs.index("make test"), runs.index(others[1]))
@@ -548,9 +435,9 @@ class NightlyDeepWorkflowTests(unittest.TestCase):
         self.assertIn('test "$(git rev-parse HEAD)" = "${REVISION}"', checkout["run"])
 
     def test_runs_make_test_deep_fail_closed_on_the_pinned_interpreter(self) -> None:
-        lint = job_named(load(SELF_CI), "Lint and Type Check")
+        unit = job_named(load(SELF_CI), "Unit tests")
         nightly_python = setup_python(self.steps)
-        self.assertEqual(setup_python(lint["steps"])["uses"], nightly_python["uses"])
+        self.assertEqual(setup_python(unit["steps"])["uses"], nightly_python["uses"])
         self.assertEqual("3.12", nightly_python["with"]["python-version"])
         self.assertGreaterEqual(self.job["timeout-minutes"], 10)
         runs = [str(step.get("run", "")) for step in self.steps]
@@ -627,7 +514,7 @@ class HashLockTests(unittest.TestCase):
         # declaration, once per job that installs it, never anything else.
         unlocked = [line for line in installs if "--require-hashes" not in line]
         self.assertEqual(
-            [f"pip install --only-binary :all: {UNLOCKED_INSTALL}"] * 2, unlocked
+            [f"pip install --only-binary :all: {UNLOCKED_INSTALL}"], unlocked
         )
         for line in installs:
             with self.subTest(line=line):

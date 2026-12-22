@@ -32,96 +32,16 @@ from l9_repo.contract import (  # noqa: E402
     make_target_declarations,
     render_facade,
 )
+from render_test_modules import REPO, parse  # noqa: E402
 
 BRIDGE = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
 REPO_MK = ROOT / "Repo.mk"
 
-# Frozen PR subset. ``make test`` must invoke these modules explicitly.
-REPO_TEST_MODULES = (
-    "tests/actions/test_aggregate_required_instances.py",
-    "tests/actions/test_run_supply_chain.py",
-    "tests/actions/test_plan_required_instances.py",
-    "tests/actions/test_repository_verification_conflict_markers.py",
-    "tests/actions/test_repository_verification_contract_removed.py",
-    "tests/governance/test_ci_runtime_invariants.py",
-    "tests/governance/test_core_toolchain_alignment.py",
-    "tests/governance/test_dependabot_core_owned_tools.py",
-    "tests/repo_execution/test_boundary.py",
-    "tests/repo_execution/test_contract.py",
-    "tests/repo_execution/test_contract_admission.py",
-    "tests/repo_execution/test_core_policy.py",
-    "tests/repo_execution/test_core_runtime.py",
-    "tests/repo_execution/test_core_self_hosting.py",
-    "tests/repo_execution/test_facade.py",
-    "tests/repo_execution/test_inherited_config.py",
-    "tests/repo_execution/test_legacy_v1.py",
-    "tests/repo_execution/test_repo_mk.py",
-    "tests/repo_execution/test_stamp.py",
-    "tests/repo_execution/test_documentation_scope.py",
-    "tests/repo_execution/test_format_exclude.py",
-    "tests/settings_engine/test_settings_requirements.py",
-    "tests/workflows/test_org_ci_security_checks.py",
-    "tests/workflows/test_org_ci_hygiene_checks.py",
-    "tests/test_unittest_collectability.py",
-    "tests/tools/test_advance_core_action_pins.py",
-    "tests/tools/test_audit_core_toolchain.py",
-    "tests/tools/test_check_core_pin_ancestry.py",
-    "tests/tools/test_check_toolchain_versions.py",
-    "tests/tools/test_render_sdk_pins.py",
-    "tests/provisioning/test_sdk_admit_342f80b.py",
-    "tests/provisioning/test_sdk_admit_2b5e8bd.py",
-    "tests/provisioning/test_sdk_admit_0ce94d7.py",
-    "tests/provisioning/test_sdk_admit_02f6c83.py",
-    "tests/provisioning/test_sdk_admit_2fe8ed2.py",
-    "tests/provisioning/test_sdk_admit_8d866bc.py",
-    "tests/tools/test_check_workflow_integrity.py",
-    "tests/tools/test_manifest_integrity.py",
-    "tests/tools/test_nightly_sink.py",
-    "tests/tools/test_nightly_shadow.py",
-    "tests/tools/test_ci_execution_report.py",
-    "tests/tools/test_scope_shadow_mismatch.py",
-    "tests/tools/test_shadow_mismatch.py",
-    "tests/tools/test_shadow_mismatch_budget.py",
-    "tests/tools/test_project_required_repositories.py",
-    "tests/tools/test_tool_ownership.py",
-    "tests/workflows/test_merge_queue_triggers.py",
-    "tests/workflows/test_required_check_name.py",
-    "tests/workflows/test_nightly_apply.py",
-    "tests/tools/test_pr_test_scope.py",
-    "tests/tools/test_pr_test_scope_collection.py",
-    "tests/actions/test_repository_verification_test_scope.py",
-    "tests/actions/test_repository_verification_test_phase_nightly.py",
-    "tests/actions/test_repository_verification_pr_merge_base.py",
-    "tests/actions/test_f001_selection_catalog_omission.py",
-    "tests/actions/test_repository_verification_receipt_report.py",
-    "tests/actions/test_repository_verification_unittest_report.py",
-    "tests/actions/test_repository_verification_node_test_report.py",
-    "tests/tools/test_analyze_receipt.py",
-    "tests/tools/test_receipt_completeness.py",
-    "tests/workflows/test_analyze_receipt_workflow.py",
-    "tests/tools/test_receipt_reuse.py",
-    "tests/workflows/test_org_ci_receipt_reuse.py",
-    "tests/actions/test_repository_verification_reuse_delta.py",
-    "tests/workflows/test_nightly_full_suite.py",
-    "tests/workflows/test_org_ci_toolchain_drift_report.py",
-    "tests/workflows/test_signal_law_conformance.py",
-    "tests/workflows/test_signal_law_failures.py",
-    "tests/workflows/test_central_semgrep_required_instances.py",
-    "tests/workflows/test_org_ci_biome_job.py",
-    "tests/workflows/test_org_ci_codeql_job.py",
-    "tests/workflows/test_org_ci_codeql_dependabot.py",
-    "tests/workflows/test_org_ci_actionlint_job.py",
-    "tests/workflows/test_pr_class.py",
-    "tests/workflows/test_pr_class_readers.py",
-    "tests/workflows/test_instance_runner_scan_root_paths.py",
-    "tests/workflows/test_security_consumer_scope.py",
-    "tests/workflows/test_gitleaks_core_rules.py",
-    "tests/workflows/test_nightly_gitleaks_scope.py",
-    "tests/workflows/test_security_pip_audit_lockset.py",
-    "tests/workflows/test_assurance_shadow_observations.py",
-    "tests/workflows/test_blocking_check_classification.py",
-    "tests/workflows/test_security_scan_outcomes.py",
-)
+MODULES_MK = ROOT / "tests" / "pr-modules.mk"
+
+# ``make test`` must invoke exactly this lane of the generated manifest
+# (tests/tools/test_render_test_modules.py holds the manifest to the tree).
+REPO_TEST_MODULES = parse(MODULES_MK.read_text(encoding="utf-8"))[REPO]
 EXPLICIT_UNITTEST = "-m unittest --verbose " + " ".join(REPO_TEST_MODULES)
 FULL_DISCOVER = (
     "-m unittest discover --start-directory tests --pattern 'test_*.py' --verbose"
@@ -268,7 +188,7 @@ class RequiredAuditCollectionTests(unittest.TestCase):
     def test_every_fast_path_is_a_literal_repo_test_module(self) -> None:
         text = REPO_MK.read_text(encoding="utf-8")
         fast = _make_list(text, "REPO_TEST_FAST_PATHS")
-        modules = _make_list(text, "REPO_TEST_MODULES")
+        modules = REPO_TEST_MODULES
         self.assertTrue(fast, "REPO_TEST_FAST_PATHS is empty or unreadable")
         self.assertEqual(len(fast), len(set(fast)), "duplicate REPO_TEST_FAST_PATHS")
         for path in fast:

@@ -93,6 +93,7 @@ jobs:
           assurance, harness = nightly_sink.read_shadow_pins()
           print(f"assurance={assurance}")
           print(f"harness={harness}")
+          print(f"sdk={nightly_sink.read_shadow_sdk()}")
           ' >> "${GITHUB_OUTPUT}"
       - name: Check out the released evaluator
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
@@ -137,14 +138,13 @@ jobs:
           echo "bin=${bin}" >> "${GITHUB_OUTPUT}"
           echo "- Shadow tools: l9-assurance \`${L9_ASSURANCE_RELEASE}\`, l9-harness \`${L9_HARNESS_PIN}\`" >> "${GITHUB_STEP_SUMMARY}"
       - id: sdk
-        name: Provision the admitted SDK (l9-ci 2.2.0)
+        name: Provision the admitted SDK
         uses: ./.github/actions/provision-sdk
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-          # The nightly full suite's projector (a supported entry in
-          # .l9/sdk-compatibility.yaml; not the default).
-          sdk-revision: 02f6c832fa99ea652bdf7292f24a3f946a339405
+          # The nightly full suite's projector (step pins).
+          sdk-revision: ${{ steps.pins.outputs.sdk }}
           # AGENTS.md §27: l9-ci-sdk is private. Read-only org secret; the
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}

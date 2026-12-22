@@ -24,13 +24,11 @@ RULESET = ROOT / "docs" / "release" / "rulesets" / "core-main-protection.json"
 
 # The workflow that produces each required context (docs/release/rulesets/README.md).
 PRODUCERS = {
-    "Lint and Type Check": "self-ci.yml",
     "Unit tests": "self-ci.yml",
     "Repository contract": "self-ci.yml",
     "Governance validate": "governance-ci.yml",
     "sdk-contract": "sdk-contract-check.yml",
     "Analyze (semgrep) / Analyze (semgrep -> SDK)": "self-analysis.yml",
-    "Security scan / security": "self-security.yml",
 }
 
 
