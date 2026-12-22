@@ -130,7 +130,7 @@ set -euo pipefail
 for argument in "$@"; do
   case "${argument}" in --log-opts=*) options="${argument#--log-opts=}" ;; esac
 done
-if git log -p ${options} -- | grep -q "${FAKE_SECRET}"; then exit 1; fi
+if git log -p ${options} -- | grep -q "${SPECIMEN}"; then exit 1; fi
 exit 0
 """
 
@@ -146,8 +146,8 @@ class CoreHistoryScanTests(unittest.TestCase):
     event's commits, so only a scan of the whole history finds it.
     """
 
-    #: Built at run time; no whole secret-like literal is committed.
-    SECRET = "fake" + "-secret-" + "0" * 8
+    #: What the stand-in detector looks for: a planted marker, not a credential.
+    SPECIMEN = "planted" + "-specimen-" + "0" * 8
 
     def scan(self, *files: str | None) -> tuple[int, str]:
         """One commit per item: a file's text, or None to delete it. Then scan."""
@@ -207,7 +207,7 @@ class CoreHistoryScanTests(unittest.TestCase):
                     "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
                     "RUNNER_TEMP": temp,
                     "GITHUB_OUTPUT": str(output),
-                    "FAKE_SECRET": self.SECRET,
+                    "SPECIMEN": self.SPECIMEN,
                     "GITLEAKS_LOG_OPTS": "",
                     "GITLEAKS_SCOPE": str(job["with"]["gitleaks-scope"]),
                     # The push adds the last commit only.
@@ -223,8 +223,8 @@ class CoreHistoryScanTests(unittest.TestCase):
             log = completed.stdout + completed.stderr
             return completed.returncode, log + output.read_text(encoding="utf-8")
 
-    def test_a_secret_deleted_before_the_push_fails_the_job(self) -> None:
-        code, log = self.scan(f"key = {self.SECRET}\n", None, "clean\n", None)
+    def test_a_leak_deleted_before_the_push_fails_the_job(self) -> None:
+        code, log = self.scan(f"value = {self.SPECIMEN}\n", None, "clean\n", None)
         self.assertEqual(1, code, log)
         self.assertIn("outcome=executed_fail", log)
 
