@@ -52,6 +52,12 @@ Ten repositories, their own `make setup`, at `main`. Packet tests come from nigh
 
 The lint commands took 0.0 to 0.6 s with ruff and 9.4 s with eslint.
 
+Joined with that night's findings and tests, and judged by the SDK and Assurance branches
+that carry this change: l9-ci-sdk is `proven`, 4 of the ten fail and 5 are not proven. What
+they lack is no longer lint or packets. Nine lack or fail repository metadata, and five have
+an incomplete test receipt. The leg evidence was measured at `main` and only its revision
+was set to the nightly's, so this shows the join, not a decision about those revisions.
+
 ## Delivery
 
 The projector ships in the next `l9-ci-sdk` release, and "not applicable" in the next
