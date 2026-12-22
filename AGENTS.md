@@ -3426,3 +3426,27 @@ Tests: `tests/bindings/test_census.py`, `tests/bindings/test_report.py`,
 `tests/bindings/test_core_self_tag.py`, `tests/bindings/test_direct_delivery.py`
 (`PullOnlyTests`), `tests/bindings/test_core_ref.py`,
 `tests/workflows/test_release_plane.py`.
+
+## 87. Core's check is to be required again on every repository; decided 2026-12-22, not live — amends §85 — CI-SELECTIVE-REUSE-01 P2 L-K
+
+Founder decision, 2026-12-22: Core's check, as it runs today (scanners, CodeQL
+on changed lines, `make setup`, `make validate`, `make check`; no test phase),
+is to be required again on every repository. This reverses decision FO-11
+("will not restore it"). It is a decision, not the live state.
+
+- **Correction to §85.** §85 says the check "stays the one required check". That
+  stopped being true on the live organization ruleset (21895545) later the same
+  day, 2026-12-21, when the operator removed the required workflow and the check.
+- **Record.** `Quantum-L9/.github` `rulesets/l9-canonical-ci-required.json`
+  carries the approved state once Quantum-L9/.github#441 merges. On 2026-12-22
+  that pull request is open, and the file on `.github` main is the old record:
+  it excludes `.github` and has neither the pull-request rule nor the
+  administrator bypass. Do not apply it before #441 merges; that would drop
+  both from the live ruleset.
+- **Live state.** Until the operator applies the merged record, the ruleset
+  runs the check on no consumer pull request. No agent edits the live ruleset.
+- **Not changed.** TEST-NIGHTLY: no test phase on a pull request, a merge group
+  or a push, and the nightly stays the test authority.
+
+Preflight per repository and the operator's steps:
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`.
