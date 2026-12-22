@@ -721,7 +721,9 @@ class PullOnlyTests(unittest.TestCase):
             ".github/workflows/settings-apply.yml",
         ):
             with self.subTest(file=file):
-                self.assertTrue(converge._pull_only(self.core_ref(template, file), template))
+                self.assertTrue(
+                    converge._pull_only(self.core_ref(template, file), template)
+                )
 
     def test_a_release_consumer_may_go_direct(self) -> None:
         consumer = "Quantum-L9/Cognitive.Engine.Graphs"
@@ -732,6 +734,8 @@ class PullOnlyTests(unittest.TestCase):
         consumer = "Quantum-L9/l9-repo-template"
         binding = self.core_ref(consumer, ".github/workflows/binding-schedule.yml")
         with mock.patch.object(
-            converge.core_ref, "engine_caller", side_effect=converge.core_ref.CoreRefError("x")
+            converge.core_ref,
+            "engine_caller",
+            side_effect=converge.core_ref.CoreRefError("x"),
         ):
             self.assertTrue(converge._pull_only(binding, consumer))

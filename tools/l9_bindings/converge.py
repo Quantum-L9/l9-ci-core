@@ -2847,6 +2847,16 @@ def _parser() -> argparse.ArgumentParser:
         "discover", help="list the repositories that declare a binding"
     )
     found.add_argument("--org", required=True)
+    counted = stages.add_parser(
+        "census",
+        help=(
+            "classify every Quantum-L9 uses: reference in the organization "
+            "(l9.binding-census/v1); read only"
+        ),
+    )
+    counted.add_argument("--org", required=True)
+    counted.add_argument("--out", type=pathlib.Path, help="also write the JSON here")
+    counted.add_argument("--json", action="store_true")
     stages.add_parser("validate", help="parse and validate the declared bindings")
     stages.add_parser(
         "producers",
@@ -2859,12 +2869,56 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _qualified_here() -> str:
+    """The one Core revision this engine checkout's org-ci.yml pins."""
+    text = (core_ref.ROOT / core_ref.QUALIFIED_WORKFLOW).read_text(encoding="utf-8")
+    revisions = {reference for _, _, reference in core_ref.PINS.edges(text)}
+    if len(revisions) != 1:
+        raise core_ref.CoreRefError(
+            f"{core_ref.QUALIFIED_WORKFLOW} pins Core at {len(revisions)} revisions"
+        )
+    return revisions.pop()
+
+
+def _census_main(arguments: argparse.Namespace, token: str) -> int:
+    """``census``: read the organization, print the classified references."""
+    from . import census
+
+    if not token:
+        print("bindings: census needs a token", file=sys.stderr)
+        return 2
+    try:
+        history = census.CoreHistory(core_ref.ROOT, _qualified_here())
+        document = census.run(
+            arguments.org, token, _optional, census.Admissions.load(), history
+        )
+    except (
+        core_ref.CoreRefError,
+        defaults.DefaultsInvalid,
+        writer.ApplyError,
+    ) as error:
+        print(f"bindings: census: {error}", file=sys.stderr)
+        return 2
+    if arguments.out is not None:
+        arguments.out.write_text(
+            json.dumps(document, indent=2) + "\n", encoding="utf-8"
+        )
+    if arguments.json:
+        print(json.dumps(document, indent=2))
+    else:
+        for line in census.table(document):
+            print(line)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     token = arguments.token or os.environ.get("GITHUB_TOKEN") or ""
     producer_token = (
         arguments.producer_token or os.environ.get(PRODUCER_TOKEN_VARIABLE) or None
     )
+    if arguments.stage == "census":
+        return _census_main(arguments, token)
     if arguments.stage == "discover":
         if not token:
             print("bindings: discover needs a token", file=sys.stderr)

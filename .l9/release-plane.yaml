@@ -145,6 +145,60 @@ core_release:
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release
+      # CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
+      # 2026-12-21: "Admit https://github.com/Quantum-L9/LLM-Router and the 2 l9
+      # repos" (the analysis callers below), and admit consumer-facing Core
+      # action pins outside any admission ("Admit them"). Each entry permits
+      # exactly the surfaces its workflow already pinned in the census of
+      # 2026-12-21; every pin was an ancestor of Core main, so the core-ref
+      # engine only moves them forward. DeckhouseOdoo, igorbot and
+      # infisical-config stay unadmitted (.l9/binding-defaults.yaml exceptions).
+      - repository: Quantum-L9/LLM-Router
+        workflow: .github/workflows/l9-analysis.yml
+        permitted_surfaces:
+          - .github/actions/build-artifact-manifest
+          - .github/actions/invoke-sdk
+          - .github/actions/provision-sdk
+          - .github/actions/resolve-governance
+          - .github/actions/route-artifacts
+          - .github/actions/validate-bundle
+          - .github/workflows/publish-analysis.yml
+      - repository: Quantum-L9/l9-pr-repair
+        workflow: .github/workflows/l9-analysis.yml
+        permitted_surfaces:
+          - .github/actions/build-artifact-manifest
+          - .github/actions/invoke-sdk
+          - .github/actions/provision-sdk
+          - .github/actions/resolve-governance
+          - .github/actions/route-artifacts
+          - .github/actions/validate-bundle
+          - .github/workflows/publish-analysis.yml
+      - repository: Quantum-L9/l9-dependency-template
+        workflow: .github/workflows/l9-analysis.yml
+        permitted_surfaces:
+          - .github/actions/build-artifact-manifest
+          - .github/actions/invoke-sdk
+          - .github/actions/provision-sdk
+          - .github/actions/resolve-governance
+          - .github/actions/route-artifacts
+          - .github/actions/validate-bundle
+          - .github/workflows/publish-analysis.yml
+      - repository: Quantum-L9/Cognitive.Engine.Graphs
+        workflow: .github/workflows/sonar.yml
+        permitted_surfaces:
+          - .github/actions/run-sonar
+      - repository: Quantum-L9/Cognitive.Engine.Graphs
+        workflow: .github/workflows/deep-plan.yml
+        permitted_surfaces:
+          - .github/actions/checkout-external
+      - repository: Quantum-L9/Enrichment.Inference.Engine
+        workflow: .github/workflows/ci.yml
+        permitted_surfaces:
+          - .github/actions/install-consumer-ci
+      - repository: Quantum-L9/Enrichment.Inference.Engine
+        workflow: .github/workflows/pr-pipeline.yml
+        permitted_surfaces:
+          - .github/actions/install-consumer-ci
     safeguards:
       - human_reviewed_core_pin_file_change_before_retag
       # MC-A545, Founder ruling 2026-12-16, verbatim: "Repo specific: false / Org
