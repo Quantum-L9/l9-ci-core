@@ -342,3 +342,53 @@ drift key unchanged.
 
 Tests: `tests/tools/test_receipt_reuse.py` (`ScopeTests`, `SourceAgeTests`,
 `PushTests`, `NightlyTests`).
+
+## Nightly: the executed-inputs rule, in shadow (2026-12-22) — CI-SELECTIVE-REUSE-01 P2 L-F
+
+The nightly rule above compares Core's whole tree and the `.github` commit. Both
+move almost daily, so no leg has ever reused. A second rule,
+`nightly_same_inputs`, compares only what a leg reads. It is recorded and
+**skips nothing**; the tree rule still decides alone.
+
+| Coordinate | Tree rule (decides) | Executed-inputs rule (shadow) |
+|---|---|---|
+| Core | the whole tree | `core_inputs_digest` |
+| `Quantum-L9/.github` | the commit of `main` | the consumer's lifecycle in the repository registry, or `absent`; the commit too, unless a search of the consumer's tracked files shows that its suite cannot name the repository |
+| everything else (consumer revision and tree, matrix leg, runner image, dependencies, declared drift, whole-suite source, no reused source, 7 days) | compared | the same comparison, same code |
+
+`core_inputs_digest(core, revision)` in `tools/receipt_reuse.py` is the one
+definition of Core's executed inputs. It is `sha256:` over the sorted path, mode
+and git object id of every file in Core's tree except the ones
+`CORE_NOT_EXECUTED` names: docs, tests, reports, root Markdown, every workflow but
+`nightly-full-suite.yml`, the binding, release and settings engines, Core's own
+operator tools, and `Repo.mk`. A path nobody listed is an input, so a new file
+forces the leg until someone excludes it. The list lives in an input itself, so
+editing it changes every digest. A test follows the imports and the named files of
+the four programs a leg starts and fails if one reaches an excluded path.
+
+The source run's digest is computed from GitHub's record of the revision that run
+used, never from the source's own key.
+
+A leg the tree rule runs in full writes `shadow` in its decision, and
+`core_inputs`, `drift_inputs` and `shadow_reuse` in its reuse key. When the shadow
+would have skipped the leg, the key step prints one line: `agrees` when this leg's
+own receipt meets the bar a source leg must meet (`check_pass` and a whole test
+phase), `MISMATCH` for anything else, an `incomplete` receipt included. It is a log
+line, not an annotation.
+
+The `.github` commit leaves the shadow key only when every tracked file was searched,
+ignoring case, and none can name `Quantum-L9/.github`: by its full name, by a
+computed owner (`$(ORG)/.github`), or as a bare value (`".github"`). Not searched:
+Markdown and reStructuredText, and the files only GitHub acts on (`CODEOWNERS`,
+`dependabot.yml`, issue templates, workflows). A submodule, or a search that fails or
+answers more than 8 MiB, keeps the commit. The search reads text, so a name put
+together from smaller pieces, or a dependency that reads the repository, is not seen.
+
+Anything that goes wrong while the shadow is computed is recorded in it, and the tree
+rule's decision is written as it was.
+
+No shadow is computed where a leg may never skip: a forced full run, a security
+leg, or a leg whose external drift is unknown.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`NightlyInputsShadowTests`,
+`NightlyShadowReceiptTests`, `NightlyShadowFailureTests`, `NightlyShadowGithubReadTests`).
