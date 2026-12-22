@@ -1871,6 +1871,9 @@ class NightlyInputsShadowTests(NightlyInputsCase):
     NAMED_NOT_READ = {
         # receipt_reuse compares it with the path GitHub reports for a run.
         ".github/workflows/org-ci.yml",
+        # pr_test_scope compares it with a changed path (WHOLE_SUITE_WORKFLOWS);
+        # it never opens it.
+        ".github/workflows/self-ci.yml",
         # The word "tests" as a consumer's directory name, not an import.
         "tests/__init__.py",
     }
