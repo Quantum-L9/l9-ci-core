@@ -282,9 +282,14 @@ jobs:
           L9_RELEASE_RECEIPT_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ matrix.repository }}
           COMMIT: ${{ steps.target.outputs.commit }}
-        run: >-
-          python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}"
-          --commit "${COMMIT}" qualify-tests > "${RUNNER_TEMP}/l9-release-test-receipt.json"
+        # The record goes to the file the build reads and is printed to this
+        # log, so a release run shows whether and why receipt reuse engaged.
+        run: |
+          set -euo pipefail
+          record="${RUNNER_TEMP}/l9-release-test-receipt.json"
+          python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}" \
+            --commit "${COMMIT}" qualify-tests > "${record}"
+          cat "${record}"
       - name: Build (make-v1 phases, then two clean rounds)
         if: steps.plan.outputs.work_pending == 'true'
         working-directory: core

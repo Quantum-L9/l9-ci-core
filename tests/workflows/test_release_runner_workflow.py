@@ -260,6 +260,8 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
             "${{ github.token }}", qualify["env"]["L9_RELEASE_RECEIPT_TOKEN"]
         )
         self.assertIn("qualify-tests > ", qualify["run"])
+        # The decision is visible in the run's log, not only in the file.
+        self.assertIn('cat "${record}"', qualify["run"])
         self.assertIn("--phases run", built["run"])
         self.assertIn("--test-receipt", built["run"])
         self.assertNotIn("L9_RELEASE_RECEIPT_TOKEN", built.get("env", {}))

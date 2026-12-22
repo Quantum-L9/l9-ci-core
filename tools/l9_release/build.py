@@ -35,6 +35,7 @@ import os
 import pathlib
 import subprocess
 import tarfile
+import time
 from dataclasses import dataclass
 
 from . import gitops, suite_receipt
@@ -280,9 +281,29 @@ def run_phases(
     environment = _environment(epoch)
     for phase in PHASES:
         if phase in skip:
-            print(f"make-v1 phase {phase}: proven by a qualified receipt; not run")
+            progress(f"make-v1 phase {phase}: proven by a qualified receipt; not run")
             continue
-        _run(["make", phase], source, environment, f"make-v1 phase {phase}")
+        progress(f"make-v1 phase {phase}: started")
+        started = time.monotonic()
+        try:
+            _run(["make", phase], source, environment, f"make-v1 phase {phase}")
+        finally:
+            # Printed whether the phase passed or failed, so a job cancelled
+            # at its time limit still shows how long each phase took.
+            progress(
+                f"make-v1 phase {phase}: ended after {time.monotonic() - started:.0f}s"
+            )
+
+
+def progress(line: str) -> None:
+    """A release progress line, written through at once.
+
+    stdout is a pipe on a runner, so Python buffers it; a job cancelled at its
+    time limit loses whatever was still buffered (run 50926563106 showed no
+    build line at all). Progress is flushed as it is printed.
+    """
+
+    print(line, flush=True)
 
 
 def prove_test_phase(
@@ -435,7 +456,7 @@ def _run_proven_phases(
     receipt proves it (:func:`prove_test_phase`); return that evidence."""
 
     test_phase = prove_test_phase(workspace, repository, commit, test_receipt)
-    print(f"make-v1 phase test: {test_phase['reason']}")
+    progress(f"make-v1 phase test: {test_phase['reason']}")
     skip = frozenset() if test_phase["ran"] else frozenset({"test"})
     run_phases(workspace, commit, epoch, scratch, skip)
     return test_phase
