@@ -1,6 +1,6 @@
 """What the nightly sink would save by not rescanning an unchanged revision.
 
-A shadow (CI-SELECTIVE-REUSE-01 P2 L-G, docs/receipt-reuse.md): it skips nothing
+A shadow (CI-SELECTIVE-REUSE-01 P2 L-G, docs/nightly-sink-reuse.md): it skips nothing
 and changes no verdict. Each sink leg scans in full, then writes one key per
 scanner: the scanned revision, the runner image and a digest of the steps that ran
 the scanner. When a sink run of the last 7 days on Core's default branch has an

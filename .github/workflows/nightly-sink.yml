@@ -2427,7 +2427,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "${REVISION}"
 
-      # SHADOW (docs/receipt-reuse.md, tools/sink_reuse.py): record what each
+      # SHADOW (docs/nightly-sink-reuse.md, tools/sink_reuse.py): record what each
       # scanner was given and what it found, and whether an earlier night already
       # scanned this revision the same way. It skips nothing, no sink step waits on
       # it, and the key holds digests and counts, no finding.
