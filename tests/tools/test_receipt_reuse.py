@@ -664,6 +664,37 @@ class PushTests(ReuseCase):
         self.assertEqual(PR, decision["key"]["pull_request"])
         self.assertEqual(CORE_TREE, decision["key"]["core_tree"])
 
+    def test_a_merged_pull_requests_run_as_github_serves_it_is_refused(self) -> None:
+        # AGENTS.md §78, note of 2026-12-22: GitHub empties a run's
+        # pull_requests once the pull request is merged, so a real push finds
+        # no source. The case above lists it, which GitHub never does here.
+        api = self.push_api()
+        listing = (
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success"
+            f"&per_page=100&head_sha={PR_HEAD}"
+        )
+        api.answers[listing]["workflow_runs"][0]["pull_requests"] = []
+        decision = self.decide(api, **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+        self.assertEqual(PR, decision["key"]["pull_request"])
+        self.assertEqual(
+            "no successful earlier run of this pull request", decision["reason"]
+        )
+        self.assertEqual([], decision["refused"])
+
+    def test_an_incomplete_source_receipt_never_satisfies_a_push(self) -> None:
+        # The second refusal of the same note: a pull request runs no test
+        # phase (§85), so its receipt's verdict is incomplete.
+        api = self.push_api()
+        api.answers[f"repos/{REPO}/actions/artifacts/77/zip"] = self.archive(
+            self.receipt(
+                verdict={"result": "incomplete", "repository_verification": "pass"}
+            )
+        )
+        decision = self.decide(api, **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("verdict is not pass", decision["refused"][0]["reason"])
+
     def test_a_push_is_refused_without_one_merged_pull_request(self) -> None:
         cases = {
             "none": [],
