@@ -46,6 +46,27 @@ def _load():
 shadow = _load()
 
 
+def as_decided(
+    controls: Sequence[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(controlResults, unknowns) as Assurance writes them.
+
+    A test names a control's ``unknown`` category; a real decision never does. Its
+    closed control result holds ``unknownRefs``, and the category is in the
+    decision's ``unknowns`` (0 of 399 results of the 2026-12-22 nightlies carried
+    a category; all 255 undecided ones were joined by reference)."""
+
+    results, unknowns = [], []
+    for control in controls:
+        result = {key: value for key, value in control.items() if key != "unknown"}
+        if "unknown" in control:
+            ident = "unknown_" + control["controlId"].lower().replace(".", "_")
+            result["unknownRefs"] = [ident]
+            unknowns.append({"unknownId": ident, "category": control["unknown"]})
+        results.append(result)
+    return results, unknowns
+
+
 class FakeTools:
     """l9-harness and l9-assurance, reduced to their contracts."""
 
@@ -113,10 +134,8 @@ class FakeTools:
             )
             out = Path(value["--output"])
             out.mkdir(parents=True, exist_ok=True)
-            decision = {
-                "verdict": verdict,
-                "decisionId": "d",
-                "controlResults": self.faults.get(
+            results, unknowns = as_decided(
+                self.faults.get(
                     "controls",
                     [
                         {
@@ -125,7 +144,13 @@ class FakeTools:
                             "reasons": [{"code": "CONTROL_REQUIREMENT_SATISFIED"}],
                         }
                     ],
-                ),
+                )
+            )
+            decision = {
+                "verdict": verdict,
+                "decisionId": "d",
+                "controlResults": results,
+                "unknowns": unknowns,
             }
             if self.faults.get("nondeterministic") and self.evaluations % 2 == 0:
                 decision["decisionId"] = "other"
@@ -208,15 +233,44 @@ class GenuineFixtureTests(ShadowCase):
     MISSING = {
         "controlId": "TESTS",
         "status": "indeterminate",
-        "unknownCategory": "missing-evidence",
+        "unknown": "missing-evidence",
         "reasons": [{"code": "CONTROL_EVIDENCE_MISSING"}],
     }
     ERRORED = {
         "controlId": "LINT",
         "status": "indeterminate",
-        "unknownCategory": "environment-uncertainty",
+        "unknown": "environment-uncertainty",
         "reasons": [{"code": "CONTROL_EVIDENCE_ERROR"}],
     }
+
+    def test_a_control_takes_its_category_from_the_decisions_unknowns(self) -> None:
+        def entry(ident: str, category: str) -> dict[str, str]:
+            return {"unknownId": ident, "category": category}
+
+        missing = entry("a", "missing-evidence")
+        uncertain = entry("b", "environment-uncertainty")
+        cases: list[tuple[list[str], Any, str | None]] = [
+            (["a"], [missing, uncertain], "missing-evidence"),
+            (["b"], [missing, uncertain], "environment-uncertainty"),
+            (["a", "b"], [uncertain, missing],
+             "environment-uncertainty+missing-evidence"),
+            # A reference to nothing is unknown: never missing evidence.
+            (["gone"], [missing], "unknown"),
+            (["a"], None, "unknown"),
+            ([], [missing], None),
+        ]  # fmt: skip
+        for refs, unknowns, expected in cases:
+            with self.subTest(refs=refs, unknowns=unknowns):
+                item = {"controlId": "X", "status": "indeterminate", "reasons": [],
+                        "unknownRefs": refs}  # fmt: skip
+                control = shadow._control(item, unknowns)
+                self.assertEqual(expected, control.get("unknownCategory"))
+                category = shadow.indeterminate_outcome({"X": control}).category
+                only_missing = expected == "missing-evidence"
+                self.assertEqual(
+                    "missing-evidence" if only_missing else "inconclusive-evidence",
+                    category,
+                )
 
     def test_indeterminate_with_only_missing_controls_is_missing_evidence(self) -> None:
         result = self.evaluate(
@@ -443,11 +497,11 @@ def decision_controls(status: str, unknown: str | None = None) -> list[dict[str,
         "reasons": [{"code": f"CONTROL_{status.upper()}"}],
     }
     if unknown:
-        control["unknownCategory"] = unknown
+        control["unknown"] = unknown
     return [
         control,
         {"controlId": "L9.CI.SDK_VALIDATION", "status": "indeterminate",
-         "unknownCategory": "missing-evidence", "reasons": [{"code": "CONTROL_EVIDENCE_MISSING"}]},
+         "unknown": "missing-evidence", "reasons": [{"code": "CONTROL_EVIDENCE_MISSING"}]},
     ]  # fmt: skip
 
 
@@ -1285,16 +1339,21 @@ class PullRequestReceiptWorkflowTests(unittest.TestCase):
                          self.step("released evaluator")["with"]["ref"])  # fmt: skip
         self.assertEqual("${{ steps.pins.outputs.harness }}",
                          self.step("Check out Harness")["with"]["ref"])  # fmt: skip
+        self.assertIn("nightly_sink.read_shadow_sdk()", pins["run"])
         # No second copy of a pin for the converge engine to miss.
         self.assertNotRegex(
-            self.text, r"(?m)^\s+L9_(ASSURANCE_RELEASE|HARNESS_PIN): [0-9a-f]{40}"
+            self.text,
+            r"(?m)^\s+(L9_ASSURANCE_RELEASE|L9_HARNESS_PIN|L9_SHADOW_SDK_REVISION"
+            r"|sdk-revision): [0-9a-f]{40}",
         )
         for step in self.job["steps"]:
             if "uses" in step and not step["uses"].startswith("./"):
                 self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
         nightly = yaml.safe_load(FULL_SUITE_WORKFLOW.read_text(encoding="utf-8"))
         [sdk] = [s for s in nightly["jobs"]["shadow"]["steps"] if s.get("id") == "sdk"]
-        self.assertEqual(sdk["with"], self.step("Provision the admitted SDK")["with"])
+        own = dict(self.step("Provision the admitted SDK")["with"])
+        self.assertEqual("${{ steps.pins.outputs.sdk }}", own["sdk-revision"])
+        self.assertEqual({**sdk["with"], "sdk-revision": own["sdk-revision"]}, own)
 
     def test_it_reads_one_receipt_of_the_named_run(self) -> None:
         download = self.step("Download that run")

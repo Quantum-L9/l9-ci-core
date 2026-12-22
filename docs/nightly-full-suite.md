@@ -62,9 +62,10 @@ Core decides only that it runs every night.
 
 A same-run `shadow` job (`needs: [plan, suite]`, `contents: read`) compares
 an independent evaluation of each leg with that leg's receipt. It downloads
-this run's receipts, provisions the admitted SDK (l9-ci 2.2.0, `02f6c832`, a
-supported entry in `.l9/sdk-compatibility.yaml`, not the default) with the
-local `provision-sdk` action, and runs `tools/nightly_shadow.py --source
+this run's receipts, provisions the l9-ci release its `L9_SHADOW_SDK_REVISION`
+names (moved by the binding engine, `.l9/bindings.yaml` `shadow-sdk`; it must be
+a supported entry in `.l9/sdk-compatibility.yaml`) with the local
+`provision-sdk` action, and runs `tools/nightly_shadow.py --source
 full-suite`. For every planned leg the tool:
 
 1. projects the leg's receipt with `l9-ci observation project-tests --mode
@@ -81,7 +82,7 @@ full-suite`. For every planned leg the tool:
 |---|---|
 | `L9.CI.TESTS` `pass`/`fail` equal to the receipt verdict | `agreement` |
 | `L9.CI.TESTS` `pass`/`fail` and the receipt says otherwise | `disagreement` |
-| `L9.CI.TESTS` undecided | `missing-evidence` or `inconclusive-evidence`, from its `unknownCategory` |
+| `L9.CI.TESTS` undecided | `missing-evidence` or `inconclusive-evidence`, from the category of the decision's `unknowns` entries its `unknownRefs` name |
 | `L9.CI.TESTS` any other status | `not-comparable` |
 | no receipt, or two, for the planned repository | `missing-evidence` |
 | revision drift: this run's receipt for the planned repository was requested or tested at another revision (CICV-M34 A-c) | `not-comparable`, naming the planned revision and the receipt's (`comparison.plannedRevision`, `comparison.receiptRevisions`); nothing is projected |
@@ -120,7 +121,7 @@ one such receipt to the same chain as the join above, with
 - **Configuration digest.** The sha256 of `org-ci.yml` at the tested revision.
 - **Tools.** The Assurance and Harness pins are read from this workflow's
   `shadow` job (`tools/nightly_sink.py` `read_shadow_pins`), so
-  `.l9/bindings.yaml` still names every copy; the SDK is the same `02f6c832`.
+  `.l9/bindings.yaml` still names every copy; the SDK pin is read the same way (`read_shadow_sdk`).
 - **Routing.** Each record carries `routing`, the response its category calls
   for (`ROUTING`), and the job summary prints it:
 

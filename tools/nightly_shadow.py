@@ -34,11 +34,11 @@ Each subject lands in exactly one category:
     the evidence was there and Assurance decided (CICV-M24).
 ``missing-evidence``
     The plan names the subject but no artifact exists, or the decision is
-    ``indeterminate`` and every undecided control's ``unknownCategory`` is
-    ``missing-evidence`` (no admissible evidence).
+    ``indeterminate`` and every undecided control's unknowns (``unknownRefs``
+    into the decision's ``unknowns``) are ``missing-evidence``.
 ``inconclusive-evidence``
-    The decision is ``indeterminate`` and some undecided control's
-    ``unknownCategory`` is not ``missing-evidence``: its evidence was present
+    The decision is ``indeterminate`` and some undecided control has an
+    unknown that is not ``missing-evidence``: its evidence was present
     but reported an error, a skip, or a status the control does not admit
     (``CONTROL_EVIDENCE_ERROR``, ``CONTROL_EVIDENCE_SKIPPED``). The detail names
     each undecided control with its reason codes.
@@ -74,7 +74,7 @@ Full-suite join (``--source full-suite``)
       ``disagreement`` (an Assurance ``pass`` over a receipt that is not
       ``pass`` is a disagreement, never an agreement by default);
     * control ``indeterminate``: ``missing-evidence`` or
-      ``inconclusive-evidence`` from that control's ``unknownCategory``;
+      ``inconclusive-evidence`` from that control's unknown category;
     * any other control status: ``not-comparable``, with the status named;
     * no ``L9.CI.TESTS`` result in the decision: ``malfunction``.
 
@@ -401,15 +401,19 @@ def _decide(directory: Path, when: str, assurance: str, run: Runner) -> dict[str
         "decisionDigest": verified.get("digest"),
         "replayByteIdentical": True,
         "controls": {
-            str(item.get("controlId")): _control(item)
+            str(item.get("controlId")): _control(item, decision.get("unknowns"))
             for item in decision.get("controlResults") or []
             if isinstance(item, dict)
         },
     }
 
 
-def _control(item: Mapping[str, Any]) -> dict[str, Any]:
-    """One control's status, reason codes and, when undecided, why."""
+def _control(item: Mapping[str, Any], unknowns: Any) -> dict[str, Any]:
+    """One control's status, reason codes and, when undecided, why.
+
+    A control result carries no category. It names entries of the decision's
+    ``unknowns`` in ``unknownRefs``, and those hold it (P2 L-J C1). A reference
+    to no entry is ``unknown``, so it never reads as missing evidence."""
     control: dict[str, Any] = {
         "status": str(item.get("status")),
         "reasons": [
@@ -418,14 +422,20 @@ def _control(item: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(reason, dict)
         ],
     }
-    if item.get("unknownCategory") is not None:
-        control["unknownCategory"] = str(item.get("unknownCategory"))
+    held = {
+        str(entry.get("unknownId")): str(entry.get("category") or "unknown")
+        for entry in unknowns or []
+        if isinstance(entry, dict)
+    }
+    named = {held.get(str(ref), "unknown") for ref in item.get("unknownRefs") or []}
+    if named:
+        control["unknownCategory"] = "+".join(sorted(named))
     return control
 
 
 def indeterminate_outcome(controls: Mapping[str, Mapping[str, Any]]) -> "Outcome":
     """The category and detail of an ``indeterminate`` decision, from its
-    undecided controls' ``unknownCategory`` and reason codes, never from the
+    undecided controls' unknown categories and reason codes, never from the
     verdict alone (CICV-M24)."""
     undecided = {
         ident: control
