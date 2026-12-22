@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import json
 import os
 import pathlib
@@ -2291,6 +2292,72 @@ def _write_core_self(
     return before, after, lines
 
 
+#: The mutable compatibility tag that follows the qualified revision
+#: (install-consumer-ci@v2 and the optional integration channel).
+TAG = "v2"
+
+
+def _advance_tag(
+    workspace: pathlib.Path,
+    token: str,
+    target: str,
+    tag_census: dict[str, Any] | None,
+) -> tuple[bool, str]:
+    """Move ``refs/tags/v2`` forward to ``target``, the qualified revision.
+
+    The engine is the tag's routine writer (``.l9/release-plane.yaml``
+    ``release_writers``; AGENTS.md section 86). The move is one Git refs API
+    call with ``force: false``, so GitHub itself refuses anything but a
+    fast-forward, and it is attempted only when every guard holds:
+
+    * the current tag is an ancestor of ``target`` (forward only);
+    * this run's census was read, and no ``@v2`` reference in it names a
+      surface that exists at the current tag and not at ``target``
+      (``census.v2_blockers``): a move never breaks a consumer.
+
+    Returns whether it moved and the sentence the report carries.
+    """
+    from . import census
+
+    repository = model.CORE_REPOSITORY
+    status, ref = _optional(f"{API}/repos/{repository}/git/ref/tags/{TAG}", token)
+    current = (ref.get("object") or {}).get("sha") if isinstance(ref, dict) else None
+    if status != 200 or not isinstance(current, str):
+        return False, f"{TAG} not moved: the tag could not be read ({status})"
+    if current == target:
+        return False, f"{TAG} already names {target[:12]}"
+    if tag_census is None:
+        return False, f"{TAG} stays at {current[:12]}: no census was read this run"
+    try:
+        core_ref.fetch_revision(workspace, current)
+        core_ref.fetch_revision(workspace, target)
+    except core_ref.CoreRefError as error:
+        return False, f"{TAG} stays at {current[:12]}: {error}"
+    forward = remote._git(
+        ["merge-base", "--is-ancestor", current, target], None, cwd=str(workspace)
+    )
+    if forward.returncode != 0:
+        return False, (
+            f"{TAG} stays at {current[:12]}: it is not an ancestor of "
+            f"{target[:12]}, and the tag only moves forward"
+        )
+    blockers = census.v2_blockers(
+        tag_census, census.CoreHistory(workspace, target), target
+    )
+    if blockers:
+        return False, (
+            f"{TAG} stays at {current[:12]}: moving it to {target[:12]} would "
+            f"break {len(blockers)} reference(s): " + "; ".join(blockers[:5])
+        )
+    _request(
+        "PATCH",
+        f"{API}/repos/{repository}/git/refs/tags/{TAG}",
+        token,
+        {"sha": target, "force": False},
+    )
+    return True, f"{TAG} moved {current[:12]} -> {target[:12]}"
+
+
 def _close_superseded(
     repository: str, token: str, binding: Binding, keep: str
 ) -> list[int]:
@@ -2377,8 +2444,13 @@ def converge(
     settle_wait: float = 0.0,
     producer_token: str | None = None,
     delivery: dict[str, str] | None = None,
+    tag_census: dict[str, Any] | None = None,
 ) -> list[Verdict]:
     """Act on every binding, or, given an event, on exactly the ones it selects.
+
+    ``tag_census`` is this run's ``census`` document. For Core, once its
+    core-self binding is converged or merged, ``refs/tags/v2`` follows the
+    qualified revision (``_advance_tag``); without a census it stays put.
 
     ``delivery`` maps a binding class to ``direct`` or ``pull``
     (``defaults.delivery``; the CLI passes the organization policy). Absent,
@@ -2757,6 +2829,16 @@ def converge(
             _mirror(verdicts, [position, *riders], BLOCKED, str(error))
     if settle_wait > 0 and waiting:
         _await_settle(verdicts, waiting, bindings, token, settle_wait)
+    if bindings.consumer.lower() == model.CORE_REPOSITORY.lower():
+        for position, verdict in enumerate(verdicts):
+            if verdict.binding.klass != model.CORE_SELF:
+                continue
+            if verdict.state not in (CONVERGED, MERGED) or not verdict.target:
+                continue
+            _, said = _advance_tag(workspace, token, verdict.target, tag_census)
+            verdicts[position] = dataclasses.replace(
+                verdict, detail=f"{verdict.detail}; {said}"
+            )
     return verdicts
 
 
@@ -2821,6 +2903,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--json", action="store_true")
     run.add_argument(
+        "--census",
+        type=pathlib.Path,
+        default=None,
+        help=(
+            "this run's census document (l9.binding-census/v1); for Core, the "
+            "v2 tag follows the qualified revision only when one is given"
+        ),
+    )
+    run.add_argument(
         "--settle-wait",
         # Text, validated in main: the workflow passes "$SETTLE_WAIT", which
         # tests/workflows/test_binding_converge_cli_args.py parses literally.
@@ -2867,6 +2958,17 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     return parser
+
+
+def _read_census(path: pathlib.Path | None) -> dict[str, Any] | None:
+    """The census document at ``path``; None when absent or unreadable."""
+    if path is None:
+        return None
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return document if isinstance(document, dict) else None
 
 
 def _qualified_here() -> str:
@@ -3019,6 +3121,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             # The organization's delivery policy, read from the engine's own
             # checkout (.l9/binding-defaults.yaml `delivery`).
             delivery=defaults.delivery(),
+            tag_census=_read_census(arguments.census),
         )
     if event is not None and not verdicts and not arguments.json:
         print(
