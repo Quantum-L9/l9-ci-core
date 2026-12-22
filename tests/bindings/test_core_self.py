@@ -42,6 +42,9 @@ ORG_CI = ".github/workflows/org-ci.yml"
 OTHER = ".github/workflows/publish-analysis.yml"
 REUSABLE = ".github/workflows/analyze-semgrep.yml"
 UNREFERENCED = ".github/workflows/self-ci.yml"
+#: Reusable but referenced by no self-pin, like release-runner.yml: the fleet
+#: calls it at the qualified revision through a core-ref binding.
+CALLED = ".github/workflows/release-runner.yml"
 ACTION = ".github/actions/resolve-governance/action.yml"
 
 DECLARATION = textwrap.dedent(
@@ -145,6 +148,7 @@ class Repository(unittest.TestCase):
         self.write(OTHER, workflow(root))
         self.write(REUSABLE, reusable(root))
         self.write(UNREFERENCED, "on: pull_request\njobs: {}\n")
+        self.write(CALLED, "on:\n  workflow_call: {}\njobs: {}\n")
         self.write(ACTION, "runs: {using: composite, steps: []}\n")
         self.write("tools/engine.py", "VALUE = 1\n")
         self.write("tools/nightly_sink.py", SINK_RENDERER)
@@ -204,6 +208,24 @@ class DetectTests(Repository):
         self.write(UNREFERENCED, "on: pull_request\njobs: {changed: {}}\n")
         self.commit("self ci")
         self.assertEqual(converge.CONVERGED, self.evaluate().state)
+
+    def test_an_unreferenced_reusable_workflow_change_drifts(self) -> None:
+        """release-runner.yml case (#724): no Core self-pin references it, but
+        a consumer's core-ref binding calls it at the qualified revision, so a
+        change to it must move the qualified revision."""
+        self.write(CALLED, "on:\n  workflow_call: {}\njobs: {run: {}}\n")
+        head = self.commit("reusable, called by the fleet")
+        verdict = self.evaluate()
+        self.assertEqual(converge.DRIFTED, verdict.state, verdict.detail)
+        self.assertEqual(head, verdict.target)
+        self.assertIn(CALLED, verdict.detail)
+
+    def test_a_workflow_that_stops_being_reusable_still_drifts(self) -> None:
+        self.write(CALLED, "on: pull_request\njobs: {run: {}}\n")
+        self.commit("no longer callable")
+        verdict = self.evaluate()
+        self.assertEqual(converge.DRIFTED, verdict.state, verdict.detail)
+        self.assertIn(CALLED, verdict.detail)
 
     def test_tools_change_drifts_to_the_checkout(self) -> None:
         self.write("tools/engine.py", "VALUE = 2\n")

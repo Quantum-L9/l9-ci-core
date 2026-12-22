@@ -245,6 +245,138 @@ class ReuseTests(QualifyCase):
         self.assertIs(True, self.qualify(api)["qualified"])
 
 
+#: The expected-tests record of a nightly leg whose shortfall is wholly declared.
+DECLARED = json.dumps(
+    {
+        "undeclared_missing": [],
+        "exclusions": [{"paths": ["docs/**"], "missing": 3}],
+    }
+).encode()
+
+
+class DeclaredShortfallTests(QualifyCase):
+    """L-2: an ``incomplete`` receipt qualifies exactly when the nightly's own
+    ``analyze_receipt.enforce`` would let it stand green: every obligation but
+    ``collection_complete`` satisfied, a whole test phase, and every missing
+    test under a declared exclusion (Cursor-Governance's receipts are
+    incomplete only by declared exclusions once its 44 orphans run)."""
+
+    def incomplete(
+        self,
+        expected: bytes = DECLARED,
+        missing: int = 3,
+        obligation: str = "satisfied",
+        counts: dict[str, Any] | None = None,
+        **verdict: Any,
+    ) -> tuple[dict[str, Any], dict[str, bytes]]:
+        receipt = self.receipt(
+            verdict={
+                "result": "incomplete",
+                "repository_verification": "pass",
+                **verdict,
+            },
+            obligations=[
+                {"id": "tests_passed", "status": obligation, "detail": "x"},
+                {"id": "collection_complete", "status": "unsatisfied", "detail": "y"},
+            ],
+            completeness={
+                "status": "unscoped",
+                "phase": "test",
+                "missing": missing,
+                "reason": f"{missing} missing",
+            },
+            phases=[
+                {
+                    "phase": "test",
+                    "counts": counts
+                    or {
+                        "status": "known",
+                        "collected": 10,
+                        "executed": 9,
+                        "skipped": 1,
+                        "deselected": 0,
+                    },
+                }
+            ],
+        )
+        receipt["raw_report"]["expected_tests"] = {
+            "file": "expected-tests.json",
+            "sha256": hashlib.sha256(expected).hexdigest(),
+        }
+        return receipt, {"expected-tests.json": expected}
+
+    def test_a_wholly_declared_shortfall_qualifies(self) -> None:
+        receipt, extra = self.incomplete()
+        record = self.qualify(self.api(self.archive(receipt, extra=extra)))
+        self.assertIs(True, record["qualified"], record)
+        self.assertEqual("incomplete", record["receipt"]["verdict"])
+
+    def test_an_undeclared_missing_test_refuses(self) -> None:
+        expected = json.dumps(
+            {
+                "undeclared_missing": ["a/test_x.py::T::test_y"],
+                "exclusions": [{"paths": ["docs/**"], "missing": 2}],
+            }
+        ).encode()
+        receipt, extra = self.incomplete(expected)
+        self.refused(
+            self.qualify(self.api(self.archive(receipt, extra=extra))),
+            "fall under no declared exclusion",
+        )
+
+    def test_accounting_that_does_not_add_up_refuses(self) -> None:
+        receipt, extra = self.incomplete(missing=5)
+        self.refused(
+            self.qualify(self.api(self.archive(receipt, extra=extra))),
+            "does not add up",
+        )
+
+    def test_another_unmet_obligation_refuses(self) -> None:
+        receipt, extra = self.incomplete(obligation="unsatisfied")
+        self.refused(
+            self.qualify(self.api(self.archive(receipt, extra=extra))),
+            "obligation tests_passed is unsatisfied",
+        )
+
+    def test_a_test_phase_that_stopped_early_refuses(self) -> None:
+        counts = {
+            "status": "known",
+            "collected": 10,
+            "executed": 5,
+            "skipped": 0,
+            "deselected": 0,
+        }
+        receipt, extra = self.incomplete(counts=counts)
+        self.refused(
+            self.qualify(self.api(self.archive(receipt, extra=extra))),
+            "stopped before running every collected test",
+        )
+
+    def test_a_missing_or_altered_expected_tests_record_refuses(self) -> None:
+        receipt, _extra = self.incomplete()
+        self.refused(
+            self.qualify(self.api(self.archive(receipt))), "expected-tests.json"
+        )
+        receipt, _extra = self.incomplete()
+        altered = {"expected-tests.json": DECLARED + b" "}
+        self.refused(
+            self.qualify(self.api(self.archive(receipt, extra=altered))),
+            "does not match its recorded sha256",
+        )
+
+    def test_a_verification_that_did_not_run_to_pass_refuses(self) -> None:
+        receipt, extra = self.incomplete(repository_verification="fail")
+        self.refused(
+            self.qualify(self.api(self.archive(receipt, extra=extra))),
+            "did not run repository verification",
+        )
+        receipt, extra = self.incomplete(verification_outcome="skipped")
+        self.refused(
+            self.qualify(self.api(self.archive(receipt, extra=extra))),
+            "skipped verification",
+        )
+
+
 class RefusalTests(QualifyCase):
     def test_no_receipt_for_the_leg(self) -> None:
         api = self.api()
@@ -255,8 +387,15 @@ class RefusalTests(QualifyCase):
         self.refused(self.qualify(self.api(runs=[])), "no nightly run")
 
     def test_each_verdict_but_pass(self) -> None:
+        # An incomplete receipt qualifies only with a wholly declared shortfall
+        # (DeclaredShortfallTests); this one carries no shortfall accounting.
+        data = self.archive(
+            self.receipt(
+                verdict={"result": "incomplete", "repository_verification": "pass"}
+            )
+        )
+        self.refused(self.qualify(self.api(data)), "incomplete")
         for verdict in (
-            {"result": "incomplete", "repository_verification": "pass"},
             {"result": "fail", "repository_verification": "fail"},
             {"result": "cancelled", "repository_verification": "cancelled"},
             {"result": "unknown", "repository_verification": "unknown"},

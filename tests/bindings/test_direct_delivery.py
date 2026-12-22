@@ -687,3 +687,55 @@ class PolicyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PullOnlyTests(unittest.TestCase):
+    """Engine callers and Core's own pins never take the direct path."""
+
+    def core_ref(self, consumer: str, file: str) -> model.Binding:
+        (binding,) = model.parse(
+            {
+                "schema": model.SCHEMA,
+                "consumer": consumer,
+                "bindings": [
+                    {
+                        "id": "core-x",
+                        "producer": model.CORE_REPOSITORY,
+                        "channel": "v2",
+                        "class": model.CORE_REF,
+                        "file": file,
+                        "version_source": {"kind": model.CORE_QUALIFIED},
+                    }
+                ],
+            }
+        ).bindings
+        return binding
+
+    def test_an_engine_caller_is_pull_only(self) -> None:
+        # A direct commit carries [skip ci], which would suppress the
+        # scheduler's own push-triggered rerun on its new engine pin.
+        template = "Quantum-L9/l9-repo-template"
+        for file in (
+            ".github/workflows/binding-schedule.yml",
+            ".github/workflows/release-schedule.yml",
+            ".github/workflows/settings-apply.yml",
+        ):
+            with self.subTest(file=file):
+                self.assertTrue(
+                    converge._pull_only(self.core_ref(template, file), template)
+                )
+
+    def test_a_release_consumer_may_go_direct(self) -> None:
+        consumer = "Quantum-L9/Cognitive.Engine.Graphs"
+        binding = self.core_ref(consumer, ".github/workflows/l9-release.yml")
+        self.assertFalse(converge._pull_only(binding, consumer))
+
+    def test_an_unreadable_release_plane_is_pull(self) -> None:
+        consumer = "Quantum-L9/l9-repo-template"
+        binding = self.core_ref(consumer, ".github/workflows/binding-schedule.yml")
+        with mock.patch.object(
+            converge.core_ref,
+            "engine_caller",
+            side_effect=converge.core_ref.CoreRefError("x"),
+        ):
+            self.assertTrue(converge._pull_only(binding, consumer))

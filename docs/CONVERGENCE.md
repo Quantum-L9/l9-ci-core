@@ -327,6 +327,36 @@ follows. The `core-self` binding (Core only, AGENTS.md section 84) moves them:
   consumer matrix runs after it, so consumers follow a revision qualified in
   the same run.
 
+## Census, report and the `v2` tag (AGENTS.md section 86)
+
+- **Census** (`census --org Quantum-L9`, `tools/l9_bindings/census.py`):
+  - **Scope:** every `uses:` reference to a Quantum-L9 producer in every
+    organization workflow, read at the default branch.
+  - **Classes:** `managed`, `excepted` (`.l9/binding-defaults.yaml`
+    `exceptions`, with kind, reason and date), `obsolete` (archived repository
+    or placeholder), `broken`, `unexplained` or `untracked`.
+  - **`broken`:** a Core surface the qualified revision lacks, so no forward
+    move exists and the consumer must change it.
+  - **`untracked`:** a non-Core edge no `workflow_refs` entry admits. It is
+    reported, not gated.
+  - **When it runs:** in the `plan` job of every run.
+- **Report** (`report`, `tools/l9_bindings/report.py`): the census plus every
+  leg's verdicts (`converge --report`), merged into one
+  `l9.binding-convergence/v1` artifact.
+  - **Contents:** per-binding state, target and drift age; outcome counts;
+    coverage; manual Core pin advances since 2026-12-22.
+  - **Gate:** the report job fails only on an unexplained Core reference. It
+    runs after convergence and never blocks a move.
+- **`v2`:** once Core's `core-self` binding is converged or merged, Core's leg
+  moves `refs/tags/v2` to the qualified revision (Git refs API, `force: false`).
+  - **Forward only:** the current tag must be an ancestor of the qualified
+    revision.
+  - **Breakage guard:** never while an `@v2` reference in that run's census
+    would lose its surface.
+  - **No census:** the tag does not move.
+- **Engine callers are pull-only.** A direct commit carries `[skip ci]`, which
+  would suppress the scheduler's own rerun on its new engine pin.
+
 ## Workflow env pins: `workflow-env`
 
 Some workflows check a producer out at a pin held in an `env:` value: Core's

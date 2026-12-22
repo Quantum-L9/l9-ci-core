@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import json
 import os
 import pathlib
@@ -2291,6 +2292,72 @@ def _write_core_self(
     return before, after, lines
 
 
+#: The mutable compatibility tag that follows the qualified revision
+#: (install-consumer-ci@v2 and the optional integration channel).
+TAG = "v2"
+
+
+def _advance_tag(
+    workspace: pathlib.Path,
+    token: str,
+    target: str,
+    tag_census: dict[str, Any] | None,
+) -> tuple[bool, str]:
+    """Move ``refs/tags/v2`` forward to ``target``, the qualified revision.
+
+    The engine is the tag's routine writer (``.l9/release-plane.yaml``
+    ``release_writers``; AGENTS.md section 86). The move is one Git refs API
+    call with ``force: false``, so GitHub itself refuses anything but a
+    fast-forward, and it is attempted only when every guard holds:
+
+    * the current tag is an ancestor of ``target`` (forward only);
+    * this run's census was read, and no ``@v2`` reference in it names a
+      surface that exists at the current tag and not at ``target``
+      (``census.v2_blockers``): a move never breaks a consumer.
+
+    Returns whether it moved and the sentence the report carries.
+    """
+    from . import census
+
+    repository = model.CORE_REPOSITORY
+    status, ref = _optional(f"{API}/repos/{repository}/git/ref/tags/{TAG}", token)
+    current = (ref.get("object") or {}).get("sha") if isinstance(ref, dict) else None
+    if status != 200 or not isinstance(current, str):
+        return False, f"{TAG} not moved: the tag could not be read ({status})"
+    if current == target:
+        return False, f"{TAG} already names {target[:12]}"
+    if tag_census is None:
+        return False, f"{TAG} stays at {current[:12]}: no census was read this run"
+    try:
+        core_ref.fetch_revision(workspace, current)
+        core_ref.fetch_revision(workspace, target)
+    except core_ref.CoreRefError as error:
+        return False, f"{TAG} stays at {current[:12]}: {error}"
+    forward = remote._git(
+        ["merge-base", "--is-ancestor", current, target], None, cwd=str(workspace)
+    )
+    if forward.returncode != 0:
+        return False, (
+            f"{TAG} stays at {current[:12]}: it is not an ancestor of "
+            f"{target[:12]}, and the tag only moves forward"
+        )
+    blockers = census.v2_blockers(
+        tag_census, census.CoreHistory(workspace, target), target
+    )
+    if blockers:
+        return False, (
+            f"{TAG} stays at {current[:12]}: moving it to {target[:12]} would "
+            f"break {len(blockers)} reference(s): " + "; ".join(blockers[:5])
+        )
+    _request(
+        "PATCH",
+        f"{API}/repos/{repository}/git/refs/tags/{TAG}",
+        token,
+        {"sha": target, "force": False},
+    )
+    return True, f"{TAG} moved {current[:12]} -> {target[:12]}"
+
+
 def _close_superseded(
     repository: str, token: str, binding: Binding, keep: str
 ) -> list[int]:
@@ -2337,6 +2404,33 @@ def _close_superseded(
         page += 1
 
 
+def _pull_only(binding: Binding, consumer: str) -> bool:
+    """Whether ``binding`` must reach its consumer as a pull request.
+
+    Two kinds never take the direct path, whatever the delivery policy says:
+
+    * a core-self binding: Core's own pins define what the fleet runs, and the
+      promotion canary qualifies them on a pull request (AGENTS.md §84);
+    * a core-ref binding on one of Core's own engine callers (the factory's
+      binding, release and settings schedules, ``core_ref.engine_caller``).
+      A direct commit carries ``[skip ci]``, and GitHub runs no ``push``
+      workflow for such a commit, so the scheduler's rerun-on-its-own-pin
+      trigger would never fire and the new engine would wait a day. Those
+      files arrive as pull requests today anyway (the factory's main is
+      protected), so this adds no CI run.
+
+    A release plane that cannot be read is answered "pull": the safe path.
+    """
+    if binding.klass == model.CORE_SELF:
+        return True
+    if binding.klass != model.CORE_REF or binding.file is None:
+        return False
+    try:
+        return core_ref.engine_caller(consumer, binding)
+    except core_ref.CoreRefError:
+        return True
+
+
 def converge(
     bindings: Bindings,
     workspace: pathlib.Path,
@@ -2350,8 +2444,13 @@ def converge(
     settle_wait: float = 0.0,
     producer_token: str | None = None,
     delivery: dict[str, str] | None = None,
+    tag_census: dict[str, Any] | None = None,
 ) -> list[Verdict]:
     """Act on every binding, or, given an event, on exactly the ones it selects.
+
+    ``tag_census`` is this run's ``census`` document. For Core, once its
+    core-self binding is converged or merged, ``refs/tags/v2`` follows the
+    qualified revision (``_advance_tag``); without a census it stays put.
 
     ``delivery`` maps a binding class to ``direct`` or ``pull``
     (``defaults.delivery``; the CLI passes the organization policy). Absent,
@@ -2434,10 +2533,7 @@ def converge(
             armed_here
             and delivery is not None
             and delivery.get(verdict.binding.klass) == DIRECT
-            # Core's own pins define what the fleet runs; they are qualified
-            # by the promotion canary on a pull request, never committed
-            # directly, whatever the delivery policy says (AGENTS.md §84).
-            and verdict.binding.klass != model.CORE_SELF
+            and not _pull_only(verdict.binding, bindings.consumer)
         )
         if not direct and not verdict.binding.policy.auto_pr:
             continue
@@ -2733,6 +2829,16 @@ def converge(
             _mirror(verdicts, [position, *riders], BLOCKED, str(error))
     if settle_wait > 0 and waiting:
         _await_settle(verdicts, waiting, bindings, token, settle_wait)
+    if bindings.consumer.lower() == model.CORE_REPOSITORY.lower():
+        for position, verdict in enumerate(verdicts):
+            if verdict.binding.klass != model.CORE_SELF:
+                continue
+            if verdict.state not in (CONVERGED, MERGED) or not verdict.target:
+                continue
+            _, said = _advance_tag(workspace, token, verdict.target, tag_census)
+            verdicts[position] = dataclasses.replace(
+                verdict, detail=f"{verdict.detail}; {said}"
+            )
     return verdicts
 
 
@@ -2797,6 +2903,21 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--json", action="store_true")
     run.add_argument(
+        "--report",
+        type=pathlib.Path,
+        default=None,
+        help="also write this leg's verdicts as JSON here, for the run's report",
+    )
+    run.add_argument(
+        "--census",
+        type=pathlib.Path,
+        default=None,
+        help=(
+            "this run's census document (l9.binding-census/v1); for Core, the "
+            "v2 tag follows the qualified revision only when one is given"
+        ),
+    )
+    run.add_argument(
         "--settle-wait",
         # Text, validated in main: the workflow passes "$SETTLE_WAIT", which
         # tests/workflows/test_binding_converge_cli_args.py parses literally.
@@ -2823,6 +2944,23 @@ def _parser() -> argparse.ArgumentParser:
         "discover", help="list the repositories that declare a binding"
     )
     found.add_argument("--org", required=True)
+    counted = stages.add_parser(
+        "census",
+        help=(
+            "classify every Quantum-L9 uses: reference in the organization "
+            "(l9.binding-census/v1); read only"
+        ),
+    )
+    counted.add_argument("--org", required=True)
+    counted.add_argument("--out", type=pathlib.Path, help="also write the JSON here")
+    counted.add_argument("--json", action="store_true")
+    reporting = stages.add_parser(
+        "report",
+        help="merge the census and every leg's verdicts (l9.binding-convergence/v1)",
+    )
+    reporting.add_argument("--census", type=pathlib.Path, default=None)
+    reporting.add_argument("--verdicts", type=pathlib.Path, required=True)
+    reporting.add_argument("--out", type=pathlib.Path, default=None)
     stages.add_parser("validate", help="parse and validate the declared bindings")
     stages.add_parser(
         "producers",
@@ -2835,12 +2973,126 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+class PathRefused(writer.ApplyError):
+    """A CLI-named file lies outside the directories the engine may use."""
+
+
+def _confined(path: pathlib.Path) -> pathlib.Path:
+    """``path`` resolved, refused unless it lies under an allowed directory.
+
+    The engine's file options (``--census``, ``--report``, ``--out``,
+    ``--verdicts``) name files the workflow writes under ``$RUNNER_TEMP``. A
+    path must resolve inside the working directory, the system temp directory
+    or the runner's temp directory; anything that escapes them is refused,
+    never read or written (the rule of ``tools/l9_release/runner.py``
+    ``_confined``).
+    """
+    resolved = pathlib.Path(os.path.realpath(path))
+    roots = [pathlib.Path.cwd(), pathlib.Path(tempfile.gettempdir())]
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if runner_temp:
+        roots.append(pathlib.Path(runner_temp))
+    for root in roots:
+        base = pathlib.Path(os.path.realpath(root))
+        if resolved == base or resolved.is_relative_to(base):
+            return resolved
+    raise PathRefused(f"{path} is outside the working and temp directories")
+
+
+def _read_census(path: pathlib.Path | None) -> dict[str, Any] | None:
+    """The census document at ``path``; None when absent, unreadable or refused."""
+    if path is None:
+        return None
+    from . import census
+
+    try:
+        document = json.loads(_confined(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, PathRefused):
+        return None
+    # A failed census leaves a marker with another schema: no census.
+    if not isinstance(document, dict) or document.get("schema") != census.SCHEMA:
+        return None
+    return document
+
+
+def _qualified_here() -> str:
+    """The one Core revision this engine checkout's org-ci.yml pins."""
+    text = (core_ref.ROOT / core_ref.QUALIFIED_WORKFLOW).read_text(encoding="utf-8")
+    revisions = {reference for _, _, reference in core_ref.PINS.edges(text)}
+    if len(revisions) != 1:
+        raise core_ref.CoreRefError(
+            f"{core_ref.QUALIFIED_WORKFLOW} pins Core at {len(revisions)} revisions"
+        )
+    return revisions.pop()
+
+
+def _census_main(arguments: argparse.Namespace, token: str) -> int:
+    """``census``: read the organization, print the classified references."""
+    from . import census
+
+    if not token:
+        print("bindings: census needs a token", file=sys.stderr)
+        return 2
+    try:
+        history = census.CoreHistory(core_ref.ROOT, _qualified_here())
+        document = census.run(
+            arguments.org, token, _optional, census.Admissions.load(), history
+        )
+    except (
+        core_ref.CoreRefError,
+        defaults.DefaultsInvalid,
+        writer.ApplyError,
+    ) as error:
+        print(f"bindings: census: {error}", file=sys.stderr)
+        return 2
+    if arguments.out is not None:
+        try:
+            out = _confined(arguments.out)
+        except PathRefused as error:
+            print(f"bindings: census: {error}", file=sys.stderr)
+            return 2
+        out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    if arguments.json:
+        print(json.dumps(document, indent=2))
+    else:
+        for line in census.table(document):
+            print(line)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     token = arguments.token or os.environ.get("GITHUB_TOKEN") or ""
     producer_token = (
         arguments.producer_token or os.environ.get(PRODUCER_TOKEN_VARIABLE) or None
     )
+    if arguments.stage == "census":
+        return _census_main(arguments, token)
+    if arguments.stage == "report":
+        from . import report
+
+        def read(url: str, read_token: str) -> tuple[int, Any]:
+            # A failed read degrades the report (an unknown age, an unreadable
+            # count) and never fails it: the report only fails on its gate.
+            try:
+                return _optional(url, read_token)
+            except writer.ApplyError:
+                return 599, {}
+
+        try:
+            verdict_folder = _confined(arguments.verdicts)
+            out = _confined(arguments.out) if arguments.out is not None else None
+        except PathRefused as error:
+            print(f"bindings: report: {error}", file=sys.stderr)
+            return 2
+        document = report.build(
+            _read_census(arguments.census), verdict_folder, token, read
+        )
+        if out is not None:
+            out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        for line in report.lines(document):
+            print(line)
+        return 1 if report.failed(document) else 0
     if arguments.stage == "discover":
         if not token:
             print("bindings: discover needs a token", file=sys.stderr)
@@ -2941,6 +3193,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             # The organization's delivery policy, read from the engine's own
             # checkout (.l9/binding-defaults.yaml `delivery`).
             delivery=defaults.delivery(),
+            tag_census=_read_census(arguments.census),
+        )
+    report_path = getattr(arguments, "report", None)
+    if report_path is not None:
+        # Confined before writing (the leg names a file under $RUNNER_TEMP).
+        try:
+            report_path = _confined(report_path)
+        except PathRefused as error:
+            print(f"bindings: --report: {error}", file=sys.stderr)
+            return 2
+        # The leg's evidence for the run's convergence report (report.py):
+        # what the table below prints, as data, whatever the exit code.
+        report_path.write_text(
+            json.dumps(
+                {
+                    "consumer": bindings.consumer,
+                    "verdicts": [verdict.as_dict() for verdict in verdicts]
+                    + [entry.as_dict() for entry in bindings.rejected],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
         )
     if event is not None and not verdicts and not arguments.json:
         print(
