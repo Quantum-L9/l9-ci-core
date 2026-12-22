@@ -190,6 +190,43 @@ jobs:
               out.write("core=" + ("true" if len(rest) != len(names) else "false") + "\n")
           PY
           cat consumers.json
+      # AGENTS.md section 86: every Quantum-L9 uses: reference in the
+      # organization, classified (tools/l9_bindings/census.py). Read only. A
+      # failed census never stops convergence: the file then holds a marker,
+      # which the engine reads as no census (converge._read_census accepts only
+      # schema l9.binding-census/v1), so the legs hold the v2 tag and the report
+      # says the census was not read. The plan also writes an empty verdicts
+      # document, so the report's download always finds one.
+      - name: Census every Quantum-L9 reference
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set +e
+          python3 -m tools.l9_bindings --token "$TOKEN" census \
+            --org "${GITHUB_REPOSITORY_OWNER}" --out "$RUNNER_TEMP/l9-census.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          if [ "$status" != 0 ]; then
+            echo "::warning::census failed (exit $status); the v2 tag stays and the report marks the census unread"
+            printf '{"schema": "l9.binding-census/failed", "exit": %s}\n' "$status" \
+              > "$RUNNER_TEMP/l9-census.json"
+          fi
+          printf '{"consumer": "(plan)", "verdicts": []}\n' > "$RUNNER_TEMP/l9-verdicts.json"
+          exit 0
+      - name: Keep the census for the legs and the report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-binding-census
+          path: ${{ runner.temp }}/l9-census.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Keep the plan's empty verdicts document for the report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-binding-verdicts-plan
+          path: ${{ runner.temp }}/l9-verdicts.json
+          if-no-files-found: error
+          retention-days: 30
   # Core's own leg. Its steps are byte-identical to `converge`'s
   # (tests/workflows/test_binding_converge_core_first.py fails otherwise; a YAML
   # anchor would share them, but Core's PR expense guard reads workflows with a
@@ -333,8 +370,17 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.producers.outputs.repositories }}
           permission-contents: read
+      # This run's census (plan job). A failed census is a marker document,
+      # read as no census: Core's leg then leaves the v2 tag where it is.
+      - name: Read this run's census
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: l9-binding-census
+          path: ${{ runner.temp }}/l9-census
       - name: Converge
         env:
+          CENSUS: ${{ runner.temp }}/l9-census/l9-census.json
+          REPORT: ${{ runner.temp }}/l9-verdicts.json
           TOKEN: ${{ steps.app.outputs.token }}
           # Read-only, producers only; empty when no workflow-ref binding is
           # admitted (converge.py PRODUCER_TOKEN_VARIABLE).
@@ -356,6 +402,10 @@ jobs:
         working-directory: core
         run: |
           args=(--workspace "$WORKSPACE" --token "$TOKEN" --consumer "$CONSUMER" converge)
+          args+=(--report "$REPORT")
+          if [ -f "$CENSUS" ]; then
+            args+=(--census "$CENSUS")
+          fi
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           else
@@ -385,6 +435,14 @@ jobs:
               exit "$status"
               ;;
           esac
+      - name: Keep this leg's verdicts for the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-binding-verdicts-${{ steps.name.outputs.repo }}
+          path: ${{ runner.temp }}/l9-verdicts.json
+          if-no-files-found: ignore
+          retention-days: 30
   converge:
     needs: [plan, converge-core]
     # Runs whether Core's leg ran, was skipped or failed: a Core proposal that
@@ -528,8 +586,17 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.producers.outputs.repositories }}
           permission-contents: read
+      # This run's census (plan job). A failed census is a marker document,
+      # read as no census: Core's leg then leaves the v2 tag where it is.
+      - name: Read this run's census
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: l9-binding-census
+          path: ${{ runner.temp }}/l9-census
       - name: Converge
         env:
+          CENSUS: ${{ runner.temp }}/l9-census/l9-census.json
+          REPORT: ${{ runner.temp }}/l9-verdicts.json
           TOKEN: ${{ steps.app.outputs.token }}
           # Read-only, producers only; empty when no workflow-ref binding is
           # admitted (converge.py PRODUCER_TOKEN_VARIABLE).
@@ -551,6 +618,10 @@ jobs:
         working-directory: core
         run: |
           args=(--workspace "$WORKSPACE" --token "$TOKEN" --consumer "$CONSUMER" converge)
+          args+=(--report "$REPORT")
+          if [ -f "$CENSUS" ]; then
+            args+=(--census "$CENSUS")
+          fi
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           else
@@ -580,3 +651,81 @@ jobs:
               exit "$status"
               ;;
           esac
+      - name: Keep this leg's verdicts for the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-binding-verdicts-${{ steps.name.outputs.repo }}
+          path: ${{ runner.temp }}/l9-verdicts.json
+          if-no-files-found: ignore
+          retention-days: 30
+  # AGENTS.md section 86: one convergence report per run
+  # (l9.binding-convergence/v1), from the census and every leg's verdicts. It
+  # runs after convergence, whatever the legs did, and fails only when the
+  # census found an unexplained Core reference: the gate never blocks a move.
+  report:
+    needs: [plan, converge-core, converge]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ inputs.core-ref }}
+          persist-credentials: false
+      - name: Prove the checkout is the requested Core commit
+        env:
+          REQUESTED: ${{ inputs.core-ref }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$REQUESTED" ]; then
+            echo "::error::checked out $actual, not the requested $REQUESTED"
+            exit 1
+          fi
+      - name: Mint an organization read token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BIRTH_APP_ID }}
+          private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+      - name: Read this run's census
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: l9-binding-census
+          path: ${{ runner.temp }}/l9-census
+      - name: Read every leg's verdicts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: l9-binding-verdicts-*
+          path: ${{ runner.temp }}/l9-verdicts
+      - name: Report
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+          CENSUS: ${{ runner.temp }}/l9-census/l9-census.json
+          VERDICTS: ${{ runner.temp }}/l9-verdicts
+          OUT: ${{ runner.temp }}/l9-binding-convergence.json
+        run: |
+          mkdir -p "$VERDICTS"
+          args=(--token "$TOKEN" report --verdicts "$VERDICTS" --out "$OUT")
+          if [ -f "$CENSUS" ]; then
+            args+=(--census "$CENSUS")
+          fi
+          set +e
+          python3 -m tools.l9_bindings "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" != 0 ]; then
+            echo "::error::binding convergence report: an unexplained Core reference, or the report failed (exit $status)"
+          fi
+          exit "$status"
+      - name: Keep the convergence report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-binding-convergence
+          path: ${{ runner.temp }}/l9-binding-convergence.json
+          if-no-files-found: ignore
+          retention-days: 90

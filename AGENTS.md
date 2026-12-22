@@ -3288,7 +3288,12 @@ from the very `org-ci.yml` pins it would move, so it could never drift.
   disagrees with `org-ci.yml`. Runtime is every path except `docs/**`,
   `tests/**`, `*.md` and workflows no Core pin references, because a pinned
   action reads Core files outside its directory (`tools/`, `.l9/`,
-  `requirements-ci.txt`). Masking makes the advance commit itself a no-op: a
+  `requirements-ci.txt`). An unreferenced workflow that declares (or declared)
+  `on: workflow_call` is runtime too: a consumer calls it at the qualified
+  revision through its core-ref binding (`release-runner.yml`; #724 never
+  reached the release because it moved nothing). The self-generated
+  `nightly-sink.yml` and `promotion-canary.yml` stay excluded, since the
+  advance itself re-renders them. Masking makes the advance commit itself a no-op: a
   merged advance never triggers another one.
 - **Advance.** One commit: every hand-written self-pin moves to the candidate
   with `tools/advance_core_action_pins.py` `rewrite`, and `nightly-sink.yml`
@@ -3341,3 +3346,70 @@ policy and the pinned action's say `nightly` (F-690-3). The receipt records
 passed. An unreadable or invalid field keeps the test phase. Record:
 `docs/test-phase-nightly.md`. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py`.
+
+## 86. Every eligible pin is the engine's: census, report and the `v2` tag (2026-12-22) — amends §12, §16, §84 — CI-SELECTIVE-REUSE-01 L3 part 2
+
+Founder decisions (2026-12-21):
+
+- trigger: "Stay daily";
+- `v2`: "Engine moves the tag";
+- admission: "Admit https://github.com/Quantum-L9/LLM-Router and the 2 l9
+  repos", and admit consumer-facing Core action pins outside any admission
+  ("Admit them"). The other unadmitted analysis callers stay unadmitted;
+- feed: "Core only for now";
+- retire nothing.
+
+Operating rule: every eligible Quantum-L9 dependency pin is moved by the binding
+engine. A manual advance is a defect: an unenrolled reference, a failed
+automation, or an explicitly authorized emergency. Agents do not dispatch the
+scheduler or merge a Core pin advance by hand to get ahead of it. The daily run
+does it, Core's leg first, and the next consumers follow in the same run.
+
+- **Census** (`tools/l9_bindings/census.py`, `plan` job, every run):
+  - **Scope:** every `uses:` reference to a Quantum-L9 producer in every
+    organization workflow.
+  - **Classes:** `managed`, `excepted`, `obsolete`, `broken`, `unexplained`;
+    a non-Core edge no binding admits is `untracked`.
+  - **Exceptions:** `.l9/binding-defaults.yaml` `exceptions` lists them by
+    repository (and optionally file), with kind (`unadmitted` or `frozen`),
+    reason and date.
+  - **`broken`:** a Core surface the qualified revision lacks. The consumer
+    must change it. It is reported, never moved.
+- **Report** (`tools/l9_bindings/report.py`, `report` job): one
+  `l9.binding-convergence/v1` artifact per run: census, every leg's verdicts,
+  drift age, outcome counts, and manual Core pin advances since 2026-12-22.
+  - **Measures:** coverage, unexplained count and manual-advance count.
+  - **Gate:** the job fails only on an unexplained Core reference, after
+    convergence, never blocking a move.
+- **`v2`** (amends §12): the engine is the tag's routine writer
+  (`.l9/release-plane.yaml` `release_writers` `routine_writer`).
+  - **When:** once Core's `core-self` binding is converged or merged.
+  - **How:** Core's leg moves `refs/tags/v2` forward to the qualified revision
+    (Git refs API, `force: false`). The current tag must be an ancestor of it,
+    and no `@v2` reference in that run's census may lose its surface. No
+    census, no move.
+  - **Safeguard:** `canary_qualified_core_self_before_retag`.
+  - **Emergency writer:** `tools/publish_consumer_ci_tag.sh` stays, unwired.
+  - **Proof:** `tests/bindings/test_core_self_tag.py` proves the engine is the
+    only REST writer of a tag ref.
+- **Admissions** (`.l9/release-plane.yaml` channel consumers), each with
+  exactly the surfaces it pinned on 2026-12-21:
+  - LLM-Router, l9-pr-repair and l9-dependency-template `l9-analysis.yml`;
+  - Cognitive.Engine.Graphs `sonar.yml` and `deep-plan.yml`;
+  - Enrichment.Inference.Engine `ci.yml` and `pr-pipeline.yml`.
+
+  DeckhouseOdoo, igorbot and infisical-config are `unadmitted` exceptions.
+- **Engine callers are pull-only** (`converge._pull_only`): a direct commit
+  carries `[skip ci]`, which would suppress the scheduler's rerun on its own
+  new engine pin.
+- **New repositories inherit coverage:** `discover` and the organization
+  defaults bind them, and the census reports any Core reference no admission
+  covers as unexplained until it is admitted or excepted.
+
+Records: `docs/CONVERGENCE.md` § Census, report and the `v2` tag, and
+`docs/campaigns/ci-selective-reuse-01/lanes/L3-CORE-SELF-PROMOTION.md`.
+
+Tests: `tests/bindings/test_census.py`, `tests/bindings/test_report.py`,
+`tests/bindings/test_core_self_tag.py`, `tests/bindings/test_direct_delivery.py`
+(`PullOnlyTests`), `tests/bindings/test_core_ref.py`,
+`tests/workflows/test_release_plane.py`.

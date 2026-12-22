@@ -849,6 +849,36 @@ ADMITTED_BY_MC_A487 = {
 ADMITTED_BY_CG_RELEASE_C2 = {
     ("Quantum-L9/Cursor-Governance", WORKFLOW): (ANALYZE, CONTAINER),
 }
+#: CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
+#: 2026-12-21: the three analysis callers, and consumer-facing action pins
+#: outside any admission, each with exactly the surfaces it pinned that day.
+ANALYSIS = ".github/workflows/l9-analysis.yml"
+ANALYSIS_SURFACES = (
+    ".github/actions/build-artifact-manifest",
+    ".github/actions/invoke-sdk",
+    ".github/actions/provision-sdk",
+    ".github/actions/resolve-governance",
+    ".github/actions/route-artifacts",
+    ".github/actions/validate-bundle",
+    ".github/workflows/publish-analysis.yml",
+)
+ADMITTED_BY_L3_PART_2 = {
+    ("Quantum-L9/LLM-Router", ANALYSIS): ANALYSIS_SURFACES,
+    ("Quantum-L9/l9-pr-repair", ANALYSIS): ANALYSIS_SURFACES,
+    ("Quantum-L9/l9-dependency-template", ANALYSIS): ANALYSIS_SURFACES,
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/sonar.yml"): (
+        ".github/actions/run-sonar",
+    ),
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/deep-plan.yml"): (
+        ".github/actions/checkout-external",
+    ),
+    ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/ci.yml"): (
+        ".github/actions/install-consumer-ci",
+    ),
+    ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/pr-pipeline.yml"): (
+        ".github/actions/install-consumer-ci",
+    ),
+}
 #: A repository the release plane does not list, for the refusal tests.
 UNLISTED = "Quantum-L9/not-a-release-plane-consumer"
 #: The engines' l9-release.yml byte for byte: Cognitive.Engine.Graphs 8eaa4847
@@ -924,16 +954,24 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
                         core_ref.edges(self.work, binding, surfaces)
 
     def test_another_engine_workflow_is_refused(self) -> None:
+        # deep-plan.yml, ci.yml and pr-pipeline.yml are admitted by L3 part 2
+        # (ADMITTED_BY_L3_PART_2); ci-quality.yml and nightly.yml pin @v2,
+        # which follows the tag, so they stay unadmitted for core-ref.
         for consumer, workflow in (
-            (CEG, ".github/workflows/deep-plan.yml"),
             (CEG, ".github/workflows/ci-quality.yml"),
-            (EIE, ".github/workflows/ci.yml"),
-            (EIE, ".github/workflows/pr-pipeline.yml"),
+            (CEG, ".github/workflows/nightly.yml"),
         ):
             with self.subTest(consumer=consumer, workflow=workflow):
                 binding = self.binding(consumer, workflow)
                 with self.assertRaisesRegex(core_ref.CoreRefError, "only in"):
                     core_ref.narrowing(consumer, binding)
+
+    def test_l3_part_2_admits_exactly_the_pinned_surfaces(self) -> None:
+        for (consumer, workflow), surfaces in ADMITTED_BY_L3_PART_2.items():
+            with self.subTest(consumer=consumer, workflow=workflow):
+                binding = self.binding(consumer, workflow)
+                self.assertEqual(surfaces, core_ref.narrowing(consumer, binding))
+                self.assertFalse(core_ref.engine_caller(consumer, binding))
 
     def test_the_settings_caller_is_admitted_for_the_settings_runner_only(
         self,
@@ -1021,6 +1059,7 @@ class StateBuildProofTests(unittest.TestCase):
                 (GATE, SCAN_PROOF): (ANALYZE,),
                 **ADMITTED_BY_MC_A487,
                 **ADMITTED_BY_CG_RELEASE_C2,
+                **ADMITTED_BY_L3_PART_2,
             },
             admitted,
         )
