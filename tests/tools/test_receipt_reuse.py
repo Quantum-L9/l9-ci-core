@@ -9,7 +9,9 @@ against an in-memory GitHub and a real git workspace, and hold each refusal.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -20,6 +22,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "receipt_reuse.py"
@@ -37,6 +40,7 @@ def _load(name: str, path: Path) -> Any:
 
 
 reuse = _load("l9_receipt_reuse", TOOL)
+scope_tool = _load("l9_reuse_test_scope", ROOT / "tools" / "pr_test_scope.py")
 
 REPO = "Quantum-L9/consumer"
 PR = 42
@@ -660,6 +664,37 @@ class PushTests(ReuseCase):
         self.assertEqual(PR, decision["key"]["pull_request"])
         self.assertEqual(CORE_TREE, decision["key"]["core_tree"])
 
+    def test_a_merged_pull_requests_run_as_github_serves_it_is_refused(self) -> None:
+        # AGENTS.md §78, note of 2026-12-22: GitHub empties a run's
+        # pull_requests once the pull request is merged, so a real push finds
+        # no source. The case above lists it, which GitHub never does here.
+        api = self.push_api()
+        listing = (
+            f"repos/{REPO}/actions/runs?event=pull_request&status=success"
+            f"&per_page=100&head_sha={PR_HEAD}"
+        )
+        api.answers[listing]["workflow_runs"][0]["pull_requests"] = []
+        decision = self.decide(api, **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+        self.assertEqual(PR, decision["key"]["pull_request"])
+        self.assertEqual(
+            "no successful earlier run of this pull request", decision["reason"]
+        )
+        self.assertEqual([], decision["refused"])
+
+    def test_an_incomplete_source_receipt_never_satisfies_a_push(self) -> None:
+        # The second refusal of the same note: a pull request runs no test
+        # phase (§85), so its receipt's verdict is incomplete.
+        api = self.push_api()
+        api.answers[f"repos/{REPO}/actions/artifacts/77/zip"] = self.archive(
+            self.receipt(
+                verdict={"result": "incomplete", "repository_verification": "pass"}
+            )
+        )
+        decision = self.decide(api, **self.push_env())
+        self.assertFalse(decision["reused"], decision)
+        self.assertIn("verdict is not pass", decision["refused"][0]["reason"])
+
     def test_a_push_is_refused_without_one_merged_pull_request(self) -> None:
         cases = {
             "none": [],
@@ -702,7 +737,8 @@ class PushTests(ReuseCase):
                 decision = self.decide(api, **self.push_env())
                 self.assertFalse(decision["reused"], decision)
                 self.assertIn(
-                    "a push verifies the whole suite", decision["refused"][0]["reason"]
+                    "a scoped test phase; it proves no push",
+                    decision["refused"][0]["reason"],
                 )
 
     def test_a_shadow_source_ran_the_whole_suite_and_is_reused(self) -> None:
@@ -1647,6 +1683,497 @@ def _load_run_py() -> Any:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+CORE_HEAD = _git(ROOT, "rev-parse", "HEAD")
+SOURCE_CORE = "d" * 40
+REGISTRY_REST = f"repos/Quantum-L9/.github/contents/{reuse.REGISTRY_FILE}?ref="
+
+
+def core_entries() -> dict[str, dict[str, str]]:
+    """Core's tree at HEAD as GitHub's recursive trees API answers it."""
+
+    entries = {}
+    for line in _git(ROOT, "ls-tree", "-r", "HEAD").splitlines():
+        head, _, path = line.partition("\t")
+        mode, kind, sha = head.split()
+        entries[path] = {"path": path, "mode": mode, "type": kind, "sha": sha}
+    return entries
+
+
+def registry(lifecycle: str | None) -> dict[str, str]:
+    lines = ["schema: l9.repository-registry/v1"]
+    lines += ["artifact_id: l9.repository-registry/global@1", "canonical: true"]
+    lines += ["repositories:"]
+    for name, life in (("other", "current"), (REPO.split("/")[1], lifecycle)):
+        if life is None:
+            continue
+        lines += [f"  - id: {name.lower()}", "    coordinate:"]
+        lines += ["      provider: github", f"      organization: {REPO.split('/')[0]}"]
+        lines += [f"      repository: {name}", f"    lifecycle: {life}"]
+        lines += ["    class_ref: l9.repository-class/l9@1"]
+    text = "\n".join(lines) + "\n"
+    return {"content": reuse.base64.b64encode(text.encode()).decode()}
+
+
+class NightlyInputsCase(NightlyCase):
+    """Fixtures for the executed-inputs rule.
+
+    The source ran another Core tree and another ``.github`` commit, so the tree
+    rule always runs the leg in full; the shadow says what the new rule finds."""
+
+    def drift_inputs(self, **extra: str) -> dict[str, Any]:
+        found = {f"registry:{REPO}": "current", "dependencies": "locked", **extra}
+        return {"inputs": found}
+
+    def shadow(
+        self,
+        entries: dict[str, dict[str, str]] | None = None,
+        *,
+        lifecycle: str | None = "current",
+        truncated: bool = False,
+        env: dict[str, str] | None = None,
+        receipt: dict[str, Any] | None = None,
+        **key: Any,
+    ) -> dict[str, Any]:
+        key.setdefault("drift_inputs", self.drift_inputs())
+        drift = {"inputs": {REGISTRY_INPUT: "f" * 40, "dependencies": "locked"}}
+        source = self.nkey(core_sha=SOURCE_CORE, drift=drift, **key)
+        api = self.napi(
+            archive=self.archive(
+                self.nreceipt(core_sha=SOURCE_CORE, **(receipt or {})), source
+            ),
+            run={"head_sha": SOURCE_CORE},
+            source_core_tree="8" * 40,
+        )
+        api.answers[f"repos/{CORE_REPO}/git/commits/{CORE_HEAD}"] = {
+            "tree": {"sha": NIGHTLY_CORE_TREE}
+        }
+        api.answers[f"repos/{CORE_REPO}/git/trees/{SOURCE_CORE}?recursive=1"] = {
+            "tree": list((entries or core_entries()).values()),
+            "truncated": truncated,
+        }
+        api.answers[REGISTRY_REST + REGISTRY_SHA] = registry(lifecycle)
+        self.decision = reuse.decide_nightly(
+            self.nenv(CORE_SHA=CORE_HEAD, **(env or {})),
+            self.workspace,
+            api,
+            lambda: _validate_ok,
+            now=self.NOW,
+            core_checkout=ROOT,
+        )
+        # Whatever the shadow finds, this change skips nothing.
+        self.assertFalse(self.decision["reused"], self.decision)
+        shadow = self.decision["shadow"]
+        return shadow if isinstance(shadow, dict) else {}
+
+
+class NightlyInputsShadowTests(NightlyInputsCase):
+    """P2 L-F: the executed-inputs rule, recorded beside the tree rule."""
+
+    def test_equal_inputs_under_another_tree_would_reuse_and_do_not(self) -> None:
+        shadow = self.shadow()
+        self.assertTrue(shadow["would_reuse"], shadow)
+        self.assertEqual(NIGHTLY_RUN, shadow["source_run_id"])
+        self.assertEqual("nightly_same_inputs", shadow["rule"])
+        self.assertRegex(shadow["source_receipt_sha256"], r"^[0-9a-f]{64}$")
+
+    def test_a_change_no_leg_reads_keeps_the_match(self) -> None:
+        for path in (
+            "docs/new.md",
+            "tests/tools/test_new.py",
+            "AGENTS.md",
+            ".github/workflows/org-ci.yml",
+            "tools/l9_bindings/converge.py",
+        ):
+            with self.subTest(path=path):
+                entries = core_entries()
+                changed = {"path": path, "mode": "100644", "type": "blob"}
+                entries[path] = {**changed, "sha": "9" * 40}
+                self.assertTrue(self.shadow(entries)["would_reuse"])
+
+    def test_each_executed_core_input_forces_the_leg(self) -> None:
+        for path in (
+            ".github/actions/run-repository-verification/run.py",
+            ".github/workflows/nightly-full-suite.yml",
+            ".l9/pr-classes.json",
+            "tools/analyze_receipt.py",
+            "tools/l9_repo/contract.py",
+            "presets/yaml/.yamllint.yml",
+            "a/path/nobody/listed.txt",
+        ):
+            with self.subTest(path=path):
+                entries = core_entries()
+                changed = {"path": path, "mode": "100644", "type": "blob"}
+                entries[path] = {**changed, "sha": "9" * 40}
+                shadow = self.shadow(entries)
+                self.assertFalse(shadow["would_reuse"])
+                reason = shadow["refused"][0]["reason"]
+                self.assertIn("other executed inputs", reason)
+        entries = core_entries()
+        entries["tools/analyze_receipt.py"]["mode"] = "100755"
+        self.assertFalse(self.shadow(entries)["would_reuse"])
+
+    def test_every_other_coordinate_still_forces_the_leg(self) -> None:
+        cases: dict[str, dict[str, Any]] = {
+            "registry entry": {"lifecycle": "retired"},
+            "left the registry": {"lifecycle": None},
+            "consumer revision": {"receipt": {"tested_revision": "1" * 40}},
+            "consumer tree": {"tree": "1" * 40},
+            "runner image": {"runner_image": "other/1"},
+            "locked dependencies": {"drift_inputs": {"inputs": {}}},
+            "older key": {"drift_inputs": None},
+            "failed source": {"receipt": {"verdict": {"result": "fail"}}},
+            "reused source": {"reused_from": {"run_id": 1}},
+            "truncated tree": {"truncated": True},
+        }
+        for name, case in cases.items():
+            with self.subTest(case=name):
+                self.assertFalse(self.shadow(**case)["would_reuse"])
+
+    def test_a_suite_that_names_the_github_repository_keeps_its_commit(self) -> None:
+        text = "test:\n\tgit clone https://github.com/Quantum-L9/.github\n"
+        (self.workspace / "Makefile").write_text(text, encoding="utf-8")
+        _git(self.workspace, "add", "Makefile")
+        _git(self.workspace, "commit", "-q", "-m", "clone")
+        self.revision = _git(self.workspace, "rev-parse", "HEAD")
+        shadow = self.shadow()
+        self.assertIn(REGISTRY_INPUT, shadow["drift_inputs"]["inputs"])
+        self.assertFalse(shadow["would_reuse"])
+
+    def test_no_shadow_where_the_leg_may_never_skip(self) -> None:
+        for env in (
+            {"REUSE_FORCE_FULL": "true"},
+            {"REUSE_LEG_CLASS": "security"},
+            {"REUSE_DRIFT_INPUTS": "not json"},
+        ):
+            with self.subTest(env=env):
+                self.assertEqual({}, self.shadow(env=env))
+
+    def test_the_key_records_the_inputs(self) -> None:
+        shadow = self.shadow()
+        env = self.nenv(CORE_SHA=CORE_HEAD)
+        (self.tmp / reuse.DECISION_FILE).write_text(json.dumps(self.decision))
+        env["RUNNER_TEMP"] = str(self.tmp)
+        key = reuse.build_key(env)
+        self.assertEqual(shadow["core_inputs"], key["core_inputs"])
+        self.assertEqual(self.drift_inputs(), key["drift_inputs"])
+        self.assertEqual(NIGHTLY_RUN, key["shadow_reuse"]["run_id"])
+        self.assertIsNone(key["reused_from"])
+
+    def test_the_digest_is_read_from_git_objects(self) -> None:
+        digest = reuse.core_inputs_digest(ROOT, CORE_HEAD)
+        self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
+        with self.assertRaises(reuse.ReuseRefused):
+            reuse.core_inputs_digest(ROOT, "0" * 40)
+
+    #: Named by a module a leg runs, but not read by the leg.
+    NAMED_NOT_READ = {
+        # receipt_reuse compares it with the path GitHub reports for a run.
+        ".github/workflows/org-ci.yml",
+        # The word "tests" as a consumer's directory name, not an import.
+        "tests/__init__.py",
+    }
+
+    def test_no_module_a_leg_runs_reaches_an_excluded_path(self) -> None:
+        """The exclusion list is proved from the code, not asserted.
+
+        From the four programs a leg starts, follow imports and every literal
+        that names a Core file. None may reach a path the digest leaves out,
+        except the exact names above, so a new one fails here."""
+
+        tracked = _git(ROOT, "ls-files").splitlines()
+        graph = scope_tool.Graph(ROOT, [p for p in tracked if p.endswith(".py")])
+        graph.link()
+        by_name: dict[str, set[str]] = {}
+        for path in tracked:
+            by_name.setdefault(path.rsplit("/", 1)[-1], set()).add(path)
+        suffixes = (".py", ".sh", ".mjs", ".json", ".yaml", ".yml")
+        reached = {
+            ".github/actions/run-repository-verification/run.py",
+            ".github/actions/checkout-external/checkout.py",
+            "tools/receipt_reuse.py",
+            "tools/analyze_receipt.py",
+        }
+        todo = sorted(reached)
+        while todo:
+            current = todo.pop()
+            found = set(graph.imports.get(current, ()))
+            for literal in graph.literals.get(current, ()):
+                name = literal.rsplit("/", 1)[-1]
+                if not name.endswith(suffixes) or literal == "__init__.py":
+                    continue
+                for path in by_name.get(name, ()):
+                    # A bare name (the leg's own artifact files) also matches
+                    # fixtures; a test file counts only when named by its path.
+                    bare_fixture = name == literal and path.startswith("tests/")
+                    if path.endswith(literal) and not bare_fixture:
+                        found.add(path)
+            for path in found - reached:
+                reached.add(path)
+                todo.append(path)
+        self.assertIn("tools/l9_repo/contract.py", reached)
+        self.assertIn(".l9/pr-classes.json", reached)
+        excluded = {p for p in reached if not reuse.executed_by_a_leg(p)}
+        self.assertEqual(self.NAMED_NOT_READ, excluded)
+
+
+class NightlyShadowReceiptTests(unittest.TestCase):
+    """F-742-1: "agrees" means this leg's own receipt meets a source's bar.
+
+    The receipts are two real nightly legs', one a pass and one incomplete, held
+    to Core's real validator; only their attached files are written here."""
+
+    LEGS = ROOT / "tests/fixtures/nightly-shadow/full-suite-49263986485-1"
+    PASS, INCOMPLETE = "quantum-l9-.github", "quantum-l9-l9-harness"
+    FILES = {"phases": b"[]", "test_scope": b'{"action": "full"}'}
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.out = self.temp / reuse.RECEIPT_DIR
+        self.out.mkdir()
+
+    def write(self, leg: str, scope: bytes | None = None) -> dict[str, Any]:
+        stem = "l9-core-analyze-receipt-49263986485-1-nightly-full-suite-"
+        path = self.LEGS / f"{stem}{leg}" / reuse.RECEIPT_FILE
+        receipt: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        files = {**self.FILES, **({"test_scope": scope} if scope else {})}
+        raw = receipt["raw_report"]
+        for entry, data in files.items():
+            raw[entry]["sha256"] = hashlib.sha256(data).hexdigest()
+            raw[entry]["bytes"] = len(data)
+            (self.out / raw[entry]["file"]).write_bytes(data)
+        raw["expected_tests"] = None
+        (self.out / reuse.RECEIPT_FILE).write_text(json.dumps(receipt), "utf-8")
+        return receipt
+
+    def report(self, receipt: dict[str, Any], status: str = "pass") -> str:
+        """What ``receipt_reuse.py key`` prints for this leg."""
+
+        decision = {
+            "rule": reuse.NIGHTLY_RULE,
+            "reused": False,
+            "shadow": {"would_reuse": True, "source_run_id": NIGHTLY_RUN},
+        }
+        (self.temp / reuse.DECISION_FILE).write_text(json.dumps(decision), "utf-8")
+        env = {
+            "RUNNER_TEMP": str(self.temp),
+            "RECEIPT_VERIFY_STATUS": status,
+            "RECEIPT_WORKSPACE": str(ROOT),
+            "RECEIPT_REPOSITORY": receipt["repository"],
+            "RECEIPT_MATRIX_ID": receipt["matrix_id"],
+        }
+        # The leg's checkout is the revision its receipt names.
+        real = reuse._git
+        out = io.StringIO()
+        with (
+            mock.patch.object(
+                reuse,
+                "_git",
+                lambda where, *args: (
+                    receipt["tested_revision"]
+                    if args[-1] == "HEAD"
+                    else real(where, *args)
+                ),
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(0, reuse.cmd_key(env))
+        self.assertTrue((self.out / reuse.KEY_FILE).is_file())
+        self.assertEqual(1, out.getvalue().count("\n"))
+        self.assertNotIn("::", out.getvalue())
+        return out.getvalue()
+
+    def test_a_pass_receipt_agrees(self) -> None:
+        line = self.report(self.write(self.PASS))
+        self.assertIn("agrees", line)
+        self.assertIn(f"run {NIGHTLY_RUN}", line)
+
+    def test_a_passing_status_with_an_incomplete_receipt_is_a_mismatch(self) -> None:
+        receipt = self.write(self.INCOMPLETE)
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertEqual("pass", receipt["verdict"]["repository_verification"])
+        line = self.report(receipt)
+        self.assertIn("MISMATCH", line)
+        self.assertIn("verdict is not pass", line)
+        self.assertNotIn("agrees", line)
+
+    def test_whatever_a_source_is_refused_for_is_a_mismatch(self) -> None:
+        receipt = self.write(self.PASS)
+        self.assertIn("MISMATCH", self.report(receipt, "fail"))
+        self.assertIn("MISMATCH", self.report(receipt, ""))
+        self.assertIn("MISMATCH", self.report({**receipt, "matrix_id": "other"}))
+        (self.out / "phases.json").write_bytes(b"[1]")
+        self.assertIn("MISMATCH", self.report(receipt))
+        (self.out / "phases.json").unlink()
+        self.assertIn("MISMATCH", self.report(receipt))
+        scoped = self.write(self.PASS, scope=b'{"action": "scoped"}')
+        self.assertIn("MISMATCH", self.report(scoped))
+        for text in ("not json", "[]", "{}"):
+            (self.out / reuse.RECEIPT_FILE).write_text(text, "utf-8")
+            self.assertIn("MISMATCH", self.report(receipt))
+        (self.out / reuse.RECEIPT_FILE).unlink()
+        self.assertIn("MISMATCH", self.report(receipt))
+
+
+class NightlyShadowFailureTests(NightlyCase):
+    """F-742-2: nothing that goes wrong in the shadow touches the decision."""
+
+    def decision(self, api: Any) -> dict[str, Any]:
+        found: dict[str, Any] = reuse.decide_nightly(
+            self.nenv(CORE_SHA=CORE_HEAD),
+            self.workspace,
+            api,
+            lambda: _validate_ok,
+            now=self.NOW,
+            core_checkout=ROOT,
+        )
+        return found
+
+    def broken(self, path: str, error: Exception) -> Any:
+        """GitHub with one more-than-the-tree-rule read that raises ``error``."""
+
+        api = self.napi(
+            archive=self.archive(
+                self.nreceipt(core_sha=SOURCE_CORE),
+                self.nkey(
+                    core_sha=SOURCE_CORE,
+                    drift_inputs={
+                        "inputs": {f"registry:{REPO}": "current"},
+                    },
+                ),
+            ),
+            run={"head_sha": SOURCE_CORE},
+            source_core_tree="8" * 40,
+        )
+        api.answers[f"repos/{CORE_REPO}/git/commits/{CORE_HEAD}"] = {
+            "tree": {"sha": NIGHTLY_CORE_TREE}
+        }
+        api.answers[REGISTRY_REST + REGISTRY_SHA] = registry("current")
+        real = api.json
+
+        def read(asked: str) -> Any:
+            if asked.startswith(path):
+                raise error
+            return real(asked)
+
+        api.json = read
+        return api
+
+    ERRORS = (
+        http.client.IncompleteRead(b"half"),
+        http.client.BadStatusLine("garbage"),
+        RuntimeError("anything"),
+        RecursionError("deep"),
+        TypeError("shape"),
+    )
+
+    def test_a_failed_registry_read_is_recorded_and_the_decision_stands(self) -> None:
+        for error in self.ERRORS:
+            with self.subTest(error=type(error).__name__):
+                decision = self.decision(self.broken(REGISTRY_REST, error))
+                self.assertFalse(decision["reused"])
+                self.assertIn("no nightly run of the last", decision["reason"])
+                self.assertEqual(REGISTRY_SHA, self.commit_of(decision["drift"]))
+                self.assertIn(type(error).__name__, decision["shadow"]["reason"])
+                self.assertFalse(decision["shadow"]["would_reuse"])
+
+    def commit_of(self, drift: dict[str, Any]) -> str:
+        found: str = drift["inputs"][REGISTRY_INPUT]
+        return found
+
+    def test_one_unreadable_source_is_refused_and_the_decision_stands(self) -> None:
+        listing = f"repos/{CORE_REPO}/git/trees/{SOURCE_CORE}"
+        for error in self.ERRORS:
+            with self.subTest(error=type(error).__name__):
+                api = self.broken(listing, error)
+                with mock.patch.object(
+                    reuse,
+                    "_narrow_drift",
+                    lambda *_: {"inputs": {f"registry:{REPO}": "current"}},
+                ):
+                    decision = self.decision(api)
+                self.assertEqual(REGISTRY_SHA, self.commit_of(decision["drift"]))
+                refused = decision["shadow"]["refused"]
+                self.assertEqual([NIGHTLY_RUN], [item["run_id"] for item in refused])
+                self.assertIn(type(error).__name__, refused[0]["reason"])
+
+
+class NightlyShadowGithubReadTests(NightlyInputsCase):
+    """F-742-3: the ``.github`` commit leaves the key only when the consumer's
+    tracked files were searched and none can name that repository."""
+
+    def suite(self, files: dict[str, str]) -> bool:
+        """Whether the commit is still in the shadow's inputs for ``files``."""
+
+        for path, text in files.items():
+            target = self.workspace / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        _git(self.workspace, "add", "-f", *files)
+        _git(self.workspace, "commit", "-q", "-m", "suite")
+        self.revision = _git(self.workspace, "rev-parse", "HEAD")
+        self.tree = _git(self.workspace, "rev-parse", "HEAD^{tree}")
+        shadow = self.shadow()
+        kept = REGISTRY_INPUT in shadow["drift_inputs"]["inputs"]
+        self.assertEqual(not kept, shadow["would_reuse"], shadow)
+        _git(self.workspace, "rm", "-q", "-r", *files)
+        _git(self.workspace, "commit", "-q", "-m", "undo")
+        return kept
+
+    def test_a_script_the_makefile_runs_keeps_the_commit(self) -> None:
+        clone = "git clone https://github.com/Quantum-L9/.github law\n"
+        files = {"Makefile": "test:\n\tsh scripts/law.sh\n", "scripts/law.sh": clone}
+        self.assertTrue(self.suite(files))
+
+    def test_every_spelling_keeps_the_commit(self) -> None:
+        for text in (
+            "git clone https://github.com/quantum-l9/.github",
+            "git clone https://github.com/$(ORG)/.github.git",
+            "git clone https://github.com/$ORG/.github",
+            "gh api repos/${owner}/.github/contents/semantics",
+            'api(f"repos/{owner}/.github")',
+            'api("repos/" + owner + "/.github/contents/x")',
+            'api("repos/%s/.github" % owner)',
+            "curl https://api.github.com/repos/Quantum-L9%2F.github",
+            'REPO = ".github"',
+            "REPO=.github",
+            "repository: .github",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(self.suite({"scripts/law.sh": text + "\n"}))
+
+    def test_a_file_that_cannot_reach_it_does_not_keep_the_commit(self) -> None:
+        named = "# Managed by Quantum-L9/.github\n"
+        for path, text in (
+            ("scripts/a.sh", 'cat "$ROOT/.github/workflows/ci.yml"\n'),
+            ("scripts/a.py", 'ROOT / ".github" / "workflows"\n'),
+            ("scripts/b.py", 'URL = "https://api.github.com/repos/x/y"\n'),
+            ("docs/law.md", named),
+            (".github/CODEOWNERS", named),
+            (".github/dependabot.yml", named),
+            (".github/workflows/governance.yml", named),
+        ):
+            with self.subTest(path=path, text=text):
+                self.assertFalse(self.suite({path: text}))
+
+    def test_what_cannot_be_searched_keeps_the_commit(self) -> None:
+        may_read = reuse._suite_may_read
+        self.assertFalse(may_read(self.workspace, "Quantum-L9/.github"))
+        self.assertTrue(may_read(self.tmp / "absent", "Quantum-L9/.github"))
+        (self.workspace / "note.txt").write_text("the .github directory\n", "utf-8")
+        _git(self.workspace, "add", "note.txt")
+        _git(self.workspace, "commit", "-q", "-m", "note")
+        self.assertFalse(may_read(self.workspace, "Quantum-L9/.github"))
+        with mock.patch.object(reuse, "SUITE_SEARCH_MAX_BYTES", 1):
+            self.assertTrue(may_read(self.workspace, "Quantum-L9/.github"))
+        # A submodule's files are not in this tree.
+        link = f"160000,{'a' * 40},vendor/law"
+        _git(self.workspace, "update-index", "--add", "--cacheinfo", link)
+        _git(self.workspace, "commit", "-q", "-m", "submodule")
+        self.assertTrue(may_read(self.workspace, "Quantum-L9/.github"))
 
 
 class UnreadableMemberTests(unittest.TestCase):
