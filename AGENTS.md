@@ -3172,6 +3172,19 @@ Tests: `tests/tools/test_receipt_reuse.py` (`PushTests`),
 `tests/workflows/test_org_ci_receipt_reuse.py`,
 `tests/workflows/test_promotion_canary.py`.
 
+> **2026-12-22 amendment (additive).** In practice no push reuses its merged
+> pull request's run; every push verifies again. Two checks each refuse it:
+>
+> 1. `source_runs` needs the source run's `pull_requests` to name the pull
+>    request, and GitHub empties that list once the pull request is merged. The
+>    log says `no successful earlier run of this pull request`.
+> 2. `check_pass` needs the receipt's verdict to be `pass`. Since §85 a pull
+>    request runs no test phase, so its receipt reads `incomplete`.
+>
+> Both fail closed and stay as they are. Making push reuse work is an activation
+> decision for the founder, not a repair. Evidence:
+> `docs/campaigns/ci-selective-reuse-01/lanes/P2-LD-SCENARIOS.md`.
+
 ## 79. RECEIPT-REUSE base proof: record whether the scope base passed (2026-12-17) — record only
 
 Operator ruling (2026-12-17, reuse steps 1–4 plan, step 3 "Record only
@@ -3413,3 +3426,27 @@ Tests: `tests/bindings/test_census.py`, `tests/bindings/test_report.py`,
 `tests/bindings/test_core_self_tag.py`, `tests/bindings/test_direct_delivery.py`
 (`PullOnlyTests`), `tests/bindings/test_core_ref.py`,
 `tests/workflows/test_release_plane.py`.
+
+## 87. Core's check is to be required again on every repository; decided 2026-12-22, not live — amends §85 — CI-SELECTIVE-REUSE-01 P2 L-K
+
+Founder decision, 2026-12-22: Core's check, as it runs today (scanners, CodeQL
+on changed lines, `make setup`, `make validate`, `make check`; no test phase),
+is to be required again on every repository. This reverses decision FO-11
+("will not restore it"). It is a decision, not the live state.
+
+- **Correction to §85.** §85 says the check "stays the one required check". That
+  stopped being true on the live organization ruleset (21895545) later the same
+  day, 2026-12-21, when the operator removed the required workflow and the check.
+- **Record.** `Quantum-L9/.github` `rulesets/l9-canonical-ci-required.json`
+  carries the approved state once Quantum-L9/.github#441 merges. On 2026-12-22
+  that pull request is open, and the file on `.github` main is the old record:
+  it excludes `.github` and has neither the pull-request rule nor the
+  administrator bypass. Do not apply it before #441 merges; that would drop
+  both from the live ruleset.
+- **Live state.** Until the operator applies the merged record, the ruleset
+  runs the check on no consumer pull request. No agent edits the live ruleset.
+- **Not changed.** TEST-NIGHTLY: no test phase on a pull request, a merge group
+  or a push, and the nightly stays the test authority.
+
+Preflight per repository and the operator's steps:
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`.

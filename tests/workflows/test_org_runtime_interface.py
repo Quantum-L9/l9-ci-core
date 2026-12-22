@@ -54,6 +54,15 @@ class OrgRuntimeInterfaceTests(unittest.TestCase):
         self.assertIn("21895545", joined)
         self.assertIn("orgs/Quantum-L9/rulesets/21895545", joined)
 
+        # The rule was removed on 2026-12-21; the claim records that state
+        # until the operator applies the 2026-12-22 decision (AGENTS.md §87).
+        self.assertNotIn("currently requires", enforcement["statement"])
+        self.assertIn(
+            "since 2026-12-21 it does not require this workflow",
+            enforcement["statement"],
+        )
+        self.assertIn("no workflows rule", joined)
+
         remote = self.claims["remote-end-to-end-run"]
         self.assertEqual("VALIDATED", remote["status"])
         remote_joined = " ".join(str(item) for item in remote["evidence"])
