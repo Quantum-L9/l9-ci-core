@@ -92,6 +92,52 @@ class RenderTests(unittest.TestCase):
         self.manifest.write_text("REPO_TEST_MODULES := a\n", encoding="utf-8")
         self.assertEqual(2, self.run_tool()[0])
 
+    def assert_refused_unchanged(self, damaged: str, line: str) -> None:
+        self.manifest.write_text(damaged, encoding="utf-8")
+        for arguments in ((), ("--check",)):
+            with self.subTest(arguments=arguments):
+                code, message = self.run_tool(*arguments)
+                self.assertEqual(2, code, message)
+                self.assertIn(line, message)
+                self.assertEqual(damaged, self.manifest.read_text(encoding="utf-8"))
+
+    def repo_lane_of_three(self) -> str:
+        for name in ("c", "d"):
+            self.add(f"tests/x/test_{name}.py")
+        lanes = {
+            tool.REPO: [f"tests/x/test_{name}.py" for name in ("a", "c", "d")],
+            tool.UNIT: ["tests/x/test_b.py"],
+        }
+        return tool.render(lanes)
+
+    def test_conflict_markers_are_refused_and_the_file_is_left(self) -> None:
+        line = "\ttests/x/test_c.py \\\n"
+        text = self.repo_lane_of_three()
+        self.assertIn(line, text)
+        for marker in ("<<<<<<< HEAD", "=======", ">>>>>>> theirs"):
+            with self.subTest(marker=marker):
+                self.assert_refused_unchanged(
+                    text.replace(line, f"{marker}\n{line}"), repr(marker)
+                )
+
+    def test_a_lost_continuation_is_refused_and_the_file_is_left(self) -> None:
+        line = "\ttests/x/test_c.py \\\n"
+        text = self.repo_lane_of_three()
+        self.assert_refused_unchanged(
+            text.replace(line, "\ttests/x/test_c.py\n"), "test_d.py"
+        )
+
+    def test_an_extra_continuation_or_other_text_is_refused(self) -> None:
+        text = self.repo_lane_of_three()
+        for damaged, line in (
+            (text.replace("test_d.py\n\n", "test_d.py \\\n"), "UNIT_TEST_MODULES"),
+            (text.replace("test_c.py", "helper.py"), "helper.py"),
+            (text + "include other.mk\n", "include other.mk"),
+        ):
+            with self.subTest(line=line):
+                self.assertNotEqual(text, damaged)
+                self.assert_refused_unchanged(damaged, line)
+
 
 if __name__ == "__main__":
     unittest.main()
