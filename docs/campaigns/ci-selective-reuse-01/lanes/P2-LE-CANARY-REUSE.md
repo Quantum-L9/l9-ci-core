@@ -43,5 +43,8 @@ so its leg records are its own claim (docs/receipt-reuse.md, founder decision
 - `CanaryReuseShadowTests`: an equal key would reuse; each coordinate alone, an unknown
   coordinate, a leg that did not pass, an old run, another branch, a fork, another pull
   request and a merge group do not; a different ending is a `MISMATCH`.
-- `promotion-canary.yml` was regenerated with `tools/promotion_canary.py render`.
+- `promotion-canary.yml` is the output of `tools/promotion_canary.py`'s `render()`, and
+  `render --check` passes. It keeps main's embedded base legs, because the open pin
+  advance (pull request 735) re-embeds them and two re-embeds conflict. Until the next
+  render the base legs record no runner image, so the shadow never matches them.
 - Full suite NOT RUN (gate): it is CI's.
