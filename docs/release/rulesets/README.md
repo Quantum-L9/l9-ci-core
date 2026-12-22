@@ -15,13 +15,11 @@ they are the job names of the checks that ran green on `main` at
 
 | Context | Workflow |
 |---|---|
-| `Lint and Type Check` | `self-ci.yml` (toolchain conformance, ruff, mypy) |
 | `Unit tests` | `self-ci.yml` (full `unittest` suite, pinned Python and requirements) |
-| `Repository contract` | `self-ci.yml` (`make setup` → `validate` → `check` → `test` at the event revision) |
+| `Repository contract` | `self-ci.yml` (`make setup` → `test`, the self-pin ancestry check and the SDK mirror check, at the event revision) |
 | `Governance validate` | `governance-ci.yml` |
 | `sdk-contract` | `sdk-contract-check.yml` |
 | `Analyze (semgrep) / Analyze (semgrep -> SDK)` | `self-analysis.yml` → `analyze-semgrep.yml` |
-| `Security scan / security` | `self-security.yml` → `security.yml` |
 
 ### 2026-11-17 revision (AGENTS.md §29)
 
@@ -119,3 +117,13 @@ The ruleset bypasses nothing for repository admins by default; the single
   pull request on top of the current base, so a strict "up to date" policy
   would only add a second run per pull request. Freshness is attested
   through the active `merge_queue` rule (`production.admission_freshness`).
+
+### 2026-12-22 revision (lane P2-LA)
+
+The payload no longer requires `Lint and Type Check` or
+`Security scan / security`. Both repeated, on the same head, what the
+organization's check already runs on Core: `make check` (toolchain, ruff, mypy)
+in `analyze`, and gitleaks and pip-audit in `scanners`. The job
+`Lint and Type Check` is gone; `self-security.yml` keeps Bandit, which is
+advisory. `Repository contract` no longer runs `make validate` and
+`make check`, and stays the only pull-request run of Repo.mk's test list.

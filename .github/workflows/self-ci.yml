@@ -14,57 +14,12 @@ concurrency:
   group: core-phase-1-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  lint:
-    name: Lint and Type Check
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout immutable event revision
-        env:
-          REPOSITORY: ${{ github.repository }}
-          REVISION: ${{ github.sha }}
-          TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "https://github.com/${REPOSITORY}.git"
-          # Basic auth with the token as password is what GitHub's
-          # git-over-HTTPS transport accepts (Bearer is API-only); the header is
-          # scoped to github.com so it is not replayed to another host on a
-          # redirect. Mirrors actions/checkout.
-          auth_header="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
-          git -c protocol.version=2 \
-              -c "http.https://github.com/.extraheader=${auth_header}" \
-              fetch --depth=1 origin "${REVISION}"
-          git checkout --detach FETCH_HEAD
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install lint tools
-        run: |
-          set -euo pipefail
-          python -m pip install --require-hashes --only-binary :all: -r requirements-pip-locked.txt
-          pip install --require-hashes --only-binary :all: -r requirements-ci-locked.txt
-          pip install --only-binary :all: -r requirements-repo-runtime.txt
-      # Resolve through the interpreter, not PATH, and assert what it resolved
-      # before any gate runs — the same resolution `Repo.mk`'s `repo-check`
-      # leaf applies to `make check`. Installing the pins is not the same as
-      # executing them: a tool earlier on PATH decides which code runs, and a
-      # nearby ruff minor passes cleanly while checking a different file set.
-      - name: toolchain conformance
-        run: python tools/check_toolchain_versions.py
-      # Operator decision M13 PIN-1: .l9/sdk-compatibility.yaml default.revision
-      # is the one hand-written SDK revision; every mirror is rendered from it.
-      # A hand-edited mirror fails here, naming its path:line.
-      - name: SDK revision mirrors render the manifest
-        run: python tools/render_sdk_pins.py --check
-      - name: ruff check
-        run: python -m ruff check . --output-format=github
-      - name: ruff format --check
-        run: python -m ruff format --check .
-      - name: mypy
-        run: python -m mypy --show-error-codes --pretty
+  # Ruff, ruff format, mypy and the toolchain check are `make check`, and the
+  # contract validation is `make validate`. The organization's check of Core
+  # (org-ci.yml `analyze`) runs both on this same revision, so no job here
+  # repeats them (lane P2-LA). It runs no test phase on a pull request
+  # (docs/test-phase-nightly.md): the two test jobs below are the only
+  # pull-request runs of Core's tests.
   validate:
     name: Unit tests
     runs-on: ubuntu-latest
@@ -93,9 +48,9 @@ jobs:
         with:
           python-version: "3.12"
       # The listed modules import PyYAML and jsonschema, so this job installs
-      # the same requirement files as the lint job and never the runner image's
-      # ambient packages. The real ruff/mypy witness stays on Repository
-      # contract through `make test`.
+      # Core's locked requirement files and never the runner image's ambient
+      # packages. The real ruff/mypy witness stays on Repository contract
+      # through `make test`.
       - name: Install test dependencies
         run: |
           set -euo pipefail
@@ -265,10 +220,10 @@ jobs:
           path: coverage-reports/coverage-unit-tests.xml
           if-no-files-found: error
           retention-days: 3
-  # Core's own repository contract (.l9/repo-workflow.json, make-v1), executed
-  # at the event revision through the Repo.mk repo-* leaves. Organization CI
-  # only reaches Core's contract through its pinned repository verification,
-  # so without this job a PR could break `make validate` and still merge green.
+  # The test phase of Core's own repository contract (.l9/repo-workflow.json,
+  # make-v1) at the event revision, through the Repo.mk repo-test leaf, with the
+  # two checks no other job runs. `make validate` and `make check` are the
+  # organization's check of Core's to run, once (lane P2-LA).
   repository-contract:
     name: Repository contract
     runs-on: ubuntu-latest
@@ -317,10 +272,11 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --require-hashes --only-binary :all: -r requirements-coverage.txt
-      - name: make validate
-        run: make validate
-      - name: make check
-        run: make check
+      # Operator decision M13 PIN-1: .l9/sdk-compatibility.yaml default.revision
+      # is the one hand-written SDK revision; every mirror is rendered from it.
+      # A hand-edited mirror fails here, naming its path:line.
+      - name: SDK revision mirrors render the manifest
+        run: python tools/render_sdk_pins.py --check
       # The same `make test` run, measured: Repo.mk's REPO_TEST_RUNNER is the only
       # thing that changes, so the phase still runs Core's own leaf.
       - name: make test

@@ -1,10 +1,15 @@
-# Self-only dogfood caller for the v1 security kernel (gitleaks + pip-audit).
-# Read-only; does not publish checks or code-scanning results.
+# Core's own Bandit scan. Advisory: it reports and never fails.
+#
+# gitleaks and pip-audit are not here: org-ci.yml's `scanners` job runs both on
+# Core's own pull requests and merge groups, so this workflow repeated them on
+# the same head (lane P2-LA). Their full-history and full-lock runs are the
+# nightly findings sink's (docs/security-checks.md).
+#
+# The Bandit step is security.yml's own, byte for byte apart from its input
+# (tests/workflows/test_compatibility_inputs.py).
 name: Core self security
 on:
   pull_request:
-  # Core main uses a merge queue (docs/release/rulesets/README.md, 2026-11-20
-  # revision): every required check must also report on the merge group.
   merge_group:
   push:
     branches:
@@ -16,12 +21,41 @@ concurrency:
   group: core-self-security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  security:
-    name: Security scan
-    uses: ./.github/workflows/security.yml
-    permissions:
-      contents: read
-    with:
-      python-version: "3.12"
-      source-dir: "."
-      run-npm-audit: false
+  bandit:
+    name: Bandit (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Python static security scan (bandit)
+        id: bandit
+        env:
+          SOURCE_DIR: "."
+        run: |
+          set -euo pipefail
+          pip install --only-binary :all: "bandit==1.8.6"
+          status=0
+          bandit -r "$SOURCE_DIR" -ll -f screen \
+            --exclude ./venv,./.venv,./tests,./build,./dist \
+            || status=$?
+          case "${status}" in
+            0)
+              outcome="executed_no_findings"
+              echo "::notice::Bandit (advisory) completed with no findings at medium severity or above"
+              ;;
+            1)
+              outcome="executed_findings"
+              echo "::warning::Bandit (advisory) reported findings; an advisory scan does not fail this job"
+              ;;
+            *)
+              outcome="not_executed"
+              echo "::warning::Bandit (advisory) did not complete (exit ${status}); no Bandit result exists for this revision"
+              ;;
+          esac
+          echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"

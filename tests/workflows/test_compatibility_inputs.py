@@ -1,9 +1,9 @@
 """Contract tests for the retained ``security.yml`` reusable workflow inputs.
 
 The v1 ``pr-pipeline.yml`` shim that once called this workflow was retired on
-2026-10-22 (``AGENTS.md`` §15). ``security.yml`` stays because Core's own
-``self-security.yml`` dogfoods it; its inputs keep the explicit, fail-closed
-semantics below.
+2026-10-22 (``AGENTS.md`` §15). ``security.yml`` stays for its consumer callers;
+its inputs keep the explicit, fail-closed semantics below. Core's own
+``self-security.yml`` runs its Bandit step alone.
 """
 
 from __future__ import annotations
@@ -80,6 +80,19 @@ class CompatibilityInputTests(unittest.TestCase):
             "${{ inputs.working-directory }}",
             security_job["defaults"]["run"]["working-directory"],
         )
+
+    def test_self_security_runs_only_this_workflows_bandit_step(self) -> None:
+        def bandit(path: Path, job: str) -> dict[str, Any]:
+            return next(s for s in _job(path, job)["steps"] if s.get("id") == "bandit")
+
+        own = WORKFLOWS / "self-security.yml"
+        self.assertEqual({"bandit"}, set(_document(own)["jobs"]))
+        self.assertEqual(
+            bandit(SECURITY, "security")["run"], bandit(own, "bandit")["run"]
+        )
+        text = "\n".join(str(s.get("run", "")) for s in _job(own, "bandit")["steps"])
+        self.assertNotIn("gitleaks", text)
+        self.assertNotIn("pip-audit", text)
 
     def test_security_workflow_does_not_add_sdk_semantics(self) -> None:
         combined = SECURITY.read_text(encoding="utf-8")

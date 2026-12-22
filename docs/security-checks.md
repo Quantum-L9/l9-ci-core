@@ -31,8 +31,10 @@ only mention is ADR 0002's context), so nothing in Core changes for it.
 `analyze` no longer `needs` a security job and has no "Enforce security scan"
 step; its verdict cannot depend on a security tool. Each check is a step job
 with `contents: read` only, no secrets, and the same event and ref gate as
-`analyze`. `security.yml` stays as the v1 compatibility kernel for its own
-callers (`self-security.yml`); `org-ci.yml` no longer calls it.
+`analyze`. `security.yml` stays as the v1 compatibility kernel for its consumer callers;
+`org-ci.yml` does not call it, and neither does Core's own `self-security.yml`,
+which runs its Bandit step alone (lane P2-LA,
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LA-SELF-DUPLICATION.md`).
 
 ### Rules
 
