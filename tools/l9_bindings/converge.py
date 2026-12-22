@@ -2337,6 +2337,33 @@ def _close_superseded(
         page += 1
 
 
+def _pull_only(binding: Binding, consumer: str) -> bool:
+    """Whether ``binding`` must reach its consumer as a pull request.
+
+    Two kinds never take the direct path, whatever the delivery policy says:
+
+    * a core-self binding: Core's own pins define what the fleet runs, and the
+      promotion canary qualifies them on a pull request (AGENTS.md §84);
+    * a core-ref binding on one of Core's own engine callers (the factory's
+      binding, release and settings schedules, ``core_ref.engine_caller``).
+      A direct commit carries ``[skip ci]``, and GitHub runs no ``push``
+      workflow for such a commit, so the scheduler's rerun-on-its-own-pin
+      trigger would never fire and the new engine would wait a day. Those
+      files arrive as pull requests today anyway (the factory's main is
+      protected), so this adds no CI run.
+
+    A release plane that cannot be read is answered "pull": the safe path.
+    """
+    if binding.klass == model.CORE_SELF:
+        return True
+    if binding.klass != model.CORE_REF or binding.file is None:
+        return False
+    try:
+        return core_ref.engine_caller(consumer, binding)
+    except core_ref.CoreRefError:
+        return True
+
+
 def converge(
     bindings: Bindings,
     workspace: pathlib.Path,
@@ -2434,10 +2461,7 @@ def converge(
             armed_here
             and delivery is not None
             and delivery.get(verdict.binding.klass) == DIRECT
-            # Core's own pins define what the fleet runs; they are qualified
-            # by the promotion canary on a pull request, never committed
-            # directly, whatever the delivery policy says (AGENTS.md §84).
-            and verdict.binding.klass != model.CORE_SELF
+            and not _pull_only(verdict.binding, bindings.consumer)
         )
         if not direct and not verdict.binding.policy.auto_pr:
             continue
