@@ -22,9 +22,9 @@ would amend AGENTS.md §85 (TEST-NIGHTLY), which runs no test phase on a pull re
   2 to 30 s in 25 of the 26 repositories timed and 213 s in Website-Bot.
 - **Receipts, reuse, the change class and the expense judge** keep working per job. No new
   framework.
-- **Names.** The organization ruleset requires the `org-ci.yml` workflow and the check name
-  the check named by `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`. During the change `Analyze` stays as a last job that only reads
-  the others' results. Requiring the new names is a ruleset change, so it is the Founder's.
+- **Names.** The organization ruleset requires the `org-ci.yml` workflow and the
+  check named by `.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`. During
+  the change `Analyze` stays as a last job that only reads the others' results. Requiring the new names is a ruleset change, so it is the Founder's.
 
 ## Where the time goes
 
