@@ -38,6 +38,20 @@ bindings:
       - file: .github/workflows/nightly-sink.yml
         key: L9_HARNESS_PIN
         job: shadow
+  - id: shadow-sdk
+    description: >-
+      l9-ci release the shadow projects Analyze receipts with. provision-sdk
+      refuses a revision .l9/sdk-compatibility.yaml does not admit, and
+      tests/workflows/test_nightly_full_suite.py fails on one, so a release
+      Core has not admitted stays a red proposal.
+    producer: Quantum-L9/l9-ci-sdk
+    channel: v2
+    class: workflow-env
+    form: commit
+    env:
+      - file: .github/workflows/nightly-full-suite.yml
+        key: L9_SHADOW_SDK_REVISION
+        job: shadow
   - id: resolver-feedback
     description: >-
       The l9-ci-debt-resolver feedback workflow core-nightly-feedback.yml calls

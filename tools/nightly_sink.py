@@ -2873,19 +2873,29 @@ def actionlint_steps(org_ci: str) -> str:
 #: the rendered copy in nightly-sink.yml), so no second copy can go stale.
 FULL_SUITE = Path(".github/workflows/nightly-full-suite.yml")
 SHADOW_PIN_KEYS = ("L9_ASSURANCE_RELEASE", "L9_HARNESS_PIN")
+#: The SDK the shadow projects receipts with. The sink's own shadow job reads
+#: observations its legs already projected, so it carries no copy.
+SHADOW_SDK_KEY = "L9_SHADOW_SDK_REVISION"
 _JOB_START = re.compile(r"^ {2}(?P<name>[A-Za-z_][\w-]*):\s*$")
 _SHADOW_PIN = re.compile(
-    r"^ {6}(?P<key>L9_ASSURANCE_RELEASE|L9_HARNESS_PIN): (?P<sha>[0-9a-f]{40})\s*$"
+    r"^ {6}(?P<key>L9_ASSURANCE_RELEASE|L9_HARNESS_PIN|L9_SHADOW_SDK_REVISION): "
+    r"(?P<sha>[0-9a-f]{40})\s*$"
 )
 
 
 def shadow_pins(text: str) -> tuple[str, str]:
-    """(assurance, harness) from the ``shadow`` job env of nightly-full-suite.yml.
+    """(assurance, harness) from the ``shadow`` job env of nightly-full-suite.yml."""
+    assurance, harness = _shadow_job_pins(text, SHADOW_PIN_KEYS)
+    return assurance, harness
+
+
+def _shadow_job_pins(text: str, keys: Sequence[str]) -> list[str]:
+    """Each of ``keys`` from the ``shadow`` job env, in order.
 
     Each key must be set exactly once in that job, to a full 40-hex SHA;
     anything else is a SinkError, never a default.
     """
-    found: dict[str, list[str]] = {key: [] for key in SHADOW_PIN_KEYS}
+    found: dict[str, list[str]] = {key: [] for key in keys}
     job: str | None = None
     for line in text.splitlines():
         start = _JOB_START.match(line)
@@ -2895,7 +2905,7 @@ def shadow_pins(text: str) -> tuple[str, str]:
         if line and not line.startswith(" "):
             job = None
         pin = _SHADOW_PIN.match(line) if job == "shadow" else None
-        if pin is not None:
+        if pin is not None and pin.group("key") in found:
             found[pin.group("key")].append(pin.group("sha"))
     bad = [key for key, values in found.items() if len(values) != 1]
     if bad:
@@ -2903,15 +2913,23 @@ def shadow_pins(text: str) -> tuple[str, str]:
             f"{FULL_SUITE} job shadow must set each of {', '.join(bad)} exactly "
             "once to a full 40-hex SHA"
         )
-    return found["L9_ASSURANCE_RELEASE"][0], found["L9_HARNESS_PIN"][0]
+    return [found[key][0] for key in keys]
+
+
+def _full_suite(root: Path) -> str:
+    try:
+        return (root / FULL_SUITE).read_text(encoding="utf-8")
+    except OSError as error:
+        raise SinkError(f"{FULL_SUITE} is not readable: {error}") from error
 
 
 def read_shadow_pins(root: Path = ROOT) -> tuple[str, str]:
-    try:
-        text = (root / FULL_SUITE).read_text(encoding="utf-8")
-    except OSError as error:
-        raise SinkError(f"{FULL_SUITE} is not readable: {error}") from error
-    return shadow_pins(text)
+    return shadow_pins(_full_suite(root))
+
+
+def read_shadow_sdk(root: Path = ROOT) -> str:
+    """The SDK revision the shadow projects receipts with."""
+    return _shadow_job_pins(_full_suite(root), (SHADOW_SDK_KEY,))[0]
 
 
 SHADOW = """

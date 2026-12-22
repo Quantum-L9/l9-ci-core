@@ -98,5 +98,27 @@ class SdkAdmit8d866bcTests(unittest.TestCase):
             self.assertIn(fact, comment)
 
 
+class SdkAdmit471942eTests(unittest.TestCase):
+    """CI-SELECTIVE-REUSE-01 P2 L-J: l9-ci 2.5.0 listed, not the default, with
+    2.4.0's fields: its requirements.txt is byte-identical."""
+
+    RELEASE = "471942ee0d8bb9b6119efda833d0e52c12e5a186"
+
+    def test_it_is_listed_once_with_the_defaults_fields(self) -> None:
+        text = MANIFEST.read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+        self.assertNotEqual(self.RELEASE, data["default"]["revision"])
+        by_revision = {e["revision"]: dict(e) for e in data["supported"]}
+        self.assertEqual(len(data["supported"]), len(by_revision))
+        release, default = by_revision[self.RELEASE], by_revision[DEFAULT_SHA]
+        release.pop("revision")
+        default.pop("revision")
+        self.assertEqual(default, release)
+        head, _, _ = text.partition(f"revision: {self.RELEASE}")
+        comment = head[head.rfind("  # 471942ee") :]
+        for fact in ("v2.5.0", "9f172397", "evaluated_rules", "--help"):
+            self.assertIn(fact, comment)
+
+
 if __name__ == "__main__":
     unittest.main()

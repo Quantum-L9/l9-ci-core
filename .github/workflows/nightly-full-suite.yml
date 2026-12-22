@@ -444,7 +444,7 @@ jobs:
 
   # CICV-A2 full-suite join (docs/nightly-full-suite.md § Shadow join): each
   # leg's Analyze receipt, this run's own artifact, is projected by the
-  # admitted SDK (l9-ci 2.2.0) into one `l9.tests` observation, evaluated by the
+  # admitted SDK (the pinned l9-ci) into one `l9.tests` observation, evaluated by the
   # released Assurance and Harness (the nightly sink's pins,
   # tools/nightly_sink.py), and Assurance's L9.CI.TESTS result is compared with
   # the receipt's verdict, the authoritative leg verdict (CICV-M4). The legs
@@ -460,9 +460,14 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      # The findings half of each revision's evidence is another run's artifact.
+      actions: read
     env:
       L9_ASSURANCE_RELEASE: 58d78b658f348e5d4b0850e499a822efdd87da62
       L9_HARNESS_PIN: 2849072d14ab772d9cdf7f02a2360d537994f6ed
+      # The SDK that projects the receipts. The binding engine moves it
+      # (.l9/bindings.yaml `shadow-sdk`); .l9/sdk-compatibility.yaml must admit it.
+      L9_SHADOW_SDK_REVISION: 02f6c832fa99ea652bdf7292f24a3f946a339405
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
@@ -508,16 +513,14 @@ jobs:
           echo "bin=${bin}" >> "${GITHUB_OUTPUT}"
           echo "- Shadow tools: l9-assurance \`${L9_ASSURANCE_RELEASE}\`, l9-harness \`${L9_HARNESS_PIN}\`" >> "${GITHUB_STEP_SUMMARY}"
       - id: sdk
-        name: Provision the admitted SDK (l9-ci 2.2.0)
+        name: Provision the admitted SDK
         # This run's own Core revision, as the suite's verification action: the
         # compatibility manifest that admits the revision ships with it.
         uses: ./.github/actions/provision-sdk
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
-          # The first release with `observation project-tests` (a supported
-          # entry in .l9/sdk-compatibility.yaml; not the default).
-          sdk-revision: 02f6c832fa99ea652bdf7292f24a3f946a339405
+          sdk-revision: ${{ env.L9_SHADOW_SDK_REVISION }}
           # AGENTS.md §27: l9-ci-sdk is private. Read-only org secret; the
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
@@ -553,6 +556,50 @@ jobs:
             --output "${RUNNER_TEMP}/l9-shadow" \
             --sink-result "${SUITE_RESULT}" \
             --summary "${GITHUB_STEP_SUMMARY}"
+      # One decision per revision (founder decision 2026-12-22,
+      # docs/revision-decision.md): this run's test evidence and the night's
+      # findings evidence, judged once against all seven mandatory controls.
+      # Evidence about different revisions is never combined. Advisory: no
+      # verdict fails the job, and no earlier step waits on these.
+      - id: findings
+        name: Find the night's findings run
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="${RUNNER_TEMP}/l9-findings-runs.json"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly-sink.yml/runs?branch=main&event=schedule&status=completed&per_page=10" > "${runs}" \
+            || echo '{}' > "${runs}"
+          python3 -I tools/revision_decision.py findings-run --runs "${runs}" | tee -a "${GITHUB_OUTPUT}"
+      - id: findings_evidence
+        name: Download that run's observations
+        if: ${{ !cancelled() && steps.findings.outputs.run-id != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: l9-assurance-observations-shadow-nightly-*
+          path: ${{ runner.temp }}/l9-findings-observations
+          run-id: ${{ steps.findings.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Decide each revision once, over both evidence sets
+        if: ${{ !cancelled() && steps.findings.outcome == 'success' }}
+        env:
+          BIN: ${{ steps.tools.outputs.bin }}
+          FINDINGS_RUN: ${{ steps.findings.outputs.run-id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/l9-findings-observations"
+          summary="${RUNNER_TEMP}/l9-revision-decision.md"
+          python3 -I tools/revision_decision.py decide \
+            --plan "${RUNNER_TEMP}/l9-shadow-plan.json" \
+            --findings "${RUNNER_TEMP}/l9-findings-observations" \
+            --tests "${RUNNER_TEMP}/l9-shadow/observations" \
+            --findings-run "${FINDINGS_RUN}" \
+            --assurance "${BIN}/l9-assurance" \
+            --harness "${BIN}/l9-harness" \
+            --output "${RUNNER_TEMP}/l9-shadow/revision-decision" \
+            --summary "${summary}"
+          [ ! -s "${summary}" ] || cat -- "${summary}" >> "${GITHUB_STEP_SUMMARY}"
       - name: Upload the shadow evaluation
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
