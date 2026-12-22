@@ -51,7 +51,7 @@ included; the runner's start and the checkout come on top.
 
 | Repository | Changes with Python | Would fail | Why |
 |---|---|---|---|
-| .github | 12 | 12 | no Ruff configuration, so Core's preset: E731, E402, B007, UP017, B905, and no file is formatted |
+| .github | 12 | 12 | no Ruff configuration, so Core's preset: E731, E402, B007, UP017, B905, and a tree formatted to width 88, not the preset's 100 |
 | l9-constellation-ingest | 7 | 7 | files not formatted under its own configuration |
 | l9-dependency-template | 5 | 4 | lint and format, its own configuration |
 | LLM-Router | 1 | 1 | one unformatted file, Core's preset |
@@ -60,8 +60,9 @@ included; the runner's start and the checkout come on top.
 | l9-conformance | 16 | 1 | the change that first configured Ruff left one finding elsewhere |
 | l9-pr-repair | 12 | 1 | a Ruff bump, 0.16.6 to 0.17.6: eight new findings in the tree |
 
-The first six stay red on a next change to those Python files until they are
-cleaned. The last two were one-off. Every other repository read would have passed
+Quantum-L9/.github#446 and Quantum-L9/l9-constellation-ingest#14 clear the first
+two; merge both before activation. The next four stay red on a next change to
+their Python files until they are cleaned. The last two were one-off. Every other repository read would have passed
 each change: Cognitive.Engine.Graphs, Constellation.Gate, Cursor-Governance,
 Enrichment.Inference.Engine, Gate_SDK, IdeaOS, Mack-5.0, l9-assurance,
 l9-ci-core, l9-ci-debt-intelligence, l9-ci-debt-lsp, l9-ci-debt-resolver,
