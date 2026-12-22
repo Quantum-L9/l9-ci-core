@@ -148,7 +148,7 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         (".github/workflows/sdk-contract-check.yml", 49),
         (".l9/architecture.yaml", 45),
         (".github/workflows/central-semgrep.yml", 251),
-        (".github/workflows/nightly-sink.yml", 249),
+        (".github/workflows/nightly-sink.yml", 251),
         (".github/workflows/analyze-semgrep.yml", 244),
         # The compact canary's line (AGENTS.md §62); 4017 before P0 C.2 added
         # the merge_group trigger and the plan's base-SHA input (4025), and

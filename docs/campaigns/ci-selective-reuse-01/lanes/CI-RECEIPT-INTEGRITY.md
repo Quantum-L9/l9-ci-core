@@ -119,6 +119,11 @@ makes authoritative is the test evidence; it does not gate a pull-request
 merge, and nothing here depends on the ruleset. Rulesets are operator-owned;
 this lane changes none.
 
+**2026-12-22: FO-11 is reversed.** The founder decided on 2026-12-22 that Core's
+check is to be required again on every repository. It is not live yet: the
+ruleset, read again that day, is as described above. Record:
+`P2-LK-REQUIRE-CORE-CHECK.md` and `AGENTS.md` §87.
+
 ## Acceptance
 
 - A Core nightly full-suite run after merge shows no leg green while its
