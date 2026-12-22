@@ -42,8 +42,10 @@ seconds between checks. Recorded for a decision; not changed here.
 ## Before a scan may be skipped
 
 1. At least three nights of `agrees` for the scanner, and every `MISMATCH` explained.
-2. bandit installs its own dependencies unpinned (`bandit[sarif]==1.8.6`, no hashes).
-   That is a floating input the key does not hold, so bandit needs a lock first.
+2. bandit installs its own dependencies unpinned (`bandit[sarif]==1.8.6`, no hashes),
+   after pip-audit's into the same Python 3.12, whose patch release also floats. The
+   key holds the text of those steps, not what they resolved to, so bandit needs a
+   lock first.
 3. An AGENTS.md amendment: §81 says a CodeQL or scanner leg never skips.
 4. A kill switch, and the hold on the nightly feedback path released.
 
@@ -52,7 +54,8 @@ seconds between checks. Recorded for a decision; not changed here.
 - `tests/tools/test_nightly_sink.py`: an equal key would reuse; another revision,
   repository, runner image, scanner version, older run, other branch or other workflow
   does not; different findings or a vanished language is a `MISMATCH`; the shadow
-  cannot change the night.
+  cannot change the night. Every step that decides a finding moves its scanner's key,
+  a step nobody placed is an error, and the line and the key claim only what was read.
 - `nightly-sink.yml` was regenerated with `tools/nightly_sink.py render`. The sink job
   gains `actions: read`, to read earlier runs' keys.
 - Full suite NOT RUN (gate): it is CI's.

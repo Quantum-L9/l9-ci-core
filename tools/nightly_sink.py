@@ -2331,14 +2331,14 @@ SINK = """\
           SCAN_SLUG: ${{ matrix.slug }}
         run: |
           set -euo pipefail
-          python3 -I "${RUNNER_TEMP}/nightly-core/tools/sink_reuse.py" record \
-            || echo "sink reuse shadow: not recorded: the tool did not finish"
+          python3 -I "${RUNNER_TEMP}/nightly-core/tools/sink_reuse.py" record \\
+            || echo "sink reuse shadow: the tool did not finish; a key it had written is still kept"
 
       - name: Keep the scan key (shadow)
         if: ${{ !cancelled() && steps.scan_key.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: l9-sink-scan-key-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slug }}
+          name: l9-sink-scan-key-${{ matrix.revision }}-${{ github.run_attempt }}-${{ matrix.slug }}
           path: ${{ runner.temp }}/l9-sink-scan-key/
           if-no-files-found: ignore
           retention-days: 14
