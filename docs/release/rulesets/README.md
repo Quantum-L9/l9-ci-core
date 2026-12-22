@@ -46,9 +46,9 @@ they are the job names of the checks that ran green on `main` at
 The context names in the table stay. `make test` is `repo-test`:
 `python -m unittest --verbose` of the 17 frozen-census modules. A missing
 listed path or a collection of zero fails it. It is not `unittest discover`.
-`Repository contract` still runs `make setup` → `validate` → `check` → `test`
-at the event revision. The portable phases stay `setup`, `validate`, `check`,
-and `test`.
+`Repository contract` runs `make setup` → `test` at the event revision; the
+organization's check runs `validate` and `check` (2026-12-22 revision below). The
+portable phases stay `setup`, `validate`, `check`, and `test`.
 
 The `Unit tests` job keeps that name and runs `python -m unittest` on the
 other 79 modules, with the same fail-closed checks. It does not run
@@ -84,10 +84,27 @@ contexts.
 
 `integration_id` 15368 is GitHub Actions. The organization's required check
 (`.l9/org-runtime-contract.yaml`, `entrypoint.required_check.name`) is not
-repeated here: the organization ruleset already requires it on every default
-branch, this repository included.
+repeated here: requiring it on every default branch, this repository included,
+is the organization ruleset's job.
 
 ## Apply (organization admin; the session proxy refuses ruleset writes)
+
+**Do not apply this payload before the organization ruleset requires Core's
+check again.** Since 2026-12-21 the live organization ruleset (id 21895545)
+requires no check. This payload names no check that runs ruff, mypy,
+`make validate`, gitleaks or pip-audit, because the organization's workflow
+owns them. Applied alone, it would let a pull request merge with any of them
+red. The steps that require the check again are the operator's:
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`
+("Operator steps"; AGENTS.md §87). First confirm that this prints the
+organization's workflow or its required check. `[]` means stop:
+
+```bash
+gh api repos/Quantum-L9/l9-ci-core/rules/branches/main \
+  --jq '[.[].parameters | .workflows[]?.path, .required_status_checks[]?.context]'
+```
+
+Then:
 
 ```bash
 gh api -X POST repos/Quantum-L9/l9-ci-core/rulesets \
@@ -123,7 +140,14 @@ The ruleset bypasses nothing for repository admins by default; the single
 The payload no longer requires `Lint and Type Check` or
 `Security scan / security`. Both repeated, on the same head, what the
 organization's check already runs on Core: `make check` (toolchain, ruff, mypy)
-in `analyze`, and gitleaks and pip-audit in `scanners`. The job
-`Lint and Type Check` is gone; `self-security.yml` keeps Bandit, which is
-advisory. `Repository contract` no longer runs `make validate` and
-`make check`, and stays the only pull-request run of Repo.mk's test list.
+in `analyze`, and gitleaks (on the commits the event adds) and pip-audit in
+`scanners`. The job `Lint and Type Check` is gone. On a pull request or merge
+group `self-security.yml` keeps Bandit, which is advisory. On a push to `main`
+it still runs `security.yml`, whose gitleaks scans the whole Git history and
+fails on a finding: the `scanners` job reads only new commits, and the nightly
+sink reads only the current files. `Repository contract` no longer runs
+`make validate` and `make check`, and stays the only pull-request run of
+Repo.mk's test list.
+
+The organization's check is not required today, so this payload must wait for it
+(§ Apply).

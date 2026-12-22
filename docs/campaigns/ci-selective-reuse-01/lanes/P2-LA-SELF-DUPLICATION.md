@@ -13,7 +13,7 @@ beside the other runs of the same head.
 |---|---|---|
 | Toolchain check, `ruff check`, `ruff format --check`, `mypy` | `analyze`, `make check` | `self-ci.yml` job `Lint and Type Check`, and `make check` in `Repository contract` |
 | `make validate` | `analyze` | `make validate` in `Repository contract` |
-| gitleaks on the event's commits, pip-audit on a changed lock | `scanners` | `self-security.yml` through `security.yml` |
+| On a pull request or merge group: gitleaks on the event's commits, pip-audit on a changed lock | `scanners` | `self-security.yml` through `security.yml` |
 
 `self-toolchain-audit.yml` now starts on a pull request only when the change
 touches a file its own scope step watches. Before, it started on every pull
@@ -34,6 +34,17 @@ render the manifest (moved here from the removed lint job).
 
 Bandit stays in `self-security.yml`. It is advisory.
 
+**The gitleaks scan of the whole Git history stays, on a push to `main`.**
+`scanners` reads only the commits an event adds. The nightly sink reads only the
+current files and reports without failing. Neither finds a secret that was
+committed and later deleted, which is why the coverage matrix rated removing
+`security.yml` "NOT-EQUIVALENT: keep"
+(`docs/campaigns/ci-fr01/CI-M2-COVERAGE-MATRIX.md` §5.A, item 1). So
+`self-security.yml` still calls `security.yml` on every push to `main`: the
+history scan runs there and fails on a finding. What a pull request and a merge
+group lose is only the repeat of it. pip-audit repeats `scanners` there only when
+the push changes a dependency manifest or lock.
+
 ## Effect on merge protection
 
 None today: no live ruleset requires any of the removed names (rules of `main`
@@ -41,6 +52,8 @@ read 2026-12-22). The unapplied payload
 `docs/release/rulesets/core-main-protection.json` no longer lists them.
 Until the operator applies the L-K record, ruff, mypy and `make validate` run
 on every Core pull request but block no merge, exactly as before this change.
+The payload must not be applied before that: alone, it requires none of them
+(`docs/release/rulesets/README.md` § Apply).
 
 ## Left for the next change
 
