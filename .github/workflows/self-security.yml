@@ -1,12 +1,16 @@
-# Core's own Bandit scan. Advisory: it reports and never fails.
+# Core's own Bandit scan (advisory: it reports and never fails) and, on every
+# push to main, gitleaks over the whole Git history (it fails on a finding).
 #
-# gitleaks and pip-audit are not here: org-ci.yml's `scanners` job runs both on
-# Core's own pull requests and merge groups, so this workflow repeated them on
-# the same head (lane P2-LA). Their full-history and full-lock runs are the
-# nightly findings sink's (docs/security-checks.md).
-#
-# The Bandit step is security.yml's own, byte for byte apart from its input
+# A pull request and a merge group get no gitleaks or pip-audit here: org-ci.yml's
+# `scanners` job judges the commits they add, so this workflow repeated them on
+# the same head (lane P2-LA). That job reads only an event's own commits, and the
+# nightly findings sink reads only the current files and never fails, so the
+# `history` job below is the one automatic scan of the history. It is
+# security.yml unchanged, so its Bandit is the push's Bandit. A newer push may
+# cancel it: that push scans the same history and more
 # (tests/workflows/test_compatibility_inputs.py).
+#
+# The Bandit step below is security.yml's own, byte for byte apart from its input.
 name: Core self security
 on:
   pull_request:
@@ -21,8 +25,20 @@ concurrency:
   group: core-self-security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  history:
+    name: Whole-history secret scan
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+    with:
+      python-version: "3.12"
+      source-dir: "."
+      run-npm-audit: false
+      gitleaks-scope: history
   bandit:
     name: Bandit (advisory)
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

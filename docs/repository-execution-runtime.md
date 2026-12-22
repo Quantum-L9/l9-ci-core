@@ -241,7 +241,7 @@ are different problems, and only resolution decides what runs. Routing through
 the interpreter settles it: the interpreter, not `PATH`, selects the code.
 
 Two residues remain, and `tools/check_toolchain_versions.py` — the first
-recipe line of `repo-check`, and the first step of the CI lint job — closes
+recipe line of `repo-check`, which the organization's check of Core runs — closes
 both. The interpreter itself may have been provisioned from something other
 than the pin files, so the check compares `importlib.metadata.version()` for
 ruff and mypy against `.github/actions/install-consumer-ci/toolchain-lock.json`.
