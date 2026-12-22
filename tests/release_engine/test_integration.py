@@ -67,18 +67,23 @@ class ReleaseCase(unittest.TestCase):
         text = self.engine("plan")
         return json.loads(text[text.index("{") :])
 
-    def build(self) -> pathlib.Path:
+    def build(self, phases: str = "run") -> pathlib.Path:
+        """One build. These fixtures have no Makefile, so ``run`` stands in
+        for passing phases; the phases themselves run for real in
+        ``test_build_phases.py`` and ``test_release_test_receipt.py``."""
+
         self.rounds += 1
         dist = self.base / f"dist-{self.rounds}"
-        self.engine(
-            "build",
-            "--out",
-            str(dist),
-            "--scratch",
-            str(self.base / f"scratch-{self.rounds}"),
-            "--phases",
-            "verified-upstream",
-        )
+        with mock.patch("l9_release.build.run_phases"):
+            self.engine(
+                "build",
+                "--out",
+                str(dist),
+                "--scratch",
+                str(self.base / f"scratch-{self.rounds}"),
+                "--phases",
+                phases,
+            )
         return dist
 
     def release(self) -> pathlib.Path:
@@ -593,7 +598,7 @@ class RootLayoutUnchangedTests(ReleaseCase):
         self.addCleanup(patcher.stop)
         python_project(self.fixture, "1.0.0")
         head = self.fixture.commit("release 1.0.0")
-        dist = self.build()
+        dist = self.build("verified-upstream")
         self.assertEqual(ROOT_LAYOUT_SUMS_AT_MAIN, (dist / "SHA256SUMS").read_text())
         record = json.loads((dist / "build-record.json").read_text())
         self.assertEqual(
