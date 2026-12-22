@@ -89,7 +89,7 @@ import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 KEY_SCHEMA = "l9.core-reuse-key/v1"
 KEY_FILE = "l9-core-reuse-key.json"
@@ -432,7 +432,13 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _member(archive: zipfile.ZipFile, name: str) -> bytes:
+class Archive(Protocol):
+    """Where a receipt's files are read from: ``KeyError`` when one is absent."""
+
+    def read(self, name: str) -> bytes: ...
+
+
+def _member(archive: Archive, name: str) -> bytes:
     try:
         return archive.read(name)
     except KeyError:
@@ -488,7 +494,7 @@ def check_receipt(
 def check_pass(
     receipt: Mapping[str, Any],
     expected: Mapping[str, Any],
-    archive: zipfile.ZipFile,
+    archive: Archive,
     validate: Validator,
 ) -> None:
     """Raise unless ``receipt`` is valid, names ``expected`` and records a full
@@ -516,7 +522,7 @@ def _require_fields(
             )
 
 
-def _check_raw_report(raw: Any, archive: zipfile.ZipFile) -> None:
+def _check_raw_report(raw: Any, archive: Archive) -> None:
     """Every raw report file the receipt names matches its recorded sha256."""
 
     for entry in raw.values() if isinstance(raw, dict) else ():
@@ -886,7 +892,7 @@ def scope_base_revision(
     return base, ""
 
 
-def _scope_rule(archive: zipfile.ZipFile, receipt: Mapping[str, Any]) -> str:
+def _scope_rule(archive: Archive, receipt: Mapping[str, Any]) -> str:
     """``scoped`` when the proving run tested a selection, else ``full``."""
 
     raw = receipt.get("raw_report")
@@ -1241,6 +1247,49 @@ def _nightly_key_fields(env: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
+class _ReceiptDirectory:
+    """This job's own receipt directory, read as a source's artifact is read."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def read(self, name: str) -> bytes:
+        try:
+            return (self.path / name).read_bytes()
+        except FileNotFoundError:
+            raise KeyError(name) from None
+
+
+def _full_run_refusal(env: Mapping[str, str], key: Mapping[str, Any]) -> str | None:
+    """Why this leg's own receipt is not the pass a source needs, or None.
+
+    The bar is a source's (:func:`check_pass`, a whole test phase), read from the
+    receipt the step wrote just before: a leg whose make phases passed while
+    selected tests went missing is not a pass."""
+
+    status = env.get("RECEIPT_VERIFY_STATUS", "").strip() or "unavailable"
+    if status != "pass":
+        return f"verification ended {status}"
+    temp = _runner_temp(env)
+    if temp is None:
+        return "RUNNER_TEMP is not set"
+    archive = _ReceiptDirectory(temp / RECEIPT_DIR)
+    fields = ("repository", "matrix_id", "tested_revision")
+    try:
+        receipt = _json_object(_member(archive, RECEIPT_FILE), RECEIPT_FILE)
+        check_pass(
+            receipt,
+            {field: key.get(field) for field in fields},
+            archive,
+            load_validator(Path(__file__).resolve().parents[1]),
+        )
+        if _scope_rule(archive, receipt) != "full":
+            return "it ran a scoped test phase, not the whole suite"
+    except Exception as error:  # noqa: BLE001 - unproven is never "agrees"
+        return str(error) or type(error).__name__
+    return None
+
+
 def _report_shadow(env: Mapping[str, str], key: Mapping[str, Any]) -> None:
     """One plain line when the shadow rule would have skipped this leg: whether
     the full run agrees with the pass it would have reused. Not an annotation,
@@ -1249,11 +1298,15 @@ def _report_shadow(env: Mapping[str, str], key: Mapping[str, Any]) -> None:
     shadow = key.get("shadow_reuse")
     if not isinstance(shadow, dict):
         return
-    status = env.get("RECEIPT_VERIFY_STATUS", "").strip() or "unavailable"
-    verdict = "agrees" if status == "pass" else "MISMATCH"
+    refusal = _full_run_refusal(env, key)
+    verdict, ended = (
+        ("agrees", "its receipt is a pass")
+        if refusal is None
+        else ("MISMATCH", "not a pass: " + " ".join(refusal.split()))
+    )
     print(
         f"Receipt reuse shadow: {verdict}: {NIGHTLY_INPUTS_RULE} would have reused "
-        f"run {shadow.get('run_id')}; this full run ended {status}"
+        f"run {shadow.get('run_id')}; this full run: {ended}"
     )
 
 
@@ -1724,6 +1777,7 @@ CORE_NOT_EXECUTED = (
 )
 REGISTRY_FILE = "semantics/repository_registry.yaml"
 VERIFICATION_RUN = ".github/actions/run-repository-verification/run.py"
+SUITE_SEARCH_MAX_BYTES = 8 * 1024 * 1024
 
 
 def executed_by_a_leg(path: str) -> bool:
@@ -1800,19 +1854,69 @@ def _registry_lifecycle(api: Api, core: Path, consumer: str, revision: str) -> s
     return str(found[0]) if found else "absent"
 
 
-def _surface_names(workspace: Path, needle: str) -> bool:
-    """A file that names what the consumer's suite runs mentions ``needle``.
-    An unreadable tree or file counts as yes."""
+#: Tracked files that cannot make a suite read another repository: prose, and the
+#: files under ``.github`` that only GitHub acts on. Every governed consumer names
+#: ``Quantum-L9/.github`` in the last ones ("managed by").
+NOT_RUN_BY_A_SUITE = re.compile(
+    r"\.(?:md|mdx|rst)$|^\.github/(?:CODEOWNERS$|dependabot\.ya?ml$|"
+    r"ISSUE_TEMPLATE/|workflows/[^/]+\.ya?ml$)",
+    re.IGNORECASE,
+)
 
-    listing = _git_text(workspace, "ls-tree", "-r", "--name-only", "-z", "HEAD")
-    if listing is None:
+
+def _mentions(repository: str) -> re.Pattern[bytes]:
+    """Text that can name ``repository`` (``owner/name``), ignoring case: the name
+    itself; the bare name after a computed owner (``$(ORG)/.github``,
+    ``{org}/.github``, ``org + "/.github"``) unless a directory of the consumer's
+    own ``.github`` follows; or the bare name as a value of its own (``REPO=.github``,
+    ``".github"``), unless it is joined to a path (``ROOT / ".github"``)."""
+
+    owner, _, name = (re.escape(part) for part in repository.partition("/"))
+    end = r"(?![\w-])"
+    own = r"(?!/(?:workflows|actions|ISSUE_TEMPLATE|pull_request_template)\b)"
+    text = (
+        rf"{owner}(?:/|%2f){name}{end}"
+        rf"|(?:[)}}>\"']|\$\w+|%s)(?:/|%2f){name}{end}{own}"
+        rf"|(?<!/ )(?<!/)[\"']{name}[\"']"
+        rf"|[=:]\s*{name}(?![\w./-])"
+    )
+    return re.compile(text.encode("ascii"), re.IGNORECASE)
+
+
+def _suite_may_read(workspace: Path, repository: str) -> bool:
+    """Whether the consumer's suite may read ``repository``.
+
+    False only when every tracked file that can take part in the suite was
+    searched and none mentions it (F-742-3): a Makefile may reach it through any
+    script. A search that fails or answers too much, and a submodule, whose files
+    are not here, count as yes."""
+
+    listing = _git_text(workspace, "ls-tree", "-r", "-z", "HEAD")
+    if listing is None or any(
+        line.startswith("160000 ") for line in listing.split("\0")
+    ):
         return True
-    for path in filter(None, listing.split("\0")):
-        base = path.rsplit("/", 1)[-1]
-        if base in NIGHTLY_SURFACE_NAMES or base.endswith(NIGHTLY_SURFACE_SUFFIXES):
-            text = _git_text(workspace, "show", f"HEAD:{path}")
-            if text is None or needle in text:
-                return True
+    name = repository.partition("/")[2]
+    try:
+        found = subprocess.run(
+            ["git", "grep", "-a", "-i", "-z", "-F", "-e", name, "HEAD"],
+            cwd=workspace,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if found.returncode == 1 and not found.stderr:
+        return False
+    if found.returncode != 0 or len(found.stdout) > SUITE_SEARCH_MAX_BYTES:
+        return True
+    mention = _mentions(repository)
+    for line in found.stdout.split(b"\n"):
+        path, _, text = line.partition(b"\0")
+        tracked = path.decode("utf-8", "replace").removeprefix("HEAD:")
+        if mention.search(text) and not NOT_RUN_BY_A_SUITE.search(tracked):
+            return True
     return False
 
 
@@ -1820,16 +1924,26 @@ def _narrow_drift(
     api: Api, core: Path, key: Mapping[str, Any], workspace: Path
 ) -> dict[str, Any]:
     """The leg's drift with the ``.github`` commit replaced by what the leg
-    reads there. The commit stays too when the consumer's suite names it."""
+    reads there. The commit stays too unless the consumer's suite is shown not to
+    read that repository."""
 
     inputs = dict(key["drift"]["inputs"])
     for repository, ref in NIGHTLY_FLOATING_REFS:
         name = f"ref:{repository}@refs/{ref}"
         lifecycle = _registry_lifecycle(api, core, key["repository"], inputs[name])
-        if not _surface_names(workspace, repository):
+        if not _suite_may_read(workspace, repository):
             del inputs[name]
         inputs[f"registry:{key['repository']}"] = lifecycle
     return {"inputs": inputs}
+
+
+def _reason(error: Exception) -> str:
+    """What to record for ``error``: a refusal says why, anything else says what
+    kind of failure it was."""
+
+    if isinstance(error, ReuseRefused):
+        return str(error)
+    return f"{type(error).__name__}: {error}"
 
 
 def _shadow_inputs(
@@ -1842,7 +1956,9 @@ def _shadow_inputs(
     workspace: Path,
 ) -> dict[str, Any]:
     """What the rule on executed inputs would have decided for a leg the tree
-    rule runs in full. A record only: it never skips anything, never raises."""
+    rule runs in full. A record only: it never skips anything, and whatever goes
+    wrong in it (a cut-off GitHub answer raises ``http.client.IncompleteRead``) is
+    recorded, so the tree rule's decision is written as it was (F-742-2)."""
 
     shadow: dict[str, Any] = {
         "rule": NIGHTLY_INPUTS_RULE,
@@ -1856,14 +1972,16 @@ def _shadow_inputs(
     try:
         shadow["core_inputs"] = core_inputs_digest(core_checkout, key["core_sha"])
         shadow["drift_inputs"] = _narrow_drift(api, core_checkout, key, workspace)
-    except (ReuseRefused, KeyError, ValueError) as error:
-        shadow["reason"] = str(error)
+    except Exception as error:  # noqa: BLE001 - the decision is already made
+        shadow["reason"] = _reason(error)
         return shadow
     for run in candidates:
         try:
             digest = _nightly_source(api, run, core, "", key, validate, shadow)
-        except (ReuseRefused, KeyError, ValueError) as error:
-            shadow["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+        except Exception as error:  # noqa: BLE001 - one bad source, not the leg
+            shadow["refused"].append(
+                {"run_id": run.get("id"), "reason": _reason(error)}
+            )
             continue
         shadow.update(
             would_reuse=True,
