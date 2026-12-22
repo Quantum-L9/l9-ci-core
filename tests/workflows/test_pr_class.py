@@ -12,6 +12,8 @@ shipped configuration every org-ci step runs exactly as it did before.
 
 from __future__ import annotations
 
+import copy
+import functools
 import io
 import json
 import os
@@ -940,8 +942,15 @@ class CodeqlShortCircuitTests(ClassifierCase):
 # --- the workflow ------------------------------------------------------------
 
 
-def _workflow() -> dict[str, Any]:
+@functools.cache
+def _parsed_workflow() -> dict[str, Any]:
     return yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))
+
+
+def _workflow() -> dict[str, Any]:
+    """org-ci.yml, parsed once; every caller gets its own copy."""
+
+    return copy.deepcopy(_parsed_workflow())
 
 
 def _class_step(job: dict[str, Any]) -> dict[str, Any]:
