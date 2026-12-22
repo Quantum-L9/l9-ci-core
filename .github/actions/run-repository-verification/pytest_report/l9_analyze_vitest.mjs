@@ -50,8 +50,10 @@ function ancestors(test) {
 }
 
 function identity(testModule, test) {
-  const suites = ancestors(test).filter((node) => node.type === "suite");
-  const names = suites.reverse().map((suite) => suite.name);
+  const names = ancestors(test)
+    .filter((node) => node.type === "suite")
+    .map((suite) => suite.name);
+  names.reverse();
   return [testModule.relativeModuleId, ...names, test.name].join("::");
 }
 
@@ -64,31 +66,41 @@ function outcome(test) {
   return OUTCOMES[state] || "unreported";
 }
 
-export function sessionLine(testModules, unhandledErrors, reason, config) {
-  const counts = { passed: 0, failed: 0, errored: 0, skipped: 0, unreported: 0 };
-  const outcomes = { failed: [], errored: [], skipped: [], unreported: [] };
-  const items = [];
-  let collectionErrors = 0;
+const byCodeUnit = (a, b) => (a < b ? -1 : Number(a > b));
+
+// Each test's identity and outcome, and how many tests a name filter left out.
+// With a name filter (`-t`) vitest reports those as skipped. As with pytest, a
+// deselected test is counted, never listed, so a filtered run never reads whole.
+function results(testModules, filtered) {
+  const found = [];
   let deselected = 0;
   for (const testModule of testModules) {
-    const tests = [...testModule.children.allTests()];
-    if (tests.length === 0 && testModule.errors().length > 0) collectionErrors += 1;
-    for (const test of tests) {
-      const id = identity(testModule, test);
+    for (const test of testModule.children.allTests()) {
       const result = outcome(test);
-      // With a name filter (`-t`) vitest reports every test it left out as
-      // skipped. As with pytest, a deselected test is counted, never listed,
-      // so a filtered run never reads whole.
-      if (result === "skipped" && config.testNamePattern) {
-        deselected += 1;
-        continue;
-      }
-      items.push(id);
-      counts[result] += 1;
-      if (result !== "passed") outcomes[result].push(id);
+      if (filtered && result === "skipped") deselected += 1;
+      else found.push({ id: identity(testModule, test), result });
     }
   }
-  for (const list of [items, ...Object.values(outcomes)]) list.sort();
+  return { found, deselected };
+}
+
+function failedToLoad(testModule) {
+  return testModule.errors().length > 0 && [...testModule.children.allTests()].length === 0;
+}
+
+export function sessionLine(testModules, unhandledErrors, reason, config) {
+  const { found, deselected } = results(testModules, Boolean(config.testNamePattern));
+  const named = (result) =>
+    found
+      .filter((test) => test.result === result)
+      .map((test) => test.id)
+      .sort(byCodeUnit);
+  const outcomes = {
+    failed: named("failed"),
+    errored: named("errored"),
+    skipped: named("skipped"),
+    unreported: named("unreported"),
+  };
   return {
     schema: SCHEMA,
     role: "session",
@@ -96,26 +108,27 @@ export function sessionLine(testModules, unhandledErrors, reason, config) {
     pid: process.pid,
     testrunuid: null,
     xdist: false,
-    selected: items.length,
+    selected: found.length,
     deselected,
-    passed: counts.passed,
-    failed: counts.failed,
-    errored: counts.errored,
-    skipped: counts.skipped,
-    collection_errors: collectionErrors,
+    passed: named("passed").length,
+    failed: outcomes.failed.length,
+    errored: outcomes.errored.length,
+    skipped: outcomes.skipped.length,
+    collection_errors: testModules.filter(failedToLoad).length,
     exitstatus: reason === "passed" && unhandledErrors.length === 0 ? 0 : 1,
-    items,
+    items: found.map((test) => test.id).sort(byCodeUnit),
     rootdir: config.root,
     outcomes,
   };
 }
 
 export default class L9AnalyzeVitest {
+  config = null;
+
   constructor() {
     // Claimed when vitest creates its reporters, before it starts a worker:
     // every process the run spawns then inherits this run as the owner.
     this.report = claim();
-    this.config = null;
   }
 
   onInit(vitest) {
