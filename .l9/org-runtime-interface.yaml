@@ -4,7 +4,7 @@ metadata:
   version: 2.0.0
   status: candidate
   campaign: l9-ci-central-orchestrator-v2
-  updated: '2026-08-21'
+  updated: '2026-12-22'
   companion_contract: .l9/org-runtime-contract.yaml
 
 entrypoint:
@@ -187,14 +187,16 @@ claims:
 
   - id: organization-ruleset-live-enforcement
     statement: >-
-      A Quantum-L9 organization ruleset currently requires this workflow for
-      targeted repositories in production.
+      Quantum-L9 organization ruleset 21895545 is active on default
+      branches, but since 2026-12-21 it does not require this workflow. It
+      required it before that date. The founder decided on 2026-12-22 to
+      require it again (AGENTS.md section 87); this claim changes when the
+      operator applies that record.
     evidence:
       - >-
-        orgs/Quantum-L9/rulesets/21895545 — enforcement: active, requires
-        Quantum-L9/l9-ci-core/.github/workflows/org-ci.yml@refs/heads/main
-      - >-
-        https://github.com/Quantum-L9/Cursor-Governance/blob/agent/cursor/org-ci-closure-ev/WIP/org-ci-ruleset-activation/evidence/organization-ruleset-live-enforcement.json
+        orgs/Quantum-L9/rulesets/21895545 — read 2026-12-22, updated_at
+        2026-12-21T10:45:07Z: enforcement active, no workflows rule, and an
+        empty required_status_checks list
     status: VALIDATED
 
   - id: ruleset-instantiates-workflow-on-native-push
