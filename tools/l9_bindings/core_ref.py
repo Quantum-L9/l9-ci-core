@@ -554,6 +554,31 @@ def _runtime(path: str, referenced: set[str]) -> bool:
     return True
 
 
+def _reusable(text: str | None) -> bool:
+    """True when a workflow declares ``on: workflow_call``.
+
+    Another repository calls such a workflow at Core's qualified revision
+    (release-runner.yml through a consumer's core-ref binding), so it is fleet
+    runtime even when no Core self-pin references it. Unreadable YAML counts
+    as reusable: an unknown answer drifts rather than hiding a change.
+    """
+    if text is None:
+        return False
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return True
+    if not isinstance(document, dict):
+        return False
+    # PyYAML reads the bare `on` key as boolean True.
+    triggers = document.get("on", document.get(True))
+    if isinstance(triggers, str):
+        return triggers == "workflow_call"
+    if isinstance(triggers, (list, dict)):
+        return "workflow_call" in triggers
+    return False
+
+
 def _show(workspace: pathlib.Path, revision: str, path: str) -> str | None:
     shown = remote._git(["show", f"{revision}:{path}"], None, cwd=str(workspace))
     return shown.stdout if shown.returncode == 0 else None
@@ -659,10 +684,23 @@ def self_candidate(workspace: pathlib.Path) -> Candidate:
     )
     changed: list[str] = []
     for path in sorted({line for line in listing.splitlines() if line}):
+        unreferenced_workflow = False
         if not _runtime(path, referenced):
-            continue
+            # An unreferenced workflow is still fleet runtime when another
+            # repository calls it (on: workflow_call) at the qualified revision.
+            # SELF_GENERATED workflows are re-rendered by the advance itself;
+            # counting them would make every advance trigger another.
+            if (
+                not path.startswith(_WORKFLOWS)
+                or path.endswith(".md")
+                or path in SELF_GENERATED
+            ):
+                continue
+            unreferenced_workflow = True
         before = _show(workspace, current, path)
         after = _show(workspace, candidate, path)
+        if unreferenced_workflow and not (_reusable(before) or _reusable(after)):
+            continue
         if path.startswith(_WORKFLOWS) and before is not None and after is not None:
             if _masked(before) == _masked(after):
                 continue
