@@ -119,6 +119,11 @@ makes authoritative is the test evidence; it does not gate a pull-request
 merge, and nothing here depends on the ruleset. Rulesets are operator-owned;
 this lane changes none.
 
+**2026-12-22: FO-11 is reversed.** The founder decided on 2026-12-22 that Core's
+check is to be required again on every repository. It is not live yet: the
+ruleset, read again that day, is as described above. Record:
+`P2-LK-REQUIRE-CORE-CHECK.md` and `AGENTS.md` §87.
+
 ## Acceptance
 
 - A Core nightly full-suite run after merge shows no leg green while its
@@ -129,3 +134,108 @@ this lane changes none.
   by the runner work above).
 - Cursor-Governance's gap is explained above, test by test group.
 - `ShallowCheckoutTests` proves core-self evaluation in a depth-1 checkout.
+
+## Acceptance evidence (2026-12-22, nightly run 51031810112)
+
+Owner from this date: lane session `CI-SELECTIVE-REUSE-01/P2B-RECEIPT-INTEGRITY`.
+Run 51031810112 (schedule, Core `f0a4e02d`, 2026-12-22T10:16:27Z) is the first
+nightly after #711 merged. "Enforced" is `analyze_receipt.py enforce` replayed
+on each leg's downloaded receipt artifact.
+
+| Leg | Job | Job verdict | Receipt | Expected | Missing | Enforced |
+|---|---|---|---|---|---|---|
+| .github | 157557660124 | success | `pass` | 335 | 0 | pass |
+| Cognitive.Engine.Graphs | 157557659685 | success | `incomplete` | 6277 | 627 | all declared |
+| Constellation.Gate | 157557660200 | success | `incomplete` | 1157 | 18 | all declared |
+| Cursor-Governance | 157557659560 | failure | `incomplete` | 14131 | 726 | not accepted |
+| Enrichment.Inference.Engine | 157557659591 | success | `incomplete` | 4316 | 8 | all declared |
+| Gate_SDK | 157557659814 | success | `pass` | 655 | 0 | pass |
+| l9-assurance | 157557659678 | success | `pass` | 129 | 0 | pass |
+| l9-ci-debt-intelligence | 157557659633 | success | `pass` | 504 | 0 | pass |
+| l9-ci-debt-lsp | 157557659647 | success | `pass` | 279 | 0 | pass |
+| l9-ci-debt-resolver | 157557664895 | failure | `fail` | 555 | 0 | not accepted |
+| l9-ci-sdk | 157557659541 | success | `pass` | 820 | 0 | pass |
+| l9-cognitive-runtime | 157557659697 | success | `pass` | 471 | 0 | pass |
+| l9-conformance | 157557660081 | success | `pass` | 251 | 0 | pass |
+| l9-constellation-ingest | 157557659762 | success | `pass` | 21 | 0 | pass |
+| l9-constellation-topology | 157557659516 | success | `pass` | 1111 | 0 | pass |
+| l9-deploy | 157557659668 | failure | `fail` | 801 | 0 | not accepted |
+| l9-graphiti-memory | 157557659825 | success | `incomplete` | 2831 | 24 | all declared |
+| l9-harness | 157557659660 | success | `pass` | 132 | 0 | pass |
+| l9-meta-injector | 157557659596 | failure | `incomplete` | unknown | unknown | not accepted |
+| l9-node-template | 157557659707 | success | `pass` | 143 | 0 | pass |
+| l9-observability-core | 157557659841 | success | `pass` | 80 | 0 | pass |
+| l9-pr-repair | 157557659683 | success | `pass` | 312 | 0 | pass |
+| l9-repo-template | 157557659594 | success | `pass` | 1017 | 0 | pass |
+| l9-semantic-compiler-engine | 157557659924 | success | `pass` | 2036 | 0 | pass |
+| l9-state | 157557659610 | success | `pass` | 257 | 0 | pass |
+| Quantum-Website-Cursor | 157557659881 | failure | `fail` | unknown | unknown | not accepted |
+| SEO-Bot | 157557659662 | failure | `incomplete` | unknown | unknown | not accepted |
+| Website-Bot | 157557659619 | failure | `fail` | unknown | unknown | not accepted |
+
+28 legs, 28 receipts, 21 green, 7 red. Every job verdict equals its receipt's
+enforced verdict. The four green legs whose receipt reads `incomplete` each
+carry a declared exclusion for every missing test. No leg is green over an
+undeclared shortfall. `.github` runs its tests in `make validate`; its
+completeness is measured on that phase.
+
+Findings, each with its owner:
+
+- **Core shipped no vitest reporter.** `pytest_report/` held the pytest,
+  unittest and node:test reporters only, so the vitest opt-in described under
+  "Non-pytest runners (B)" had nothing to name. The founder assigned it to this
+  lane (2026-12-22): #739 adds `l9_analyze_vitest.mjs`, and
+  l9-meta-injector#266 is that repository's opt-in. A full local run of its
+  suite recorded 3,493 tests from all 239 expected files. The nightly after
+  both merge is the acceptance evidence; it has not run yet.
+- **SEO-Bot** needs the same one-line opt-in (`docs/analyze-receipt.md`, once
+  #739 merges). Owner: SEO-Bot.
+- **Website-Bot** failed its suite (2065 tests, 2 failed) and its receipt has no
+  counts although it is declared `node-test`. The run printed Node's TAP output
+  and wrote no session line. Core's reporter does write its line through a
+  wrapper script, and does not when the wrapper drops `NODE_OPTIONS`
+  (reproduced on Node 22.24.0). `scripts/run-site-factory-tests.mjs` starts the
+  suite and is the place to look; it was not read, because the repository is
+  not attached to this lane. Owner: Website-Bot.
+- **Quantum-Website-Cursor** fails its contract: no `.l9/repo-workflow.json`.
+  Owner: Quantum-Website-Cursor.
+
+## Release rule (2026-12-22)
+
+- **#730** (merged, `e0d4c9b3`): the release accepts an `incomplete` nightly
+  receipt when every missing test is declared, the bar `enforce` applies.
+- **#736** (open): a red nightly leg blocks that repository's releases. A
+  release needs a qualifying receipt or its own passing test phase, and
+  `publish` refuses a build that carries neither. Held until the SDK 2.5.0
+  release is out.
+- **Release key** (Core inputs and runner image): waits for the shared
+  Core-inputs digest of lane session P2-REUSE-ACTIVATION.
+
+## Release reuse in practice (2026-12-22, read-only)
+
+Release run 51044198737 (l9-repo-template `870ef81b`) released Cursor-Governance
+`22aae7f1` and ran its tests for 3,470 s. Why it refused reuse:
+
+- That day's nightly leg (job 157557659560) tested `520caeed` at 10:16Z. Two
+  commits landed before the release: `92a0a8ad` (10:57Z) and the version bump
+  `22aae7f1` itself (11:19Z). The five changed files include `pyproject.toml`,
+  `uv.lock` and a test, so neither the commit nor the tree could match.
+- The other runs of the week were refused too: five tested other commits, one
+  held no Cursor-Governance leg and one had no reuse key.
+- An exact match would still have been refused: that leg was red over 44
+  undeclared tests (Cursor-Governance#2298).
+
+An exact match can happen on a repository that merges many times a day, but
+only when the version bump is already the head at nightly time and the release
+runs before the next merge. In the seven scheduled nights to 2026-12-22 the
+next Cursor-Governance merge came 0.5 to 7.5 hours after the nightly started,
+and its leg takes about 31 minutes, so on three of the seven nights the window
+was under 15 minutes. Order alone can also miss it: v4.0.0 released `520caeed`,
+the commit the nightly tested, but was published at 09:19Z, an hour before the
+nightly started.
+
+The nightly ran the same suite in 1,834 s. Why the release takes 1.9 times as
+long is not established.
+
+The exact-commit rule is unchanged (`receipt_catalog.yaml` `reuse_rule`; founder
+decision FO-9). Options went to the founder; none is taken here.
