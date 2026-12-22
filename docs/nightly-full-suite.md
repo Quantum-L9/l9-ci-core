@@ -68,7 +68,8 @@ this run's receipts, provisions the l9-ci release its `L9_SHADOW_SDK_REVISION`
 names (moved by the binding engine, `.l9/bindings.yaml` `shadow-sdk`; it must be
 a supported entry in `.l9/sdk-compatibility.yaml`) with the local
 `provision-sdk` action, and runs `tools/nightly_shadow.py --source
-full-suite`. For every planned leg the tool:
+full-suite`. Each leg also records its lint and Gate SDK evidence after its verdict, and the job
+projects it for the decision ([leg-evidence.md](leg-evidence.md)). For every planned leg the tool:
 
 1. projects the leg's receipt with `l9-ci observation project-tests --mode
    shadow` into one `l9.tests` observation (the SDK derives the status from

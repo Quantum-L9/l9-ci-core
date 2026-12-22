@@ -441,6 +441,52 @@ jobs:
           python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/analyze_receipt.py" \
             enforce "${RUNNER_TEMP}/l9-analyze-receipt"
 
+      # Leg evidence (docs/leg-evidence.md): the lint commands of the
+      # repository's own `check`, each run once more on its own so a type error
+      # never reads as a lint failure, and what this leg's pytest sessions did
+      # with the tests that use the Gate SDK. No test runs again. After the
+      # leg's verdict, which it never changes: what cannot be measured is
+      # recorded as unknown. Only the first step holds a token.
+      - id: gate_sdk_release
+        name: Read the Gate SDK's current release
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' && steps.verify.outputs.status != 'not_applicable' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/l9-gate-sdk-release.json"
+          tag="$(gh api repos/Quantum-L9/Gate_SDK/releases/latest --jq .tag_name || true)"
+          commit="$(gh api "repos/Quantum-L9/Gate_SDK/commits/${tag:-none}" --jq .sha || true)"
+          # A failed read leaves a value the tool records as unknown.
+          jq -n --arg tag "${tag}" --arg commit "${commit}" '{tag: $tag, commit: $commit}' > "${out}"
+
+      - id: leg_evidence
+        name: Record the leg's lint and Gate SDK evidence
+        if: ${{ !cancelled() && steps.gate_sdk_release.outcome == 'success' && steps.receipt.outcome == 'success' }}
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+          REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/leg_evidence.py" record \
+            --workspace "${GITHUB_WORKSPACE}/consumer" \
+            --receipt "${RUNNER_TEMP}/l9-analyze-receipt" \
+            --repository "${REPOSITORY}" \
+            --revision "${REVISION}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --attempt "${GITHUB_RUN_ATTEMPT}" \
+            --release "${RUNNER_TEMP}/l9-gate-sdk-release.json" \
+            --output "${RUNNER_TEMP}/l9-leg-evidence/leg-evidence.json"
+
+      - name: Upload the leg's evidence
+        if: ${{ !cancelled() && steps.leg_evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-core-leg-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.receipt_id.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-leg-evidence/
+          if-no-files-found: ignore
+          retention-days: 30
+
 
   # CICV-A2 full-suite join (docs/nightly-full-suite.md § Shadow join): each
   # leg's Analyze receipt, this run's own artifact, is projected by the
@@ -559,6 +605,30 @@ jobs:
             --output "${RUNNER_TEMP}/l9-shadow" \
             --sink-result "${SUITE_RESULT}" \
             --summary "${GITHUB_STEP_SUMMARY}"
+      # Lint and Gate SDK evidence beside the tests observation
+      # (docs/leg-evidence.md), for the decision below. A pinned SDK without the
+      # projector, or a leg without evidence, leaves those controls undecided.
+      - name: Download this run's leg evidence
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: l9-core-leg-evidence-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*
+          path: ${{ runner.temp }}/l9-leg-evidence
+      - name: Project the legs' lint and Gate SDK evidence
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        env:
+          L9_CI: ${{ steps.sdk.outputs.executable }}
+          CONFIGURATION: .github/workflows/nightly-full-suite.yml
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/l9-leg-evidence" "${RUNNER_TEMP}/l9-shadow/observations"
+          digest="$(sha256sum -- "${CONFIGURATION}" | cut -d ' ' -f 1)"
+          python3 -I tools/leg_evidence.py project \
+            --plan "${RUNNER_TEMP}/l9-shadow-plan.json" \
+            --evidence "${RUNNER_TEMP}/l9-leg-evidence" \
+            --observations "${RUNNER_TEMP}/l9-shadow/observations" \
+            --sdk "${L9_CI}" \
+            --configuration-digest "${digest}"
       # One decision per revision (founder decision 2026-12-22,
       # docs/revision-decision.md): this run's test evidence and the night's
       # findings evidence, judged once against all seven mandatory controls.

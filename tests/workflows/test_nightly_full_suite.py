@@ -385,10 +385,35 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual("Confirm the Analyze receipt artifact", confirm["name"])
         # CI-RECEIPT-INTEGRITY: the receipt, once published, is the leg's verdict.
         self.assertEqual("Enforce the Analyze receipt", self.steps[enforce + 5]["name"])
-        self.assertEqual(len(self.steps), enforce + 6)
-        for step in self.steps[enforce + 1 :]:
+        # docs/leg-evidence.md: only the evidence steps follow the verdict.
+        self.assertEqual(
+            [
+                "Read the Gate SDK's current release",
+                "Record the leg's lint and Gate SDK evidence",
+                "Upload the leg's evidence",
+            ],
+            [s["name"] for s in self.steps[enforce + 6 :]],
+        )
+        for step in self.steps[enforce + 1 : enforce + 6]:
             with self.subTest(step=step.get("name")):
                 self.assertEqual("always()", step["if"])
+
+    def test_the_evidence_steps_never_run_a_test_or_reach_the_verdict(self) -> None:
+        release, record, upload = self.steps[-3:]
+        for step in (release, record, upload):
+            self.assertIn("!cancelled()", step["if"])
+            self.assertNotIn("secrets.", yaml.safe_dump(step))
+            self.assertNotIn("::error", yaml.safe_dump(step))
+        # The step that runs the consumer's linters holds no token.
+        self.assertEqual("${{ github.token }}", release["env"]["GH_TOKEN"])
+        self.assertEqual({"REPOSITORY", "REVISION"}, set(record["env"]))
+        # A reused leg set nothing up; a repository without a contract has no `check`.
+        for part in ("verify.outcome != 'skipped'", "status != 'not_applicable'"):
+            self.assertIn(part, release["if"])
+        # Core's tool at the workflow's revision, not the checkout tests ran beside.
+        self.assertIn("/l9-ci-core-receipt/tools/leg_evidence.py", record["run"])
+        self.assertTrue(upload["with"]["name"].startswith("l9-core-leg-evidence-"))
+        self.assertEqual("ignore", upload["with"]["if-no-files-found"])
 
     def test_the_write_step_is_org_ci_s_script(self) -> None:
         mine = self.steps[_suite_index("receipt")]
@@ -502,8 +527,16 @@ class ShadowJoinTests(unittest.TestCase):
         names = [s.get("name") for s in self.steps]
         start = names.index(self.DECISION[0])
         self.assertEqual(
-            "Evaluate in shadow (never the suite verdict)", names[start - 1]
+            [
+                "Evaluate in shadow (never the suite verdict)",
+                "Download this run's leg evidence",
+                "Project the legs' lint and Gate SDK evidence",
+            ],
+            names[start - 3 : start],
         )
+        project = self.steps[start - 1]
+        self.assertIn("/l9-shadow/observations", project["run"])
+        self.assertIn("steps.sdk.outcome == 'success'", project["if"])
         self.assertEqual(
             [*self.DECISION, "Upload the shadow evaluation"], names[start : start + 4]
         )
@@ -644,15 +677,17 @@ esac
             self.assertNotIn(needle, legs)
 
     def test_the_join_downloads_only_this_runs_receipts(self) -> None:
-        [download] = [
+        downloads = [
             s for s in self.own_steps() if "download-artifact" in s.get("uses", "")
         ]
+        run = "${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*"
         self.assertEqual(
-            "l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*",
-            download["with"]["pattern"],
+            [f"l9-core-analyze-receipt-{run}", f"l9-core-leg-evidence-{run}"],
+            [d["with"]["pattern"] for d in downloads],
         )
-        self.assertNotIn("github-token", download["with"])
-        self.assertNotIn("run-id", download["with"])
+        for download in downloads:
+            self.assertNotIn("github-token", download["with"])
+            self.assertNotIn("run-id", download["with"])
 
     def test_the_pinned_sdk_is_admitted_and_projects_tests(self) -> None:
         """The binding engine moves this pin (.l9/bindings.yaml `shadow-sdk`). A

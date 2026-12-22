@@ -1,0 +1,61 @@
+# Lint and Gate SDK evidence from the nightly (2026-12-22)
+
+Founder decisions of 2026-12-22: lint evidence comes from the nightly's own run, apart from
+type checks. A repository that depends on the Gate SDK proves its packet tests and its SDK
+version. A repository that does not depend on it is not judged on either.
+
+Each full-suite leg writes one `l9.core-leg-evidence/v1` file
+(`.l9/core-leg-evidence.schema.json`) with `tools/leg_evidence.py record`, after the leg's
+verdict, which it never changes. The shadow job asks the pinned `l9-ci` to project it
+(`observation project-leg`) beside the leg's tests observation, for the
+[one decision per revision](revision-decision.md).
+
+| Observation | `passed` | `failed` | `error` (reads as not proven) |
+|---|---|---|---|
+| `l9.lint` | every lint command of `make check` exits 0 | one reports findings | `check` has no linter, one cannot be isolated, or a tool broke |
+| `l9.transport-packet` | the tests that import the Gate SDK ran and passed | one failed | none ran, or the SDK version under test is unknown or not the locked one |
+| `l9.gate-sdk-alignment` | the locked SDK is the current release | it is another | no lock and no exact pin, or no release could be read |
+
+## How each fact is measured
+
+- **Lint.** `make -n check` names the phase's commands. Each `ruff`, `biome`, `eslint` or
+  `prettier` check among them runs once more on its own; package scripts and `cd` are
+  followed. The other commands are listed and not judged. A linter inside a pipe, `||` or
+  `bash -c` makes the result unknown rather than guessed. A linter inside a script file is
+  not seen; the script is listed under `not_lint`.
+- **Findings in a changed workspace** are not a failure: a test may have left the file.
+- **Dependency.** Every tracked `pyproject.toml` and `requirements*` file. Copies under
+  tests, fixtures, specimens, receipts, examples, templates or docs do not count. An
+  unreadable manifest is an error, never "no dependency".
+- **Packet tests** are the test files that import `constellation_node_sdk`, read from the
+  sessions the leg already recorded. A test that reaches the SDK only through a helper is
+  not counted.
+- **Locked version.** `uv.lock`, else an exact version, tag or commit in the requirement. A
+  moving tag such as `v1` without a lock is no version.
+
+A leg that reused an earlier result, or has no repository contract, writes no evidence.
+
+## Measured 2026-12-22
+
+Ten repositories, their own `make setup`, at `main`. Packet tests come from nightly run
+51031810112, so only Gate_SDK is at the exact revision that ran.
+
+| Repository | Lint | Gate SDK | Packet tests |
+|---|---|---|---|
+| Cognitive.Engine.Graphs | pass | 1.3.4, current | 459 run, 0 failed |
+| Enrichment.Inference.Engine | pass | 1.3.4, current | 1,141 run, 0 failed |
+| Cursor-Governance | pass | 1.3.4, current | 1 run, 0 failed, 4 skipped |
+| Constellation.Gate | pass | `v1` without a lock: not proven | 511 run, 0 failed |
+| Gate_SDK | pass | is the SDK | 773 run, 0 failed |
+| l9-assurance, l9-harness, l9-ci-sdk, l9-meta-injector | pass | not a dependency | not applicable |
+| .github | `check` has no linter: not proven | not a dependency | not applicable |
+
+The lint commands took 0.0 to 0.6 s with ruff and 9.4 s with eslint.
+
+## Delivery
+
+The projector ships in the next `l9-ci-sdk` release, and "not applicable" in the next
+`l9-assurance` release. Until the pinned SDK has the projector the shadow job says so and
+projects nothing. The binding engine moves the SDK pin.
+
+Tests: `tests/tools/test_leg_evidence.py`, `tests/workflows/test_nightly_full_suite.py`.
