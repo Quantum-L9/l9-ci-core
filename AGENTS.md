@@ -3413,3 +3413,65 @@ Tests: `tests/bindings/test_census.py`, `tests/bindings/test_report.py`,
 `tests/bindings/test_core_self_tag.py`, `tests/bindings/test_direct_delivery.py`
 (`PullOnlyTests`), `tests/bindings/test_core_ref.py`,
 `tests/workflows/test_release_plane.py`.
+
+## 87. Core's check is to be required again on every repository; decided 2026-12-22, not live — amends §85 — CI-SELECTIVE-REUSE-01 P2 L-K
+
+Founder decision, 2026-12-22: Core's check, as it runs today (scanners, CodeQL
+on changed lines, `make setup`, `make validate`, `make check`; no test phase),
+is to be required again on every repository. This reverses decision FO-11
+("will not restore it"). It is a decision, not the live state.
+
+- **Correction to §85.** §85 says the check "stays the one required check". That
+  stopped being true on the live organization ruleset (21895545) later the same
+  day, 2026-12-21, when the operator removed the required workflow and the check.
+- **Record.** `Quantum-L9/.github` `rulesets/l9-canonical-ci-required.json`
+  carries the approved state once Quantum-L9/.github#441 merges. On 2026-12-22
+  that pull request is open, and the file on `.github` main is the old record:
+  it excludes `.github` and has neither the pull-request rule nor the
+  administrator bypass. Do not apply it before #441 merges; that would drop
+  both from the live ruleset.
+- **Live state.** Until the operator applies the merged record, the ruleset
+  runs the check on no consumer pull request. No agent edits the live ruleset.
+- **Not changed.** TEST-NIGHTLY: no test phase on a pull request, a merge group
+  or a push, and the nightly stays the test authority.
+
+Preflight per repository and the operator's steps:
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`.
+
+## 88. Core runs its own checks once per head (2026-12-22) — amends §11, §15, §29, §46, §49 — CI-SELECTIVE-REUSE-01 P2 L-A
+
+The organization's check runs on Core too, so Core's own workflows no longer
+repeat it on the same head. Each correction names the text it supersedes.
+
+- **ruff, ruff format, mypy, the toolchain check, `make validate`:** only
+  `org-ci.yml` `analyze` runs them in CI, through `make validate` and
+  `make check`. `self-ci.yml` has no lint job (`Lint and Type Check`).
+  Superseded: §11's sentence that names "`self-ci.yml`'s lint job" beside
+  `commands.check`, and §29's "the lint job's" Python pin (`Unit tests` pins its
+  own).
+- **`Repository contract`** runs `make setup` and `make test`, the self-pin
+  ancestry check and the SDK mirror check. Superseded: §29's "`make setup`,
+  `make validate`, `make check`, `make test`".
+- **gitleaks and pip-audit** on a pull request or merge group are `org-ci.yml`
+  `scanners`' alone. Bandit (advisory) stays in `self-security.yml`.
+- **The whole Git history** is scanned by `self-security.yml` job `history` on
+  every push to `main`. It calls `security.yml`, and a finding fails it. It is the
+  one automatic scan that finds a secret committed and later deleted: `scanners`
+  reads an event's own commits, and the nightly sink the current files. Do not
+  remove it, narrow it or make it advisory without an operator decision. §15
+  and §49 still hold: `security.yml` is kept for `self-security.yml`, now on
+  pushes only.
+- **The ruleset payload** (`docs/release/rulesets/core-main-protection.json`)
+  no longer requires `Lint and Type Check` or `Security scan / security`.
+  Superseded: §29's list of required contexts. It must not be applied before the
+  organization ruleset requires Core's check again (§87;
+  `docs/release/rulesets/README.md` § Apply).
+- **`Core toolchain audit`** starts on a pull request only when a file its scope
+  step watches changes; a merge group always reports. Superseded: §46's "reports
+  on every pull request and merge group".
+
+Record: `docs/campaigns/ci-selective-reuse-01/lanes/P2-LA-SELF-DUPLICATION.md`.
+Tests: `tests/workflows/test_compatibility_inputs.py` (`CoreHistoryScanTests`),
+`tests/workflows/test_self_ci_gating.py`,
+`tests/workflows/test_self_toolchain_audit.py`,
+`tests/workflows/test_workflow_toolchain_pins.py`.
