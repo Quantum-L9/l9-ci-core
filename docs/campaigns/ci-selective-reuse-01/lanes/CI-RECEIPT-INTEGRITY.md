@@ -176,12 +176,15 @@ completeness is measured on that phase.
 
 Findings, each with its owner:
 
-- **Core ships no vitest reporter.** `pytest_report/` holds the pytest,
+- **Core shipped no vitest reporter.** `pytest_report/` held the pytest,
   unittest and node:test reporters only, so the vitest opt-in described under
-  "Non-pytest runners (B)" has nothing to name yet. l9-meta-injector and
-  SEO-Bot counts stay unknown until a reporter exists in
-  `run-repository-verification`. Owner: Core, session not assigned.
-- **SEO-Bot** needs the same opt-in after that. Owner: SEO-Bot.
+  "Non-pytest runners (B)" had nothing to name. The founder assigned it to this
+  lane (2026-12-22): #739 adds `l9_analyze_vitest.mjs`, and
+  l9-meta-injector#266 is that repository's opt-in. A full local run of its
+  suite recorded 3,493 tests from all 239 expected files. The nightly after
+  both merge is the acceptance evidence; it has not run yet.
+- **SEO-Bot** needs the same one-line opt-in (`docs/analyze-receipt.md`, once
+  #739 merges). Owner: SEO-Bot.
 - **Website-Bot** failed its suite (2065 tests, 2 failed) and its receipt has no
   counts although it is declared `node-test`. The run printed Node's TAP output
   and wrote no session line. Core's reporter does write its line through a
@@ -191,6 +194,17 @@ Findings, each with its owner:
   not attached to this lane. Owner: Website-Bot.
 - **Quantum-Website-Cursor** fails its contract: no `.l9/repo-workflow.json`.
   Owner: Quantum-Website-Cursor.
+
+## Release rule (2026-12-22)
+
+- **#730** (merged, `e0d4c9b3`): the release accepts an `incomplete` nightly
+  receipt when every missing test is declared, the bar `enforce` applies.
+- **#736** (open): a red nightly leg blocks that repository's releases. A
+  release needs a qualifying receipt or its own passing test phase, and
+  `publish` refuses a build that carries neither. Held until the SDK 2.5.0
+  release is out.
+- **Release key** (Core inputs and runner image): waits for the shared
+  Core-inputs digest of lane session P2-REUSE-ACTIVATION.
 
 ## Release reuse in practice (2026-12-22, read-only)
 
