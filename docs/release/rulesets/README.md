@@ -151,3 +151,6 @@ Repo.mk's test list.
 
 The organization's check is not required today, so this payload must wait for it
 (§ Apply).
+
+Later the same day both test lists moved to `tests/pr-modules.mk`: `Unit tests`
+runs `make test-unit` and `Repository contract` runs `make test`.
