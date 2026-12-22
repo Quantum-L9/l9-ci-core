@@ -53,11 +53,10 @@ class OrgPolicyPinTests(unittest.TestCase):
             self.assertIn("policies/ADMISSION.yaml", job)
 
     def test_module_is_on_exactly_the_pr_unit_list(self) -> None:
-        self.assertIn(MODULE, SELF_CI.read_text(encoding="utf-8"))
-        self.assertIn(f'"{MODULE}"', GATING.read_text(encoding="utf-8"))
-        repo = (ROOT / "Repo.mk").read_text(encoding="utf-8")
-        block = repo.split("REPO_TEST_MODULES :=", 1)[1].split("repo-test:", 1)[0]
-        self.assertNotIn(MODULE, block)
+        manifest = (ROOT / "tests" / "pr-modules.mk").read_text(encoding="utf-8")
+        repo, unit = manifest.split("UNIT_TEST_MODULES :=", 1)
+        self.assertIn(f"\t{MODULE}\n", unit.replace(" \\", ""))
+        self.assertNotIn(MODULE, repo)
 
     def test_defaults_registry_stays_six_files(self) -> None:
         source = RESOLVE.read_text(encoding="utf-8")

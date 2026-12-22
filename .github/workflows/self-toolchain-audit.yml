@@ -19,15 +19,33 @@
 # On a pull request or merge group it audits when the change touches the
 # toolchain lock, an install it audits (its requirements or its installer), or
 # this audit, and a known
-# vulnerability blocks; any other change reports not applicable and passes, so
-# the check always reports. It runs nightly and by dispatch regardless, where
+# vulnerability blocks. A pull request that touches none of them does not run
+# it (lane P2-LA); a merge group always reports, not applicable or audited. It runs nightly and by dispatch regardless, where
 # a known vulnerability fails the run: the failed run, its summary and the
 # pip-audit JSON artifact are the report. Core's toolchain is not part of any
 # repository's nightly-sink scan (a consumer's lock export excludes it), so
 # nothing here is tracked twice.
 name: Core toolchain audit
 on:
+  # The files the scope step watches (tests/workflows/test_self_toolchain_audit.py
+  # holds the two equal). A merge group takes no path filter: the scope step
+  # decides there, and wherever a range cannot be read it audits.
   pull_request:
+    paths:
+      - ".github/actions/install-consumer-ci/toolchain-lock.json"
+      - ".github/actions/install-consumer-ci/core-owned-tools.json"
+      - ".github/actions/install-consumer-ci/requirements-consumer-ci.txt"
+      - ".github/actions/install-consumer-ci/install.sh"
+      - ".github/actions/install-consumer-ci/action.yml"
+      - ".github/actions/install-consumer-ci/action.yaml"
+      - ".github/actions/install-semgrep/locks/**"
+      - ".github/actions/install-semgrep/install.sh"
+      - ".github/actions/install-semgrep/action.yml"
+      - ".github/actions/install-semgrep/action.yaml"
+      - ".github/actions/install-semgrep/audit-exceptions.yaml"
+      - ".github/workflows/security.yml"
+      - ".github/workflows/self-toolchain-audit.yml"
+      - "tools/audit_core_toolchain.py"
   merge_group:
   schedule:
     - cron: "17 5 * * *"

@@ -28,6 +28,7 @@ SDK_LOCK = (
 )
 RUNNER = ROOT / ".github" / "workflows" / "settings-runner.yml"
 ENGINE = ROOT / "tools" / "l9_settings"
+DEPENDABOT = ROOT / ".github" / "dependabot.yml"
 REQUIREMENT = re.compile(r"^([A-Za-z0-9._-]+)==(\S+) \\$")
 HASH = re.compile(r"^\s+--hash=sha256:([0-9a-f]{64})$")
 
@@ -90,6 +91,15 @@ class SettingsRequirementsTests(unittest.TestCase):
                 self.assertIn("--only-binary :all:", run)
                 self.assertIn("requirements-settings.txt", run)
                 self.assertNotIn("requirements-ci.txt", run)
+
+    def test_dependabot_leaves_the_mirrored_file_alone(self) -> None:
+        """The file moves with the SDK runtime lock, so a bump here breaks parity."""
+        updates = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))["updates"]
+        python = [u for u in updates if u["package-ecosystem"] in ("uv", "pip")]
+        self.assertTrue(python)
+        for update in python:
+            with self.subTest(ecosystem=update["package-ecosystem"]):
+                self.assertIn(SETTINGS.name, update.get("exclude-paths", []))
 
 
 if __name__ == "__main__":

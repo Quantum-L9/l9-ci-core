@@ -1,13 +1,20 @@
 """Contract tests for the retained ``security.yml`` reusable workflow inputs.
 
 The v1 ``pr-pipeline.yml`` shim that once called this workflow was retired on
-2026-10-22 (``AGENTS.md`` §15). ``security.yml`` stays because Core's own
-``self-security.yml`` dogfoods it; its inputs keep the explicit, fail-closed
-semantics below.
+2026-10-22 (``AGENTS.md`` §15). ``security.yml`` stays for its consumer callers;
+its inputs keep the explicit, fail-closed semantics below. Core's own
+``self-security.yml`` calls it on a push to ``main``, where it is the one
+automatic gitleaks scan of the whole Git history, and runs its Bandit step alone
+on a pull request or merge group.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
+import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -17,6 +24,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 SECURITY = WORKFLOWS / "security.yml"
+SELF_SECURITY = WORKFLOWS / "self-security.yml"
 
 
 def _document(path: Path) -> dict[str, Any]:
@@ -81,6 +89,27 @@ class CompatibilityInputTests(unittest.TestCase):
             security_job["defaults"]["run"]["working-directory"],
         )
 
+    def test_self_security_repeats_no_check_on_a_pull_request(self) -> None:
+        def bandit(path: Path, job: str) -> dict[str, Any]:
+            return next(s for s in _job(path, job)["steps"] if s.get("id") == "bandit")
+
+        jobs = _document(SELF_SECURITY)["jobs"]
+        self.assertEqual({"history", "bandit"}, set(jobs))
+        self.assertEqual(
+            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+            jobs["history"]["if"],
+        )
+        self.assertEqual(
+            "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
+            jobs["bandit"]["if"],
+        )
+        self.assertEqual(
+            bandit(SECURITY, "security")["run"], bandit(SELF_SECURITY, "bandit")["run"]
+        )
+        text = "\n".join(str(s.get("run", "")) for s in jobs["bandit"]["steps"])
+        self.assertNotIn("gitleaks", text)
+        self.assertNotIn("pip-audit", text)
+
     def test_security_workflow_does_not_add_sdk_semantics(self) -> None:
         combined = SECURITY.read_text(encoding="utf-8")
         for forbidden in (
@@ -91,6 +120,118 @@ class CompatibilityInputTests(unittest.TestCase):
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, combined)
+
+
+#: gitleaks for this test: like the binary, it reads the patches of the commits
+#: ``--log-opts`` selects and exits 1 on a finding. Only the detector is a
+#: stand-in; the range is the step's own.
+GITLEAKS_STAND_IN = """#!/usr/bin/env bash
+set -euo pipefail
+for argument in "$@"; do
+  case "${argument}" in --log-opts=*) options="${argument#--log-opts=}" ;; esac
+done
+if git log -p ${options} -- | grep -q "${SPECIMEN}"; then exit 1; fi
+exit 0
+"""
+
+CURL_STAND_IN = """#!/usr/bin/env bash
+while [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done
+"""
+
+
+class CoreHistoryScanTests(unittest.TestCase):
+    """The owning job's gitleaks step, executed on real Git histories.
+
+    A secret committed and later deleted is in no current file and in no later
+    event's commits, so only a scan of the whole history finds it.
+    """
+
+    #: What the stand-in detector looks for: a planted marker, not a credential.
+    SPECIMEN = "planted" + "-specimen-" + "0" * 8
+
+    def scan(self, *files: str | None) -> tuple[int, str]:
+        """One commit per item: a file's text, or None to delete it. Then scan."""
+        job = _job(SELF_SECURITY, "history")
+        self.assertEqual("./.github/workflows/security.yml", job["uses"])
+        self.assertNotIn("gitleaks-log-opts", job["with"])
+        self.assertIn("main", _document(SELF_SECURITY)[True]["push"]["branches"])
+        [step] = [
+            s for s in _job(SECURITY, "security")["steps"] if s.get("id") == "gitleaks"
+        ]
+        self.assertNotIn("continue-on-error", step)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / "repo"
+            work.mkdir()
+
+            def git(*arguments: str) -> str:
+                return subprocess.run(
+                    ["git", "-c", "user.name=core", "-c", "user.email=core@invalid"]
+                    + ["-C", str(work), *arguments],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+
+            git("init", "--quiet")
+            shas = []
+            for number, text in enumerate(files):
+                (work / "other.txt").write_text(f"{number}\n", encoding="utf-8")
+                if text is None:
+                    (work / "settings.txt").unlink()
+                else:
+                    (work / "settings.txt").write_text(text, encoding="utf-8")
+                git("add", "--all")
+                git("commit", "--quiet", "-m", f"commit {number}")
+                shas.append(git("rev-parse", "HEAD"))
+            self.assertFalse((work / "settings.txt").exists())
+
+            for name, text in (
+                ("gitleaks", GITLEAKS_STAND_IN),
+                ("curl", CURL_STAND_IN),
+                ("tar", "#!/usr/bin/env bash\n"),
+            ):
+                (root / name).write_text(text, encoding="utf-8")
+                (root / name).chmod(0o755)
+            # The downloads are stand-ins (empty), so their pinned digests are too.
+            script = re.sub(
+                r'(SHA256=)"[0-9a-f]{64}"',
+                rf'\1"{hashlib.sha256(b"").hexdigest()}"',
+                str(step["run"]),
+            ).replace("/tmp/gitleaks", str(root / "gitleaks"))
+            output = root / "output"
+            completed = subprocess.run(
+                ["bash", "-c", script],
+                cwd=work,
+                env={
+                    "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                    "RUNNER_TEMP": temp,
+                    "GITHUB_OUTPUT": str(output),
+                    "SPECIMEN": self.SPECIMEN,
+                    "GITLEAKS_LOG_OPTS": "",
+                    "GITLEAKS_SCOPE": str(job["with"]["gitleaks-scope"]),
+                    # The push adds the last commit only.
+                    "EVENT_NAME": "push",
+                    "PUSH_BEFORE": shas[-2],
+                    "EVENT_SHA": shas[-1],
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            log = completed.stdout + completed.stderr
+            return completed.returncode, log + output.read_text(encoding="utf-8")
+
+    def test_a_leak_deleted_before_the_push_fails_the_job(self) -> None:
+        code, log = self.scan(f"value = {self.SPECIMEN}\n", None, "clean\n", None)
+        self.assertEqual(1, code, log)
+        self.assertIn("outcome=executed_fail", log)
+
+    def test_a_clean_history_passes(self) -> None:
+        code, log = self.scan("clean\n", None, "clean\n", None)
+        self.assertEqual(0, code, log)
+        self.assertIn("outcome=executed_pass", log)
 
 
 if __name__ == "__main__":

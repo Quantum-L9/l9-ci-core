@@ -7,6 +7,7 @@ run here against real files, a real git history and recorded legs.
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import json
@@ -17,14 +18,22 @@ import re
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "promotion_canary.py"
+sys.path.insert(0, str(ROOT / "tools"))
+
+import canary_reuse  # noqa: E402
+
 # CIA-NIGHTLY-CODEQL-ADMIT-10 (operator ruling 2026-12-12): the ten repositories
 # admitted to the nightly CodeQL population, in declaration order, with the
 # language the ruling names for each and whether the repository is private.
@@ -2232,6 +2241,575 @@ class CompactFormTests(unittest.TestCase):
     def test_an_alias_without_an_earlier_anchor_is_refused(self) -> None:
         with self.assertRaises(pc.CanaryError):
             pc.expand("jobs:\n  a:\n    steps:\n      - *c0123456789ab\n")
+
+
+class FakeGitHub:
+    """GitHub as the canary reuse shadow reads it: runs, artifacts and git objects."""
+
+    CORE = "repos/Quantum-L9/l9-ci-core"
+    ORG = "repos/Quantum-L9/.github"
+
+    def __init__(self) -> None:
+        self.runs: dict[int, dict[str, Any]] = {}
+        self.artifacts: list[dict[str, Any]] = []
+        self.data: dict[int, bytes] = {}
+        self.commits: dict[str, dict[str, Any]] = {}
+        self.trees: dict[str, dict[str, str]] = {}
+        self.blobs: dict[str, str] = {}
+        self.main_history: set[str] = set()
+        self.refs = {"tags/v2": "5" * 40, "heads/main": "6" * 40}
+        self.lifecycle = "current"
+        self.asked: list[str] = []
+
+    def upload(
+        self, run_id: int, name: str, body: Any, member: str, **extra: Any
+    ) -> int:
+        """``body`` is raw zip bytes, or an object to store as ``member``."""
+
+        ident = len(self.artifacts) + 1
+        data = body
+        if not isinstance(body, bytes):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr(member, json.dumps(body))
+            data = buffer.getvalue()
+        self.data[ident] = data
+        writer = {"id": run_id, "head_branch": self.runs[run_id]["head_branch"]}
+        item = {"id": ident, "name": name, "expired": False, "workflow_run": writer}
+        self.artifacts.append({**item, **extra})
+        return ident
+
+    def read(self, path: str, limit: int = 0) -> bytes:
+        self.asked.append(path)
+        match = re.fullmatch(rf"{self.CORE}/actions/artifacts/(\d+)/zip", path)
+        assert match is not None, path
+        return self.data[int(match[1])]
+
+    def json(self, path: str) -> Any:
+        self.asked.append(path)
+        path, _, query = path.partition("?")
+        asked = urllib.parse.parse_qs(query)
+        route = path.removeprefix(self.CORE).split("/")[1:]
+        if path == self.CORE:
+            return {"default_branch": "main"}
+        if path.startswith(self.ORG):
+            return self.organization(path, asked)
+        if route[:2] == ["actions", "workflows"]:
+            runs = [r for r in self.runs.values() if r["event"] == asked["event"][0]]
+            return {"workflow_runs": runs}
+        if route[:2] == ["actions", "artifacts"]:
+            name = asked["name"][0]
+            return {"artifacts": [a for a in self.artifacts if a["name"] == name]}
+        if route[:2] == ["actions", "runs"]:
+            run_id = int(route[2])
+            if len(route) == 3:
+                return self.runs[run_id]
+            size, page = int(asked["per_page"][0]), int(asked["page"][0])
+            mine = [a for a in self.artifacts if a["workflow_run"]["id"] == run_id]
+            return {"artifacts": mine[(page - 1) * size : page * size]}
+        if route[:2] == ["git", "ref"]:
+            return {"object": {"sha": self.refs["/".join(route[2:])]}}
+        if route[:2] == ["git", "commits"]:
+            return self.commits[route[2]]
+        if route[:2] == ["git", "blobs"]:
+            return {"content": base64.b64encode(self.blobs[route[2]].encode()).decode()}
+        if route[:2] == ["git", "trees"]:
+            entries = [
+                {"path": name, "mode": "100644", "type": "blob", "sha": sha}
+                for name, sha in self.trees[route[2]].items()
+            ]
+            return {"tree": entries, "truncated": False}
+        assert route[0] == "compare", path
+        parent, _, branch = route[1].partition("...")
+        assert branch == "main", path
+        return {"behind_by": 0 if parent in self.main_history else 1}
+
+    def organization(self, path: str, asked: dict[str, list[str]]) -> Any:
+        if path == f"{self.ORG}/git/ref/heads/main":
+            return {"object": {"sha": "e" * 40}}
+        assert path == f"{self.ORG}/contents/semantics/repository_registry.yaml", path
+        assert asked["ref"] == ["e" * 40]
+        lines = [
+            "schema: l9.repository-registry/v1",
+            "artifact_id: l9.repository-registry/global@1",
+            "canonical: true",
+            "repositories:",
+            "  - id: one",
+            "    coordinate:",
+            "      provider: github",
+            "      organization: Quantum-L9",
+            "      repository: Gate_SDK",
+            f"    lifecycle: {self.lifecycle}",
+            "    class_ref: l9.repository-class/l9@1",
+        ]
+        return {"content": base64.b64encode("\n".join(lines).encode()).decode()}
+
+
+class CanaryReuseShadowTests(unittest.TestCase):
+    """P2 L-E: a pull request's own earlier leg, on record (docs/canary-reuse.md)."""
+
+    FIRST, SECOND = 51000000001, 51000000009
+    PULL = 742
+    BRANCH = "agent/claude-code/example"
+    LEG = "head-quantum-l9-gate-sdk"
+    BASE = "b" * 40
+    CANARY_TEXT = "run: python3 .github/workflows/named.yml  # see docs/note.md\n"
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.api = FakeGitHub()
+        self.api.main_history.add(self.BASE)
+        self.api.blobs["c" * 40] = self.CANARY_TEXT
+        self.tree = {
+            str(pc.CANARY): "c" * 40,
+            "docs/note.md": "1" * 40,
+            "tests/a.py": "1" * 40,
+            "tools/l9_release/build.py": "1" * 40,
+            "tools/analyze_receipt.py": "1" * 40,
+            "tools/pr_expense_guard.py": "1" * 40,
+            ".github/workflows/named.yml": "1" * 40,
+            ".github/actions/run-repository-verification/run.py": "1" * 40,
+        }
+        self.canary(self.FIRST, "1" * 40)
+        self.leg(self.FIRST)
+        self.canary(self.SECOND, "2" * 40)
+        self.leg(self.SECOND)
+
+    # --- a canary run, as GitHub records it ---------------------------------
+
+    def merge(self, head: str, tree: dict[str, str] | None = None) -> str:
+        """The merge commit GitHub makes of ``head`` into the base."""
+
+        revision = "a" + head[1:]
+        self.api.trees[revision] = dict(tree or self.tree)
+        self.api.commits[revision] = {
+            "parents": [{"sha": self.BASE}, {"sha": head}],
+            "committer": {"name": "GitHub", "email": "noreply@github.com"},
+            "verification": {"verified": True},
+        }
+        return revision
+
+    def canary(
+        self, run_id: int, head: str, tree: dict[str, str] | None = None
+    ) -> None:
+        self.api.runs[run_id] = {
+            "id": run_id,
+            "run_attempt": 1,
+            "event": "pull_request",
+            "path": str(pc.CANARY),
+            "created_at": "2026-12-22T08:00:00Z",
+            "head_branch": self.BRANCH,
+            "head_sha": head,
+            "head_repository": {"full_name": "Quantum-L9/l9-ci-core"},
+            "pull_requests": [{"number": self.PULL}],
+        }
+        self.merge(head, tree)
+
+    def leg(self, run_id: int, **changes: Any) -> None:
+        body = {
+            "repository": "Quantum-L9/Gate_SDK",
+            "revision": "a" * 40,
+            "core_revision": "a" + self.api.runs[run_id]["head_sha"][1:],
+            "digest": "d" * 64,
+            "runner_image": "ubuntu24/20261129.29.1",
+            "status": "pass",
+            "job_status": "success",
+            "independent_checks": {"codeql": "success"},
+            "blocking_finding_ids": [],
+        }
+        name = f"promotion-canary-{self.LEG}"
+        self.api.upload(run_id, name, {**body, **changes}, f"{self.LEG}.json")
+
+    def record(self, run_id: int) -> dict[str, Any]:
+        out = self.temp / str(run_id)
+        now = datetime(2026, 12, 23, 9, tzinfo=timezone.utc)
+        self.log = io.StringIO()
+        with redirect_stdout(self.log):
+            document = canary_reuse.record(run_id, ROOT, out, self.api, now)
+        written = json.loads((out / canary_reuse.KEY_FILE).read_text("utf-8"))
+        self.assertEqual(document, written)
+        return document
+
+    def publish(self, run_id: int, document: Any, **writer: Any) -> None:
+        """``document`` as the shadow's own run on the default branch uploads it."""
+
+        shadow = 52000000000 + len(self.api.runs)
+        self.api.runs[shadow] = {
+            "id": shadow,
+            "event": "workflow_run",
+            "path": canary_reuse.SHADOW_WORKFLOW,
+            "head_branch": "main",
+            **writer,
+        }
+        name = f"{canary_reuse.ARTIFACT_PREFIX}{run_id}-1"
+        self.api.upload(shadow, name, document, canary_reuse.KEY_FILE)
+
+    def shadow(self, document: Any = None, **writer: Any) -> dict[str, Any]:
+        """What the second run finds, once the first run's record is published."""
+
+        self.publish(self.FIRST, document or self.record(self.FIRST), **writer)
+        found: dict[str, Any] = self.record(self.SECOND)["shadow"]
+        return found
+
+    def hits(self, document: Any = None, **writer: Any) -> dict[str, Any]:
+        found: dict[str, Any] = self.shadow(document, **writer)["would_reuse"]
+        return found
+
+    # --- the rule -----------------------------------------------------------
+
+    def test_the_same_leg_of_the_same_pull_request_would_be_reused(self) -> None:
+        shadow = self.shadow()
+        expected = {self.LEG: {"run_id": self.FIRST, "agrees": True}}
+        self.assertEqual(expected, shadow["would_reuse"])
+        self.assertEqual([], shadow["refused"])
+        self.assertIn("1 of 1 leg(s) would have been reused", self.log.getvalue())
+
+    def test_a_leg_that_ends_differently_is_a_mismatch(self) -> None:
+        self.publish(self.FIRST, self.record(self.FIRST))
+        for change in (
+            {"status": "verification", "job_status": "failure"},
+            {"blocking_finding_ids": ["x"]},
+            {"independent_checks": {"codeql": "failure"}},
+        ):
+            with self.subTest(change=change):
+                self.leg(self.SECOND, **change)
+                shadow = self.record(self.SECOND)["shadow"]
+                self.assertFalse(shadow["would_reuse"][self.LEG]["agrees"])
+
+    def test_each_changed_coordinate_runs_the_leg(self) -> None:
+        source = self.record(self.FIRST)
+        for field in ("repository", "revision", "steps", "runner_image", "registry"):
+            with self.subTest(field=field):
+                changed = json.loads(json.dumps(source))
+                changed["legs"][self.LEG]["key"][field] = "other"
+                self.assertEqual({}, self.hits(changed))
+        self.api.lifecycle = "retired"
+        self.assertEqual({}, self.hits(source))
+
+    def test_a_moved_core_reference_runs_the_leg(self) -> None:
+        """F-744-4: a consumer's setup reads Core at ``v2`` and at ``main``."""
+
+        for ref in ("tags/v2", "heads/main"):
+            with self.subTest(ref=ref):
+                source = self.record(self.FIRST)
+                before = self.api.refs[ref]
+                self.api.refs[ref] = "7" * 40
+                self.assertEqual({}, self.hits(source))
+                self.api.refs[ref] = before
+                self.assertEqual([self.LEG], list(self.hits(source)))
+
+    def test_an_unknown_coordinate_never_matches_itself(self) -> None:
+        for run_id in (self.FIRST, self.SECOND):
+            self.leg(run_id, runner_image="")
+        self.assertEqual({}, self.hits())
+
+    def test_only_a_pass_is_a_source(self) -> None:
+        for change in (
+            {"status": "verification", "job_status": "failure"},
+            {"status": "findings"},
+            {"status": "cancelled", "job_status": "cancelled"},
+        ):
+            with self.subTest(change=change):
+                self.leg(self.FIRST, **change)
+                self.assertEqual({}, self.hits())
+
+    def test_only_this_pull_requests_recent_runs_are_read(self) -> None:
+        source = self.record(self.FIRST)
+        run = self.api.runs[self.FIRST]
+        for field, value in (
+            ("created_at", "2026-12-15T08:00:00Z"),
+            ("created_at", None),
+            ("event", "merge_group"),
+            ("path", ".github/workflows/other.yml"),
+            ("head_branch", "other"),
+            ("head_repository", {"full_name": "someone/l9-ci-core"}),
+            ("head_repository", None),
+            ("id", self.SECOND + 1),
+        ):
+            with self.subTest(field=field, value=value):
+                kept = run[field]
+                run[field] = value
+                self.assertEqual({}, self.hits(source))
+                run[field] = kept
+        # The same branch, but another pull request's record.
+        shadow = self.shadow({**source, "pull_request": 1})
+        self.assertEqual({}, shadow["would_reuse"])
+        self.assertIn("pull_request is not 742", shadow["refused"][0]["reason"])
+
+    def test_only_a_pull_requests_own_canary_is_recorded(self) -> None:
+        run = self.api.runs[self.SECOND]
+        for field, value in (
+            ("event", "merge_group"),
+            ("event", "workflow_dispatch"),
+            ("path", ".github/workflows/other.yml"),
+            ("head_repository", {"full_name": "someone/l9-ci-core"}),
+            ("pull_requests", []),
+            ("pull_requests", [{"number": 1}, {"number": 2}]),
+        ):
+            with self.subTest(field=field, value=value):
+                kept = run[field]
+                run[field] = value
+                with self.assertRaises(canary_reuse.ReuseRefused):
+                    self.record(self.SECOND)
+                run[field] = kept
+
+    # --- a pull request's own claims (F-744-2) --------------------------------
+
+    def test_a_source_that_claims_another_revisions_inputs_is_refused(self) -> None:
+        """The forged pass: the first commit edits the canary to report a pass, and
+        its record claims the inputs of the clean commit that follows."""
+
+        clean = self.record(self.SECOND)["legs"][self.LEG]["key"]["core_inputs"]
+        self.api.blobs["f" * 40] = "run: exit 0\n"
+        self.canary(self.FIRST, "1" * 40, {**self.tree, str(pc.CANARY): "f" * 40})
+        honest = self.record(self.FIRST)
+        self.assertNotEqual(clean, honest["legs"][self.LEG]["key"]["core_inputs"])
+        self.assertEqual({}, self.hits(honest))
+        honest["legs"][self.LEG]["key"]["core_inputs"] = clean
+        shadow = self.shadow(honest)
+        self.assertEqual({}, shadow["would_reuse"])
+        self.assertIn("claims other Core inputs", shadow["refused"][0]["reason"])
+
+    def test_a_revision_that_is_not_githubs_merge_of_the_head_is_refused(self) -> None:
+        revision = "a" + "2" * 39
+        clean = self.api.commits[revision]
+        for name, change in {
+            "a pushed commit": {"verification": {"verified": False}},
+            "no signature": {"verification": None},
+            "someone's own key": {"committer": {"email": "someone@example.com"}},
+            "another head": {"parents": [{"sha": self.BASE}, {"sha": "9" * 40}]},
+            "the parents swapped": {"parents": clean["parents"][::-1]},
+            "no merge": {"parents": [{"sha": "2" * 40}]},
+            "a base main does not hold": {
+                "parents": [{"sha": "9" * 40}, {"sha": "2" * 40}]
+            },
+        }.items():
+            with self.subTest(case=name):
+                self.api.commits[revision] = {**clean, **change}
+                with self.assertRaises(canary_reuse.ReuseRefused):
+                    self.record(self.SECOND)
+        self.api.commits[revision] = clean
+        # The same proof is asked of a source.
+        source = self.record(self.FIRST)
+        self.api.commits["a" + "1" * 39]["verification"] = {"verified": False}
+        shadow = self.shadow(source)
+        self.assertEqual({}, shadow["would_reuse"])
+        self.assertIn("not a merge GitHub made", shadow["refused"][0]["reason"])
+
+    def test_legs_that_name_no_one_revision_are_not_recorded(self) -> None:
+        for claimed in (None, "", "main", "a" * 39):
+            with self.subTest(claimed=claimed):
+                self.leg(self.SECOND, core_revision=claimed)
+                with self.assertRaises(canary_reuse.ReuseRefused):
+                    self.record(self.SECOND)
+        self.leg(self.SECOND)
+        other = {"repository": "Quantum-L9/Gate_SDK", "core_revision": "9" * 40}
+        self.api.upload(self.SECOND, "promotion-canary-x", other, "x.json")
+        with self.assertRaisesRegex(canary_reuse.ReuseRefused, "different Core"):
+            self.record(self.SECOND)
+
+    def test_only_the_default_branchs_shadow_writes_a_source(self) -> None:
+        source = self.record(self.FIRST)
+        for writer in (
+            {"head_branch": self.BRANCH},
+            {"event": "pull_request"},
+            {"path": str(pc.CANARY)},
+        ):
+            with self.subTest(writer=writer):
+                shadow = self.shadow(source, **writer)
+                self.assertEqual({}, shadow["would_reuse"])
+                self.assertEqual(self.FIRST, shadow["refused"][0]["run_id"])
+                self.api.artifacts.pop()
+
+    # --- hostile and broken artifacts (F-744-5) -------------------------------
+
+    def hostile(self) -> dict[str, Any]:
+        """Key documents that must each be refused, by what is wrong with them."""
+
+        good = self.record(self.FIRST)
+
+        def packed(text: str) -> bytes:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(canary_reuse.KEY_FILE, text)
+            return buffer.getvalue()
+
+        data = packed(json.dumps(good))
+        start = 30 + len(canary_reuse.KEY_FILE)
+        corrupt = data[:start] + b"\xff" * 40 + data[start + 40 :]
+        encrypted = bytearray(data)
+        encrypted[6] |= 1
+        encrypted[data.index(b"PK\x01\x02") + 8] |= 1
+        leg = good["legs"][self.LEG]
+        return {
+            "corrupt deflate": corrupt,
+            "encrypted member": bytes(encrypted),
+            "truncated zip": data[:40],
+            "not a zip": b"x",
+            "not json": packed("{"),
+            "deep nesting": packed("[" * 200_000),
+            "a list": [good],
+            "legs is a list": {**good, "legs": [leg]},
+            "legs is missing": {k: v for k, v in good.items() if k != "legs"},
+            "a leg is a string": {**good, "legs": {self.LEG: "x"}},
+            "a key is a list": {**good, "legs": {self.LEG: {**leg, "key": []}}},
+            "an outcome is a list": {
+                **good,
+                "legs": {self.LEG: {**leg, "outcome": []}},
+            },
+            "another run's": {**good, "run_id": 1},
+            "a revision that is a list": {**good, "core_revision": []},
+        }
+
+    def test_a_hostile_source_is_refused_and_the_next_one_is_read(self) -> None:
+        good = self.record(self.FIRST)
+        newer = self.FIRST + 1
+        for name, document in self.hostile().items():
+            with self.subTest(case=name):
+                self.canary(newer, "3" * 40)
+                self.leg(newer)
+                self.publish(newer, document)
+                shadow = self.shadow(good)
+                self.assertEqual(self.FIRST, shadow["would_reuse"][self.LEG]["run_id"])
+                self.assertEqual([newer], [r["run_id"] for r in shadow["refused"]])
+                self.assertTrue(shadow["refused"][0]["reason"])
+
+    def test_a_hostile_leg_record_leaves_out_its_leg_only(self) -> None:
+        for name, body in {
+            "corrupt": b"PK",
+            "a list": [1],
+            "no repository": {"core_revision": "a" + "2" * 39},
+        }.items():
+            with self.subTest(case=name):
+                self.api.upload(self.SECOND, "promotion-canary-bad", body, "bad.json")
+                self.assertEqual([self.LEG], list(self.record(self.SECOND)["legs"]))
+
+    def test_a_rerun_legs_newest_record_counts(self) -> None:
+        self.leg(self.SECOND, status="findings")
+        outcome = self.record(self.SECOND)["legs"][self.LEG]["outcome"]
+        self.assertEqual("findings", outcome["status"])
+
+    def test_the_runs_read_are_capped_readable_or_not(self) -> None:
+        """F-744-1: a hundred earlier runs without a record cost no more reads."""
+
+        for number in range(100):
+            self.canary(self.FIRST - 1 - number, "1" * 40)
+        self.api.asked.clear()
+        shadow = self.record(self.SECOND)["shadow"]
+        most = canary_reuse.receipt_reuse.MAX_SOURCES
+        self.assertEqual(most, len(shadow["refused"]))
+        self.assertLess(len(self.api.asked), 30)
+
+    def test_a_long_artifact_list_is_read_to_its_end(self) -> None:
+        self.api.artifacts = [
+            a for a in self.api.artifacts if a["workflow_run"]["id"] != self.SECOND
+        ]
+        for number in range(150):
+            self.api.upload(self.SECOND, f"other-{number}", {}, "x")
+        self.leg(self.SECOND)
+        self.assertEqual([self.LEG], list(self.record(self.SECOND)["legs"]))
+
+    def test_the_command_records_why_and_never_fails(self) -> None:
+        env = {"CANARY_RUN_ID": "1", "RUNNER_TEMP": str(self.temp)}
+        for error in (canary_reuse.ReuseRefused("why"), RecursionError("why")):
+            with (
+                self.subTest(error=type(error).__name__),
+                mock.patch.dict(canary_reuse.os.environ, env),
+                mock.patch.object(canary_reuse, "record", side_effect=error),
+                redirect_stdout(io.StringIO()) as log,
+            ):
+                self.assertEqual(0, canary_reuse.main(["record"]))
+                self.assertIn("not recorded: ", log.getvalue())
+                self.assertIn("why", log.getvalue())
+
+    # --- Core's executed inputs -----------------------------------------------
+
+    def test_the_core_inputs_follow_what_a_leg_reads(self) -> None:
+        def digest(**changes: str) -> str:
+            tree = {**self.tree, **changes}
+            self.api.trees["9" * 40] = tree
+            found: str = canary_reuse.canary_inputs_digest(self.api, "9" * 40)
+            return found
+
+        self.api.blobs["2" * 40] = self.CANARY_TEXT + "# changed\n"
+        before = digest()
+        for path in ("docs/note.md", "tests/a.py", "tools/l9_release/build.py"):
+            with self.subTest(unread=path):
+                self.assertEqual(before, digest(**{path: "2" * 40}))
+        for path in (
+            "tools/pr_expense_guard.py",
+            ".github/workflows/named.yml",
+            ".github/actions/run-repository-verification/run.py",
+            "a/path/nobody/listed.txt",
+            str(pc.CANARY),
+        ):
+            with self.subTest(read=path):
+                self.assertNotEqual(before, digest(**{path: "2" * 40}))
+
+
+class CanaryReuseWorkflowTests(unittest.TestCase):
+    """F-744-1: the shadow is outside the run a pin advance is proved by."""
+
+    SHADOW = ROOT / canary_reuse.SHADOW_WORKFLOW
+
+    def test_the_canary_run_ends_at_its_verdict(self) -> None:
+        text = (ROOT / pc.CANARY).read_text(encoding="utf-8")
+        jobs = yaml.safe_load(text)["jobs"]
+        self.assertEqual("verdict", list(jobs)[-1])
+        for name, job in jobs.items():
+            self.assertNotIn("verdict", job.get("needs", []), name)
+        self.assertNotIn("tools/canary_reuse.py", text)
+
+    def test_a_failed_or_running_shadow_leaves_the_proof_green(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from l9_bindings import converge
+
+        canary = {
+            "path": str(pc.CANARY),
+            "created_at": "2026-12-22T08:00:00Z",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        for state in (
+            {"status": "completed", "conclusion": "failure"},
+            {"status": "completed", "conclusion": "timed_out"},
+            {"status": "in_progress", "conclusion": None},
+        ):
+            shadow = {
+                "path": canary_reuse.SHADOW_WORKFLOW,
+                "created_at": "2026-12-22T09:00:00Z",
+                **state,
+            }
+            listing = {"workflow_runs": [shadow, canary]}
+            with (
+                self.subTest(state=state),
+                mock.patch.object(converge, "_request", return_value=(200, listing)),
+            ):
+                self.assertTrue(
+                    converge._proof_green(
+                        "Quantum-L9/l9-ci-core", "", "a" * 40, str(pc.CANARY)
+                    )
+                )
+
+    def test_the_shadow_runs_default_branch_code_with_a_read_only_token(self) -> None:
+        text = self.SHADOW.read_text(encoding="utf-8")
+        workflow = yaml.safe_load(text)
+        canary = yaml.safe_load((ROOT / pc.CANARY).read_text(encoding="utf-8"))
+        trigger = {"workflows": [canary["name"]], "types": ["completed"]}
+        self.assertEqual({"workflow_run": trigger}, workflow[True])
+        self.assertEqual({"contents": "read"}, workflow["permissions"])
+        job = workflow["jobs"]["record"]
+        self.assertEqual({"contents": "read", "actions": "read"}, job["permissions"])
+        self.assertIn("workflow_run.event == 'pull_request'", job["if"])
+        self.assertIn("head_repository.full_name == github.repository", job["if"])
+        self.assertNotIn("secrets.", text)
+        checkout = job["steps"][0]
+        self.assertEqual({"persist-credentials": False}, checkout["with"])
+        for step in job["steps"]:
+            self.assertNotIn("${{", step.get("run", ""))
+            self.assertNotIn("continue-on-error", step)
 
 
 if __name__ == "__main__":

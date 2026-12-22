@@ -1,15 +1,15 @@
 """Core's own nightly shadow pins under the binding engine (MC-A487 item 1).
 
-Core declares two workflow-env bindings in its own ``.l9/bindings.yaml``:
+Core declares three workflow-env bindings in its own ``.l9/bindings.yaml``:
 ``shadow-assurance`` (l9-assurance) and ``shadow-harness`` (l9-harness), each
 naming the shadow job env of nightly-full-suite.yml and of the rendered
-nightly-sink.yml. It also declares one workflow-ref binding,
+nightly-sink.yml, and ``shadow-sdk`` (l9-ci-sdk), which only
+nightly-full-suite.yml holds. It also declares one workflow-ref binding,
 ``resolver-feedback`` (CI-MESH, tests/bindings/test_workflow_ref_resolver.py);
 it is carried through the converge run below and must stay converged there.
 What these tests hold, against Core's committed files:
 
-* the engine plans both bindings ``converged`` at today's pins, the v2.2.0
-  and v2.0.4 release commits;
+* the engine plans each binding ``converged`` at today's pin;
 * when a producer tag advances, one proposal moves that pin in both workflows
   in one commit, and nothing else;
 * after the move, ``tools/nightly_sink.py render`` reproduces the moved
@@ -39,6 +39,7 @@ FULL = ".github/workflows/nightly-full-suite.yml"
 SINK = ".github/workflows/nightly-sink.yml"
 ASSURANCE = "58d78b658f348e5d4b0850e499a822efdd87da62"  # l9-assurance v2.2.0
 HARNESS = "2849072d14ab772d9cdf7f02a2360d537994f6ed"  # l9-harness v2.0.4
+SDK = nightly_sink.read_shadow_sdk(ROOT)  # an l9-ci-sdk v2 release
 ADVANCED = "a" * 39 + "b"  # l9-assurance v2.3.0, a release after today's
 
 RELEASES = {
@@ -49,6 +50,7 @@ RELEASES = {
         ADVANCED: (2, 3, 0),
     },
     "Quantum-L9/l9-harness": {"v2.0.4": (2, 0, 4), HARNESS: (2, 0, 4)},
+    "Quantum-L9/l9-ci-sdk": {"v2.9.9": (2, 9, 9), SDK: (2, 9, 9)},
 }
 
 
@@ -61,6 +63,9 @@ def heads(assurance: tuple[str, str]) -> dict[str, remote.ChannelHead]:
         "Quantum-L9/l9-harness": remote.ChannelHead(
             "v2", "v2.0.4", "2.0.4", HARNESS, None
         ),
+        # Whatever release the pin names today stands as the newest one, so an
+        # engine move of the SDK pin needs no edit here.
+        "Quantum-L9/l9-ci-sdk": remote.ChannelHead("v2", "v2.9.9", "2.9.9", SDK, None),
     }
 
 
@@ -120,7 +125,7 @@ CORE_CALLER = ".github/workflows/core-nightly-feedback.yml"
 
 
 def shadow(bindings: model.Bindings) -> list[model.Binding]:
-    """Core's workflow-env bindings: the two nightly shadow pins."""
+    """Core's workflow-env bindings: the three nightly shadow pins."""
     return [b for b in bindings.bindings if b.klass == model.WORKFLOW_ENV]
 
 
@@ -130,40 +135,49 @@ class DeclarationTests(unittest.TestCase):
         assert bindings is not None
         self.assertEqual(CORE, bindings.consumer)
         self.assertEqual(
-            ["shadow-assurance", "shadow-harness", "resolver-feedback", "core-self"],
+            [
+                "shadow-assurance",
+                "shadow-harness",
+                "shadow-sdk",
+                "resolver-feedback",
+                "core-self",
+            ],
             [binding.id for binding in bindings.bindings],
         )
         for binding, key in zip(
-            shadow(bindings), ("L9_ASSURANCE_RELEASE", "L9_HARNESS_PIN"), strict=True
+            shadow(bindings),
+            ("L9_ASSURANCE_RELEASE", "L9_HARNESS_PIN", "L9_SHADOW_SDK_REVISION"),
+            strict=True,
         ):
+            # The sink's shadow job projects nothing, so it has no SDK pin.
+            files = (FULL,) if binding.id == "shadow-sdk" else (FULL, SINK)
             with self.subTest(binding.id):
                 self.assertEqual(model.WORKFLOW_ENV, binding.klass)
                 self.assertEqual(model.FORM_COMMIT, binding.form)
                 # MC-A545: workflow-env takes the auto-merge default.
                 self.assertTrue(binding.policy.auto_merge)
                 self.assertEqual(
-                    {(FULL, key, "shadow"), (SINK, key, "shadow")},
+                    {(file, key, "shadow") for file in files},
                     {(t.file, t.key, t.job) for t in binding.env},
                 )
 
     def test_the_generator_holds_no_pin_literal(self) -> None:
         text = (ROOT / "tools" / "nightly_sink.py").read_text(encoding="utf-8")
-        for pin in (ASSURANCE, HARNESS):
+        for pin in (ASSURANCE, HARNESS, SDK):
             self.assertNotIn(pin, text)
-        self.assertEqual(nightly_sink.read_shadow_pins(), workflow_env_values(ROOT))
+        self.assertEqual((*nightly_sink.read_shadow_pins(), SDK), shadow_values(ROOT))
 
 
-def workflow_env_values(root: pathlib.Path) -> tuple[str, str]:
+def shadow_values(root: pathlib.Path) -> tuple[str, ...]:
     bindings = model.load(ROOT)
     assert bindings is not None
-    values = [
+    return tuple(
         workflow_env.occurrences(root, binding)[0].value for binding in shadow(bindings)
-    ]
-    return values[0], values[1]
+    )
 
 
 class TodayTests(unittest.TestCase):
-    def test_both_bindings_plan_converged_at_todays_pins(self) -> None:
+    def test_every_shadow_binding_plans_converged_at_todays_pins(self) -> None:
         bindings = model.load(ROOT)
         assert bindings is not None
         with (
@@ -174,10 +188,8 @@ class TodayTests(unittest.TestCase):
                 converge.evaluate(binding, ROOT, None, consumer=CORE)
                 for binding in shadow(bindings)
             ]
-        self.assertEqual(
-            [converge.CONVERGED, converge.CONVERGED], [v.state for v in verdicts]
-        )
-        self.assertEqual([ASSURANCE, HARNESS], [v.current for v in verdicts])
+        self.assertEqual([converge.CONVERGED] * 3, [v.state for v in verdicts])
+        self.assertEqual([ASSURANCE, HARNESS, SDK], [v.current for v in verdicts])
 
 
 class AdvanceTests(unittest.TestCase):
@@ -242,6 +254,7 @@ class AdvanceTests(unittest.TestCase):
                 converge.PROPOSED,
                 converge.CONVERGED,
                 converge.CONVERGED,
+                converge.CONVERGED,
                 converge.BLOCKED,
             ],
             [v.state for v in verdicts],
@@ -269,6 +282,9 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(moved[SINK], nightly_sink.render_workflow(scan, org_ci, pins))
 
 
+KEYS = nightly_sink.SHADOW_PIN_KEYS
+
+
 class ShadowPinsTests(unittest.TestCase):
     """The generator's reader fails closed rather than defaulting a pin."""
 
@@ -286,13 +302,15 @@ class ShadowPinsTests(unittest.TestCase):
         for name, text in {
             "missing": self.JOB.replace(f"      L9_HARNESS_PIN: {HARNESS}\n", ""),
             "short": self.JOB.replace(HARNESS, HARNESS[:12]),
+            "no SDK pin": self.JOB,
             "doubled": self.JOB.replace(
                 "    steps", f"      L9_HARNESS_PIN: {HARNESS}\n    steps"
             ),
             "another job": self.JOB.replace("  shadow:", "  other:"),
         }.items():
+            key = (nightly_sink.SHADOW_SDK_KEY,) if name == "no SDK pin" else KEYS
             with self.subTest(name), self.assertRaises(nightly_sink.SinkError):
-                nightly_sink.shadow_pins(text)
+                nightly_sink._shadow_job_pins(text, key)
 
 
 if __name__ == "__main__":

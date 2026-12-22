@@ -225,18 +225,6 @@
       "reason": "a predicate in an elif condition: exit 1 means no [tool.uv].conflicts is declared, not a failure"
     },
     {
-      "file": ".github/workflows/self-ci.yml",
-      "line": "exit \"${status}\"",
-      "occurrences": 1,
-      "reason": "open: a pre-existing failing exit that names no subject; remediation pending under L9-SIGNAL-001 (CTO directive 2026-11-21)"
-    },
-    {
-      "file": ".github/workflows/self-ci.yml",
-      "line": "exit 1",
-      "occurrences": 3,
-      "reason": "open: a pre-existing failing exit that names no subject; remediation pending under L9-SIGNAL-001 (CTO directive 2026-11-21)"
-    },
-    {
       "file": ".github/workflows/settings-runner.yml",
       "line": "[ \"$(git rev-parse HEAD)\" = \"${CORE_REF}\" ] || { echo \"Core checkout $(git rev-parse HEAD) != core-ref ${CORE_REF}\" >&2; exit 1; }",
       "occurrences": 1,

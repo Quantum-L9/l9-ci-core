@@ -67,6 +67,10 @@ SCAN_WORKFLOW = "central-semgrep.yml"
 
 ORG_CI_WORKFLOW = "org-ci.yml"
 
+#: The step that runs a repository's `make check`: ruff, ruff format and mypy,
+#: Core's own included (lane P2-LA).
+CONTRACT_RUN = (ORG_CI_WORKFLOW, "analyze", "Run repository verification contract")
+
 TOOLS: Mapping[str, Mapping[str, Any]] = {
     # The org-wide actionlint check (docs/actionlint-check.md). A repository's
     # own .github/actionlint.yaml is its own, so Core stamps no config.
@@ -104,7 +108,7 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
     },
     "mypy": {
         "configs": ("mypy.ini",),
-        "runs": (("self-ci.yml", "lint", "mypy"),),
+        "runs": (CONTRACT_RUN,),
         # Strict mypy is the single organization CI type gate (AGENTS.md §26).
         "type_checks": ("python",),
     },
@@ -136,10 +140,7 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
     },
     "ruff": {
         "configs": ("ruff.toml",),
-        "runs": (
-            ("self-ci.yml", "lint", "ruff check"),
-            ("self-ci.yml", "lint", "ruff format --check"),
-        ),
+        "runs": (CONTRACT_RUN,),
         "formats": ("python",),
         "lints": ("python",),
     },
