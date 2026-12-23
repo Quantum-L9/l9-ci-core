@@ -269,7 +269,9 @@ def _step(name: str) -> dict:  # type: ignore[type-arg]
     )
 
 
-def _run_build(workspace: Path, *, build_only: str) -> tuple[list[str], str, str]:
+def _run_build(
+    workspace: Path, *, build_only: str, published: str = ""
+) -> tuple[list[str], str, str]:
     """Run the build step's own script with a docker stand-in; return its argv."""
     bin_dir = workspace / "bin"
     bin_dir.mkdir()
@@ -297,11 +299,15 @@ def _run_build(workspace: Path, *, build_only: str) -> tuple[list[str], str, str
         "DOCKERFILE": "Dockerfile",
         "SOURCE_REVISION_ARG": "",
         "L9_BUILD_ONLY": build_only,
+        "L9_PUBLISHED_DIGEST": published,
     }
     subprocess.run(
         ["bash", "-c", build["run"]], cwd=workspace, env=env, check=True, timeout=30
     )
-    argv = (workspace / "argv").read_text(encoding="utf-8").splitlines()
+    argv_path = workspace / "argv"
+    argv = (
+        argv_path.read_text(encoding="utf-8").splitlines() if argv_path.exists() else []
+    )
     summary_path = workspace / "summary"
     summary = summary_path.read_text(encoding="utf-8") if summary_path.exists() else ""
     return argv, (workspace / "output").read_text(encoding="utf-8"), summary
@@ -317,7 +323,8 @@ class BuildOnlyTests(unittest.TestCase):
     def test_build_only_never_reaches_a_push_tag_attestation_or_dispatch(self) -> None:
         for name in PUBLISHING_STEPS:
             with self.subTest(step=name):
-                self.assertEqual(SKIPPED_WHEN_BUILD_ONLY, _step(name)["if"])
+                condition = _step(name)["if"].split(" && ")
+                self.assertEqual(SKIPPED_WHEN_BUILD_ONLY, condition[0])
         with tempfile.TemporaryDirectory() as directory:
             argv, output, summary = _run_build(Path(directory), build_only="true")
         self.assertIn("--load", argv)
@@ -363,6 +370,126 @@ class BuildOnlyTests(unittest.TestCase):
         )
         self.assertIn("--network none", smoke["run"])
         self.assertIn('-c "import ${L9_SMOKE_MODULE}"', smoke["run"])
+
+
+REPOSITORY = "ghcr.io/quantum-l9/l9-state"
+RELEASE_WORKFLOW = (
+    "Quantum-L9/l9-state/.github/workflows/l9-release.yml@refs/tags/v1.2.3"
+)
+
+
+class KeptImageTests(unittest.TestCase):
+    """One version is one image: a repeated release ships the one it published."""
+
+    def _find(self, *, docker: str, gh: str) -> tuple[int, str, list[str]]:
+        """Run the lookup step with stand-ins; return exit code, outputs, calls."""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            bin_dir = workspace / "bin"
+            bin_dir.mkdir()
+            for name, body in (("docker", docker), ("gh", gh), ("sleep", "")):
+                tool = bin_dir / name
+                tool.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f'echo "{name} $*" >> "$L9_TEST_CALLS"\n{body}\n',
+                    encoding="utf-8",
+                )
+                tool.chmod(0o755)
+            output, calls = workspace / "output", workspace / "calls"
+            output.touch()
+            result = subprocess.run(
+                ["bash", "-c", _step("published")["run"]],
+                cwd=workspace,
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "L9_TEST_CALLS": str(calls),
+                    "GITHUB_OUTPUT": str(output),
+                    "GITHUB_STEP_SUMMARY": str(workspace / "summary"),
+                    "GITHUB_SHA": COMMIT,
+                    "GITHUB_REPOSITORY": "Quantum-L9/l9-state",
+                    "GITHUB_WORKFLOW_REF": RELEASE_WORKFLOW,
+                    "IMAGE_REPOSITORY": REPOSITORY,
+                },
+                check=False,
+                capture_output=True,
+                timeout=30,
+            )
+            return (
+                result.returncode,
+                output.read_text(encoding="utf-8"),
+                calls.read_text(encoding="utf-8").splitlines(),
+            )
+
+    def test_the_image_this_release_attested_is_kept(self) -> None:
+        code, output, calls = self._find(docker=f"echo {IMAGE_DIGEST}", gh="exit 0")
+        self.assertEqual((0, f"image-digest={IMAGE_DIGEST}\n"), (code, output))
+        self.assertEqual(
+            [
+                "docker buildx imagetools inspect --format {{.Manifest.Digest}} "
+                f"{REPOSITORY}:{COMMIT}",
+                f"gh attestation verify oci://{REPOSITORY}@{IMAGE_DIGEST} "
+                f"--repo Quantum-L9/l9-state --source-digest {COMMIT} "
+                f"--cert-identity https://github.com/{RELEASE_WORKFLOW}",
+            ],
+            calls,
+        )
+
+    def test_a_first_release_builds_its_image(self) -> None:
+        code, output, calls = self._find(docker="exit 1", gh="exit 0")
+        self.assertEqual((0, ""), (code, output))
+        self.assertEqual(
+            ["docker", "sleep", "docker", "sleep", "docker"],
+            [call.split()[0] for call in calls],
+        )
+
+    def test_a_lost_answer_is_asked_again_before_a_second_image_is_built(self) -> None:
+        # A release is mostly repeated because something just failed.
+        third = '[ "$(grep -c "^{} " "$L9_TEST_CALLS")" -ge 3 ] || exit 1'
+        code, output, calls = self._find(
+            docker=f"{third.format('docker')}; echo {IMAGE_DIGEST}",
+            gh=third.format("gh"),
+        )
+        self.assertEqual((0, f"image-digest={IMAGE_DIGEST}\n"), (code, output))
+        self.assertEqual(3, sum(call.startswith("gh ") for call in calls))
+
+    def test_an_image_this_release_did_not_attest_is_not_kept(self) -> None:
+        # A run that stopped between its push and its attestation, or an image
+        # some other workflow or commit put under this tag.
+        code, output, calls = self._find(docker=f"echo {IMAGE_DIGEST}", gh="exit 1")
+        self.assertEqual((0, ""), (code, output))
+        self.assertEqual(3, sum(call.startswith("gh ") for call in calls))
+
+    def test_an_unreadable_digest_stops_the_release(self) -> None:
+        code, output, _ = self._find(docker="echo latest", gh="exit 0")
+        self.assertEqual((1, ""), (code, output))
+
+    def test_a_kept_image_ships_without_a_build_or_a_new_attestation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            argv, output, _ = _run_build(
+                Path(directory), build_only="false", published=IMAGE_DIGEST
+            )
+        self.assertEqual([], argv)
+        self.assertEqual(
+            f"image-digest={IMAGE_DIGEST}\nimage-ref={REPOSITORY}@{IMAGE_DIGEST}\n",
+            output,
+        )
+        self.assertEqual(
+            f"{SKIPPED_WHEN_BUILD_ONLY} && steps.published.outputs.image-digest == ''",
+            _step("Attest build provenance")["if"],
+        )
+
+    def test_the_lookup_runs_only_when_publishing_and_before_any_build(self) -> None:
+        names = [s.get("id") or s.get("name") for s in _action()["runs"]["steps"]]
+        self.assertLess(names.index("Authenticate to GHCR"), names.index("published"))
+        self.assertLess(names.index("published"), names.index("scan-build"))
+        self.assertEqual(SKIPPED_WHEN_BUILD_ONLY, _step("published")["if"])
+        for name in ("scan-build", "build"):
+            with self.subTest(step=name):
+                self.assertEqual(
+                    "${{ steps.published.outputs.image-digest }}",
+                    _step(name)["env"]["L9_PUBLISHED_DIGEST"],
+                )
 
 
 if __name__ == "__main__":

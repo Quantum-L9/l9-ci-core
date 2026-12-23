@@ -619,7 +619,8 @@ class ActionWiringTests(unittest.TestCase):
                 ]
                 self.assertEqual([], reserved)
 
-    def test_scan_build_loads_locally_and_never_pushes(self) -> None:
+    def _scan_build(self, *, published: str) -> tuple[list[str], str]:
+        """Run the scan build with a docker stand-in; return its calls and outputs."""
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             bin_dir = workspace / "bin"
@@ -632,7 +633,7 @@ class ActionWiringTests(unittest.TestCase):
                 '  printf \'[{"Config":"blobs/sha256/%s"}]\' "$L9_TEST_HEX" > "$d/manifest.json"\n'
                 '  tar -cf "$out" -C "$d" manifest.json; exit 0\n'
                 "fi\n"
-                'printf "%s\\n" "$@" > "$L9_TEST_ARGV"\n',
+                'printf "%s\\n" "$@" >> "$L9_TEST_ARGV"\n',
                 encoding="utf-8",
             )
             docker.chmod(0o755)
@@ -650,6 +651,7 @@ class ActionWiringTests(unittest.TestCase):
                 "L9_BUILD_CONTEXT": ".",
                 "DOCKERFILE": "Dockerfile",
                 "SOURCE_REVISION_ARG": "",
+                "L9_PUBLISHED_DIGEST": published,
             }
             subprocess.run(
                 ["bash", "-c", _step("scan-build")["run"]],
@@ -658,12 +660,28 @@ class ActionWiringTests(unittest.TestCase):
                 check=True,
                 timeout=30,
             )
-            argv = (workspace / "argv").read_text(encoding="utf-8").splitlines()
-            output = (workspace / "output").read_text(encoding="utf-8")
+            return (
+                (workspace / "argv").read_text(encoding="utf-8").splitlines(),
+                (workspace / "output").read_text(encoding="utf-8"),
+            )
+
+    def test_scan_build_loads_locally_and_never_pushes(self) -> None:
+        argv, output = self._scan_build(published="")
         self.assertIn("--load", argv)
         self.assertIn(f"ghcr.io/quantum-l9/l9-state:{'a' * 40}-scan", argv)
         for publishing in ("--push", "--provenance=mode=max", "--sbom=true"):
             self.assertNotIn(publishing, argv)
+        self.assertIn(f"config-digest={CONFIG}\n", output)
+
+    def test_a_kept_image_is_pulled_and_scanned_instead_of_built(self) -> None:
+        kept = "sha256:" + "d" * 64
+        argv, output = self._scan_build(published=kept)
+        image = "ghcr.io/quantum-l9/l9-state"
+        self.assertEqual(
+            ["pull", "--platform", "linux/amd64", f"{image}@{kept}"]
+            + ["tag", f"{image}@{kept}", f"{image}:{'a' * 40}-scan"],
+            argv,
+        )
         self.assertIn(f"config-digest={CONFIG}\n", output)
 
 

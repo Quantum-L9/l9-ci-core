@@ -6,6 +6,8 @@ description: >
   Every build is first scanned for vulnerabilities (grype at the version and
   digest Core's toolchain lock selects, offline) before any push or
   attestation; see docs/container-image-scan.md.
+  A repeated release keeps the image it already published and attested: that
+  image is scanned again and deployed, and no second image is built.
   With build-only "true" it only builds the image locally, optionally
   smoke-imports a module, and reports the local digest: nothing is published.
 inputs:
@@ -146,15 +148,50 @@ runs:
         test -n "$GH_TOKEN"
         printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
+    # One version is one image. A build is not reproducible bit for bit, so
+    # running a release again used to deploy a different image under the same
+    # version. The image is kept only when this same workflow attested it at this
+    # ref and commit. A run that stopped before its attestation never deployed
+    # its image, so that one is built again.
+    - id: published
+      name: Find the image this release already published
+      if: inputs.build-only != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+      run: |
+        set -euo pipefail
+        [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
+        tag="${IMAGE_REPOSITORY}:${GITHUB_SHA}"
+        # A lost answer must not read as "not published": that would put a second
+        # image under this version. So each question is asked up to three times.
+        ask() { "$@" || { sleep 5 && "$@"; } || { sleep 5 && "$@"; }; }
+        if ! digest=$(ask docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag"); then
+          echo "$tag is not published: this run builds it"
+          exit 0
+        fi
+        [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+        if ! ask gh attestation verify "oci://${IMAGE_REPOSITORY}@${digest}" \
+          --repo "$GITHUB_REPOSITORY" \
+          --source-digest "$GITHUB_SHA" \
+          --cert-identity "https://github.com/${GITHUB_WORKFLOW_REF}"; then
+          echo "::notice::$tag is $digest, which this release did not attest: this run builds it again"
+          exit 0
+        fi
+        echo "image-digest=$digest" >> "$GITHUB_OUTPUT"
+        echo "- image \`$digest\` was already published by this release and is kept" >> "$GITHUB_STEP_SUMMARY"
+
     # Vulnerability scan (MC-A346): the image is built and scanned here, before
     # any push, attestation or dispatch. The publishing build below reuses the
     # same Buildx cache, and the verify step after it proves the shipped image
-    # config is the one scanned.
+    # config is the one scanned. A kept image is pulled instead of built.
     - id: scan-build
       name: Build the image for the vulnerability scan
       shell: bash
       env:
         IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        L9_PUBLISHED_DIGEST: ${{ steps.published.outputs.image-digest }}
         L9_BUILD_CONTEXT: ${{ inputs.docker-context }}
         DOCKERFILE: ${{ inputs.dockerfile }}
         SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
@@ -178,7 +215,12 @@ runs:
           args+=(--build-arg "${SOURCE_REVISION_ARG}=${GITHUB_SHA}")
         fi
         args+=("$L9_BUILD_CONTEXT")
-        "${args[@]}"
+        if [ -n "$L9_PUBLISHED_DIGEST" ]; then
+          docker pull --platform linux/amd64 "${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}"
+          docker tag "${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}" "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan"
+        else
+          "${args[@]}"
+        fi
         docker save "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan" -o "$scan_dir/image.tar"
         config=$(L9_SCAN_DIR="$scan_dir" python3 "$GITHUB_ACTION_PATH/image_scan.py" \
           archive-config --image scanned)
@@ -282,9 +324,17 @@ runs:
         DOCKERFILE: ${{ inputs.dockerfile }}
         SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
         L9_BUILD_ONLY: ${{ inputs.build-only }}
+        L9_PUBLISHED_DIGEST: ${{ steps.published.outputs.image-digest }}
       run: |
         set -euo pipefail
         [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
+        if [ -n "$L9_PUBLISHED_DIGEST" ]; then
+          {
+            echo "image-digest=$L9_PUBLISHED_DIGEST"
+            echo "image-ref=${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}"
+          } >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         mkdir -p .l9/release
         args=(
           docker buildx build
@@ -377,7 +427,8 @@ runs:
         echo "- smoke import \`${L9_SMOKE_MODULE}\`: pass" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Attest build provenance
-      if: inputs.build-only != 'true'
+      # A kept image carries the attestation of the run that built it.
+      if: inputs.build-only != 'true' && steps.published.outputs.image-digest == ''
       uses: actions/attest-build-provenance@619dbb2e03e0189af0c55118e7d3c5e129e99726 # v2
       with:
         subject-name: ${{ inputs.image-repository }}
