@@ -143,6 +143,7 @@ def build(
         "manual_core_advances_since": SINCE,
         "manual_core_advances": manual_advances(token, read),
         "consumers": consumers,
+        "unreadable": (census or {}).get("unreadable", []),
         "broken": [
             r
             for r in (census or {}).get("references", [])
@@ -183,6 +184,8 @@ def lines(report: dict[str, Any]) -> Iterable[str]:
                 + (f" (target committed {age} h ago)" if age is not None else "")
                 + f": {str(row.get('detail') or '')[:200]}"
             )
+    for entry in report["unreadable"]:
+        yield f"not read by the census: {entry}"
     for entry in report["broken"]:
         yield f"broken: {entry['repository']} {entry['file']}:{entry['line']} {entry['surface']}@{entry['ref']}"
     for entry in report["unexplained"]:

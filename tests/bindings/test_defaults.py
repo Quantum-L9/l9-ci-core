@@ -607,6 +607,7 @@ class DerivedConvergeTests(unittest.TestCase):
             mock.patch.object(core_ref, "qualified_revision", answer),
             mock.patch.object(converge, "_pr", pull),
             mock.patch.object(converge, "_settle", merge),
+            mock.patch.object(converge, "_open_proposals", return_value=[]),
         ):
             verdicts = converge.converge(bindings, self.work, "token", dry_run=False)
         return verdicts, pull, merge

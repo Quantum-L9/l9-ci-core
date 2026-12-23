@@ -194,6 +194,119 @@ class ScopeDecisionTests(ConsumerCase):
         self.assertEqual("scoped", decision["mode"], decision["reason"])
         self.assertEqual(["tests/test_data.py"], decision["selected"])
 
+    def test_data_the_product_loads_selects_the_tests_of_that_code_too(self) -> None:
+        # One test names the file; another breaks when it changes, through the
+        # module that loads it, and names nothing (l9-graphiti-memory 93ea56b).
+        self.repo.write(
+            {
+                "pkg/resources/grants.yaml": "g: 1\n",
+                "pkg/loader.py": "from pathlib import Path\n\n"
+                "GRANTS = Path(__file__).parent / 'resources' / 'grants.yaml'\n",
+                "tests/test_loader.py": "from pkg.loader import GRANTS\n\n"
+                "def test_grants():\n    assert GRANTS.read_text() == 'g: 1\\n'\n",
+                "tests/test_named.py": "def test_named():\n    assert 'grants.yaml'\n",
+            }
+        )
+        self.repo.base = self.repo.commit("a product that loads data")
+        decision = self.repo.change({"pkg/resources/grants.yaml": "g: 2\n"})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(
+            ["tests/test_loader.py", "tests/test_named.py"], decision["selected"]
+        )
+
+    def test_a_shared_file_name_is_read_by_the_code_that_names_its_place(self) -> None:
+        reader = "from pathlib import Path\n\nTEXT = {}\n"
+        self.repo.write(
+            {
+                "pkg/a/__init__.py": "",
+                "pkg/a/spec.yaml": "a: 1\n",
+                "pkg/b/spec.yaml": "b: 1\n",
+                "pkg/a/beside.py": reader.format("Path(__file__).parent / 'spec.yaml'"),
+                "pkg/by_name.py": reader.format("Path('pkg') / 'a' / 'spec.yaml'"),
+                "pkg/elsewhere.py": reader.format("Path('pkg') / 'b' / 'spec.yaml'"),
+                "tests/test_beside.py": "from pkg.a import beside\n",
+                "tests/test_by_name.py": "from pkg import by_name\n",
+                "tests/test_elsewhere.py": "from pkg import elsewhere\n",
+                "tests/test_named.py": "NAME = 'pkg/a/spec.yaml'\n",
+            }
+        )
+        self.repo.base = self.repo.commit("two files of one name")
+        decision = self.repo.change({"pkg/a/spec.yaml": "a: 2\n"})
+        self.assertEqual(
+            ["tests/test_beside.py", "tests/test_by_name.py", "tests/test_named.py"],
+            decision["selected"],
+        )
+
+    def test_a_shared_file_name_is_read_by_every_way_to_name_its_place(self) -> None:
+        # The folder sits inside a longer path, above the file, or in a glob.
+        kept = {
+            "full_path": "open('config/prod/eu/settings.yaml')",
+            "path_from_code": "HERE / 'prod/eu/settings.yaml'",
+            "short_path": "ROOT.joinpath('eu/settings.yaml')",
+            "folder_above": "(ROOT / 'config/prod').rglob('settings.yaml')",
+            "glob": "ROOT.glob('config/*/eu/settings.yaml')",
+            "open_glob": "ROOT.rglob('*/settings.yaml')",
+        }
+        dropped = {
+            "bare_name": "HERE / 'settings.yaml'",
+            "another_path": "open('config/dev/us/settings.yaml')",
+            "another_glob": "ROOT.glob('config/dev/*/settings.yaml')",
+        }
+        files = {
+            "config/prod/eu/settings.yaml": "a: 1\n",
+            "config/dev/us/settings.yaml": "b: 1\n",
+            "tests/test_named.py": "NAME = 'config/prod/eu/settings.yaml'\n",
+        }
+        for name, code in {**kept, **dropped}.items():
+            files[f"pkg/{name}.py"] = f"def read(ROOT, HERE):\n    return {code}\n"
+            files[f"tests/test_{name}.py"] = f"from pkg import {name}\n"
+        self.repo.write(files)
+        self.repo.base = self.repo.commit("nine ways to name a file")
+        decision = self.repo.change({"config/prod/eu/settings.yaml": "a: 2\n"})
+        self.assertEqual(
+            sorted(["tests/test_named.py", *(f"tests/test_{n}.py" for n in kept)]),
+            decision["selected"],
+        )
+
+    def test_a_test_that_loads_the_reading_script_by_its_path_is_selected(self) -> None:
+        # How Core tests its actions: nothing imports them.
+        self.repo.write(
+            {
+                "action/modes.yaml": "m: 1\n",
+                "action/resolve.py": "from pathlib import Path\n\n"
+                "MODES = Path(__file__).parent / 'modes.yaml'\n",
+                "tests/test_named.py": "NAME = 'modes.yaml'\n",
+                "tests/test_by_path.py": "SCRIPT = 'action/resolve.py'\n",
+                "tests/test_by_parts.py": "PARTS = ('action', 'resolve.py')\n",
+                "tests/test_another.py": "SCRIPT = 'other/not_resolve.py'\n",
+            }
+        )
+        self.repo.base = self.repo.commit("a script no module imports")
+        decision = self.repo.change({"action/modes.yaml": "m: 2\n"})
+        self.assertEqual(
+            ["tests/test_by_parts.py", "tests/test_by_path.py", "tests/test_named.py"],
+            decision["selected"],
+        )
+
+    def test_a_folder_joined_beside_a_glob_reads_the_files_in_it(self) -> None:
+        self.repo.write(
+            {
+                "pkg/resources/one.yaml": "a: 1\n",
+                "pkg/loader.py": "from pathlib import Path\n\n"
+                "ALL = (Path(__file__).parent / 'resources').glob('*.yaml')\n",
+                "pkg/others.py": "from pathlib import Path\n\n"
+                "ALL = (Path(__file__).parent / 'resources').glob('*.json')\n",
+                "tests/test_loader.py": "from pkg.loader import ALL\n",
+                "tests/test_others.py": "from pkg.others import ALL\n",
+                "tests/test_named.py": "NAME = 'one.yaml'\n",
+            }
+        )
+        self.repo.base = self.repo.commit("a loader of a whole folder")
+        decision = self.repo.change({"pkg/resources/one.yaml": "a: 2\n"})
+        self.assertEqual(
+            ["tests/test_loader.py", "tests/test_named.py"], decision["selected"]
+        )
+
     def test_yaml_no_test_names_runs_the_full_suite(self) -> None:
         decision = self.repo.change({"config/unread.yaml": "b: 3\n"})
         self.assertEqual("full", decision["mode"])

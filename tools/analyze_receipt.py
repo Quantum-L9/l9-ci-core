@@ -123,7 +123,9 @@ COUNT_FIELDS = (
     "deselected",
 )
 OUTCOMES = ("passed", "failed", "errored", "skipped")
-ACTIONS = ("full", "scoped", "none", "not_run", "unknown")
+#: ``nightly`` (AGENTS.md §85): the event ran no test phase on purpose.
+ACTIONS = ("full", "scoped", "none", "nightly", "not_run", "unknown")
+DEFERRED = "the test phase did not run: this event leaves it to the nightly full suite"
 RESULTS = ("pass", "fail", "cancelled", "incomplete", "unknown")
 GIT_TIMEOUT_SECONDS = 30
 
@@ -1212,11 +1214,16 @@ def _tests_passed(
     phases: Sequence[dict[str, Any]],
     declared: str | None = None,
     empty_selection: bool = False,
+    deferred: bool = False,
 ) -> tuple[str, str]:
     """``empty_selection``: the scope tool authoritatively selected no test
     (#575). Its final phase is truthfully ``not_run``; on a successful job
     with no failure anywhere that is the selection's result, not an omission,
-    and the phase ran no test that could fail."""
+    and the phase ran no test that could fail.
+
+    ``deferred``: the event left the test phase to the nightly (AGENTS.md §85).
+    Whatever tests an earlier phase ran, that phase did not run, so a run
+    without a failure proves nothing about it."""
 
     final = phases[-1] if phases else None
     measured = measured_phase(phases, declared) if declared else final
@@ -1227,6 +1234,8 @@ def _tests_passed(
     failed = any(p and p["status"] == "fail" for p in (final, measured))
     if job_status == "failure" or failed or failures:
         return "unsatisfied", "the job or its test phase failed"
+    if deferred:
+        return "unknown", DEFERRED
 
     def ran_or_selected_none(phase: dict[str, Any] | None) -> bool:
         if phase is None:
@@ -1274,6 +1283,7 @@ def obligations_for(
         declared,
         empty_selection=suite.get("action") == "none"
         and suite.get("selection") == SELECTION_AUTHORITATIVE,
+        deferred=suite.get("action") == "nightly",
     )
     if not tested:
         bound, bound_detail = "unsatisfied", "no tested revision"
@@ -1846,6 +1856,24 @@ def _check_result(receipt: dict[str, Any], problems: list[str]) -> None:
         )
 
 
+def _check_deferred(receipt: dict[str, Any], problems: list[str]) -> None:
+    """A receipt whose test phase was left to the nightly proves no test."""
+
+    suite, obligations = receipt["selected_suite"], receipt["obligations"]
+    if not isinstance(suite, dict) or suite.get("action") != "nightly":
+        return
+    verdict = receipt["verdict"]
+    if isinstance(verdict, dict) and verdict.get("result") == "pass":
+        problems.append("verdict.result is never pass when the tests were deferred")
+    if isinstance(obligations, list) and any(
+        isinstance(row, dict)
+        and row.get("id") == "tests_passed"
+        and row.get("status") == "satisfied"
+        for row in obligations
+    ):
+        problems.append("tests_passed is never satisfied when the tests were deferred")
+
+
 def _check_gate(receipt: dict[str, Any], problems: list[str]) -> None:
     verdict, suite = receipt["verdict"], receipt["selected_suite"]
     completeness = receipt["completeness"]
@@ -1894,6 +1922,7 @@ def validate(receipt: Any) -> list[str]:
     _check(receipt["verdict"], VERDICT_RULES, "verdict", problems)
     _check(receipt["raw_report"], RAW_RULES, "raw_report", problems)
     _check_result(receipt, problems)
+    _check_deferred(receipt, problems)
     _check_gate(receipt, problems)
     return problems
 

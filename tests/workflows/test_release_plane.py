@@ -96,6 +96,10 @@ CHANNEL_CONSUMERS = {
         "Quantum-L9/Cursor-Governance",
         ".github/workflows/l9-release.yml",
     ): CHANNEL_SURFACES,
+    # Command Center's release workflow, split out of Cursor-Governance (ADR-0062).
+    ("Quantum-L9/l9-command-center", ".github/workflows/l9-release.yml"): (
+        CHANNEL_SURFACES
+    ),
     # CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
     # 2026-12-21: the three admitted analysis callers and the consumer-facing
     # action pins, each with exactly the surfaces it pinned that day.

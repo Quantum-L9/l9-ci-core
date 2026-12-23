@@ -85,7 +85,7 @@ cannot be written or uploaded, or that ends without its artifact, is red.
 | `core_sha` | `${{ github.workflow_sha }}` |
 | `workflow_path`, `workflow_blob` | `GITHUB_WORKFLOW_REF`, and that file's blob in Core at `core_sha` |
 | `class`, `mode` | The CI-CLASS step's outputs (no new decision) |
-| `selected_suite` | `test-scope.json`: `action`, `phase`, `scope_mode`, `selection` (`authoritative` or `null`), `selected_files`, `total_files`, `reason`. The action is `not_run` when verification was skipped, and `unknown` without a record. |
+| `selected_suite` | `test-scope.json`: `action`, `phase`, `scope_mode`, `selection` (`authoritative` or `null`), `selected_files`, `total_files`, `reason`. The action is `nightly` when the event runs no test phase and leaves it to the nightly full suite (`docs/test-phase-nightly.md`); such a receipt reads `incomplete`, never `pass`, whichever phase the repository declares and whatever tests its earlier phases ran, and both validators refuse one that says otherwise. The action is `not_run` when verification was skipped, and `unknown` without a record. |
 | `phases` | One entry per planned phase, in order: `phase`, `status`, `report`, `raw_report`, and `counts` summed over that phase's session lines (`collected`, `executed`, `passed`, `failed`, `errored` with collection errors included, `skipped`, `deselected`, `sessions`, `partial`) |
 | `phases_reason` | Why `phases` is empty (no phase record: an action pinned before v2, a V1 contract, or skipped verification); `null` otherwise |
 | `completeness` | `status` (`complete_scoped`, `omitted`, `unscoped`, `unknown`), `complete` (`true`, `false`, `"unknown"`), `reason`, `phase`, `scope`, `partial`, `expected`, `collected`, `missing`, `missing_sample` (at most 50 ids), `declared_roots`, `uncovered_roots` and `empty_roots`. See "Collection completeness". |
@@ -99,6 +99,14 @@ report saw (it ran no tests, or ran them with node, a container or a custom
 unittest runner) is listed with
 `counts.status: unknown` and that reason; so is a phase that did not run.
 There is no total across phases: one phase's counts never stand for another's.
+
+**Follow-up in another repository.** `Quantum-L9/.github`'s admission checker
+(`.claude/skills/l9-projection-admission/scripts/check_admission_closure.py`)
+keeps its own list of actions, `CORE_SUITE_ACTIONS`, without `nightly`, so it
+refuses a deferred receipt as malformed. It has to admit `nightly`, as a value
+that never satisfies a suite, before it can read a receipt of a pull request,
+the merge queue or a push. Until then it refuses these receipts, as it refused
+the fallback receipts before them.
 
 A phase's `counts.partial` is `true` in any of these cases:
 
