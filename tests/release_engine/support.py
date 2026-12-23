@@ -109,7 +109,9 @@ class FakeGitHub:
         self.releases: dict[str, dict[str, Any]] = {}
         self.blobs: dict[int, bytes] = {}
         self.calls: list[tuple[str, str]] = []
+        self.fail_create = False
         self.fail_upload_after: int | None = None
+        self.damage_uploads = False
         self._uploads = 0
         self._next = 100
 
@@ -119,6 +121,9 @@ class FakeGitHub:
 
     def _payload(self, release: dict[str, Any]) -> bytes:
         return json.dumps(release).encode("utf-8")
+
+    def _release(self, release_id: int) -> dict[str, Any]:
+        return next(r for r in self.releases.values() if r["id"] == release_id)
 
     def request(
         self,
@@ -140,6 +145,8 @@ class FakeGitHub:
                 return Response(404, b'{"message": "Not Found"}')
             return Response(200, self._payload(release))
         if method == "POST" and path == prefix + "/releases":
+            if self.fail_create:
+                return Response(502, b'{"message": "upstream"}')
             document = json.loads((body or b"{}").decode("utf-8"))
             tag = document["tag_name"]
             if tag in self.releases:
@@ -155,29 +162,43 @@ class FakeGitHub:
                 "assets": [],
             }
             return Response(201, self._payload(self.releases[tag]))
+        if method == "PATCH" and path.startswith(prefix + "/releases/"):
+            release = self._release(int(path.rsplit("/", 1)[-1]))
+            release["body"] = json.loads((body or b"{}").decode("utf-8"))["body"]
+            return Response(200, self._payload(release))
         if method == "POST" and parts.netloc == urllib.parse.urlsplit(UPLOADS).netloc:
-            if self.fail_upload_after is not None and (
-                self._uploads >= self.fail_upload_after
-            ):
-                return Response(502, b'{"message": "upstream"}')
-            self._uploads += 1
             name = urllib.parse.parse_qs(parts.query)["name"][0]
-            release_id = int(path.rsplit("/", 2)[-2])
-            release = next(r for r in self.releases.values() if r["id"] == release_id)
+            release = self._release(int(path.rsplit("/", 2)[-2]))
             if any(asset["name"] == name for asset in release["assets"]):
                 return Response(422, b'{"message": "already_exists"}')
+            failed = self.fail_upload_after is not None and (
+                self._uploads >= self.fail_upload_after
+            )
+            self._uploads += not failed
             asset_id = self._id()
-            self.blobs[asset_id] = body or b""
+            # GitHub: a 502 "may leave an empty asset with a state of `starter`".
             asset = {
                 "id": asset_id,
                 "name": name,
+                "state": "starter" if failed else "uploaded",
                 "url": f"{API}{prefix}/releases/assets/{asset_id}",
             }
             release["assets"].append(asset)
+            if failed:
+                self.blobs[asset_id] = b""
+                return Response(502, b'{"message": "upstream"}')
+            self.blobs[asset_id] = (body or b"") + b"!" * self.damage_uploads
             return Response(201, json.dumps(asset).encode("utf-8"))
-        if method == "GET" and path.startswith(prefix + "/releases/assets/"):
+        if path.startswith(prefix + "/releases/assets/"):
             asset_id = int(path.rsplit("/", 1)[-1])
-            return Response(200, self.blobs[asset_id])
+            if method == "GET":
+                return Response(200, self.blobs[asset_id])
+            if method == "DELETE":
+                for release in self.releases.values():
+                    release["assets"] = [
+                        asset for asset in release["assets"] if asset["id"] != asset_id
+                    ]
+                return Response(204, b"")
         return Response(404, b'{"message": "unhandled by fake"}')
 
 
@@ -250,8 +271,10 @@ def release_json(adapter: str, major_tag: bool) -> str:
     )
 
 
-def python_project(fixture: Fixture, version: str, dated: bool = True) -> None:
-    fixture.write(".l9/release.json", release_json("python-uv", False))
+def python_project(
+    fixture: Fixture, version: str, dated: bool = True, major_tag: bool = False
+) -> None:
+    fixture.write(".l9/release.json", release_json("python-uv", major_tag))
     fixture.write(
         "pyproject.toml",
         textwrap.dedent(f"""\

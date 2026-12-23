@@ -206,7 +206,7 @@ def parse_config(document: Any) -> ReleaseConfig:
             f"{CONFIG_PATH}: schema must be {SCHEMA!r}, got {document['schema']!r}"
         )
     adapter = document["adapter"]
-    if adapter not in ADAPTER_VERSION_AUTHORITY:
+    if not isinstance(adapter, str) or adapter not in ADAPTER_VERSION_AUTHORITY:
         raise ReleaseRefused(
             f"{CONFIG_PATH}: adapter must be one of "
             f"{sorted(ADAPTER_VERSION_AUTHORITY)}, got {adapter!r}"
@@ -236,7 +236,10 @@ def parse_config(document: Any) -> ReleaseConfig:
 
 
 def load_config(workspace: pathlib.Path) -> ReleaseConfig | None:
-    """Return the declaration, or ``None`` when the repository has none."""
+    """Return the declaration, or ``None`` when the repository has none.
+
+    The repository factory calls this too, on a tree that has no commit yet.
+    """
 
     path = workspace / CONFIG_PATH
     if not path.is_file():
@@ -245,6 +248,18 @@ def load_config(workspace: pathlib.Path) -> ReleaseConfig | None:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ReleaseRefused(f"{CONFIG_PATH} is not readable JSON: {error}") from error
+    return parse_config(document)
+
+
+def config_at(workspace: pathlib.Path, commit: str) -> ReleaseConfig:
+    """The declaration ``commit`` carries: what a release resumed there follows."""
+
+    try:
+        document = json.loads(gitops.file_at(workspace, commit, str(CONFIG_PATH)))
+    except json.JSONDecodeError as error:
+        raise ReleaseRefused(
+            f"{CONFIG_PATH} at {commit} is not readable JSON: {error}"
+        ) from error
     return parse_config(document)
 
 

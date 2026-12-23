@@ -7,11 +7,17 @@ the reporter appends one ``l9.analyze-pytest-session/v2`` session line, tagged
 ``runner: node-test``, to the phase's report file, which the Analyze receipt
 reads like any other session. Nothing about what runs, or its output, changes.
 
+vitest takes a reporter only from its own config, so a repository declared
+``vitest`` gets the path of ``l9_analyze_vitest.mjs`` in
+``L9_ANALYZE_VITEST_REPORTER`` instead, which its config names. The reporter's
+own tests are ``tests/actions/node/l9_analyze_vitest*.test.mjs``.
+
 ``RealNodeTests`` run real Node where it is installed.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -105,7 +111,7 @@ class OptionsTests(unittest.TestCase):
             ("pytest", False),
             ("vitest", False),
         ):
-            env = {"L9_VERIFICATION_REPOSITORY": "Quantum-L9/Site", "NODE_OPTIONS": ""}
+            env = {"GITHUB_REPOSITORY": "Quantum-L9/Site", "NODE_OPTIONS": ""}
             with (
                 self.subTest(declared=declared),
                 unittest.mock.patch.dict(os.environ, env),
@@ -117,6 +123,108 @@ class OptionsTests(unittest.TestCase):
                 self.assertEqual(
                     attached, "--test-reporter" in os.environ["NODE_OPTIONS"]
                 )
+
+    def test_only_a_declared_vitest_repository_gets_the_vitest_reporter(self) -> None:
+        self.assertTrue(runner.VITEST_REPORTER.is_file())
+        for declared, expected in (
+            ("vitest", str(runner.VITEST_REPORTER)),
+            ("node-test", None),
+            ("pytest", None),
+        ):
+            env = {"GITHUB_REPOSITORY": "Quantum-L9/Site", "NODE_OPTIONS": ""}
+            with (
+                self.subTest(declared=declared),
+                unittest.mock.patch.dict(os.environ, env),
+                unittest.mock.patch.object(
+                    runner, "declared_test_runner", return_value=declared
+                ),
+            ):
+                os.environ.pop(runner.VITEST_REPORTER_ENV, None)
+                with runner._node_test_environment():
+                    self.assertEqual(
+                        expected, os.environ.get(runner.VITEST_REPORTER_ENV)
+                    )
+                self.assertNotIn(runner.VITEST_REPORTER_ENV, os.environ)
+
+
+class NightlyEnvironmentTests(unittest.TestCase):
+    """The nightly runs in Core (``L9_REPOSITORY_IDENTITY`` is Core) and states
+    the consumer in ``L9_VERIFICATION_REPOSITORY``, which ``main`` consumes
+    before any phase (F-739-1). ``main`` runs for real here, with Core's own
+    declarations; only Make and the contract are stood in for."""
+
+    def phases(self, consumer: str) -> dict[str, dict[str, str]]:
+        """What each phase's Make sees of the two reporter variables."""
+
+        seen: dict[str, dict[str, str]] = {}
+        real_run = subprocess.run
+
+        def fake_run(argv, **kwargs):
+            if argv[0] != "make":
+                return real_run(argv, **kwargs)
+            seen[argv[1]] = {
+                name: os.environ.get(name, "")
+                for name in (runner.VITEST_REPORTER_ENV, runner.NODE_OPTIONS_ENV)
+            }
+            return subprocess.CompletedProcess(argv, 0)
+
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        root = directory / "consumer"
+        (root / ".l9").mkdir(parents=True)
+        (root / ".l9" / "repo-workflow.json").write_text("{}", encoding="utf-8")
+        for args in (("init", "-q", "-b", "main"), ("add", "--all"),
+                     ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                      "commit", "-q", "-m", "x")):  # fmt: skip
+            real_run(["git", "-C", str(root), *args], check=True, capture_output=True)
+        env = {
+            "RUNNER_TEMP": str(directory),
+            "GITHUB_OUTPUT": str(directory / "output"),
+            "GITHUB_REPOSITORY": "Quantum-L9/l9-ci-core",
+            "L9_REPOSITORY_WORKSPACE": str(root),
+            "L9_REPOSITORY_IDENTITY": "Quantum-L9/l9-ci-core",
+            "L9_VERIFICATION_EVENT": "schedule",
+            "L9_VERIFICATION_REF": "refs/heads/main",
+            "L9_VERIFICATION_REPOSITORY": consumer,
+            "NODE_OPTIONS": "",
+        }
+        stand_ins = {
+            "resolve_enforcement": "migration",
+            "classify_contract": runner.CONTRACT_V2,
+            "load_contract": {},
+            "verify_v2": None,
+            "materialize_inherited": None,
+        }
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(unittest.mock.patch.dict(os.environ, env))
+            os.environ.pop(runner.VITEST_REPORTER_ENV, None)
+            for name, value in stand_ins.items():
+                stack.enter_context(
+                    unittest.mock.patch.object(runner, name, return_value=value)
+                )
+            stack.enter_context(
+                unittest.mock.patch.object(runner.subprocess, "run", fake_run)
+            )
+            self.assertEqual(0, runner.main())
+        self.assertIn("test", seen)
+        return seen
+
+    def test_a_vitest_consumer_gets_the_reporter_path(self) -> None:
+        seen = self.phases("Quantum-L9/l9-meta-injector")
+        for phase, variables in seen.items():
+            with self.subTest(phase=phase):
+                self.assertEqual(
+                    str(runner.VITEST_REPORTER), variables[runner.VITEST_REPORTER_ENV]
+                )
+
+    def test_a_node_test_consumer_gets_the_reporter(self) -> None:
+        seen = self.phases("Quantum-L9/Website-Bot")
+        options = seen["test"][runner.NODE_OPTIONS_ENV]
+        self.assertIn(f"--test-reporter={REPORTER}", options)
+
+    def test_a_pytest_consumer_gets_neither(self) -> None:
+        for variables in self.phases("Quantum-L9/Cursor-Governance").values():
+            self.assertEqual({""}, set(variables.values()))
 
 
 @unittest.skipIf(NODE is None, "node is not installed")

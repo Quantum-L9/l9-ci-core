@@ -119,6 +119,11 @@ makes authoritative is the test evidence; it does not gate a pull-request
 merge, and nothing here depends on the ruleset. Rulesets are operator-owned;
 this lane changes none.
 
+**2026-12-22: FO-11 is reversed.** The founder decided on 2026-12-22 that Core's
+check is to be required again on every repository. It is not live yet: the
+ruleset, read again that day, is as described above. Record:
+`P2-LK-REQUIRE-CORE-CHECK.md` and `AGENTS.md` §87.
+
 ## Acceptance
 
 - A Core nightly full-suite run after merge shows no leg green while its
@@ -186,12 +191,13 @@ Findings, each with its owner:
 - **SEO-Bot** needs the same one-line opt-in (`docs/analyze-receipt.md`, once
   #739 merges). Owner: SEO-Bot.
 - **Website-Bot** failed its suite (2065 tests, 2 failed) and its receipt has no
-  counts although it is declared `node-test`. The run printed Node's TAP output
-  and wrote no session line. Core's reporter does write its line through a
-  wrapper script, and does not when the wrapper drops `NODE_OPTIONS`
-  (reproduced on Node 22.24.0). `scripts/run-site-factory-tests.mjs` starts the
-  suite and is the place to look; it was not read, because the repository is
-  not attached to this lane. Owner: Website-Bot.
+  counts although it is declared `node-test`. The cause was Core's, not the
+  repository's (F-739-1): the nightly runs in Core and states the consumer in
+  `L9_VERIFICATION_REPOSITORY`, which `run.py` consumes before any phase, so the
+  reporter lookup read Core's own name and attached nothing, for node:test since
+  #711 and for vitest in #739's first version. #739 reads the consumer's name
+  and proves it through `main()` with the nightly's environment. Website-Bot's
+  two failing tests stay its own. Owner: Website-Bot.
 - **Quantum-Website-Cursor** fails its contract: no `.l9/repo-workflow.json`.
   Owner: Quantum-Website-Cursor.
 

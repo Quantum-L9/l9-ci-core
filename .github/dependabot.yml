@@ -26,6 +26,13 @@ updates:
       - dependency-name: "ruff"
       - dependency-name: "semgrep"
       - dependency-name: "uv"
+    # requirements-settings.txt mirrors the provision-sdk runtime lock
+    # (.github/actions/provision-sdk/locks/cpython-3.12.14-linux-x86_64.txt):
+    # same versions, same single wheel hash per entry. It moves with that lock,
+    # never by Dependabot (#725). tests/settings_engine/test_settings_requirements.py
+    # holds the two equal and holds this exclusion in place.
+    exclude-paths:
+      - "requirements-settings.txt"
     groups:
       python-minor-patch:
         patterns: ["*"]

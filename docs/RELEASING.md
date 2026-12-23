@@ -73,14 +73,32 @@ a partial publication finishes only what is missing:
 |---|---|
 | exact tag `vX.Y.Z` | absent remotely |
 | GitHub Release | absent for the exact tag |
-| assets | no Release, or the Release has no `SHA256SUMS` yet. `SHA256SUMS` is uploaded last, so it marks completion. |
+| assets | no Release, or the Release has no `SHA256SUMS` yet. `SHA256SUMS` is uploaded last, so it marks the assets complete. The empty asset a failed upload can leave does not count. |
 | major tag `vX` (opt-in) | absent (`create`), or at an older version (`advance`). At the same version it is `hold`; ahead of this version the release is refused. |
 
 The plan also has these outcomes:
 
 - If the exact tag already exists **at another commit**, this push is not a
   release (an ordinary non-bump push to main): there is nothing to do and no
-  error.
+  error. The plan reads that version's GitHub Release to tell this case from the
+  next one.
+- If that earlier publication **never finished**, it is finished now. That is the
+  case when a run stopped after pushing the tag (no Release, or a Release with no
+  `SHA256SUMS`) and main has moved on since. The plan is then for the tagged
+  commit: its `commit` output names it, and the runner builds and publishes
+  exactly that commit, under the declaration it carries. The tag never moves.
+  This applies only to a tag this engine wrote (its message names the repository,
+  version, CHANGELOG date and commit), on a commit in this branch's history, for
+  the version main still declares, with no later version tagged. Any other
+  unfinished tag stays a no-op, and the plan's `reason` says why.
+- If the Release is complete and only the declared major tag is not at its commit,
+  the plan's `reason` says so and nothing is moved: a run that stopped just before
+  moving it looks the same as a major tag moved back on purpose. The next release
+  moves it, and so does a run at the tagged commit itself.
+- The version main declares is the one that gets released, so deleting its GitHub
+  Release, or turning it back into a draft, does not withdraw it: the next run
+  publishes it again, and a later build may produce other bytes. To withdraw a
+  version, release a later one, or remove `.l9/release.json`.
 - If the exact tag is absent, the version must be strictly greater than every
   existing `vX.Y.Z` tag. Otherwise the release is refused.
 - Whenever work is pending, the dated CHANGELOG section must exist at the
@@ -103,12 +121,11 @@ The two rounds must be byte-identical. The build then writes the artifacts,
 `SHA256SUMS`, and `build-record.json` (`l9.release-build/v1`, provenance only,
 not an asset).
 
-**make-v1 phases are a precondition.** `build --phases verified-upstream`
-reuses a result that a preceding job already produced at the same SHA: org
-CI's required check (`.l9/org-runtime-contract.yaml`,
-`entrypoint.required_check.name`) runs repository verification
-(`setup validate check test`). `build --phases run` executes the phases in a
-clean clone first. There is no default.
+**make-v1 phases are a precondition.** `build --phases run` executes `setup
+validate check test` in a clean clone first (§4 says when a nightly receipt
+stands in for `test`). `build --phases verified-upstream` runs none of them and
+builds the artifacts only: `publish` refuses such a build, because it carries no
+test proof. There is no default.
 
 **publish**:
 
@@ -116,11 +133,18 @@ clean clone first. There is no default.
    refusal to update an existing ref is the proof.
 2. Creates the GitHub Release, with notes from the dated CHANGELOG section and
    a provenance block: repository, commit, version source, epoch, adapter,
-   engine revision, workflow run, `SHA256SUMS`.
-3. Uploads the missing assets. An existing asset is never replaced.
-4. If declared, advances `vX` with `--force-with-lease` bound to the SHA that
-   the monotonicity proof read, so a racing writer loses.
-5. Verifies.
+   engine revision, workflow run (linked in the repository that ran it),
+   `SHA256SUMS`.
+3. Uploads the missing assets, after removing the empty one a failed upload can
+   leave. A published asset is never replaced: when this build did not produce
+   its exact bytes, `publish` refuses before it adds anything, and the next
+   version has to be released instead. The provenance block in the notes is
+   rewritten when it carries another build's `SHA256SUMS`; text a person added
+   stays.
+4. Verifies the Release.
+5. If declared, advances `vX` with `--force-with-lease` bound to what the
+   monotonicity proof read, so a racing writer loses. It comes last, so `vX`
+   never names a Release that did not verify.
 
 No registry is published to (npm and PyPI are out of scope).
 
@@ -142,6 +166,10 @@ python3 -m tools.l9_release --workspace <repo> --repository <owner/name> plan
 python3 -m tools.l9_release --workspace <repo> build --out dist --scratch .tmp/release --phases run
 GH_TOKEN=… python3 -m tools.l9_release --workspace <repo> --repository <owner/name> publish --dist dist
 ```
+
+`build` and `publish` must name the commit the plan names. That is `HEAD`, except
+when the plan resumes an unfinished release: then pass its `commit` to both, as
+`--commit <commit>` before the stage.
 
 In CI the engine is run only by Core's release runner (§4), from the Core
 checkout at the workflow's own revision.
@@ -173,7 +201,7 @@ Core; the factory contributes only the trigger and its existing credential.
 | Candidates (`registry` mode, default) | Every `lifecycle: current` member of the canonical L9 repository registry (`Quantum-L9/.github` `semantics/repository_registry.yaml`), read by Core's one registry reader (`run-repository-verification`, AGENTS.md §24). Core itself is excluded. A dispatched name must be a current member. |
 | Candidates (`organization` mode, REL-REGISTRY-FREE) | Registry-free enrolment, after l9-deploy ADR-0008: the repository's own `.l9/release.json` enrols it, and no change in Core, the factory or Foundation is needed. Candidates are the `Quantum-L9` repositories the existing repo-birth App installation reads (`GET /installation/repositories`), less those that are archived, disabled, refused (`REFUSED_REPOSITORIES`, i.e. Core), or classified `superseded` or `retired` by the registry. The registry is read **only to exclude**: it stays the lifecycle authority and never enrols, and an unlisted repository is eligible (ADR-040's completeness check owns that violation). An unreadable registry or installation listing fails the run. A dispatched name failing any of these is refused with the reason. |
 | Discovery | `registry` mode mints a **read-only** App token for exactly the candidate list. `organization` mode mints the same read-only token (`contents: read`, `metadata: read`) across the existing installation; its safety is the refusal list, the lifecycle exclusion and declaration validation. Both keep each repository that is not archived or disabled and has a `.l9/release.json` on its own default branch that **validates as `l9.release/v1`**. An absent declaration is skipped; an invalid one is a discovery error (strict on dispatch). |
-| Release | One matrix job per target (`fail-fast: false`, `max-parallel: 4`): <ol><li>mint a token for **that one repository** with `contents: write`</li><li>fetch its default-branch head</li><li>`plan`</li><li>only if work is pending: `build --phases run` (make-v1 `setup validate check test` in a clean clone, then two reproducible rounds)</li><li>`publish` (which verifies)</li></ol> |
+| Release | One matrix job per target (`fail-fast: false`, `max-parallel: 4`): <ol><li>mint a token for **that one repository** with `contents: write`</li><li>fetch its default-branch head</li><li>`plan`, which names the commit to release: the head, or the tagged commit of an unfinished release (§2)</li><li>only if work is pending: `build --phases run` (make-v1 `setup validate check test` in a clean clone, then two reproducible rounds)</li><li>`publish` (which verifies)</li></ol> |
 | Toolchain | The release job installs Python and uv at exactly `toolchain-lock.json`'s `python` and `uv` keys (bound by `tests/workflows/test_workflow_toolchain_pins.py`, which also refuses a `setup-uv` step with no explicit `version`). The phases run under the target's own Make, so a target reads Core's uv pin the one way Core offers consumers: the stamped `uv.toml` (`required-version = "==<lock>"`, AGENTS.md "uv is Core-owned"). A target must not pin a different uv in its Make; one that did (topology `UV_VERSION ?= 0.10.0`) failed `repo-setup` against the runner's uv. |
 | Isolation | Concurrency group `l9-release-<owner/name>`, never cancelled. One repository's failure never blocks another. |
 | Result | The `report` job fails the run if discovery errored, a discovery probe failed for any repository, or any release job failed. Nothing is silently skipped. A one-repository run is strict: an undeclared or unreadable target fails it. |
@@ -183,12 +211,34 @@ Core; the factory contributes only the trigger and its existing credential.
 **at run time**. If commits land after a version bump and before the dispatched
 run, the tag goes on that later head, at the same version. Dispatch the
 repository right after merging the bump to tag the bump commit itself. A
-version already tagged elsewhere is a no-op (§2).
+version already released from another commit is a no-op, and one that was tagged
+but never finished is finished at its tag (§2).
 
 **make-v1 phases.** org-CI never evaluates the default-branch commit itself
 (it runs only on PRs), so the runner cannot reuse a green result at that SHA.
 It runs `build --phases run`: the phases execute in a clean clone of the exact
 commit before anything is built.
+
+**A red nightly leg is never test proof** (founder decision 2026-12-22: a red
+leg blocks that repository's releases, while merges stay report-only). As
+enforced here, a release needs test proof for its exact commit, and only two
+things are proof:
+
+- a qualifying nightly receipt, as the next paragraphs define it; or
+- the release's own passing `test` phase, which the build runs whenever no
+  receipt qualifies.
+
+A leg that failed, was cancelled, or is incomplete with any undeclared missing
+test is never proof. If the tests then fail in the release's own run too, the
+build stops and nothing is tagged. `publish` reads the build record and refuses
+a build that carries neither proof.
+
+The two proofs are not equally strong. A receipt is measured for completeness:
+every expected test ran or is declared. The release's own run is judged by the
+exit code of `make test` alone, and nothing compares the tests that ran with the
+expected ones. So **a leg that is red only because undeclared tests are missing
+does not block a release whose own `make test` exits 0**, and neither does a red
+leg at an earlier commit. Such a leg only costs the release its reuse.
 
 **The test phase may be proven by main's own CI.** Core's nightly full suite
 does evaluate default-branch commits. Before the build, the runner's
@@ -196,8 +246,9 @@ does evaluate default-branch commits. Before the build, the runner's
 suite's leg receipt for the target at the exact release commit: a completed
 `schedule` or `workflow_dispatch` run of `nightly-full-suite.yml` on Core's
 default branch, at most 7 days old. The receipt must validate and name this
-repository, run, attempt and leg. Its verdict and repository verification must
-both be `pass`, and every raw report must match its sha256. The reuse key
+repository, run, attempt and leg. Its repository verification must be `pass`,
+and its verdict `pass`, or `incomplete` with every missing test under a declared
+exclusion. Every raw report must match its sha256. The reuse key
 beside it must name the release commit and its tree as git computes it here,
 and must have reused nothing. The test phase must have run the full suite.
 Only then does `build --phases run --test-receipt FILE` skip the `test` phase.
@@ -205,7 +256,7 @@ Only then does `build --phases run --test-receipt FILE` skip the `test` phase.
 and the release notes' provenance name the receipt relied on: run, attempt,
 leg, commit, tree, verdict and the receipt's sha256. Every doubt fails closed
 to running the phase, including a read failure, a stale or skipped leg, an
-`incomplete` verdict and another commit or tree. `qualify-tests` records any
+undeclared shortfall and another commit or tree. `qualify-tests` records any
 refusal and exits 0, so the step needs no `continue-on-error` (which workflow
 integrity forbids). Core is public, so the job token reads the receipts and no credential
 is added.
