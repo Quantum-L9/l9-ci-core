@@ -46,8 +46,9 @@ class Observed:
 
 @dataclass(frozen=True)
 class Plan:
-    #: The commit the release is made from: the one planned, or the tagged
-    #: commit of an interrupted publication (:func:`_resume`).
+    #: The commit the release is made from: the one planned, the tagged commit of
+    #: an interrupted publication (:func:`_resume`), or the one before a head whose
+    #: tag would start no workflow (:func:`_before_a_silent_head`).
     commit: str
     version: str
     exact_tag: str
@@ -316,6 +317,46 @@ def _resume(
     )
 
 
+def _before_a_silent_head(
+    workspace: pathlib.Path,
+    remote: str,
+    releases: GitHubReleases,
+    observed: Observed,
+    decided: Plan,
+) -> Plan:
+    """Tag a commit whose tag starts workflows, when the head's would start none.
+
+    A repository that publishes or deploys does so in the workflow its exact tag
+    starts. GitHub starts none when the tagged commit's message says so, as the
+    binding engine's direct pin commits do (``l9_bindings.converge.SKIP_CI``): the
+    release would look complete and nothing would be deployed. The release is then
+    made from the newest commit before them that is this version already. Without
+    one the head stays, because a release may need no workflow, and the plan says so.
+    """
+
+    head = observed.head
+    earlier = gitops.newest_starting_workflows(workspace, head)
+    if earlier == head:
+        return decided
+    silent = f"the message of {head} keeps GitHub from starting a tag's workflows"
+    try:
+        if earlier is None:
+            raise ReleaseRefused("this checkout shows no commit before it to release")
+        config = config_at(workspace, earlier)
+        before = observe(workspace, config, earlier, remote, releases)
+        if before.version != observed.version:
+            raise ReleaseRefused(f"{earlier} before it is version {before.version}")
+        changelog_section(
+            gitops.file_at(workspace, earlier, config.changelog), before.version
+        )
+        planned = decide(before)
+    except ReleaseRefused as refusal:
+        # One line: the reason is a workflow output.
+        why = " ".join(str(refusal).split())
+        return _with(decided, reason=f"{decided.reason}; {silent}, and {why}")
+    return _with(planned, reason=f"{planned.reason}; at {earlier}, because {silent}")
+
+
 def plan(
     workspace: pathlib.Path,
     config: ReleaseConfig,
@@ -332,4 +373,6 @@ def plan(
         changelog_section(
             gitops.file_at(workspace, commit, config.changelog), decided.version
         )
+    if decided.create_tag:
+        return _before_a_silent_head(workspace, remote, releases, observed, decided)
     return decided
