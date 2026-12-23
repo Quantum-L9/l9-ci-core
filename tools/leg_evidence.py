@@ -56,23 +56,33 @@ COPIES = frozenset(
 _SHELL = re.compile(r"[;&|<>`]|\$|\b(?:if|for|while|case)\b")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 LINTERS = ("ruff", "biome", "eslint", "prettier")
-_TOOL_WORD = re.compile(rf"(?<![\w-])({'|'.join(LINTERS)})(?![\w-])")
 _NOISE = frozenset({"echo", "printf", ":", "true", "#"})
 _MUTATES = frozenset({"--fix", "--write", "-w", "--unsafe-fixes", "--fix-only"})
 _MAKES = ("make", "gmake")
 _MANAGERS = ("npm", "pnpm", "yarn")
-#: A call that can run a linter without naming it, inside a shell construct.
-_HIDES = re.compile(rf"(?<![\w-])({'|'.join(_MAKES + _MANAGERS)})\s+[\w-]")
 #: Programs that run other tasks: which ones, only they know.
 _TASK_RUNNERS = frozenset(
     "turbo nx lerna npm-run-all run-s run-p concurrently pre-commit tox nox just"
-    " bun deno hatch poe invoke lint-staged trunk".split()
+    " pre_commit bun deno hatch poe invoke lint-staged trunk".split()
+)
+#: What can run a linter, wherever it stands in a line: a linter (`-mruff` and
+#: `ruff:0.14` too), a task runner, a make, or a package manager told what to do.
+_CAN_LINT = re.compile(
+    rf"(?<![\w-])(?:-\w*m)?(?:({'|'.join(LINTERS)})(?![\w-])"
+    rf"|({'|'.join(sorted(_TASK_RUNNERS, key=len, reverse=True))})(?![\w./-])"
+    rf"|({'|'.join(_MAKES)})(?=\s+[\w-]|\s*(?:$|[;&|)]))"
+    rf"|({'|'.join(_MANAGERS)})(?=\s+[\w-]))"
+)
+#: Package manager commands that run scripts this does not look up.
+_OTHER_SCRIPTS = frozenset(
+    "workspace workspaces recursive multi m it install-test cit install-ci-test".split()
 )
 #: ``<installer> ... <fetch> ... ruff`` names a linter without running it...
 _INSTALLERS = frozenset(
-    "npm pnpm yarn pip pip3 pipx uv poetry pdm pipenv apt apt-get apk brew".split()
+    "npm pnpm yarn bun pip pip3 pipx uv poetry pdm pipenv apt apt-get apk brew".split()
 )
 _FETCHES = frozenset("install add sync uninstall remove".split())
+_RUNS = frozenset("run exec x dlx".split())
 #: ...and so does one of these programs, whatever it is given.
 _FILE_TOOLS = frozenset("which type test [ rm mkdir ls touch cp mv chmod".split())
 _QUIET = frozenset({"-s", "--silent", "--quiet", "--no-print-directory"})
@@ -122,7 +132,8 @@ def _python_module(rest: list[str]) -> list[str] | None:
     return rest[module + 1 :] if flags and module < len(rest) else None
 
 
-#: ``<runner> <words> [options] <command>``, with the options that take a value.
+#: ``<runner> <words> [options] <command>``, with the options that take a value. An
+#: option that holds a command itself (`npx --call`) is caught by _CAN_LINT.
 _RUNNERS: tuple[tuple[str, list[str], frozenset[str]], ...] = (
     ("npx", [], _NPX_VALUES),
     ("bunx", [], _NPX_VALUES),
@@ -132,7 +143,7 @@ _RUNNERS: tuple[tuple[str, list[str], frozenset[str]], ...] = (
     ("poetry", ["run"], frozenset()),
     ("pdm", ["run"], frozenset()),
     ("pipenv", ["run"], frozenset()),
-    *((manager, ["exec"], frozenset[str]()) for manager in _MANAGERS),
+    *((manager, ["exec"], _NPX_VALUES) for manager in _MANAGERS),
 )
 
 
@@ -176,39 +187,43 @@ def lint_tool(argv: Sequence[str]) -> str | None:
     return tool if checks.get(tool) else None
 
 
-def _names_linter(word: str) -> str | None:
-    """The linter ``word`` names, as a program or inside a quoted command."""
-    if " " in word:
-        return (found := _TOOL_WORD.search(word)) and found[1]
-    return _name(word) if _name(word) in LINTERS else None
+def _can_lint(text: str) -> list[str]:
+    """The programs ``text`` names that can run a linter."""
+    return [next(filter(None, names)) for names in _CAN_LINT.findall(text)]
+
+
+def _unquoted(line: str) -> str:
+    return re.sub(r"\\.|'[^']*'|\"[^\"]*\"", "", line)
 
 
 def _runs_nothing(call: list[str]) -> bool:
-    """Whether ``call`` only installs, finds or asks the version of the linter it
-    names. ``ci`` is no sign of that: ``biome ci`` lints."""
+    """Whether ``call`` only installs, finds or asks the version of what it names.
+    ``ci`` is no sign of that: ``biome ci`` lints."""
     head = _name(call[0])
     if head in LINTERS:
         return "--version" in call or call[1:2] == ["version"]
     if head == _BUILTIN:
         return call[1:2] in (["-v"], ["-V"])
-    before = call[1 : [bool(_names_linter(word)) for word in call].index(True)]
-    return head in _FILE_TOOLS or (head in _INSTALLERS and bool(_FETCHES & set(before)))
+    named = next((i for i, word in enumerate(call) if i and _can_lint(word)), None)
+    verbs = set(call[1:named])
+    fetches = head in _INSTALLERS and bool(_FETCHES & verbs) and not _RUNS & verbs
+    return head in _FILE_TOOLS or fetches
 
 
 def _not_followed(words: list[str], line: str) -> str | None:
     """Why the linter ``words`` may run cannot be run again as it is, or None."""
     if lint_tool(words):
-        unquoted = re.sub(r"\\.|'[^']*'|\"[^\"]*\"", "", line)
-        glob = re.search(r"[*?\[]", unquoted)
+        glob = re.search(r"[*?\[]", _unquoted(line))
         return glob and f"only the shell expands this file pattern: {line[:160]}"
     call = _unwrap(words)
-    head = _name(call[0]) if call else ""
-    if head in _TASK_RUNNERS:
-        return f"{head} runs tasks this cannot see: {line[:160]}"
-    named = next(filter(None, map(_names_linter, call)), None)
-    if named is None or _runs_nothing(call):
+    if call and _runs_nothing(call):
         return None
-    return f"{named} is called in a way this cannot repeat: {line[:160]}"
+    # Unknown unless proven harmless: any other line that names one may run it. The
+    # package manager in front is read already: `npm audit` runs no script.
+    front = len(words) - len(call) + 1
+    rest = [w for w in words[:front] if _name(w) not in _MANAGERS] + words[front:]
+    named = next(iter(_can_lint(" ".join(rest))), None)
+    return named and f"{named} runs inside a call this cannot repeat: {line[:160]}"
 
 
 def _npm_arguments(words: list[str], line: str) -> list[str]:
@@ -298,11 +313,12 @@ class _Check:
         self, line: str, where: str, depth: int, shown: bool, hidden: list[str]
     ) -> Iterable[Command]:
         """``(folder, words)`` for each simple command of one line."""
-        if "&&" in line and not _SHELL.search(line.replace("&&", "")):
+        subshell = re.search(r"[()]", _unquoted(line))
+        if "&&" in line and not (subshell or _SHELL.search(line.replace("&&", ""))):
             yield from self._chain(line, where, depth, shown, hidden)
             return
-        if _SHELL.search(line):
-            self._refuse_hidden(line, "a shell construct", shown)
+        if subshell or _SHELL.search(line):
+            self._refuse_hidden(line, shown)
             yield where, [line]
             return
         try:
@@ -326,12 +342,11 @@ class _Check:
                     yield folder, words
 
     @staticmethod
-    def _refuse_hidden(line: str, place: str, shown: bool) -> None:
-        if named := _TOOL_WORD.search(line):
-            raise Unmeasured(f"{named[1]} runs inside {place}: {line[:160]}")
-        call = _HIDES.search(line)
-        if call and not (shown and call[1] in _MAKES):
-            raise Unmeasured(f"{call[1]} runs inside {place}: {line[:160]}")
+    def _refuse_hidden(line: str, shown: bool) -> None:
+        named = _can_lint(line)
+        # One make in it may be shown. Of two, `a || b`, only one ran.
+        if named and not (shown and len(named) == 1 and named[0] in _MAKES):
+            raise Unmeasured(f"{named[0]} runs inside a shell construct: {line[:160]}")
 
     def _command(
         self, words: list[str], line: str, where: str, depth: int, shown: bool,
@@ -345,8 +360,6 @@ class _Check:
                 hidden += printed
                 yield from found
             return
-        if head in ("bash", "sh", "dash") and "-c" in call:
-            self._refuse_hidden(line, f"{head} -c", False)
         if head in _MANAGERS and (script := self._script(call, where, line)):
             if depth >= MAKE_DEPTH:
                 raise Unmeasured(f"a package script calls itself: {line[:160]}")
@@ -370,8 +383,11 @@ class _Check:
         if named:
             rest = _after_options(rest[1:], frozenset())
         name = {"t": "test"}.get(rest[0], rest[0]) if rest else ""
-        # npm runs only these two by their bare name; pnpm and yarn run any.
-        if not name or not (named or manager != "npm" or name in ("test", "start")):
+        if not named and name in _OTHER_SCRIPTS:
+            raise Unmeasured(f"cannot tell which script this runs: {line[:160]}")
+        # npm runs only these by their bare name; pnpm and yarn run any.
+        bare = manager != "npm" or name in ("test", "start", "stop", "restart")
+        if not name or not (named or bare):
             return None
         scripts = self._scripts(where)
         if name not in scripts:

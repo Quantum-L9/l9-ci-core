@@ -745,6 +745,15 @@ class LegLintTests(LegCase):
             ('sh -c "npm run lint"', scripts, None),
             ("npm run lint || true", scripts, None),
             ("make lint || true", {}, None),
+            ("(cd web && ruff check .)", nested, None),
+            ("npm it", scripts, None),
+            ("yarn workspace web lint", nested, None),
+            ("yarn turbo run lint", scripts, None),
+            ("npm exec -p eslint -- tsc", {}, None),
+            ("npx --call='eslint .'", {}, None),
+            ("python3 -mruff check .", {}, None),
+            ("node node_modules/eslint/bin/eslint.js .", {}, None),
+            ("docker run ghcr.io/astral-sh/ruff:0.14 check .", {}, None),
             ("turbo run lint", scripts, None),
             ("bun run lint", scripts, None),
             # `ci` is what biome does here, not an install.
@@ -773,6 +782,20 @@ class LegLintTests(LegCase):
                         [(".", "ruff"), *expected],
                         [(c["cwd"], c["tool"]) for c in facts["commands"]],
                     )
+
+    def test_whatever_stands_before_a_linter_never_hides_it(self) -> None:
+        calls = ("ruff check .", "make lint", "npm run lint", "pre-commit run", "tox")
+        for around in (
+            "env -u FOO {}", "nice {}", "time {}", "command -p {}", "eval {}",
+            "corepack {}", "bash -c '{}'", "bash -ec '{}'", "bash -lc '{}'",
+            "sh -ec '{}'", "docker compose run --rm app {}", "{} || true", "({})",
+        ):  # fmt: skip
+            for call in calls:
+                with self.subTest(recipe := around.format(call)):
+                    with self.assertRaises(leg.Unmeasured):
+                        list(
+                            leg._Check(self.workspace)._line(recipe, ".", 0, False, [])
+                        )
 
     def test_a_ci_command_that_fails_is_recorded_beside_one_that_passes(self) -> None:
         self.tool("ruff", 0)
@@ -805,6 +828,11 @@ class LegLintTests(LegCase):
             "ruff version",
             "npx --yes eslint --version",
             "command -v ruff",
+            "bun install",
+            "npm exec tsc",
+            "yarn tsc --noEmit",
+            "python3 -m pip install ruff pre-commit",
+            "npm audit --omit=dev",
             "rm -rf .venv/bin/ruff",
         ):
             with self.subTest(recipe=recipe):
@@ -838,6 +866,14 @@ class LegLintTests(LegCase):
                 self.assertEqual((".", "."), found[0])
                 self.assertEqual({("web", "src")}, set(found[1:]))
                 self.assertEqual(2 if name == "two at once" else 1, len(found) - 1)
+
+    def test_a_second_make_in_a_shell_construct_is_unmeasured(self) -> None:
+        # The dry run starts only the first one, so it shows only that one.
+        self.write({"Makefile": "check:\n\t$(MAKE) types || make lint\n"
+                    "types:\n\tmypy app\nlint:\n\truff check .\n"})  # fmt: skip
+        facts = leg.lint_facts(self.workspace)
+        self.assertEqual("unknown", facts["status"])
+        self.assertIn("make runs inside a shell construct", facts["reason"])
 
     def test_a_sub_make_in_the_same_folder_is_read_once(self) -> None:
         # Enrichment.Inference.Engine: the recipe hides the folder, and make's own
