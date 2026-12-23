@@ -22,11 +22,12 @@ verdict. The shadow job asks the pinned `l9-ci` to project it
   `prettier` check among them runs once more on its own, in the folder `make` runs it in.
   Sub-makes, package scripts, `cd` and the usual runners (`uv run`, `uvx`, `npx`,
   `poetry run`, `python -m`, `timeout`, `command`) are followed.
-- **What cannot be followed makes the result unknown, with the reason:** a linter, a package
-  script or a hidden `make` inside a pipe, `||` or `bash -c`; a file pattern only the shell
-  expands; a linter that changes files; a task runner such as `pre-commit`, `tox` or `turbo`;
-  any other command that names a linter, unless it only installs, finds or asks the version of it.
-  The other commands are listed under `not_lint` and not judged. A linter inside a script
+- **What cannot be followed makes the result unknown, with the reason.** That is any other
+  command that names a linter, a `make`, a package script or a task runner such as
+  `pre-commit`, `tox` or `turbo`, whatever stands before it: a pipe, `||`, `bash -c`, `nice` or
+  `docker run`. So are a linter that changes files and a file pattern only the shell expands.
+  A command that only installs, finds or asks the version of a linter is not one.
+- **Every other command** is listed under `not_lint` and not judged. A linter inside a script
   file is not seen; the script is listed there.
 - **A linter that cannot start** has no exit code. Each one is asked for its `--version`
   first, because `python -m ruff` without ruff exits 1, as it does for findings.
