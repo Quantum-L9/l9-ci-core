@@ -25,9 +25,10 @@ it records which exact `main` commit was known-good at that point.
   organization-enforcement consumption path. It is the mutable compatibility
   tag for the installer and the narrowly declared Cognitive Runtime release
   integration; see
-  [`consumer-integration-channel.md`](consumer-integration-channel.md). It is
-  moved solely by `tools/publish_consumer_ci_tag.sh` after a human pin-file PR.
-  The release script never touches it.
+  [`consumer-integration-channel.md`](consumer-integration-channel.md). The
+  binding engine moves it forward to the qualified revision, and
+  `tools/publish_consumer_ci_tag.sh` stays for an emergency. The release script
+  never touches it.
 - **No consumer Core pin.** Consumers do not `uses: Quantum-L9/l9-ci-core/...@vX`
   for organization CI. Historical guidance that offered `@v2.0.0` / `@v2` /
   SHA pins for the org path is retired.
@@ -190,15 +191,17 @@ runs it, and none needs organization-admin credentials to be governed.
 Two tag namespaces exist and must never be conflated
 (`.l9/release-plane.yaml` → `release_writers`):
 
-| Namespace | Meaning | The only authorized writer |
+| Namespace | Meaning | The authorized writer |
 |---|---|---|
 | `vMAJOR.MINOR.PATCH` | immutable Core release identity | `docs/release/tag-and-release.sh` |
-| `v2` | mutable installer and bounded optional integration compatibility tag | `tools/publish_consumer_ci_tag.sh` |
+| `v2` | mutable installer and bounded optional integration compatibility tag | `tools/l9_bindings/converge.py`, over the Git refs API; in an emergency `tools/publish_consumer_ci_tag.sh` |
 
 `tools/check_release_writers.py` (`make check-release-writers`, and part of
 the `unittest` suite the release gate runs) proves that exactly one
-executable surface can create, move, or push each namespace, and that neither
-writer can reach into the other's. The invariant is namespace ownership, not
+executable surface can create, move, or push each namespace with git, and that
+neither writer can reach into the other's. It cannot see a REST write;
+`tests/bindings/test_core_self_tag.py` proves that the binding engine is the only
+one of those. The invariant is namespace ownership, not
 the absence of tagging commands: "only one `git tag` in the repository" would
 either forbid the transitional lane or bless a second release writer.
 

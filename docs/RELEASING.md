@@ -189,13 +189,14 @@ environment is created for releases. The repo-birth App credential exists only
 in `Quantum-L9/l9-repo-template`, environment `repo-birth` (main only). So
 `release-runner.yml` is a **reusable workflow** (`on: workflow_call` only), and
 the factory hosts the schedule: its thin caller
-`.github/workflows/release-schedule.yml` runs it on dispatch only, pinned
-to an exact Core commit. The engine and every line of release logic stay in
+`.github/workflows/release-schedule.yml` runs it on a dispatch or on the
+`l9.release-prep.v1` event, never on a schedule, pinned to an exact Core
+commit. The engine and every line of release logic stay in
 Core; the factory contributes only the trigger and its existing credential.
 
 | Aspect | Behaviour |
 |---|---|
-| Triggers | `workflow_call` only, with inputs `core-ref` (required: the 40-hex Core commit the caller pins in `uses:`), `repository` (optional: release one repository now), `environment` (default `repo-birth`) and `discovery` (`registry`, the default, or `organization`; any other value fails the run). The factory caller runs it on `workflow_dispatch` only (no schedule). No push, PR or merge-group trigger. |
+| Triggers | `workflow_call` only, with inputs `core-ref` (required: the 40-hex Core commit the caller pins in `uses:`), `repository` (optional: release one repository now), `environment` (default `repo-birth`) and `discovery` (`registry`, the default, or `organization`; any other value fails the run). The factory caller runs it on `workflow_dispatch` and on the `l9.release-prep.v1` `repository_dispatch` (no schedule). No push, PR or merge-group trigger. |
 | Core revision | Both jobs check out `Quantum-L9/l9-ci-core` at `core-ref` and refuse unless `git rev-parse HEAD` equals it. `L9_RELEASE_ENGINE_REVISION` is `core-ref`. The `github` context is the caller's, so `github.sha` is never read. |
 | Credential | Each credentialed job names `environment: ${{ inputs.environment }}` and reads that **caller** environment's existing `vars.BIRTH_APP_ID` and `secrets.BIRTH_APP_PRIVATE_KEY`. The workflow declares that one secret and the caller passes it by name (`BIRTH_APP_PRIVATE_KEY: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}`), never `secrets: inherit`. |
 | Candidates (`registry` mode, default) | Every `lifecycle: current` member of the canonical L9 repository registry (`Quantum-L9/.github` `semantics/repository_registry.yaml`), read by Core's one registry reader (`run-repository-verification`, AGENTS.md §24). Core itself is excluded. A dispatched name must be a current member. |
