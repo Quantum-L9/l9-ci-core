@@ -385,10 +385,87 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual("Confirm the Analyze receipt artifact", confirm["name"])
         # CI-RECEIPT-INTEGRITY: the receipt, once published, is the leg's verdict.
         self.assertEqual("Enforce the Analyze receipt", self.steps[enforce + 5]["name"])
-        self.assertEqual(len(self.steps), enforce + 6)
-        for step in self.steps[enforce + 1 :]:
+        # docs/leg-evidence.md: only the evidence steps follow the verdict.
+        self.assertEqual(
+            [
+                "Record the leg's lint and Gate SDK evidence",
+                "Upload the leg's evidence",
+            ],
+            [s["name"] for s in self.steps[enforce + 6 :]],
+        )
+        for step in self.steps[enforce + 1 : enforce + 6]:
             with self.subTest(step=step.get("name")):
                 self.assertEqual("always()", step["if"])
+
+    def test_the_evidence_steps_never_run_a_test_or_reach_the_verdict(self) -> None:
+        record, upload = self.steps[-2:]
+        for step in (record, upload):
+            self.assertIn("!cancelled()", step["if"])
+            self.assertNotIn("::error", yaml.safe_dump(step))
+        # A reused leg set nothing up; a repository without a contract has no `check`.
+        for part in ("verify.outcome != 'skipped'", "status != 'not_applicable'"):
+            self.assertIn(part, record["if"])
+        # Core's tool at the workflow's revision, not the checkout tests ran beside.
+        self.assertIn("/l9-ci-core-receipt/tools/leg_evidence.py", record["run"])
+        self.assertTrue(upload["with"]["name"].startswith("l9-core-leg-evidence-"))
+        self.assertEqual("ignore", upload["with"]["if-no-files-found"])
+
+    def test_no_step_after_the_repositorys_own_code_holds_a_token(self) -> None:
+        # Its phases can put a program of any name first on the PATH.
+        verify = _suite_index("verify")
+        for step in self.steps[verify + 1 :]:
+            with self.subTest(step=step.get("name")):
+                self.assertNotRegex(
+                    yaml.safe_dump(step), r"secrets\.|github\.token|TOKEN"
+                )
+        release = _suite_index("gate_sdk_release")
+        self.assertLess(_suite_index("receipt_reuse"), release)
+        self.assertLess(release, verify)
+        self.assertEqual("${{ github.token }}", self.steps[release]["env"]["GH_TOKEN"])
+
+    def run_step(
+        self, ident: str, programs: dict[str, str], **env: str
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        """One step's own script with stand-ins on the PATH, and its outputs."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, body in programs.items():
+            (directory / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            (directory / name).chmod(0o755)
+        output = directory / "output"
+        output.touch()
+        done = subprocess.run(
+            ["bash", "-c", self.steps[_suite_index(ident)]["run"]],
+            env={
+                **os.environ, "PATH": f"{directory}:{os.environ['PATH']}",
+                "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(directory),
+                "GITHUB_WORKSPACE": str(directory), "GITHUB_RUN_ID": "7",
+                "GITHUB_RUN_ATTEMPT": "1", **env,
+            },
+            check=False, capture_output=True, text=True, timeout=60,
+        )  # fmt: skip
+        return done, output.read_text(encoding="utf-8")
+
+    def test_the_release_is_passed_on_only_when_it_was_read(self) -> None:
+        sha = "a" * 40
+        answers = {
+            f'case "$2" in */latest) echo v1.3.4;; *) echo {sha};; esac': (
+                f"tag=v1.3.4\ncommit={sha}\n"
+            ),
+            "exit 1": "tag=\ncommit=\n",
+            'echo \'{"message": "Not Found"}\'; exit 1': "tag=\ncommit=\n",
+        }
+        for body, expected in answers.items():
+            with self.subTest(body):
+                done, output = self.run_step("gate_sdk_release", {"gh": body})
+                self.assertEqual((0, expected), (done.returncode, output))
+
+    def test_a_tool_that_breaks_leaves_a_green_leg_green(self) -> None:
+        env = dict.fromkeys(("REPOSITORY", "REVISION", "SDK_TAG", "SDK_COMMIT"), "x")
+        done, _ = self.run_step("leg_evidence", {"python3": "exit 1"}, **env)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("nothing is recorded", done.stdout)
+        script = self.steps[_suite_index("leg_evidence")]["run"]
+        self.assertRegex(script, r"(?m)^timeout \d+ python3 ")
 
     def test_the_write_step_is_org_ci_s_script(self) -> None:
         mine = self.steps[_suite_index("receipt")]
@@ -502,8 +579,16 @@ class ShadowJoinTests(unittest.TestCase):
         names = [s.get("name") for s in self.steps]
         start = names.index(self.DECISION[0])
         self.assertEqual(
-            "Evaluate in shadow (never the suite verdict)", names[start - 1]
+            [
+                "Evaluate in shadow (never the suite verdict)",
+                "Download this run's leg evidence",
+                "Project the legs' lint and Gate SDK evidence",
+            ],
+            names[start - 3 : start],
         )
+        project = self.steps[start - 1]
+        self.assertIn("/l9-shadow/observations", project["run"])
+        self.assertIn("steps.sdk.outcome == 'success'", project["if"])
         self.assertEqual(
             [*self.DECISION, "Upload the shadow evaluation"], names[start : start + 4]
         )
@@ -644,15 +729,17 @@ esac
             self.assertNotIn(needle, legs)
 
     def test_the_join_downloads_only_this_runs_receipts(self) -> None:
-        [download] = [
+        downloads = [
             s for s in self.own_steps() if "download-artifact" in s.get("uses", "")
         ]
+        run = "${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*"
         self.assertEqual(
-            "l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*",
-            download["with"]["pattern"],
+            [f"l9-core-analyze-receipt-{run}", f"l9-core-leg-evidence-{run}"],
+            [d["with"]["pattern"] for d in downloads],
         )
-        self.assertNotIn("github-token", download["with"])
-        self.assertNotIn("run-id", download["with"])
+        for download in downloads:
+            self.assertNotIn("github-token", download["with"])
+            self.assertNotIn("run-id", download["with"])
 
     def test_the_pinned_sdk_is_admitted_and_projects_tests(self) -> None:
         """The binding engine moves this pin (.l9/bindings.yaml `shadow-sdk`). A
@@ -931,7 +1018,9 @@ class NightlyReuseStepTests(unittest.TestCase):
         self.assertEqual(
             "Check out the repository's main head", self.steps[reuse_step - 1]["name"]
         )
-        self.assertEqual(reuse_step + 1, _suite_index("verification_python"))
+        # docs/leg-evidence.md: what needs a token is read before any consumer code.
+        self.assertEqual(reuse_step + 1, _suite_index("gate_sdk_release"))
+        self.assertEqual(reuse_step + 2, _suite_index("verification_python"))
 
     def test_it_calls_cores_own_tool_with_the_leg(self) -> None:
         step = self.steps[_suite_index("receipt_reuse")]

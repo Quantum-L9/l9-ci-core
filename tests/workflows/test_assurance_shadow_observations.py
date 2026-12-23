@@ -13,16 +13,21 @@ those same scripts emitted with the real SDK against the SDK's observation schem
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import jsonschema
 import yaml
@@ -590,6 +595,607 @@ class AuditorProjectorErrorIsDeclaredAbsenceTests(Harness):
                     else "",
                 )
                 self.assertEqual(1, len(self.calls()), "the projector ran once")
+
+
+# --- tools/leg_evidence.py: what a leg shows about lint and the Gate SDK --------
+
+LEG_SPEC = importlib.util.spec_from_file_location(
+    "leg_evidence", ROOT / "tools/leg_evidence.py"
+)
+assert LEG_SPEC
+assert LEG_SPEC.loader
+leg = importlib.util.module_from_spec(LEG_SPEC)
+sys.modules["leg_evidence"] = leg
+LEG_SPEC.loader.exec_module(leg)
+
+LEG_SCHEMA = json.loads((ROOT / ".l9/core-leg-evidence.schema.json").read_text("utf-8"))
+LEG_REVISION = "a" * 40
+LEG_RELEASE = ("v1.3.4", "5" * 40)
+LEG_LOCK = (
+    '[[package]]\nname = "constellation-node-sdk"\nversion = "{v}"\n'
+    'source = {{ git = "https://github.com/Quantum-L9/Gate_SDK.git?tag=v1#{c}" }}\n'
+)
+LEG_DECLARES = '[project]\nname = "x"\ndependencies = ["constellation-node-sdk"]\n'
+
+
+class LegCase(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.workspace = self.root / "consumer"
+        self.workspace.mkdir()
+        self.receipt = self.root / "receipt"
+        self.receipt.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.git("init", "-q")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.workspace, check=True)
+
+    def files(self, **contents: str) -> None:
+        self.write({k.replace("__", "/"): v for k, v in contents.items()})
+
+    def write(self, contents: dict[str, str]) -> None:
+        for name, text in contents.items():
+            path = self.workspace / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            self.git("add", "--", name)
+
+    def commit(self) -> None:
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
+
+    def tool(self, name: str, code: int) -> None:
+        path = self.bin / name
+        path.write_text(
+            '#!/bin/sh\nfor last; do :; done\n[ "$last" = --version ] && exit 0\n'
+            f"echo {name} \"$PWD\" >> '{self.root}/ran'\nexit {code}\n"
+        )
+        path.chmod(0o755)
+
+    def lint(self, recipe: str, **contents: str) -> dict[str, Any]:
+        self.write(
+            {"Makefile": "check:\n" + "".join(f"\t{x}\n" for x in recipe.split("\n"))}
+        )
+        self.files(**contents)
+        self.commit()
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            return dict(leg.lint_facts(self.workspace))
+
+
+class LegLintTests(LegCase):
+    def test_lint_and_types_are_recorded_apart(self) -> None:
+        self.tool("ruff", 0)
+        self.tool("mypy", 1)
+        facts = self.lint("@ruff check .\n@ruff format --check .\n@mypy src")
+        self.assertEqual("known", facts["status"])
+        self.assertEqual([0, 0], [c["exit"] for c in facts["commands"]])
+        self.assertEqual(["mypy src"], facts["not_lint"])
+        self.assertNotIn("mypy", (self.root / "ran").read_text("utf-8"))
+        self.assertIs(False, facts["workspace_changed"])
+
+    def test_a_lint_failure_is_recorded_whatever_the_types_do(self) -> None:
+        self.tool("ruff", 1)
+        self.assertEqual(
+            [1], [c["exit"] for c in self.lint("ruff check .\nmypy .")["commands"]]
+        )
+
+    def test_a_failure_the_recipe_ignores_is_still_a_failure(self) -> None:
+        self.tool("ruff", 1)
+        self.assertEqual(
+            [1], [c["exit"] for c in self.lint("-ruff check .")["commands"]]
+        )
+
+    def test_a_subdirectory_is_kept(self) -> None:
+        # Constellation.Gate: from the root the same command exits 1 or 2.
+        self.tool("ruff", 0)
+        facts = self.lint("@cd gate && ruff check src && mypy src", gate__a="x")
+        self.assertEqual(["gate"], [c["cwd"] for c in facts["commands"]])
+        self.assertIn(f"{self.workspace}/gate", (self.root / "ran").read_text("utf-8"))
+
+    def test_a_package_script_is_resolved(self) -> None:
+        self.tool("eslint", 0)
+        scripts = {"scripts": {"lint": "npm run js && tsc --noEmit", "js": "eslint ."}}
+        self.write({"package.json": json.dumps(scripts)})
+        facts = self.lint("npm run lint")
+        self.assertEqual([["eslint", "."]], [c["argv"] for c in facts["commands"]])
+        self.assertEqual(["tsc --noEmit"], facts["not_lint"])
+
+    def test_a_linter_that_cannot_be_isolated_is_unmeasured(self) -> None:
+        for recipe in (
+            "ruff check . || true",
+            "if true; then ruff check .; fi",
+            'bash -c "ruff check ."',
+            "git ls-files | xargs ruff check",
+        ):
+            with self.subTest(recipe=recipe):
+                self.setUp()
+                facts = self.lint(recipe)
+                self.assertEqual("unknown", facts["status"])
+                self.assertIn("ruff runs inside", facts["reason"])
+
+    def test_every_way_to_call_a_linter_is_run_or_unmeasured(self) -> None:
+        scripts = {"package.json": json.dumps({"scripts": {"lint": "eslint ."}})}
+        nested = {"web/package.json": scripts["package.json"]}
+        for recipe, files, expected in (
+            ("uv run --group dev ruff check .", {}, [(".", "ruff")]),
+            ("uv run --extra x --python 3.12 ruff check .", {}, [(".", "ruff")]),
+            ("uvx ruff check .", {}, [(".", "ruff")]),
+            ("poetry run ruff check .", {}, [(".", "ruff")]),
+            ("python3 -I -m ruff check .", {}, [(".", "ruff")]),
+            ("timeout 60 ruff check .", {}, [(".", "ruff")]),
+            ("pnpm exec eslint .", {}, [(".", "eslint")]),
+            ("npx eslint@9 .", {}, [(".", "eslint")]),
+            ("npx --yes @biomejs/biome@2.5.8 ci .", {}, [(".", "biome")]),
+            ("npx -p @biomejs/biome biome ci .", {}, [(".", "biome")]),
+            ("command ruff check .", {}, [(".", "ruff")]),
+            ("pnpm lint", scripts, [(".", "eslint")]),
+            ("yarn lint", scripts, [(".", "eslint")]),
+            ("npm run --silent lint", scripts, [(".", "eslint")]),
+            ("npm --prefix web run lint", nested, [("web", "eslint")]),
+            ("cd web && npm run lint", nested, [("web", "eslint")]),
+            # Whatever is not followed is named as the reason, never left out.
+            ("ruff check --fix .", {}, None),
+            ("pre-commit run ruff", {}, None),
+            ("npm run lint --workspace web", scripts, None),
+            ("npm run absent", scripts, None),
+            ('sh -c "npm run lint"', scripts, None),
+            ("npm run lint || true", scripts, None),
+            ("make lint || true", {}, None),
+            ("(cd web && ruff check .)", nested, None),
+            ("npm it", scripts, None),
+            ("yarn workspace web lint", nested, None),
+            ("yarn turbo run lint", scripts, None),
+            ("npm exec -p eslint -- tsc", {}, None),
+            ("npx --call='eslint .'", {}, None),
+            ("python3 -mruff check .", {}, None),
+            ("node node_modules/eslint/bin/eslint.js .", {}, None),
+            ("docker run ghcr.io/astral-sh/ruff:0.14 check .", {}, None),
+            ("turbo run lint", scripts, None),
+            ("bun run lint", scripts, None),
+            # `ci` is what biome does here, not an install.
+            ("pnpm dlx @biomejs/biome ci .", {}, None),
+            ("npm --prefix web exec biome ci .", nested, None),
+            ("biome --colors=off ci .", {}, None),
+            ("docker run node biome ci .", {}, None),
+            ("npx -c 'biome ci .'", {}, None),
+            ("command -p ruff check .", {}, None),
+            ("ruff check *.py", {}, None),
+            ('ruff check "$HOME"', {}, None),
+        ):
+            with self.subTest(recipe=recipe):
+                self.setUp()
+                self.write(files)
+                recipe = recipe.replace("$", "$$")
+                with mock.patch.object(leg, "_run_lint", self.named):
+                    facts = self.lint(f"ruff check first\n{recipe}")
+                if expected is None:
+                    self.assertEqual("unknown", facts["status"])
+                    self.assertTrue(facts["reason"])
+                    self.assertEqual([], facts["commands"])
+                else:
+                    self.assertEqual("known", facts["status"], facts["reason"])
+                    self.assertEqual(
+                        [(".", "ruff"), *expected],
+                        [(c["cwd"], c["tool"]) for c in facts["commands"]],
+                    )
+
+    def test_whatever_stands_before_a_linter_never_hides_it(self) -> None:
+        calls = ("ruff check .", "make lint", "npm run lint", "pre-commit run", "tox")
+        for around in (
+            "env -u FOO {}", "nice {}", "time {}", "command -p {}", "eval {}",
+            "corepack {}", "bash -c '{}'", "bash -ec '{}'", "bash -lc '{}'",
+            "sh -ec '{}'", "docker compose run --rm app {}", "{} || true", "({})",
+        ):  # fmt: skip
+            for call in calls:
+                with self.subTest(recipe := around.format(call)):
+                    with self.assertRaises(leg.Unmeasured):
+                        list(
+                            leg._Check(self.workspace)._line(recipe, ".", 0, False, [])
+                        )
+
+    def test_a_ci_command_that_fails_is_recorded_beside_one_that_passes(self) -> None:
+        self.tool("ruff", 0)
+        self.tool("npx", 2)
+        facts = self.lint("ruff check .\nnpx --yes @biomejs/biome@2.5.8 ci .")
+        self.assertEqual(
+            [("ruff", 0), ("biome", 2)],
+            [(c["tool"], c["exit"]) for c in facts["commands"]],
+        )
+
+    def test_a_linter_behind_the_shell_builtin_command_is_run(self) -> None:
+        self.tool("ruff", 1)
+        self.assertEqual(
+            [1], [c["exit"] for c in self.lint("A=1 command ruff check .")["commands"]]
+        )
+
+    @staticmethod
+    def named(tool: str, where: str, argv: list[str], _: Path) -> dict[str, Any]:
+        return {"tool": tool, "cwd": where, "argv": argv}
+
+    def test_a_linter_that_is_only_installed_or_asked_its_version_is_not_run(
+        self,
+    ) -> None:
+        for recipe in (
+            "pip install ruff",
+            "python3 -m pip install ruff",
+            "uv tool install ruff",
+            "npm install --save-dev eslint",
+            "ruff --version",
+            "ruff version",
+            "npx --yes eslint --version",
+            "command -v ruff",
+            "bun install",
+            "npm exec tsc",
+            "yarn tsc --noEmit",
+            "python3 -m pip install ruff pre-commit",
+            "npm audit --omit=dev",
+            "rm -rf .venv/bin/ruff",
+        ):
+            with self.subTest(recipe=recipe):
+                self.setUp()
+                facts = self.lint(recipe)
+                self.assertEqual(("known", []), (facts["status"], facts["commands"]))
+                self.assertEqual([recipe], facts["not_lint"])
+
+    def test_a_sub_make_keeps_its_folder_however_it_is_called(self) -> None:
+        web = "check: lint\nlint:\n\truff check src\n"
+        for name, head, recipe in (
+            ("recursive", "", "$(MAKE) -C web check"),
+            ("after cd", "", "cd web && $(MAKE) check"),
+            ("no directory printed", "", "$(MAKE) --no-print-directory -C web lint"),
+            ("never printed", "MAKEFLAGS += --no-print-directory\n",
+             "$(MAKE) -C web lint"),
+            ("a make of its own", "", "make -C web lint"),
+            ("two at once", "", "$(MAKE) -C web lint && make -C web lint"),
+        ):  # fmt: skip
+            with self.subTest(name):
+                self.setUp()
+                self.tool("ruff", 0)
+                self.write({"web/Makefile": web, "web/src/a.py": ""})
+                self.write({"Makefile": f"{head}check:\n\truff check .\n\t{recipe}\n"})
+                self.commit()
+                path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+                with mock.patch.dict(os.environ, {"PATH": path}):
+                    facts = leg.lint_facts(self.workspace)
+                self.assertEqual("known", facts["status"], facts["reason"])
+                found = [(c["cwd"], c["argv"][-1]) for c in facts["commands"]]
+                self.assertEqual((".", "."), found[0])
+                self.assertEqual({("web", "src")}, set(found[1:]))
+                self.assertEqual(2 if name == "two at once" else 1, len(found) - 1)
+
+    def test_a_second_make_in_a_shell_construct_is_unmeasured(self) -> None:
+        # The dry run starts only the first one, so it shows only that one.
+        self.write({"Makefile": "check:\n\t$(MAKE) types || make lint\n"
+                    "types:\n\tmypy app\nlint:\n\truff check .\n"})  # fmt: skip
+        facts = leg.lint_facts(self.workspace)
+        self.assertEqual("unknown", facts["status"])
+        self.assertIn("make runs inside a shell construct", facts["reason"])
+
+    def test_a_sub_make_in_the_same_folder_is_read_once(self) -> None:
+        # Enrichment.Inference.Engine: the recipe hides the folder, and make's own
+        # dry run still prints what the sub-make runs.
+        self.tool("ruff", 0)
+        self.write({"Makefile": "check:\n\truff check .\n"
+                    "\t$(MAKE) --no-print-directory types\n\tpython3 tools/x.py\n"
+                    "types:\n\tmypy app\n\tpython3 tools/ratchet.py\n"})  # fmt: skip
+        self.commit()
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            facts = leg.lint_facts(self.workspace)
+        self.assertEqual(1, len(facts["commands"]))
+        self.assertEqual(
+            ["mypy app", "python3 tools/ratchet.py", "python3 tools/x.py"],
+            facts["not_lint"],
+        )
+
+    def test_a_make_that_calls_itself_is_unmeasured(self) -> None:
+        facts = self.lint("ruff check .\nmake check")
+        self.assertEqual("unknown", facts["status"])
+        self.assertIn("make", facts["reason"])
+
+    def test_a_linter_that_cannot_start_has_no_exit_code(self) -> None:
+        # `python -m ruff` exits 1 without ruff, the code ruff uses for findings.
+        venv = self.workspace / ".venv/bin"
+        venv.mkdir(parents=True)
+        (venv / "python").symlink_to(sys.executable)
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            facts = self.lint(".venv/bin/python -I -m prettier --check .")
+        self.assertEqual("known", facts["status"])
+        self.assertEqual([None], [c["exit"] for c in facts["commands"]])
+        self.assertIn("could not start", error.getvalue())
+
+    def test_no_check_target_is_unmeasured_and_no_linter_is_an_empty_list(self) -> None:
+        self.assertEqual([], self.lint("mypy .")["commands"])
+        (self.workspace / "Makefile").write_text("all:\n")
+        self.assertEqual("unknown", leg.lint_facts(self.workspace)["status"])
+
+    def test_a_changed_workspace_is_named(self) -> None:
+        self.tool("ruff", 1)
+        self.lint("ruff check .")
+        (self.workspace / "left-by-a-test.py").write_text("x")
+        self.assertIs(True, leg._changed(self.workspace))
+
+    def test_a_tool_that_is_missing_has_no_exit_code(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            facts = self.lint("./missing/prettier --check .")
+        self.assertEqual([None], [c["exit"] for c in facts["commands"]])
+
+    def test_only_commands_that_check_are_lint(self) -> None:
+        for line, tool in (
+            (".venv/bin/ruff check .", "ruff"),
+            ("python3 -m ruff format --check .", "ruff"),
+            ("uv run --frozen ruff check .", "ruff"),
+            ("A=1 npx biome ci .", "biome"),
+            ("ruff format .", None),
+            ("ruff check . --fix", None),
+            ("biome check --write .", None),
+            ("eslint . --fix", None),
+            ("pip install ruff", None),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(tool, leg.lint_tool(line.split()))
+
+
+class LegDependencyTests(LegCase):
+    def status(self, **contents: str) -> dict[str, Any]:
+        self.files(**contents)
+        return dict(leg.dependency_facts(self.workspace))
+
+    def test_every_way_to_declare_it(self) -> None:
+        for text in (
+            LEG_DECLARES,
+            '[project.optional-dependencies]\nx = ["constellation_node_sdk==1.3.4"]\n',
+            '[dependency-groups]\ndev = ["Constellation-Node-SDK>=1"]\n',
+            '[tool.poetry.dependencies]\nconstellation-node-sdk = "1.3.4"\n',
+        ):
+            with self.subTest(text=text):
+                self.write({"pyproject.toml": text})
+                self.assertEqual(
+                    "declared", leg.dependency_facts(self.workspace)["status"]
+                )
+        self.write(
+            {"pyproject.toml": "", "requirements.txt": "constellation-node-sdk\n"}
+        )
+        self.assertEqual("declared", leg.dependency_facts(self.workspace)["status"])
+
+    def test_a_copy_is_not_a_dependency(self) -> None:
+        self.write({
+            "tests/fixtures/pyproject.toml": LEG_DECLARES,
+            "specimens/a/requirements.txt": "constellation-node-sdk\n",
+            "pyproject.toml": '[project]\nname = "x"\ndependencies = ["constellation-node-sdk-extra"]\n',
+        })  # fmt: skip
+        self.assertEqual("none", leg.dependency_facts(self.workspace)["status"])
+
+    def test_an_unreadable_manifest_is_never_none(self) -> None:
+        facts = self.status(**{"pyproject.toml": "[project\n"})
+        self.assertEqual("unreadable", facts["status"])
+        self.assertIn("pyproject.toml", facts["reason"])
+
+    def test_the_sdk_itself_defines_it(self) -> None:
+        facts = self.status(
+            **{"pyproject.toml": '[project]\nname = "constellation-node-sdk"\n'}
+        )
+        self.assertEqual("defines", facts["status"])
+
+    def locked(self, requirement: str, lock: str | None = None) -> dict[str, Any]:
+        (self.workspace / "uv.lock").unlink(missing_ok=True)
+        if lock is not None:
+            (self.workspace / "uv.lock").write_text(lock)
+        entry = {"path": "pyproject.toml", "requirement": requirement}
+        return dict(leg.locked_facts(self.workspace, [entry]))
+
+    def test_the_lock_wins_and_an_exact_pin_stands_in_for_one(self) -> None:
+        name = "constellation-node-sdk"
+        got = self.locked(name, LEG_LOCK.format(v="1.3.3", c="c" * 40))
+        self.assertEqual(("1.3.3", "c" * 40), (got["version"], got["commit"]))
+        self.assertEqual("1.3.4", self.locked(f"{name}==1.3.4")["version"])
+        self.assertEqual(
+            "1.3.4", self.locked(f"{name} @ git+https://x@v1.3.4")["version"]
+        )
+        self.assertEqual(
+            "d" * 40, self.locked(f"{name} @ git+https://x@{'d' * 40}")["commit"]
+        )
+
+    def test_a_lock_of_another_shape_is_unknown_not_a_crash(self) -> None:
+        got = self.locked("constellation-node-sdk", 'package = ["a"]\n')
+        self.assertIsNone(got["version"])
+        self.assertIn("uv.lock is unreadable", got["reason"])
+
+    def test_a_floating_reference_is_not_a_version(self) -> None:
+        for requirement in (
+            "constellation-node-sdk @ git+https://x@v1",
+            "constellation-node-sdk>=1.3.4",
+        ):
+            got = self.locked(requirement)
+            self.assertEqual((None, None), (got["version"], got["commit"]))
+            self.assertIn("no exact pin", got["reason"])
+
+    def test_a_release_that_was_not_read_is_unknown(self) -> None:
+        for tag, commit in (("", ""), ("v1", "5" * 40), ("v1.3.4", "x")):
+            self.assertIsNone(leg.release_facts(tag, commit)["version"])
+        self.assertEqual("1.3.4", leg.release_facts(*LEG_RELEASE)["version"])
+
+
+class LegPacketTestTests(LegCase):
+    def session(self, items: list[str], root: str = "", **outcomes: Any) -> None:
+        line = {
+            "schema": "l9.analyze-pytest-session/v2", "role": "session",
+            "rootdir": str(self.workspace / root), "items": items,
+            "collection_errors": outcomes.pop("collection_errors", 0),
+            "outcomes": {"failed": [], "errored": [], "skipped": [],
+                         "unreported": [], **outcomes},
+        }  # fmt: skip
+        with (self.receipt / "pytest-sessions-test.jsonl").open("a") as out:
+            out.write(json.dumps(line) + "\n")
+
+    def facts(self) -> dict[str, Any]:
+        self.write({
+            "g/tests/test_a.py": "from constellation_node_sdk import TransportPacket\n",
+            "g/tests/test_b.py": "    import constellation_node_sdk.x\n",
+            "g/tests/test_c.py": "# constellation_node_sdk is not imported\n",
+        })  # fmt: skip
+        return dict(leg.packet_test_facts(self.workspace, self.receipt))
+
+    def test_only_tests_that_import_the_sdk_count(self) -> None:
+        self.session(
+            ["tests/test_a.py::one", "tests/test_a.py::two", "tests/test_c.py::x"],
+            "g", failed=["tests/test_c.py::x"], skipped=["tests/test_a.py::two"],
+        )  # fmt: skip
+        facts = self.facts()
+        self.assertEqual(
+            ("known", 1, 0, 1, ["g/tests/test_b.py"]),
+            tuple(
+                facts[k]
+                for k in ("status", "executed", "failed", "skipped", "files_not_run")
+            ),
+        )
+
+    def test_a_failure_or_error_counts(self) -> None:
+        self.session(["tests/test_a.py::one", "tests/test_b.py::x"], "g",
+                     failed=["tests/test_a.py::one"], errored=["tests/test_b.py::x"])  # fmt: skip
+        self.assertEqual(2, self.facts()["failed"])
+
+    def test_no_session_or_a_partial_one_is_unknown(self) -> None:
+        self.assertEqual("unknown", self.facts()["status"])
+        self.session(["tests/test_a.py::one"], "g", collection_errors=1)
+        self.assertIn("no full outcome list", self.facts()["reason"])
+
+    def test_a_test_that_never_ran_is_not_counted_as_run(self) -> None:
+        # pytest -x, pytest.exit() and --collect-only list what they did not reach.
+        items = ["tests/test_a.py::one", "tests/test_b.py::x"]
+        self.session(items, "g", unreported=items)
+        facts = self.facts()
+        self.assertEqual(("unknown", 0), (facts["status"], facts["executed"]))
+        self.assertIn("never ran", facts["reason"])
+        self.assertEqual(
+            ["g/tests/test_a.py", "g/tests/test_b.py"], facts["files_not_run"]
+        )
+
+    def test_a_partial_run_counts_only_what_ran(self) -> None:
+        items = ["tests/test_a.py::one", "tests/test_b.py::x"]
+        self.session(items, "g", unreported=items[1:])
+        facts = self.facts()
+        self.assertEqual(("unknown", 1), (facts["status"], facts["executed"]))
+        # What failed did fail, however the session ended.
+        self.session(items, "g", failed=items[:1], unreported=items[1:])
+        facts = self.facts()
+        self.assertEqual(("known", 1, 1), tuple(
+            facts[k] for k in ("status", "executed", "failed")))  # fmt: skip
+
+    def test_a_session_that_only_collects_hides_no_run(self) -> None:
+        # Two sessions of the real 2026-12-22 nightly only collected.
+        items = ["tests/test_a.py::one", "tests/test_b.py::x"]
+        self.session(items, "g", unreported=items)
+        self.session(items, "g")
+        facts = self.facts()
+        self.assertEqual(
+            ("known", 2, []),
+            tuple(facts[k] for k in ("status", "executed", "files_not_run")),
+        )
+
+    def test_a_session_without_the_unreported_list_is_unknown(self) -> None:
+        self.session(["tests/test_a.py::one"], "g", unreported=None)
+        self.assertIn("no full outcome list", self.facts()["reason"])
+
+
+class LegDocumentTests(LegCase):
+    def test_the_document_matches_its_schema_and_names_no_machine_path(self) -> None:
+        self.tool("ruff", 0)
+        self.write(
+            {
+                "pyproject.toml": LEG_DECLARES,
+                "uv.lock": LEG_LOCK.format(v="1.3.4", c="5" * 40),
+            }
+        )
+        self.lint(f"{self.workspace}/../bin/ruff check .")
+        output = self.root / "out/leg-evidence.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = leg.main(["record", "--workspace", str(self.workspace),
+                "--receipt", str(self.receipt), "--repository", "Quantum-L9/x",
+                "--revision", LEG_REVISION, "--run-id", "7", "--attempt", "1",
+                "--release-tag", LEG_RELEASE[0], "--release-commit", LEG_RELEASE[1],
+                "--output", str(output)])  # fmt: skip
+        self.assertEqual(0, code)
+        text = output.read_text("utf-8")
+        document = json.loads(text)
+        jsonschema.Draft202012Validator(LEG_SCHEMA).validate(document)
+        self.assertNotIn(str(self.workspace), text)
+        self.assertEqual("1.3.4", document["gate_sdk"]["locked"]["version"])
+
+    def test_a_repository_without_the_sdk_still_has_a_whole_document(self) -> None:
+        facts = leg.gate_sdk_facts(self.workspace, self.receipt)
+        self.assertEqual("none", facts["dependency"]["status"])
+        schema = LEG_SCHEMA["properties"]["gate_sdk"]
+        jsonschema.Draft202012Validator(schema).validate(facts)
+
+
+class LegProjectTests(LegCase):
+    def run_project(self, sdk: str) -> tuple[str, list[str]]:
+        plan = {
+            "include": [
+                {
+                    "repository": "Quantum-L9/x",
+                    "revision": LEG_REVISION,
+                    "slug": "quantum-l9-x",
+                }
+            ]
+        }
+        evidence = self.root / "evidence/l9-core-leg-evidence-7-1-a"
+        evidence.mkdir(parents=True, exist_ok=True)
+        document = {
+            "repository": "Quantum-L9/x",
+            "revision": LEG_REVISION,
+            "run_id": "7",
+            "run_attempt": 1,
+        }
+        (evidence / leg.FILE).write_text(json.dumps(document))
+        (self.root / "plan.json").write_text(json.dumps(plan))
+        tool = self.bin / "l9-ci"
+        tool.write_text("#!/bin/sh\n" + sdk)
+        tool.chmod(0o755)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}),
+            contextlib.redirect_stdout(out),
+        ):
+            code = leg.main(["project", "--plan", str(self.root / "plan.json"),
+                "--evidence", str(self.root / "evidence"), "--sdk", str(tool),
+                "--observations", str(self.root / "observations"),
+                "--configuration-digest", "c" * 64])  # fmt: skip
+        self.assertEqual(0, code)
+        found = sorted(str(p.relative_to(self.root / "observations"))
+                       for p in (self.root / "observations").rglob("*.json"))  # fmt: skip
+        return out.getvalue(), found
+
+    def test_an_sdk_without_the_projector_projects_nothing(self) -> None:
+        text, found = self.run_project("exit 2\n")
+        self.assertIn("cannot project it yet", text)
+        self.assertEqual([], found)
+
+    def test_one_observation_per_check_beside_the_tests_one(self) -> None:
+        write = 'while [ $# -gt 0 ]; do [ "$1" = --output ] && echo "{}" > "$2"; shift; done\n'
+        text, found = self.run_project(write)
+        self.assertIn("3 projected, 0 refused", text)
+        directory = "l9-assurance-observations-shadow-fullsuite-quantum-l9-x-1"
+        self.assertEqual(
+            [
+                f"{directory}/{n}.observation.json"
+                for n in ("gate-sdk-alignment", "lint", "transport-packet")
+            ],
+            found,
+        )
+
+    def test_a_refusal_is_named_and_leaves_no_file(self) -> None:
+        text, found = self.run_project(
+            '[ "$3" = --help ] || { echo no >&2; exit 5; }\n'
+        )
+        self.assertIn("quantum-l9-x l9.lint refused: no", text)
+        self.assertEqual([], found)
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ tests control with the receipt. Their verdicts are not the revision's decision.
 Replayed with the pinned tools over sink run 51014977326 and suite run 51031810112: 28
 repositories, 12 failed, 16 not proven, 0 proven. `L9.CI.LINT` and
 `L9.CI.TRANSPORT_PACKET` have no producer, so no repository can be proven until both do.
-Neither is dropped; each is its own follow-up. With synthetic evidence for those two,
+Neither is dropped; their producer is [leg-evidence.md](leg-evidence.md). With synthetic evidence for those two,
 l9-ci-sdk is `proven`; with only one of them it is not.
 
 Tests: `tests/tools/test_nightly_shadow.py` (`RevisionDecisionTests`),

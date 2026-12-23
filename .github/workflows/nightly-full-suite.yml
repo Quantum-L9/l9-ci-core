@@ -173,6 +173,27 @@ jobs:
             echo "Receipt reuse: none (the reuse tool did not finish)"
           fi
 
+      # Leg evidence (docs/leg-evidence.md): the Gate SDK's current release, for
+      # the last steps of this leg. Read here because it needs the token, and no
+      # consumer code has run yet. A step output, so nothing later changes it.
+      - id: gate_sdk_release
+        name: Read the Gate SDK's current release
+        if: steps.receipt_reuse.outputs.reused != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A failed read leaves both empty, which the tool records as unknown.
+          tag="$(timeout 60 gh api repos/Quantum-L9/Gate_SDK/releases/latest --jq .tag_name || true)"
+          [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
+          commit=""
+          if [ -n "${tag}" ]; then
+            commit="$(timeout 60 gh api "repos/Quantum-L9/Gate_SDK/commits/${tag}" --jq .sha || true)"
+          fi
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ ]] || commit=""
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
       # Consumer phases run on Core's locked Python in an isolated venv, exactly
       # as org-ci.yml's analyze job does (operator decision CI3=A, 2026-12-09;
       # docs/campaigns/ci-fr01/VERIFY-VENV.md). CIR-L8: this leg had no such
@@ -441,6 +462,44 @@ jobs:
           python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/analyze_receipt.py" \
             enforce "${RUNNER_TEMP}/l9-analyze-receipt"
 
+      # Leg evidence (docs/leg-evidence.md): the lint commands of the
+      # repository's own `check`, each run once more on its own so a type error
+      # never reads as a lint failure, and what this leg's pytest sessions did
+      # with the tests that use the Gate SDK. No test runs again. It comes after
+      # the leg's verdict: what cannot be measured is recorded as unknown, and a
+      # tool that does not finish records nothing. Neither step holds a token.
+      # A refused upload still fails the leg, as the receipt's own does.
+      - id: leg_evidence
+        name: Record the leg's lint and Gate SDK evidence
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' && steps.verify.outputs.status != 'not_applicable' && steps.receipt.outcome == 'success' }}
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+          REVISION: ${{ matrix.revision }}
+          SDK_TAG: ${{ steps.gate_sdk_release.outputs.tag }}
+          SDK_COMMIT: ${{ steps.gate_sdk_release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          timeout 1200 python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/leg_evidence.py" record \
+            --workspace "${GITHUB_WORKSPACE}/consumer" \
+            --receipt "${RUNNER_TEMP}/l9-analyze-receipt" \
+            --repository "${REPOSITORY}" \
+            --revision "${REVISION}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --attempt "${GITHUB_RUN_ATTEMPT}" \
+            --release-tag "${SDK_TAG}" \
+            --release-commit "${SDK_COMMIT}" \
+            --output "${RUNNER_TEMP}/l9-leg-evidence/leg-evidence.json" \
+            || echo "leg evidence: the tool did not finish; nothing is recorded for this leg"
+
+      - name: Upload the leg's evidence
+        if: ${{ !cancelled() && steps.leg_evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-core-leg-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.receipt_id.outputs.matrix-id }}
+          path: ${{ runner.temp }}/l9-leg-evidence/
+          if-no-files-found: ignore
+          retention-days: 30
+
 
   # CICV-A2 full-suite join (docs/nightly-full-suite.md § Shadow join): each
   # leg's Analyze receipt, this run's own artifact, is projected by the
@@ -559,6 +618,30 @@ jobs:
             --output "${RUNNER_TEMP}/l9-shadow" \
             --sink-result "${SUITE_RESULT}" \
             --summary "${GITHUB_STEP_SUMMARY}"
+      # Lint and Gate SDK evidence beside the tests observation
+      # (docs/leg-evidence.md), for the decision below. A pinned SDK without the
+      # projector, or a leg without evidence, leaves those controls undecided.
+      - name: Download this run's leg evidence
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: l9-core-leg-evidence-${{ github.run_id }}-${{ github.run_attempt }}-nightly-full-suite-*
+          path: ${{ runner.temp }}/l9-leg-evidence
+      - name: Project the legs' lint and Gate SDK evidence
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        env:
+          L9_CI: ${{ steps.sdk.outputs.executable }}
+          CONFIGURATION: .github/workflows/nightly-full-suite.yml
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/l9-leg-evidence" "${RUNNER_TEMP}/l9-shadow/observations"
+          digest="$(sha256sum -- "${CONFIGURATION}" | cut -d ' ' -f 1)"
+          python3 -I tools/leg_evidence.py project \
+            --plan "${RUNNER_TEMP}/l9-shadow-plan.json" \
+            --evidence "${RUNNER_TEMP}/l9-leg-evidence" \
+            --observations "${RUNNER_TEMP}/l9-shadow/observations" \
+            --sdk "${L9_CI}" \
+            --configuration-digest "${digest}"
       # One decision per revision (founder decision 2026-12-22,
       # docs/revision-decision.md): this run's test evidence and the night's
       # findings evidence, judged once against all seven mandatory controls.
