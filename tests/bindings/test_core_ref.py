@@ -849,6 +849,11 @@ ADMITTED_BY_MC_A487 = {
 ADMITTED_BY_CG_RELEASE_C2 = {
     ("Quantum-L9/Cursor-Governance", WORKFLOW): (ANALYZE, CONTAINER),
 }
+#: Command Center's release workflow: its own service since Cursor-Governance
+#: ADR-0062, with a `core` core-ref binding of its own.
+ADMITTED_COMMAND_CENTER = {
+    ("Quantum-L9/l9-command-center", WORKFLOW): (ANALYZE, CONTAINER),
+}
 #: CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
 #: 2026-12-21: the three analysis callers, and consumer-facing action pins
 #: outside any admission, each with exactly the surfaces it pinned that day.
@@ -1059,6 +1064,7 @@ class StateBuildProofTests(unittest.TestCase):
                 (GATE, SCAN_PROOF): (ANALYZE,),
                 **ADMITTED_BY_MC_A487,
                 **ADMITTED_BY_CG_RELEASE_C2,
+                **ADMITTED_COMMAND_CENTER,
                 **ADMITTED_BY_L3_PART_2,
             },
             admitted,
