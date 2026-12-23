@@ -729,6 +729,9 @@ class LegLintTests(LegCase):
             ("timeout 60 ruff check .", {}, [(".", "ruff")]),
             ("pnpm exec eslint .", {}, [(".", "eslint")]),
             ("npx eslint@9 .", {}, [(".", "eslint")]),
+            ("npx --yes @biomejs/biome@2.5.8 ci .", {}, [(".", "biome")]),
+            ("npx -p @biomejs/biome biome ci .", {}, [(".", "biome")]),
+            ("command ruff check .", {}, [(".", "ruff")]),
             ("pnpm lint", scripts, [(".", "eslint")]),
             ("yarn lint", scripts, [(".", "eslint")]),
             ("npm run --silent lint", scripts, [(".", "eslint")]),
@@ -743,6 +746,14 @@ class LegLintTests(LegCase):
             ("npm run lint || true", scripts, None),
             ("make lint || true", {}, None),
             ("turbo run lint", scripts, None),
+            ("bun run lint", scripts, None),
+            # `ci` is what biome does here, not an install.
+            ("pnpm dlx @biomejs/biome ci .", {}, None),
+            ("npm --prefix web exec biome ci .", nested, None),
+            ("biome --colors=off ci .", {}, None),
+            ("docker run node biome ci .", {}, None),
+            ("npx -c 'biome ci .'", {}, None),
+            ("command -p ruff check .", {}, None),
             ("ruff check *.py", {}, None),
             ('ruff check "$HOME"', {}, None),
         ):
@@ -763,6 +774,21 @@ class LegLintTests(LegCase):
                         [(c["cwd"], c["tool"]) for c in facts["commands"]],
                     )
 
+    def test_a_ci_command_that_fails_is_recorded_beside_one_that_passes(self) -> None:
+        self.tool("ruff", 0)
+        self.tool("npx", 2)
+        facts = self.lint("ruff check .\nnpx --yes @biomejs/biome@2.5.8 ci .")
+        self.assertEqual(
+            [("ruff", 0), ("biome", 2)],
+            [(c["tool"], c["exit"]) for c in facts["commands"]],
+        )
+
+    def test_a_linter_behind_the_shell_builtin_command_is_run(self) -> None:
+        self.tool("ruff", 1)
+        self.assertEqual(
+            [1], [c["exit"] for c in self.lint("A=1 command ruff check .")["commands"]]
+        )
+
     @staticmethod
     def named(tool: str, where: str, argv: list[str], _: Path) -> dict[str, Any]:
         return {"tool": tool, "cwd": where, "argv": argv}
@@ -770,7 +796,17 @@ class LegLintTests(LegCase):
     def test_a_linter_that_is_only_installed_or_asked_its_version_is_not_run(
         self,
     ) -> None:
-        for recipe in ("pip install ruff", "ruff --version", "rm -rf .venv/bin/ruff"):
+        for recipe in (
+            "pip install ruff",
+            "python3 -m pip install ruff",
+            "uv tool install ruff",
+            "npm install --save-dev eslint",
+            "ruff --version",
+            "ruff version",
+            "npx --yes eslint --version",
+            "command -v ruff",
+            "rm -rf .venv/bin/ruff",
+        ):
             with self.subTest(recipe=recipe):
                 self.setUp()
                 facts = self.lint(recipe)

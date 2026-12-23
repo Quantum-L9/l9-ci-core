@@ -21,10 +21,11 @@ verdict. The shadow job asks the pinned `l9-ci` to project it
 - **Lint.** `make -n check` names the phase's commands. Each `ruff`, `biome`, `eslint` or
   `prettier` check among them runs once more on its own, in the folder `make` runs it in.
   Sub-makes, package scripts, `cd` and the usual runners (`uv run`, `uvx`, `npx`,
-  `poetry run`, `python -m`, `timeout`) are followed.
+  `poetry run`, `python -m`, `timeout`, `command`) are followed.
 - **What cannot be followed makes the result unknown, with the reason:** a linter, a package
   script or a hidden `make` inside a pipe, `||` or `bash -c`; a file pattern only the shell
-  expands; a linter that changes files; a task runner such as `pre-commit`, `tox` or `turbo`.
+  expands; a linter that changes files; a task runner such as `pre-commit`, `tox` or `turbo`;
+  any other command that names a linter, unless it only installs, finds or asks the version of it.
   The other commands are listed under `not_lint` and not judged. A linter inside a script
   file is not seen; the script is listed there.
 - **A linter that cannot start** has no exit code. Each one is asked for its `--version`

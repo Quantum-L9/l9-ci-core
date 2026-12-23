@@ -65,20 +65,23 @@ _MANAGERS = ("npm", "pnpm", "yarn")
 _HIDES = re.compile(rf"(?<![\w-])({'|'.join(_MAKES + _MANAGERS)})\s+[\w-]")
 #: Programs that run other tasks: which ones, only they know.
 _TASK_RUNNERS = frozenset(
-    "turbo nx lerna npm-run-all run-s run-p concurrently pre-commit tox nox just".split()
+    "turbo nx lerna npm-run-all run-s run-p concurrently pre-commit tox nox just"
+    " bun deno hatch poe invoke lint-staged trunk".split()
 )
-#: A command with one of these words names a linter without running it...
-_FETCHES = frozenset("install add ci sync uninstall remove --version version".split())
+#: ``<installer> ... <fetch> ... ruff`` names a linter without running it...
+_INSTALLERS = frozenset(
+    "npm pnpm yarn pip pip3 pipx uv poetry pdm pipenv apt apt-get apk brew".split()
+)
+_FETCHES = frozenset("install add sync uninstall remove".split())
 #: ...and so does one of these programs, whatever it is given.
-_FILE_TOOLS = frozenset(
-    "which type command test [ rm mkdir ls touch cp mv chmod".split()
-)
+_FILE_TOOLS = frozenset("which type test [ rm mkdir ls touch cp mv chmod".split())
 _QUIET = frozenset({"-s", "--silent", "--quiet", "--no-print-directory"})
 _FOLDER = re.compile(r"g?make(?:\[\d+\])?: (Entering|Leaving) directory '(.*)'$")
 _MAKE_SAYS = re.compile(r"g?make(?:\[\d+\])?: ")
 MAKE_DEPTH = 5
 #: What stands before a command and leaves it the same command.
-_PREFIXES = ("env", "cross-env", "npx", "bunx", "--no-install", "--")
+_PREFIXES = ("env", "cross-env", "--")
+_BUILTIN = "command"
 #: Options of `uv run` and `uvx` that take a value (uv 0.13). One that is missing
 #: here makes the lint result unknown, never a pass.
 _UV_VALUES = frozenset(
@@ -89,6 +92,7 @@ _UV_VALUES = frozenset(
     " --cache-dir -p --python --color --directory --project --config-file --from"
     " -c --constraints --overrides".split()
 )
+_NPX_VALUES = frozenset({"-p", "--package"})
 _TIMEOUT_VALUES = frozenset({"-k", "--kill-after", "-s", "--signal"})
 
 
@@ -120,6 +124,8 @@ def _python_module(rest: list[str]) -> list[str] | None:
 
 #: ``<runner> <words> [options] <command>``, with the options that take a value.
 _RUNNERS: tuple[tuple[str, list[str], frozenset[str]], ...] = (
+    ("npx", [], _NPX_VALUES),
+    ("bunx", [], _NPX_VALUES),
     ("uvx", [], _UV_VALUES),
     ("uv", ["tool", "run"], _UV_VALUES),
     ("uv", ["run"], _UV_VALUES),
@@ -138,6 +144,8 @@ def _peel(words: list[str]) -> list[str] | None:
     for runner, first, values in _RUNNERS:
         if head == runner and rest[: len(first)] == first:
             return _after_options(rest[len(first) :], values)
+    if head == _BUILTIN and rest and not rest[0].startswith("-"):
+        return rest
     if head in ("pnpm", "yarn") and rest and _name(rest[0]) in LINTERS:
         return rest
     if head == "timeout":
@@ -168,6 +176,25 @@ def lint_tool(argv: Sequence[str]) -> str | None:
     return tool if checks.get(tool) else None
 
 
+def _names_linter(word: str) -> str | None:
+    """The linter ``word`` names, as a program or inside a quoted command."""
+    if " " in word:
+        return (found := _TOOL_WORD.search(word)) and found[1]
+    return _name(word) if _name(word) in LINTERS else None
+
+
+def _runs_nothing(call: list[str]) -> bool:
+    """Whether ``call`` only installs, finds or asks the version of the linter it
+    names. ``ci`` is no sign of that: ``biome ci`` lints."""
+    head = _name(call[0])
+    if head in LINTERS:
+        return "--version" in call or call[1:2] == ["version"]
+    if head == _BUILTIN:
+        return call[1:2] in (["-v"], ["-V"])
+    before = call[1 : [bool(_names_linter(word)) for word in call].index(True)]
+    return head in _FILE_TOOLS or (head in _INSTALLERS and bool(_FETCHES & set(before)))
+
+
 def _not_followed(words: list[str], line: str) -> str | None:
     """Why the linter ``words`` may run cannot be run again as it is, or None."""
     if lint_tool(words):
@@ -178,10 +205,10 @@ def _not_followed(words: list[str], line: str) -> str | None:
     head = _name(call[0]) if call else ""
     if head in _TASK_RUNNERS:
         return f"{head} runs tasks this cannot see: {line[:160]}"
-    if head in _FILE_TOOLS or _FETCHES & set(call):
+    named = next(filter(None, map(_names_linter, call)), None)
+    if named is None or _runs_nothing(call):
         return None
-    named = next((_name(word) for word in words if _name(word) in LINTERS), None)
-    return named and f"{named} is called in a way this cannot repeat: {line[:160]}"
+    return f"{named} is called in a way this cannot repeat: {line[:160]}"
 
 
 def _npm_arguments(words: list[str], line: str) -> list[str]:
@@ -407,9 +434,11 @@ def _run_lint(
         local = workspace / parent / "node_modules" / ".bin"
         if local.is_dir():
             environment["PATH"] = f"{local}{os.pathsep}{environment.get('PATH', '')}"
-    while argv and _ASSIGNMENT.match(argv[0]):
-        name, _, value = argv[0].partition("=")
-        environment[name], argv = value, argv[1:]
+    while argv and (_ASSIGNMENT.match(argv[0]) or argv[0] == _BUILTIN):
+        name, assigned, value = argv[0].partition("=")
+        if assigned:  # else it is a word of the shell, with no program to start
+            environment[name] = value
+        argv = argv[1:]
     started = time.monotonic()
     code: int | None = None
     try:
