@@ -487,6 +487,13 @@ NO_ANSWER = (
     "ERROR: failed to authorize: failed to fetch oauth token: unable to decode token"
     " response: json: cannot unmarshal array into Go value of type"
     " auth.OAuthTokenResponse",
+    "ERROR: failed to authorize: failed to fetch oauth token: authorization server did"
+    " not include a token in the response",
+    "ERROR: httpReadSeeker: read past expected size 77: failed precondition",
+    'ERROR: failed commit on ref "": unexpected digest: sha256:a1 != sha256:b2',
+    "ERROR: failed to authorize: failed to fetch anonymous token: Get"
+    ' "https://ghcr.io/token?service=ghcr.io": http: server gave HTTP response to'
+    " HTTPS client",
     "ERROR: failed to authorize: failed to fetch oauth token: unexpected status from"
     " POST request to https://ghcr.io/token: 408 Request Timeout",
     "ERROR: failed to authorize: failed to fetch oauth token: unexpected status from"
