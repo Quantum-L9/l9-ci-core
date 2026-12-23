@@ -1,6 +1,8 @@
 # Small pull-request checks and scoped tests: design and measurements (2026-12-22)
 
-**Status: proposal. Nothing here is built or on.** Founder direction of 2026-12-22: after the
+**Status: proposal. Nothing here is on.** Founder decision 2026-12-23: **rule A.** When it is
+unclear which tests a change reaches, they are left to the nightly. Rule B below is not
+taken. The shadow that measures rule A is #756. Founder direction of 2026-12-22: after the
 single required `Analyze` check is replaced, every repository gets light, cheap, fast
 checks on a pull request, scoped to the change, with long tests kept for the nightly. It
 would amend AGENTS.md §85 (TEST-NIGHTLY), which runs no test phase on a pull request.
@@ -84,21 +86,21 @@ against the nightly itself cannot be measured yet.
   its receipt records `deferred`, and nothing reads it as a pass of those tests.
 - vitest repositories have no selector, so their tests stay nightly.
 
-## Recommendation
+## Next steps
 
-1. **Rule B with a short guard list per repository,** kept in Core's scope policy and
-   learned from the nightly's own failures.
-2. **Shadow first, from the nightly,** for all declared repositories: replay the day's merges
-   and record selection size, predicted seconds, and each newly failing test no merge would
-   have run. It costs no pull-request minute. Two weeks, then the numbers come back here.
-3. **Move the tests out of `.github` `make validate`** before the check is required.
+1. **Shadow first, from the nightly,** for all declared repositories (#756): replay the day's
+   merges and record selection size, predicted seconds, and each newly failing test file no
+   merge would have run. It costs no pull-request minute. Two weeks, then the numbers come
+   back to the Founder, who decides whether scoped tests are turned on.
+2. **The selector fix in #753** merges first: a changed data file did not reach the tests of
+   the code that loads it. The tables above were measured before it.
+3. **`.github`'s 843 tests** leave `make validate` for the nightly, except when a change
+   touches files they read (Quantum-L9/.github#447).
 4. Then split the job, with `Analyze` kept as the reader until the ruleset names the rest.
 
-## Decisions needed
-
-1. Rule A or rule B. The shadow records whichever is chosen.
-2. Whether a repository whose whole suite fits the budget (17 of 26) may simply run it. The
-   direction as relayed defers every whole-suite selection.
+**Still open:** whether a repository whose whole suite fits the budget (17 of 26) may simply
+run it. Until it is decided, every whole-suite selection is left to the nightly, and the
+shadow records the suite's seconds.
 
 ## How it was measured
 
