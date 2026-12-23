@@ -223,10 +223,11 @@ with commits marked `[skip ci]` on the default branch
 whose message says that ("Skipping workflow runs" in its docs lists the spellings), and
 the workflow of an exact tag is one. A release tagged there would look complete, and the
 tag workflow that publishes and deploys the repository would never start. So when the
-version is not tagged yet, `plan` names the newest commit before such heads that already
-has this version and its dated CHANGELOG section, and the pin moves after it wait for the
-next release. When there is no such commit, for example because the bump itself is marked,
-the head is released and the plan's `reason` says that its tag starts no workflow.
+version is not tagged yet, `plan` names the newest commit before them that carries no such
+mark, if that commit already has this version and its dated CHANGELOG section. Every marked
+commit after it, whatever it changes, waits for the next release. When the commit before
+them cannot be released, for example because the bump itself is marked, the head is
+released and the plan's `reason` says that its tag starts no workflow.
 
 **make-v1 phases.** org-CI never evaluates the default-branch commit itself
 (it runs only on PRs), so the runner cannot reuse a green result at that SHA.

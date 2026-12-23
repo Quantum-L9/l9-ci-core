@@ -34,6 +34,7 @@ from l9_bindings.converge import SKIP_CI  # noqa: E402
 from l9_release.__main__ import run  # noqa: E402
 from l9_release.config import VersionPathRefused  # noqa: E402
 from l9_release.errors import ReleaseInfrastructureError, ReleaseRefused  # noqa: E402
+from l9_release.github import Response  # noqa: E402
 from l9_release.gitops import create_exact_tag, write_major_tag  # noqa: E402
 from l9_release.identity import exact_tag_message  # noqa: E402
 
@@ -897,7 +898,13 @@ class SilentHeadTests(ReleaseCase):
             with self.subTest(silent):
                 self.pin(silent)
                 self.assertEqual(bump, self.plan()["commit"])
-        for heard in ("skip ci", "x [skip-ci]", "x skip-checks: true", "x (no ci)"):
+        for heard in (
+            "skip ci",
+            "x [skip-ci]",
+            "x (no ci)",
+            "x skip-checks: true",
+            "x\n\n\nskip-checks: true-ish",
+        ):
             with self.subTest(heard):
                 head = self.pin(heard)
                 planned = self.plan()
@@ -951,6 +958,63 @@ class SilentHeadTests(ReleaseCase):
         git(work, "checkout", "--quiet", "main")
         git(work, "merge", "--quiet", "--no-ff", "-m", f"merge {SKIP_CI}", "side")
         self.assertEqual(bump, self.plan()["commit"])
+
+    def test_a_declared_major_tag_moves_to_the_same_commit(self) -> None:
+        node_project(self.fixture, "4.0.0")
+        first = self.fixture.commit("release 4.0.0")
+        self.release()
+        node_project(self.fixture, "4.1.0")
+        bump = self.fixture.commit("release 4.1.0")
+        self.pin()
+
+        planned = self.finish()
+
+        self.assertEqual(
+            (bump, "true", first),
+            (
+                planned["commit"],
+                planned["advance_major"],
+                planned["previous_major_sha"],
+            ),
+        )
+        self.assertEqual(bump, self.fixture.remote_tag("v4.1.0"))
+        self.assertEqual(bump, self.fixture.remote_tag("v4"))
+
+    def test_the_earlier_commit_is_read_by_its_own_declaration(self) -> None:
+        python_project(self.fixture, "1.0.0")
+        (self.fixture.work / ".l9" / "release.json").unlink()
+        before = self.fixture.commit("1.0.0, not enrolled yet")
+        head = self.released(f"enroll {SKIP_CI}")
+        self.the_head_stays(head, f".l9/release.json does not exist at {before}")
+
+    def test_an_unanswered_read_about_the_earlier_commit_tags_nothing(self) -> None:
+        self.released()
+        self.pin()
+        answer, reads = self.github.request, []
+
+        def the_second_is_lost(
+            method: str,
+            url: str,
+            body: bytes | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> Response:
+            reads.append(url)
+            if len(reads) == 2:
+                return Response(502, b"{}")
+            return answer(method, url, body, headers)
+
+        with (
+            mock.patch.object(self.github, "request", the_second_is_lost),
+            self.assertRaisesRegex(ReleaseInfrastructureError, "502"),
+        ):
+            self.plan()
+
+    def test_the_commit_asked_about_is_judged_not_the_checkout(self) -> None:
+        bump = self.released()
+        head = self.pin()
+        self.pin("an ordinary commit")
+        text = self.engine("--commit", head, "plan")
+        self.assertEqual(bump, json.loads(text[text.index("{") :])["commit"])
 
     def test_a_release_tagged_at_a_silent_head_is_finished_there(self) -> None:
         self.released(f"release 1.0.0 {SKIP_CI}")
