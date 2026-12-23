@@ -3519,7 +3519,8 @@ changes. Record: `docs/python-lint-check.md`.
 - **It is not active.** Only the organization ruleset brings it to another
   repository, and that is the founder's to change. Before it does, the promotion
   canary learns this check, so that a later change to it is tried on the canary
-  repositories first (the record, "Before activation").
+  repositories first. That condition was set in review, not by the founder, who can
+  lift it (the record, "Before activation").
 - **§88:** "only `org-ci.yml` `analyze` runs them in CI" no longer holds for ruff
   and ruff format on Core's own changed files. The repeat is deliberate: it is the
   only place the check runs before activation, and the ruleset will require it of

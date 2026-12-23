@@ -345,6 +345,16 @@ def check() -> tuple[bool, str]:
     return not (lint or unformatted), verdict
 
 
+def linux_wheel(filename: str) -> bool:
+    """A glibc wheel for an architecture of GitHub's Linux runners."""
+    platform = filename.rpartition("-")[2]
+    return (
+        platform.startswith("manylinux")
+        and platform.endswith(".whl")
+        and ("_x86_64" in platform or "_aarch64" in platform)
+    )
+
+
 def refresh() -> None:
     """Rewrite ruff-hashes.json from PyPI: the Linux glibc wheels of 0.6.0 on."""
     with urllib.request.urlopen("https://pypi.org/pypi/ruff/json", timeout=60) as page:
@@ -354,11 +364,7 @@ def refresh() -> None:
         parts = version.split(".")
         if not all(p.isdigit() for p in parts) or tuple(map(int, parts)) < (0, 6):
             continue
-        wheels = [
-            f["digests"]["sha256"]
-            for f in files
-            if re.search(r"-manylinux[^-]*_(x86_64|aarch64)[^-]*\.whl$", f["filename"])
-        ]
+        wheels = [f["digests"]["sha256"] for f in files if linux_wheel(f["filename"])]
         record[version] = sorted(wheels)
     ordered = sorted(record, key=lambda v: tuple(map(int, v.split("."))))
     text = json.dumps({v: record[v] for v in ordered}, indent=2)

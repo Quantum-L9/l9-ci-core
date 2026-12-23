@@ -90,14 +90,15 @@ the ruleset lists them a Core merge that edits `python_lint.py`,
 at once, and the promotion canary watches none of them (it renders `org-ci.yml`
 only).
 
-**Decided 2026-12-23 (audit F-749-4): the canary learns this check first.** Until it
-does, the ruleset does not list the workflow. The canary runs the changed script and
+**The canary learns this check first.** Chosen on 2026-12-23 while remediating audit
+finding F-749-4; it is not a founder decision, and the founder can choose otherwise.
+Until the canary does, the ruleset does not list the workflow. The canary runs the changed script and
 the base's on the canary repositories' latest changes, and fails when only the changed
 one fails. That is its own pull request, and its watched paths include the workflow,
 `run-python-lint/`, the Ruff preset and the lock's `ruff`.
 
-The other choice was to record in `AGENTS.md` that the check goes live at merge
-without a canary. The founder can still take it: activation is the founder's change.
+The other choice is to record in `AGENTS.md` that the check goes live at merge
+without a canary. Activation is the founder's change either way.
 
 ## Activation (founder)
 
