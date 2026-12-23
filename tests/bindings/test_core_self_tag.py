@@ -118,21 +118,23 @@ class TagTests(unittest.TestCase):
                 )
             self.assertEqual(converge.BLOCKED, verdict.state)
             self.assertEqual(
-                "#7 merged; moving v2 failed: PATCH refs failed: RemoteDisconnected()",
+                "moving v2 failed: PATCH refs failed: RemoteDisconnected(); #7 merged",
                 verdict.detail,
             )
 
-    def test_only_cores_own_leg_moves_the_tag(self) -> None:
-        binding = mock.Mock(klass=model.CORE_SELF)
-        pins = converge.Verdict(
-            binding, converge.CONVERGED, "pins current", target=self.target
-        )
-        for consumer, said in (
-            (CORE, "pins current; v2 moved"),
-            ("Quantum-L9/consumer", "pins current"),
-        ):
+    def test_only_cores_own_pins_in_its_own_leg_move_the_tag(self) -> None:
+        for consumer, klass, state, said in (
+            (CORE, model.CORE_SELF, converge.CONVERGED, "pins current; v2 moved"),
+            (CORE, model.CORE_SELF, converge.MERGED, "pins current; v2 moved"),
+            (CORE, model.CORE_SELF, converge.PROPOSED, "pins current"),
+            (CORE, model.WORKFLOW_ENV, converge.CONVERGED, "pins current"),
+            ("Quantum-L9/consumer", model.CORE_SELF, converge.CONVERGED,
+             "pins current"),
+        ):  # fmt: skip
+            binding = mock.Mock(klass=klass)
+            pins = converge.Verdict(binding, state, "pins current", target=self.target)
             with (
-                self.subTest(consumer),
+                self.subTest(consumer=consumer, klass=klass, state=state),
                 mock.patch.object(converge, "evaluate", return_value=pins),
                 mock.patch.object(
                     converge, "_advance_tag", return_value=(True, "v2 moved")
@@ -144,9 +146,7 @@ class TagTests(unittest.TestCase):
                     "token",
                     dry_run=False,
                 )
-                self.assertEqual(
-                    (converge.CONVERGED, said), (verdict.state, verdict.detail)
-                )
+                self.assertEqual((state, said), (verdict.state, verdict.detail))
 
     def test_a_forward_move_is_one_unforced_patch(self) -> None:
         moved, said = self.advance(self.census_of())
@@ -166,6 +166,15 @@ class TagTests(unittest.TestCase):
         self.assertFalse(moved)
         self.assertEqual([], self.patches)
         self.assertIn("no census", said)
+
+    def test_a_census_that_missed_a_repository_is_not_one(self) -> None:
+        # What it could not read may call a surface that the move would remove.
+        missed = {**self.census_of(), "unreadable": ["Quantum-L9/x: no answer"]}
+        moved, said = self.advance(missed)
+        self.assertFalse(moved)
+        self.assertEqual([], self.patches)
+        self.assertIn("could not read 1 repositories", said)
+        self.assertIn("(Quantum-L9/x: no answer)", said)
 
     def test_a_tag_off_the_target_line_is_never_moved(self) -> None:
         self.tag = self.side

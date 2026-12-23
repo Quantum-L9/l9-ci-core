@@ -265,6 +265,12 @@ class TagGuardTests(unittest.TestCase):
     def test_a_surface_kept_at_the_target_does_not_block(self) -> None:
         self.assertEqual(0, self.blocked({OLD: {ACTION}, Q: {ACTION}}))
 
+    def test_an_archived_v2_user_does_not_block(self) -> None:
+        archived = self.census_of(ACTION)
+        archived["references"][0]["class"] = census.OBSOLETE
+        history = History({OLD: {ACTION}, Q: set()})
+        self.assertEqual([], census.v2_blockers(archived, history, OLD, Q))
+
     def test_a_user_whose_current_commit_cannot_be_read_blocks(self) -> None:
         self.assertEqual(1, self.blocked({Q: set()}))
 

@@ -1805,6 +1805,7 @@ class LostConnectionTests(unittest.TestCase):
             http.client.RemoteDisconnected("closed connection without response"),
             ConnectionResetError("reset by peer"),
             TimeoutError("timed out"),
+            http.client.BadStatusLine("HTTP/1.1 20"),
         ):
             for error, request in (*self.READS, self.POST):
                 with (
@@ -1836,6 +1837,7 @@ class LostConnectionTests(unittest.TestCase):
                 self.assertRaisesRegex(error, "502"),
             ):
                 request()
+            self.assertIn("its text was lost", remote.error_text(answer))
 
 
 class SchemaRefusalTests(unittest.TestCase):

@@ -125,6 +125,14 @@ written. This closes the race where a proposal merges while a run is planning
 that has not moved is not evaluated twice; one that cannot be read changes
 nothing, since the push needs the same remote and fails closed.
 
+An open proposal whose binding has another target by now is closed, with a
+comment that names the target (`converge._close_outdated`). This happens only once
+the target is on `main` or has its own proposal, and only while every commit on
+the old one is the engine's or a merge. Its branch is kept. Nobody merges such a
+proposal any more. Once `main` has the newer pin, it conflicts with every branch
+made from `main`, and that blocks publishing wherever open pull requests are
+checked for overlap.
+
 Each proposal branches from the commit the run checked out, in a tree holding
 only that commit: one binding's commit or a failed refresh's leftovers never
 reach another binding's pull request. A workspace that already had
@@ -355,7 +363,7 @@ follows. The `core-self` binding (Core only, AGENTS.md section 84) moves them:
   - **Forward only:** the current tag must be an ancestor of the qualified
     revision.
   - **Breakage guard:** never while an `@v2` reference in that run's census
-    would lose its surface.
+    would lose its surface, or while the census could not read a repository.
   - **No census:** the tag does not move.
 - **Engine callers are pull-only.** A direct commit carries `[skip ci]`, which
   would suppress the scheduler's own rerun on its new engine pin.

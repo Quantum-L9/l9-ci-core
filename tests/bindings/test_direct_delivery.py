@@ -126,6 +126,8 @@ class FakeGitData:
         self.patches = 0
 
     def __call__(self, method: str, url: str, token: str, payload=None):
+        if "/pulls?state=open&base=main" in url:
+            return 200, []  # what every run asks: is a proposal out of date?
         self.calls.append((method, url))
         if "/pulls" in url:
             raise AssertionError(f"a direct delivery must not call {method} {url}")
