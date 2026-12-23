@@ -89,7 +89,8 @@ class TagTests(unittest.TestCase):
             return 200, {}
 
         def resolve(history: census.CoreHistory, ref: str) -> str | None:
-            return self.tag if ref == "v2" else ref
+            self.assertRegex(ref, "^[0-9a-f]{40}$", "only origin knows a tag's commit")
+            return ref
 
         with (
             mock.patch.object(converge, "_optional", side_effect=optional),
@@ -97,6 +98,55 @@ class TagTests(unittest.TestCase):
             mock.patch.object(census.CoreHistory, "resolve", resolve),
         ):
             return converge._advance_tag(self.work, "token", self.target, tag_census)
+
+    def test_a_failed_request_blocks_the_verdict_and_ends_nothing(self) -> None:
+        lost = converge.writer.ApplyError("PATCH refs failed: RemoteDisconnected()")
+        merged = converge.Verdict(
+            mock.Mock(), converge.MERGED, "#7 merged", target=self.target
+        )
+        for request in ("_optional", "_request"):
+            answers = {
+                "_optional": mock.Mock(
+                    return_value=(200, {"object": {"sha": self.old}})
+                ),
+                "_request": mock.Mock(return_value=(200, {})),
+                request: mock.Mock(side_effect=lost),
+            }
+            with self.subTest(request), mock.patch.multiple(converge, **answers):
+                verdict = converge._with_tag(
+                    self.work, "token", merged, self.census_of()
+                )
+            self.assertEqual(converge.BLOCKED, verdict.state)
+            self.assertEqual(
+                "#7 merged; moving v2 failed: PATCH refs failed: RemoteDisconnected()",
+                verdict.detail,
+            )
+
+    def test_only_cores_own_leg_moves_the_tag(self) -> None:
+        binding = mock.Mock(klass=model.CORE_SELF)
+        pins = converge.Verdict(
+            binding, converge.CONVERGED, "pins current", target=self.target
+        )
+        for consumer, said in (
+            (CORE, "pins current; v2 moved"),
+            ("Quantum-L9/consumer", "pins current"),
+        ):
+            with (
+                self.subTest(consumer),
+                mock.patch.object(converge, "evaluate", return_value=pins),
+                mock.patch.object(
+                    converge, "_advance_tag", return_value=(True, "v2 moved")
+                ),
+            ):
+                [verdict] = converge.converge(
+                    mock.Mock(consumer=consumer, bindings=[binding]),
+                    self.work,
+                    "token",
+                    dry_run=False,
+                )
+                self.assertEqual(
+                    (converge.CONVERGED, said), (verdict.state, verdict.detail)
+                )
 
     def test_a_forward_move_is_one_unforced_patch(self) -> None:
         moved, said = self.advance(self.census_of())
