@@ -151,9 +151,9 @@ runs:
     # One version is one image. A build is not reproducible bit for bit, so
     # running a release again used to deploy a different image under the same
     # version. A release finds its image by a tag of its own, made of the
-    # workflow, the ref, the commit and the build inputs, and keeps it only when
-    # it attested it. A run that stopped before its attestation never deployed
-    # its image, so that one is built again.
+    # workflow, the ref, the commit and the inputs that shape the build, and
+    # keeps it only when it attested it. A run that stopped before its
+    # attestation never deployed its image, so that one is built again.
     - id: published
       name: Find the image this release already published
       if: inputs.build-only != 'true'
@@ -172,8 +172,9 @@ runs:
         tag="${IMAGE_REPOSITORY}:${GITHUB_SHA}-${release:0:12}"
         echo "release-tag=$tag" >> "$GITHUB_OUTPUT"
         # Taking a lost answer for a "no" would put a second image under this
-        # version. So a question is asked up to three times, and when nobody
-        # answers it the release stops: it can be run again.
+        # version. So only a plain "no" is believed at once. Anything else is
+        # asked again, and when nobody answers the release stops: it can be run
+        # again.
         refusal=$(mktemp)
         ask() {
           local is_no="$1" attempt
@@ -184,14 +185,17 @@ runs:
             "$is_no" && return 1
             [ "$attempt" = 3 ] || sleep 5
           done
-          echo "::error::Nobody could say whether this release already published its image. Nothing was built or deployed; run the release again."
+          echo "::error::Nobody could say whether this release already published its image. This run built and deployed nothing; run the release again."
           exit 1
         }
-        # Everything but a lost answer is a "no" here: a first release must not
-        # hang on the wording. GHCR says "not found" for a missing tag and 403 for
-        # a missing package. An image name cannot contain any of these phrases.
+        # The plain "no" is that this tag is not found. A refusal nobody knows, a 403
+        # for example, counts as one too when it is still there the third time: a
+        # first release must not hang on the wording. An outage never does: a request
+        # that got no answer (Get "https://...": why), a status that asks to come
+        # back, or an answer that broke off. No image name contains these phrases.
         no_image() {
-          ! grep -Eq 'failed to do request|unexpected status.*: (408|429|5[0-9]{2})\b|: (dial|read|write) tcp|: proxyconnect|: net/http: |: EOF|context deadline exceeded' "$refusal"
+          grep -qF "$tag: not found" "$refusal" && return 0
+          [ "$attempt" = 3 ] && ! grep -Eq '(Get|Head|Post) "[^"]*": |unexpected status.*: (408|429|5[0-9]{2})\b|read tcp |tls: |http2: |stream error|EOF|looking for beginning of value|end of JSON input|deadline exceeded' "$refusal"
         }
         # The image exists, so here only a clear "no" counts: nothing attested it,
         # or another workflow, ref or commit did.

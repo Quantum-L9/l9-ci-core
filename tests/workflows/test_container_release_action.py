@@ -445,13 +445,16 @@ def _own_tag(
 
 
 # How the real tools word their answers (Buildx 0.39.1, gh 2.106.1; asked about
-# ghcr.io/quantum-l9/cursor-governance on 2026-12-23).
-NO_IMAGE = (
-    "ERROR: ghcr.io/quantum-l9/l9-state:nope: not found",
-    # A product's name says nothing about the registry.
-    "ERROR: ghcr.io/quantum-l9/geofence-connection-timeout:nope: not found",
+# ghcr.io/quantum-l9/cursor-governance on 2026-12-23, and a registry and a login
+# service that fail over HTTP/1.1 and HTTP/2).
+NO_IMAGE = "ERROR: {tag}: not found"
+UNKNOWN_REFUSAL = (
     "ERROR: failed to authorize: failed to fetch anonymous token: unexpected status"
     " from GET request to https://ghcr.io/token?scope=x: 403 Forbidden",
+    # The tag is there, but the registry does not find what it names.
+    "ERROR: httpReadSeeker: failed open: content at"
+    " https://ghcr.io/v2/x/manifests/sha256:y: not found",
+    "ERROR: words nobody has seen before",
 )
 NO_ATTESTATION = (
     "Error: HTTP 404: Not Found (https://api.github.com/repos/o/r/attestations/x)",
@@ -467,8 +470,33 @@ NO_ANSWER = (
     " lookup ghcr.io: no such host",
     'ERROR: failed to do request: Head "https://ghcr.io/v2/x/manifests/y":'
     " remote error: tls: internal error",
-    "ERROR: failed to authorize: failed to fetch oauth token: Post"
-    ' "https://ghcr.io/token": net/http: TLS handshake timeout',
+    'ERROR: failed to do request: Head "https://ghcr.io/v2/x/manifests/y":'
+    " http: server closed idle connection",
+    # An answer that broke off after its headers.
+    "ERROR: read tcp 10.1.0.4:43022->140.82.112.33:443: read: connection reset by peer",
+    "ERROR: local error: tls: bad record MAC",
+    "ERROR: stream error: stream ID 1; INTERNAL_ERROR; received from peer",
+    "ERROR: http2: server sent GOAWAY and closed the connection; LastStreamID=1,"
+    ' ErrCode=NO_ERROR, debug=""',
+    "ERROR: short read: expected 1107 bytes but got 0: unexpected EOF",
+    "ERROR: context deadline exceeded",
+    "ERROR: invalid character < looking for beginning of value",
+    "ERROR: unexpected end of JSON input",
+    "ERROR: failed to authorize: failed to fetch oauth token: unexpected status from"
+    " POST request to https://ghcr.io/token: 408 Request Timeout",
+    "ERROR: failed to authorize: failed to fetch oauth token: unexpected status from"
+    " POST request to https://ghcr.io/token: 502 Bad Gateway",
+    *(
+        "ERROR: failed to authorize: failed to fetch oauth token: Post"
+        f' "https://ghcr.io/token": {lost}'
+        for lost in (
+            "net/http: TLS handshake timeout",
+            "remote error: tls: internal error",
+            "dial tcp: lookup ghcr.io: i/o timeout",
+            "write tcp 10.1.0.4:43022->140.82.112.33:443: write: broken pipe",
+            "EOF",
+        )
+    ),
 )
 
 
@@ -564,17 +592,28 @@ class KeptImageTests(unittest.TestCase):
         for name, (changed, tag) in cases.items():
             with self.subTest(name):
                 _, output, calls, _ = self._find(
-                    docker=self._refuse(NO_IMAGE[0]), **changed
+                    docker=self._refuse(NO_IMAGE.format(tag=tag)), **changed
                 )
                 self.assertEqual(f"release-tag={tag}\n", output)
                 self.assertTrue(calls[0].endswith(f" {tag}"), calls[0])
 
     def test_a_first_release_builds_its_image_at_once(self) -> None:
-        for words in (*NO_IMAGE, "ERROR: words nobody has seen before"):
+        # A product's name says nothing about the registry.
+        for name in (REPOSITORY, "ghcr.io/quantum-l9/geofence-connection-timeout"):
+            with self.subTest(name):
+                tag = _own_tag().replace(REPOSITORY, name)
+                code, output, calls, _ = self._find(
+                    docker=self._refuse(NO_IMAGE.format(tag=tag)), IMAGE_REPOSITORY=name
+                )
+                self.assertEqual((0, f"release-tag={tag}\n"), (code, output))
+                self.assertEqual(["docker"], [call.split()[0] for call in calls])
+
+    def test_a_first_release_does_not_hang_on_an_unknown_refusal(self) -> None:
+        for words in UNKNOWN_REFUSAL:
             with self.subTest(words):
                 code, output, calls, _ = self._find(docker=self._refuse(words))
                 self.assertEqual((0, f"release-tag={_own_tag()}\n"), (code, output))
-                self.assertEqual(["docker"], [call.split()[0] for call in calls])
+                self.assertEqual(3, sum(c.startswith("docker ") for c in calls))
 
     def test_an_image_this_release_did_not_attest_is_not_kept(self) -> None:
         # A run that stopped between its push and its attestation, or an image
@@ -586,6 +625,17 @@ class KeptImageTests(unittest.TestCase):
                 )
                 self.assertEqual((0, f"release-tag={_own_tag()}\n"), (code, output))
                 self.assertEqual(["docker", "gh"], [c.split()[0] for c in calls])
+
+    def test_one_broken_answer_never_costs_a_release_its_image(self) -> None:
+        # Whatever it says: only "not found" is believed the first time.
+        for words in (*NO_ANSWER, *UNKNOWN_REFUSAL):
+            with self.subTest(words):
+                again = '[ "$(grep -c "^docker " "$L9_TEST_CALLS")" -ge 2 ]'
+                code, output, _, _ = self._find(
+                    docker=f"{again} || {{ {self._refuse(words)}; }}; echo {IMAGE_DIGEST}"
+                )
+                self.assertEqual(0, code)
+                self.assertIn(f"image-digest={IMAGE_DIGEST}\n", output)
 
     def test_a_lost_answer_is_asked_again(self) -> None:
         # A release is mostly repeated because something just failed.
@@ -612,7 +662,7 @@ class KeptImageTests(unittest.TestCase):
                 self.assertEqual((1, f"release-tag={_own_tag()}\n"), (code, output))
                 self.assertEqual(3, sum(c.startswith("docker ") for c in calls))
                 self.assertRegex(log, "(?m)^::error::.*run the release again")
-        for words in (*NO_ANSWER, "Error: words nobody has seen before"):
+        for words in (*NO_ANSWER, *UNKNOWN_REFUSAL):
             with self.subTest(attestation=words):
                 code, output, calls, log = self._find(
                     docker=f"echo {IMAGE_DIGEST}", gh=self._refuse(words)
