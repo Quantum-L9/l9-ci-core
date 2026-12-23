@@ -137,7 +137,8 @@ PIN1_CANARY = ".github/workflows/promotion-canary.yml"
 PIN1_BASE_BEGIN = "# --- base pins leg: begin"
 PIN1_BASE_END = "# --- base pins leg: end ---"
 #: The mirrors of the default revision on main 01a053cf (path, 1-based line),
-#: which the rendered set must at least contain (CTO ASSIGN TESTS-PIN-1).
+#: which the rendered set must at least contain (CTO ASSIGN TESTS-PIN-1). The
+#: canary's own lines are read from it instead: ``_pin1_required_mirrors``.
 PIN1_REQUIRED_MIRRORS = frozenset(
     {
         (".github/actions/provision-sdk/action.yml", 21),
@@ -150,33 +151,6 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         (".github/workflows/central-semgrep.yml", 251),
         (".github/workflows/nightly-sink.yml", 251),
         (".github/workflows/analyze-semgrep.yml", 244),
-        # The compact canary's line (AGENTS.md §62); 4017 before P0 C.2 added
-        # the merge_group trigger and the plan's base-SHA input (4025), and
-        # P0 C.3 then made the head legs' scanners one job (3123); the P0 C.1
-        # pin advance re-renders the base pins leg's siblings ahead of it
-        # (3139), and CICV-M62 A-1 adds the head legs' durations upload
-        # (3157); CICV-M128 adds a line to the canary ahead of it (3158); the
-        # CICV-A promotion to 2a461f9a re-renders the base pins leg's siblings
-        # ahead of it (3155); RECEIPT-REUSE (AGENTS.md §76) adds the head legs'
-        # reuse step and key ahead of it (3214); CORE-COV adds the head legs'
-        # coverage upload, and the render shares the steps the base leg now
-        # repeats as anchors, ahead of it (3240); the CORE-COV §16 pin
-        # advance to 705ce837 re-renders the base pins leg's siblings ahead of
-        # it (3238); PIN-DIRECT's org-ci gate edit re-renders the canary, which
-        # now shares three more head-leg steps as anchors ahead of it (3241);
-        # compute-once R2 (#681) adds the head legs' delta-base fetch and
-        # revision steps ahead of it (3267); CI-TEST-SCOPE's reconciliation
-        # (a merge group never reuses; the judge step exports the pinned
-        # action's scope policy, F-690-3) adds lines to the head legs ahead of
-        # it (3288); RECEIPT-REUSE §78 to §80 (#683, #684, #685) add Core's
-        # push branch, the base proof and their steps to the head legs ahead
-        # of it (3295); the §16 pin advance to e5f21d72 (which replaces #692's
-        # target e72a5c57, a commit main does not contain) re-renders the base
-        # pins leg's siblings ahead of it (3292); the §16 pin advance to 98c1b31a
-        # (CI-SELECTIVE-REUSE-01, #701) re-renders them again (3293);
-        # P2 L-E adds the leg record's runner image and Core revision, and the
-        # anchors the re-embedded base legs share, ahead of it (3301).
-        (PIN1_CANARY, 3301),
     }
 )
 #: Test constants that held the default as a literal on main.
@@ -260,6 +234,25 @@ def _pin1_base_leg_lines(text: str) -> range:
     return range(begin, end + 1)
 
 
+def _pin1_required_mirrors() -> list[tuple[str, int]]:
+    """``PIN1_REQUIRED_MIRRORS`` and the canary's own lines, outside its base leg.
+
+    A pin advance re-renders the canary, which moves those lines, and may change
+    no test (AGENTS.md §84). While the number was written here, the engine's
+    proposals stayed red until somebody corrected it by hand (#759).
+    """
+    text = (ROOT / PIN1_CANARY).read_text(encoding="utf-8")
+    default, base = _pin1_default(ROOT), _pin1_base_leg_lines(text)
+    own = {
+        (PIN1_CANARY, number)
+        for number, line in enumerate(text.splitlines(), 1)
+        if default in line and number not in base
+    }
+    if not own:
+        raise AssertionError(f"{PIN1_CANARY} mirrors nothing outside its base leg")
+    return sorted(PIN1_REQUIRED_MIRRORS | own)
+
+
 def _pin1_expanded_base_leg(text: str) -> list[str]:
     sys.path.insert(0, str(ROOT / "tools"))
     import promotion_canary  # noqa: PLC0415
@@ -329,7 +322,7 @@ class Pin1SingleSourceSdkRevisionTests(unittest.TestCase):
             checked = _pin1_run(root, "--check")
             self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
 
-            for path, line in sorted(PIN1_REQUIRED_MIRRORS):
+            for path, line in _pin1_required_mirrors():
                 with self.subTest(mirror=f"{path}:{line}"):
                     lines = (root / path).read_text(encoding="utf-8").splitlines()
                     self.assertIn(PIN1_NEW_REVISION, lines[line - 1])
@@ -341,7 +334,7 @@ class Pin1SingleSourceSdkRevisionTests(unittest.TestCase):
             )
 
     def test_pin1_a_hand_edited_mirror_fails_check_naming_file_and_line(self) -> None:
-        for path, line in sorted(PIN1_REQUIRED_MIRRORS):
+        for path, line in _pin1_required_mirrors():
             with (
                 self.subTest(mirror=f"{path}:{line}"),
                 tempfile.TemporaryDirectory() as directory,
@@ -363,7 +356,7 @@ class Pin1SingleSourceSdkRevisionTests(unittest.TestCase):
 
     def test_pin1_rendered_set_contains_every_required_mirror(self) -> None:
         locations = {(str(p), int(n)) for p, n in _pin1_tool().rendered_locations(ROOT)}
-        self.assertEqual(set(), PIN1_REQUIRED_MIRRORS - locations)
+        self.assertEqual(set(), set(_pin1_required_mirrors()) - locations)
         canary = (ROOT / PIN1_CANARY).read_text(encoding="utf-8")
         base = _pin1_base_leg_lines(canary)
         self.assertEqual(

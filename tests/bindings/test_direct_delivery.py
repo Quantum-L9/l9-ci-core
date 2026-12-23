@@ -126,6 +126,8 @@ class FakeGitData:
         self.patches = 0
 
     def __call__(self, method: str, url: str, token: str, payload=None):
+        if "/pulls?state=open&base=main" in url:
+            return 200, []  # what every run asks: is a proposal out of date?
         self.calls.append((method, url))
         if "/pulls" in url:
             raise AssertionError(f"a direct delivery must not call {method} {url}")
@@ -411,7 +413,7 @@ class DirectDeliveryTests(Fixture):
         foreign = git(self.origin, "rev-parse", f"refs/heads/{branch}")
         [verdict] = self.converge()
         self.assertEqual(converge.BLOCKED, verdict.state, verdict.detail)
-        self.assertIn("a commit the engine did not make", verdict.detail)
+        self.assertIn("not proven to be the engine's own", verdict.detail)
         self.assertEqual(foreign, git(self.origin, "rev-parse", f"refs/heads/{branch}"))
         self.pull.assert_not_called()
 

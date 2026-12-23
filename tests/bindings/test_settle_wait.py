@@ -11,6 +11,10 @@ opted-out proposals are never waited on; a zero wait keeps the old behaviour.
 
 from __future__ import annotations
 
+import http.client
+import io
+import itertools
+import json
 import pathlib
 import sys
 import unittest
@@ -105,6 +109,28 @@ class SettleWaitTests(unittest.TestCase):
         self.assertIn(f"merged #7 at {HEAD[:12]}", verdicts[0].detail)
         self.assertEqual(1, len(merges(github)))
         self.assertEqual([converge.SETTLE_POLL_SECONDS], clock.sleeps)
+
+    def test_a_lost_connection_is_asked_again(self) -> None:
+        # One dropped read used to end the run with a traceback, and the
+        # proposal waited for the next day's.
+        github = Timeline(["blocked", "clean"])
+        reads = itertools.count(1)
+
+        def urlopen(request, timeout=None):  # noqa: ANN001 - transport signature
+            # Read 1 is the run's first look; 2 and 3 open the wait's two rounds.
+            if request.full_url.endswith("/pulls/7") and next(reads) in (2, 3):
+                raise http.client.RemoteDisconnected("closed without response")
+            sent = json.loads(request.data) if request.data else None
+            status, body = github(request.method, request.full_url, "token", sent)
+            answer = io.BytesIO(json.dumps(body).encode())
+            answer.status = status  # type: ignore[attr-defined]
+            return answer
+
+        with mock.patch.object(converge.urllib.request, "urlopen", urlopen):
+            verdicts, clock = run(converge._request, LIBRARY, wait=600)
+        self.assertEqual([converge.MERGED], [v.state for v in verdicts])
+        self.assertEqual([converge.SETTLE_POLL_SECONDS] * 2, clock.sleeps)
+        self.assertEqual(1, len(merges(github)))
 
     def test_a_timeout_leaves_the_proposal_open_and_says_why(self) -> None:
         github = Timeline(["blocked"])

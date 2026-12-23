@@ -30,7 +30,7 @@ from collections.abc import Sequence
 
 from . import gitops, suite_receipt
 from .build import PHASE_MODES, build
-from .config import ReleaseConfig, load_config, refuse_core_repository
+from .config import ReleaseConfig, config_at, load_config, refuse_core_repository
 from .errors import ReleaseInfrastructureError, ReleaseRefused
 from .github import GitHubReleases, Transport, default_transport
 from .plan import plan
@@ -92,6 +92,9 @@ def run(
             return 0
         raise ReleaseRefused("no .l9/release.json")
     commit = gitops.resolve_commit(workspace, arguments.commit)
+    if commit != gitops.head_commit(workspace):
+        # A release resumed at its tagged commit follows what that commit declared.
+        config = config_at(workspace, commit)
 
     if arguments.stage == "plan":
         decided = plan(
@@ -101,12 +104,11 @@ def run(
             arguments.remote,
             _releases(arguments.repository, transport),
         )
-        print(
-            json.dumps(
-                {"commit": commit, **decided.outputs()}, indent=2, sort_keys=True
-            )
-        )
-        _write_outputs({"configured": "true", "commit": commit, **decided.outputs()})
+        # `commit` is the plan's own: a resumed release is built and published
+        # at the commit already tagged, and one whose head would start no workflow
+        # at the commit before it, not at the one asked about.
+        print(json.dumps(decided.outputs(), indent=2, sort_keys=True))
+        _write_outputs({"configured": "true", **decided.outputs()})
     elif arguments.stage == "build":
         result = build(
             workspace,

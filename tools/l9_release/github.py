@@ -117,6 +117,8 @@ class Asset:
     id: int
     name: str
     url: str
+    #: False for the empty asset an upload that failed (HTTP 502) can leave.
+    uploaded: bool = True
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,10 @@ class Release:
     tag_name: str
     upload_url: str
     assets: tuple[Asset, ...]
+    notes: str = ""
+
+    def uploaded(self) -> dict[str, Asset]:
+        return {asset.name: asset for asset in self.assets if asset.uploaded}
 
 
 def _release(document: Any) -> Release:
@@ -132,7 +138,12 @@ def _release(document: Any) -> Release:
         raise ReleaseInfrastructureError("GitHub release payload is not an object")
     try:
         assets = tuple(
-            Asset(id=int(item["id"]), name=str(item["name"]), url=str(item["url"]))
+            Asset(
+                id=int(item["id"]),
+                name=str(item["name"]),
+                url=str(item["url"]),
+                uploaded=item.get("state", "uploaded") == "uploaded",
+            )
             for item in document.get("assets", [])
         )
         return Release(
@@ -140,6 +151,7 @@ def _release(document: Any) -> Release:
             tag_name=str(document["tag_name"]),
             upload_url=str(document["upload_url"]).split("{", 1)[0],
             assets=assets,
+            notes=str(document.get("body") or "").replace("\r\n", "\n"),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise ReleaseInfrastructureError(f"malformed GitHub release payload: {error}")
@@ -211,6 +223,19 @@ class GitHubReleases:
         return Asset(
             id=int(document["id"]), name=str(document["name"]), url=str(document["url"])
         )
+
+    def rewrite_notes(self, release: Release, body: str) -> None:
+        response = self.transport.request(
+            "PATCH",
+            self._url(f"/releases/{release.id}"),
+            json.dumps({"body": body, "make_latest": "legacy"}).encode("utf-8"),
+            {"Content-Type": "application/json"},
+        )
+        self._expect(response, 200, what=f"rewrite the notes of {release.tag_name}")
+
+    def delete_asset(self, asset: Asset) -> None:
+        response = self.transport.request("DELETE", asset.url)
+        self._expect(response, 204, what=f"delete asset {asset.name}")
 
     def download_asset(self, asset: Asset) -> bytes:
         response = self.transport.request(

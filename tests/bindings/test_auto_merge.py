@@ -112,6 +112,8 @@ class GitHub:
     def __call__(
         self, method: str, url: str, token: str, payload: dict | None = None
     ) -> tuple[int, object]:
+        if "/pulls?state=open&base=main" in url:
+            return 200, []  # what every run asks: is a proposal out of date?
         self.calls.append((method, url, payload))
         path = url.split("api.github.com", 1)[-1]
         if "/check-runs" in path or path.endswith("/status"):

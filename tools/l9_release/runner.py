@@ -5,8 +5,8 @@ repositories (operator evidence 2026-11-15: topology PR #66 merged with no
 ``push`` run), so releasing on push inside it is impossible. Releases are run
 instead by ``.github/workflows/release-runner.yml``, Core's reusable workflow,
 which the factory repository (``Quantum-L9/l9-repo-template``, holder of the
-repo-birth App credential) calls on dispatch only. This module
-decides its targets:
+repo-birth App credential) calls on a dispatch or on its release-prep event.
+This module decides its targets:
 
 ``all``       every ``lifecycle: current`` member of the canonical L9 repository
               registry (``Quantum-L9/.github`` ``semantics/repository_registry.yaml``,

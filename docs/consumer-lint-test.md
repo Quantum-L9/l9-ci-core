@@ -8,12 +8,12 @@ bump those packages.
 - uses: Quantum-L9/l9-ci-core/.github/actions/install-consumer-ci@v2
 ```
 
-`@v2` is a floating compatibility tag moved only after a human Core pin-file
-PR, by `tools/publish_consumer_ci_tag.sh`. It is **not** a Core release alias
+`@v2` is a floating compatibility tag. The binding engine moves it forward to
+the revision Core's own pins have qualified. It is **not** a Core release alias
 (Core releases never move it, see `.l9/release-plane.yaml`) and it is **not**
 a governed organization-enforcement path (that is Core `main` via the
-organization ruleset). Its normal consumer use is the installer; the sole
-additional use is the named Cognitive Runtime release integration recorded in
+organization ruleset). Its normal consumer use is the installer; the only
+other authorized use is by the workflows listed in `.l9/release-plane.yaml`, see
 [`docs/release/consumer-integration-channel.md`](release/consumer-integration-channel.md).
 Never `@main`.
 
@@ -100,8 +100,9 @@ results appear in the job summary; alignment drift never fails the job.
    copy (the tests fail until all move together), plus a new
    `install-semgrep` / `install-biome` lock file where the bytes change.
 2. Merge to `main`: production for `org-ci.yml` on the next governed event.
-3. `tools/publish_consumer_ci_tag.sh` moves `v2` for `install-consumer-ci@v2`
-   users; it prints the push for a human.
+3. Once Core's own pins have advanced to it, the binding engine moves `v2` for
+   `install-consumer-ci@v2` users. `tools/publish_consumer_ci_tag.sh` is the
+   emergency way; it prints the push for a human.
 
 There is deliberately no Dependabot entry for the lock: Dependabot updates
 manifests and lock files of supported package ecosystems and `uses:` action

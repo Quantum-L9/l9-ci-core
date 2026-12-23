@@ -252,17 +252,27 @@ class TagGuardTests(unittest.TestCase):
             ]
         }
 
+    def blocked(self, present: dict[str, set[str]]) -> int:
+        history = History(present)
+        return len(census.v2_blockers(self.census_of(ACTION), history, OLD, Q))
+
     def test_a_move_that_would_break_a_v2_user_is_blocked(self) -> None:
-        history = History({"v2": {ACTION}, Q: set()})
-        self.assertEqual(1, len(census.v2_blockers(self.census_of(ACTION), history, Q)))
+        self.assertEqual(1, self.blocked({OLD: {ACTION}, Q: set()}))
 
     def test_an_already_broken_v2_user_does_not_block(self) -> None:
-        history = History({"v2": set(), Q: set()})
-        self.assertEqual([], census.v2_blockers(self.census_of(ACTION), history, Q))
+        self.assertEqual(0, self.blocked({OLD: set(), Q: set()}))
 
     def test_a_surface_kept_at_the_target_does_not_block(self) -> None:
-        history = History({"v2": {ACTION}, Q: {ACTION}})
-        self.assertEqual([], census.v2_blockers(self.census_of(ACTION), history, Q))
+        self.assertEqual(0, self.blocked({OLD: {ACTION}, Q: {ACTION}}))
+
+    def test_an_archived_v2_user_does_not_block(self) -> None:
+        archived = self.census_of(ACTION)
+        archived["references"][0]["class"] = census.OBSOLETE
+        history = History({OLD: {ACTION}, Q: set()})
+        self.assertEqual([], census.v2_blockers(archived, history, OLD, Q))
+
+    def test_a_user_whose_current_commit_cannot_be_read_blocks(self) -> None:
+        self.assertEqual(1, self.blocked({Q: set()}))
 
 
 class ExceptionPolicyTests(unittest.TestCase):
