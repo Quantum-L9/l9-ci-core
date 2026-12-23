@@ -197,14 +197,16 @@ Two tag namespaces exist and must never be conflated
 | `v2` | mutable installer and bounded optional integration compatibility tag | `tools/l9_bindings/converge.py`, over the Git refs API; in an emergency `tools/publish_consumer_ci_tag.sh` |
 
 `tools/check_release_writers.py` (`make check-release-writers`, and part of
-the `unittest` suite the release gate runs) proves that exactly one
-executable surface can create, move, or push each namespace with git, and that
-neither writer can reach into the other's. It also reads REST writes
-in shell scripts and workflows, but not in Python. For those,
-`tests/bindings/test_core_self_tag.py` checks that only the binding engine
-names a `git/refs/tags/` path. The invariant is namespace ownership, not
-the absence of tagging commands: "only one `git tag` in the repository" would
-either forbid the transitional lane or bless a second release writer.
+the `unittest` suite the release gate runs) proves for shell scripts and
+workflows that exactly one of them can create, move, or push each namespace,
+with git or over REST, and that neither can reach into the other's. It cannot
+see what Python code writes. There, `tests/bindings/test_core_self_tag.py`
+checks that only the binding engine names a `git/refs/tags/` path, and
+`.l9/release-plane.yaml` declares the release engine, which tags other
+repositories only (`consumer_release_engine`). The invariant is namespace
+ownership, not the absence of tagging commands: "only one `git tag` in the
+repository" would either forbid the transitional lane or bless a second release
+writer.
 
 Scope is executable mutation only. Shell, YAML, and Python comments,
 docstrings, printed instructions (`echo "… git push origin v2"`), Markdown,
@@ -240,7 +242,7 @@ does it run `validate-release`. It fails closed unless **all** hold:
   the other free to carry a mutable reference into an immutable release.
 - The full `unittest` suite passes — which includes the release-writer
   uniqueness invariant above, so a release cannot be cut while a second
-  writer for either tag namespace exists.
+  script or workflow writes either tag namespace.
 
 Resolution holds only `contents: read`, fetches one exact tag ref, and performs
 no GitHub mutation. It does not create, move, force-update, push, or delete a
