@@ -26,13 +26,13 @@ the binding engine move the pins the workflow already carries
 
 ## Required sequence
 
-The Core change must first pass the full repository gate and independent
-`@Quantum-L9/platform` review. After the change is merged to Core `main` and
-Core's own pins have advanced to it, the binding engine moves `v2` forward to
-that qualified commit (AGENTS.md §86). `tools/publish_consumer_ci_tag.sh` stays
-for an emergency and records the previous SHA. The Cognitive Runtime reference
-change then requires its own review and validation. A tag move never makes a
-consumer change mergeable by itself.
+The Core change must first pass the full repository gate. After it is merged to
+Core `main` and Core's own pins have advanced to it, the binding engine moves
+`v2` forward to that qualified commit (AGENTS.md §86).
+`tools/publish_consumer_ci_tag.sh` stays for an emergency and prints the
+previous SHA, to be recorded before the push. A consumer's own pin change needs
+that consumer's green checks (`safeguards` in `.l9/release-plane.yaml`). A tag
+move never makes a consumer change mergeable by itself.
 
 Every Cognitive Runtime release still records a full source revision in the
 deployment pack and releases only an immutable container-image digest. The

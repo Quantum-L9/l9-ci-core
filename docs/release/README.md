@@ -23,8 +23,8 @@ it records which exact `main` commit was known-good at that point.
 - **No moving major alias.** Core releases do not create or move `v2`. The
   `refs/tags/v2` ref is not a release alias and is not a governed
   organization-enforcement consumption path. It is the mutable compatibility
-  tag for the installer and the narrowly declared Cognitive Runtime release
-  integration; see
+  tag for the installer and for the consumer workflows listed in
+  `.l9/release-plane.yaml`; see
   [`consumer-integration-channel.md`](consumer-integration-channel.md). The
   binding engine moves it forward to the qualified revision, and
   `tools/publish_consumer_ci_tag.sh` stays for an emergency. The release script
@@ -199,9 +199,10 @@ Two tag namespaces exist and must never be conflated
 `tools/check_release_writers.py` (`make check-release-writers`, and part of
 the `unittest` suite the release gate runs) proves that exactly one
 executable surface can create, move, or push each namespace with git, and that
-neither writer can reach into the other's. It cannot see a REST write;
-`tests/bindings/test_core_self_tag.py` proves that the binding engine is the only
-one of those. The invariant is namespace ownership, not
+neither writer can reach into the other's. It also reads REST writes
+in shell scripts and workflows, but not in Python. For those,
+`tests/bindings/test_core_self_tag.py` checks that only the binding engine
+names a `git/refs/tags/` path. The invariant is namespace ownership, not
 the absence of tagging commands: "only one `git tag` in the repository" would
 either forbid the transitional lane or bless a second release writer.
 

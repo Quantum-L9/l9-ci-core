@@ -12,8 +12,8 @@ bump those packages.
 the revision Core's own pins have qualified. It is **not** a Core release alias
 (Core releases never move it, see `.l9/release-plane.yaml`) and it is **not**
 a governed organization-enforcement path (that is Core `main` via the
-organization ruleset). Its normal consumer use is the installer; the sole
-additional use is the named Cognitive Runtime release integration recorded in
+organization ruleset). Its normal consumer use is the installer; the only
+other use is by the workflows listed in `.l9/release-plane.yaml`, see
 [`docs/release/consumer-integration-channel.md`](release/consumer-integration-channel.md).
 Never `@main`.
 

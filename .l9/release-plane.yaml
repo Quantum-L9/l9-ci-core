@@ -151,7 +151,7 @@ core_release:
       # census of l9-repo-template run 51291596645: l9-release.yml:92 and :123)
       # and its .l9/bindings.yaml declares a `core` core-ref binding. While it was
       # not listed here, that binding was refused, its pins never moved, and every
-      # binding run ended red.
+      # full binding run ended red.
       - repository: Quantum-L9/l9-command-center
         workflow: .github/workflows/l9-release.yml
         permitted_surfaces:
@@ -223,7 +223,9 @@ core_release:
       # the live head, current with its base, all of the consumer's core-ref pins
       # equal and moved in one pull request, never in Quantum-L9/Cursor-Governance
       # or Quantum-L9/.github (merges reserved to the Founder), and a binding may
-      # opt out with an explicit auto_merge: false.
+      # opt out with an explicit auto_merge: false. That holds for pull requests.
+      # Where the consumer's main accepts the engine's direct commit, none is
+      # opened and auto_merge is not read (.l9/binding-defaults.yaml, delivery).
       - mechanically_gated_consumer_change_before_use
       - source_revision_and_image_digest_are_release_evidence
       - never_organization_required_workflow
@@ -266,8 +268,9 @@ core_release:
 release_writers:
   principle: >-
     Two deliberately distinct tag namespaces exist and must never be
-    conflated. Exactly one executable surface may create, move, or push each,
-    and neither authorized writer may mutate the other's namespace. The
+    conflated. Exactly one executable surface may create, move, or push each
+    with git, and neither authorized writer may mutate the other's namespace.
+    The v2 tag also has one routine writer, over the Git refs API. The
     invariant is namespace ownership, not the absence of tagging commands:
     "only one git tag in the repository" is the wrong rule.
   namespaces:
@@ -286,9 +289,9 @@ release_writers:
       # path moves refs/tags/v2 forward to the qualified revision through the
       # Git refs API (force false), after the canary-qualified pin advance has
       # merged and only when no @v2 reference in that run's census would
-      # break. tools/check_release_writers.py reads shell git writes and cannot
-      # see a REST write, so tests/bindings/test_core_self_tag.py proves this
-      # is the only REST writer of a tag ref.
+      # break. tools/check_release_writers.py does not see a REST write in
+      # Python, so tests/bindings/test_core_self_tag.py checks that no other
+      # file under tools/ or .github/ names a git/refs/tags/ path.
       routine_writer: tools/l9_bindings/converge.py
       description: >-
         The mutable compatibility tag for install-consumer-ci@v2 and the
