@@ -1154,7 +1154,8 @@ def _engine_owned(
                 workspace, "merge-tree", "--write-tree", *parents.split()
             ):
                 return None
-    except (writer.ApplyError, core_ref.CoreRefError):
+    except (writer.ApplyError, core_ref.CoreRefError, ValueError):
+        # ValueError: a name or subject that is not UTF-8 or holds a line separator.
         return None
     if len(own) != 1 or len(own[0]) != 5:
         return None
@@ -2501,8 +2502,8 @@ def _close_outdated(
     proposed are looked at. One is closed only if its branch is the engine's own
     (``_engine_owned``): the next run could not replace any other. One for another
     target that was opened after ``began``, this run's start, stays: another run
-    made it, from a newer reading. This is housekeeping: a failure is printed,
-    changes no verdict and does not keep the other proposals open.
+    made it, possibly from a newer reading. This is housekeeping: a failure is
+    printed, changes no verdict and does not keep the other proposals open.
     """
     targets: dict[str, tuple[str, str]] = {}
     for verdict in verdicts:
@@ -2813,8 +2814,8 @@ def converge(
                         [position, *riders],
                         BLOCKED,
                         f"origin already holds {branch} at {tip[:12]} with no "
-                        "open pull request, and it carries a commit the engine "
-                        "did not make; the engine never overwrites foreign "
+                        "open pull request, and it is not proven to be the "
+                        "engine's own; the engine never overwrites foreign "
                         "work, so that branch must be removed or its pull "
                         "request reopened",
                     )
@@ -2875,8 +2876,8 @@ def converge(
                                 BLOCKED,
                                 f"{refusal}; origin already holds {branch} at "
                                 f"{tip[:12]} with no open pull request, and it "
-                                "carries a commit the engine did not make, so "
-                                "no proposal was written either",
+                                "is not proven to be the engine's own, so no "
+                                "proposal was written either",
                             )
                             continue
                 else:

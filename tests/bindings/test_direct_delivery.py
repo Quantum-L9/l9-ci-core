@@ -413,7 +413,7 @@ class DirectDeliveryTests(Fixture):
         foreign = git(self.origin, "rev-parse", f"refs/heads/{branch}")
         [verdict] = self.converge()
         self.assertEqual(converge.BLOCKED, verdict.state, verdict.detail)
-        self.assertIn("a commit the engine did not make", verdict.detail)
+        self.assertIn("not proven to be the engine's own", verdict.detail)
         self.assertEqual(foreign, git(self.origin, "rev-parse", f"refs/heads/{branch}"))
         self.pull.assert_not_called()
 

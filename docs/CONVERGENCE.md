@@ -133,7 +133,7 @@ comment that says why (`converge._close_outdated`):
 
 - its binding has another target by now, and that target is on `main` or has its
   own proposal. One that was opened after the run began stays: another run made
-  it, from a newer reading;
+  it, possibly from a newer reading;
 - it conflicts with `main`. If `main` still lacks the pin, the next run proposes
   it afresh on the same branch and replaces the old commit there.
 

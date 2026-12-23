@@ -1013,6 +1013,10 @@ class ExistingProposalTests(Fixture):
                 False,
                 (start_over, (*converge.IDENTITY, *empty, "docs: work")),
             ),
+            "a person's commit whose subject holds a line separator": (
+                False,
+                ((*empty, "docs: a\u2028b"),),
+            ),
             "a merge of main and nothing else": (
                 False,
                 (start_over, (*merge, "origin/main^")),
