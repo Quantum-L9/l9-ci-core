@@ -189,9 +189,10 @@ runs:
         }
         # Everything but a lost answer is a "no" here: a first release must not
         # hang on the wording. GHCR says "not found" for a missing tag and 403 for
-        # a missing package. An image name cannot contain any of these phrases.
+        # a missing package. An image name cannot contain any of these phrases. An
+        # answer that stops halfway, or is not the registry's, is a lost one too.
         no_image() {
-          ! grep -Eq 'failed to do request|unexpected status.*: (408|429|5[0-9]{2})\b|: (dial|read|write) tcp|: proxyconnect|: net/http: |: EOF|context deadline exceeded' "$refusal"
+          ! grep -Eq 'failed to do request|unexpected status.*: (408|429|5[0-9]{2})\b|: (dial|read|write) tcp|: proxyconnect|: net/http: |\bEOF\b|unable to decode|invalid character|unexpected end of JSON input|context deadline exceeded' "$refusal"
         }
         # The image exists, so here only a clear "no" counts: nothing attested it,
         # or another workflow, ref or commit did.

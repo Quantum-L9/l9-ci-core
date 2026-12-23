@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -469,6 +470,13 @@ NO_ANSWER = (
     " remote error: tls: internal error",
     "ERROR: failed to authorize: failed to fetch oauth token: Post"
     ' "https://ghcr.io/token": net/http: TLS handshake timeout',
+    # The connection closed in the middle of the answer: the image's, the token's.
+    "ERROR: unexpected EOF",
+    "ERROR: failed to authorize: failed to fetch anonymous token: unable to decode"
+    " token response: unexpected EOF",
+    # An answer that is not the registry's: a proxy's page, half a document.
+    "ERROR: invalid character '<' looking for beginning of value",
+    "ERROR: unexpected end of JSON input",
 )
 
 
@@ -525,7 +533,7 @@ class KeptImageTests(unittest.TestCase):
             )
 
     def _refuse(self, words: str) -> str:
-        return f"printf '%s\\n' '{words}' >&2; exit 1"
+        return f"printf '%s\\n' {shlex.quote(words)} >&2; exit 1"
 
     def test_the_image_this_release_attested_is_kept(self) -> None:
         code, output, calls, _ = self._find(docker=f"echo {IMAGE_DIGEST}")

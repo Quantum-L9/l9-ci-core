@@ -55,8 +55,9 @@ therefore stops the repeat. A new version is the way out.
 The image is built, as before, when nothing is published under that tag yet, and
 when this release did not attest what is there, for example after a run that
 stopped between its push and its attestation. When the registry or GitHub does not
-answer after three tries, the release stops before it builds anything, because a
-lost answer proves neither; running it again is safe. `build-only` never looks.
+answer after three tries, or the registry's answer is cut off or unreadable each
+time, the release stops before it builds anything, because a lost answer proves
+neither; running it again is safe. `build-only` never looks.
 
 Not covered:
 
