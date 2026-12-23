@@ -146,6 +146,14 @@ def git(cwd: pathlib.Path, *arguments: str) -> str:
     )
 
 
+def checkout(origin: pathlib.Path) -> pathlib.Path:
+    """What binding-converge.yml checks out: ``main``'s last commit, no history."""
+    work = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-rerun-")) / "c"
+    source = f"file://{origin}"  # git ignores --depth for a plain path
+    run(work.parent, "git", "clone", "--quiet", "--depth", "1", source, str(work))
+    return work
+
+
 def identity(
     version: str, commit: str, files: dict[str, str]
 ) -> remote.ReleaseIdentity:
@@ -168,6 +176,10 @@ class Fixture(unittest.TestCase):
     files: dict[str, str] = {}
 
     def setUp(self) -> None:
+        # What each run asks GitHub at its end: is a proposal out of date?
+        listing = mock.patch.object(converge, "_open_proposals", return_value=[])
+        self.open_proposals = listing.start()
+        self.addCleanup(listing.stop)
         self.base = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-"))
         self.origin = self.base / "origin.git"
         self.work = self.base / "consumer"
@@ -846,10 +858,8 @@ class ExistingProposalTests(Fixture):
     def _later_run(
         self, open_pull: object
     ) -> tuple[list[converge.Verdict], mock.Mock, mock.Mock]:
-        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-rerun-")) / "c"
-        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
-        self.work = fresh
-        self.bindings = model.load(fresh)
+        self.work = checkout(self.origin)
+        self.bindings = model.load(self.work)
         assert self.bindings is not None
         # A day later: an unchanged tree committed now is a different commit.
         later = {
@@ -936,82 +946,121 @@ class ExistingProposalTests(Fixture):
         self.assertEqual(git(self.origin, "rev-parse", f"{tip}^").strip(), main)
         pull.assert_called_once()
 
-    def _merge_main_into_the_proposal(self) -> str:
-        """main moves, and somebody presses "Update branch"; main's new commit."""
-        git(self.work, "switch", "--quiet", "main")
-        self.write("NOTES.md", "main moved\n")
-        moved = self.commit("docs: main moves")
-        helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-updated-")) / "c"
-        run(helper.parent, "git", "clone", "--quiet", str(self.origin), str(helper))
-        git(helper, "switch", "--quiet", self.BRANCH)
-        git(helper, "merge", "--quiet", "--no-edit", "origin/main")
-        git(helper, "push", "--quiet", "origin", self.BRANCH)
-        return moved
-
-    def test_a_proposal_main_was_merged_into_is_still_the_engines(self) -> None:
-        # Its pull request was closed as out of date, and the target came back.
-        self._first_run()
-        moved = self._merge_main_into_the_proposal()
-        verdicts, pull, _ = self._later_run(None)
-        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
-        replaced = self.origin_ref(f"refs/heads/{self.BRANCH}")
-        self.assertEqual(git(self.origin, "rev-parse", f"{replaced}^").strip(), moved)
-        pull.assert_called_once()
-
-    def test_a_merge_does_not_hide_a_commit_of_somebody_else(self) -> None:
-        main = git(self.work, "rev-parse", "HEAD").strip()
-        git(self.work, "push", "--quiet", "origin", f"{main}:refs/heads/{self.BRANCH}")
-        helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-merged-")) / "c"
-        run(helper.parent, "git", "clone", "--quiet", str(self.origin), str(helper))
-        git(helper, "switch", "--quiet", "-c", "work")
-        (helper / "NOTES.md").write_text("a person's work\n", encoding="utf-8")
-        git(helper, "add", "NOTES.md")
-        git(helper, "commit", "--quiet", "-m", "docs: a person's work")
-        git(helper, "switch", "--quiet", self.BRANCH)
-        git(helper, "merge", "--quiet", "--no-ff", "--no-edit", "work")
-        git(helper, "push", "--quiet", "origin", self.BRANCH)
+    def _run_beside_the_conflicting_proposal(self) -> list[str]:
+        """A run while the proposal is open and conflicts; the calls it made."""
         tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
-        verdicts, pull, _ = self._later_run(None)
-        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
-        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
-        pull.assert_not_called()
+        opened = {"created_at": "2026-12-01T06:41:00Z"}
+        entry = {**opened, "head": {"ref": self.BRANCH, "sha": tip}}
+        self.open_proposals.return_value = [(7, "sdk", "1.3.4", entry)]
+        github = mock.Mock(return_value=(200, {"mergeable": False}))
+        with (
+            mock.patch.object(converge, "_request", github),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            [verdict], _, _ = self._later_run({"number": 7})
+        self.assertEqual(converge.PROPOSED, verdict.state)
+        self.open_proposals.return_value = []
+        return [call.args[0] for call in github.call_args_list]
 
-    def test_only_the_engines_one_commit_makes_a_branch_its_own(self) -> None:
-        engine = (*converge.IDENTITY, "commit", "--quiet", "--allow-empty")
-        cases = {
+    def test_only_the_engines_own_branch_is_closed_and_replaced(self) -> None:
+        """One rule for both: closed, a branch it may not replace would block.
+
+        ``main`` has two commits the proposal lacks. The first merges cleanly, the
+        second changes the line beside the pin.
+        """
+        beside = self.files["uv.lock"] + 'source = "mirror"\n'
+        amend = ("commit", "--quiet", "--amend", "--no-edit")
+        empty = ("commit", "--quiet", "--allow-empty", "-m")
+        merge = ("merge", "--quiet", "--no-ff", "--no-edit")
+
+        def resolve(work: pathlib.Path) -> None:
+            with self.assertRaisesRegex(AssertionError, "CONFLICT"):
+                git(work, *merge, "origin/main")
+            resolved = beside.replace("1.3.3", "1.3.4")
+            (work / "uv.lock").write_text(resolved, encoding="utf-8")
+            git(work, "commit", "--quiet", "--all", "--no-edit")
+
+        def add_to_a_merge(work: pathlib.Path) -> None:
+            git(work, *merge, "--no-commit", "origin/main^")
+            (work / "NOTES.md").write_text("a person's work\n", encoding="utf-8")
+            git(work, "commit", "--quiet", "--all", "--no-edit")
+
+        work_on_a_branch = (
+            ("switch", "--quiet", "-c", "work"),
+            (*empty, "docs: a person's work"),
+            ("switch", "--quiet", self.BRANCH),
+            (*merge, "work"),
+        )
+        start_over = ("switch", "--quiet", "-C", self.BRANCH, "origin/main~2")
+        engine = (*converge.IDENTITY, *empty, "chore(binding): sdk -> 1.3.4")
+        cases: dict[str, tuple[bool, tuple]] = {
+            "as the engine pushed it": (True, ()),
+            "after Update branch": (True, ((*merge, "origin/main^"),)),
+            "a conflict resolved by hand": (False, (resolve,)),
+            "a merge with a change of its own": (False, (add_to_a_merge,)),
+            "a person's commit on top": (False, ((*empty, "docs: work"),)),
+            "a person's commit behind a merge": (False, work_on_a_branch),
             "a person's commit under the engine's": (
-                ("switch", "--quiet", "-c", self.BRANCH),
-                ("commit", "--quiet", "--allow-empty", "-m", "docs: a person's work"),
-                (*engine, "-m", "chore(binding): sdk -> 1.3.4"),
+                False,
+                (start_over, (*empty, "docs: work"), engine),
             ),
-            # A merge can hold changes of its own.
-            "nothing but a merge": (
-                ("switch", "--quiet", "-c", self.BRANCH, "origin/main^"),
-                ("merge", "--quiet", "--no-ff", "--no-edit", "origin/main"),
+            "the engine's commit, amended": (False, (amend,)),
+            "a person's change, committed as the engine": (
+                False,
+                ((*converge.IDENTITY, *amend, "--author", "A <a@l9.invalid>"),),
+            ),
+            "another commit under the engine's name": (
+                False,
+                (start_over, (*converge.IDENTITY, *empty, "docs: work")),
+            ),
+            "a merge of main and nothing else": (
+                False,
+                (start_over, (*merge, "origin/main^")),
             ),
         }
-        self.write("NOTES.md", "main has two commits\n")
-        self.commit("docs: main moves")
-        for name, steps in cases.items():
+        for name, (own, steps) in cases.items():
             with self.subTest(name):
-                helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-own-")) / "c"
-                run(
-                    helper.parent,
-                    "git",
-                    "clone",
-                    "--quiet",
-                    str(self.origin),
-                    str(helper),
-                )
+                self.setUp()
+                self._first_run()
+                git(self.work, "switch", "--quiet", "main")
+                self.write("NOTES.md", "main moved\n")
+                self.commit("docs: main moves")
+                self.write("uv.lock", beside)
+                main = self.commit("chore: use the mirror")
+                person = self.base / "person"
+                run(self.base, "git", "clone", "--quiet", str(self.origin), "person")
+                git(person, "switch", "--quiet", self.BRANCH)
                 for step in steps:
-                    git(helper, *step)
-                git(helper, "push", "--quiet", "--force", "origin", self.BRANCH)
+                    step(person) if callable(step) else git(person, *step)
+                git(person, "push", "--quiet", "--force", "origin", self.BRANCH)
                 tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
-                [verdict], pull, _ = self._later_run(None)
-                self.assertEqual(converge.BLOCKED, verdict.state)
-                self.assertIn("never overwrites foreign work", verdict.detail)
+
+                calls = self._run_beside_the_conflicting_proposal()
+                self.assertEqual(["GET", "PATCH", "POST"] if own else ["GET"], calls)
                 self.assertEqual(tip, self.origin_ref(f"refs/heads/{self.BRANCH}"))
-                pull.assert_not_called()
+
+                [verdict], pull, _ = self._later_run(None)
+                now = self.origin_ref(f"refs/heads/{self.BRANCH}")
+                if own:
+                    self.assertEqual(converge.PROPOSED, verdict.state)
+                    parent = git(self.origin, "rev-parse", f"{now}^").strip()
+                    self.assertEqual(main, parent)
+                    pull.assert_called_once()
+                else:
+                    self.assertEqual(converge.BLOCKED, verdict.state)
+                    self.assertIn("never overwrites foreign work", verdict.detail)
+                    self.assertEqual(tip, now)
+                    pull.assert_not_called()
+
+    def test_a_branch_nobody_could_read_is_left_alone(self) -> None:
+        self._first_run()
+        tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        lost = converge.core_ref.CoreRefError("git fetch failed")
+        with mock.patch.object(converge.core_ref, "complete_history", side_effect=lost):
+            [verdict], pull, _ = self._later_run(None)
+        self.assertEqual(converge.BLOCKED, verdict.state)
+        self.assertEqual(tip, self.origin_ref(f"refs/heads/{self.BRANCH}"))
+        pull.assert_not_called()
 
     def test_a_branch_with_a_foreign_commit_blocks_and_is_never_overwritten(
         self,
@@ -3105,10 +3154,8 @@ class FollowDeployedConvergeTests(Fixture):
         branch = "l9/binding/memory/3.4.7"
         tip = self.origin_ref(f"refs/heads/{branch}")
         refs = self.origin_refs()
-        fresh = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-dup-")) / "c"
-        run(fresh.parent, "git", "clone", "--quiet", str(self.origin), str(fresh))
-        self.work = fresh
-        self.bindings = model.load(fresh)
+        self.work = checkout(self.origin)
+        self.bindings = model.load(self.work)
         later = {
             "GIT_AUTHOR_DATE": "2030-01-02T06:41:00Z",
             "GIT_COMMITTER_DATE": "2030-01-02T06:41:00Z",

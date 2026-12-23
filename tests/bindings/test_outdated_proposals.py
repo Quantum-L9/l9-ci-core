@@ -1,4 +1,4 @@
-"""The engine closes its own open proposals once nobody can merge them any more.
+"""The engine closes its own open proposals once nobody should or can merge them.
 
 In a held repository a person merges, so a proposal can still be open when the
 next one arrives or has been merged. Nobody merges the old one any more. In
@@ -6,7 +6,8 @@ Cursor-Governance, #2286 stayed open after #2295 was merged, and the publish che
 then refused each branch that changed the same file.
 
 GitHub is a stand-in that keeps the open pull requests. A closed one leaves the
-list, as it does there.
+list, as it does there. So is the answer to whose branch it is: that rule runs on
+real branches in ``test_converge_git.ExistingProposalTests``.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import dataclasses
 import io
 import pathlib
 import sys
+import time
 import unittest
 import unittest.mock as mock
 
@@ -39,16 +41,10 @@ from test_auto_merge import (  # noqa: E402
 )
 
 HELD = "Quantum-L9/Cursor-Governance"
-ENGINE = "core@invalid"
+START = "5" * 40  # the commit the run checked out
+RUN_BEGINS = 1_796_193_660  # 2026-12-02T06:41:00Z
 OLD = f"l9/binding/core/{OTHER}"
 NEW = f"l9/binding/core/{HEAD}"
-
-
-def commit(author: str = ENGINE, committer: str = ENGINE, parents: int = 1) -> dict:
-    return {
-        "parents": [{"sha": str(n)} for n in range(parents)],
-        "commit": {"author": {"email": author}, "committer": {"email": committer}},
-    }
 
 
 def pull(number: int, branch: str, user: str = "Bot", source: str = HELD) -> dict:
@@ -58,12 +54,11 @@ def pull(number: int, branch: str, user: str = "Bot", source: str = HELD) -> dic
         "head": {"ref": branch, "sha": HEAD, "repo": {"full_name": source}},
         "base": {"ref": "main"},
         "user": {"type": user},
-        "commits": [commit()],
     }
 
 
 class Hub(GitHub):
-    """The open pull requests, their commits, comments, and what gets closed."""
+    """The open pull requests, whose they are, comments, and what gets closed."""
 
     def __init__(self, *pulls: dict, refuses: str | None = None) -> None:
         super().__init__()
@@ -82,8 +77,6 @@ class Hub(GitHub):
             page = int(path.rpartition("page=")[2])
             return 200, list(self.open.values())[(page - 1) * 100 : page * 100]
         number = next((int(part) for part in path.split("/") if part.isdigit()), 0)
-        if method == "GET" and "/commits?" in path:
-            return 200, self.open[number]["commits"]
         if method == "GET" and path.endswith(f"/pulls/{number}"):
             answers = self.open.get(number, {}).get("mergeable")
             if answers or number != 7:  # the merge gate reads #7 from ``GitHub``
@@ -99,6 +92,12 @@ class Hub(GitHub):
             return 200, {}
         return super().__call__(method, url, token, payload)
 
+    def owned(self, _: pathlib.Path, branch: str, tip: str, start: str) -> str | None:
+        assert (tip, start) == (HEAD, START), (tip, start)
+        on_it = [p for p in self.open.values() if p["head"]["ref"] == branch]
+        taken = any(p.get("somebody's") for p in on_it)
+        return None if taken else converge._OWNED_STALE
+
 
 class OutdatedProposalTests(unittest.TestCase):
     def run_engine(
@@ -109,10 +108,15 @@ class OutdatedProposalTests(unittest.TestCase):
         consumer: str = HELD,
         dry_run: bool = False,
         version: str = HEAD,
+        checked_out: mock.Mock | None = None,
     ) -> list[converge.Verdict]:
+        clock = [RUN_BEGINS]
+        gmtime = time.gmtime
+
         def evaluate(
             binding: model.Binding, *_: object, **__: object
         ) -> converge.Verdict:
+            clock[0] = RUN_BEGINS + 3600  # the work of a run takes a while
             made = verdict(binding, state, HEAD)
             assert made.identity is not None
             identity = dataclasses.replace(made.identity, version=version)
@@ -120,11 +124,15 @@ class OutdatedProposalTests(unittest.TestCase):
 
         self.said = io.StringIO()
         self.waited = mock.Mock()
+        start = checked_out or mock.Mock(return_value=converge._Start(START, ""))
         with (
             mock.patch.object(converge, "evaluate", side_effect=evaluate),
             mock.patch.object(converge, "_live_main_converged", return_value=None),
             mock.patch.object(converge, "_remote_branch", return_value="e" * 40),
             mock.patch.object(converge, "_open_pull", return_value={"number": 7}),
+            mock.patch.object(converge, "_start", start),
+            mock.patch.object(converge, "_engine_owned", hub.owned),
+            mock.patch.object(converge.time, "gmtime", lambda: gmtime(clock[0])),
             mock.patch.object(converge, "_request", hub),
             mock.patch.object(converge, "_sleep", self.waited),
             contextlib.redirect_stderr(self.said),
@@ -148,10 +156,7 @@ class OutdatedProposalTests(unittest.TestCase):
         )
 
     def test_so_is_one_that_main_overtook(self) -> None:
-        # The newer pin is on main, and somebody merged main into the old one.
-        old = pull(6, OLD)
-        old["commits"].append(commit("person@l9", "noreply@github.com", parents=2))
-        hub = Hub(old)
+        hub = Hub(pull(6, OLD))
         [reached] = self.run_engine(hub, state=converge.CONVERGED)
         self.assertEqual(converge.CONVERGED, reached.state)
         self.assertEqual([("close", 6), ("comment", 6)], hub.done)
@@ -173,16 +178,25 @@ class OutdatedProposalTests(unittest.TestCase):
 
     def test_one_that_conflicts_with_main_makes_way_for_a_new_one(self) -> None:
         # The engine never rebuilds an open proposal: this one would stay for good.
-        hub = Hub(pull(7, NEW) | {"mergeable": [None, False]})
-        [reached] = self.run_engine(hub)
-        self.assertEqual(converge.PROPOSED, reached.state)
-        self.assertEqual([("close", 7), ("comment", 7)], hub.done)
-        self.assertTrue(hub.comments[0].startswith("Conflicts with `main`. The next"))
-        self.assertEqual(
-            "core: #7 proposes the current target but conflicts with main; closed\n",
-            self.said.getvalue(),
-        )
-        self.waited.assert_called_once_with(converge.SETTLE_POLL_SECONDS)
+        # Its pin can be on main already, from somebody else's change.
+        for state, reaches in {
+            converge.DRIFTED: converge.PROPOSED,
+            converge.CONVERGED: converge.CONVERGED,
+        }.items():
+            with self.subTest(state):
+                hub = Hub(pull(7, NEW) | {"mergeable": [None, False]})
+                [reached] = self.run_engine(hub, state=state)
+                self.assertEqual(reaches, reached.state)
+                self.assertEqual([("close", 7), ("comment", 7)], hub.done)
+                self.assertTrue(
+                    hub.comments[0].startswith("Conflicts with `main`. If `main` still")
+                )
+                self.assertEqual(
+                    "core: #7 proposes the current target but conflicts with main; "
+                    "closed\n",
+                    self.said.getvalue(),
+                )
+                self.waited.assert_called_once_with(converge.SETTLE_POLL_SECONDS)
 
     def test_one_without_a_proven_conflict_stays_open(self) -> None:
         for answers in ([True], [None, True], [None, None]):
@@ -208,22 +222,13 @@ class OutdatedProposalTests(unittest.TestCase):
             "a person's": pull(6, OLD, user="User"),
             "a fork's": pull(6, OLD, source="somebody/Cursor-Governance"),
             "no binding branch": pull(6, "claude/work"),
-            "with a commit of somebody else": pull(6, OLD)
-            | {"commits": [commit(), commit("person@l9", "person@l9")]},
-            "with somebody's change committed by the engine": pull(6, OLD)
-            | {"commits": [commit(author="person@l9")]},
-            "with the engine's commit amended": pull(6, OLD)
-            | {"commits": [commit(committer="person@l9")]},
-            "with commits nobody could read": pull(6, OLD) | {"commits": []},
-            "in conflict, with a commit of somebody else": pull(6, NEW)
-            | {
-                "mergeable": [False],
-                "commits": [commit(), commit("person@l9", "person@l9")],
-            },
+            "with somebody's work": pull(6, OLD) | {"somebody's": True},
+            "in conflict, with somebody's work": pull(6, NEW)
+            | {"mergeable": [False], "somebody's": True},
             "another binding's, in conflict": pull(6, f"l9/binding/memory/{OTHER}")
             | {"mergeable": [False]},
             "opened by another run after this one began": pull(6, OLD)
-            | {"created_at": "2999-01-01T00:00:00Z"},
+            | {"created_at": "2026-12-02T06:42:00Z"},
         }
         for name, entry in cases.items():
             with self.subTest(name):
@@ -245,7 +250,6 @@ class OutdatedProposalTests(unittest.TestCase):
     def test_a_failed_request_changes_no_verdict(self) -> None:
         for refuses, left_open, said in (
             ("/pulls?state", [5, 6], "out-of-date proposals: GET"),
-            ("/pulls/5/commits?", [5], f"core: #5 is out of date, the target is {HEAD}; GET"),
             ("PATCH /repos/Quantum-L9/Cursor-Governance/pulls/5", [5], f"{HEAD}; PATCH"),
             ("/issues/5/comments", [], f"{HEAD}; closed; POST"),
         ):  # fmt: skip
@@ -256,6 +260,14 @@ class OutdatedProposalTests(unittest.TestCase):
                 self.assertEqual(left_open, list(hub.open))
                 self.assertNotIn(("comment", 5), hub.done)
                 self.assertIn(said, self.said.getvalue())
+
+    def test_a_checkout_git_cannot_read_changes_no_verdict(self) -> None:
+        hub = Hub(pull(6, OLD))
+        broken = mock.Mock(side_effect=converge.writer.ApplyError("git failed"))
+        [reached] = self.run_engine(hub, state=converge.CONVERGED, checked_out=broken)
+        self.assertEqual(converge.CONVERGED, reached.state)
+        self.assertEqual([], hub.done)
+        self.assertIn(f"the target is {HEAD}; git failed", self.said.getvalue())
 
     def test_closing_one_does_not_hide_another_page(self) -> None:
         others = [pull(number, "claude/work") for number in range(100, 199)]
@@ -269,9 +281,19 @@ class OutdatedProposalTests(unittest.TestCase):
         own = mock.Mock(id="core", klass=model.CORE_SELF)
         with mock.patch.object(converge, "_request", hub):
             converge._close_outdated(
-                CONSUMER, "token", [verdict(own, converge.CONVERGED, HEAD)], "9999"
+                CONSUMER,
+                "token",
+                [verdict(own, converge.CONVERGED, HEAD)],
+                "9999",
+                pathlib.Path("."),
+                None,
             )
         self.assertEqual([], hub.done)
+
+    def test_no_binding_test_can_reach_github(self) -> None:
+        # ``tests/bindings/__init__.py``: a run asks for, and closes, pull requests.
+        with self.assertRaisesRegex(AssertionError, "no stand-in answers"):
+            converge._request("GET", "https://api.github.com/repos/x/y", "token")
 
     def test_a_library_is_no_core_group(self) -> None:
         hub = Hub(pull(6, f"l9/binding/core-ref/{OTHER}"))

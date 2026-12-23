@@ -109,12 +109,15 @@ pull request, the engine reads its commits (`converge._engine_owned`). A
 branch holding nothing `main` lacks is fast-forwarded by the new proposal (a
 plain push). A branch holding exactly one commit that the engine made (author
 and committer `core <core@invalid>`, subject `chore(binding): `) is the
-engine's own: when that commit sits on the run's base with the same tree, the
-pull request is opened from it as pushed, writing nothing; otherwise it is
-replaced with `--force-with-lease` on the tip just read, so a branch that moved
-meanwhile refuses. Any other branch (a foreign or second commit, or one that
-cannot be read) is `blocked` and named: the engine never overwrites work it
-did not make.
+engine's own, also after GitHub's "Update branch" merged `main` into it: when
+that commit sits on the run's base with the same tree, the pull request is
+opened from it as pushed, writing nothing; otherwise it is replaced with
+`--force-with-lease` on the tip just read, so a branch that moved meanwhile
+refuses. Any other branch (a foreign or second commit, a merge that was resolved
+by hand or changes something of its own, or one that cannot be read) is
+`blocked` and named: the engine never overwrites work it did not make. The
+workflow checks the consumer out at depth 1, so the engine first completes the
+history it compares with.
 
 Before either check, the engine re-reads live `main`. When `origin`'s main has
 moved since the run checked out, the binding is evaluated again on live main
@@ -125,19 +128,20 @@ written. This closes the race where a proposal merges while a run is planning
 that has not moved is not evaluated twice; one that cannot be read changes
 nothing, since the push needs the same remote and fails closed.
 
-An open proposal that nobody can merge any more is closed, with a comment that
-says why (`converge._close_outdated`):
+An open proposal that nobody should or can merge any more is closed, with a
+comment that says why (`converge._close_outdated`):
 
 - its binding has another target by now, and that target is on `main` or has its
   own proposal. One that was opened after the run began stays: another run made
   it, from a newer reading;
-- it conflicts with `main`. The next run proposes what is still missing there.
+- it conflicts with `main`. If `main` still lacks the pin, the next run proposes
+  it afresh on the same branch and replaces the old commit there.
 
 Left open, it would conflict with the branches made from `main`, and
 Cursor-Governance's publish check refuses each of those that changes the same file
-(#2286 there, after the newer proposal #2295 was merged). A proposal with a commit
-that is neither the engine's nor a merge is never closed. The branch is always
-kept.
+(#2286 there, after the newer proposal #2295 was merged). A proposal is closed only
+when its branch is the engine's own by the rule above. To keep one, push a commit
+of your own to its branch, then reopen it.
 
 Each proposal branches from the commit the run checked out, in a tree holding
 only that commit: one binding's commit or a failed refresh's leftovers never

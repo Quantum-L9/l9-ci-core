@@ -1125,30 +1125,40 @@ def _engine_owned(
     fast-forwards it. ``_OWNED_STALE`` when it holds exactly one, and that
     commit is the engine's (author and committer ``IDENTITY``, subject
     ``chore(binding): ``): it may be reused or replaced. A merge beside it is not
-    counted, as in ``_somebody_worked_on``: it brings ``main`` in ("Update
-    branch"), and the closed pull request keeps it. Anything else, and any
-    failure to read the branch, is None: foreign or unknown work is never
-    touched.
+    counted if it is what git makes of its parents ("Update branch"). One that was
+    resolved by hand is somebody's work. Anything else, and any failure to read
+    the branch, is None: foreign or unknown work is never touched.
     """
     if not branch.startswith("l9/binding/"):
         return None
     try:
+        # The workflow checks the consumer out at depth 1. Without the history of
+        # ``start``, each older commit of ``main`` would count as the branch's.
+        core_ref.complete_history(workspace)
         _git(workspace, "fetch", "--quiet", "--no-tags", "origin", tip)
         listing = _git(
             workspace,
             "log",
-            "--format=%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s",
+            "--format=%T%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s",
             f"{start}..{tip}",
         )
-    except writer.ApplyError:
+        commits = [line.split("\x1f") for line in listing.splitlines() if line]
+        if not commits:
+            return _OWNED_BEHIND
+        own = []
+        for tree, parents, *fields in commits:
+            if len(parents.split()) < 2:
+                own.append(fields)
+            # git fails here if the parents conflict or are more than two.
+            elif tree != _git(
+                workspace, "merge-tree", "--write-tree", *parents.split()
+            ):
+                return None
+    except (writer.ApplyError, core_ref.CoreRefError):
         return None
-    commits = [line.split("\x1f") for line in listing.splitlines() if line]
-    if not commits:
-        return _OWNED_BEHIND
-    commits = [fields for fields in commits if len(fields[0].split()) < 2]
-    if len(commits) != 1 or len(commits[0]) != 6:
+    if len(own) != 1 or len(own[0]) != 5:
         return None
-    _, author, author_email, committer, committer_email, subject = commits[0]
+    author, author_email, committer, committer_email, subject = own[0]
     engine = (IDENTITY[1].partition("=")[2], IDENTITY[3].partition("=")[2])
     if (author, author_email) != engine or (committer, committer_email) != engine:
         return None
@@ -2415,14 +2425,16 @@ def _close_superseded(
     return closed
 
 
-def _open_proposals(repository: str, token: str) -> list[tuple[int, str, str, str]]:
-    """The engine's open proposals: number, binding (or group), version, opened at.
+def _open_proposals(
+    repository: str, token: str
+) -> list[tuple[int, str, str, dict[str, Any]]]:
+    """The engine's open proposals: number, binding (or group), version, all of it.
 
     Only pull requests whose head is the engine's own branch shape in
     ``repository`` and that a bot opened (``_shape_refusal``). All are read before
     the caller closes one, because closing shortens the pages still to come.
     """
-    found: list[tuple[int, str, str, str]] = []
+    found: list[tuple[int, str, str, dict[str, Any]]] = []
     page = 1
     while True:
         _, listing = _request(
@@ -2438,8 +2450,7 @@ def _open_proposals(repository: str, token: str) -> list[tuple[int, str, str, st
             if _shape_refusal(repository, pull) is None:
                 ref = str(pull["head"]["ref"])[len(_BRANCH_PREFIX) :]
                 segment, _, version = ref.partition("/")
-                opened = str(pull.get("created_at") or "")
-                found.append((pull["number"], segment, version, opened))
+                found.append((pull["number"], segment, version, pull))
         if len(batch) < 100:
             return found
         page += 1
@@ -2451,26 +2462,6 @@ def _close(repository: str, token: str, number: int) -> None:
         f"{API}/repos/{repository}/pulls/{number}",
         token,
         {"state": "closed"},
-    )
-
-
-def _somebody_worked_on(repository: str, token: str, number: int) -> bool:
-    """Whether the proposal holds a commit that is not the engine's.
-
-    A merge is not one: it brings ``main`` in ("Update branch").
-    """
-    _, listing = _request(
-        "GET",
-        f"{API}/repos/{repository}/pulls/{number}/commits?per_page=100",
-        token,
-    )
-    commits: list[Any] = listing if isinstance(listing, list) else []
-    engine = IDENTITY[3].partition("=")[2]
-    own = [entry for entry in commits if len(entry.get("parents") or []) < 2]
-    return not own or any(
-        ((entry.get("commit") or {}).get(role) or {}).get("email") != engine
-        for entry in own
-        for role in ("author", "committer")
     )
 
 
@@ -2489,9 +2480,14 @@ def _conflicts(repository: str, token: str, number: int) -> bool:
 
 
 def _close_outdated(
-    repository: str, token: str, verdicts: Sequence[Verdict], began: str
+    repository: str,
+    token: str,
+    verdicts: Sequence[Verdict],
+    began: str,
+    workspace: pathlib.Path,
+    start: _Start | None,
 ) -> None:
-    """Close the engine's open proposals that nobody can merge any more.
+    """Close the engine's open proposals that nobody should or can merge any more.
 
     A proposal waits for its checks, and in a held repository for a person.
     Meanwhile its binding can get another target, or ``main`` a change it
@@ -2502,10 +2498,11 @@ def _close_outdated(
     would also keep its pin where it is: closed, the next run proposes it afresh.
 
     Only the proposals of a binding whose target this run found on ``main`` or
-    proposed are looked at, and none with somebody else's work is closed. One for
-    another target that was opened after ``began``, this run's start, stays:
-    another run made it, from a newer reading. This is housekeeping: a failure is
-    printed, changes no verdict and does not keep the other proposals open.
+    proposed are looked at. One is closed only if its branch is the engine's own
+    (``_engine_owned``): the next run could not replace any other. One for another
+    target that was opened after ``began``, this run's start, stays: another run
+    made it, from a newer reading. This is housekeeping: a failure is printed,
+    changes no verdict and does not keep the other proposals open.
     """
     targets: dict[str, tuple[str, str]] = {}
     for verdict in verdicts:
@@ -2526,28 +2523,37 @@ def _close_outdated(
     except writer.ApplyError as error:
         print(f"out-of-date proposals: {error}", file=sys.stderr)
         return
-    for number, segment, version, opened in proposals:
+    for number, segment, version, pull in proposals:
         if segment not in targets:
             continue
         wanted, detail = targets[segment]
         if wanted != version:
-            if opened > began:
+            if str(pull.get("created_at") or "") > began:
                 continue
             said = f"is out of date, the target is {wanted}"
             why = f"Out of date: `{segment}` targets `{wanted}` now ({detail})."
         else:
             said = "proposes the current target"
             why = (
-                f"Conflicts with `{_BASE}`. The next run proposes what is still "
-                "missing there."
+                f"Conflicts with `{_BASE}`. If `{_BASE}` still lacks this pin, the "
+                "next run proposes it afresh on this branch, in place of the commit "
+                "it holds now."
             )
         try:
             if wanted == version:
                 if not _conflicts(repository, token, number):
                     continue
                 said += f" but conflicts with {_BASE}"
-            if _somebody_worked_on(repository, token, number):
-                said += "; left open: it holds other work"
+            if (
+                _engine_owned(
+                    workspace,
+                    pull["head"]["ref"],
+                    str(pull["head"].get("sha")),
+                    (start or _start(workspace)).commit,
+                )
+                is None
+            ):
+                said += "; left open: its branch may hold somebody's work"
             else:
                 _close(repository, token, number)
                 said += "; closed"
@@ -2556,9 +2562,9 @@ def _close_outdated(
                     f"{API}/repos/{repository}/issues/{number}/comments",
                     token,
                     {
-                        "body": f"{why}\n\nClosed by the binding engine. The branch "
-                        "is kept. To keep this pull request open, push a commit to "
-                        "it and reopen it."
+                        "body": f"{why}\n\nClosed by the binding engine. To keep "
+                        "this pull request, push a commit of your own to its "
+                        "branch, then reopen it."
                     },
                 )
         except writer.ApplyError as error:
@@ -2992,7 +2998,7 @@ def converge(
             _mirror(verdicts, [position, *riders], BLOCKED, str(error))
     if settle_wait > 0 and waiting:
         _await_settle(verdicts, waiting, bindings, token, settle_wait)
-    _close_outdated(bindings.consumer, token, verdicts, began)
+    _close_outdated(bindings.consumer, token, verdicts, began, workspace, start)
     if bindings.consumer.lower() == model.CORE_REPOSITORY.lower():
         for position, verdict in enumerate(verdicts):
             if verdict.binding.klass != model.CORE_SELF:
