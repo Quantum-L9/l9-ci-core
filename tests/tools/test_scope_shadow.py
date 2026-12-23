@@ -301,9 +301,11 @@ class HistoryTests(unittest.TestCase):
             env={
                 **os.environ, "RUNNER_TEMP": str(self.dir), "TOKEN": "t",
                 "REPOSITORY": "Quantum-L9/x", "REVISION": head,
-                "GITHUB_OUTPUT": str(output), "GIT_CONFIG_COUNT": "1",
+                "GITHUB_OUTPUT": str(output), "GIT_CONFIG_COUNT": "2",
                 "GIT_CONFIG_KEY_0": f"url.{self.dir.as_uri()}/.insteadOf",
                 "GIT_CONFIG_VALUE_0": "https://x-access-token:t@github.com/",
+                # As in git(): it would still write while the folder is removed.
+                "GIT_CONFIG_KEY_1": "maintenance.auto", "GIT_CONFIG_VALUE_1": "false",
             },
         )  # fmt: skip
         self.assertEqual(0, done.returncode, done.stderr)
