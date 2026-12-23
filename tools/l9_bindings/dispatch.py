@@ -47,6 +47,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .model import Binding
+from .remote import LOST
 
 API = "https://api.github.com"
 #: The repository that executes a request. It is the only consumer of the
@@ -365,6 +366,8 @@ def _post(url: str, token: str, body: dict[str, Any]) -> None:
         ) from error
     except urllib.error.URLError as error:
         raise DispatchError(f"POST {url} failed: {error.reason}") from error
+    except LOST as error:
+        raise DispatchError(f"POST {url} failed: {error!r}") from error
 
 
 def dispatch(

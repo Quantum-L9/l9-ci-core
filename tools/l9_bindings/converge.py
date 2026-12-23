@@ -788,6 +788,8 @@ def _request(
         ) from error
     except urllib.error.URLError as error:
         raise writer.ApplyError(f"{method} {url} failed: {error.reason}") from error
+    except remote.LOST as error:
+        raise writer.ApplyError(f"{method} {url} failed: {error!r}") from error
 
 
 def _core_ref_consistency(verdicts: list[Verdict]) -> list[Verdict]:
@@ -1628,6 +1630,8 @@ def _optional(url: str, token: str) -> tuple[int, dict | list]:
         raise writer.ApplyError(f"GET {url} failed with HTTP {error.code}") from error
     except urllib.error.URLError as error:
         raise writer.ApplyError(f"GET {url} failed: {error.reason}") from error
+    except remote.LOST as error:
+        raise writer.ApplyError(f"GET {url} failed: {error!r}") from error
 
 
 def _org_page(org: str, token: str, page: int) -> tuple[list[str], int]:

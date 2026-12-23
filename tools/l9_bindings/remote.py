@@ -30,6 +30,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from http.client import HTTPException
 
 API = "https://api.github.com"
 _VERSION = re.compile(r"^v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)$")
@@ -203,6 +204,12 @@ def release_at(
     )
 
 
+#: What a connection lost after the request was sent raises: ``urllib`` wraps only
+#: a failure to send it in ``URLError``. A timeout is an ``OSError``; a body that
+#: ends early is an ``HTTPException``.
+LOST = (OSError, HTTPException)
+
+
 def _request(
     url: str, token: str | None, accept: str = "application/vnd.github+json"
 ) -> tuple[int, bytes]:
@@ -220,6 +227,8 @@ def _request(
         raise RemoteError(f"GET {url} failed with HTTP {error.code}") from error
     except urllib.error.URLError as error:
         raise RemoteError(f"GET {url} failed: {error.reason}") from error
+    except LOST as error:
+        raise RemoteError(f"GET {url} failed: {error!r}") from error
 
 
 def _release(repository: str, tag: str, token: str | None) -> dict | None:

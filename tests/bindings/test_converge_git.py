@@ -52,7 +52,7 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
 from l9_bindings import apply as writer  # noqa: E402
-from l9_bindings import converge, locks, model, remote  # noqa: E402
+from l9_bindings import converge, dispatch, locks, model, remote  # noqa: E402
 
 CONSUMER = "Quantum-L9/Cursor-Governance"
 PRODUCER = "Quantum-L9/l9-graphiti-memory"
@@ -1777,6 +1777,49 @@ class RestWriteTests(unittest.TestCase):
         ):
             with self.assertRaises(writer.ApplyError):
                 converge._optional("https://api.test/x", "t")
+
+
+class LostConnectionTests(unittest.TestCase):
+    """A connection lost after the request was sent is a failed request.
+
+    ``urllib`` wraps only a failure to send in ``URLError``. These reach the
+    caller bare, and one that nothing catches ends the whole run.
+    """
+
+    READS = (
+        (writer.ApplyError, lambda: converge._request("GET", "https://api.test", "t")),
+        (writer.ApplyError, lambda: converge._optional("https://api.test", "t")),
+        (remote.RemoteError, lambda: remote._request("https://api.test", "t")),
+    )
+    POST = (
+        dispatch.DispatchError,
+        lambda: dispatch._post("https://api.test", "t", {}),
+    )
+
+    def test_no_answer_is_a_failed_request(self) -> None:
+        for lost in (
+            http.client.RemoteDisconnected("closed connection without response"),
+            ConnectionResetError("reset by peer"),
+            TimeoutError("timed out"),
+        ):
+            for error, request in (*self.READS, self.POST):
+                with (
+                    self.subTest(lost=lost, error=error),
+                    mock.patch.object(urllib.request, "urlopen", side_effect=lost),
+                    self.assertRaisesRegex(error, f"failed: {type(lost).__name__}"),
+                ):
+                    request()
+
+    def test_an_answer_that_ends_early_is_a_failed_request(self) -> None:
+        answer = _Response(200, b"")
+        answer.read = mock.Mock(side_effect=http.client.IncompleteRead(b"{", 9))
+        for error, request in self.READS:
+            with (
+                self.subTest(error=error),
+                mock.patch.object(urllib.request, "urlopen", return_value=answer),
+                self.assertRaisesRegex(error, "failed: IncompleteRead"),
+            ):
+                request()
 
 
 class SchemaRefusalTests(unittest.TestCase):
