@@ -183,6 +183,7 @@ UNIT_TEST_MODULES := \
 	tests/release_engine/test_units.py \
 	tests/settings_engine/test_engine.py \
 	tests/tools/test_render_test_modules.py \
+	tests/tools/test_scope_shadow.py \
 	tests/workflows/test_analyze_semgrep_event_class.py \
 	tests/workflows/test_artifact_handoff_producers.py \
 	tests/workflows/test_binding_converge_core_first.py \

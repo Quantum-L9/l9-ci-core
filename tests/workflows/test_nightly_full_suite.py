@@ -385,11 +385,14 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual("Confirm the Analyze receipt artifact", confirm["name"])
         # CI-RECEIPT-INTEGRITY: the receipt, once published, is the leg's verdict.
         self.assertEqual("Enforce the Analyze receipt", self.steps[enforce + 5]["name"])
-        # docs/leg-evidence.md: only the evidence steps follow the verdict.
+        # docs/leg-evidence.md, docs/scope-shadow.md: only the evidence and the
+        # scoped-test shadow follow the verdict.
         self.assertEqual(
             [
                 "Record the leg's lint and Gate SDK evidence",
                 "Upload the leg's evidence",
+                "Record what scoped tests would have run",
+                "Upload the scoped-test record",
             ],
             [s["name"] for s in self.steps[enforce + 6 :]],
         )
@@ -398,8 +401,8 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual("always()", step["if"])
 
     def test_the_evidence_steps_never_run_a_test_or_reach_the_verdict(self) -> None:
-        record, upload = self.steps[-2:]
-        for step in (record, upload):
+        record, upload, shadow, shadow_upload = self.steps[-4:]
+        for step in (record, upload, shadow, shadow_upload):
             self.assertIn("!cancelled()", step["if"])
             self.assertNotIn("::error", yaml.safe_dump(step))
         # A reused leg set nothing up; a repository without a contract has no `check`.
@@ -1018,9 +1021,11 @@ class NightlyReuseStepTests(unittest.TestCase):
         self.assertEqual(
             "Check out the repository's main head", self.steps[reuse_step - 1]["name"]
         )
-        # docs/leg-evidence.md: what needs a token is read before any consumer code.
+        # docs/leg-evidence.md, docs/scope-shadow.md: what needs a token is read
+        # before any consumer code.
         self.assertEqual(reuse_step + 1, _suite_index("gate_sdk_release"))
-        self.assertEqual(reuse_step + 2, _suite_index("verification_python"))
+        self.assertEqual(reuse_step + 2, _suite_index("scope_history"))
+        self.assertEqual(reuse_step + 3, _suite_index("verification_python"))
 
     def test_it_calls_cores_own_tool_with_the_leg(self) -> None:
         step = self.steps[_suite_index("receipt_reuse")]
