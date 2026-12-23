@@ -23,6 +23,14 @@ from .identity import EXACT_TAG, MAJOR_TAG
 TAGGER_NAME = "github-actions[bot]"
 TAGGER_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 
+#: A commit message that says one of these keeps GitHub from starting ``on: push``
+#: workflows for that commit (GitHub Docs, "Skipping workflow runs"), and a tag's
+#: workflows are ``on: push``. Extended regular expressions, one line each.
+SKIPS_WORKFLOWS = (
+    r"\[(skip ci|ci skip|no ci|skip actions|actions skip)\]",
+    r"^skip-checks: ?true *$",
+)
+
 
 def git(
     repository: pathlib.Path,
@@ -41,6 +49,10 @@ def git(
         )
     except OSError as error:
         raise ReleaseInfrastructureError(f"cannot run git: {error}") from error
+    except UnicodeDecodeError as error:
+        raise ReleaseRefused(
+            f"git {' '.join(arguments)} returned text that is not UTF-8"
+        ) from error
     if check and completed.returncode != 0:
         raise ReleaseInfrastructureError(
             f"git {' '.join(arguments)} failed ({completed.returncode}): "
@@ -84,6 +96,15 @@ def require_clean(repository: pathlib.Path) -> None:
 def remote_tags(repository: pathlib.Path, remote: str) -> dict[str, str]:
     """Map every remote tag to the commit it points at (annotated tags peeled)."""
 
+    direct, peeled = _remote_tag_objects(repository, remote)
+    return {**direct, **peeled}
+
+
+def _remote_tag_objects(
+    repository: pathlib.Path, remote: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """What every remote tag ref holds, and what the annotated ones peel to."""
+
     listing = git(repository, "ls-remote", "--tags", remote).stdout
     direct: dict[str, str] = {}
     peeled: dict[str, str] = {}
@@ -96,13 +117,60 @@ def remote_tags(repository: pathlib.Path, remote: str) -> dict[str, str]:
             peeled[name[:-3]] = sha
         else:
             direct[name] = sha
-    return {name: peeled.get(name, sha) for name, sha in direct.items()}
+    return direct, peeled
 
 
 def fetch_commit(repository: pathlib.Path, remote: str, commit: str) -> None:
     present = git(repository, "cat-file", "-e", f"{commit}^{{commit}}", check=False)
     if present.returncode != 0:
         git(repository, "fetch", "--no-tags", "--depth=1", remote, commit)
+
+
+def is_ancestor(repository: pathlib.Path, ancestor: str, descendant: str) -> bool:
+    """True only when the history in ``repository`` proves it."""
+
+    return (
+        git(
+            repository,
+            "merge-base",
+            "--is-ancestor",
+            ancestor,
+            descendant,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def newest_starting_workflows(repository: pathlib.Path, commit: str) -> str | None:
+    """The newest commit, from ``commit`` back along its first parents, whose
+    message lets GitHub start workflows; ``None`` when this checkout shows none."""
+
+    found = git(
+        repository,
+        "rev-list",
+        "--first-parent",
+        "--max-count=1",
+        "--invert-grep",
+        "--regexp-ignore-case",
+        "--extended-regexp",
+        *(f"--grep={pattern}" for pattern in SKIPS_WORKFLOWS),
+        commit,
+    )
+    return found.stdout.strip() or None
+
+
+def tag_message(repository: pathlib.Path, remote: str, tag: str) -> str | None:
+    """The message of the remote tag, or ``None`` when it is not annotated.
+
+    The tag is read through ``FETCH_HEAD``: no local tag ref is written.
+    """
+
+    git(repository, "fetch", "--quiet", "--no-tags", remote, f"refs/tags/{tag}")
+    if git(repository, "cat-file", "-t", "FETCH_HEAD").stdout.strip() != "tag":
+        return None
+    document = git(repository, "cat-file", "tag", "FETCH_HEAD").stdout
+    return document.partition("\n\n")[2].strip()
 
 
 def _carries_credentials(url: str) -> bool:
@@ -228,10 +296,14 @@ def write_major_tag(
     if previous is None:
         git(repository, "push", remote, f"{commit}:{ref}")
         return
+    # The lease names what the ref holds. For an annotated tag that is the tag
+    # object, not the commit the monotonicity proof read through it.
+    held, peeled = _remote_tag_objects(repository, remote)
+    lease = held[tag] if peeled.get(tag) == previous else previous
     git(
         repository,
         "push",
-        f"--force-with-lease={ref}:{previous}",
+        f"--force-with-lease={ref}:{lease}",
         remote,
         f"{commit}:{ref}",
     )

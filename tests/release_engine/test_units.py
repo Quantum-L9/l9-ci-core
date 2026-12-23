@@ -29,6 +29,7 @@ from l9_release.config import (
     OPTIONAL_FIELDS,
     SCHEMA_PATH,
     VersionPathRefused,
+    load_config,
     parse_config,
     refuse_core_repository,
 )
@@ -65,6 +66,16 @@ class ConfigTests(unittest.TestCase):
             ),
         )
 
+    def test_the_factory_reads_a_tree_that_is_no_repository_yet(self) -> None:
+        # l9-repo-template's birth runner calls `load_config(workspace)` before the
+        # new repository has a commit; losing that form stops every enrolled birth.
+        with tempfile.TemporaryDirectory() as scratch:
+            workspace = pathlib.Path(scratch)
+            self.assertIsNone(load_config(workspace))
+            (workspace / ".l9").mkdir()
+            (workspace / ".l9/release.json").write_text(json.dumps(VALID))
+            self.assertEqual(parse_config(dict(VALID)), load_config(workspace))
+
     def test_unknown_field_fails_closed(self) -> None:
         with self.assertRaisesRegex(ReleaseRefused, "unknown field"):
             parse_config({**VALID, "token": "x"})
@@ -83,6 +94,7 @@ class ConfigTests(unittest.TestCase):
         for change in (
             {"schema": "l9.release/v2"},
             {"adapter": "cargo"},
+            {"adapter": ["python-uv"]},
             {"major_tag": "yes"},
             {"changelog": "../CHANGELOG.md"},
             {"changelog": "/etc/passwd"},
@@ -191,6 +203,10 @@ class PlanDecisionTests(unittest.TestCase):
             ),
         )
         self.assertTrue(plan.work_pending)
+
+    def test_the_plan_names_its_commit(self) -> None:
+        self.assertEqual(HEAD, decide(observed()).commit)
+        self.assertEqual(HEAD, decide(observed(version="1.1.0")).commit)
 
     def test_non_bump_push_is_a_no_op(self) -> None:
         plan = decide(observed(version="1.1.0"))

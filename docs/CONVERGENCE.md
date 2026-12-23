@@ -109,12 +109,15 @@ pull request, the engine reads its commits (`converge._engine_owned`). A
 branch holding nothing `main` lacks is fast-forwarded by the new proposal (a
 plain push). A branch holding exactly one commit that the engine made (author
 and committer `core <core@invalid>`, subject `chore(binding): `) is the
-engine's own: when that commit sits on the run's base with the same tree, the
-pull request is opened from it as pushed, writing nothing; otherwise it is
-replaced with `--force-with-lease` on the tip just read, so a branch that moved
-meanwhile refuses. Any other branch (a foreign or second commit, or one that
-cannot be read) is `blocked` and named: the engine never overwrites work it
-did not make.
+engine's own, also after GitHub's "Update branch" merged `main` into it: when
+that commit sits on the run's base with the same tree, the pull request is
+opened from it as pushed, writing nothing; otherwise it is replaced with
+`--force-with-lease` on the tip just read, so a branch that moved meanwhile
+refuses. Any other branch (a foreign or second commit, a merge that was resolved
+by hand or changes something of its own, or one that cannot be read) is
+`blocked` and named: the engine never overwrites work it did not make. The
+workflow checks the consumer out at depth 1, so the engine first completes the
+history it compares with.
 
 Before either check, the engine re-reads live `main`. When `origin`'s main has
 moved since the run checked out, the binding is evaluated again on live main
@@ -124,6 +127,21 @@ written. This closes the race where a proposal merges while a run is planning
 (template #131 merged, then the same run opened #132 for the same pin). A main
 that has not moved is not evaluated twice; one that cannot be read changes
 nothing, since the push needs the same remote and fails closed.
+
+An open proposal that nobody should or can merge any more is closed, with a
+comment that says why (`converge._close_outdated`):
+
+- its binding has another target by now, and that target is on `main` or has its
+  own proposal. One that was opened after the run began stays: another run made
+  it, possibly from a newer reading;
+- it conflicts with `main`. If `main` still lacks the pin, the next run proposes
+  it afresh on the same branch and replaces the old commit there.
+
+Left open, it would conflict with the branches made from `main`, and
+Cursor-Governance's publish check refuses each of those that changes the same file
+(#2286 there, after the newer proposal #2295 was merged). A proposal is closed only
+when its branch is the engine's own by the rule above. To keep one, push a commit
+of your own to its branch, then reopen it.
 
 Each proposal branches from the commit the run checked out, in a tree holding
 only that commit: one binding's commit or a failed refresh's leftovers never
@@ -347,15 +365,17 @@ follows. The `core-self` binding (Core only, AGENTS.md section 84) moves them:
   leg's verdicts (`converge --report`), merged into one
   `l9.binding-convergence/v1` artifact.
   - **Contents:** per-binding state, target and drift age; outcome counts;
-    coverage; manual Core pin advances since 2026-12-22.
+    coverage; repositories the census could not read; manual Core pin advances
+    since 2026-12-22.
   - **Gate:** the report job fails only on an unexplained Core reference. It
     runs after convergence and never blocks a move.
 - **`v2`:** once Core's `core-self` binding is converged or merged, Core's leg
   moves `refs/tags/v2` to the qualified revision (Git refs API, `force: false`).
   - **Forward only:** the current tag must be an ancestor of the qualified
     revision.
-  - **Breakage guard:** never while an `@v2` reference in that run's census
-    would lose its surface.
+  - **Breakage guard:** never while the census could not read a repository, or
+    while an `@v2` reference in it would lose its surface. A reference in an
+    archived repository does not count: nothing runs there.
   - **No census:** the tag does not move.
 - **Engine callers are pull-only.** A direct commit carries `[skip ci]`, which
   would suppress the scheduler's own rerun on its new engine pin.
