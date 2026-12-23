@@ -6,6 +6,8 @@ description: >
   Every build is first scanned for vulnerabilities (grype at the version and
   digest Core's toolchain lock selects, offline) before any push or
   attestation; see docs/container-image-scan.md.
+  A repeated release keeps the image it already published and attested: that
+  image is scanned again and deployed, and no second image is built.
   With build-only "true" it only builds the image locally, optionally
   smoke-imports a module, and reports the local digest: nothing is published.
 inputs:
@@ -68,9 +70,9 @@ inputs:
     description: >-
       Threshold for the vulnerability scan of the built image, which always
       runs before any push or attestation. "critical" (the default) fails the
-      release on any Critical finding that has a fix available, before
-      anything is published; "none" opts out and reports only. Any other
-      value fails.
+      release on any Critical finding that has a fix available, before this
+      run publishes or deploys anything; "none" opts out and reports only.
+      Any other value fails.
     required: false
     default: "critical"
   vulnerability-ignore-file:
@@ -146,15 +148,87 @@ runs:
         test -n "$GH_TOKEN"
         printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
+    # One version is one image. A build is not reproducible bit for bit, so
+    # running a release again used to deploy a different image under the same
+    # version. A release finds its image by a tag of its own, made of the
+    # workflow, the ref, the commit and the inputs that shape the build, and
+    # keeps it only when it attested it. A run that stopped before its
+    # attestation never deployed its image, so that one is built again.
+    - id: published
+      name: Find the image this release already published
+      if: inputs.build-only != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        L9_BUILD_CONTEXT: ${{ inputs.docker-context }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
+      run: |
+        set -euo pipefail
+        [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
+        release=$(printf '%s\n' "$GITHUB_WORKFLOW_REF" "$L9_BUILD_CONTEXT" \
+          "$DOCKERFILE" "$SOURCE_REVISION_ARG" | sha256sum)
+        tag="${IMAGE_REPOSITORY}:${GITHUB_SHA}-${release:0:12}"
+        echo "release-tag=$tag" >> "$GITHUB_OUTPUT"
+        # Taking a lost answer for a "no" would put a second image under this
+        # version. So only a plain "no" is believed at once. Anything else is
+        # asked again, and when nobody answers the release stops: it can be run
+        # again.
+        refusal=$(mktemp)
+        ask() {
+          local is_no="$1" attempt
+          shift
+          for attempt in 1 2 3; do
+            reply=$("$@" 2> "$refusal") && return 0
+            cat "$refusal" >&2
+            "$is_no" && return 1
+            [ "$attempt" = 3 ] || sleep 5
+          done
+          echo "::error::Nobody could say whether this release already published its image. This run built and deployed nothing; run the release again."
+          exit 1
+        }
+        # The plain "no" is that this tag is not found. A refusal nobody knows, a 403
+        # for example, counts as one too when it is still there the third time: a
+        # first release must not hang on the wording. An outage never does: a request
+        # that got no answer (Get "https://...": why), a status that asks to come
+        # back, or an answer that broke off or cannot be read. No image name
+        # contains these phrases.
+        no_image() {
+          grep -qF "$tag: not found" "$refusal" && return 0
+          [ "$attempt" = 3 ] && ! grep -Eq '(Get|Head|Post) "[^"]*": |unexpected status.*: (408|429|5[0-9]{2})\b|read tcp |tls: |http2: |stream error|EOF|invalid character|end of JSON input|cannot unmarshal|read past expected size|unexpected digest|did not include a token|deadline exceeded' "$refusal"
+        }
+        # The image exists, so here only a clear "no" counts: nothing attested it,
+        # or another workflow, ref or commit did.
+        no_attestation() {
+          grep -Eq 'HTTP 404|verifying with issuer|expected Source' "$refusal"
+        }
+        if ! ask no_image docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag"; then
+          echo "$tag is not published: this run builds it"
+          exit 0
+        fi
+        digest="$reply"
+        [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+        if ! ask no_attestation gh attestation verify "oci://${IMAGE_REPOSITORY}@${digest}" \
+          --repo "$GITHUB_REPOSITORY" \
+          --source-digest "$GITHUB_SHA" \
+          --cert-identity "https://github.com/${GITHUB_WORKFLOW_REF}"; then
+          echo "::notice::$tag is $digest, which this release did not attest: this run builds it again"
+          exit 0
+        fi
+        echo "image-digest=$digest" >> "$GITHUB_OUTPUT"
+        echo "- image \`$digest\` was already published by this release and is kept" >> "$GITHUB_STEP_SUMMARY"
+
     # Vulnerability scan (MC-A346): the image is built and scanned here, before
     # any push, attestation or dispatch. The publishing build below reuses the
     # same Buildx cache, and the verify step after it proves the shipped image
-    # config is the one scanned.
+    # config is the one scanned. A kept image is pulled instead of built.
     - id: scan-build
       name: Build the image for the vulnerability scan
       shell: bash
       env:
         IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        L9_PUBLISHED_DIGEST: ${{ steps.published.outputs.image-digest }}
         L9_BUILD_CONTEXT: ${{ inputs.docker-context }}
         DOCKERFILE: ${{ inputs.dockerfile }}
         SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
@@ -178,7 +252,12 @@ runs:
           args+=(--build-arg "${SOURCE_REVISION_ARG}=${GITHUB_SHA}")
         fi
         args+=("$L9_BUILD_CONTEXT")
-        "${args[@]}"
+        if [ -n "$L9_PUBLISHED_DIGEST" ]; then
+          docker pull --platform linux/amd64 "${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}"
+          docker tag "${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}" "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan"
+        else
+          "${args[@]}"
+        fi
         docker save "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan" -o "$scan_dir/image.tar"
         config=$(L9_SCAN_DIR="$scan_dir" python3 "$GITHUB_ACTION_PATH/image_scan.py" \
           archive-config --image scanned)
@@ -282,9 +361,18 @@ runs:
         DOCKERFILE: ${{ inputs.dockerfile }}
         SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
         L9_BUILD_ONLY: ${{ inputs.build-only }}
+        L9_PUBLISHED_DIGEST: ${{ steps.published.outputs.image-digest }}
+        L9_RELEASE_TAG: ${{ steps.published.outputs.release-tag }}
       run: |
         set -euo pipefail
         [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
+        if [ -n "$L9_PUBLISHED_DIGEST" ]; then
+          {
+            echo "image-digest=$L9_PUBLISHED_DIGEST"
+            echo "image-ref=${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}"
+          } >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         mkdir -p .l9/release
         args=(
           docker buildx build
@@ -306,6 +394,7 @@ runs:
             --sbom=true
             --metadata-file .l9/release/build-metadata.json
             --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}"
+            --tag "${L9_RELEASE_TAG:?the lookup names it}"
             --push
           )
         fi
@@ -377,7 +466,8 @@ runs:
         echo "- smoke import \`${L9_SMOKE_MODULE}\`: pass" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Attest build provenance
-      if: inputs.build-only != 'true'
+      # A kept image carries the attestation of the run that built it.
+      if: inputs.build-only != 'true' && steps.published.outputs.image-digest == ''
       uses: actions/attest-build-provenance@619dbb2e03e0189af0c55118e7d3c5e129e99726 # v2
       with:
         subject-name: ${{ inputs.image-repository }}

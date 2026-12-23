@@ -344,7 +344,7 @@ def run(
     admissions: Admissions,
     history: CoreHistory | None,
 ) -> dict[str, object]:
-    """The census document for ``org``. Raises when any repository is unreadable."""
+    """The census document for ``org``. A repository it cannot read is listed."""
     found: list[Reference] = []
     unreadable: list[str] = []
     for entry in _repositories(org, token, read):
@@ -393,12 +393,19 @@ def document(
     }
 
 
-def v2_blockers(census: dict[str, Any], history: CoreHistory, target: str) -> list[str]:
-    """``@v2`` references a move of the tag to ``target`` would break.
+def v2_blockers(
+    census: dict[str, Any], history: CoreHistory, current: str, target: str
+) -> list[str]:
+    """``@v2`` references a move of the tag from ``current`` to ``target`` would break.
 
-    One whose surface exists at the current ``v2`` but not at ``target``.
-    A reference already broken at ``v2`` is not made worse, so it never
-    blocks the move.
+    One whose surface does not exist at ``target``, unless it is known to be
+    missing at ``current`` as well: a reference already broken is not made worse,
+    so it never blocks the move. Both are commits, not the tag's name, which only
+    origin can resolve: an answer that is lost there must not let the tag move.
+    The caller has both in ``history``'s clone already, because ``CoreHistory.has``
+    takes a commit it cannot fetch for one that Core does not have.
+
+    An archived repository runs no workflow, so nothing there can break.
     """
     blockers = []
     for entry in census.get("references", []):
@@ -406,8 +413,12 @@ def v2_blockers(census: dict[str, Any], history: CoreHistory, target: str) -> li
             continue
         if entry.get("ref") != TAG or not SURFACE.match(str(entry.get("surface"))):
             continue
+        if entry.get("class") == OBSOLETE:
+            continue
         surface = str(entry["surface"])
-        if history.has(surface, TAG) and history.has(surface, target) is False:
+        if history.has(surface, target) is False and (
+            history.has(surface, current) is not False
+        ):
             blockers.append(
                 f"{entry['repository']} {entry['file']}:{entry['line']} {surface}"
             )
