@@ -6,34 +6,46 @@ version. A repository that does not depend on it is not judged on either.
 
 Each full-suite leg writes one `l9.core-leg-evidence/v1` file
 (`.l9/core-leg-evidence.schema.json`) with `tools/leg_evidence.py record`, after the leg's
-verdict, which it never changes. The shadow job asks the pinned `l9-ci` to project it
+verdict. The shadow job asks the pinned `l9-ci` to project it
 (`observation project-leg`) beside the leg's tests observation, for the
 [one decision per revision](revision-decision.md).
 
 | Observation | `passed` | `failed` | `error` (reads as not proven) |
 |---|---|---|---|
 | `l9.lint` | every lint command of `make check` exits 0 | one reports findings | `check` has no linter, one cannot be isolated, or a tool broke |
-| `l9.transport-packet` | the tests that import the Gate SDK ran and passed | one failed | none ran, or the SDK version under test is unknown or not the locked one |
+| `l9.transport-packet` | the tests that import the Gate SDK ran and passed | one failed | none ran, one was collected and never ran, or the SDK version under test is unknown or not the locked one |
 | `l9.gate-sdk-alignment` | the locked SDK is the current release | it is another | no lock and no exact pin, or no release could be read |
 
 ## How each fact is measured
 
 - **Lint.** `make -n check` names the phase's commands. Each `ruff`, `biome`, `eslint` or
-  `prettier` check among them runs once more on its own; package scripts and `cd` are
-  followed. The other commands are listed and not judged. A linter inside a pipe, `||` or
-  `bash -c` makes the result unknown rather than guessed. A linter inside a script file is
-  not seen; the script is listed under `not_lint`.
+  `prettier` check among them runs once more on its own, in the folder `make` runs it in.
+  Sub-makes, package scripts, `cd` and the usual runners (`uv run`, `uvx`, `npx`,
+  `poetry run`, `python -m`, `timeout`) are followed.
+- **What cannot be followed makes the result unknown, with the reason:** a linter, a package
+  script or a hidden `make` inside a pipe, `||` or `bash -c`; a file pattern only the shell
+  expands; a linter that changes files; a task runner such as `pre-commit`, `tox` or `turbo`.
+  The other commands are listed under `not_lint` and not judged. A linter inside a script
+  file is not seen; the script is listed there.
+- **A linter that cannot start** has no exit code. Each one is asked for its `--version`
+  first, because `python -m ruff` without ruff exits 1, as it does for findings.
 - **Findings in a changed workspace** are not a failure: a test may have left the file.
 - **Dependency.** Every tracked `pyproject.toml` and `requirements*` file. Copies under
   tests, fixtures, specimens, receipts, examples, templates or docs do not count. An
   unreadable manifest is an error, never "no dependency".
 - **Packet tests** are the test files that import `constellation_node_sdk`, read from the
   sessions the leg already recorded. A test that reaches the SDK only through a helper is
-  not counted.
+  not counted. A test counts as run only when a session reported it: a run that stopped early,
+  or only collected, lists the rest as unreported.
+- **Current release.** Read from GitHub before any code of the repository runs in the leg, so
+  no later step needs a token.
 - **Locked version.** `uv.lock`, else an exact version, tag or commit in the requirement. A
   moving tag such as `v1` without a lock is no version.
 
-A leg that reused an earlier result, or has no repository contract, writes no evidence.
+A leg that reused an earlier result, or has no repository contract, writes no evidence. So
+does a leg whose recording broke or took longer than 20 minutes, and it keeps its verdict.
+One thing can still turn a green leg red: GitHub refusing the upload of the file, as for the
+leg's own receipt.
 
 ## Measured 2026-12-22
 

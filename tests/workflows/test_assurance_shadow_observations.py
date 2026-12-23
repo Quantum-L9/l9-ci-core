@@ -602,14 +602,15 @@ class AuditorProjectorErrorIsDeclaredAbsenceTests(Harness):
 LEG_SPEC = importlib.util.spec_from_file_location(
     "leg_evidence", ROOT / "tools/leg_evidence.py"
 )
-assert LEG_SPEC and LEG_SPEC.loader
+assert LEG_SPEC
+assert LEG_SPEC.loader
 leg = importlib.util.module_from_spec(LEG_SPEC)
 sys.modules["leg_evidence"] = leg
 LEG_SPEC.loader.exec_module(leg)
 
 LEG_SCHEMA = json.loads((ROOT / ".l9/core-leg-evidence.schema.json").read_text("utf-8"))
 LEG_REVISION = "a" * 40
-LEG_RELEASE = {"tag": "v1.3.4", "commit": "5" * 40}
+LEG_RELEASE = ("v1.3.4", "5" * 40)
 LEG_LOCK = (
     '[[package]]\nname = "constellation-node-sdk"\nversion = "{v}"\n'
     'source = {{ git = "https://github.com/Quantum-L9/Gate_SDK.git?tag=v1#{c}" }}\n'
@@ -649,7 +650,8 @@ class LegCase(unittest.TestCase):
     def tool(self, name: str, code: int) -> None:
         path = self.bin / name
         path.write_text(
-            f"#!/bin/sh\necho {name} \"$PWD\" >> '{self.root}/ran'\nexit {code}\n"
+            '#!/bin/sh\nfor last; do :; done\n[ "$last" = --version ] && exit 0\n'
+            f"echo {name} \"$PWD\" >> '{self.root}/ran'\nexit {code}\n"
         )
         path.chmod(0o755)
 
@@ -714,6 +716,126 @@ class LegLintTests(LegCase):
                 facts = self.lint(recipe)
                 self.assertEqual("unknown", facts["status"])
                 self.assertIn("ruff runs inside", facts["reason"])
+
+    def test_every_way_to_call_a_linter_is_run_or_unmeasured(self) -> None:
+        scripts = {"package.json": json.dumps({"scripts": {"lint": "eslint ."}})}
+        nested = {"web/package.json": scripts["package.json"]}
+        for recipe, files, expected in (
+            ("uv run --group dev ruff check .", {}, [(".", "ruff")]),
+            ("uv run --extra x --python 3.12 ruff check .", {}, [(".", "ruff")]),
+            ("uvx ruff check .", {}, [(".", "ruff")]),
+            ("poetry run ruff check .", {}, [(".", "ruff")]),
+            ("python3 -I -m ruff check .", {}, [(".", "ruff")]),
+            ("timeout 60 ruff check .", {}, [(".", "ruff")]),
+            ("pnpm exec eslint .", {}, [(".", "eslint")]),
+            ("npx eslint@9 .", {}, [(".", "eslint")]),
+            ("pnpm lint", scripts, [(".", "eslint")]),
+            ("yarn lint", scripts, [(".", "eslint")]),
+            ("npm run --silent lint", scripts, [(".", "eslint")]),
+            ("npm --prefix web run lint", nested, [("web", "eslint")]),
+            ("cd web && npm run lint", nested, [("web", "eslint")]),
+            # Whatever is not followed is named as the reason, never left out.
+            ("ruff check --fix .", {}, None),
+            ("pre-commit run ruff", {}, None),
+            ("npm run lint --workspace web", scripts, None),
+            ("npm run absent", scripts, None),
+            ('sh -c "npm run lint"', scripts, None),
+            ("npm run lint || true", scripts, None),
+            ("make lint || true", {}, None),
+            ("turbo run lint", scripts, None),
+            ("ruff check *.py", {}, None),
+            ('ruff check "$HOME"', {}, None),
+        ):
+            with self.subTest(recipe=recipe):
+                self.setUp()
+                self.write(files)
+                recipe = recipe.replace("$", "$$")
+                with mock.patch.object(leg, "_run_lint", self.named):
+                    facts = self.lint(f"ruff check first\n{recipe}")
+                if expected is None:
+                    self.assertEqual("unknown", facts["status"])
+                    self.assertTrue(facts["reason"])
+                    self.assertEqual([], facts["commands"])
+                else:
+                    self.assertEqual("known", facts["status"], facts["reason"])
+                    self.assertEqual(
+                        [(".", "ruff"), *expected],
+                        [(c["cwd"], c["tool"]) for c in facts["commands"]],
+                    )
+
+    @staticmethod
+    def named(tool: str, where: str, argv: list[str], _: Path) -> dict[str, Any]:
+        return {"tool": tool, "cwd": where, "argv": argv}
+
+    def test_a_linter_that_is_only_installed_or_asked_its_version_is_not_run(
+        self,
+    ) -> None:
+        for recipe in ("pip install ruff", "ruff --version", "rm -rf .venv/bin/ruff"):
+            with self.subTest(recipe=recipe):
+                self.setUp()
+                facts = self.lint(recipe)
+                self.assertEqual(("known", []), (facts["status"], facts["commands"]))
+                self.assertEqual([recipe], facts["not_lint"])
+
+    def test_a_sub_make_keeps_its_folder_however_it_is_called(self) -> None:
+        web = "check: lint\nlint:\n\truff check src\n"
+        for name, head, recipe in (
+            ("recursive", "", "$(MAKE) -C web check"),
+            ("after cd", "", "cd web && $(MAKE) check"),
+            ("no directory printed", "", "$(MAKE) --no-print-directory -C web lint"),
+            ("never printed", "MAKEFLAGS += --no-print-directory\n",
+             "$(MAKE) -C web lint"),
+            ("a make of its own", "", "make -C web lint"),
+            ("two at once", "", "$(MAKE) -C web lint && make -C web lint"),
+        ):  # fmt: skip
+            with self.subTest(name):
+                self.setUp()
+                self.tool("ruff", 0)
+                self.write({"web/Makefile": web, "web/src/a.py": ""})
+                self.write({"Makefile": f"{head}check:\n\truff check .\n\t{recipe}\n"})
+                self.commit()
+                path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+                with mock.patch.dict(os.environ, {"PATH": path}):
+                    facts = leg.lint_facts(self.workspace)
+                self.assertEqual("known", facts["status"], facts["reason"])
+                found = [(c["cwd"], c["argv"][-1]) for c in facts["commands"]]
+                self.assertEqual((".", "."), found[0])
+                self.assertEqual({("web", "src")}, set(found[1:]))
+                self.assertEqual(2 if name == "two at once" else 1, len(found) - 1)
+
+    def test_a_sub_make_in_the_same_folder_is_read_once(self) -> None:
+        # Enrichment.Inference.Engine: the recipe hides the folder, and make's own
+        # dry run still prints what the sub-make runs.
+        self.tool("ruff", 0)
+        self.write({"Makefile": "check:\n\truff check .\n"
+                    "\t$(MAKE) --no-print-directory types\n\tpython3 tools/x.py\n"
+                    "types:\n\tmypy app\n\tpython3 tools/ratchet.py\n"})  # fmt: skip
+        self.commit()
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            facts = leg.lint_facts(self.workspace)
+        self.assertEqual(1, len(facts["commands"]))
+        self.assertEqual(
+            ["mypy app", "python3 tools/ratchet.py", "python3 tools/x.py"],
+            facts["not_lint"],
+        )
+
+    def test_a_make_that_calls_itself_is_unmeasured(self) -> None:
+        facts = self.lint("ruff check .\nmake check")
+        self.assertEqual("unknown", facts["status"])
+        self.assertIn("make", facts["reason"])
+
+    def test_a_linter_that_cannot_start_has_no_exit_code(self) -> None:
+        # `python -m ruff` exits 1 without ruff, the code ruff uses for findings.
+        venv = self.workspace / ".venv/bin"
+        venv.mkdir(parents=True)
+        (venv / "python").symlink_to(sys.executable)
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            facts = self.lint(".venv/bin/python -I -m prettier --check .")
+        self.assertEqual("known", facts["status"])
+        self.assertEqual([None], [c["exit"] for c in facts["commands"]])
+        self.assertIn("could not start", error.getvalue())
 
     def test_no_check_target_is_unmeasured_and_no_linter_is_an_empty_list(self) -> None:
         self.assertEqual([], self.lint("mypy .")["commands"])
@@ -807,6 +929,11 @@ class LegDependencyTests(LegCase):
             "d" * 40, self.locked(f"{name} @ git+https://x@{'d' * 40}")["commit"]
         )
 
+    def test_a_lock_of_another_shape_is_unknown_not_a_crash(self) -> None:
+        got = self.locked("constellation-node-sdk", 'package = ["a"]\n')
+        self.assertIsNone(got["version"])
+        self.assertIn("uv.lock is unreadable", got["reason"])
+
     def test_a_floating_reference_is_not_a_version(self) -> None:
         for requirement in (
             "constellation-node-sdk @ git+https://x@v1",
@@ -817,12 +944,9 @@ class LegDependencyTests(LegCase):
             self.assertIn("no exact pin", got["reason"])
 
     def test_a_release_that_was_not_read_is_unknown(self) -> None:
-        path = self.root / "release.json"
-        for text in ('{"tag": "", "commit": ""}', "", '{"tag": "v1", "commit": "x"}'):
-            path.write_text(text)
-            self.assertIsNone(leg.release_facts(path)["version"])
-        path.write_text(json.dumps(LEG_RELEASE))
-        self.assertEqual("1.3.4", leg.release_facts(path)["version"])
+        for tag, commit in (("", ""), ("v1", "5" * 40), ("v1.3.4", "x")):
+            self.assertIsNone(leg.release_facts(tag, commit)["version"])
+        self.assertEqual("1.3.4", leg.release_facts(*LEG_RELEASE)["version"])
 
 
 class LegPacketTestTests(LegCase):
@@ -831,7 +955,8 @@ class LegPacketTestTests(LegCase):
             "schema": "l9.analyze-pytest-session/v2", "role": "session",
             "rootdir": str(self.workspace / root), "items": items,
             "collection_errors": outcomes.pop("collection_errors", 0),
-            "outcomes": {"failed": [], "errored": [], "skipped": [], **outcomes},
+            "outcomes": {"failed": [], "errored": [], "skipped": [],
+                         "unreported": [], **outcomes},
         }  # fmt: skip
         with (self.receipt / "pytest-sessions-test.jsonl").open("a") as out:
             out.write(json.dumps(line) + "\n")
@@ -868,6 +993,43 @@ class LegPacketTestTests(LegCase):
         self.session(["tests/test_a.py::one"], "g", collection_errors=1)
         self.assertIn("no full outcome list", self.facts()["reason"])
 
+    def test_a_test_that_never_ran_is_not_counted_as_run(self) -> None:
+        # pytest -x, pytest.exit() and --collect-only list what they did not reach.
+        items = ["tests/test_a.py::one", "tests/test_b.py::x"]
+        self.session(items, "g", unreported=items)
+        facts = self.facts()
+        self.assertEqual(("unknown", 0), (facts["status"], facts["executed"]))
+        self.assertIn("never ran", facts["reason"])
+        self.assertEqual(
+            ["g/tests/test_a.py", "g/tests/test_b.py"], facts["files_not_run"]
+        )
+
+    def test_a_partial_run_counts_only_what_ran(self) -> None:
+        items = ["tests/test_a.py::one", "tests/test_b.py::x"]
+        self.session(items, "g", unreported=items[1:])
+        facts = self.facts()
+        self.assertEqual(("unknown", 1), (facts["status"], facts["executed"]))
+        # What failed did fail, however the session ended.
+        self.session(items, "g", failed=items[:1], unreported=items[1:])
+        facts = self.facts()
+        self.assertEqual(("known", 1, 1), tuple(
+            facts[k] for k in ("status", "executed", "failed")))  # fmt: skip
+
+    def test_a_session_that_only_collects_hides_no_run(self) -> None:
+        # Two sessions of the real 2026-12-22 nightly only collected.
+        items = ["tests/test_a.py::one", "tests/test_b.py::x"]
+        self.session(items, "g", unreported=items)
+        self.session(items, "g")
+        facts = self.facts()
+        self.assertEqual(
+            ("known", 2, []),
+            tuple(facts[k] for k in ("status", "executed", "files_not_run")),
+        )
+
+    def test_a_session_without_the_unreported_list_is_unknown(self) -> None:
+        self.session(["tests/test_a.py::one"], "g", unreported=None)
+        self.assertIn("no full outcome list", self.facts()["reason"])
+
 
 class LegDocumentTests(LegCase):
     def test_the_document_matches_its_schema_and_names_no_machine_path(self) -> None:
@@ -879,16 +1041,13 @@ class LegDocumentTests(LegCase):
             }
         )
         self.lint(f"{self.workspace}/../bin/ruff check .")
-        release, output = (
-            self.root / "release.json",
-            self.root / "out/leg-evidence.json",
-        )
-        release.write_text(json.dumps(LEG_RELEASE))
+        output = self.root / "out/leg-evidence.json"
         with contextlib.redirect_stdout(io.StringIO()):
             code = leg.main(["record", "--workspace", str(self.workspace),
                 "--receipt", str(self.receipt), "--repository", "Quantum-L9/x",
                 "--revision", LEG_REVISION, "--run-id", "7", "--attempt", "1",
-                "--release", str(release), "--output", str(output)])  # fmt: skip
+                "--release-tag", LEG_RELEASE[0], "--release-commit", LEG_RELEASE[1],
+                "--output", str(output)])  # fmt: skip
         self.assertEqual(0, code)
         text = output.read_text("utf-8")
         document = json.loads(text)
@@ -897,7 +1056,7 @@ class LegDocumentTests(LegCase):
         self.assertEqual("1.3.4", document["gate_sdk"]["locked"]["version"])
 
     def test_a_repository_without_the_sdk_still_has_a_whole_document(self) -> None:
-        facts = leg.gate_sdk_facts(self.workspace, self.receipt, None)
+        facts = leg.gate_sdk_facts(self.workspace, self.receipt)
         self.assertEqual("none", facts["dependency"]["status"])
         schema = LEG_SCHEMA["properties"]["gate_sdk"]
         jsonschema.Draft202012Validator(schema).validate(facts)

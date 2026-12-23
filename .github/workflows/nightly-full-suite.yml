@@ -173,6 +173,27 @@ jobs:
             echo "Receipt reuse: none (the reuse tool did not finish)"
           fi
 
+      # Leg evidence (docs/leg-evidence.md): the Gate SDK's current release, for
+      # the last steps of this leg. Read here because it needs the token, and no
+      # consumer code has run yet. A step output, so nothing later changes it.
+      - id: gate_sdk_release
+        name: Read the Gate SDK's current release
+        if: steps.receipt_reuse.outputs.reused != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A failed read leaves both empty, which the tool records as unknown.
+          tag="$(timeout 60 gh api repos/Quantum-L9/Gate_SDK/releases/latest --jq .tag_name || true)"
+          [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
+          commit=""
+          if [ -n "${tag}" ]; then
+            commit="$(timeout 60 gh api "repos/Quantum-L9/Gate_SDK/commits/${tag}" --jq .sha || true)"
+          fi
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ ]] || commit=""
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
       # Scoped-test shadow (docs/scope-shadow.md): the merges since the night
       # before, for the last steps of this leg. Fetched here because it needs
       # the read token, and no consumer code has run yet. A reused leg has no
@@ -468,39 +489,31 @@ jobs:
       # Leg evidence (docs/leg-evidence.md): the lint commands of the
       # repository's own `check`, each run once more on its own so a type error
       # never reads as a lint failure, and what this leg's pytest sessions did
-      # with the tests that use the Gate SDK. No test runs again. After the
-      # leg's verdict, which it never changes: what cannot be measured is
-      # recorded as unknown. Only the first step holds a token.
-      - id: gate_sdk_release
-        name: Read the Gate SDK's current release
-        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' && steps.verify.outputs.status != 'not_applicable' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          out="${RUNNER_TEMP}/l9-gate-sdk-release.json"
-          tag="$(gh api repos/Quantum-L9/Gate_SDK/releases/latest --jq .tag_name || true)"
-          commit="$(gh api "repos/Quantum-L9/Gate_SDK/commits/${tag:-none}" --jq .sha || true)"
-          # A failed read leaves a value the tool records as unknown.
-          jq -n --arg tag "${tag}" --arg commit "${commit}" '{tag: $tag, commit: $commit}' > "${out}"
-
+      # with the tests that use the Gate SDK. No test runs again. It comes after
+      # the leg's verdict: what cannot be measured is recorded as unknown, and a
+      # tool that does not finish records nothing. Neither step holds a token.
+      # A refused upload still fails the leg, as the receipt's own does.
       - id: leg_evidence
         name: Record the leg's lint and Gate SDK evidence
-        if: ${{ !cancelled() && steps.gate_sdk_release.outcome == 'success' && steps.receipt.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' && steps.verify.outputs.status != 'not_applicable' && steps.receipt.outcome == 'success' }}
         env:
           REPOSITORY: ${{ matrix.repository }}
           REVISION: ${{ matrix.revision }}
+          SDK_TAG: ${{ steps.gate_sdk_release.outputs.tag }}
+          SDK_COMMIT: ${{ steps.gate_sdk_release.outputs.commit }}
         run: |
           set -euo pipefail
-          python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/leg_evidence.py" record \
+          timeout 1200 python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/leg_evidence.py" record \
             --workspace "${GITHUB_WORKSPACE}/consumer" \
             --receipt "${RUNNER_TEMP}/l9-analyze-receipt" \
             --repository "${REPOSITORY}" \
             --revision "${REVISION}" \
             --run-id "${GITHUB_RUN_ID}" \
             --attempt "${GITHUB_RUN_ATTEMPT}" \
-            --release "${RUNNER_TEMP}/l9-gate-sdk-release.json" \
-            --output "${RUNNER_TEMP}/l9-leg-evidence/leg-evidence.json"
+            --release-tag "${SDK_TAG}" \
+            --release-commit "${SDK_COMMIT}" \
+            --output "${RUNNER_TEMP}/l9-leg-evidence/leg-evidence.json" \
+            || echo "leg evidence: the tool did not finish; nothing is recorded for this leg"
 
       - name: Upload the leg's evidence
         if: ${{ !cancelled() && steps.leg_evidence.outcome == 'success' }}
