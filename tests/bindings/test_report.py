@@ -103,6 +103,7 @@ class ReportTests(unittest.TestCase):
                 "excepted": 0,
             },
             "references": [],
+            "unreadable": ["Quantum-L9/c: GET tree failed with HTTP 502"],
         }
         document = self.build(census)
         self.assertEqual(report.SCHEMA, document["schema"])
@@ -118,6 +119,7 @@ class ReportTests(unittest.TestCase):
         text = "\n".join(report.lines(document))
         self.assertIn("manual Core pin advances since", text)
         self.assertIn("target committed 24.0 h ago", text)
+        self.assertIn("not read by the census: Quantum-L9/c: GET tree failed", text)
 
     def test_an_unexplained_core_reference_fails_the_report(self) -> None:
         census = {

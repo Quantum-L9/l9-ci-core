@@ -936,6 +936,83 @@ class ExistingProposalTests(Fixture):
         self.assertEqual(git(self.origin, "rev-parse", f"{tip}^").strip(), main)
         pull.assert_called_once()
 
+    def _merge_main_into_the_proposal(self) -> str:
+        """main moves, and somebody presses "Update branch"; main's new commit."""
+        git(self.work, "switch", "--quiet", "main")
+        self.write("NOTES.md", "main moved\n")
+        moved = self.commit("docs: main moves")
+        helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-updated-")) / "c"
+        run(helper.parent, "git", "clone", "--quiet", str(self.origin), str(helper))
+        git(helper, "switch", "--quiet", self.BRANCH)
+        git(helper, "merge", "--quiet", "--no-edit", "origin/main")
+        git(helper, "push", "--quiet", "origin", self.BRANCH)
+        return moved
+
+    def test_a_proposal_main_was_merged_into_is_still_the_engines(self) -> None:
+        # Its pull request was closed as out of date, and the target came back.
+        self._first_run()
+        moved = self._merge_main_into_the_proposal()
+        verdicts, pull, _ = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
+        replaced = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        self.assertEqual(git(self.origin, "rev-parse", f"{replaced}^").strip(), moved)
+        pull.assert_called_once()
+
+    def test_a_merge_does_not_hide_a_commit_of_somebody_else(self) -> None:
+        main = git(self.work, "rev-parse", "HEAD").strip()
+        git(self.work, "push", "--quiet", "origin", f"{main}:refs/heads/{self.BRANCH}")
+        helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-merged-")) / "c"
+        run(helper.parent, "git", "clone", "--quiet", str(self.origin), str(helper))
+        git(helper, "switch", "--quiet", "-c", "work")
+        (helper / "NOTES.md").write_text("a person's work\n", encoding="utf-8")
+        git(helper, "add", "NOTES.md")
+        git(helper, "commit", "--quiet", "-m", "docs: a person's work")
+        git(helper, "switch", "--quiet", self.BRANCH)
+        git(helper, "merge", "--quiet", "--no-ff", "--no-edit", "work")
+        git(helper, "push", "--quiet", "origin", self.BRANCH)
+        tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        verdicts, pull, _ = self._later_run(None)
+        self.assertEqual([verdict.state for verdict in verdicts], [converge.BLOCKED])
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), tip)
+        pull.assert_not_called()
+
+    def test_only_the_engines_one_commit_makes_a_branch_its_own(self) -> None:
+        engine = (*converge.IDENTITY, "commit", "--quiet", "--allow-empty")
+        cases = {
+            "a person's commit under the engine's": (
+                ("switch", "--quiet", "-c", self.BRANCH),
+                ("commit", "--quiet", "--allow-empty", "-m", "docs: a person's work"),
+                (*engine, "-m", "chore(binding): sdk -> 1.3.4"),
+            ),
+            # A merge can hold changes of its own.
+            "nothing but a merge": (
+                ("switch", "--quiet", "-c", self.BRANCH, "origin/main^"),
+                ("merge", "--quiet", "--no-ff", "--no-edit", "origin/main"),
+            ),
+        }
+        self.write("NOTES.md", "main has two commits\n")
+        self.commit("docs: main moves")
+        for name, steps in cases.items():
+            with self.subTest(name):
+                helper = pathlib.Path(tempfile.mkdtemp(prefix="l9-bindings-own-")) / "c"
+                run(
+                    helper.parent,
+                    "git",
+                    "clone",
+                    "--quiet",
+                    str(self.origin),
+                    str(helper),
+                )
+                for step in steps:
+                    git(helper, *step)
+                git(helper, "push", "--quiet", "--force", "origin", self.BRANCH)
+                tip = self.origin_ref(f"refs/heads/{self.BRANCH}")
+                [verdict], pull, _ = self._later_run(None)
+                self.assertEqual(converge.BLOCKED, verdict.state)
+                self.assertIn("never overwrites foreign work", verdict.detail)
+                self.assertEqual(tip, self.origin_ref(f"refs/heads/{self.BRANCH}"))
+                pull.assert_not_called()
+
     def test_a_branch_with_a_foreign_commit_blocks_and_is_never_overwritten(
         self,
     ) -> None:
@@ -1825,6 +1902,18 @@ class LostConnectionTests(unittest.TestCase):
                 self.assertRaisesRegex(error, "failed: IncompleteRead"),
             ):
                 request()
+
+    def test_an_answer_that_is_not_json_is_a_failed_request(self) -> None:
+        for page in (b"<html>", b"\xff\xfe"):
+            for error, request in self.READS[:3]:
+                with (
+                    self.subTest(page=page, error=error),
+                    mock.patch.object(
+                        urllib.request, "urlopen", return_value=_Response(200, page)
+                    ),
+                    self.assertRaisesRegex(error, "https://api.test sent no JSON: "),
+                ):
+                    request()
 
     def test_an_error_page_that_ends_early_keeps_its_status(self) -> None:
         page = mock.Mock()

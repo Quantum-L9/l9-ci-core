@@ -790,6 +790,8 @@ def _request(
         raise writer.ApplyError(f"{method} {url} failed: {error.reason}") from error
     except remote.LOST as error:
         raise writer.ApplyError(f"{method} {url} failed: {error!r}") from error
+    except ValueError as error:
+        raise writer.ApplyError(f"{method} {url} sent no JSON: {error}") from error
 
 
 def _core_ref_consistency(verdicts: list[Verdict]) -> list[Verdict]:
@@ -1122,8 +1124,10 @@ def _engine_owned(
     lacks (a proposal that merged, or a branch left at main): the new commit
     fast-forwards it. ``_OWNED_STALE`` when it holds exactly one, and that
     commit is the engine's (author and committer ``IDENTITY``, subject
-    ``chore(binding): ``): it may be reused or replaced. Anything else, and
-    any failure to read the branch, is None: foreign or unknown work is never
+    ``chore(binding): ``): it may be reused or replaced. A merge beside it is not
+    counted, as in ``_somebody_worked_on``: it brings ``main`` in ("Update
+    branch"), and the closed pull request keeps it. Anything else, and any
+    failure to read the branch, is None: foreign or unknown work is never
     touched.
     """
     if not branch.startswith("l9/binding/"):
@@ -1133,7 +1137,7 @@ def _engine_owned(
         listing = _git(
             workspace,
             "log",
-            "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s",
+            "--format=%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s",
             f"{start}..{tip}",
         )
     except writer.ApplyError:
@@ -1141,6 +1145,7 @@ def _engine_owned(
     commits = [line.split("\x1f") for line in listing.splitlines() if line]
     if not commits:
         return _OWNED_BEHIND
+    commits = [fields for fields in commits if len(fields[0].split()) < 2]
     if len(commits) != 1 or len(commits[0]) != 6:
         return None
     _, author, author_email, committer, committer_email, subject = commits[0]
@@ -1632,6 +1637,8 @@ def _optional(url: str, token: str) -> tuple[int, dict | list]:
         raise writer.ApplyError(f"GET {url} failed: {error.reason}") from error
     except remote.LOST as error:
         raise writer.ApplyError(f"GET {url} failed: {error!r}") from error
+    except ValueError as error:
+        raise writer.ApplyError(f"GET {url} sent no JSON: {error}") from error
 
 
 def _org_page(org: str, token: str, page: int) -> tuple[list[str], int]:
@@ -2315,9 +2322,9 @@ def _advance_tag(
     fast-forward, and it is attempted only when every guard holds:
 
     * the current tag is an ancestor of ``target`` (forward only);
-    * this run's census read every repository, and no ``@v2`` reference in it
-      names a surface that exists at the current tag and not at ``target``
-      (``census.v2_blockers``): a move never breaks a consumer.
+    * this run's census read every repository, and no ``@v2`` reference outside
+      an archived repository names a surface that exists at the current tag and
+      not at ``target`` (``census.v2_blockers``): a move breaks no consumer.
 
     Returns whether it moved and the sentence the report carries.
     """
@@ -2401,21 +2408,21 @@ def _close_superseded(
     later).
     """
     closed: list[int] = []
-    for number, segment, version in _open_proposals(repository, token):
+    for number, segment, version, _ in _open_proposals(repository, token):
         if segment == binding.id and f"{_BRANCH_PREFIX}{segment}/{version}" != keep:
             _close(repository, token, number)
             closed.append(number)
     return closed
 
 
-def _open_proposals(repository: str, token: str) -> list[tuple[int, str, str]]:
-    """The engine's open proposals: number, binding (or group) and version.
+def _open_proposals(repository: str, token: str) -> list[tuple[int, str, str, str]]:
+    """The engine's open proposals: number, binding (or group), version, opened at.
 
     Only pull requests whose head is the engine's own branch shape in
     ``repository`` and that a bot opened (``_shape_refusal``). All are read before
     the caller closes one, because closing shortens the pages still to come.
     """
-    found: list[tuple[int, str, str]] = []
+    found: list[tuple[int, str, str, str]] = []
     page = 1
     while True:
         _, listing = _request(
@@ -2431,7 +2438,8 @@ def _open_proposals(repository: str, token: str) -> list[tuple[int, str, str]]:
             if _shape_refusal(repository, pull) is None:
                 ref = str(pull["head"]["ref"])[len(_BRANCH_PREFIX) :]
                 segment, _, version = ref.partition("/")
-                found.append((pull["number"], segment, version))
+                opened = str(pull.get("created_at") or "")
+                found.append((pull["number"], segment, version, opened))
         if len(batch) < 100:
             return found
         page += 1
@@ -2466,18 +2474,38 @@ def _somebody_worked_on(repository: str, token: str, number: int) -> bool:
     )
 
 
-def _close_outdated(repository: str, token: str, verdicts: Sequence[Verdict]) -> None:
-    """Close the engine's open proposals whose binding has another target now.
+def _conflicts(repository: str, token: str, number: int) -> bool:
+    """Whether GitHub says the pull request conflicts with its base.
 
-    A proposal waits for its checks, and in a held repository for a person, so a
-    newer target can overtake it. Nobody merges it then. Once ``main`` has the
-    newer pin, it conflicts with every branch made from ``main``, and a repository
-    that checks open pull requests for overlap publishes none of them until
-    somebody closes it (Cursor-Governance #2286).
+    GitHub works that out once somebody asks, so an answer that is not ready
+    (``mergeable`` is null) is asked for once more.
+    """
+    url = f"{API}/repos/{repository}/pulls/{number}"
+    _, pull = _request("GET", url, token)
+    if pull.get("mergeable") is None:
+        _sleep(SETTLE_POLL_SECONDS)
+        _, pull = _request("GET", url, token)
+    return pull.get("mergeable") is False
 
-    It is closed only when this run found the target on ``main`` or proposed it,
-    with a comment that names the target, and only when it holds nobody else's
-    work. This is housekeeping: a failure is printed and changes no verdict.
+
+def _close_outdated(
+    repository: str, token: str, verdicts: Sequence[Verdict], began: str
+) -> None:
+    """Close the engine's open proposals that nobody can merge any more.
+
+    A proposal waits for its checks, and in a held repository for a person.
+    Meanwhile its binding can get another target, or ``main`` a change it
+    conflicts with. Left open, it would then conflict with the branches made from
+    ``main``, and Cursor-Governance's publish check refuses each of those that
+    changes the same file (#2286 there, after the newer proposal #2295 was
+    merged). The engine never rebuilds an open proposal, so a conflicting one
+    would also keep its pin where it is: closed, the next run proposes it afresh.
+
+    Only the proposals of a binding whose target this run found on ``main`` or
+    proposed are looked at, and none with somebody else's work is closed. One for
+    another target that was opened after ``began``, this run's start, stays:
+    another run made it, from a newer reading. This is housekeeping: a failure is
+    printed, changes no verdict and does not keep the other proposals open.
     """
     targets: dict[str, tuple[str, str]] = {}
     for verdict in verdicts:
@@ -2494,28 +2522,48 @@ def _close_outdated(repository: str, token: str, verdicts: Sequence[Verdict]) ->
     if not targets:
         return
     try:
-        for number, segment, version in _open_proposals(repository, token):
-            wanted, detail = targets.get(segment, (version, ""))
-            if wanted == version:
+        proposals = _open_proposals(repository, token)
+    except writer.ApplyError as error:
+        print(f"out-of-date proposals: {error}", file=sys.stderr)
+        return
+    for number, segment, version, opened in proposals:
+        if segment not in targets:
+            continue
+        wanted, detail = targets[segment]
+        if wanted != version:
+            if opened > began:
                 continue
+            said = f"is out of date, the target is {wanted}"
+            why = f"Out of date: `{segment}` targets `{wanted}` now ({detail})."
+        else:
+            said = "proposes the current target"
+            why = (
+                f"Conflicts with `{_BASE}`. The next run proposes what is still "
+                "missing there."
+            )
+        try:
+            if wanted == version:
+                if not _conflicts(repository, token, number):
+                    continue
+                said += f" but conflicts with {_BASE}"
             if _somebody_worked_on(repository, token, number):
-                said = f"is out of date ({wanted}) but holds other work; left open"
+                said += "; left open: it holds other work"
             else:
+                _close(repository, token, number)
+                said += "; closed"
                 _request(
                     "POST",
                     f"{API}/repos/{repository}/issues/{number}/comments",
                     token,
                     {
-                        "body": f"Out of date: `{segment}` targets `{wanted}` now "
-                        f"({detail}).\n\n"
-                        "Closed by the binding engine. The branch is kept."
+                        "body": f"{why}\n\nClosed by the binding engine. The branch "
+                        "is kept. To keep this pull request open, push a commit to "
+                        "it and reopen it."
                     },
                 )
-                _close(repository, token, number)
-                said = f"closed: out of date, the target is {wanted}"
-            print(f"{segment}: #{number} {said}", file=sys.stderr)
-    except writer.ApplyError as error:
-        print(f"out-of-date proposals: {error}", file=sys.stderr)
+        except writer.ApplyError as error:
+            said += f"; {error}"
+        print(f"{segment}: #{number} {said}", file=sys.stderr)
 
 
 def _pull_only(binding: Binding, consumer: str) -> bool:
@@ -2579,6 +2627,7 @@ def converge(
     unmerged is settled once its CI completes, within that many seconds
     (``_await_settle``).
     """
+    began = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     waiting: list[tuple[list[int], int]] = []
     armed_here = bindings.consumer.lower() not in model.HELD_REPOSITORIES
     verdicts = [
@@ -2943,7 +2992,7 @@ def converge(
             _mirror(verdicts, [position, *riders], BLOCKED, str(error))
     if settle_wait > 0 and waiting:
         _await_settle(verdicts, waiting, bindings, token, settle_wait)
-    _close_outdated(bindings.consumer, token, verdicts)
+    _close_outdated(bindings.consumer, token, verdicts, began)
     if bindings.consumer.lower() == model.CORE_REPOSITORY.lower():
         for position, verdict in enumerate(verdicts):
             if verdict.binding.klass != model.CORE_SELF:

@@ -125,13 +125,19 @@ written. This closes the race where a proposal merges while a run is planning
 that has not moved is not evaluated twice; one that cannot be read changes
 nothing, since the push needs the same remote and fails closed.
 
-An open proposal whose binding has another target by now is closed, with a
-comment that names the target (`converge._close_outdated`). This happens only once
-the target is on `main` or has its own proposal, and only while every commit on
-the old one is the engine's or a merge. Its branch is kept. Nobody merges such a
-proposal any more. Once `main` has the newer pin, it conflicts with every branch
-made from `main`, and that blocks publishing wherever open pull requests are
-checked for overlap.
+An open proposal that nobody can merge any more is closed, with a comment that
+says why (`converge._close_outdated`):
+
+- its binding has another target by now, and that target is on `main` or has its
+  own proposal. One that was opened after the run began stays: another run made
+  it, from a newer reading;
+- it conflicts with `main`. The next run proposes what is still missing there.
+
+Left open, it would conflict with the branches made from `main`, and
+Cursor-Governance's publish check refuses each of those that changes the same file
+(#2286 there, after the newer proposal #2295 was merged). A proposal with a commit
+that is neither the engine's nor a merge is never closed. The branch is always
+kept.
 
 Each proposal branches from the commit the run checked out, in a tree holding
 only that commit: one binding's commit or a failed refresh's leftovers never
@@ -355,15 +361,17 @@ follows. The `core-self` binding (Core only, AGENTS.md section 84) moves them:
   leg's verdicts (`converge --report`), merged into one
   `l9.binding-convergence/v1` artifact.
   - **Contents:** per-binding state, target and drift age; outcome counts;
-    coverage; manual Core pin advances since 2026-12-22.
+    coverage; repositories the census could not read; manual Core pin advances
+    since 2026-12-22.
   - **Gate:** the report job fails only on an unexplained Core reference. It
     runs after convergence and never blocks a move.
 - **`v2`:** once Core's `core-self` binding is converged or merged, Core's leg
   moves `refs/tags/v2` to the qualified revision (Git refs API, `force: false`).
   - **Forward only:** the current tag must be an ancestor of the qualified
     revision.
-  - **Breakage guard:** never while an `@v2` reference in that run's census
-    would lose its surface, or while the census could not read a repository.
+  - **Breakage guard:** never while the census could not read a repository, or
+    while an `@v2` reference in it would lose its surface. A reference in an
+    archived repository does not count: nothing runs there.
   - **No census:** the tag does not move.
 - **Engine callers are pull-only.** A direct commit carries `[skip ci]`, which
   would suppress the scheduler's own rerun on its new engine pin.
