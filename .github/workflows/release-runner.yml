@@ -269,8 +269,10 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           COMMIT: ${{ steps.target.outputs.commit }}
           L9_RELEASE_ENGINE_REVISION: ${{ inputs.core-ref }}
-        # The engine reads the remote tags (git ls-remote): the header reaches
-        # git through GIT_CONFIG_* in this process only.
+        # The engine reads the remote tags: the header reaches git through
+        # GIT_CONFIG_* in this process only. The plan names the commit every
+        # later step uses: this head, or the commit already tagged when an
+        # earlier publish stopped before its Release was complete.
         run: |
           set -euo pipefail
           basic="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
@@ -293,7 +295,7 @@ jobs:
         env:
           L9_RELEASE_RECEIPT_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ matrix.repository }}
-          COMMIT: ${{ steps.target.outputs.commit }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
         # The record goes to the file the build reads and is printed to this
         # log, so a release run shows whether and why receipt reuse engaged.
         run: |
@@ -307,7 +309,7 @@ jobs:
         working-directory: core
         env:
           REPOSITORY: ${{ matrix.repository }}
-          COMMIT: ${{ steps.target.outputs.commit }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
         run: >-
           python3 -m tools.l9_release --workspace ../target --repository "${REPOSITORY}"
           --commit "${COMMIT}" build --out "${RUNNER_TEMP}/l9-release-dist"
@@ -333,7 +335,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.publish_app.outputs.token }}
           REPOSITORY: ${{ matrix.repository }}
-          COMMIT: ${{ steps.target.outputs.commit }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
           L9_RELEASE_ENGINE_REVISION: ${{ inputs.core-ref }}
         # Tag reads and pushes authenticate to the target origin with the
         # fresh token, through GIT_CONFIG_* in this process only.

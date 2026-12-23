@@ -72,6 +72,19 @@ def release_identity(version: str) -> ReleaseIdentity:
     )
 
 
+def exact_tag_message(repository: str, version: str, date: str, commit: str) -> str:
+    """The message the engine writes into a release's exact tag.
+
+    It names the repository, version, CHANGELOG date and commit, so ``plan``
+    can tell a tag this engine wrote from one made any other way.
+    """
+
+    return (
+        f"{repository} {release_identity(version).exact_tag}\n\n"
+        f"Release {version} ({date}) at {commit}."
+    )
+
+
 def read_version(authority: str, text: str) -> str:
     """Read the version from the bytes of the declared version authority."""
 
