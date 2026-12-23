@@ -17,7 +17,7 @@
     },
     {
       "path": "tools/l9_repo/tool_ownership.py",
-      "sha256": "sha256:6037aa1c45dcaa8af428f5e0486e02910b37ea73569e7a0892711db26147580b"
+      "sha256": "sha256:b62240ae4a6e6ea80ac4fab7f193e1e1468dabcab07a7ccfe526280a6746444c"
     }
   ],
   "profiles": [
@@ -247,6 +247,11 @@
           "workflow": "org-ci.yml",
           "job": "analyze",
           "step": "Run repository verification contract"
+        },
+        {
+          "workflow": "org-python-lint.yml",
+          "job": "python-lint",
+          "step": "Lint the changed Python"
         }
       ],
       "action_runs": []

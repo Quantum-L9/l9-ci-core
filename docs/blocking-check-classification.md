@@ -156,6 +156,17 @@ Blocking. Always reports. The workflow files the event changes
 | Install actionlint (toolchain-locked) | PLUMBING | |
 | Run actionlint (blocking) | BLOCKING_CORRECTNESS | A finding in a changed file fails, annotated at file, line and column; with no base (dispatch, canary) findings are warnings; an actionlint failure is never a pass |
 
+## Python lint (`org-python-lint.yml` job `python-lint`, the `Python lint (central Core)` check)
+
+Founder decision 2026-12-22 ([python-lint-check.md](python-lint-check.md)):
+blocking wherever the organization ruleset requires it, which is nowhere yet.
+Always reports. The Python the event changes.
+
+| Step | Class | Why |
+|---|---|---|
+| Check out the event revision | PLUMBING | Fixes the evaluated revision |
+| Lint the changed Python | BLOCKING_CORRECTNESS | `ruff check` and `ruff format --check` under the repository's own pin and configuration, else Core's; findings are annotated and fail; no Python in the change is a pass that says so; a change it cannot judge fails |
+
 ## bandit (nightly only)
 
 Advisory, not a pull-request check: `nightly-sink.yml` runs bandit 1.8.6 on the

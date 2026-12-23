@@ -140,7 +140,11 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
     },
     "ruff": {
         "configs": ("ruff.toml",),
-        "runs": (CONTRACT_RUN,),
+        # The second runs the repository's own pin when it has one (AGENTS.md §90).
+        "runs": (
+            CONTRACT_RUN,
+            ("org-python-lint.yml", "python-lint", "Lint the changed Python"),
+        ),
         "formats": ("python",),
         "lints": ("python",),
     },

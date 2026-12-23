@@ -92,14 +92,16 @@ class Tree:
         return git("show", f"{self.revision}:{path}") if path in self._known else ""
 
     def ruff_table(self, path: str) -> Any:
-        """``[tool.ruff]`` of a pyproject.toml; None when it has none."""
+        """``[tool.ruff]`` of a pyproject.toml; None when it has none, and the
+        text when it is not TOML: Ruff refuses it, or never reads it when the
+        repository excludes its directory, so Ruff decides."""
         text = self.text(path)
         if "ruff" not in text:
             return None
         try:
             return tomllib.loads(text).get("tool", {}).get("ruff")
-        except tomllib.TOMLDecodeError as error:
-            raise Undecidable(f"{path} is not valid TOML: {error}") from error
+        except tomllib.TOMLDecodeError:
+            return text
 
     def config_roots(self) -> set[PurePosixPath]:
         """Every directory that configures Ruff for the files under it."""
@@ -213,25 +215,32 @@ def run(command: Sequence[str | Path]) -> tuple[int, str]:
 
 def judge(
     ruff: Path, version: str, config: Sequence[str], files: Sequence[str]
-) -> tuple[int, int]:
-    """(lint findings, unformatted files) of ``files`` under one configuration.
+) -> tuple[int, int, int]:
+    """(files judged, lint findings, unformatted files) under one configuration.
 
     Ruff names the files it covers itself, so the repository's own include and
     exclude decide, as they do for a plain ``ruff check .``.
     """
+    # Ruff separates names by a newline and replaces what is not UTF-8, so such
+    # a name cannot be found in its answer and would pass unjudged.
+    for file in files:
+        if re.search(r"[\r\n\udc80-\udcff]", file):
+            raise Undecidable(f"the file name {file!r} cannot be matched; rename it")
+    root = Path.cwd().resolve()
     listing: list[str | Path] = [
         ruff,
         "check",
         "--no-cache",
         *config,
+        # Never in scope, so its configurations are not read either.
+        *("--extend-exclude", str(root / "docs")),
         "--show-files",
         ".",
     ]
     code, output = run(listing)
     if code != 0:
         raise Undecidable(f"ruff check --show-files exited {code}")
-    root = Path.cwd().resolve()
-    covered = {str(Path(line).resolve()) for line in output.splitlines()}
+    covered = {str(Path(line).resolve()) for line in output.split("\n")}
     selected = [f for f in files if str((root / f).resolve()) in covered]
     # Ruff 0.16 dropped "Would reformat: <file>" and can annotate instead.
     annotates = tuple(map(int, version.split("."))) >= (0, 16, 0)
@@ -244,13 +253,13 @@ def judge(
         options = ["--no-fix", "--no-fix-only", "--output-format=github"]
         code, output = run([ruff, "check", *options, *batch])
         print(output, end="")
-        found = sum(line.startswith("::") for line in output.splitlines())
+        found = sum(line.startswith("::") for line in output.split("\n"))
         lint += found
         if code not in (0, 1) or (code == 1) != bool(found):
             raise Undecidable(f"ruff check exited {code} with {found} finding(s)")
         code, output = run([ruff, "format", "--check", *format_options, *batch])
         named = set()
-        for line in output.splitlines():
+        for line in output.split("\n"):
             if line.startswith(OLD_FORMAT):
                 name = escape(line.removeprefix(OLD_FORMAT), name=True)
                 line = f"::error title=Ruff format,file={name}::not formatted"
@@ -264,7 +273,7 @@ def judge(
             raise Undecidable(
                 f"ruff format --check exited {code} with {len(named)} file(s)"
             )
-    return lint, unformatted
+    return len(selected), lint, unformatted
 
 
 def check() -> tuple[bool, str]:
@@ -293,16 +302,21 @@ def check() -> tuple[bool, str]:
     roots = head.config_roots()
     own = [f for f in files if roots.intersection(PurePosixPath(f).parents)]
     rest = sorted(set(files).difference(own))
-    lint = unformatted = 0
+    judged = lint = unformatted = 0
     for config, group in (([], own), (["--config", str(PRESET)], rest)):
         if group:
             found = judge(ruff, version, config, group)
-            lint, unformatted = lint + found[0], unformatted + found[1]
+            judged, lint = judged + found[0], lint + found[1]
+            unformatted += found[2]
     counts = f"{lint} lint finding(s), {unformatted} unformatted file(s)"
     policy = "Core's preset" if not own else "the repository's configuration"
     if own and rest:
         policy += " and Core's preset"
-    verdict = f"{len(files)} file(s) of {where}: {counts} (Ruff {version}, {policy})"
+    verdict = f"{judged} file(s) of {where}: {counts} (Ruff {version}, {policy})"
+    if judged < len(files):
+        verdict += (
+            f"; {len(files) - judged} not judged: the configuration excludes them"
+        )
     return not (lint or unformatted), verdict
 
 

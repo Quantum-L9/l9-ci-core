@@ -172,6 +172,31 @@ class LintTests(unittest.TestCase):
             {"ruff.toml": "exclude = ['gen']\n" + CONFIG, "gen/a.py": LINT},
         )
         self.assertEqual(code, 0, output)
+        self.assertIn("pass: 0 file(s) of the whole tree", output)
+        self.assertIn("1 not judged: the configuration excludes them", output)
+
+    def test_an_unusual_name_never_passes_unjudged(self) -> None:
+        """Ruff's list was split at every Unicode line break, so these files
+        matched nothing in it, dropped out and were counted as passed."""
+        for name in ("a\u2028b.py", "a\x0cb.py", "a\nb.py", "a\rb.py", "a\udcffb.py"):
+            with self.subTest(name=name):
+                code, output = self.change({"ok.py": GOOD}, {name: LINT})
+                self.assertEqual(code, 1, output)
+                self.commit({name: None})
+
+    def test_a_broken_pyproject_ruff_never_reads_does_not_fail(self) -> None:
+        broken = {"docs/t/pyproject.toml": "[tool.ruff\n", "docs/t/x.py": LINT}
+        broken["fixtures/bad/pyproject.toml"] = "[tool.ruff\n"
+        for config in ({}, {"ruff.toml": f"exclude = ['fixtures']\n{CONFIG}"}):
+            with self.subTest(config=config):
+                self.commit(broken | config)
+                code, output = self.change({"a.py": GOOD}, {"a.py": "y = 2\n"})
+                self.assertEqual(code, 0, output)
+                self.assertIn("pass: 1 file(s) of the changed files", output)
+
+    def test_only_the_root_docs_is_out_of_scope(self) -> None:
+        code, output = self.change({"ruff.toml": CONFIG}, {"src/docs/a.py": LINT})
+        self.assertEqual(code, 1, output)
 
     def test_a_configured_fix_cannot_repair_its_way_to_a_pass(self) -> None:
         for setting in ("fix", "fix-only"):
@@ -233,6 +258,12 @@ class LintTests(unittest.TestCase):
                 with mock.patch.object(lint, "run", silent):
                     with self.assertRaises(lint.Undecidable):
                         lint.judge(RUFF, LOCKED, [], ["a.py"])
+
+    def test_the_ownership_record_names_the_step(self) -> None:
+        """AGENTS.md section 90: the check is recorded where Ruff's runs are."""
+        manifest = json.loads((LOCK.parent / "tool-ownership.json").read_text())
+        (ruff,) = [tool for tool in manifest["tools"] if tool["name"] == "ruff"]
+        self.assertIn("org-python-lint.yml", [run["workflow"] for run in ruff["runs"]])
 
 
 class PinTests(unittest.TestCase):

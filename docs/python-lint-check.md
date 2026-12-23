@@ -32,8 +32,10 @@ It needs no `.l9/repo-workflow.json`. JS, TS and JSON stay with Biome.
 
 A finding is annotated at its file and line and fails the check. So does
 anything that keeps it from judging: a base that is not a commit or cannot be
-fetched, a configuration that does not parse, a Ruff that does not install, or an
-exit code that contradicts Ruff's output. No repository code runs: files are read
+fetched, a configuration Ruff reads and cannot parse, a file name Ruff's output
+cannot carry, a Ruff that does not install, or an exit code that contradicts
+Ruff's output. The verdict counts the files Ruff judged and names how many the
+configuration excludes. No repository code runs: files are read
 as text, and Ruff is a static binary.
 
 Ruff comes from PyPI, accepted only at a sha256 recorded in
@@ -80,6 +82,19 @@ SplitWisely.ai.
 A Dependabot bump of Ruff is judged on the whole tree, so it fails when the new
 version finds something. That is the decision's intent: the bump carries its fixes.
 
+## Before activation: how a later change to this check is tried
+
+Open, for the founder. The workflow and its action run from Core `main`, so once
+the ruleset lists them a Core merge that edits `python_lint.py`,
+`ruff-hashes.json`, the preset or the lock's `ruff` changes the verdict everywhere
+at once, and the promotion canary watches none of them (it renders `org-ci.yml`
+only). Do one of these before activation:
+
+1. **Teach the canary this check** (recommended): run the changed script and the
+   base's on the canary repositories' latest changes, and fail when only the
+   changed one fails. Its own pull request.
+2. Record in `AGENTS.md` that the check goes live at merge without a canary.
+
 ## Activation (founder)
 
 Organization → Settings → Rules → Rulesets → a ruleset that targets the default
@@ -108,7 +123,8 @@ entry: the workflow rule both runs the check and requires it. Not proven until a
 ruleset runs it in another repository: that `$/` (AGENTS.md §58) resolves to Core
 there, as GitHub documents. A first rule that targets one repository proves it.
 
-Until activation it runs on Core's own pull requests only. A repository's own
+Until activation it runs on Core's own pull requests only, beside the Ruff in
+`make check` (AGENTS.md §90). A repository's own
 lint steps stay as they are.
 
 Tests: `tests/actions/test_run_python_lint.py`.
