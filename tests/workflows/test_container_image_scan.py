@@ -7,6 +7,7 @@ the scanned one. These tests pin those properties and the threshold logic.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -365,8 +366,17 @@ class ThresholdTests(unittest.TestCase):
                     "--db-built",
                     "2026-12-16T06:19:50+00:00",
                 ]
-                with mock.patch.dict(os.environ, env):
+                with (
+                    mock.patch.dict(os.environ, env),
+                    contextlib.redirect_stderr(io.StringIO()) as log,
+                ):
                     self.assertEqual(code, scan.main(argv))
+                # An earlier run may have published and deployed this image, so the
+                # message speaks for this run only.
+                self.assertEqual(
+                    bool(code),
+                    "this run publishes and deploys nothing" in log.getvalue(),
+                )
                 text = summary.read_text(encoding="utf-8")
                 self.assertIn("| Critical | 1 |", text)
                 self.assertIn(

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -65,6 +66,7 @@ class ContainerReleaseTests(unittest.TestCase):
         *,
         gate_status: str = "pass",
         deployment_profile: str = ".l9/deployment.yaml",
+        run_attempt: int = 1,
     ) -> dict[str, str]:
         analysis_root = self._fixture(workspace, gate_status=gate_status)
         return module.build_release_documents(
@@ -81,6 +83,7 @@ class ContainerReleaseTests(unittest.TestCase):
             commit_sha=COMMIT,
             ref="refs/heads/main",
             run_id=42,
+            run_attempt=run_attempt,
             workflow_ref="Quantum-L9/l9-cognitive-runtime/.github/workflows/release.yml@refs/heads/main",
             actor="release-bot",
             now=datetime(2026, 8, 21, 13, 0, tzinfo=UTC),
@@ -95,7 +98,7 @@ class ContainerReleaseTests(unittest.TestCase):
             request = json.loads(
                 (workspace / ".l9/release/deployment-request.json").read_text()
             )
-            self.assertEqual("l9-release-evidence-42", result["artifact_name"])
+            self.assertEqual("l9-release-evidence-42-1", result["artifact_name"])
             self.assertEqual("PASS", gate["status"])
             self.assertEqual(result["artifact_name"], gate["workflow"]["artifact_name"])
             self.assertEqual(
@@ -104,6 +107,47 @@ class ContainerReleaseTests(unittest.TestCase):
             self.assertEqual(
                 "l9-semgrep-release-42-1",
                 gate["workflow"]["analysis_artifact_name"],
+            )
+
+    def test_each_attempt_of_a_run_names_its_own_evidence(self) -> None:
+        # Attempts share a run id and keep their artifacts. l9-deploy downloads by
+        # name, so one shared name could give it the evidence of another attempt.
+        with tempfile.TemporaryDirectory() as directory:
+            again = self._build(Path(directory), run_attempt=2)
+        self.assertEqual("l9-release-evidence-42-2", again["artifact_name"])
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "run_attempt must be positive"):
+                self._build(Path(directory), run_attempt=0)
+
+    def test_the_runner_supplies_the_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            self._fixture(workspace)
+            output = workspace / "output"
+            env = {
+                "GITHUB_WORKSPACE": directory,
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_REPOSITORY": "Quantum-L9/l9-cognitive-runtime",
+                "GITHUB_SHA": COMMIT,
+                "GITHUB_REF": "refs/tags/v1.2.3",
+                "GITHUB_RUN_ID": "42",
+                "GITHUB_RUN_ATTEMPT": "3",
+                "GITHUB_WORKFLOW_REF": "o/r/.github/workflows/w.yml@refs/tags/v1.2.3",
+                "GITHUB_ACTOR": "release-bot",
+                "L9_ANALYSIS_ROOT": "analysis",
+                "L9_ANALYSIS_ARTIFACT": "l9-semgrep-release-42-1",
+                "L9_MATRIX_ID": "release-semgrep",
+                "L9_DEPLOYMENT_PROFILE": ".l9/deployment.yaml",
+                "L9_IMAGE_REPOSITORY": IMAGE_REPOSITORY,
+                "L9_IMAGE_DIGEST": IMAGE_DIGEST,
+                "L9_IMAGE_REF": IMAGE_REF,
+                "L9_ENVIRONMENT": "production",
+            }
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(0, module.main())
+            self.assertIn(
+                "artifact-name=l9-release-evidence-42-3\n",
+                output.read_text(encoding="utf-8"),
             )
 
     def test_request_matches_l9_deploy_v2_contract(self) -> None:
@@ -227,14 +271,20 @@ SKIPPED_WHEN_BUILD_ONLY = "inputs.build-only != 'true'"
 # Every step that reads release inputs or writes outside the runner: the
 # analysis download, the attestation, release evidence and its upload, and the
 # l9-deploy dispatch. build-only must reach none of them.
-PUBLISHING_STEPS = (
-    "Download SDK-gated analysis artifact",
-    "Attest build provenance",
-    "Bind SDK gate evidence to immutable image",
-    "Upload immutable release evidence",
-    "Dispatch bounded deployment request",
-)
-# The publishing build command exactly as it was before build-only existed.
+# Each publishing step with its whole condition: a looser one could skip the
+# deployment of a kept image, or let build-only request one.
+PUBLISHING_STEPS = {
+    "Download SDK-gated analysis artifact": SKIPPED_WHEN_BUILD_ONLY,
+    "Attest build provenance": (
+        f"{SKIPPED_WHEN_BUILD_ONLY} && steps.published.outputs.image-digest == ''"
+    ),
+    "Bind SDK gate evidence to immutable image": SKIPPED_WHEN_BUILD_ONLY,
+    "Upload immutable release evidence": SKIPPED_WHEN_BUILD_ONLY,
+    "Dispatch bounded deployment request": SKIPPED_WHEN_BUILD_ONLY,
+}
+RELEASE_TAG = f"ghcr.io/quantum-l9/l9-state:{COMMIT}-0123456789ab"
+# The publishing build command: as it was before build-only existed, plus the
+# release's own tag.
 RELEASE_BUILD = [
     "buildx",
     "build",
@@ -252,6 +302,8 @@ RELEASE_BUILD = [
     ".l9/release/build-metadata.json",
     "--tag",
     f"ghcr.io/quantum-l9/l9-state:{COMMIT}",
+    "--tag",
+    RELEASE_TAG,
     "--push",
     ".",
 ]
@@ -300,6 +352,8 @@ def _run_build(
         "SOURCE_REVISION_ARG": "",
         "L9_BUILD_ONLY": build_only,
         "L9_PUBLISHED_DIGEST": published,
+        # The lookup is skipped in build-only, so nothing names a tag there.
+        "L9_RELEASE_TAG": "" if build_only == "true" else RELEASE_TAG,
     }
     subprocess.run(
         ["bash", "-c", build["run"]], cwd=workspace, env=env, check=True, timeout=30
@@ -321,10 +375,9 @@ class BuildOnlyTests(unittest.TestCase):
         self.assertEqual("", inputs["smoke-module"]["default"])
 
     def test_build_only_never_reaches_a_push_tag_attestation_or_dispatch(self) -> None:
-        for name in PUBLISHING_STEPS:
+        for name, condition in PUBLISHING_STEPS.items():
             with self.subTest(step=name):
-                condition = _step(name)["if"].split(" && ")
-                self.assertEqual(SKIPPED_WHEN_BUILD_ONLY, condition[0])
+                self.assertEqual(condition, _step(name)["if"])
         with tempfile.TemporaryDirectory() as directory:
             argv, output, summary = _run_build(Path(directory), build_only="true")
         self.assertIn("--load", argv)
@@ -378,11 +431,54 @@ RELEASE_WORKFLOW = (
 )
 
 
+def _own_tag(
+    workflow_ref: str = RELEASE_WORKFLOW,
+    context: str = ".",
+    dockerfile: str = "Dockerfile",
+    build_arg: str = "",
+) -> str:
+    inputs = "".join(
+        f"{value}\n" for value in (workflow_ref, context, dockerfile, build_arg)
+    )
+    release = hashlib.sha256(inputs.encode()).hexdigest()[:12]
+    return f"{REPOSITORY}:{COMMIT}-{release}"
+
+
+# How the real tools word their answers (Buildx 0.39.1, gh 2.106.1; asked about
+# ghcr.io/quantum-l9/cursor-governance on 2026-12-23).
+NO_IMAGE = (
+    "ERROR: ghcr.io/quantum-l9/l9-state:nope: not found",
+    # A product's name says nothing about the registry.
+    "ERROR: ghcr.io/quantum-l9/geofence-connection-timeout:nope: not found",
+    "ERROR: failed to authorize: failed to fetch anonymous token: unexpected status"
+    " from GET request to https://ghcr.io/token?scope=x: 403 Forbidden",
+)
+NO_ATTESTATION = (
+    "Error: HTTP 404: Not Found (https://api.github.com/repos/o/r/attestations/x)",
+    'Error: verifying with issuer "sigstore.dev"',
+    "Error: expected SourceRepositoryDigest to be aaaa, got bbbb",
+)
+NO_ANSWER = (
+    "ERROR: unexpected status from HEAD request to https://ghcr.io/v2/x/manifests/y:"
+    " 503 Service Unavailable",
+    "ERROR: unexpected status from HEAD request to https://ghcr.io/v2/x/manifests/y:"
+    " 429 Too Many Requests",
+    'ERROR: failed to do request: Head "https://ghcr.io/v2/x/manifests/y": dial tcp:'
+    " lookup ghcr.io: no such host",
+    'ERROR: failed to do request: Head "https://ghcr.io/v2/x/manifests/y":'
+    " remote error: tls: internal error",
+    "ERROR: failed to authorize: failed to fetch oauth token: Post"
+    ' "https://ghcr.io/token": net/http: TLS handshake timeout',
+)
+
+
 class KeptImageTests(unittest.TestCase):
     """One version is one image: a repeated release ships the one it published."""
 
-    def _find(self, *, docker: str, gh: str) -> tuple[int, str, list[str]]:
-        """Run the lookup step with stand-ins; return exit code, outputs, calls."""
+    def _find(
+        self, *, docker: str, gh: str = "exit 0", **changed: str
+    ) -> tuple[int, str, list[str], str]:
+        """Run the lookup with stand-ins; return exit code, outputs, calls, log."""
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             bin_dir = workspace / "bin"
@@ -410,24 +506,37 @@ class KeptImageTests(unittest.TestCase):
                     "GITHUB_REPOSITORY": "Quantum-L9/l9-state",
                     "GITHUB_WORKFLOW_REF": RELEASE_WORKFLOW,
                     "IMAGE_REPOSITORY": REPOSITORY,
+                    "L9_BUILD_CONTEXT": ".",
+                    "DOCKERFILE": "Dockerfile",
+                    "SOURCE_REVISION_ARG": "",
+                    **changed,
                 },
                 check=False,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
                 timeout=30,
             )
             return (
                 result.returncode,
                 output.read_text(encoding="utf-8"),
                 calls.read_text(encoding="utf-8").splitlines(),
+                result.stdout,
             )
 
+    def _refuse(self, words: str) -> str:
+        return f"printf '%s\\n' '{words}' >&2; exit 1"
+
     def test_the_image_this_release_attested_is_kept(self) -> None:
-        code, output, calls = self._find(docker=f"echo {IMAGE_DIGEST}", gh="exit 0")
-        self.assertEqual((0, f"image-digest={IMAGE_DIGEST}\n"), (code, output))
+        code, output, calls, _ = self._find(docker=f"echo {IMAGE_DIGEST}")
+        self.assertEqual(
+            (0, f"release-tag={_own_tag()}\nimage-digest={IMAGE_DIGEST}\n"),
+            (code, output),
+        )
         self.assertEqual(
             [
                 "docker buildx imagetools inspect --format {{.Manifest.Digest}} "
-                f"{REPOSITORY}:{COMMIT}",
+                f"{_own_tag()}",
                 f"gh attestation verify oci://{REPOSITORY}@{IMAGE_DIGEST} "
                 f"--repo Quantum-L9/l9-state --source-digest {COMMIT} "
                 f"--cert-identity https://github.com/{RELEASE_WORKFLOW}",
@@ -435,34 +544,86 @@ class KeptImageTests(unittest.TestCase):
             calls,
         )
 
-    def test_a_first_release_builds_its_image(self) -> None:
-        code, output, calls = self._find(docker="exit 1", gh="exit 0")
-        self.assertEqual((0, ""), (code, output))
-        self.assertEqual(
-            ["docker", "sleep", "docker", "sleep", "docker"],
-            [call.split()[0] for call in calls],
-        )
+    def test_only_the_same_release_with_the_same_inputs_finds_its_image(self) -> None:
+        # Another ref of this commit has its own image, and so has another program
+        # built from it: neither may stand in for this release's.
+        main = RELEASE_WORKFLOW.replace("refs/tags/v1.2.3", "refs/heads/main")
+        cases = {
+            "another ref": ({"GITHUB_WORKFLOW_REF": main}, _own_tag(main)),
+            "another context": ({"L9_BUILD_CONTEXT": "api"}, _own_tag(context="api")),
+            "another Dockerfile": (
+                {"DOCKERFILE": "Dockerfile.worker"},
+                _own_tag(dockerfile="Dockerfile.worker"),
+            ),
+            "another build argument": (
+                {"SOURCE_REVISION_ARG": "GIT_SHA"},
+                _own_tag(build_arg="GIT_SHA"),
+            ),
+        }
+        self.assertEqual(4, len({tag for _, tag in cases.values()} - {_own_tag()}))
+        for name, (changed, tag) in cases.items():
+            with self.subTest(name):
+                _, output, calls, _ = self._find(
+                    docker=self._refuse(NO_IMAGE[0]), **changed
+                )
+                self.assertEqual(f"release-tag={tag}\n", output)
+                self.assertTrue(calls[0].endswith(f" {tag}"), calls[0])
 
-    def test_a_lost_answer_is_asked_again_before_a_second_image_is_built(self) -> None:
-        # A release is mostly repeated because something just failed.
-        third = '[ "$(grep -c "^{} " "$L9_TEST_CALLS")" -ge 3 ] || exit 1'
-        code, output, calls = self._find(
-            docker=f"{third.format('docker')}; echo {IMAGE_DIGEST}",
-            gh=third.format("gh"),
-        )
-        self.assertEqual((0, f"image-digest={IMAGE_DIGEST}\n"), (code, output))
-        self.assertEqual(3, sum(call.startswith("gh ") for call in calls))
+    def test_a_first_release_builds_its_image_at_once(self) -> None:
+        for words in (*NO_IMAGE, "ERROR: words nobody has seen before"):
+            with self.subTest(words):
+                code, output, calls, _ = self._find(docker=self._refuse(words))
+                self.assertEqual((0, f"release-tag={_own_tag()}\n"), (code, output))
+                self.assertEqual(["docker"], [call.split()[0] for call in calls])
 
     def test_an_image_this_release_did_not_attest_is_not_kept(self) -> None:
         # A run that stopped between its push and its attestation, or an image
-        # some other workflow or commit put under this tag.
-        code, output, calls = self._find(docker=f"echo {IMAGE_DIGEST}", gh="exit 1")
-        self.assertEqual((0, ""), (code, output))
-        self.assertEqual(3, sum(call.startswith("gh ") for call in calls))
+        # somebody else put under this tag.
+        for words in NO_ATTESTATION:
+            with self.subTest(words):
+                code, output, calls, _ = self._find(
+                    docker=f"echo {IMAGE_DIGEST}", gh=self._refuse(words)
+                )
+                self.assertEqual((0, f"release-tag={_own_tag()}\n"), (code, output))
+                self.assertEqual(["docker", "gh"], [c.split()[0] for c in calls])
+
+    def test_a_lost_answer_is_asked_again(self) -> None:
+        # A release is mostly repeated because something just failed.
+        lost = self._refuse(NO_ANSWER[0])
+        third = '[ "$(grep -c "^{} " "$L9_TEST_CALLS")" -ge 3 ] || {{ {}; }}'
+        code, output, calls, _ = self._find(
+            docker=f"{third.format('docker', lost)}; echo {IMAGE_DIGEST}",
+            gh=third.format("gh", lost),
+        )
+        self.assertEqual(0, code)
+        self.assertIn(f"image-digest={IMAGE_DIGEST}\n", output)
+        self.assertEqual(
+            ["docker", "sleep", "docker", "sleep", "docker"]
+            + ["gh", "sleep", "gh", "sleep", "gh"],
+            [call.split()[0] for call in calls],
+        )
+
+    def test_without_an_answer_the_release_stops_instead_of_building(self) -> None:
+        # "Not published" would put a second image under this version, and "not
+        # attested" would move the release's tag away from the image it shipped.
+        for words in NO_ANSWER:
+            with self.subTest(registry=words):
+                code, output, calls, log = self._find(docker=self._refuse(words))
+                self.assertEqual((1, f"release-tag={_own_tag()}\n"), (code, output))
+                self.assertEqual(3, sum(c.startswith("docker ") for c in calls))
+                self.assertRegex(log, "(?m)^::error::.*run the release again")
+        for words in (*NO_ANSWER, "Error: words nobody has seen before"):
+            with self.subTest(attestation=words):
+                code, output, calls, log = self._find(
+                    docker=f"echo {IMAGE_DIGEST}", gh=self._refuse(words)
+                )
+                self.assertEqual((1, f"release-tag={_own_tag()}\n"), (code, output))
+                self.assertEqual(3, sum(c.startswith("gh ") for c in calls))
+                self.assertRegex(log, "(?m)^::error::.*run the release again")
 
     def test_an_unreadable_digest_stops_the_release(self) -> None:
-        code, output, _ = self._find(docker="echo latest", gh="exit 0")
-        self.assertEqual((1, ""), (code, output))
+        code, output, _, _ = self._find(docker="echo latest")
+        self.assertEqual((1, f"release-tag={_own_tag()}\n"), (code, output))
 
     def test_a_kept_image_ships_without_a_build_or_a_new_attestation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -474,10 +635,52 @@ class KeptImageTests(unittest.TestCase):
             f"image-digest={IMAGE_DIGEST}\nimage-ref={REPOSITORY}@{IMAGE_DIGEST}\n",
             output,
         )
+        for name in ("image-digest", "image-ref"):
+            self.assertEqual(
+                f"${{{{ steps.build.outputs.{name} }}}}",
+                _action()["outputs"][name]["value"],
+            )
+
+    def test_the_lookup_asks_as_this_release_about_its_own_image(self) -> None:
+        # Without the token every question goes unanswered, and an input left out
+        # would let one program stand in for another.
         self.assertEqual(
-            f"{SKIPPED_WHEN_BUILD_ONLY} && steps.published.outputs.image-digest == ''",
-            _step("Attest build provenance")["if"],
+            {
+                "GH_TOKEN": "${{ inputs.github-token }}",
+                "IMAGE_REPOSITORY": "${{ inputs.image-repository }}",
+                "L9_BUILD_CONTEXT": "${{ inputs.docker-context }}",
+                "DOCKERFILE": "${{ inputs.dockerfile }}",
+                "SOURCE_REVISION_ARG": "${{ inputs.source-revision-build-arg-name }}",
+            },
+            _step("published")["env"],
         )
+        self.assertEqual(
+            "${{ steps.published.outputs.release-tag }}",
+            _step("build")["env"]["L9_RELEASE_TAG"],
+        )
+
+    def test_a_kept_image_is_pulled_by_digest_and_scanned(self) -> None:
+        script = _step("scan-build")["run"]
+        self.assertIn(
+            "docker pull --platform linux/amd64"
+            ' "${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}"\n',
+            script,
+        )
+        self.assertIn(
+            'docker tag "${IMAGE_REPOSITORY}@${L9_PUBLISHED_DIGEST}"'
+            ' "${IMAGE_REPOSITORY}:${GITHUB_SHA}-scan"\n',
+            script,
+        )
+        for name in (
+            "scan-build",
+            "scan-db",
+            "scan",
+            "Enforce vulnerability threshold",
+            "build",
+            "Verify the shipped image is the scanned image",
+        ):
+            with self.subTest(step=name):
+                self.assertNotIn("if", _step(name))
 
     def test_the_lookup_runs_only_when_publishing_and_before_any_build(self) -> None:
         names = [s.get("id") or s.get("name") for s in _action()["runs"]["steps"]]

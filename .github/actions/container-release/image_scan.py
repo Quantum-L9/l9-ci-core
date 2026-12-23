@@ -457,7 +457,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         return 0
     print(
         f"::error::{len(verdict['blocking'])} fixable Critical "
-        "vulnerabilities in the built image; nothing was published",
+        "vulnerabilities in the image; this run publishes and deploys nothing",
         file=sys.stderr,
     )
     return 1

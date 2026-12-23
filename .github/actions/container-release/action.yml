@@ -70,9 +70,9 @@ inputs:
     description: >-
       Threshold for the vulnerability scan of the built image, which always
       runs before any push or attestation. "critical" (the default) fails the
-      release on any Critical finding that has a fix available, before
-      anything is published; "none" opts out and reports only. Any other
-      value fails.
+      release on any Critical finding that has a fix available, before this
+      run publishes or deploys anything; "none" opts out and reports only.
+      Any other value fails.
     required: false
     default: "critical"
   vulnerability-ignore-file:
@@ -150,8 +150,9 @@ runs:
 
     # One version is one image. A build is not reproducible bit for bit, so
     # running a release again used to deploy a different image under the same
-    # version. The image is kept only when this same workflow attested it at this
-    # ref and commit. A run that stopped before its attestation never deployed
+    # version. A release finds its image by a tag of its own, made of the
+    # workflow, the ref, the commit and the build inputs, and keeps it only when
+    # it attested it. A run that stopped before its attestation never deployed
     # its image, so that one is built again.
     - id: published
       name: Find the image this release already published
@@ -160,19 +161,50 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        L9_BUILD_CONTEXT: ${{ inputs.docker-context }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
       run: |
         set -euo pipefail
         [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
-        tag="${IMAGE_REPOSITORY}:${GITHUB_SHA}"
-        # A lost answer must not read as "not published": that would put a second
-        # image under this version. So each question is asked up to three times.
-        ask() { "$@" || { sleep 5 && "$@"; } || { sleep 5 && "$@"; }; }
-        if ! digest=$(ask docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag"); then
+        release=$(printf '%s\n' "$GITHUB_WORKFLOW_REF" "$L9_BUILD_CONTEXT" \
+          "$DOCKERFILE" "$SOURCE_REVISION_ARG" | sha256sum)
+        tag="${IMAGE_REPOSITORY}:${GITHUB_SHA}-${release:0:12}"
+        echo "release-tag=$tag" >> "$GITHUB_OUTPUT"
+        # Taking a lost answer for a "no" would put a second image under this
+        # version. So a question is asked up to three times, and when nobody
+        # answers it the release stops: it can be run again.
+        refusal=$(mktemp)
+        ask() {
+          local is_no="$1" attempt
+          shift
+          for attempt in 1 2 3; do
+            reply=$("$@" 2> "$refusal") && return 0
+            cat "$refusal" >&2
+            "$is_no" && return 1
+            [ "$attempt" = 3 ] || sleep 5
+          done
+          echo "::error::Nobody could say whether this release already published its image. Nothing was built or deployed; run the release again."
+          exit 1
+        }
+        # Everything but a lost answer is a "no" here: a first release must not
+        # hang on the wording. GHCR says "not found" for a missing tag and 403 for
+        # a missing package. An image name cannot contain any of these phrases.
+        no_image() {
+          ! grep -Eq 'failed to do request|unexpected status.*: (408|429|5[0-9]{2})\b|: (dial|read|write) tcp|: proxyconnect|: net/http: |: EOF|context deadline exceeded' "$refusal"
+        }
+        # The image exists, so here only a clear "no" counts: nothing attested it,
+        # or another workflow, ref or commit did.
+        no_attestation() {
+          grep -Eq 'HTTP 404|verifying with issuer|expected Source' "$refusal"
+        }
+        if ! ask no_image docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag"; then
           echo "$tag is not published: this run builds it"
           exit 0
         fi
+        digest="$reply"
         [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-        if ! ask gh attestation verify "oci://${IMAGE_REPOSITORY}@${digest}" \
+        if ! ask no_attestation gh attestation verify "oci://${IMAGE_REPOSITORY}@${digest}" \
           --repo "$GITHUB_REPOSITORY" \
           --source-digest "$GITHUB_SHA" \
           --cert-identity "https://github.com/${GITHUB_WORKFLOW_REF}"; then
@@ -325,6 +357,7 @@ runs:
         SOURCE_REVISION_ARG: ${{ inputs.source-revision-build-arg-name }}
         L9_BUILD_ONLY: ${{ inputs.build-only }}
         L9_PUBLISHED_DIGEST: ${{ steps.published.outputs.image-digest }}
+        L9_RELEASE_TAG: ${{ steps.published.outputs.release-tag }}
       run: |
         set -euo pipefail
         [[ "$IMAGE_REPOSITORY" == ghcr.io/* ]]
@@ -356,6 +389,7 @@ runs:
             --sbom=true
             --metadata-file .l9/release/build-metadata.json
             --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}"
+            --tag "${L9_RELEASE_TAG:?the lookup names it}"
             --push
           )
         fi
