@@ -145,6 +145,17 @@ core_release:
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release
+      # Command Center is its own service since 2026-12-22 (Cursor-Governance
+      # ADR-0062). Its release workflow pins both surfaces by full SHA (binding
+      # census of l9-repo-template run 51291596645: l9-release.yml:92 and :123)
+      # and its .l9/bindings.yaml declares a `core` core-ref binding. While it was
+      # not listed here, that binding was refused, its pins never moved, and every
+      # binding run ended red.
+      - repository: Quantum-L9/l9-command-center
+        workflow: .github/workflows/l9-release.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
       # CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
       # 2026-12-21: "Admit https://github.com/Quantum-L9/LLM-Router and the 2 l9
       # repos" (the analysis callers below), and admit consumer-facing Core

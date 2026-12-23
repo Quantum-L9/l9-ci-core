@@ -7,19 +7,15 @@ from Core `main` by the GitHub organization ruleset. An exact Core release
 remains an immutable `vMAJOR.MINOR.PATCH` audit anchor.
 
 The tag has one narrowly bounded integration use in addition to
-`install-consumer-ci@v2`: the release workflows named below may reference
-`analyze-semgrep.yml` and `container-release`. No other repository, workflow,
-or Core surface is authorized by this channel.
+`install-consumer-ci@v2`: the workflows listed in `.l9/release-plane.yaml`
+(`core_release.optional_integration_channel.consumers`) may reference exactly
+the Core surfaces their entry permits. No other repository, workflow, or Core
+surface is authorized by this channel. That file is the one list; this page
+does not repeat it.
 
-| Repository | Workflow |
-|---|---|
-| `Quantum-L9/l9-cognitive-runtime` | `.github/workflows/release-staging.yml` |
-| `Quantum-L9/l9-state` | `.github/workflows/l9-release.yml` |
-| `Quantum-L9/l9-graphiti-memory` | `.github/workflows/release-container.yml` |
-| `Quantum-L9/Constellation.Gate` | `.github/workflows/l9-release.yml` |
-
-The last three already bound both surfaces when they were recorded here
-(CICV-M131); recording them changed no pin and no consumer repository.
+Listing a workflow changes no pin and no consumer repository by itself. It lets
+the binding engine move the pins the workflow already carries
+(`docs/CONVERGENCE.md`).
 
 ## Required sequence
 
