@@ -109,6 +109,7 @@ def build_release_documents(
     commit_sha: str,
     ref: str,
     run_id: int,
+    run_attempt: int,
     workflow_ref: str,
     actor: str,
     now: datetime | None = None,
@@ -130,8 +131,8 @@ def build_release_documents(
         raise ValueError("invalid OCI image digest")
     if image_ref != f"{image_repository}@{image_digest}":
         raise ValueError("image_ref must equal image_repository@image_digest")
-    if run_id < 1:
-        raise ValueError("run_id must be positive")
+    if run_id < 1 or run_attempt < 1:
+        raise ValueError("run_id and run_attempt must be positive")
     if deployment_profile != _PROFILE_PATH:
         raise ValueError(f"deployment profile must be {_PROFILE_PATH}")
     profile_path = _confined_file(root, deployment_profile)
@@ -164,7 +165,9 @@ def build_release_documents(
         raise ValueError("release evidence directory must be empty")
     evidence_root.mkdir(parents=True, exist_ok=True)
 
-    artifact_name = f"l9-release-evidence-{run_id}"
+    # l9-deploy downloads by this name. Every attempt of a run keeps its own
+    # artifact, so a shared name could hand it the evidence of an earlier attempt.
+    artifact_name = f"l9-release-evidence-{run_id}-{run_attempt}"
     created_at = (now or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0)
     created_text = created_at.isoformat().replace("+00:00", "Z")
     bundle_digest = _file_digest(bundle_path)
@@ -306,6 +309,7 @@ def main() -> int:
             commit_sha=_required("GITHUB_SHA"),
             ref=_required("GITHUB_REF"),
             run_id=int(_required("GITHUB_RUN_ID")),
+            run_attempt=int(_required("GITHUB_RUN_ATTEMPT")),
             workflow_ref=_required("GITHUB_WORKFLOW_REF"),
             actor=_required("GITHUB_ACTOR"),
         )
