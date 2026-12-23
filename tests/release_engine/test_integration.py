@@ -30,6 +30,7 @@ from support import (  # noqa: E402
     temporary,
 )
 
+from l9_bindings.converge import SKIP_CI  # noqa: E402
 from l9_release.__main__ import run  # noqa: E402
 from l9_release.config import VersionPathRefused  # noqa: E402
 from l9_release.errors import ReleaseInfrastructureError, ReleaseRefused  # noqa: E402
@@ -829,6 +830,151 @@ class InterruptedReleaseTests(ReleaseCase):
         )
         with mock.patch.object(self.fixture, "work", shallow):
             self.not_resumed(f"this checkout does not show {tagged} on this branch")
+
+
+class SilentHeadTests(ReleaseCase):
+    """A head whose message keeps GitHub from starting the tag's workflows.
+
+    The binding engine moves a pin with one such commit on the default branch. A
+    tag there would complete the release, and the workflow that publishes and
+    deploys the repository would never start.
+    """
+
+    PIN = f"chore(binding): core -> {'1' * 40} {SKIP_CI}"
+
+    def released(self, message: str = "release 1.0.0") -> str:
+        python_project(self.fixture, "1.0.0")
+        return self.fixture.commit(message)
+
+    def pin(self, message: str = PIN) -> str:
+        self.fixture.write("pin.txt", f"{self.rounds}{len(message)}\n")
+        self.rounds += 1
+        return self.fixture.commit(message)
+
+    def finish(self) -> dict[str, str]:
+        """What the runner does: build and publish the commit the plan names."""
+
+        planned = self.plan()
+        dist = self.build(commit=planned["commit"])
+        self.engine("--commit", planned["commit"], "publish", "--dist", str(dist))
+        return planned
+
+    def test_the_release_is_made_from_the_commit_before_the_pin_commits(self) -> None:
+        bump = self.released()
+        self.pin()
+        head = self.pin()
+
+        planned = self.finish()
+
+        self.assertEqual(
+            (bump, "true", "true"),
+            (planned["commit"], planned["create_tag"], planned["work_pending"]),
+        )
+        self.assertIn(
+            f"at {bump}, because the message of {head} keeps", planned["reason"]
+        )
+        self.assertEqual(bump, self.fixture.remote_tag("v1.0.0"))
+        self.assertIn(f"- Commit: `{bump}`", self.github.releases["v1.0.0"]["body"])
+        after = self.plan()
+        self.assertEqual(
+            (head, "false", "false"),
+            (after["commit"], after["is_release_commit"], after["work_pending"]),
+        )
+
+    def test_every_documented_instruction_is_silent_and_nothing_else(self) -> None:
+        bump = self.released()
+        for silent in (
+            "x [skip ci]",
+            "x [ci skip]",
+            "x [no ci]",
+            "x [skip actions]",
+            "x [actions skip]",
+            "x [Skip CI]",
+            "x\n\nwords, then [skip ci] in the body",
+            "x\n\n\nSigned-off-by: a <a@example.test>\nskip-checks:true",
+            "x\n\n\nskip-checks: true",
+        ):
+            with self.subTest(silent):
+                self.pin(silent)
+                self.assertEqual(bump, self.plan()["commit"])
+        for heard in ("skip ci", "x [skip-ci]", "x skip-checks: true", "x (no ci)"):
+            with self.subTest(heard):
+                head = self.pin(heard)
+                planned = self.plan()
+                self.assertEqual(head, planned["commit"])
+                self.assertNotIn("keeps GitHub", planned["reason"])
+
+    def the_head_stays(self, head: str, why: str) -> None:
+        planned = self.plan()
+        self.assertEqual((head, "true"), (planned["commit"], planned["create_tag"]))
+        self.assertTrue(planned["reason"].startswith("outstanding: exact tag"))
+        self.assertIn(
+            f"the message of {head} keeps GitHub from starting", planned["reason"]
+        )
+        self.assertIn(f", and {why}", planned["reason"])
+        self.assertNotIn("\n", planned["reason"])
+
+    def test_a_bump_that_is_silent_itself_is_released_and_says_so(self) -> None:
+        python_project(self.fixture, "0.9.0")
+        before = self.fixture.commit("0.9.0")
+        head = self.released(f"release 1.0.0 {SKIP_CI}")
+        self.the_head_stays(head, f"{before} before it is version 0.9.0")
+        self.assertEqual(head, self.finish()["commit"])
+        self.assertEqual(head, self.fixture.remote_tag("v1.0.0"))
+
+    def test_a_commit_that_could_not_be_released_is_not_taken(self) -> None:
+        python_project(self.fixture, "1.0.0", dated=False)
+        self.fixture.commit("bump without a date")
+        head = self.released(f"date the changelog {SKIP_CI}")
+        self.the_head_stays(head, "no dated CHANGELOG section '## 1.0.0 - YYYY-MM-DD'")
+
+    def test_a_first_commit_and_a_shallow_checkout_keep_the_head(self) -> None:
+        head = self.released(f"everything at once {SKIP_CI}")
+        self.the_head_stays(head, "this checkout shows no commit before it to release")
+        self.setUp()
+        self.released()
+        head = self.pin()
+        shallow = self.base / "shallow"
+        origin = self.fixture.origin.as_uri()
+        git(self.base, "clone", "--quiet", "--depth=1", origin, str(shallow))
+        with mock.patch.object(self.fixture, "work", shallow):
+            self.the_head_stays(head, "this checkout shows no commit before it")
+
+    def test_a_branch_merged_before_the_head_is_not_taken(self) -> None:
+        bump = self.released()
+        work = self.fixture.work
+        git(work, "checkout", "--quiet", "-b", "side")
+        self.fixture.write("side.txt", "side\n")
+        git(work, "add", "--all")
+        with mock.patch.dict("os.environ", GIT_COMMITTER_DATE="@2000000000 +0000"):
+            git(work, "commit", "--quiet", "-m", "side, dated after the bump")
+        git(work, "checkout", "--quiet", "main")
+        git(work, "merge", "--quiet", "--no-ff", "-m", f"merge {SKIP_CI}", "side")
+        self.assertEqual(bump, self.plan()["commit"])
+
+    def test_a_release_tagged_at_a_silent_head_is_finished_there(self) -> None:
+        self.released(f"release 1.0.0 {SKIP_CI}")
+        dist = self.build()
+        with (
+            mock.patch.object(self.github, "fail_create", True),
+            self.assertRaisesRegex(ReleaseInfrastructureError, "HTTP 502"),
+        ):
+            self.engine("publish", "--dist", str(dist))
+        planned = self.finish()
+        self.assertEqual("false", planned["create_tag"])
+        self.assertNotIn("keeps GitHub", planned["reason"])
+        self.assertIn("v1.0.0", self.github.releases)
+
+    def test_publish_refuses_a_build_of_the_silent_head(self) -> None:
+        bump = self.released()
+        head = self.pin()
+        dist = self.build()
+        with self.assertRaisesRegex(
+            ReleaseRefused,
+            f"released from {bump}: build and publish that commit, not {head}",
+        ):
+            self.engine("publish", "--dist", str(dist))
+        self.assertIsNone(self.fixture.remote_tag("v1.0.0"))
 
 
 class NodeNpmReleaseTests(ReleaseCase):
