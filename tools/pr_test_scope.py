@@ -1605,7 +1605,13 @@ def _reached_tests(
     }
 
 
-_PYTHON_NAME = re.compile(r"[\w.-]+\.py")
+def _python_names(literal: str) -> Iterable[str]:
+    """Every file name in ``literal`` up to its last ``.py``."""
+
+    for word in re.split(r"[^\w.-]+", literal):
+        end = word.rfind(".py")
+        if end > 0:
+            yield word[: end + 3]
 
 
 def _tests_naming(
@@ -1624,7 +1630,7 @@ def _tests_naming(
             names_file(literal, script)
             for literal in graph.literals.get(test, ())
             if ".py" in literal
-            for name in _PYTHON_NAME.findall(literal)
+            for name in _python_names(literal)
             for script in by_name.get(name, ())
         )
     }
