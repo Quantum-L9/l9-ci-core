@@ -192,10 +192,11 @@ runs:
         # for example, counts as one too when it is still there the third time: a
         # first release must not hang on the wording. An outage never does: a request
         # that got no answer (Get "https://...": why), a status that asks to come
-        # back, or an answer that broke off. No image name contains these phrases.
+        # back, or an answer that broke off or cannot be read. No image name
+        # contains these phrases.
         no_image() {
           grep -qF "$tag: not found" "$refusal" && return 0
-          [ "$attempt" = 3 ] && ! grep -Eq '(Get|Head|Post) "[^"]*": |unexpected status.*: (408|429|5[0-9]{2})\b|read tcp |tls: |http2: |stream error|EOF|looking for beginning of value|end of JSON input|deadline exceeded' "$refusal"
+          [ "$attempt" = 3 ] && ! grep -Eq '(Get|Head|Post) "[^"]*": |unexpected status.*: (408|429|5[0-9]{2})\b|read tcp |tls: |http2: |stream error|EOF|invalid character|end of JSON input|cannot unmarshal|deadline exceeded' "$refusal"
         }
         # The image exists, so here only a clear "no" counts: nothing attested it,
         # or another workflow, ref or commit did.

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -480,8 +481,12 @@ NO_ANSWER = (
     ' ErrCode=NO_ERROR, debug=""',
     "ERROR: short read: expected 1107 bytes but got 0: unexpected EOF",
     "ERROR: context deadline exceeded",
-    "ERROR: invalid character < looking for beginning of value",
+    # An answer that is not the registry's: a proxy's page, half a document.
+    "ERROR: invalid character '<' looking for beginning of value",
     "ERROR: unexpected end of JSON input",
+    "ERROR: failed to authorize: failed to fetch oauth token: unable to decode token"
+    " response: json: cannot unmarshal array into Go value of type"
+    " auth.OAuthTokenResponse",
     "ERROR: failed to authorize: failed to fetch oauth token: unexpected status from"
     " POST request to https://ghcr.io/token: 408 Request Timeout",
     "ERROR: failed to authorize: failed to fetch oauth token: unexpected status from"
@@ -553,7 +558,7 @@ class KeptImageTests(unittest.TestCase):
             )
 
     def _refuse(self, words: str) -> str:
-        return f"printf '%s\\n' '{words}' >&2; exit 1"
+        return f"printf '%s\\n' {shlex.quote(words)} >&2; exit 1"
 
     def test_the_image_this_release_attested_is_kept(self) -> None:
         code, output, calls, _ = self._find(docker=f"echo {IMAGE_DIGEST}")

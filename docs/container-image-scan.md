@@ -59,10 +59,11 @@ when this release did not attest what is there, for example after a run that
 stopped between its push and its attestation. Only a plain "no" is believed at once:
 the registry does not find the tag, or the attestation is missing or another
 release's. Anything else is asked three times, five seconds apart. When the registry
-or GitHub still does not answer, the release stops before it builds anything, because
-a lost answer proves neither; running it again is safe. A refusal of the registry that
-names no outage, a 403 for example, then counts as "not published", so that a first
-release cannot hang on its wording. `build-only` never looks.
+or GitHub still does not answer, or the answer is cut off or unreadable each time, the
+release stops before it builds anything, because a lost answer proves neither; running
+it again is safe. A refusal of the registry that names no outage, a 403 for example,
+then counts as "not published", so that a first release cannot hang on its wording.
+`build-only` never looks.
 
 Not covered:
 
