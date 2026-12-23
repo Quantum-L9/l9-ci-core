@@ -109,6 +109,7 @@ class FakeGitHub:
         self.releases: dict[str, dict[str, Any]] = {}
         self.blobs: dict[int, bytes] = {}
         self.calls: list[tuple[str, str]] = []
+        self.fail_create = False
         self.fail_upload_after: int | None = None
         self._uploads = 0
         self._next = 100
@@ -140,6 +141,8 @@ class FakeGitHub:
                 return Response(404, b'{"message": "Not Found"}')
             return Response(200, self._payload(release))
         if method == "POST" and path == prefix + "/releases":
+            if self.fail_create:
+                return Response(502, b'{"message": "upstream"}')
             document = json.loads((body or b"{}").decode("utf-8"))
             tag = document["tag_name"]
             if tag in self.releases:

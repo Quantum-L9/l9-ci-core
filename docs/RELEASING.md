@@ -81,6 +81,15 @@ The plan also has these outcomes:
 - If the exact tag already exists **at another commit**, this push is not a
   release (an ordinary non-bump push to main): there is nothing to do and no
   error.
+- If that earlier publication **never finished**, it is finished now. That is the
+  case when a run stopped after pushing the tag (no Release, or a Release with
+  no `SHA256SUMS`) and main has moved on since. The plan is then for the tagged
+  commit: its `commit` output names it, and the runner builds and publishes
+  exactly that commit, under the declaration it carries. The tag never moves.
+  This applies only to a tag this engine wrote (its message names the
+  repository, version, CHANGELOG date and commit), on a commit in this branch's
+  history, for the version main still declares. Any other tag without a complete
+  Release stays a no-op, and the plan's `reason` says why.
 - If the exact tag is absent, the version must be strictly greater than every
   existing `vX.Y.Z` tag. Otherwise the release is refused.
 - Whenever work is pending, the dated CHANGELOG section must exist at the
@@ -115,7 +124,8 @@ test proof. There is no default.
    refusal to update an existing ref is the proof.
 2. Creates the GitHub Release, with notes from the dated CHANGELOG section and
    a provenance block: repository, commit, version source, epoch, adapter,
-   engine revision, workflow run, `SHA256SUMS`.
+   engine revision, workflow run (linked in the repository that ran it),
+   `SHA256SUMS`.
 3. Uploads the missing assets. An existing asset is never replaced.
 4. If declared, advances `vX` with `--force-with-lease` bound to the SHA that
    the monotonicity proof read, so a racing writer loses.
@@ -172,7 +182,7 @@ Core; the factory contributes only the trigger and its existing credential.
 | Candidates (`registry` mode, default) | Every `lifecycle: current` member of the canonical L9 repository registry (`Quantum-L9/.github` `semantics/repository_registry.yaml`), read by Core's one registry reader (`run-repository-verification`, AGENTS.md §24). Core itself is excluded. A dispatched name must be a current member. |
 | Candidates (`organization` mode, REL-REGISTRY-FREE) | Registry-free enrolment, after l9-deploy ADR-0008: the repository's own `.l9/release.json` enrols it, and no change in Core, the factory or Foundation is needed. Candidates are the `Quantum-L9` repositories the existing repo-birth App installation reads (`GET /installation/repositories`), less those that are archived, disabled, refused (`REFUSED_REPOSITORIES`, i.e. Core), or classified `superseded` or `retired` by the registry. The registry is read **only to exclude**: it stays the lifecycle authority and never enrols, and an unlisted repository is eligible (ADR-040's completeness check owns that violation). An unreadable registry or installation listing fails the run. A dispatched name failing any of these is refused with the reason. |
 | Discovery | `registry` mode mints a **read-only** App token for exactly the candidate list. `organization` mode mints the same read-only token (`contents: read`, `metadata: read`) across the existing installation; its safety is the refusal list, the lifecycle exclusion and declaration validation. Both keep each repository that is not archived or disabled and has a `.l9/release.json` on its own default branch that **validates as `l9.release/v1`**. An absent declaration is skipped; an invalid one is a discovery error (strict on dispatch). |
-| Release | One matrix job per target (`fail-fast: false`, `max-parallel: 4`): <ol><li>mint a token for **that one repository** with `contents: write`</li><li>fetch its default-branch head</li><li>`plan`</li><li>only if work is pending: `build --phases run` (make-v1 `setup validate check test` in a clean clone, then two reproducible rounds)</li><li>`publish` (which verifies)</li></ol> |
+| Release | One matrix job per target (`fail-fast: false`, `max-parallel: 4`): <ol><li>mint a token for **that one repository** with `contents: write`</li><li>fetch its default-branch head</li><li>`plan`, which names the commit to release: the head, or the tagged commit of an unfinished release (§2)</li><li>only if work is pending: `build --phases run` (make-v1 `setup validate check test` in a clean clone, then two reproducible rounds)</li><li>`publish` (which verifies)</li></ol> |
 | Toolchain | The release job installs Python and uv at exactly `toolchain-lock.json`'s `python` and `uv` keys (bound by `tests/workflows/test_workflow_toolchain_pins.py`, which also refuses a `setup-uv` step with no explicit `version`). The phases run under the target's own Make, so a target reads Core's uv pin the one way Core offers consumers: the stamped `uv.toml` (`required-version = "==<lock>"`, AGENTS.md "uv is Core-owned"). A target must not pin a different uv in its Make; one that did (topology `UV_VERSION ?= 0.10.0`) failed `repo-setup` against the runner's uv. |
 | Isolation | Concurrency group `l9-release-<owner/name>`, never cancelled. One repository's failure never blocks another. |
 | Result | The `report` job fails the run if discovery errored, a discovery probe failed for any repository, or any release job failed. Nothing is silently skipped. A one-repository run is strict: an undeclared or unreadable target fails it. |
@@ -182,7 +192,8 @@ Core; the factory contributes only the trigger and its existing credential.
 **at run time**. If commits land after a version bump and before the dispatched
 run, the tag goes on that later head, at the same version. Dispatch the
 repository right after merging the bump to tag the bump commit itself. A
-version already tagged elsewhere is a no-op (§2).
+version already released from another commit is a no-op, and one that was tagged
+but never finished is finished at its tag (§2).
 
 **make-v1 phases.** org-CI never evaluates the default-branch commit itself
 (it runs only on PRs), so the runner cannot reuse a green result at that SHA.

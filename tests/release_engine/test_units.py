@@ -192,6 +192,10 @@ class PlanDecisionTests(unittest.TestCase):
         )
         self.assertTrue(plan.work_pending)
 
+    def test_the_plan_names_its_commit(self) -> None:
+        self.assertEqual(HEAD, decide(observed()).commit)
+        self.assertEqual(HEAD, decide(observed(version="1.1.0")).commit)
+
     def test_non_bump_push_is_a_no_op(self) -> None:
         plan = decide(observed(version="1.1.0"))
         self.assertFalse(plan.is_release_commit)

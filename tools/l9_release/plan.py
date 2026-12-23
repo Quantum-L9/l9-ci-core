@@ -18,12 +18,13 @@ import pathlib
 from dataclasses import asdict, dataclass
 
 from . import gitops
-from .config import ReleaseConfig, read_release_version
+from .config import CONFIG_PATH, ReleaseConfig, load_config, read_release_version
 from .errors import ReleaseRefused
 from .github import GitHubReleases
 from .identity import (
     ReleaseIdentity,
     changelog_section,
+    exact_tag_message,
     exact_tag_version,
     parse_version,
     release_identity,
@@ -45,6 +46,9 @@ class Observed:
 
 @dataclass(frozen=True)
 class Plan:
+    #: The commit the release is made from: the one planned, or the tagged
+    #: commit of an interrupted publication (:func:`_resume`).
+    commit: str
     version: str
     exact_tag: str
     major_tag: str | None
@@ -77,6 +81,7 @@ def decide(observed: Observed) -> Plan:
     exact = observed.tags.get(identity.exact_tag)
     major_name = identity.major_tag if observed.major_declared else None
     nothing = Plan(
+        commit=observed.head,
         version=identity.version,
         exact_tag=identity.exact_tag,
         major_tag=major_name,
@@ -156,6 +161,7 @@ def decide(observed: Observed) -> Plan:
         if flag
     ]
     return Plan(
+        commit=observed.head,
         version=identity.version,
         exact_tag=identity.exact_tag,
         major_tag=major_name,
@@ -211,6 +217,80 @@ def observe(
     )
 
 
+def _tagged_declaration(
+    workspace: pathlib.Path,
+    remote: str,
+    repository: str,
+    observed: Observed,
+    tag: str,
+) -> ReleaseConfig:
+    """The declaration at the commit ``tag`` names, once the tag is proven to be
+    this engine's release tag for this version on this branch; refused
+    otherwise."""
+
+    tagged = observed.tags[tag]
+    if gitops.is_shallow(workspace):
+        raise ReleaseRefused(
+            f"this checkout is shallow and cannot show that {tagged} is on this branch"
+        )
+    message = gitops.tag_message(workspace, remote, tag)
+    if not gitops.is_ancestor(workspace, tagged, observed.head):
+        raise ReleaseRefused(f"{tagged} is not on this branch")
+    config = load_config(workspace, tagged)
+    if config is None:
+        raise ReleaseRefused(f"{tagged} has no {CONFIG_PATH}")
+    version = read_release_version(workspace, config, tagged)
+    section = changelog_section(
+        gitops.file_at(workspace, tagged, config.changelog), version
+    )
+    if version != observed.version or message != exact_tag_message(
+        repository, version, section.date, tagged
+    ):
+        raise ReleaseRefused(f"{tag} was not written by this engine")
+    return config
+
+
+def _resume(
+    workspace: pathlib.Path,
+    remote: str,
+    releases: GitHubReleases,
+    observed: Observed,
+    elsewhere: Plan,
+) -> Plan:
+    """Finish a publication that stopped after its exact tag, where it stopped.
+
+    ``publish`` pushes the exact tag first and uploads ``SHA256SUMS`` last. When
+    it stops in between and the default branch moves on, the new head sees only
+    that its version is tagged elsewhere, and nothing would finish the release.
+    The plan is then for the tagged commit, under that commit's own declaration;
+    the tag never moves. A tag this engine did not write is not a release to
+    finish: the plan stays "nothing to do" and says why.
+    """
+
+    tag = elsewhere.exact_tag
+    release = releases.get_by_tag(tag)
+    if release is not None and SUMS in {asset.name for asset in release.assets}:
+        return elsewhere
+    try:
+        config = _tagged_declaration(
+            workspace, remote, releases.repository, observed, tag
+        )
+        resumed = decide(
+            observe(workspace, config, observed.tags[tag], remote, releases)
+        )
+    except ReleaseRefused as refusal:
+        return _with(
+            elsewhere,
+            reason=(
+                f"{elsewhere.reason}. {tag} has no complete GitHub Release and is "
+                f"not resumed: {refusal}"
+            ),
+        )
+    return _with(
+        resumed, reason=f"resuming {tag} at {resumed.commit}; {resumed.reason}"
+    )
+
+
 def plan(
     workspace: pathlib.Path,
     config: ReleaseConfig,
@@ -218,7 +298,10 @@ def plan(
     remote: str,
     releases: GitHubReleases,
 ) -> Plan:
-    decided = decide(observe(workspace, config, commit, remote, releases))
+    observed = observe(workspace, config, commit, remote, releases)
+    decided = decide(observed)
+    if not decided.is_release_commit:
+        return _resume(workspace, remote, releases, observed, decided)
     if decided.work_pending:
         # Release notes come from the dated CHANGELOG section at this commit.
         changelog_section(

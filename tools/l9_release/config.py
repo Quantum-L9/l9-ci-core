@@ -235,15 +235,20 @@ def parse_config(document: Any) -> ReleaseConfig:
     )
 
 
-def load_config(workspace: pathlib.Path) -> ReleaseConfig | None:
-    """Return the declaration, or ``None`` when the repository has none."""
+def load_config(workspace: pathlib.Path, commit: str) -> ReleaseConfig | None:
+    """The declaration at ``commit``, or ``None`` when that commit has none.
 
-    path = workspace / CONFIG_PATH
-    if not path.is_file():
+    Read from the commit, like the version and the CHANGELOG, never from the
+    working tree: a release resumed at an earlier commit (``plan``) follows
+    what that commit declared.
+    """
+
+    path = str(CONFIG_PATH)
+    if _tree_entry(workspace, commit, path) is None:
         return None
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        document = json.loads(gitops.file_at(workspace, commit, path))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ReleaseRefused(f"{CONFIG_PATH} is not readable JSON: {error}") from error
     return parse_config(document)
 

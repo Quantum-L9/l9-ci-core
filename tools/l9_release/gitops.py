@@ -105,6 +105,40 @@ def fetch_commit(repository: pathlib.Path, remote: str, commit: str) -> None:
         git(repository, "fetch", "--no-tags", "--depth=1", remote, commit)
 
 
+def is_shallow(repository: pathlib.Path) -> bool:
+    answer = git(repository, "rev-parse", "--is-shallow-repository").stdout.strip()
+    return answer != "false"
+
+
+def is_ancestor(repository: pathlib.Path, ancestor: str, descendant: str) -> bool:
+    """True only when git proves it; an unknown commit is not an ancestor."""
+
+    return (
+        git(
+            repository,
+            "merge-base",
+            "--is-ancestor",
+            ancestor,
+            descendant,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def tag_message(repository: pathlib.Path, remote: str, tag: str) -> str | None:
+    """The message of the remote tag, or ``None`` when it is not annotated.
+
+    The tag is read through ``FETCH_HEAD``: no local tag ref is written.
+    """
+
+    git(repository, "fetch", "--quiet", "--no-tags", remote, f"refs/tags/{tag}")
+    if git(repository, "cat-file", "-t", "FETCH_HEAD").stdout.strip() != "tag":
+        return None
+    document = git(repository, "cat-file", "tag", "FETCH_HEAD").stdout
+    return document.partition("\n\n")[2].strip()
+
+
 def _carries_credentials(url: str) -> bool:
     """True when an http(s) remote URL embeds a user or password.
 

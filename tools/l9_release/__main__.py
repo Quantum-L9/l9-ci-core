@@ -84,14 +84,14 @@ def run(
     arguments = build_parser().parse_args(argv)
     workspace: pathlib.Path = arguments.workspace.resolve()
     refuse_core_repository(arguments.repository)
-    config: ReleaseConfig | None = load_config(workspace)
+    commit = gitops.resolve_commit(workspace, arguments.commit)
+    config: ReleaseConfig | None = load_config(workspace, commit)
     if config is None:
         print("l9-release: no .l9/release.json; this repository does not release")
         if arguments.stage == "plan":
             _write_outputs({"configured": "false", "work_pending": "false"})
             return 0
         raise ReleaseRefused("no .l9/release.json")
-    commit = gitops.resolve_commit(workspace, arguments.commit)
 
     if arguments.stage == "plan":
         decided = plan(
@@ -101,12 +101,10 @@ def run(
             arguments.remote,
             _releases(arguments.repository, transport),
         )
-        print(
-            json.dumps(
-                {"commit": commit, **decided.outputs()}, indent=2, sort_keys=True
-            )
-        )
-        _write_outputs({"configured": "true", "commit": commit, **decided.outputs()})
+        # `commit` is the plan's own: a resumed release is built and published
+        # at the commit already tagged, not at the one asked about.
+        print(json.dumps(decided.outputs(), indent=2, sort_keys=True))
+        _write_outputs({"configured": "true", **decided.outputs()})
     elif arguments.stage == "build":
         result = build(
             workspace,

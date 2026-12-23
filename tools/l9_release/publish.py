@@ -24,7 +24,12 @@ from .build import BUILD_RECORD, BUILD_RECORD_SCHEMA, SUMS, sha256
 from .config import ReleaseConfig, read_release_version
 from .errors import ReleaseRefused
 from .github import GitHubReleases
-from .identity import changelog_section, parse_version, release_identity
+from .identity import (
+    changelog_section,
+    exact_tag_message,
+    parse_version,
+    release_identity,
+)
 from .identity_document import NAME as IDENTITY_NAME
 from .identity_document import encode as encode_identity
 from .identity_document import identity_document
@@ -154,7 +159,10 @@ def release_notes(
     engine = os.environ.get("L9_RELEASE_ENGINE_REVISION", "") or "unrecorded"
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     run_id = os.environ.get("GITHUB_RUN_ID")
-    run = f"{server}/{repository}/actions/runs/{run_id}" if run_id else "not a CI run"
+    # The run belongs to the repository that runs the engine (the factory, §4),
+    # not to the repository being released.
+    runner = os.environ.get("GITHUB_REPOSITORY") or repository
+    run = f"{server}/{runner}/actions/runs/{run_id}" if run_id else "not a CI run"
     body = changelog_body.strip() or "_No release notes._"
     return (
         f"{body}\n\n---\n\n### Provenance\n\n"
@@ -181,6 +189,11 @@ def publish(
 ) -> Plan:
     commit = gitops.resolve_commit(workspace, commit)
     decided = make_plan(workspace, config, commit, remote, releases)
+    if decided.commit != commit:
+        raise ReleaseRefused(
+            f"{decided.exact_tag} is tagged at {decided.commit} and its release is "
+            f"unfinished there: build and publish that commit, not {commit}"
+        )
     if not decided.is_release_commit or not decided.work_pending:
         print(f"publish: nothing to do — {decided.reason}")
         if decided.is_release_commit:
@@ -213,8 +226,9 @@ def publish(
             remote,
             identity.exact_tag,
             commit,
-            f"{releases.repository} {identity.exact_tag}\n\n"
-            f"Release {decided.version} ({section.date}) at {commit}.",
+            exact_tag_message(
+                releases.repository, decided.version, section.date, commit
+            ),
             epoch=epoch,
         )
         print(f"publish: created {identity.exact_tag} at {commit}")
