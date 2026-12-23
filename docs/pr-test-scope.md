@@ -63,16 +63,28 @@ A tracked `test_*.py` / `*_test.py` is selected when:
 - a `conftest.py` in one of its directories does;
 - one of its string literals names a changed file, by its repository path or
   as its basename (`ACTION / "run.py"` names `.../run.py`); or
-- the changed file is not Python, and it reaches (as above) a Python file whose
-  string literals may read that file: by its path or basename, a directory it is
-  in, or a glob that matches it. A basename several tracked files share counts
-  only beside the file's own directory. Product code can load a data file that only one
-  test names (l9-graphiti-memory `93ea56b` selected 3 of 343 test files for two
-  files the product reads its grants from).
+- the changed file is not Python, and the test imports (as above) or names a Python
+  file whose string literals may read it: by its path or basename, a directory it is
+  in, a glob that matches it, or a glob for its name beside the bare name of a
+  directory it is in (`(HERE / "resources").glob("*.yaml")`). A basename several
+  tracked files share counts only with a place: the file's own directory,
+  `directory/name`, a directory above it, or a glob with a directory in it. Product
+  code can load a data file that only one test names (l9-graphiti-memory `93ea56b`
+  selected 3 of 343 test files for two files the product reads its grants from).
 
-Not followed: a data file read only through a shell script or Make recipe that no
-Python file names, or by a name built at run time. A `docs/**/*.md` file no test
-names still selects nothing.
+**Not followed.** A changed data file does not select the tests that depend on it only
+through one of these, and the selection still reads as complete:
+
+- a shell script or Make recipe that reads the file, even when a Python file runs that
+  script;
+- a path or file name built at run time;
+- a folder read whole, without a glob for the file's suffix, by code that joins the
+  folder from its parts or names only a top-level one
+  (`(ROOT / "config").iterdir()`);
+- a script a test loads by its path, when it is a module the script imports that reads
+  the file.
+
+A `docs/**/*.md` file no test names still selects nothing.
 
 The whole suite runs (`full`) when any of these holds:
 
