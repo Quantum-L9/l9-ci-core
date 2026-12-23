@@ -335,7 +335,7 @@ class RefusalTests(ReleaseCase):
         # was not written by the engine, so there is no publication to finish.
         planned = self.plan()
         self.assertEqual("false", planned["is_release_commit"])
-        self.assertIn("v1.0.0 was not written by this engine", planned["reason"])
+        self.assertIn("v1.0.0 does not carry the message", planned["reason"])
 
     def test_tag_writers_refuse_the_wrong_namespace(self) -> None:
         python_project(self.fixture, "1.0.0")
@@ -394,6 +394,19 @@ class InterruptedReleaseTests(ReleaseCase):
         self.fixture.write("README.md", "merged after the interrupted release\n")
         return self.fixture.commit("docs")
 
+    def build_other_bytes(self) -> None:
+        """Every build from now on differs, as a newer build backend's does."""
+
+        shim = self.fixture.bin / "uv"
+        text = shim.read_text(encoding="utf-8")
+        self.assertIn("(1980, 1, 1", text)
+        shim.write_text(text.replace("(1980, 1, 1", "(1981, 1, 1"), encoding="utf-8")
+
+    def published(self, name: str) -> str:
+        assets = self.github.releases["v1.0.0"]["assets"]
+        found = next(asset["id"] for asset in assets if asset["name"] == name)
+        return self.github.blobs[found].decode("utf-8")
+
     def finish(self) -> dict[str, str]:
         """What the runner does: build and publish the commit the plan names."""
 
@@ -435,6 +448,148 @@ class InterruptedReleaseTests(ReleaseCase):
             (after["commit"], after["is_release_commit"], after["work_pending"]),
         )
         self.assertNotIn("not resumed", after["reason"])
+
+    def failed_upload_is_sent_again(self, sent: int, name: str) -> None:
+        """GitHub keeps an empty asset under the name of the upload it lost."""
+
+        python_project(self.fixture, "1.0.0")
+        self.interrupted(fail_upload_after=sent)
+        left = self.github.releases["v1.0.0"]["assets"][-1]
+        self.assertEqual("starter", left["state"])
+        self.assertTrue(left["name"].endswith(name), left["name"])
+        self.move_main()
+
+        self.assertEqual("true", self.finish()["upload_assets"])
+
+        assets = self.github.releases["v1.0.0"]["assets"]
+        self.assertEqual({"uploaded"}, {asset["state"] for asset in assets})
+        self.assertEqual("SHA256SUMS", assets[-1]["name"])
+        self.assertEqual("false", self.plan()["work_pending"])
+
+    def test_a_failed_first_upload_is_cleared_and_sent_again(self) -> None:
+        self.failed_upload_is_sent_again(0, ".whl")
+
+    def test_a_failed_last_upload_is_cleared_and_sent_again(self) -> None:
+        self.failed_upload_is_sent_again(3, "SHA256SUMS")
+
+    def test_a_rebuild_with_other_bytes_adds_nothing(self) -> None:
+        python_project(self.fixture, "1.0.0", major_tag=True)
+        tagged = self.interrupted(fail_upload_after=1)
+        before = json.dumps(self.github.releases)
+        kept = self.github.releases["v1.0.0"]["assets"][0]["name"]
+        self.move_main()
+        self.build_other_bytes()
+
+        with self.assertRaisesRegex(
+            ReleaseRefused,
+            f"v1.0.0 already carries {kept}, and this build of {tagged} did not "
+            "produce it. .* release the next version",
+        ):
+            self.finish()
+
+        self.assertEqual(before, json.dumps(self.github.releases))
+        self.assertIsNone(self.fixture.remote_tag("v1"))
+        # Still unfinished, and still said to be.
+        self.assertEqual("true", self.plan()["work_pending"])
+
+    def test_the_notes_follow_the_build_that_is_published(self) -> None:
+        python_project(self.fixture, "1.0.0")
+        self.interrupted(fail_upload_after=0)
+        first = self.github.releases["v1.0.0"]["body"]
+        self.move_main()
+        self.build_other_bytes()
+
+        self.finish()
+
+        release = self.github.releases["v1.0.0"]
+        self.assertNotEqual(first, release["body"])
+        self.assertIn(self.published("SHA256SUMS"), release["body"])
+
+    def test_notes_a_person_wrote_are_kept(self) -> None:
+        python_project(self.fixture, "1.0.0")
+        self.interrupted(fail_upload_after=0)
+        self.github.releases["v1.0.0"]["body"] = "Written by hand."
+        self.move_main()
+
+        self.finish()
+
+        self.assertEqual("Written by hand.", self.github.releases["v1.0.0"]["body"])
+
+    def test_a_publish_lost_before_its_major_tag_is_finished(self) -> None:
+        python_project(self.fixture, "1.0.0", major_tag=True)
+        first = self.fixture.commit("release 1.0.0")
+        self.release()
+        python_project(self.fixture, "1.1.0", major_tag=True)
+        tagged = self.fixture.commit("release 1.1.0")
+        dist = self.build()
+        lost = ReleaseInfrastructureError("git push failed")
+        with (
+            mock.patch("l9_release.gitops.write_major_tag", side_effect=lost),
+            self.assertRaises(ReleaseInfrastructureError),
+        ):
+            self.engine("publish", "--dist", str(dist))
+        self.assertEqual(first, self.fixture.remote_tag("v1"))
+        self.move_main()
+        # The published files decide; a rebuild that differs changes nothing.
+        self.build_other_bytes()
+        before = json.dumps(self.github.releases)
+
+        planned = self.finish()
+
+        self.assertEqual(
+            (tagged, "false", "true"),
+            (planned["commit"], planned["upload_assets"], planned["advance_major"]),
+        )
+        self.assertEqual(tagged, self.fixture.remote_tag("v1"))
+        self.assertEqual(before, json.dumps(self.github.releases))
+        self.assertEqual("false", self.plan()["work_pending"])
+
+    def test_the_major_tag_never_points_at_a_release_that_does_not_verify(
+        self,
+    ) -> None:
+        python_project(self.fixture, "1.0.0", major_tag=True)
+        self.fixture.commit("release 1.0.0")
+        dist = self.build()
+        with (
+            mock.patch.object(self.github, "damage_uploads", True),
+            self.assertRaises(ReleaseRefused),
+        ):
+            self.engine("publish", "--dist", str(dist))
+        self.assertIn("v1.0.0", self.github.releases)
+        self.assertIsNone(self.fixture.remote_tag("v1"))
+
+    def test_a_major_tag_off_this_branch_does_not_stop_a_resume(self) -> None:
+        python_project(self.fixture, "1.0.0", major_tag=True)
+        self.fixture.commit("start")
+        git(self.fixture.work, "checkout", "--quiet", "-b", "side")
+        self.fixture.write("README.md", "released from a branch that never merged\n")
+        git(self.fixture.work, "add", "--all")
+        git(self.fixture.work, "commit", "--quiet", "-m", "side")
+        git(self.fixture.work, "push", "--quiet", "origin", "HEAD:refs/tags/v1")
+        git(self.fixture.work, "checkout", "--quiet", "main")
+        python_project(self.fixture, "1.1.0", major_tag=True)
+        head = self.fixture.commit("release 1.1.0")
+        dist = self.build()
+        with (
+            mock.patch.object(self.github, "fail_create", True),
+            self.assertRaises(ReleaseInfrastructureError),
+        ):
+            self.engine("publish", "--dist", str(dist))
+        self.move_main()
+        # The runner's checkout: all of main, and nothing of the side branch.
+        checkout = self.base / "checkout"
+        git(
+            self.base,
+            "clone",
+            "--quiet",
+            "--no-tags",
+            "--single-branch",
+            self.fixture.origin.as_uri(),
+            str(checkout),
+        )
+        with mock.patch.object(self.fixture, "work", checkout):
+            self.assertEqual(head, self.finish()["commit"])
+        self.assertEqual(head, self.fixture.remote_tag("v1"))
 
     def test_a_publish_lost_between_assets_keeps_what_was_uploaded(self) -> None:
         python_project(self.fixture, "1.0.0")
@@ -493,9 +648,9 @@ class InterruptedReleaseTests(ReleaseCase):
             planned["commit"], git(self.fixture.work, "rev-parse", "HEAD").strip()
         )
         self.assertIn(
-            "has no complete GitHub Release and is not resumed", planned["reason"]
+            f"its GitHub Release is not complete, and it is not resumed: {reason}",
+            planned["reason"],
         )
-        self.assertIn(reason, planned["reason"])
 
     def test_a_tag_off_this_branch_is_not_resumed(self) -> None:
         python_project(self.fixture, "1.0.0")
@@ -513,14 +668,62 @@ class InterruptedReleaseTests(ReleaseCase):
             exact_tag_message(REPOSITORY, "1.0.0", "2026-11-14", side),
         )
         git(self.fixture.work, "checkout", "--quiet", "main")
-        self.not_resumed(f"{side} is not on this branch")
+        self.not_resumed(f"this checkout does not show {side} on this branch")
 
     def test_a_lightweight_tag_is_not_resumed(self) -> None:
         python_project(self.fixture, "1.0.0")
         first = self.fixture.commit("release 1.0.0")
         git(self.fixture.work, "push", "--quiet", "origin", f"{first}:refs/tags/v1.0.0")
         self.move_main()
-        self.not_resumed("v1.0.0 was not written by this engine")
+        self.not_resumed("v1.0.0 does not carry the message this engine writes")
+
+    def test_a_tag_that_is_not_utf8_is_not_resumed(self) -> None:
+        python_project(self.fixture, "1.0.0")
+        first = self.fixture.commit("release 1.0.0")
+        message = self.base / "message"
+        message.write_bytes("Première version".encode("latin-1"))
+        git(self.fixture.work, "tag", "-a", "-F", str(message), "v1.0.0", first)
+        git(self.fixture.work, "push", "--quiet", "origin", "refs/tags/v1.0.0")
+        self.move_main()
+        self.not_resumed("git cat-file tag FETCH_HEAD returned text that is not UTF-8")
+
+    def test_a_tagged_commit_with_a_broken_declaration_is_not_resumed(self) -> None:
+        python_project(self.fixture, "1.0.0")
+        valid = (self.fixture.work / ".l9/release.json").read_text(encoding="utf-8")
+        for broken, why in (
+            ("not json", "is not readable JSON"),
+            (
+                valid.replace("{", '{"two\\nlines": 1,', 1),
+                "unknown field(s): two lines",
+            ),
+        ):
+            with self.subTest(why):
+                self.fixture.write(".l9/release.json", broken)
+                tagged = self.fixture.commit("break the declaration")
+                self.fixture.write(".l9/release.json", valid)
+                self.fixture.commit("repair it")
+                git(
+                    self.fixture.work,
+                    "push",
+                    "--quiet",
+                    "--force",
+                    "origin",
+                    f"{tagged}:refs/tags/v1.0.0",
+                )
+                reason = self.plan()["reason"]
+                self.assertIn(why, reason)
+                self.assertNotIn("\n", reason)
+
+    def test_an_older_version_is_not_resumed_after_a_newer_one(self) -> None:
+        python_project(self.fixture, "1.0.0")
+        self.interrupted(fail_create=True)
+        python_project(self.fixture, "1.1.0")
+        self.fixture.commit("release 1.1.0")
+        self.release()
+        python_project(self.fixture, "1.0.0")
+        self.fixture.commit("revert to 1.0.0")
+        self.not_resumed("a later version is already tagged")
+        self.assertEqual(["v1.1.0"], sorted(self.github.releases))
 
     def test_an_engine_tag_of_another_repository_is_not_resumed(self) -> None:
         python_project(self.fixture, "1.0.0")
@@ -528,11 +731,13 @@ class InterruptedReleaseTests(ReleaseCase):
         message = exact_tag_message("Quantum-L9/other", "1.0.0", "2026-11-14", first)
         create_exact_tag(self.fixture.work, "origin", "v1.0.0", first, message)
         self.move_main()
-        self.not_resumed("v1.0.0 was not written by this engine")
+        self.not_resumed(
+            f"v1.0.0 does not carry the message this engine writes for {REPOSITORY}"
+        )
 
     def test_a_shallow_checkout_says_what_it_cannot_prove(self) -> None:
         python_project(self.fixture, "1.0.0")
-        self.interrupted(fail_create=True)
+        tagged = self.interrupted(fail_create=True)
         self.move_main()
         shallow = self.base / "shallow"
         git(
@@ -544,7 +749,7 @@ class InterruptedReleaseTests(ReleaseCase):
             str(shallow),
         )
         with mock.patch.object(self.fixture, "work", shallow):
-            self.not_resumed("this checkout is shallow")
+            self.not_resumed(f"this checkout does not show {tagged} on this branch")
 
 
 class NodeNpmReleaseTests(ReleaseCase):
@@ -583,6 +788,17 @@ class NodeNpmReleaseTests(ReleaseCase):
         with self.assertRaisesRegex(ReleaseInfrastructureError, "git push"):
             write_major_tag(self.fixture.work, "origin", "v4", second, "0" * 40)
         self.assertEqual(first, self.fixture.remote_tag("v4"))
+
+    def test_an_annotated_major_tag_advances_too(self) -> None:
+        node_project(self.fixture, "4.0.0")
+        first = self.fixture.commit("release 4.0.0")
+        self.release()
+        git(self.fixture.work, "tag", "--annotate", "--message", "by hand", "v4", first)
+        git(self.fixture.work, "push", "--quiet", "--force", "origin", "refs/tags/v4")
+        node_project(self.fixture, "4.1.0")
+        second = self.fixture.commit("release 4.1.0")
+        self.release()
+        self.assertEqual(second, self.fixture.remote_tag("v4"))
 
 
 #: Founder decision D1 (package_dir freeze exception): a nested package layout

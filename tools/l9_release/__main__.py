@@ -30,7 +30,7 @@ from collections.abc import Sequence
 
 from . import gitops, suite_receipt
 from .build import PHASE_MODES, build
-from .config import ReleaseConfig, load_config, refuse_core_repository
+from .config import ReleaseConfig, config_at, load_config, refuse_core_repository
 from .errors import ReleaseInfrastructureError, ReleaseRefused
 from .github import GitHubReleases, Transport, default_transport
 from .plan import plan
@@ -84,14 +84,17 @@ def run(
     arguments = build_parser().parse_args(argv)
     workspace: pathlib.Path = arguments.workspace.resolve()
     refuse_core_repository(arguments.repository)
-    commit = gitops.resolve_commit(workspace, arguments.commit)
-    config: ReleaseConfig | None = load_config(workspace, commit)
+    config: ReleaseConfig | None = load_config(workspace)
     if config is None:
         print("l9-release: no .l9/release.json; this repository does not release")
         if arguments.stage == "plan":
             _write_outputs({"configured": "false", "work_pending": "false"})
             return 0
         raise ReleaseRefused("no .l9/release.json")
+    commit = gitops.resolve_commit(workspace, arguments.commit)
+    if commit != gitops.head_commit(workspace):
+        # A release resumed at its tagged commit follows what that commit declared.
+        config = config_at(workspace, commit)
 
     if arguments.stage == "plan":
         decided = plan(

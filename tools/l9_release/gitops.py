@@ -41,6 +41,10 @@ def git(
         )
     except OSError as error:
         raise ReleaseInfrastructureError(f"cannot run git: {error}") from error
+    except UnicodeDecodeError as error:
+        raise ReleaseRefused(
+            f"git {' '.join(arguments)} returned text that is not UTF-8"
+        ) from error
     if check and completed.returncode != 0:
         raise ReleaseInfrastructureError(
             f"git {' '.join(arguments)} failed ({completed.returncode}): "
@@ -84,6 +88,15 @@ def require_clean(repository: pathlib.Path) -> None:
 def remote_tags(repository: pathlib.Path, remote: str) -> dict[str, str]:
     """Map every remote tag to the commit it points at (annotated tags peeled)."""
 
+    direct, peeled = _remote_tag_objects(repository, remote)
+    return {**direct, **peeled}
+
+
+def _remote_tag_objects(
+    repository: pathlib.Path, remote: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """What every remote tag ref holds, and what the annotated ones peel to."""
+
     listing = git(repository, "ls-remote", "--tags", remote).stdout
     direct: dict[str, str] = {}
     peeled: dict[str, str] = {}
@@ -96,7 +109,7 @@ def remote_tags(repository: pathlib.Path, remote: str) -> dict[str, str]:
             peeled[name[:-3]] = sha
         else:
             direct[name] = sha
-    return {name: peeled.get(name, sha) for name, sha in direct.items()}
+    return direct, peeled
 
 
 def fetch_commit(repository: pathlib.Path, remote: str, commit: str) -> None:
@@ -105,13 +118,8 @@ def fetch_commit(repository: pathlib.Path, remote: str, commit: str) -> None:
         git(repository, "fetch", "--no-tags", "--depth=1", remote, commit)
 
 
-def is_shallow(repository: pathlib.Path) -> bool:
-    answer = git(repository, "rev-parse", "--is-shallow-repository").stdout.strip()
-    return answer != "false"
-
-
 def is_ancestor(repository: pathlib.Path, ancestor: str, descendant: str) -> bool:
-    """True only when git proves it; an unknown commit is not an ancestor."""
+    """True only when the history in ``repository`` proves it."""
 
     return (
         git(
@@ -262,10 +270,14 @@ def write_major_tag(
     if previous is None:
         git(repository, "push", remote, f"{commit}:{ref}")
         return
+    # The lease names what the ref holds. For an annotated tag that is the tag
+    # object, not the commit the monotonicity proof read through it.
+    held, peeled = _remote_tag_objects(repository, remote)
+    lease = held[tag] if peeled.get(tag) == previous else previous
     git(
         repository,
         "push",
-        f"--force-with-lease={ref}:{previous}",
+        f"--force-with-lease={ref}:{lease}",
         remote,
         f"{commit}:{ref}",
     )

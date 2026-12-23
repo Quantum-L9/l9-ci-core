@@ -73,7 +73,7 @@ a partial publication finishes only what is missing:
 |---|---|
 | exact tag `vX.Y.Z` | absent remotely |
 | GitHub Release | absent for the exact tag |
-| assets | no Release, or the Release has no `SHA256SUMS` yet. `SHA256SUMS` is uploaded last, so it marks completion. |
+| assets | no Release, or the Release has no `SHA256SUMS` yet. `SHA256SUMS` is uploaded last, so it marks the assets complete. The empty asset a failed upload can leave does not count. |
 | major tag `vX` (opt-in) | absent (`create`), or at an older version (`advance`). At the same version it is `hold`; ahead of this version the release is refused. |
 
 The plan also has these outcomes:
@@ -82,14 +82,19 @@ The plan also has these outcomes:
   release (an ordinary non-bump push to main): there is nothing to do and no
   error.
 - If that earlier publication **never finished**, it is finished now. That is the
-  case when a run stopped after pushing the tag (no Release, or a Release with
-  no `SHA256SUMS`) and main has moved on since. The plan is then for the tagged
-  commit: its `commit` output names it, and the runner builds and publishes
-  exactly that commit, under the declaration it carries. The tag never moves.
-  This applies only to a tag this engine wrote (its message names the
-  repository, version, CHANGELOG date and commit), on a commit in this branch's
-  history, for the version main still declares. Any other tag without a complete
-  Release stays a no-op, and the plan's `reason` says why.
+  case when a run stopped after pushing the tag (no Release, a Release with no
+  `SHA256SUMS`, or a declared major tag not yet moved) and main has moved on
+  since. The plan is then for the tagged commit: its `commit` output names it,
+  and the runner builds and publishes exactly that commit, under the declaration
+  it carries. The tag never moves. This applies only to a tag this engine wrote
+  (its message names the repository, version, CHANGELOG date and commit), on a
+  commit in this branch's history, for the version main still declares, with no
+  later version tagged. Any other unfinished tag stays a no-op, and the plan's
+  `reason` says why.
+- The version main declares is the one that gets released, so deleting its GitHub
+  Release, or turning it back into a draft, does not withdraw it: the next run
+  publishes it again. To withdraw a version, release a later one, or remove
+  `.l9/release.json`.
 - If the exact tag is absent, the version must be strictly greater than every
   existing `vX.Y.Z` tag. Otherwise the release is refused.
 - Whenever work is pending, the dated CHANGELOG section must exist at the
@@ -126,10 +131,15 @@ test proof. There is no default.
    a provenance block: repository, commit, version source, epoch, adapter,
    engine revision, workflow run (linked in the repository that ran it),
    `SHA256SUMS`.
-3. Uploads the missing assets. An existing asset is never replaced.
-4. If declared, advances `vX` with `--force-with-lease` bound to the SHA that
-   the monotonicity proof read, so a racing writer loses.
-5. Verifies.
+3. Uploads the missing assets, after removing the empty one a failed upload can
+   leave. A published asset is never replaced: when this build did not produce
+   its exact bytes, `publish` refuses before it adds anything, and the next
+   version has to be released instead. Notes this engine wrote are rewritten when
+   they carry another build's `SHA256SUMS`.
+4. Verifies the Release.
+5. If declared, advances `vX` with `--force-with-lease` bound to what the
+   monotonicity proof read, so a racing writer loses. It comes last, so `vX`
+   never names a Release that did not verify.
 
 No registry is published to (npm and PyPI are out of scope).
 
@@ -151,6 +161,10 @@ python3 -m tools.l9_release --workspace <repo> --repository <owner/name> plan
 python3 -m tools.l9_release --workspace <repo> build --out dist --scratch .tmp/release --phases run
 GH_TOKEN=… python3 -m tools.l9_release --workspace <repo> --repository <owner/name> publish --dist dist
 ```
+
+`build` and `publish` must name the commit the plan names. That is `HEAD`, except
+when the plan resumes an unfinished release: then pass its `commit` to both, as
+`--commit <commit>` before the stage.
 
 In CI the engine is run only by Core's release runner (§4), from the Core
 checkout at the workflow's own revision.

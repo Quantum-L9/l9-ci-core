@@ -18,7 +18,7 @@ import pathlib
 from dataclasses import asdict, dataclass
 
 from . import gitops
-from .config import CONFIG_PATH, ReleaseConfig, load_config, read_release_version
+from .config import ReleaseConfig, config_at, read_release_version
 from .errors import ReleaseRefused
 from .github import GitHubReleases
 from .identity import (
@@ -109,12 +109,7 @@ def decide(observed: Observed) -> Plan:
         )
 
     if exact is None:
-        released = [
-            key
-            for name, sha in observed.tags.items()
-            if (key := exact_tag_version(name)) is not None
-        ]
-        latest = max(released, default=None)
+        latest = _latest(observed.tags)
         if latest is not None and not identity.key > latest:
             raise ReleaseRefused(
                 f"version {identity.version} is not ahead of the latest release "
@@ -179,6 +174,13 @@ def decide(observed: Observed) -> Plan:
     )
 
 
+def _latest(tags: dict[str, str]) -> tuple[int, int, int] | None:
+    """The highest version any exact tag names."""
+
+    keys = [key for name in tags if (key := exact_tag_version(name)) is not None]
+    return max(keys, default=None)
+
+
 def _with(plan: Plan, *, reason: str) -> Plan:
     data = asdict(plan)
     data["reason"] = reason
@@ -212,7 +214,7 @@ def observe(
         tags=tags,
         major_tag_version=major_version,
         release_exists=release is not None,
-        release_assets=tuple(asset.name for asset in release.assets) if release else (),
+        release_assets=tuple(release.uploaded()) if release else (),
         major_declared=config.major_tag,
     )
 
@@ -225,20 +227,16 @@ def _tagged_declaration(
     tag: str,
 ) -> ReleaseConfig:
     """The declaration at the commit ``tag`` names, once the tag is proven to be
-    this engine's release tag for this version on this branch; refused
-    otherwise."""
+    this engine's release tag for this version on this branch, with no later
+    version tagged; refused otherwise."""
 
     tagged = observed.tags[tag]
-    if gitops.is_shallow(workspace):
-        raise ReleaseRefused(
-            f"this checkout is shallow and cannot show that {tagged} is on this branch"
-        )
+    if _latest(observed.tags) != release_identity(observed.version).key:
+        raise ReleaseRefused("a later version is already tagged")
     message = gitops.tag_message(workspace, remote, tag)
     if not gitops.is_ancestor(workspace, tagged, observed.head):
-        raise ReleaseRefused(f"{tagged} is not on this branch")
-    config = load_config(workspace, tagged)
-    if config is None:
-        raise ReleaseRefused(f"{tagged} has no {CONFIG_PATH}")
+        raise ReleaseRefused(f"this checkout does not show {tagged} on this branch")
+    config = config_at(workspace, tagged)
     version = read_release_version(workspace, config, tagged)
     section = changelog_section(
         gitops.file_at(workspace, tagged, config.changelog), version
@@ -246,7 +244,10 @@ def _tagged_declaration(
     if version != observed.version or message != exact_tag_message(
         repository, version, section.date, tagged
     ):
-        raise ReleaseRefused(f"{tag} was not written by this engine")
+        raise ReleaseRefused(
+            f"{tag} does not carry the message this engine writes for {repository} "
+            f"{observed.version}"
+        )
     return config
 
 
@@ -259,33 +260,38 @@ def _resume(
 ) -> Plan:
     """Finish a publication that stopped after its exact tag, where it stopped.
 
-    ``publish`` pushes the exact tag first and uploads ``SHA256SUMS`` last. When
-    it stops in between and the default branch moves on, the new head sees only
-    that its version is tagged elsewhere, and nothing would finish the release.
-    The plan is then for the tagged commit, under that commit's own declaration;
-    the tag never moves. A tag this engine did not write is not a release to
-    finish: the plan stays "nothing to do" and says why.
+    ``publish`` pushes the exact tag first, uploads ``SHA256SUMS`` as the last
+    asset and moves the declared major tag at the end. When it stops in between
+    and the default branch moves on, the new head sees only that its version is
+    tagged elsewhere, and nothing would finish the release. The plan is then for
+    the tagged commit, under that commit's own declaration; the tag never moves.
+    A tag this engine did not write is not a release to finish: the plan stays
+    "nothing to do" and says why.
     """
 
     tag = elsewhere.exact_tag
+    tagged = observed.tags[tag]
     release = releases.get_by_tag(tag)
-    if release is not None and SUMS in {asset.name for asset in release.assets}:
+    if release is None or SUMS not in release.uploaded():
+        unfinished = "its GitHub Release is not complete"
+    elif elsewhere.major_tag and observed.tags.get(elsewhere.major_tag) != tagged:
+        unfinished = f"{elsewhere.major_tag} is not at that commit"
+    else:
         return elsewhere
     try:
         config = _tagged_declaration(
             workspace, remote, releases.repository, observed, tag
         )
-        resumed = decide(
-            observe(workspace, config, observed.tags[tag], remote, releases)
-        )
+        resumed = decide(observe(workspace, config, tagged, remote, releases))
     except ReleaseRefused as refusal:
+        # One line: the reason is a workflow output.
+        why = " ".join(str(refusal).split())
         return _with(
             elsewhere,
-            reason=(
-                f"{elsewhere.reason}. {tag} has no complete GitHub Release and is "
-                f"not resumed: {refusal}"
-            ),
+            reason=f"{elsewhere.reason}; {unfinished}, and it is not resumed: {why}",
         )
+    if not resumed.work_pending:
+        return elsewhere
     return _with(
         resumed, reason=f"resuming {tag} at {resumed.commit}; {resumed.reason}"
     )

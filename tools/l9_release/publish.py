@@ -4,8 +4,10 @@
 performs only the side effects still pending: the annotated exact tag at the
 commit (create-only), the GitHub Release with notes from the dated CHANGELOG
 section plus a provenance block, the missing assets and ``SHA256SUMS``, and —
-only when declared and only forward — the maintained major tag. It ends by
-running ``verify``.
+only when declared, only forward, and only once ``verify`` has proven the
+Release — the maintained major tag. An asset already published is never
+replaced: a build that did not produce its bytes is refused before anything is
+added to it.
 
 ``verify`` re-downloads every asset, checks each against ``SHA256SUMS`` (the
 equivalent of ``sha256sum -c``, plus "no asset is missing and none is
@@ -36,6 +38,10 @@ from .identity_document import identity_document
 from .identity_document import validate as validate_identity
 from .plan import Plan
 from .plan import plan as make_plan
+
+
+#: Heads the block of the notes this engine writes (``release_notes``).
+PROVENANCE = "### Provenance"
 
 
 def parse_sums(text: str) -> dict[str, str]:
@@ -165,7 +171,7 @@ def release_notes(
     run = f"{server}/{runner}/actions/runs/{run_id}" if run_id else "not a CI run"
     body = changelog_body.strip() or "_No release notes._"
     return (
-        f"{body}\n\n---\n\n### Provenance\n\n"
+        f"{body}\n\n---\n\n{PROVENANCE}\n\n"
         f"- Repository: `{repository}`\n"
         f"- Commit: `{commit}`\n"
         f"- Version: `{version}` from `{config.version_path}` "
@@ -200,6 +206,42 @@ def publish(
             verify(workspace, config, commit, remote, releases, dist)
         return decided
 
+    if decided.create_tag or decided.create_release or decided.upload_assets:
+        _publish_release(workspace, config, commit, dist, remote, releases, decided)
+        built: pathlib.Path | None = dist
+    else:
+        built = None  # only the major tag is missing: the published files decide
+    # The release proves itself before the major tag points anyone at it.
+    verify(
+        workspace,
+        config,
+        commit,
+        remote,
+        releases,
+        built,
+        require_identity=True,
+        check_major=False,
+    )
+    if decided.advance_major and decided.major_tag:
+        gitops.write_major_tag(
+            workspace, remote, decided.major_tag, commit, decided.previous_major_sha
+        )
+        print(f"publish: {decided.major_tag} -> {commit} ({decided.major_verdict})")
+    _verify_major(workspace, config, commit, remote, decided.version)
+    return decided
+
+
+def _publish_release(
+    workspace: pathlib.Path,
+    config: ReleaseConfig,
+    commit: str,
+    dist: pathlib.Path,
+    remote: str,
+    releases: GitHubReleases,
+    decided: Plan,
+) -> None:
+    """The exact tag, the GitHub Release and its assets, as far as each is missing."""
+
     identity = release_identity(decided.version)
     section = changelog_section(
         gitops.file_at(workspace, commit, config.changelog), decided.version
@@ -233,45 +275,45 @@ def publish(
         )
         print(f"publish: created {identity.exact_tag} at {commit}")
 
+    # In upload order: SHA256SUMS last, because it marks the assets complete.
+    uploads = {
+        **{name: local.files[name] for name in sorted(local.files)},
+        IDENTITY_NAME: document,
+        SUMS: local.sums_text.encode("utf-8"),
+    }
+    notes = release_notes(
+        releases.repository,
+        commit,
+        decided.version,
+        section.date,
+        section.body,
+        local,
+        config,
+    )
     release = releases.get_by_tag(identity.exact_tag)
     if release is None:
-        release = releases.create(
-            identity.exact_tag,
-            identity.exact_tag,
-            release_notes(
-                releases.repository,
-                commit,
-                decided.version,
-                section.date,
-                section.body,
-                local,
-                config,
-            ),
-        )
+        release = releases.create(identity.exact_tag, identity.exact_tag, notes)
         print(f"publish: created GitHub Release {identity.exact_tag}")
-
-    present = {asset.name for asset in release.assets}
-    uploads = [*sorted(local.files), IDENTITY_NAME, SUMS]
-    for name in uploads:
-        if name in present:
-            continue  # verify proves its bytes; an existing asset is never replaced
-        if name == SUMS:
-            data = local.sums_text.encode("utf-8")
-        elif name == IDENTITY_NAME:
-            data = document
-        else:
-            data = local.files[name]
-        releases.upload_asset(release, name, data)
-        print(f"publish: uploaded {name}")
-
-    if decided.advance_major and decided.major_tag:
-        gitops.write_major_tag(
-            workspace, remote, decided.major_tag, commit, decided.previous_major_sha
-        )
-        print(f"publish: {decided.major_tag} -> {commit} ({decided.major_verdict})")
-
-    verify(workspace, config, commit, remote, releases, dist, require_identity=True)
-    return decided
+    present = release.uploaded()
+    for name, asset in present.items():
+        if releases.download_asset(asset) != uploads.get(name):
+            raise ReleaseRefused(
+                f"{identity.exact_tag} already carries {name}, and this build of "
+                f"{commit} did not produce it. A published asset is never replaced: "
+                "release the next version"
+            )
+    if PROVENANCE in release.notes and local.sums_text not in release.notes:
+        # The run that stopped here had built other bytes and published none of them.
+        releases.rewrite_notes(release, notes)
+        print(f"publish: rewrote the notes of {identity.exact_tag} for this build")
+    for asset in release.assets:
+        if not asset.uploaded:
+            releases.delete_asset(asset)
+            print(f"publish: removed {asset.name}, left empty by a failed upload")
+    for name, data in uploads.items():
+        if name not in present:
+            releases.upload_asset(release, name, data)
+            print(f"publish: uploaded {name}")
 
 
 def verify(
@@ -282,6 +324,7 @@ def verify(
     releases: GitHubReleases,
     dist: pathlib.Path | None = None,
     require_identity: bool = False,
+    check_major: bool = True,
 ) -> None:
     commit = gitops.resolve_commit(workspace, commit)
     version = read_release_version(workspace, config, commit)
@@ -295,7 +338,7 @@ def verify(
     release = releases.get_by_tag(identity.exact_tag)
     if release is None:
         raise ReleaseRefused(f"no GitHub Release for {identity.exact_tag}")
-    assets = {asset.name: asset for asset in release.assets}
+    assets = release.uploaded()
     if SUMS not in assets:
         raise ReleaseRefused(f"release {identity.exact_tag} has no {SUMS} asset")
     sums_bytes = releases.download_asset(assets[SUMS])
@@ -342,16 +385,31 @@ def verify(
                 f"{name}: FAILED (published {actual}, expected {digest})"
             )
         print(f"{name}: OK")
-    if config.major_tag:
-        major = tags.get(identity.major_tag)
-        if major is None:
-            raise ReleaseRefused(f"declared major tag {identity.major_tag} is absent")
-        if major != commit:
-            gitops.fetch_commit(workspace, remote, major)
-            # Refuses (absent_at_ref) when the major predates version_path.
-            at_major = read_release_version(workspace, config, major)
-            if parse_version(at_major) < identity.key:
-                raise ReleaseRefused(
-                    f"{identity.major_tag} is at {at_major}, behind {version}"
-                )
+    if check_major:
+        _verify_major(workspace, config, commit, remote, version)
     print(f"verify: {identity.exact_tag} -> {commit}; {len(sums)} asset(s) verified")
+
+
+def _verify_major(
+    workspace: pathlib.Path,
+    config: ReleaseConfig,
+    commit: str,
+    remote: str,
+    version: str,
+) -> None:
+    """A declared major tag exists and is not behind ``version``."""
+
+    if not config.major_tag:
+        return
+    identity = release_identity(version)
+    major = gitops.remote_tags(workspace, remote).get(identity.major_tag)
+    if major is None:
+        raise ReleaseRefused(f"declared major tag {identity.major_tag} is absent")
+    if major != commit:
+        gitops.fetch_commit(workspace, remote, major)
+        # Refuses (absent_at_ref) when the major predates version_path.
+        at_major = read_release_version(workspace, config, major)
+        if parse_version(at_major) < identity.key:
+            raise ReleaseRefused(
+                f"{identity.major_tag} is at {at_major}, behind {version}"
+            )
