@@ -1788,6 +1788,10 @@ class LostConnectionTests(unittest.TestCase):
 
     READS = (
         (writer.ApplyError, lambda: converge._request("GET", "https://api.test", "t")),
+        (
+            writer.ApplyError,
+            lambda: converge._request("PUT", "https://api.test", "t", {}),
+        ),
         (writer.ApplyError, lambda: converge._optional("https://api.test", "t")),
         (remote.RemoteError, lambda: remote._request("https://api.test", "t")),
     )
@@ -1818,6 +1822,18 @@ class LostConnectionTests(unittest.TestCase):
                 self.subTest(error=error),
                 mock.patch.object(urllib.request, "urlopen", return_value=answer),
                 self.assertRaisesRegex(error, "failed: IncompleteRead"),
+            ):
+                request()
+
+    def test_an_error_page_that_ends_early_keeps_its_status(self) -> None:
+        page = mock.Mock()
+        page.read.side_effect = http.client.IncompleteRead(b"<html>", 9)
+        for error, request in (*self.READS, self.POST):
+            answer = urllib.error.HTTPError("u", 502, "Bad Gateway", {}, page)
+            with (
+                self.subTest(error=error),
+                mock.patch.object(urllib.request, "urlopen", side_effect=answer),
+                self.assertRaisesRegex(error, "502"),
             ):
                 request()
 

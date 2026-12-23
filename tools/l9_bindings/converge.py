@@ -782,9 +782,9 @@ def _request(
             body = response.read()
             return response.status, json.loads(body) if body else {}
     except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", "replace")
         raise writer.ApplyError(
-            f"{method} {url} failed with HTTP {error.code}: {body[:400]}"
+            f"{method} {url} failed with HTTP {error.code}: "
+            f"{remote.error_text(error)[:400]}"
         ) from error
     except urllib.error.URLError as error:
         raise writer.ApplyError(f"{method} {url} failed: {error.reason}") from error
@@ -2346,7 +2346,7 @@ def _advance_tag(
             f"{target[:12]}, and the tag only moves forward"
         )
     blockers = census.v2_blockers(
-        tag_census, census.CoreHistory(workspace, target), target
+        tag_census, census.CoreHistory(workspace, target), current, target
     )
     if blockers:
         return False, (
@@ -2360,6 +2360,26 @@ def _advance_tag(
         {"sha": target, "force": False},
     )
     return True, f"{TAG} moved {current[:12]} -> {target[:12]}"
+
+
+def _with_tag(
+    workspace: pathlib.Path,
+    token: str,
+    verdict: Verdict,
+    tag_census: dict[str, Any] | None,
+) -> Verdict:
+    """Core's own verdict, with what became of the ``v2`` tag.
+
+    A request that fails blocks it. The pins did advance, but the leg has to be
+    red: a tag that is left behind for good would otherwise look like a run that
+    had nothing to move.
+    """
+    state = verdict.state
+    try:
+        _, said = _advance_tag(workspace, token, str(verdict.target), tag_census)
+    except writer.ApplyError as error:
+        state, said = BLOCKED, f"moving {TAG} failed: {error}"
+    return dataclasses.replace(verdict, state=state, detail=f"{verdict.detail}; {said}")
 
 
 def _close_superseded(
@@ -2839,10 +2859,7 @@ def converge(
                 continue
             if verdict.state not in (CONVERGED, MERGED) or not verdict.target:
                 continue
-            _, said = _advance_tag(workspace, token, verdict.target, tag_census)
-            verdicts[position] = dataclasses.replace(
-                verdict, detail=f"{verdict.detail}; {said}"
-            )
+            verdicts[position] = _with_tag(workspace, token, verdict, tag_census)
     return verdicts
 
 

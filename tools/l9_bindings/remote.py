@@ -210,6 +210,14 @@ def release_at(
 LOST = (OSError, HTTPException)
 
 
+def error_text(error: urllib.error.HTTPError) -> str:
+    """What an HTTP error says, unless the connection is lost while it is read."""
+    try:
+        return error.read().decode("utf-8", "replace")
+    except LOST as lost:
+        return f"(its text was lost: {lost!r})"
+
+
 def _request(
     url: str, token: str | None, accept: str = "application/vnd.github+json"
 ) -> tuple[int, bytes]:
