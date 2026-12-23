@@ -32,11 +32,15 @@ when Core's ``.l9/pr-test-scope.json`` has the repository in ``shadow`` or
 A test file is selected when it is changed itself, when it transitively
 imports a changed Python module, when a ``conftest.py`` in one of its
 directories does, or when one of its string literals names a changed file
-(its repository path, or its basename as a path component). Imports are read
-statically with ``ast``; an import that resolves to no module of the
-repository is matched by its dotted suffix (``l9_repo.contract`` reaches
-``tools/l9_repo/contract.py``), and a file ``ast`` cannot parse is assumed to
-import every changed module. Every approximation selects more, never less.
+(its repository path, or its basename as a path component). A changed file that
+is not Python also selects every test that imports, or names, a Python file
+whose string literals may read it (:func:`_data_readers`): product code can
+load a data file that only one test names. Imports are read statically with ``ast``; an
+import that resolves to no module of the repository is matched by its dotted
+suffix (``l9_repo.contract`` reaches ``tools/l9_repo/contract.py``), and a file
+``ast`` cannot parse is assumed to import every changed module. Each of these
+approximations selects more, never less; what is not followed at all is listed in
+docs/pr-test-scope.md.
 
 The candidates are the consumer's executable tests (CCVC F-006): the tracked
 files pytest's own recursion from the rootdir would collect under the
@@ -624,6 +628,85 @@ def _python_readers(
                 ancestors[path],
             ):
                 readers[path].add(source)
+    return readers
+
+
+def _glob_reads(text: str, path: str) -> bool:
+    """True when the glob ``text`` matches ``path`` from any directory."""
+
+    pattern = text.replace("**/", "*").replace("**", "*")
+    return _is_glob(text) and (
+        fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, "*/" + pattern)
+    )
+
+
+def _names_place(literal: str, path: str, ancestors: Sequence[str]) -> bool:
+    """True when ``literal`` says where ``path`` is, not only what it is called: its
+    directory's name, ``directory/name`` at the end of any path, a directory above
+    it, or a glob with a directory in it."""
+
+    text = literal.replace("\\", "/").strip().removeprefix("./")
+    place = PurePosixPath(path)
+    parent = place.parent.name
+    tail = r"(?<![\w.-])" + re.escape(f"{parent}/{place.name}") + r"(?![\w.-])"
+    return (
+        _names_directory(text, parent)
+        or re.search(tail, text) is not None
+        or any(_names_directory(text, ancestor) for ancestor in ancestors)
+        or ("/" in text and _glob_reads(text, path))
+    )
+
+
+def _globs_a_folder(literals: Iterable[str], path: str) -> bool:
+    """True when a file names one of the path's directories by its bare name and
+    holds a glob for the path's name: ``(HERE / "resources").glob("*.yaml")``. The
+    glob carries the suffix, as in :func:`_walks_docs_for`."""
+
+    place = PurePosixPath(path)
+    texts = [literal.replace("\\", "/").strip().strip("/") for literal in literals]
+    return (
+        bool(place.suffix)
+        and any(text in place.parts[1:-1] for text in texts)
+        and any(
+            _is_glob(text)
+            and text.endswith(place.suffix)
+            and fnmatch.fnmatchcase(place.name, PurePosixPath(text).name)
+            for text in texts
+        )
+    )
+
+
+def _data_readers(
+    paths: Sequence[str], tracked: Sequence[str], literals: dict[str, set[str]]
+) -> dict[str, set[str]]:
+    """:func:`_python_readers` for changed files that a test names.
+
+    A basename several tracked files share (``README.md``) says which one only
+    together with a place: its reader names one (:func:`_names_place`), walks a
+    directory it is in, or lies below the file's directory and so can reach it from
+    its own path.
+    """
+
+    ancestors = {path: _docs_ancestors(path) for path in paths}
+    readers = _python_readers(paths, ancestors, literals)
+    for path, found in readers.items():
+        name, parent = PurePosixPath(path).name, PurePosixPath(path).parent
+        if sum(PurePosixPath(other).name == name for other in tracked) > 1:
+            found = {
+                source
+                for source in found
+                if parent in PurePosixPath(source).parents
+                or _walks_docs_for(literals[source], path)
+                or any(
+                    _names_place(text, path, ancestors[path])
+                    for text in literals[source]
+                )
+            }
+        readers[path] = found | {
+            source
+            for source, texts in literals.items()
+            if source != path and _globs_a_folder(texts, path)
+        }
     return readers
 
 
@@ -1522,6 +1605,37 @@ def _reached_tests(
     }
 
 
+def _python_names(literal: str) -> Iterable[str]:
+    """Every file name in ``literal`` up to its last ``.py``."""
+
+    for word in re.split(r"[^\w.-]+", literal):
+        end = word.rfind(".py")
+        if end > 0:
+            yield word[: end + 3]
+
+
+def _tests_naming(
+    graph: Graph, scripts: Iterable[str], tests: Sequence[str]
+) -> set[str]:
+    """The tests a string literal of which names one of the Python files ``scripts``,
+    as a test that loads a script by its path does."""
+
+    by_name: dict[str, list[str]] = {}
+    for script in scripts:
+        by_name.setdefault(PurePosixPath(script).name, []).append(script)
+    return {
+        test
+        for test in tests
+        if any(
+            names_file(literal, script)
+            for literal in graph.literals.get(test, ())
+            if ".py" in literal
+            for name in _python_names(literal)
+            for script in by_name.get(name, ())
+        )
+    }
+
+
 def _follow_readers(
     workspace: Path,
     paths: Sequence[str],
@@ -1652,6 +1766,7 @@ def _select(
         return hits
 
     unnamed: list[str] = []
+    data: list[str] = []
     for path in changed:
         if path in followed:
             continue
@@ -1665,6 +1780,20 @@ def _select(
         if not hits and not is_docs(path):
             unnamed.append(path)
         selected |= hits
+        if hits:
+            data.append(path)
+
+    # A test that names a data file is not the only one it can break: product code
+    # can load the file, and that code's tests need not name it. They import the
+    # code, or load it by its path as Core's tests load its actions. A file no test
+    # names is the whole suite already.
+    readers = {
+        reader
+        for found in _data_readers(data, tracked, graph.literals).values()
+        for reader in found
+    }
+    selected |= _reached_tests(graph, readers, tests, conftests)
+    selected |= _tests_naming(graph, readers, tests)
 
     # A path the change adds in a test directory is judged by its readers
     # below, so it is not also an unnamed file.
