@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
+import itertools
 import json
 import queue
 import statistics
@@ -39,18 +41,29 @@ SCHEMA = "l9.scope-shadow/v1"
 RECORD_FILE = "scope-shadow.json"
 SELECTOR = Path(__file__).resolve().with_name("pr_test_scope.py")
 #: The two readings of "clear": the selector's relaxed selection, and the same with a
-#: changed workflow followed to the tests that read it instead of the whole suite.
+#: changed workflow followed to the tests that read it instead of the whole suite. The
+#: second is measured only: docs/pr-test-scope.md keeps it for Core's own test jobs,
+#: because a consumer's workflow can decide which of its tests run.
 RULES: dict[str, tuple[str, ...]] = {
     "relaxed": ("--relaxed",),
     "relaxed_workflows": ("--relaxed", "--follow-workflows"),
 }
+RULE_NOTES = {"relaxed_workflows": "measured only, not allowed for a consumer today"}
 RUN, NONE, NIGHTLY, ERROR = "run", "none", "nightly", "error"
+#: The selector named the tests, and nothing says how long they take: no test phase was
+#: timed that night, so they may or may not have fitted the budget.
+UNTIMED = "untimed"
+#: How a test file that began to fail is judged, in the order the report lists it.
+MISSED, POSSIBLE, NO_MERGE, UNREAD = "missed", "possible", "no_merge", "unread"
+VERDICTS = (RUN, NIGHTLY, POSSIBLE, MISSED, NO_MERGE, UNREAD)
 MAX_MERGES = 80
 REPLAY_SECONDS = 240
 WORKERS = 4
 WORKFLOWS = ".github/workflows/"
 SELECTOR_SECONDS = 60
 TEST_PHASES = ("test", "test-fast")
+#: pytest's exit codes of a session that ran to its end: passed, failed, no test.
+ENDED = (0, 1, 5)
 
 
 def _git(root: Path, *args: str) -> str:
@@ -63,20 +76,33 @@ def _git(root: Path, *args: str) -> str:
     ).stdout
 
 
-def merges(history: Path, revision: str) -> list[tuple[str, str]]:
-    """``(commit, first parent)`` on the branch, newest first. The oldest fetched commit
-    has no parent in a shallow history, and is left to the night before."""
+def _window(
+    history: Path, revision: str, since: int = 0
+) -> tuple[list[tuple[str, str]], int]:
+    """The merges on the branch since ``since`` as ``(commit, first parent)``, newest
+    first, and how many commits of the window have no parent in ``history``.
+
+    A shallow history that ends inside the window leaves one: what it changed is
+    unknown, and so is every merge before it. A repository's own first commit changed
+    nothing a selector could read, and is not one."""
 
     lines = _git(
-        history,
-        "log",
-        "--first-parent",
-        f"--max-count={MAX_MERGES + 1}",
-        "--format=%H %P",
-        revision,
+        history, "log", "--first-parent", "--format=%ct %H %P", revision
     ).splitlines()
-    found = [line.split() for line in lines]
-    return [(shas[0], shas[1]) for shas in found if len(shas) > 1]
+    rows = itertools.takewhile(
+        lambda row: int(row[0]) >= since, (line.split() for line in lines)
+    )
+    found = [row[1:] for row in rows]
+    pairs = [(shas[0], shas[1]) for shas in found if len(shas) > 1]
+    boundary = Path(_git(history, "rev-parse", "--absolute-git-dir").strip(), "shallow")
+    shallow = boundary.read_text("utf-8").split() if boundary.is_file() else []
+    return pairs, sum(shas[0] in shallow for shas in found if len(shas) == 1)
+
+
+def merges(history: Path, revision: str, since: int = 0) -> list[tuple[str, str]]:
+    """``(commit, first parent)`` of each merge since ``since``, newest first."""
+
+    return _window(history, revision, since)[0]
 
 
 def decide(selection: dict[str, Any], seconds: float | None) -> dict[str, Any]:
@@ -98,6 +124,8 @@ def decide(selection: dict[str, Any], seconds: float | None) -> dict[str, Any]:
     }
     if selection.get("mode") == "full":
         decision.update(decision=NIGHTLY, cause="unclear", predicted_seconds=None)
+    elif selected and predicted is None:
+        decision.update(decision=UNTIMED)
     elif predicted is not None and predicted > PR_TEST_BUDGET_CEILING_SECONDS:
         decision.update(decision=NIGHTLY, cause="over_budget")
     return decision
@@ -148,11 +176,15 @@ def _holds(history: Path, revision: str) -> bool:
 
 
 def replay(
-    history: Path, revision: str, seconds: float | None, limit: float = REPLAY_SECONDS
+    history: Path,
+    revision: str,
+    seconds: float | None,
+    limit: float = REPLAY_SECONDS,
+    since: int = 0,
 ) -> dict[str, Any]:
-    """Every merge in ``history`` under each rule, a few at a time, newest first."""
+    """Every merge since ``since`` under each rule, a few at a time, newest first."""
 
-    found = merges(history, revision)
+    found, cut = _window(history, revision, since)
     chosen, rows = found[:MAX_MERGES], []
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="l9-scope-shadow-") as directory:
@@ -174,10 +206,10 @@ def replay(
         with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
             rows = [row for row in pool.map(one, chosen) if row is not None]
     return {
-        "status": "known",
-        "reason": None,
+        "status": "partial" if cut else "known",
+        "reason": "the fetched history ends inside the window" if cut else None,
         "merges": rows,
-        "not_replayed": len(found) - len(rows),
+        "not_replayed": len(found) + cut - len(rows),
     }
 
 
@@ -190,7 +222,7 @@ def night(
     empty: dict[str, Any] = {"merges": [], "not_replayed": 0}
     try:
         if _holds(history, revision):
-            return replay(history, revision, seconds)
+            return replay(history, revision, seconds, since=since)
         committed = int(_git(workspace, "show", "-s", "--format=%ct", revision))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return {"status": "unknown", "reason": type(error).__name__, **empty}
@@ -199,30 +231,53 @@ def night(
     return {"status": "unknown", "reason": "the history was not fetched", **empty}
 
 
+def _test_sessions(receipt: Path) -> list[dict[str, Any]]:
+    """The night's test-phase sessions. Another phase's never stand in for them."""
+
+    paths = [Path(receipt, f"pytest-sessions-{phase}.jsonl") for phase in TEST_PHASES]
+    lines = [
+        json.loads(line)
+        for path in paths
+        if path.is_file()
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    return [line for line in lines if line.get("role") == "session"]
+
+
 def failing_files(receipt: Path, workspace: Path) -> list[str] | None:
     """The test files with a failed or errored test this night, repository-relative;
-    ``None`` when the leg recorded no outcomes."""
+    ``None`` when the test phase does not say how every test it collected ended: no
+    session, a file that could not be imported, a stop before the end."""
 
     failing: set[str] = set()
-    known = False
-    for path in sorted(receipt.glob("pytest-sessions-*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            session = json.loads(line)
-            outcomes = session.get("outcomes")
-            if session.get("role") != "session" or not isinstance(outcomes, dict):
-                continue
-            known = True
-            root = Path(str(session.get("rootdir") or workspace))
-            prefix = (
-                root.relative_to(workspace)
-                if root.is_relative_to(workspace)
-                else Path()
+    collected: set[str] = set()
+    ran: set[str] = set()
+    sessions = _test_sessions(receipt)
+    for session in sessions:
+        outcomes = session.get("outcomes")
+        if (
+            not isinstance(outcomes, dict)
+            or session.get("collection_errors") != 0
+            or session.get("exitstatus") not in ENDED
+        ):
+            return None
+        root = Path(str(session.get("rootdir") or workspace))
+        prefix = (
+            root.relative_to(workspace) if root.is_relative_to(workspace) else Path()
+        )
+        items, unreported, bad = (
+            {PurePosixPath(prefix, str(node)).as_posix() for node in nodes}
+            for nodes in (
+                session["items"],
+                outcomes["unreported"],
+                [*outcomes["failed"], *outcomes["errored"]],
             )
-            for node in [*outcomes.get("failed", ()), *outcomes.get("errored", ())]:
-                failing.add(
-                    PurePosixPath(prefix, str(node).split("::", 1)[0]).as_posix()
-                )
-    return sorted(failing) if known else None
+        )
+        collected |= items
+        ran |= items - unreported
+        failing |= {node.split("::", 1)[0] for node in bad}
+    # A session that only collected is made whole by the one that ran its tests.
+    return sorted(failing) if sessions and collected <= ran else None
 
 
 def test_seconds(durations: Path) -> float | None:
@@ -236,11 +291,23 @@ def test_seconds(durations: Path) -> float | None:
     return found[-1] if found else None
 
 
+def selector_digest() -> str | None:
+    """The code that selected: the selector and the module it loads."""
+
+    digest = hashlib.sha256()
+    try:
+        for path in (SELECTOR, SELECTOR.with_name("expected_tests.py")):
+            digest.update(path.read_bytes())
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def record(arguments: argparse.Namespace) -> int:
     seconds = test_seconds(Path(arguments.durations))
     try:
         failing = failing_files(Path(arguments.receipt), Path(arguments.workspace))
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
         failing = None
     document = {
         "schema": SCHEMA,
@@ -248,6 +315,8 @@ def record(arguments: argparse.Namespace) -> int:
         "revision": arguments.revision,
         "run_id": arguments.run_id,
         "run_attempt": arguments.attempt,
+        "core_revision": arguments.core_revision,
+        "selector_sha256": selector_digest(),
         "budget_seconds": PR_TEST_BUDGET_CEILING_SECONDS,
         "test_seconds": seconds,
         "failing_files": failing,
@@ -265,7 +334,8 @@ def record(arguments: argparse.Namespace) -> int:
     counts = Counter(row["rules"]["relaxed"]["decision"] for row in document["merges"])
     print(
         f"- Scoped tests, shadow: {len(document['merges'])} merge(s): "
-        f"{counts[RUN]} would run tests, {counts[NONE]} need none, "
+        f"{counts[RUN]} would run tests, {counts[UNTIMED]} would if they fit the "
+        f"budget (no test phase was timed), {counts[NONE]} need none, "
         f"{counts[NIGHTLY]} left to the nightly, {counts[ERROR]} unreadable"
     )
     return 0
@@ -290,19 +360,53 @@ def load(directory: Path) -> dict[str, list[dict[str, Any]]]:
     return {name: [runs[run] for run in sorted(runs)] for name, runs in nights.items()}
 
 
-def judge_failure(path: str, rows: Iterable[dict[str, Any]], rule: str) -> str:
-    """How the night's merges would have treated a test file that began to fail:
-    ``run`` by one of them, else ``nightly`` when one left its tests to the nightly,
-    else ``missed``; ``no_merge`` when none was replayed."""
+def judge_failure(
+    path: str, rows: Iterable[dict[str, Any]], rule: str, gap: bool = False
+) -> str:
+    """How the night's merges would have treated a test file that began to fail.
+    ``gap``: some merges of that time were not replayed.
+
+    ``run``       one of them would have run it.
+    ``missed``    every merge had a clear selection, and none held the file.
+    ``possible``  one merge's clear selection left the file out, and another merge was
+                  unclear, untimed or not replayed: either may have broken it.
+    ``nightly``   every merge that could have broken it left its tests to the nightly.
+    ``no_merge``  there was no merge. ``unread``: nobody could say, for the same reason
+                  as ``gap``."""
 
     decisions = [row["rules"][rule] for row in rows]
     if not decisions:
-        return "no_merge"
+        return UNREAD if gap else NO_MERGE
     if any(d["decision"] == RUN and path in d["selected"] for d in decisions):
         return RUN
-    if any(d["decision"] in (NIGHTLY, ERROR) for d in decisions):
-        return NIGHTLY
-    return "missed"
+    clear = [d for d in decisions if d["decision"] in (RUN, NONE)]
+    if len(clear) == len(decisions) and not gap:
+        return MISSED
+    untimed = [d for d in decisions if d["decision"] == UNTIMED]
+    left_out = clear or any(path not in d["selected"] for d in untimed)
+    return POSSIBLE if left_out else NIGHTLY
+
+
+def _new_failures(
+    records: Sequence[dict[str, Any]], fresh: Sequence[list[dict[str, Any]]], rule: str
+) -> dict[str, list[str]]:
+    """Each test file that failed on a night and not on the last one before it whose
+    outcomes are known, by :func:`judge_failure` over the merges in between."""
+
+    failures: dict[str, list[str]] = defaultdict(list)
+    before: list[str] | None = None
+    since: list[dict[str, Any]] = []
+    gap = False
+    for night, rows in zip(records, fresh, strict=True):
+        since += rows
+        gap = gap or night["status"] != "known" or night["not_replayed"] > 0
+        failing = night["failing_files"]
+        if failing is None:
+            continue
+        for path in sorted(set(failing) - set(failing if before is None else before)):
+            failures[judge_failure(path, since, rule, gap)].append(path)
+        before, since, gap = failing, [], False
+    return failures
 
 
 def summarize(records: Sequence[dict[str, Any]], rule: str) -> dict[str, Any]:
@@ -310,86 +414,95 @@ def summarize(records: Sequence[dict[str, Any]], rule: str) -> dict[str, Any]:
     first night that saw it."""
 
     seen: set[str] = set()
-    decisions: Counter[str] = Counter()
-    causes: Counter[str] = Counter()
-    failures: dict[str, list[str]] = defaultdict(list)
-    predicted: list[float] = []
-    before: list[str] | None = None
-    # The merges since the last night whose outcomes are known.
-    since: list[dict[str, Any]] = []
+    fresh: list[list[dict[str, Any]]] = []
     for night in records:
-        fresh = [row for row in night["merges"] if row["revision"] not in seen]
-        seen.update(row["revision"] for row in fresh)
-        since += fresh
-        for row in fresh:
-            decision = row["rules"][rule]
-            decisions[decision["decision"]] += 1
-            if decision["decision"] == NIGHTLY:
-                causes[decision["cause"]] += 1
-            if (
-                decision["decision"] == RUN
-                and decision["predicted_seconds"] is not None
-            ):
-                predicted.append(decision["predicted_seconds"])
-        failing = night["failing_files"]
-        if failing is None:
-            continue
-        if before is not None:
-            for path in sorted(set(failing) - set(before)):
-                failures[judge_failure(path, since, rule)].append(path)
-        before, since = failing, []
+        fresh.append([row for row in night["merges"] if row["revision"] not in seen])
+        seen.update(row["revision"] for row in fresh[-1])
+    decisions = [row["rules"][rule] for rows in fresh for row in rows]
+    predicted = [
+        d["predicted_seconds"]
+        for d in decisions
+        if d["decision"] == RUN and d["predicted_seconds"] is not None
+    ]
+    status = Counter(night["status"] for night in records)
     return {
         "nights": len(records),
-        "decisions": dict(decisions),
-        "causes": dict(causes),
+        "decisions": dict(Counter(d["decision"] for d in decisions)),
+        "causes": dict(
+            Counter(d["cause"] for d in decisions if d["decision"] == NIGHTLY)
+        ),
         "median_seconds": round(statistics.median(predicted), 1) if predicted else None,
         "longest_seconds": max(predicted, default=None),
         "total_minutes": round(sum(predicted) / 60, 1),
-        "new_failures": dict(failures),
+        "new_failures": dict(_new_failures(records, fresh, rule)),
         "not_replayed": sum(night["not_replayed"] for night in records),
-        "nights_without_history": sum(night["status"] != "known" for night in records),
+        "nights_without_history": status["unknown"],
+        "nights_with_partial_history": status["partial"],
         "nights_without_outcomes": sum(
             night["failing_files"] is None for night in records
         ),
+        "selectors": dict(
+            Counter(str(night.get("selector_sha256"))[:12] for night in records)
+        ),
     }
+
+
+def _gaps(name: str, row: dict[str, Any]) -> str | None:
+    """What the row's numbers leave out, or None."""
+
+    parts = [
+        f"{count} {what}"
+        for count, what in (
+            (row["not_replayed"], "merge(s) not replayed"),
+            (row["decisions"].get(ERROR, 0), "unreadable"),
+            (row["nights_without_history"], "night(s) without history"),
+            (row["nights_with_partial_history"], "with part of their history"),
+            (row["nights_without_outcomes"], "without test outcomes"),
+        )
+        if count
+    ]
+    return f"- {name}: {', '.join(parts)}" if parts else None
+
+
+def _mixed(name: str, row: dict[str, Any]) -> str | None:
+    """The selectors a row adds together, or None for one."""
+
+    if len(row["selectors"]) < 2:
+        return None
+    nights = ", ".join(f"{n} night(s) by {s}" for s, n in row["selectors"].items())
+    return f"- {name}: {nights}"
 
 
 def markdown(report: dict[str, dict[str, Any]]) -> str:
     lines = []
     for rule, repositories in report.items():
+        note = f" ({RULE_NOTES[rule]})" if rule in RULE_NOTES else ""
         lines += [
-            f"## Rule `{rule}`",
+            f"## Rule `{rule}`{note}",
             "",
             "| Repository | Nights | Run | None needed | Nightly: unclear | "
-            "Nightly: over budget | Median s | Longest s | Total min | "
-            "New failing files: run / left to the nightly / missed / no merge |",
-            "|---|---|---|---|---|---|---|---|---|---|",
+            "Nightly: over budget | Untimed | Median s | Longest s | Total min | "
+            "New failing files: run / left to the nightly / possibly missed / missed / "
+            "no merge / merges not read |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
-        for name, row in sorted(repositories.items()):
+        rows = sorted(repositories.items())
+        for name, row in rows:
             found, failed = row["decisions"], row["new_failures"]
-            counts = [
-                len(failed.get(k, ())) for k in (RUN, NIGHTLY, "missed", "no_merge")
-            ]
             cells = [
                 name, row["nights"], found.get(RUN, 0), found.get(NONE, 0),
                 row["causes"].get("unclear", 0), row["causes"].get("over_budget", 0),
+                found.get(UNTIMED, 0),
                 row["median_seconds"], row["longest_seconds"], row["total_minutes"],
-                " / ".join(map(str, counts)),
+                " / ".join(str(len(failed.get(verdict, ()))) for verdict in VERDICTS),
             ]  # fmt: skip
             lines.append(
                 "| " + " | ".join("–" if c is None else str(c) for c in cells) + " |"
             )
-        gaps = [
-            f"- {name}: {row['not_replayed']} merge(s) not replayed, "
-            f"{found} unreadable, {row['nights_without_history']} night(s) without "
-            f"history, {row['nights_without_outcomes']} without test outcomes"
-            for name, row in sorted(repositories.items())
-            if (found := row["decisions"].get(ERROR, 0))
-            or row["not_replayed"]
-            or row["nights_without_history"]
-            or row["nights_without_outcomes"]
-        ]
+        gaps = [text for name, row in rows if (text := _gaps(name, row))]
         lines += ["", "Not measured:", *(gaps or ["- nothing"]), ""]
+        if mixed := [text for name, row in rows if (text := _mixed(name, row))]:
+            lines += ["Rows that add different selectors together:", *mixed, ""]
     return "\n".join(lines)
 
 
@@ -414,7 +527,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("record", help="one nightly leg")
     for name in ("history", "workspace", "receipt", "durations", "repository",
-                 "revision", "run-id", "attempt", "output"):  # fmt: skip
+                 "revision", "run-id", "attempt", "core-revision", "output"):  # fmt: skip
         one.add_argument(f"--{name}", required=True)
     one.add_argument("--since", required=True, type=int, help="epoch seconds")
     one.set_defaults(run=record)

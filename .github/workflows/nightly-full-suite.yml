@@ -211,12 +211,25 @@ jobs:
           since="$(date -u -d '36 hours ago' +%s)"
           echo "since=${since}" >> "${GITHUB_OUTPUT}"
           git init -q "${history}"
-          # git reports a window with no commit as an error; the record tells
-          # that apart from a fetch that failed.
-          git -C "${history}" -c protocol.version=2 fetch -q \
-            --shallow-since="$(date -u -d "@${since}" +%Y-%m-%dT%H:%M:%SZ)" \
-            "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" "${REVISION}" \
-            || echo "scope shadow: no history was fetched"
+          # By depth, not --shallow-since: that cuts the history at every merge
+          # of a branch last pushed before the window, and the merges before it
+          # are gone. A depth keeps the branch's own line whole, so it grows
+          # until that line reaches the window's start; the record says when it
+          # never does. Each fetch has a time limit: the suite is still to run.
+          fetch() {
+            local depth oldest
+            for depth in 100 400 1600; do
+              timeout 120 git -C "${history}" -c protocol.version=2 fetch -q --depth="${depth}" \
+                "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" "${REVISION}" || return 1
+              oldest="$(git -C "${history}" log --first-parent --format=%ct "${REVISION}" | tail -n 1)"
+              [ "${oldest}" -ge "${since}" ] || return 0
+            done
+          }
+          if [ "$(git -C consumer show -s --format=%ct "${REVISION}")" -lt "${since}" ]; then
+            echo "scope shadow: no merge in the window"
+          elif ! fetch; then
+            echo "scope shadow: the history was not fetched, or not all of it"
+          fi
 
       # Consumer phases run on Core's locked Python in an isolated venv, exactly
       # as org-ci.yml's analyze job does (operator decision CI3=A, 2026-12-09;
@@ -525,8 +538,9 @@ jobs:
           retention-days: 30
 
       # What scoped tests on pull requests would have run for each of those
-      # merges (docs/scope-shadow.md). It reads files, runs no test, and never
-      # changes the leg: a tool that does not finish records nothing.
+      # merges (docs/scope-shadow.md). It reads files and runs no test. A tool
+      # that does not finish records nothing and leaves the leg as it is. A
+      # refused upload still fails the leg, as the receipt's own does.
       - id: scope_shadow
         name: Record what scoped tests would have run
         if: ${{ !cancelled() && steps.scope_history.outcome == 'success' && steps.receipt.outcome == 'success' }}
@@ -534,12 +548,14 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           REVISION: ${{ matrix.revision }}
           SINCE: ${{ steps.scope_history.outputs.since }}
+          CORE_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           timeout 420 python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/scope_shadow.py" record \
             --history "${RUNNER_TEMP}/l9-scope-history" \
             --workspace "${GITHUB_WORKSPACE}/consumer" \
             --since "${SINCE}" \
+            --core-revision "${CORE_SHA}" \
             --receipt "${RUNNER_TEMP}/l9-analyze-receipt" \
             --durations "${RUNNER_TEMP}/l9-phase-durations/phase-durations.json" \
             --repository "${REPOSITORY}" \
