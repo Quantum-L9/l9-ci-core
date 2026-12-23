@@ -148,6 +148,9 @@ unchanged. To turn it off, delete `pr-receipt-shadow.yml`; the tool's other
 sources do not depend on it. The first real-tool replay of three receipts is
 recorded in `docs/campaigns/connect-intelligence/WP4-PR-RECEIPT-REPLAY.md`.
 
+Last, each leg that ran its suite records what scoped tests on pull requests would have run
+for the last merges ([scope-shadow.md](scope-shadow.md)). It changes no verdict.
+
 ## Consequences
 
 - A repository's whole suite runs once a night instead of on every pull

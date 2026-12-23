@@ -385,12 +385,15 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual("Confirm the Analyze receipt artifact", confirm["name"])
         # CI-RECEIPT-INTEGRITY: the receipt, once published, is the leg's verdict.
         self.assertEqual("Enforce the Analyze receipt", self.steps[enforce + 5]["name"])
-        # docs/leg-evidence.md: only the evidence steps follow the verdict.
+        # docs/leg-evidence.md, docs/scope-shadow.md: only the evidence and the
+        # scoped-test shadow follow the verdict.
         self.assertEqual(
             [
                 "Read the Gate SDK's current release",
                 "Record the leg's lint and Gate SDK evidence",
                 "Upload the leg's evidence",
+                "Record what scoped tests would have run",
+                "Upload the scoped-test record",
             ],
             [s["name"] for s in self.steps[enforce + 6 :]],
         )
@@ -399,14 +402,15 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual("always()", step["if"])
 
     def test_the_evidence_steps_never_run_a_test_or_reach_the_verdict(self) -> None:
-        release, record, upload = self.steps[-3:]
-        for step in (release, record, upload):
+        release, record, upload, shadow, shadow_upload = self.steps[-5:]
+        for step in (release, record, upload, shadow, shadow_upload):
             self.assertIn("!cancelled()", step["if"])
             self.assertNotIn("secrets.", yaml.safe_dump(step))
             self.assertNotIn("::error", yaml.safe_dump(step))
         # The step that runs the consumer's linters holds no token.
         self.assertEqual("${{ github.token }}", release["env"]["GH_TOKEN"])
         self.assertEqual({"REPOSITORY", "REVISION"}, set(record["env"]))
+        self.assertEqual({"REPOSITORY", "REVISION", "SINCE"}, set(shadow["env"]))
         # A reused leg set nothing up; a repository without a contract has no `check`.
         for part in ("verify.outcome != 'skipped'", "status != 'not_applicable'"):
             self.assertIn(part, release["if"])
@@ -966,7 +970,9 @@ class NightlyReuseStepTests(unittest.TestCase):
         self.assertEqual(
             "Check out the repository's main head", self.steps[reuse_step - 1]["name"]
         )
-        self.assertEqual(reuse_step + 1, _suite_index("verification_python"))
+        # docs/scope-shadow.md: the merges are fetched before any consumer code.
+        self.assertEqual(reuse_step + 1, _suite_index("scope_history"))
+        self.assertEqual(reuse_step + 2, _suite_index("verification_python"))
 
     def test_it_calls_cores_own_tool_with_the_leg(self) -> None:
         step = self.steps[_suite_index("receipt_reuse")]
