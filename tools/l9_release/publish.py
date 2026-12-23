@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 from dataclasses import dataclass
 
 from . import gitops
@@ -42,6 +43,13 @@ from .plan import plan as make_plan
 
 #: Heads the block of the notes this engine writes (``release_notes``).
 PROVENANCE = "### Provenance"
+#: That block as ``release_notes`` writes it, whichever build it names. A person's
+#: own text around it, or under the same heading, is not part of it.
+_WRITTEN_PROVENANCE = re.compile(
+    rf"^{PROVENANCE}\n\n- Repository: .*\n(?:- .*\n)+\n"
+    r"```text\n(?:[0-9a-f]{64}  .*\n)+```",
+    re.MULTILINE,
+)
 
 
 def parse_sums(text: str) -> dict[str, str]:
@@ -206,20 +214,20 @@ def publish(
             verify(workspace, config, commit, remote, releases, dist)
         return decided
 
-    if decided.create_tag or decided.create_release or decided.upload_assets:
+    unpublished = decided.create_tag or decided.create_release or decided.upload_assets
+    if unpublished:
         _publish_release(workspace, config, commit, dist, remote, releases, decided)
-        built: pathlib.Path | None = dist
-    else:
-        built = None  # only the major tag is missing: the published files decide
-    # The release proves itself before the major tag points anyone at it.
+    # The release proves itself before the major tag points anyone at it. When only
+    # that tag is missing, the published files decide and nothing is added to them:
+    # not this rebuild, nor an identity document an earlier engine did not write.
     verify(
         workspace,
         config,
         commit,
         remote,
         releases,
-        built,
-        require_identity=True,
+        dist if unpublished else None,
+        require_identity=unpublished,
         check_major=False,
     )
     if decided.advance_major and decided.major_tag:
@@ -302,9 +310,14 @@ def _publish_release(
                 f"{commit} did not produce it. A published asset is never replaced: "
                 "release the next version"
             )
-    if PROVENANCE in release.notes and local.sums_text not in release.notes:
+    written = _WRITTEN_PROVENANCE.search(release.notes)
+    if written and local.sums_text not in written[0]:
         # The run that stopped here had built other bytes and published none of them.
-        releases.rewrite_notes(release, notes)
+        current = notes[notes.rindex(PROVENANCE) :].rstrip("\n")
+        before, after = written.span()
+        releases.rewrite_notes(
+            release, release.notes[:before] + current + release.notes[after:]
+        )
         print(f"publish: rewrote the notes of {identity.exact_tag} for this build")
     for asset in release.assets:
         if not asset.uploaded:

@@ -80,21 +80,25 @@ The plan also has these outcomes:
 
 - If the exact tag already exists **at another commit**, this push is not a
   release (an ordinary non-bump push to main): there is nothing to do and no
-  error.
+  error. The plan reads that version's GitHub Release to tell this case from the
+  next one.
 - If that earlier publication **never finished**, it is finished now. That is the
-  case when a run stopped after pushing the tag (no Release, a Release with no
-  `SHA256SUMS`, or a declared major tag not yet moved) and main has moved on
-  since. The plan is then for the tagged commit: its `commit` output names it,
-  and the runner builds and publishes exactly that commit, under the declaration
-  it carries. The tag never moves. This applies only to a tag this engine wrote
-  (its message names the repository, version, CHANGELOG date and commit), on a
-  commit in this branch's history, for the version main still declares, with no
-  later version tagged. Any other unfinished tag stays a no-op, and the plan's
-  `reason` says why.
+  case when a run stopped after pushing the tag (no Release, or a Release with no
+  `SHA256SUMS`) and main has moved on since. The plan is then for the tagged
+  commit: its `commit` output names it, and the runner builds and publishes
+  exactly that commit, under the declaration it carries. The tag never moves.
+  This applies only to a tag this engine wrote (its message names the repository,
+  version, CHANGELOG date and commit), on a commit in this branch's history, for
+  the version main still declares, with no later version tagged. Any other
+  unfinished tag stays a no-op, and the plan's `reason` says why.
+- If the Release is complete and only the declared major tag is not at its commit,
+  the plan's `reason` says so and nothing is moved: a run that stopped just before
+  moving it looks the same as a major tag moved back on purpose. The next release
+  moves it, and so does a run at the tagged commit itself.
 - The version main declares is the one that gets released, so deleting its GitHub
   Release, or turning it back into a draft, does not withdraw it: the next run
-  publishes it again. To withdraw a version, release a later one, or remove
-  `.l9/release.json`.
+  publishes it again, and a later build may produce other bytes. To withdraw a
+  version, release a later one, or remove `.l9/release.json`.
 - If the exact tag is absent, the version must be strictly greater than every
   existing `vX.Y.Z` tag. Otherwise the release is refused.
 - Whenever work is pending, the dated CHANGELOG section must exist at the
@@ -134,8 +138,9 @@ test proof. There is no default.
 3. Uploads the missing assets, after removing the empty one a failed upload can
    leave. A published asset is never replaced: when this build did not produce
    its exact bytes, `publish` refuses before it adds anything, and the next
-   version has to be released instead. Notes this engine wrote are rewritten when
-   they carry another build's `SHA256SUMS`.
+   version has to be released instead. The provenance block in the notes is
+   rewritten when it carries another build's `SHA256SUMS`; text a person added
+   stays.
 4. Verifies the Release.
 5. If declared, advances `vX` with `--force-with-lease` bound to what the
    monotonicity proof read, so a racing writer loses. It comes last, so `vX`

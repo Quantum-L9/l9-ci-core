@@ -94,6 +94,7 @@ class ConfigTests(unittest.TestCase):
         for change in (
             {"schema": "l9.release/v2"},
             {"adapter": "cargo"},
+            {"adapter": ["python-uv"]},
             {"major_tag": "yes"},
             {"changelog": "../CHANGELOG.md"},
             {"changelog": "/etc/passwd"},

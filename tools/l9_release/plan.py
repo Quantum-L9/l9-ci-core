@@ -234,6 +234,19 @@ def _tagged_declaration(
     if _latest(observed.tags) != release_identity(observed.version).key:
         raise ReleaseRefused("a later version is already tagged")
     message = gitops.tag_message(workspace, remote, tag)
+    foreign = ReleaseRefused(
+        f"{tag} does not carry the message this engine writes for {repository} "
+        f"{observed.version}"
+    )
+    # Nothing at the tagged commit is read before its tag looks like this
+    # engine's. Only the date is still open: that commit's CHANGELOG carries it.
+    opening, closing = exact_tag_message(
+        repository, observed.version, "\0", tagged
+    ).split("\0")
+    if message is None or not (
+        message.startswith(opening) and message.endswith(closing)
+    ):
+        raise foreign
     if not gitops.is_ancestor(workspace, tagged, observed.head):
         raise ReleaseRefused(f"this checkout does not show {tagged} on this branch")
     config = config_at(workspace, tagged)
@@ -244,10 +257,7 @@ def _tagged_declaration(
     if version != observed.version or message != exact_tag_message(
         repository, version, section.date, tagged
     ):
-        raise ReleaseRefused(
-            f"{tag} does not carry the message this engine writes for {repository} "
-            f"{observed.version}"
-        )
+        raise foreign
     return config
 
 
@@ -260,24 +270,30 @@ def _resume(
 ) -> Plan:
     """Finish a publication that stopped after its exact tag, where it stopped.
 
-    ``publish`` pushes the exact tag first, uploads ``SHA256SUMS`` as the last
-    asset and moves the declared major tag at the end. When it stops in between
-    and the default branch moves on, the new head sees only that its version is
-    tagged elsewhere, and nothing would finish the release. The plan is then for
-    the tagged commit, under that commit's own declaration; the tag never moves.
-    A tag this engine did not write is not a release to finish: the plan stays
-    "nothing to do" and says why.
+    ``publish`` pushes the exact tag first and uploads ``SHA256SUMS`` as the last
+    asset. When it stops in between and the default branch moves on, the new head
+    sees only that its version is tagged elsewhere, and nothing would finish the
+    release. The plan is then for the tagged commit, under that commit's own
+    declaration; the tag never moves. A tag this engine did not write is not a
+    release to finish: the plan stays "nothing to do" and says why.
     """
 
     tag = elsewhere.exact_tag
     tagged = observed.tags[tag]
     release = releases.get_by_tag(tag)
-    if release is None or SUMS not in release.uploaded():
-        unfinished = "its GitHub Release is not complete"
-    elif elsewhere.major_tag and observed.tags.get(elsewhere.major_tag) != tagged:
-        unfinished = f"{elsewhere.major_tag} is not at that commit"
-    else:
-        return elsewhere
+    if release is not None and SUMS in release.uploaded():
+        major = elsewhere.major_tag
+        if major is None or observed.tags.get(major) == tagged:
+            return elsewhere
+        # A stop just before the major tag moved and a major tag moved back on
+        # purpose look the same from here: it is reported, never moved.
+        return _with(
+            elsewhere,
+            reason=(
+                f"{elsewhere.reason}; {major} is not at that commit, and the next "
+                "release moves it"
+            ),
+        )
     try:
         config = _tagged_declaration(
             workspace, remote, releases.repository, observed, tag
@@ -288,7 +304,10 @@ def _resume(
         why = " ".join(str(refusal).split())
         return _with(
             elsewhere,
-            reason=f"{elsewhere.reason}; {unfinished}, and it is not resumed: {why}",
+            reason=(
+                f"{elsewhere.reason}; its GitHub Release is not complete, and it is "
+                f"not resumed: {why}"
+            ),
         )
     if not resumed.work_pending:
         return elsewhere

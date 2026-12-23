@@ -206,7 +206,7 @@ def parse_config(document: Any) -> ReleaseConfig:
             f"{CONFIG_PATH}: schema must be {SCHEMA!r}, got {document['schema']!r}"
         )
     adapter = document["adapter"]
-    if adapter not in ADAPTER_VERSION_AUTHORITY:
+    if not isinstance(adapter, str) or adapter not in ADAPTER_VERSION_AUTHORITY:
         raise ReleaseRefused(
             f"{CONFIG_PATH}: adapter must be one of "
             f"{sorted(ADAPTER_VERSION_AUTHORITY)}, got {adapter!r}"

@@ -16,6 +16,7 @@ import sys
 import tarfile
 import unittest
 import unittest.mock as mock
+from collections.abc import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -505,17 +506,49 @@ class InterruptedReleaseTests(ReleaseCase):
         self.assertNotEqual(first, release["body"])
         self.assertIn(self.published("SHA256SUMS"), release["body"])
 
-    def test_notes_a_person_wrote_are_kept(self) -> None:
+    def notes_after_another_build(self, edited: Callable[[str], str]) -> str:
+        """The notes once a build with other bytes finished a Release whose notes
+        someone had ``edited`` after its first run stopped."""
+
         python_project(self.fixture, "1.0.0")
         self.interrupted(fail_upload_after=0)
-        self.github.releases["v1.0.0"]["body"] = "Written by hand."
+        release = self.github.releases["v1.0.0"]
+        release["body"] = edited(release["body"])
         self.move_main()
-
+        self.build_other_bytes()
         self.finish()
+        return str(self.github.releases["v1.0.0"]["body"])
 
-        self.assertEqual("Written by hand.", self.github.releases["v1.0.0"]["body"])
+    def test_notes_a_person_wrote_are_kept(self) -> None:
+        for own in (
+            "Written by hand.",
+            "Written by hand.\n\n### Provenance\n\nBuilt on my laptop.\n",
+            "We dropped the ### Provenance block on purpose.\n",
+        ):
+            with self.subTest(own):
+                self.setUp()
+                self.assertEqual(own, self.notes_after_another_build(lambda _: own))
 
-    def test_a_publish_lost_before_its_major_tag_is_finished(self) -> None:
+    def test_only_the_engines_own_block_is_rewritten(self) -> None:
+        for newline in ("\n", "\r\n"):  # an edit in GitHub's web form saves CRLF
+            with self.subTest(repr(newline)):
+                self.setUp()
+                above, below = "Read UPGRADING first.", "Thanks to everyone."
+                notes = self.notes_after_another_build(
+                    lambda written, newline=newline: (
+                        f"{above}\n\n{written}\n{below}\n".replace("\n", newline)
+                    )
+                )
+                self.assertTrue(notes.startswith(f"{above}\n\n"), notes)
+                self.assertTrue(notes.endswith(f"\n{below}\n"), notes)
+                self.assertIn(self.published("SHA256SUMS"), notes)
+                self.assertEqual(1, notes.count("### Provenance"))
+                self.assertEqual(1, notes.count("```text"))
+
+    def lost_before_its_major_tag(self) -> tuple[str, str]:
+        """1.1.0 published in full, its run stopped just before ``v1`` moved:
+        the commits of 1.0.0 (where ``v1`` still is) and of 1.1.0."""
+
         python_project(self.fixture, "1.0.0", major_tag=True)
         first = self.fixture.commit("release 1.0.0")
         self.release()
@@ -529,9 +562,19 @@ class InterruptedReleaseTests(ReleaseCase):
         ):
             self.engine("publish", "--dist", str(dist))
         self.assertEqual(first, self.fixture.remote_tag("v1"))
-        self.move_main()
-        # The published files decide; a rebuild that differs changes nothing.
+        return first, tagged
+
+    def test_a_publish_lost_before_its_major_tag_is_finished_at_that_commit(
+        self,
+    ) -> None:
+        _, tagged = self.lost_before_its_major_tag()
+        # The published files decide: a rebuild that differs adds nothing, and
+        # neither does an identity document an earlier engine did not write.
         self.build_other_bytes()
+        release = self.github.releases["v1.1.0"]
+        release["assets"] = [
+            asset for asset in release["assets"] if asset["name"] != "l9-release.json"
+        ]
         before = json.dumps(self.github.releases)
 
         planned = self.finish()
@@ -543,6 +586,30 @@ class InterruptedReleaseTests(ReleaseCase):
         self.assertEqual(tagged, self.fixture.remote_tag("v1"))
         self.assertEqual(before, json.dumps(self.github.releases))
         self.assertEqual("false", self.plan()["work_pending"])
+
+    def test_a_major_tag_behind_a_complete_release_is_reported_not_moved(self) -> None:
+        """Someone may have moved it back on purpose; that looks the same."""
+
+        first, _ = self.lost_before_its_major_tag()
+        moved = self.move_main()
+
+        planned = self.plan()
+
+        self.assertEqual((moved, "false"), (planned["commit"], planned["work_pending"]))
+        self.assertIn(
+            "v1 is not at that commit, and the next release moves it",
+            planned["reason"],
+        )
+        self.engine("publish", "--dist", str(self.build()))
+        self.assertEqual(first, self.fixture.remote_tag("v1"))
+
+        python_project(self.fixture, "1.2.0", major_tag=True)
+        latest = self.fixture.commit("release 1.2.0")
+        self.release()
+        self.assertEqual(latest, self.fixture.remote_tag("v1"))
+        self.fixture.write("README.md", "moved again\n")
+        self.fixture.commit("docs again")
+        self.assertNotIn("v1 is not", self.plan()["reason"])
 
     def test_the_major_tag_never_points_at_a_release_that_does_not_verify(
         self,
@@ -698,21 +765,33 @@ class InterruptedReleaseTests(ReleaseCase):
             ),
         ):
             with self.subTest(why):
+                self.setUp()
+                python_project(self.fixture, "1.0.0")
                 self.fixture.write(".l9/release.json", broken)
                 tagged = self.fixture.commit("break the declaration")
+                message = exact_tag_message(REPOSITORY, "1.0.0", "2026-11-14", tagged)
+                create_exact_tag(self.fixture.work, "origin", "v1.0.0", tagged, message)
                 self.fixture.write(".l9/release.json", valid)
                 self.fixture.commit("repair it")
-                git(
-                    self.fixture.work,
-                    "push",
-                    "--quiet",
-                    "--force",
-                    "origin",
-                    f"{tagged}:refs/tags/v1.0.0",
-                )
                 reason = self.plan()["reason"]
                 self.assertIn(why, reason)
                 self.assertNotIn("\n", reason)
+
+    def test_nothing_is_read_at_a_tag_this_engine_did_not_write(self) -> None:
+        python_project(self.fixture, "1.0.0")
+        valid = (self.fixture.work / ".l9/release.json").read_text(encoding="utf-8")
+        self.fixture.write(".l9/release.json", '{"nested": ' + "[" * 200_000)
+        by_hand = self.fixture.commit("a declaration no parser survives")
+        self.fixture.write(".l9/release.json", valid)
+        self.fixture.commit("repair it")
+        git(
+            self.fixture.work,
+            "push",
+            "--quiet",
+            "origin",
+            f"{by_hand}:refs/tags/v1.0.0",
+        )
+        self.not_resumed("v1.0.0 does not carry the message this engine writes")
 
     def test_an_older_version_is_not_resumed_after_a_newer_one(self) -> None:
         python_project(self.fixture, "1.0.0")
