@@ -18,12 +18,13 @@ import pathlib
 from dataclasses import asdict, dataclass
 
 from . import gitops
-from .config import ReleaseConfig, read_release_version
+from .config import ReleaseConfig, config_at, read_release_version
 from .errors import ReleaseRefused
 from .github import GitHubReleases
 from .identity import (
     ReleaseIdentity,
     changelog_section,
+    exact_tag_message,
     exact_tag_version,
     parse_version,
     release_identity,
@@ -45,6 +46,9 @@ class Observed:
 
 @dataclass(frozen=True)
 class Plan:
+    #: The commit the release is made from: the one planned, or the tagged
+    #: commit of an interrupted publication (:func:`_resume`).
+    commit: str
     version: str
     exact_tag: str
     major_tag: str | None
@@ -77,6 +81,7 @@ def decide(observed: Observed) -> Plan:
     exact = observed.tags.get(identity.exact_tag)
     major_name = identity.major_tag if observed.major_declared else None
     nothing = Plan(
+        commit=observed.head,
         version=identity.version,
         exact_tag=identity.exact_tag,
         major_tag=major_name,
@@ -104,12 +109,7 @@ def decide(observed: Observed) -> Plan:
         )
 
     if exact is None:
-        released = [
-            key
-            for name, sha in observed.tags.items()
-            if (key := exact_tag_version(name)) is not None
-        ]
-        latest = max(released, default=None)
+        latest = _latest(observed.tags)
         if latest is not None and not identity.key > latest:
             raise ReleaseRefused(
                 f"version {identity.version} is not ahead of the latest release "
@@ -156,6 +156,7 @@ def decide(observed: Observed) -> Plan:
         if flag
     ]
     return Plan(
+        commit=observed.head,
         version=identity.version,
         exact_tag=identity.exact_tag,
         major_tag=major_name,
@@ -171,6 +172,13 @@ def decide(observed: Observed) -> Plan:
         if outstanding
         else "the release is already complete at this commit",
     )
+
+
+def _latest(tags: dict[str, str]) -> tuple[int, int, int] | None:
+    """The highest version any exact tag names."""
+
+    keys = [key for name in tags if (key := exact_tag_version(name)) is not None]
+    return max(keys, default=None)
 
 
 def _with(plan: Plan, *, reason: str) -> Plan:
@@ -206,8 +214,105 @@ def observe(
         tags=tags,
         major_tag_version=major_version,
         release_exists=release is not None,
-        release_assets=tuple(asset.name for asset in release.assets) if release else (),
+        release_assets=tuple(release.uploaded()) if release else (),
         major_declared=config.major_tag,
+    )
+
+
+def _tagged_declaration(
+    workspace: pathlib.Path,
+    remote: str,
+    repository: str,
+    observed: Observed,
+    tag: str,
+) -> ReleaseConfig:
+    """The declaration at the commit ``tag`` names, once the tag is proven to be
+    this engine's release tag for this version on this branch, with no later
+    version tagged; refused otherwise."""
+
+    tagged = observed.tags[tag]
+    if _latest(observed.tags) != release_identity(observed.version).key:
+        raise ReleaseRefused("a later version is already tagged")
+    message = gitops.tag_message(workspace, remote, tag)
+    foreign = ReleaseRefused(
+        f"{tag} does not carry the message this engine writes for {repository} "
+        f"{observed.version}"
+    )
+    # Nothing at the tagged commit is read before its tag looks like this
+    # engine's. Only the date is still open: that commit's CHANGELOG carries it.
+    opening, closing = exact_tag_message(
+        repository, observed.version, "\0", tagged
+    ).split("\0")
+    if message is None or not (
+        message.startswith(opening) and message.endswith(closing)
+    ):
+        raise foreign
+    if not gitops.is_ancestor(workspace, tagged, observed.head):
+        raise ReleaseRefused(f"this checkout does not show {tagged} on this branch")
+    config = config_at(workspace, tagged)
+    version = read_release_version(workspace, config, tagged)
+    section = changelog_section(
+        gitops.file_at(workspace, tagged, config.changelog), version
+    )
+    if version != observed.version or message != exact_tag_message(
+        repository, version, section.date, tagged
+    ):
+        raise foreign
+    return config
+
+
+def _resume(
+    workspace: pathlib.Path,
+    remote: str,
+    releases: GitHubReleases,
+    observed: Observed,
+    elsewhere: Plan,
+) -> Plan:
+    """Finish a publication that stopped after its exact tag, where it stopped.
+
+    ``publish`` pushes the exact tag first and uploads ``SHA256SUMS`` as the last
+    asset. When it stops in between and the default branch moves on, the new head
+    sees only that its version is tagged elsewhere, and nothing would finish the
+    release. The plan is then for the tagged commit, under that commit's own
+    declaration; the tag never moves. A tag this engine did not write is not a
+    release to finish: the plan stays "nothing to do" and says why.
+    """
+
+    tag = elsewhere.exact_tag
+    tagged = observed.tags[tag]
+    release = releases.get_by_tag(tag)
+    if release is not None and SUMS in release.uploaded():
+        major = elsewhere.major_tag
+        if major is None or observed.tags.get(major) == tagged:
+            return elsewhere
+        # A stop just before the major tag moved and a major tag moved back on
+        # purpose look the same from here: it is reported, never moved.
+        return _with(
+            elsewhere,
+            reason=(
+                f"{elsewhere.reason}; {major} is not at that commit, and the next "
+                "release moves it"
+            ),
+        )
+    try:
+        config = _tagged_declaration(
+            workspace, remote, releases.repository, observed, tag
+        )
+        resumed = decide(observe(workspace, config, tagged, remote, releases))
+    except ReleaseRefused as refusal:
+        # One line: the reason is a workflow output.
+        why = " ".join(str(refusal).split())
+        return _with(
+            elsewhere,
+            reason=(
+                f"{elsewhere.reason}; its GitHub Release is not complete, and it is "
+                f"not resumed: {why}"
+            ),
+        )
+    if not resumed.work_pending:
+        return elsewhere
+    return _with(
+        resumed, reason=f"resuming {tag} at {resumed.commit}; {resumed.reason}"
     )
 
 
@@ -218,7 +323,10 @@ def plan(
     remote: str,
     releases: GitHubReleases,
 ) -> Plan:
-    decided = decide(observe(workspace, config, commit, remote, releases))
+    observed = observe(workspace, config, commit, remote, releases)
+    decided = decide(observed)
+    if not decided.is_release_commit:
+        return _resume(workspace, remote, releases, observed, decided)
     if decided.work_pending:
         # Release notes come from the dated CHANGELOG section at this commit.
         changelog_section(

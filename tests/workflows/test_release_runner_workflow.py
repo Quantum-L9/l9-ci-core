@@ -299,6 +299,27 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         self.assertNotIn("L9_RELEASE_RECEIPT_TOKEN", built.get("env", {}))
         self.assertEqual({"contents": "read"}, self.jobs["release"]["permissions"])
 
+    def test_every_step_after_the_plan_uses_the_commit_the_plan_names(self) -> None:
+        """An interrupted release is finished at the commit already tagged, so
+        the plan, not the checked-out head, decides what is built."""
+
+        steps = self.jobs["release"]["steps"]
+        commits = {
+            step["name"]: step["env"]["COMMIT"]
+            for step in steps
+            if "COMMIT" in step.get("env", {})
+        }
+        self.assertEqual("${{ steps.target.outputs.commit }}", commits.pop("Plan"))
+        self.assertEqual(
+            {
+                "Qualify main's test receipt for this commit",
+                "Build (make-v1 phases, then two clean rounds)",
+                "Publish and verify",
+            },
+            set(commits),
+        )
+        self.assertEqual({"${{ steps.plan.outputs.commit }}"}, set(commits.values()))
+
     def test_org_ci_carries_no_release_job(self) -> None:
         text = ORG_CI.read_text(encoding="utf-8")
         self.assertNotIn("release-engine", text)
