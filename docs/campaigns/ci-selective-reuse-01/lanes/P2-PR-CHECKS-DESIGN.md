@@ -64,9 +64,11 @@ what the selector answers:
 | A, with a changed workflow followed to its readers (#740) | 64 | 2 | 70 |
 | B. Run what the change is shown to reach, and name what cannot be judged | 112 | 24 | not counted |
 
-"Tests named" is not "tests run": the 120 s budget comes after it. The first replay did not
-apply it to rule A. A second one, on 2026-12-23, did, over 142 merges in the seven pytest
-repositories named under "How it was measured":
+"Tests named" is not "tests run": the 120 s budget comes after it. With it, 18 of rule A's 31
+fit, and 32 of the 64 with workflows followed. (Three of the 31 and five of the 64 are in
+repositories without a nightly time and count as not fitting.) A second replay, on 2026-12-23,
+applied the budget over 142 merges in the seven pytest repositories named under "How it was
+measured":
 
 | Rule A | Tests named | Within 120 s, so run | Over budget, so deferred | No test affected | Whole suite, so deferred |
 |---|---|---|---|---|---|
@@ -147,8 +149,14 @@ against the nightly itself cannot be measured yet.
 ## How it was measured
 
 - **First replay (2026-12-22):** `tools/pr_test_scope.py` at main and at #740 over up to 25
-  first-parent merges per repository since 12-15, each in a clone at that merge. It covered
-  twelve repositories; their names and revisions were not kept, so its table cannot be repeated.
+  first-parent merges per repository since 12-15, each in a clone at that merge. The 136
+  merges, newest to oldest: .github 19 (`5d5f78c9` to `86e6061e`), Cognitive.Engine.Graphs 25
+  (`4c50afd1` to `4ee503ca`), Constellation.Gate 25 (`2a6b9e5d` to `bdc97b40`),
+  Cursor-Governance 25 (`7a67c7f5` to `fdccfa56`), Enrichment.Inference.Engine 25 (`15afb3cb`
+  to `bee79895`), l9-assurance 6 (`b263bf76` to `58d78b65`), l9-ci-sdk 4 (`2bb8fb29` to
+  `8d866bc0`), l9-harness 3 (`214015af` to `2849072d`), Mack-5.0 2 (`749a2e0b` and `78566099`),
+  Gate_SDK 1 (`8cbbf01e`) and IdeaOS 1 (`fdf51428`). The twelfth repository, l9-meta-injector,
+  has no pytest suite and is not in the 136.
 - **Second replay (2026-12-23):** the selector at main `4be5753` and at #753 `770436c`, with
   `--relaxed`, and at main also with `--follow-workflows`, each merge against its first parent.
   Up to 25 first-parent merges per repository from 2026-12-15 to 2026-12-22 22:35 UTC, newest
