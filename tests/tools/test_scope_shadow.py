@@ -166,6 +166,14 @@ class RecordTests(unittest.TestCase):
         self.assertEqual("c" * 40, document["core_revision"])
         self.assertRegex(document["selector_sha256"], "^[0-9a-f]{64}$")
 
+    def test_the_selector_is_named_with_everything_it_loads(self) -> None:
+        loads = {
+            name
+            for path in (shadow.SELECTOR, *map(shadow.SELECTOR.with_name, shadow.SELECTOR_LOADS))
+            for name in re.findall(r'with_name\("([\w.]+\.py)"\)', path.read_text("utf-8"))
+        }  # fmt: skip
+        self.assertEqual(set(shadow.SELECTOR_LOADS), loads)
+
     def test_a_quiet_window_is_not_a_failed_fetch(self) -> None:
         empty = self.dir / "history"
         empty.mkdir()

@@ -40,6 +40,8 @@ from l9_repo.contract import PR_TEST_BUDGET_CEILING_SECONDS  # noqa: E402
 SCHEMA = "l9.scope-shadow/v1"
 RECORD_FILE = "scope-shadow.json"
 SELECTOR = Path(__file__).resolve().with_name("pr_test_scope.py")
+#: What the selector loads beside itself, and what that loads in turn.
+SELECTOR_LOADS = ("expected_tests.py", "pr_class.py")
 #: The two readings of "clear": the selector's relaxed selection, and the same with a
 #: changed workflow followed to the tests that read it instead of the whole suite. The
 #: second is measured only: docs/pr-test-scope.md keeps it for Core's own test jobs,
@@ -292,11 +294,11 @@ def test_seconds(durations: Path) -> float | None:
 
 
 def selector_digest() -> str | None:
-    """The code that selected: the selector and the module it loads."""
+    """The code that selected: the selector and every module it loads."""
 
     digest = hashlib.sha256()
     try:
-        for path in (SELECTOR, SELECTOR.with_name("expected_tests.py")):
+        for path in (SELECTOR, *map(SELECTOR.with_name, SELECTOR_LOADS)):
             digest.update(path.read_bytes())
     except OSError:
         return None
