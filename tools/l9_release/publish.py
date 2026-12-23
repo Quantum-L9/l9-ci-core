@@ -205,8 +205,8 @@ def publish(
     decided = make_plan(workspace, config, commit, remote, releases)
     if decided.commit != commit:
         raise ReleaseRefused(
-            f"{decided.exact_tag} is tagged at {decided.commit} and its release is "
-            f"unfinished there: build and publish that commit, not {commit}"
+            f"{decided.exact_tag} is released from {decided.commit}: build and publish "
+            f"that commit, not {commit} ({decided.reason})"
         )
     if not decided.is_release_commit or not decided.work_pending:
         print(f"publish: nothing to do — {decided.reason}")

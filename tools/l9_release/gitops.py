@@ -23,6 +23,14 @@ from .identity import EXACT_TAG, MAJOR_TAG
 TAGGER_NAME = "github-actions[bot]"
 TAGGER_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 
+#: A commit message that says one of these keeps GitHub from starting ``on: push``
+#: workflows for that commit (GitHub Docs, "Skipping workflow runs"), and a tag's
+#: workflows are ``on: push``. Extended regular expressions, one line each.
+SKIPS_WORKFLOWS = (
+    r"\[(skip ci|ci skip|no ci|skip actions|actions skip)\]",
+    r"^skip-checks: ?true *$",
+)
+
 
 def git(
     repository: pathlib.Path,
@@ -132,6 +140,24 @@ def is_ancestor(repository: pathlib.Path, ancestor: str, descendant: str) -> boo
         ).returncode
         == 0
     )
+
+
+def newest_starting_workflows(repository: pathlib.Path, commit: str) -> str | None:
+    """The newest commit, from ``commit`` back along its first parents, whose
+    message lets GitHub start workflows; ``None`` when this checkout shows none."""
+
+    found = git(
+        repository,
+        "rev-list",
+        "--first-parent",
+        "--max-count=1",
+        "--invert-grep",
+        "--regexp-ignore-case",
+        "--extended-regexp",
+        *(f"--grep={pattern}" for pattern in SKIPS_WORKFLOWS),
+        commit,
+    )
+    return found.stdout.strip() or None
 
 
 def tag_message(repository: pathlib.Path, remote: str, tag: str) -> str | None:
