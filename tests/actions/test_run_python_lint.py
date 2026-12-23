@@ -25,7 +25,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "org-python-lint.yml"
 LOCK = ROOT / ".github/actions/install-consumer-ci/toolchain-lock.json"
 LOCKED = json.loads(LOCK.read_text(encoding="utf-8"))["ruff"]
 SPEC = importlib.util.spec_from_file_location("python_lint", ACTION / "python_lint.py")
-assert SPEC and SPEC.loader
+assert SPEC
+assert SPEC.loader
 lint = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(lint)
 

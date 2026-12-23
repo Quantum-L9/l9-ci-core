@@ -213,10 +213,8 @@ def run(command: Sequence[str | Path]) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
-def judge(
-    ruff: Path, version: str, config: Sequence[str], files: Sequence[str]
-) -> tuple[int, int, int]:
-    """(files judged, lint findings, unformatted files) under one configuration.
+def covered(ruff: Path, config: Sequence[str], files: Sequence[str]) -> list[str]:
+    """The ``files`` Ruff judges under one configuration.
 
     Ruff names the files it covers itself, so the repository's own include and
     exclude decide, as they do for a plain ``ruff check .``.
@@ -240,8 +238,56 @@ def judge(
     code, output = run(listing)
     if code != 0:
         raise Undecidable(f"ruff check --show-files exited {code}")
-    covered = {str(Path(line).resolve()) for line in output.split("\n")}
-    selected = [f for f in files if str((root / f).resolve()) in covered]
+    listed = {str(Path(line).resolve()) for line in output.split("\n")}
+    return [f for f in files if str((root / f).resolve()) in listed]
+
+
+def lint_findings(ruff: Path, batch: Sequence[str]) -> int:
+    # --no-fix: a configured `fix = true` would repair the copy and pass.
+    options = ["--no-fix", "--no-fix-only", "--output-format=github"]
+    code, output = run([ruff, "check", *options, *batch])
+    print(output, end="")
+    found = sum(line.startswith("::") for line in output.split("\n"))
+    if code not in (0, 1) or (code == 1) != bool(found):
+        raise Undecidable(f"ruff check exited {code} with {found} finding(s)")
+    return found
+
+
+def annotated_file(line: str) -> str:
+    """The file of a ``::error title=...,file=...::text`` annotation, or ``""``."""
+    if not line.startswith("::error "):
+        return ""
+    properties = line.removeprefix("::error ").split(":", 1)[0]
+    return properties.partition("file=")[2].split(",", 1)[0]
+
+
+def unformatted_files(
+    ruff: Path, options: Sequence[str], batch: Sequence[str], found: int
+) -> int:
+    """``found``: the lint findings of the same batch."""
+    code, output = run([ruff, "format", "--check", *options, *batch])
+    named = set()
+    for line in output.split("\n"):
+        if line.startswith(OLD_FORMAT):
+            name = escape(line.removeprefix(OLD_FORMAT), name=True)
+            line = f"::error title=Ruff format,file={name}::not formatted"
+        if name := annotated_file(line):
+            named.add(name)
+            print(line)
+    # A file that does not parse exits 2: `ruff check` reported it already.
+    parsed = code != 2 or not found
+    if parsed and (code not in (0, 1) or (code == 1) != bool(named)):
+        raise Undecidable(
+            f"ruff format --check exited {code} with {len(named)} file(s)"
+        )
+    return len(named)
+
+
+def judge(
+    ruff: Path, version: str, config: Sequence[str], files: Sequence[str]
+) -> tuple[int, int, int]:
+    """(files judged, lint findings, unformatted files) under one configuration."""
+    selected = covered(ruff, config, files)
     # Ruff 0.16 dropped "Would reformat: <file>" and can annotate instead.
     annotates = tuple(map(int, version.split("."))) >= (0, 16, 0)
     format_options = ["--output-format=github"] if annotates else []
@@ -249,30 +295,9 @@ def judge(
     for start in range(0, len(selected), BATCH):
         batch = ["--no-cache", *config, "--force-exclude", "--"]
         batch += selected[start : start + BATCH]
-        # --no-fix: a configured `fix = true` would repair the copy and pass.
-        options = ["--no-fix", "--no-fix-only", "--output-format=github"]
-        code, output = run([ruff, "check", *options, *batch])
-        print(output, end="")
-        found = sum(line.startswith("::") for line in output.split("\n"))
+        found = lint_findings(ruff, batch)
         lint += found
-        if code not in (0, 1) or (code == 1) != bool(found):
-            raise Undecidable(f"ruff check exited {code} with {found} finding(s)")
-        code, output = run([ruff, "format", "--check", *format_options, *batch])
-        named = set()
-        for line in output.split("\n"):
-            if line.startswith(OLD_FORMAT):
-                name = escape(line.removeprefix(OLD_FORMAT), name=True)
-                line = f"::error title=Ruff format,file={name}::not formatted"
-            if match := re.match(r"::error [^:]*?file=([^,:]+)", line):
-                named.add(match[1])
-                print(line)
-        unformatted += len(named)
-        if code == 2 and found:
-            continue  # a file that does not parse: `ruff check` reported it above
-        if code not in (0, 1) or (code == 1) != bool(named):
-            raise Undecidable(
-                f"ruff format --check exited {code} with {len(named)} file(s)"
-            )
+        unformatted += unformatted_files(ruff, format_options, batch, found)
     return len(selected), lint, unformatted
 
 

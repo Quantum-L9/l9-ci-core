@@ -84,16 +84,20 @@ version finds something. That is the decision's intent: the bump carries its fix
 
 ## Before activation: how a later change to this check is tried
 
-Open, for the founder. The workflow and its action run from Core `main`, so once
+The workflow and its action run from Core `main`, so once
 the ruleset lists them a Core merge that edits `python_lint.py`,
 `ruff-hashes.json`, the preset or the lock's `ruff` changes the verdict everywhere
 at once, and the promotion canary watches none of them (it renders `org-ci.yml`
-only). Do one of these before activation:
+only).
 
-1. **Teach the canary this check** (recommended): run the changed script and the
-   base's on the canary repositories' latest changes, and fail when only the
-   changed one fails. Its own pull request.
-2. Record in `AGENTS.md` that the check goes live at merge without a canary.
+**Decided 2026-12-23 (audit F-749-4): the canary learns this check first.** Until it
+does, the ruleset does not list the workflow. The canary runs the changed script and
+the base's on the canary repositories' latest changes, and fails when only the changed
+one fails. That is its own pull request, and its watched paths include the workflow,
+`run-python-lint/`, the Ruff preset and the lock's `ruff`.
+
+The other choice was to record in `AGENTS.md` that the check goes live at merge
+without a canary. The founder can still take it: activation is the founder's change.
 
 ## Activation (founder)
 
