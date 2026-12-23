@@ -470,7 +470,7 @@ jobs:
       L9_HARNESS_PIN: 2849072d14ab772d9cdf7f02a2360d537994f6ed
       # The SDK that projects the receipts. The binding engine moves it
       # (.l9/bindings.yaml `shadow-sdk`); .l9/sdk-compatibility.yaml must admit it.
-      L9_SHADOW_SDK_REVISION: 02f6c832fa99ea652bdf7292f24a3f946a339405
+      L9_SHADOW_SDK_REVISION: 471942ee0d8bb9b6119efda833d0e52c12e5a186
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:

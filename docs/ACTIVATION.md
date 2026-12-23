@@ -155,8 +155,8 @@ a permission, or a required check; unknown fields fail closed (`AGENTS.md` §3).
   is a second, ungoverned evaluation (`.l9/architecture.yaml`
   `prohibited_architecture`).
 - Do not pin `@main`. The only consumer-facing moving tag is
-  `install-consumer-ci@v2`, moved by `tools/publish_consumer_ci_tag.sh` after
-  a human pin-file PR.
+  `install-consumer-ci@v2`. The binding engine moves it forward to the
+  revision Core's own pins have qualified.
 - Do not expect `Quantum-L9/.github` to seed CI; it distributes no L9
   workflow or governance pack.
 

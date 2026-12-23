@@ -8,4 +8,4 @@
 # (PyYAML). types-PyYAML supplies the mypy stubs so the type gate resolves
 # `import yaml` without falling back to `--ignore-missing-imports`.
 PyYAML==6.0.5
-types-PyYAML==6.0.12.20261206
+types-PyYAML==6.0.12.20261215
