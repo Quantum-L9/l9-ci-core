@@ -105,7 +105,8 @@ def run(
             _releases(arguments.repository, transport),
         )
         # `commit` is the plan's own: a resumed release is built and published
-        # at the commit already tagged, not at the one asked about.
+        # at the commit already tagged, and one whose head would start no workflow
+        # at the commit before it, not at the one asked about.
         print(json.dumps(decided.outputs(), indent=2, sort_keys=True))
         _write_outputs({"configured": "true", **decided.outputs()})
     elif arguments.stage == "build":

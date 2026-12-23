@@ -23,11 +23,12 @@ it records which exact `main` commit was known-good at that point.
 - **No moving major alias.** Core releases do not create or move `v2`. The
   `refs/tags/v2` ref is not a release alias and is not a governed
   organization-enforcement consumption path. It is the mutable compatibility
-  tag for the installer and the narrowly declared Cognitive Runtime release
-  integration; see
-  [`consumer-integration-channel.md`](consumer-integration-channel.md). It is
-  moved solely by `tools/publish_consumer_ci_tag.sh` after a human pin-file PR.
-  The release script never touches it.
+  tag for the installer and for the consumer workflows listed in
+  `.l9/release-plane.yaml`; see
+  [`consumer-integration-channel.md`](consumer-integration-channel.md). The
+  binding engine moves it forward to the qualified revision, and
+  `tools/publish_consumer_ci_tag.sh` stays for an emergency. The release script
+  never touches it.
 - **No consumer Core pin.** Consumers do not `uses: Quantum-L9/l9-ci-core/...@vX`
   for organization CI. Historical guidance that offered `@v2.0.0` / `@v2` /
   SHA pins for the org path is retired.
@@ -190,17 +191,22 @@ runs it, and none needs organization-admin credentials to be governed.
 Two tag namespaces exist and must never be conflated
 (`.l9/release-plane.yaml` → `release_writers`):
 
-| Namespace | Meaning | The only authorized writer |
+| Namespace | Meaning | The authorized writer |
 |---|---|---|
 | `vMAJOR.MINOR.PATCH` | immutable Core release identity | `docs/release/tag-and-release.sh` |
-| `v2` | mutable installer and bounded optional integration compatibility tag | `tools/publish_consumer_ci_tag.sh` |
+| `v2` | mutable installer and bounded optional integration compatibility tag | `tools/l9_bindings/converge.py`, over the Git refs API; in an emergency `tools/publish_consumer_ci_tag.sh` |
 
 `tools/check_release_writers.py` (`make check-release-writers`, and part of
-the `unittest` suite the release gate runs) proves that exactly one
-executable surface can create, move, or push each namespace, and that neither
-writer can reach into the other's. The invariant is namespace ownership, not
-the absence of tagging commands: "only one `git tag` in the repository" would
-either forbid the transitional lane or bless a second release writer.
+the `unittest` suite the release gate runs) proves for shell scripts and
+workflows that exactly one of them can create, move, or push each namespace,
+with git or over REST, and that neither can reach into the other's. It cannot
+see what Python code writes. There, `tests/bindings/test_core_self_tag.py`
+checks that only the binding engine names a `git/refs/tags/` path, and
+`.l9/release-plane.yaml` declares the release engine, which tags other
+repositories only (`consumer_release_engine`). The invariant is namespace
+ownership, not the absence of tagging commands: "only one `git tag` in the
+repository" would either forbid the transitional lane or bless a second release
+writer.
 
 Scope is executable mutation only. Shell, YAML, and Python comments,
 docstrings, printed instructions (`echo "… git push origin v2"`), Markdown,
@@ -236,7 +242,7 @@ does it run `validate-release`. It fails closed unless **all** hold:
   the other free to carry a mutable reference into an immutable release.
 - The full `unittest` suite passes — which includes the release-writer
   uniqueness invariant above, so a release cannot be cut while a second
-  writer for either tag namespace exists.
+  script or workflow writes either tag namespace.
 
 Resolution holds only `contents: read`, fetches one exact tag ref, and performs
 no GitHub mutation. It does not create, move, force-update, push, or delete a

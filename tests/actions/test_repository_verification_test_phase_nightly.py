@@ -15,15 +15,21 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import Any
+
+import jsonschema
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / ".github" / "actions" / "run-repository-verification" / "run.py"
 POLICY = ROOT / ".l9" / "pr-test-scope.json"
+SCHEMA = ROOT / ".l9" / "core-analyze-receipt.schema.json"
 MAKE_V1 = ROOT / "tools" / "l9_repo" / "facades" / "make-v1.mk"
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -247,7 +253,29 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual("FULL_PYTEST", self._judge(self.nightly).status)
 
 
+def revision(root: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def commit(root: Path, files: dict[str, str]) -> Path:
+    """A repository at ``root`` whose one commit holds ``files``."""
+
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    for args in (("init", "-q", "-b", "main"), ("add", "--all"),
+                 ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                  "commit", "-q", "-m", "x")):  # fmt: skip
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    return root
+
+
 class ReceiptTests(unittest.TestCase):
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+
     def test_the_receipt_records_the_deferral_as_a_scope(self) -> None:
         suite = receipt.selected_suite(
             {"action": "nightly", "phase": "test-fast", "reason": "TEST-NIGHTLY"},
@@ -269,6 +297,147 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual("satisfied", status["scope_recorded"])
         self.assertNotEqual("unsatisfied", status["tests_passed"])
         self.assertNotEqual("fail", receipt.final_result("success", rows))
+
+    def built(
+        self, action: str = "nightly", test_phase: str | None = None
+    ) -> dict[str, Any]:
+        """The receipt the writer builds for a judged event's records, as run
+        51172998087 left them: no test phase, a ``nightly`` scope. Core's
+        checkout declares the repository's test roots and, when given, its
+        ``test_phase``; that phase, or else ``check``, ran every declared test."""
+
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        test_file = "tests/test_a.py"
+        root = commit(
+            directory / "consumer", {test_file: "def test_a():\n    assert True\n"}
+        )
+        declared: dict[str, object] = {"test_roots": ["tests/**"]}
+        if test_phase:
+            declared["test_phase"] = test_phase
+        classes = {"repositories": {"Quantum-L9/Consumer": declared}}
+        core = commit(
+            directory / "core", {receipt.PR_CLASSES_FILE: json.dumps(classes)}
+        )
+        report = directory / receipt.REPORT_DIR
+        report.mkdir()
+        scope = {
+            "action": action,
+            "phase": "test",
+            "reason": "TEST-NIGHTLY",
+            "report": "plugin",
+        }
+        (report / receipt.SCOPE_RECORD_FILE).write_text(json.dumps(scope), "utf-8")
+        phases = [
+            {"phase": phase, "phase_status": "pass", "report": "plugin"}
+            for phase in ("setup", "validate", "check")
+        ]
+        (report / receipt.PHASES_RECORD_FILE).write_text(json.dumps(phases), "utf-8")
+        session = {
+            "schema": receipt.SESSION_SCHEMAS[-1],
+            "role": "session",
+            "rootdir": str(root),
+            "xdist": False,
+            "items": [f"{test_file}::test_a"],
+            "outcomes": {
+                "failed": [],
+                "errored": [],
+                "skipped": [],
+                "unreported": [],
+            },
+            **dict.fromkeys(
+                ("deselected", "failed", "errored", "skipped", "collection_errors"), 0
+            ),
+            "selected": 1,
+            "passed": 1,
+            "exitstatus": 0,
+        }
+        ran = receipt.phase_report_file(test_phase or "check")
+        (report / ran).write_text(json.dumps(session) + "\n", "utf-8")
+        env = {
+            "RECEIPT_REPOSITORY": "Quantum-L9/Consumer",
+            "RECEIPT_WORKSPACE": str(root),
+            "RECEIPT_MATRIX_ID": "org-semgrep",
+            "RECEIPT_JOB_STATUS": "success",
+            "RECEIPT_VERIFY_STATUS": "pass",
+            "RECEIPT_VERIFY_OUTCOME": "success",
+            "RECEIPT_VERIFY_MODE": "required",
+            "RECEIPT_VERIFY_FAILURE": "none",
+            "CORE_SHA": revision(core),
+            "GITHUB_RUN_ID": "1",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_JOB": "analyze",
+            "RUNNER_TEMP": str(directory),
+        }
+        built: dict[str, Any] = receipt.build(env, directory / "out", core)
+        return built
+
+    def test_the_writers_nightly_receipt_is_valid(self) -> None:
+        for test_phase in (None, "validate"):
+            with self.subTest(test_phase=test_phase):
+                built = self.built(test_phase=test_phase)
+                self.assertEqual([], receipt.validate(built))
+                jsonschema.validate(built, self.schema)
+                self.assertEqual("nightly", built["selected_suite"]["action"])
+                self.assertEqual(3, len(built["phases"]))
+
+    def test_a_nightly_receipt_never_proves_the_tests(self) -> None:
+        # Quantum-L9/.github declares `validate`, which runs whole on every event;
+        # another repository's `check` may run a pytest session too. Neither is the
+        # test phase this event left to the nightly.
+        for test_phase in (None, "validate"):
+            with self.subTest(test_phase=test_phase):
+                built = self.built(test_phase=test_phase)
+                self.assertEqual("incomplete", built["verdict"]["result"])
+                rows = {row["id"]: row for row in built["obligations"]}
+                self.assertEqual("satisfied", rows["scope_recorded"]["status"])
+                self.assertEqual("unknown", rows["tests_passed"]["status"])
+                self.assertIn("did not run", rows["tests_passed"]["detail"])
+
+    def test_the_same_records_without_the_deferral_prove_them(self) -> None:
+        # What makes the receipt above incomplete is the deferral, nothing else.
+        for test_phase in (None, "validate"):
+            with self.subTest(test_phase=test_phase):
+                built = self.built("full", test_phase)
+                rows = {row["id"]: row["status"] for row in built["obligations"]}
+                self.assertEqual("satisfied", rows["tests_passed"])
+                self.assertEqual("pass", built["verdict"]["result"])
+
+    def test_a_deferred_receipt_that_reads_pass_is_refused(self) -> None:
+        built = self.built("full", "validate")
+        self.assertEqual([], receipt.validate(built))
+        built["selected_suite"]["action"] = "nightly"
+        self.assertTrue(receipt.validate(built))
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(built, self.schema)
+        # Not by the verdict alone: the satisfied obligation is refused as well.
+        built["verdict"]["result"] = "incomplete"
+        self.assertTrue(receipt.validate(built))
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(built, self.schema)
+
+    def test_a_deferral_never_hides_a_failure(self) -> None:
+        passed = [{"phase": "validate", "status": "pass", "counts": {}}]
+        failed = [{"phase": "validate", "status": "fail", "counts": {}}]
+        for job, phases in (("failure", passed), ("success", failed)):
+            with self.subTest(job=job):
+                self.assertEqual(
+                    "unsatisfied",
+                    receipt._tests_passed(job, phases, "validate", deferred=True)[0],
+                )
+
+    def test_every_action_the_writer_records_is_one_the_validators_allow(self) -> None:
+        suite = self.schema["properties"]["selected_suite"]["properties"]["action"][
+            "enum"
+        ]
+        scope = self.schema["$defs"]["completeness"]["properties"]["scope"]["enum"]
+        self.assertEqual(list(receipt.ACTIONS), suite)
+        self.assertEqual([None, *receipt.ACTIONS], scope)
+        for action in ("full", "scoped", "none", "nightly"):
+            recorded = receipt.selected_suite({"action": action}, "success")["action"]
+            self.assertEqual(action, recorded)
+            self.assertIn(recorded, receipt.ACTIONS)
 
 
 if __name__ == "__main__":

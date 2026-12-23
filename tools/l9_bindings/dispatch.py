@@ -47,6 +47,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .model import Binding
+from .remote import LOST, error_text
 
 API = "https://api.github.com"
 #: The repository that executes a request. It is the only consumer of the
@@ -359,12 +360,13 @@ def _post(url: str, token: str, body: dict[str, Any]) -> None:
         with urllib.request.urlopen(request, timeout=30):
             return
     except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", "replace")[:400]
         raise DispatchError(
-            f"POST {url} failed with HTTP {error.code}: {detail}"
+            f"POST {url} failed with HTTP {error.code}: {error_text(error)[:400]}"
         ) from error
     except urllib.error.URLError as error:
         raise DispatchError(f"POST {url} failed: {error.reason}") from error
+    except LOST as error:
+        raise DispatchError(f"POST {url} failed: {error!r}") from error
 
 
 def dispatch(

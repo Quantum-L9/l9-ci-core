@@ -129,6 +129,7 @@
             "full",
             "scoped",
             "none",
+            "nightly",
             "not_run",
             "unknown"
           ]
@@ -589,6 +590,7 @@
             "full",
             "scoped",
             "none",
+            "nightly",
             "not_run",
             "unknown"
           ]
@@ -895,6 +897,46 @@
             "properties": {
               "selection": {
                 "const": "authoritative"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "selected_suite": {
+            "properties": {
+              "action": {
+                "const": "nightly"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "verdict": {
+            "properties": {
+              "result": {
+                "not": {
+                  "const": "pass"
+                }
+              }
+            }
+          },
+          "obligations": {
+            "not": {
+              "contains": {
+                "properties": {
+                  "id": {
+                    "const": "tests_passed"
+                  },
+                  "status": {
+                    "const": "satisfied"
+                  }
+                }
               }
             }
           }
