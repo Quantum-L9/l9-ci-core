@@ -1,7 +1,7 @@
 schema: l9.org-runtime-contract/v1
 metadata:
   repository: Quantum-L9/l9-ci-core
-  version: 2.0.0
+  version: 3.0.0
   status: candidate
   campaign: l9-ci-central-orchestrator-v2
   updated: '2026-08-21'
