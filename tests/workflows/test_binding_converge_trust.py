@@ -70,6 +70,25 @@ class NoShellExpansionTests(unittest.TestCase):
                     self.assertNotIn("${{", script)
 
 
+class CoreCheckoutTests(unittest.TestCase):
+    def test_a_caller_chosen_revision_is_only_fetched_by_trusted_checkout(self) -> None:
+        # CodeQL actions/untrusted-checkout (#953, #954, #963): core-ref is an
+        # input, so its trust is proven before the fetch, never after it.
+        action = "Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@"
+        found = 0
+        for job, body in workflow()["jobs"].items():
+            for entry in body.get("steps", []):
+                settings = entry.get("with") or {}
+                if "ref" not in settings:
+                    continue
+                found += 1
+                with self.subTest(job=job, step=entry.get("name")):
+                    self.assertEqual("${{ inputs.core-ref }}", settings["ref"])
+                    self.assertEqual("Quantum-L9/l9-ci-core", settings["repository"])
+                    self.assertTrue(entry["uses"].startswith(action), entry["uses"])
+        self.assertEqual(4, found)
+
+
 class ConsumerLegTests(unittest.TestCase):
     """The first step of each converge leg, before the write token."""
 
