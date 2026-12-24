@@ -9,9 +9,12 @@ remains an immutable `vMAJOR.MINOR.PATCH` audit anchor.
 The tag has one narrowly bounded integration use in addition to
 `install-consumer-ci@v2`: the workflows listed in `.l9/release-plane.yaml`
 (`core_release.optional_integration_channel.consumers`) may reference exactly
-the Core surfaces their entry permits. No other repository, workflow, or Core
-surface is authorized by this channel. The first four release workflows it
-listed:
+the Core surfaces their entry permits. An organization repository's
+`.github/workflows/l9-release.yml` needs no entry while it pins only
+`analyze-semgrep.yml` and `container-release`, by full SHA
+(`standard_release_workflow` in the same block). No other repository, workflow,
+or Core surface is authorized by this channel. The first four release workflows
+it listed:
 
 | Repository | Workflow |
 |---|---|

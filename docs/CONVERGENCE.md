@@ -287,6 +287,16 @@ bindings:
   and the two engines' release workflows (Cognitive.Engine.Graphs and
   Enrichment.Inference.Engine `l9-release.yml`, `analyze-semgrep.yml` and
   `container-release` only).
+- **The standard release workflow needs no entry** (founder order 2026-12-24).
+  `standard_release_workflow` in the same channel admits one shape for every
+  organization repository: `.github/workflows/l9-release.yml` whose every Core
+  pin is a full SHA of `analyze-semgrep.yml` or `container-release`. Discovery,
+  the derived binding, the narrowing and the census read the one rule
+  (`tools/l9_bindings/standard_release.py`), so a pin is never reported as
+  managed without a binding that moves it. Another file, or that file with any
+  other Core pin or a floating one, is still `unexplained` and turns the report
+  red. An `exceptions` entry in `.l9/binding-defaults.yaml` wins over the rule,
+  and so does a listed entry for the same file. Archived repositories get no leg.
 - **Core selects the revision.** `core-qualified` is the one full SHA that
   every Core pin in Core main's `.github/workflows/org-ci.yml` names. That is
   the revision Core main already runs the fleet on, and it is proven an

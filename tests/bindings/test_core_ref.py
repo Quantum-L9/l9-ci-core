@@ -221,9 +221,15 @@ class NarrowingTests(unittest.TestCase):
         )
 
     def test_an_unlisted_consumer_is_refused(self) -> None:
-        binding = self.binding()
+        # Its standard release workflow is admitted without an entry
+        # (tests/bindings/test_standard_release.py); nothing else of it is.
+        binding = self.binding(file=".github/workflows/l9-analysis.yml")
         with self.assertRaisesRegex(core_ref.CoreRefError, "not a listed consumer"):
             core_ref.narrowing(UNLISTED, binding)
+
+    def test_an_excepted_consumer_is_refused_even_its_release_workflow(self) -> None:
+        with self.assertRaisesRegex(core_ref.CoreRefError, "not a listed consumer"):
+            core_ref.narrowing(UNADMITTED, self.binding())
 
     def test_another_workflow_of_a_listed_consumer_is_refused(self) -> None:
         binding = self.binding(file=".github/workflows/ci.yml")
@@ -648,7 +654,7 @@ class ConvergeTests(unittest.TestCase):
 
     def test_an_unlisted_consumer_is_blocked_before_core_is_read(self) -> None:
         self.start(GATE_BEFORE)
-        other = model.parse(document(BINDING, UNLISTED))
+        other = model.parse(document(BINDING, UNADMITTED))
         answer = mock.Mock()
         with mock.patch.object(core_ref, "qualified_revision", answer):
             verdict = converge.evaluate(
@@ -905,6 +911,8 @@ ADMITTED_BY_CEG_EIE_FIXES = {
 }
 #: A repository the release plane does not list, for the refusal tests.
 UNLISTED = "Quantum-L9/not-a-release-plane-consumer"
+#: One the founder declined (.l9/binding-defaults.yaml exceptions, 2026-12-21).
+UNADMITTED = "Quantum-L9/igorbot"
 #: The engines' l9-release.yml byte for byte: Cognitive.Engine.Graphs 8eaa4847
 #: (blob 702ac819) and Enrichment.Inference.Engine bf904a5a (blob fc7a35fb).
 #: Both pin analyze-semgrep.yml at :62 and container-release at :93 on 89c9bc4e.
