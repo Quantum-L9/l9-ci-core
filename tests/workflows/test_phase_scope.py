@@ -52,6 +52,10 @@ EXPECTED_WORKFLOWS = {
     "publish-analysis.yml",
     "publish-sarif.yml",
     "release-validation.yml",
+    # Manual dispatch on main only: runs the exact-release namespace's one
+    # authorized writer, docs/release/tag-and-release.sh, on a GitHub runner
+    # (AGENTS.md section 92). It writes no ref of its own.
+    "release-tag.yml",
     "self-analysis.yml",
     "self-security.yml",
     # Core's own supply-chain lane and the dogfood of run-supply-chain:

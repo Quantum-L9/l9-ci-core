@@ -23,6 +23,10 @@ class WorkflowPermissionTests(unittest.TestCase):
     #                           SDK SARIF projection.
     #   self-analysis.yml       trusted self-only caller granting checks:write
     #                           to its explicit check publication job.
+    #   release-tag.yml         contents:write in the job that runs the one
+    #                           authorized Core release writer, actions:write
+    #                           in the job that dispatches its attestation.
+    #                           Manual dispatch on main only (AGENTS.md §92).
     #
     # `org-ci.yml` is intentionally absent. The organization required workflow
     # runs on untrusted pull_request events and must remain contents:read only.
@@ -30,6 +34,7 @@ class WorkflowPermissionTests(unittest.TestCase):
         "publish-analysis.yml": ["checks"],
         "publish-sarif.yml": ["security-events"],
         "self-analysis.yml": ["checks"],
+        "release-tag.yml": ["contents", "actions"],
     }
 
     def test_only_authorized_workflows_request_write(self) -> None:

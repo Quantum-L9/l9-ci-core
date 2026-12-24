@@ -257,8 +257,16 @@ and requires both inputs at its boundary.
 
 1. Open a PR that bumps `metadata.version` in `.l9/repo-spec.yaml` and adds
    `docs/release/RELEASE_NOTES_vX.Y.Z.md`. Merge it to `main`.
-2. From a clone with tag push rights (automated Claude sessions cannot push
-   tags; the git gateway denies `refs/tags/*`):
+2. Dispatch **Cut a Core release** (`.github/workflows/release-tag.yml`) on
+   `main` with `version` and the exact 40-hex `commit`. First with `dry-run`
+   on (the default), which runs the whole preflight and writes nothing; then
+   with it off. The workflow runs the script below on a GitHub runner, so
+   automated sessions, which cannot push `refs/tags/*`, can cut a release.
+   GitHub starts no workflow for a tag its own token pushed, so the workflow
+   dispatches `release-validation.yml` itself.
+
+   Or run the script from a clone with tag push rights (`DRY_RUN=1` stops it
+   after the preflight):
 
    ```bash
    bash docs/release/tag-and-release.sh X.Y.Z            # tags origin/main
