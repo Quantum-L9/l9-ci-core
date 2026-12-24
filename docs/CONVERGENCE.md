@@ -25,6 +25,7 @@ at all, which reads exactly like "everything converged".
 | `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545), all of the consumer's core-ref pins together |
 | `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
 | `workflow-ref` | one non-Core reusable-workflow `uses:` pin in one job (`file`, `call`) and the same-revision input it passes, to the producer branch head observed at converge time ([Non-Core workflow pins](#non-core-workflow-pins-workflow-ref)) | the consumer's required checks; auto-merges through the [MC-A545 gate](#auto-merge-mc-a545) only when the binding declares `auto_merge: true` |
+| `vendored` | source files the consumer commits as a copy of the producer's, all paths in one pull request ([Copied source](#copied-source-vendored)); declared by Core's policy only | the consumer's checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
 
 A drifted `library`, `contract` or `core-ref` binding becomes one branch
 `l9/binding/<id>/<version>` and one pull request. The exception is a consumer
@@ -551,6 +552,39 @@ Still open for Core's maintainers: which non-Core producers are admissible in
 general (per edge in Core policy, or a producer-side declaration), and whether
 an unqualified branch head is an acceptable source beyond this first use.
 
+## Copied source: `vendored`
+
+Some packages have no release to pin: the consumer commits the producer's files
+and installs them with `file:`. Website-Bot and SEO-Bot both carry
+`packages/bot-interop` this way. Each repository's own checks compare its copy
+with its own manifest, so both pass while the copies differ. That happened on
+2026-12-24.
+
+`vendored` in `.l9/binding-defaults.yaml` lists each such edge
+(`tools/l9_bindings/vendored.py`). A consumer file cannot declare the class; it
+can only decline an edge by id (`defaults.opt_out`).
+
+Each path is compared by its git object id (names, bytes and modes) with what
+the producer's branch held after each merge (`--first-parent`):
+
+| The consumer's copy | Verdict |
+|---|---|
+| equals the producer's head | `converged` |
+| equals an earlier state, or is missing | `drifted`: every path is replaced by the producer's, `refresh` updates `lock`, and one pull request proposes it |
+| equals no state of the producer | `blocked`: edited in the consumer, or ahead of the producer. It is named and never overwritten; the change belongs in the producer first |
+
+- **Target:** the producer commit that last changed any of the paths, so an
+  unrelated producer commit is not drift.
+- **Delivery:** always a pull request, whatever `delivery` says. A direct commit
+  carries `[skip ci]`, and this changes source code.
+- **Checked before the commit:** the paths, as git will commit them, equal the
+  producer's objects, and nothing changed outside the paths and `lock`.
+- **Token:** the producer is read with the producer read token or anonymously,
+  never with the consumer's write token.
+
+A consumer keeps itself from getting ahead with a check of its own: SEO-Bot runs
+`scripts/validate-shared-packages.mjs` on every pull request.
+
 ## Organization defaults (MC-A414)
 
 A consumer no longer needs `.l9/bindings.yaml`. Core's policy
@@ -578,6 +612,9 @@ engine's own checkout) derives each consumer's bindings from its checkout:
   attests no matching digest blocks; nothing is proposed. A present digest
   moves with `sha` and `version` in the same pull request.
 
+- **vendored:** one binding per policy edge, for the consumer the entry names
+  ([Copied source](#copied-source-vendored)).
+
 A declared binding wins over a derived one with the same id or the same edge
 (the same core-ref workflow, or the same producer and package, whatever the
 declared class: a contract coupled to `lock`/`package` owns that package).
@@ -585,7 +622,7 @@ declared class: a contract coupled to `lock`/`package` owns that package).
 hold only that. Declaring and opting out of the same id is invalid.
 
 Discovery lists every repository that declares the file, that the release
-plane names, or whose `uv.lock` resolves a default package. The converge job
+plane or a vendored edge names, or whose `uv.lock` resolves a default package. The converge job
 passes `--consumer <owner/name>`, so a repository without the file is
 converged from the defaults alone.
 

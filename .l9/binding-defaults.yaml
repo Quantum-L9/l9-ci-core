@@ -185,6 +185,36 @@ workflow_refs:
     producer: Quantum-L9/l9-ci-debt-resolver
     workflow: .github/workflows/resolver-feedback.yml
 
+# Copied source (vendored, AGENTS.md section 93). `consumer` commits `paths` as a
+# byte-identical copy of `producer`'s, because it installs them with `file:` and
+# has no released version to pin. Each entry admits exactly one edge; a consumer
+# cannot declare one itself. The copy follows the producer's `branch`; a consumer
+# that is ahead of it, or was edited, blocks and is reported.
+# Always a pull request, whatever `delivery` says: it changes source code, so the
+# consumer's CI must run (operator approval 2026-12-24, an exception to
+# PIN-DIRECT). `refresh` then updates `lock`, which records each package's
+# version and dependencies.
+#
+# shared-packages: Website-Bot and SEO-Bot exchange sealed documents and refuse
+# each other's when `packages/bot-interop` differs. On 2026-12-24 their main
+# branches held contracts 1.10.0 and 1.11.0, and each passed its own CI.
+vendored:
+  - id: shared-packages
+    consumer: Quantum-L9/SEO-Bot
+    producer: Quantum-L9/Website-Bot
+    branch: main
+    paths:
+      - packages/bot-interop
+      - packages/llm-router
+      - packages/graphiti-memory-client
+      - packages/infisical-config
+      - contracts/BOT_INTEROP_PARITY.json
+      - contracts/WEBSITE_INTELLIGENCE_LOCK.json
+      - contracts/golden
+      - scripts/validate-interop-parity.mjs
+    lock: package-lock.json
+    refresh: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
 # Census exceptions (AGENTS.md section 86). The census (tools/l9_bindings/
 # census.py) classifies every Quantum-L9 uses: reference in the organization; a
 # Core reference no binding manages and no entry here explains is
