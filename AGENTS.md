@@ -3572,7 +3572,28 @@ sessions cannot push `refs/tags/*`. Record: `docs/release/README.md`.
 
 Tests: `tests/workflows/test_release_tag_workflow.py`.
 
-## 93. Copied source follows its owner: the `vendored` class (2026-12-24) — amends §86 and PIN-DIRECT — operator decision
+## 93. A standard release workflow is admitted without an entry (2026-12-24) — amends §86 — founder order
+
+Every new service needed its own release-plane entry for the same file and the
+same two surfaces, and each binding run ended red until someone wrote it.
+`.l9/release-plane.yaml` `standard_release_workflow` now admits that shape for
+every organization repository.
+
+- **The shape:** `.github/workflows/l9-release.yml` whose every Core pin is a full
+  SHA of `analyze-semgrep.yml` or `container-release`, and at least one is there.
+- **Still a decision:** any other file, any other Core surface, a floating pin.
+  The census reports those pins as `unexplained`.
+- **What wins over it:** an `exceptions` entry, and a listed entry for the same
+  file. Do not add a listed entry for a workflow the rule already covers.
+- **One definition.** Discovery, `derive`, `narrowing` and the census all read
+  `tools/l9_bindings/standard_release.py`. Do not restate the shape elsewhere.
+- **Unchanged:** Core selects the revision, pins only move forward, and delivery
+  is `.l9/binding-defaults.yaml` `delivery`, today a direct commit. A new service
+  therefore receives engine commits without a decision that names it.
+
+Record: `docs/CONVERGENCE.md`. Tests: `tests/bindings/test_standard_release.py`.
+
+## 94. Copied source follows its owner: the `vendored` class (2026-12-24) — amends §86 and PIN-DIRECT — operator decision
 
 Website-Bot and SEO-Bot commit the same packages and had drifted to two
 contracts, each green in its own CI. No binding class saw it: there is no pin.

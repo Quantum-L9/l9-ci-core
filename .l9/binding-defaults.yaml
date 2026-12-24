@@ -185,7 +185,7 @@ workflow_refs:
     producer: Quantum-L9/l9-ci-debt-resolver
     workflow: .github/workflows/resolver-feedback.yml
 
-# Copied source (vendored, AGENTS.md section 93). `consumer` commits `paths` as a
+# Copied source (vendored, AGENTS.md section 94). `consumer` commits `paths` as a
 # byte-identical copy of `producer`'s, because it installs them with `file:` and
 # has no released version to pin. Each entry admits exactly one edge; a consumer
 # cannot declare one itself. The copy follows the producer's `branch`; a consumer

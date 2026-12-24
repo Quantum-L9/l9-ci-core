@@ -63,7 +63,8 @@ from . import core_ref, defaults, root_files
 from . import dispatch as broker
 from . import event as events
 from . import evidence as release_evidence
-from . import locks, model, readiness, remote, vendored, workflow_env, workflow_ref
+from . import locks, model, readiness, remote, standard_release, vendored
+from . import workflow_env, workflow_ref
 from .model import Binding, Bindings
 from .remote import (
     API,
@@ -1712,7 +1713,11 @@ def _org_page(org: str, token: str, page: int) -> tuple[list[str], int]:
     names = [
         entry["full_name"]
         for entry in batch
-        if isinstance(entry, dict) and isinstance(entry.get("full_name"), str)
+        if isinstance(entry, dict)
+        and isinstance(entry.get("full_name"), str)
+        # GitHub refuses every write to an archived repository, so a leg for
+        # one could only fail; the census reports its pins as obsolete.
+        and entry.get("archived") is not True
     ]
     return names, len(batch)
 
@@ -1758,12 +1763,28 @@ def _uses_a_default_library(
     return False
 
 
+def _has_standard_release(
+    repository: str,
+    rule: standard_release.StandardRelease | None,
+    exceptions: tuple[defaults.Exception_, ...],
+    token: str,
+) -> bool:
+    """Whether ``repository`` carries the standard release workflow, unlisted."""
+    if rule is None or not rule.covers(repository, rule.workflow, exceptions):
+        return False
+    text = _lock_names(repository, rule.workflow, token)
+    # "": present but not served inline. The converge job reads the real file
+    # and derives nothing when it does not fit.
+    return text is not None and (text == "" or rule.fits(text))
+
+
 def discover(org: str, token: str) -> list[str]:
     """Every repository in the organization with a binding, declared or derived.
 
     A repository is in scope when it declares ``.l9/bindings.yaml``, when Core's
-    release plane names it (core-ref defaults), when its lock resolves a
-    package an organization default follows, or when a vendored edge names it
+    release plane names it (core-ref defaults), when it carries the standard
+    release workflow (``standard_release.py``), when its lock resolves a package
+    an organization default follows, or when a vendored edge names it
     (``.l9/binding-defaults.yaml``).
     The converge job then derives exactly what applies; a repository with
     nothing to converge reports "none declared or derived" and writes nothing.
@@ -1780,7 +1801,9 @@ def discover(org: str, token: str) -> list[str]:
         planned = set(defaults.release_plane_repositories())
         # A vendored edge names its consumer, so there is nothing to look for.
         planned |= {consumer for consumer, _ in policy.vendored}
-    except model.BindingsInvalid as error:
+        exceptions = defaults.exceptions()
+        rule = standard_release.load()
+    except (model.BindingsInvalid, core_ref.CoreRefError) as error:
         raise writer.ApplyError(f"organization defaults unreadable: {error}") from error
     repositories: list[str] = []
     page = 1
@@ -1798,6 +1821,7 @@ def discover(org: str, token: str) -> list[str]:
         if (
             status == 200
             or repository in planned
+            or _has_standard_release(repository, rule, exceptions, token)
             or _uses_a_default_library(repository, policy, token)
         ):
             found.append(repository)
@@ -2645,7 +2669,7 @@ def _pull_only(binding: Binding, consumer: str) -> bool:
     Three kinds never take the direct path, whatever the delivery policy says:
 
     * a vendored binding: it changes the consumer's source code, so its CI must
-      run, and a direct commit carries ``[skip ci]`` (AGENTS.md §93);
+      run, and a direct commit carries ``[skip ci]`` (AGENTS.md §94);
     * a core-self binding: Core's own pins define what the fleet runs, and the
       promotion canary qualifies them on a pull request (AGENTS.md §84);
     * a core-ref binding on one of Core's own engine callers (the factory's

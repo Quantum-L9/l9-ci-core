@@ -92,7 +92,8 @@ def narrowing(
     either list the release plane keeps: the integration channel's consumers
     (``core_release.optional_integration_channel.consumers``) and the engines'
     own callers (``consumer_release_engine.engine_callers``). A repository may
-    appear once per workflow.
+    appear once per workflow. A pair neither list names may still be the
+    organization's standard release workflow (``standard_release.py``).
     """
     try:
         document: Any = yaml.safe_load(plane.read_text(encoding="utf-8"))
@@ -139,6 +140,9 @@ def narrowing(
         ):
             raise CoreRefError(f"{plane} lists no permitted surface for {consumer}")
         return tuple(surfaces)
+    standard = _standard_release(consumer, binding, document, plane)
+    if standard is not None:
+        return standard
     if entries:
         listed = ", ".join(sorted(str(entry.get("workflow")) for entry in entries))
         raise CoreRefError(
@@ -148,6 +152,24 @@ def narrowing(
         f"{consumer} is not a listed consumer of the {tag} integration channel "
         f"({plane}); Core proposes no pin change for it"
     )
+
+
+def _standard_release(
+    consumer: str, binding: Binding, document: Any, plane: pathlib.Path
+) -> tuple[str, ...] | None:
+    """The surfaces the standing admission permits this binding, if it reaches it."""
+    from . import defaults, standard_release
+
+    rule = standard_release.parse(document, plane)
+    if rule is None:
+        return None
+    try:
+        exceptions = defaults.exceptions()
+    except defaults.DefaultsInvalid as error:
+        raise CoreRefError(str(error)) from error
+    if not rule.covers(consumer, binding.file, exceptions):
+        return None
+    return rule.surfaces
 
 
 def _engine_callers(document: Any) -> list[Any]:
