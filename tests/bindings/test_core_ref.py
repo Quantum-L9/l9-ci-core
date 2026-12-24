@@ -886,18 +886,18 @@ ADMITTED_BY_L3_PART_2 = {
     ),
 }
 INSTALLER = ".github/actions/install-consumer-ci"
-TRUSTED_CHECKOUT = ".github/actions/trusted-checkout"
+CHECKOUT_ACTION = ".github/actions/trusted-checkout"
 #: The pins Cognitive.Engine.Graphs#881 and Enrichment.Inference.Engine#639
 #: added (docs/campaigns/ceg-eie-code-fixes-12-24-26/SPEC.md): each workflow, the
 #: one surface it pins, and how many times, read at CEG 23fa4d2c and EIE 30901c6a.
 CEG_EIE_FIX_PINS = {
-    (CEG, ".github/workflows/accept-eie-ceg.yml"): (TRUSTED_CHECKOUT, 1),
-    (CEG, ".github/workflows/accept-gate-seam.yml"): (TRUSTED_CHECKOUT, 1),
+    (CEG, ".github/workflows/accept-eie-ceg.yml"): (CHECKOUT_ACTION, 1),
+    (CEG, ".github/workflows/accept-gate-seam.yml"): (CHECKOUT_ACTION, 1),
     (CEG, ".github/workflows/ci-quality.yml"): (INSTALLER, 1),
     (CEG, ".github/workflows/nightly.yml"): (INSTALLER, 1),
-    (EIE, ".github/workflows/accept-eie-ceg.yml"): (TRUSTED_CHECKOUT, 3),
-    (EIE, ".github/workflows/accept-gate-seam.yml"): (TRUSTED_CHECKOUT, 3),
-    (EIE, ".github/workflows/l9-contract-control.yml"): (TRUSTED_CHECKOUT, 1),
+    (EIE, ".github/workflows/accept-eie-ceg.yml"): (CHECKOUT_ACTION, 3),
+    (EIE, ".github/workflows/accept-gate-seam.yml"): (CHECKOUT_ACTION, 3),
+    (EIE, ".github/workflows/l9-contract-control.yml"): (CHECKOUT_ACTION, 1),
 }
 ADMITTED_BY_CEG_EIE_FIXES = {
     pair: (surface,) for pair, (surface, _count) in CEG_EIE_FIX_PINS.items()
@@ -1056,7 +1056,7 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
 
     def test_a_fix_workflow_may_pin_only_its_own_surface(self) -> None:
         for (consumer, workflow), (surface, _) in CEG_EIE_FIX_PINS.items():
-            other = INSTALLER if surface == TRUSTED_CHECKOUT else TRUSTED_CHECKOUT
+            other = INSTALLER if surface == CHECKOUT_ACTION else CHECKOUT_ACTION
             with self.subTest(consumer=consumer, workflow=workflow):
                 binding = self.binding(consumer, workflow)
                 surfaces = core_ref.narrowing(consumer, binding)
