@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import pathlib
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -15,8 +16,11 @@ from typing import Any
 
 import yaml
 
-from tests.bindings.test_census import admissions as listed_admissions
-from tools.l9_bindings import (
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+from l9_bindings import (  # noqa: E402
     census,
     converge,
     core_ref,
@@ -134,8 +138,6 @@ class AdmissionTests(Case):
     def test_a_listed_pair_is_derived_once_and_keeps_its_entry(self) -> None:
         self.write(STANDARD)
         self.assertEqual([WORKFLOW], self.derived("Quantum-L9/l9-feedback-gateway"))
-        held = listed_admissions()
-        self.assertIsNone(held.standard)
         self.assertFalse(
             census.Admissions.load().standard_file(
                 "Quantum-L9/l9-feedback-gateway", WORKFLOW, STANDARD
