@@ -113,6 +113,15 @@ class _Recorder:
         self.rootdir: str | None = None
         self.items: set[str] = set()
         self.results: dict[str, str] = {}
+        # Beside the report while the session runs. A session killed before it wrote
+        # its line leaves it, so run.py never reads an absent line as no failure.
+        self.marker = f"{path}.{os.getpid()}.open" if role == "session" else ""
+        if self.marker:
+            try:
+                with open(self.marker, "w", encoding="utf-8"):
+                    pass
+            except OSError:
+                pass
 
     def outcome(self, report: Any) -> None:
         nodeid = str(report.nodeid)
@@ -181,6 +190,8 @@ class _Recorder:
             text = json.dumps(self.line(exitstatus), sort_keys=True) + "\n"
             with open(self.path, "a", encoding="utf-8") as stream:
                 stream.write(text)
+            if self.marker:
+                os.unlink(self.marker)
         except (OSError, TypeError, ValueError):
             pass
 

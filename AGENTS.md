@@ -3610,3 +3610,24 @@ contracts, each green in its own CI. No binding class saw it: there is no pin.
 
 Record: `docs/CONVERGENCE.md` § Copied source. Tests:
 `tests/bindings/test_vendored.py`.
+
+## 95. Four repositories run scoped tests on their pull requests (2026-12-24) — amends §59, §69, §83, §85, §89 — founder direction, CI-SELECTIVE-ACTIVATION-01
+
+Record and evidence: `docs/campaigns/ci-selective-activation-01/QUALIFICATION.md`.
+
+- **Core's own test jobs are scoped.** `self-ci.yml` runs each lane of `tests/pr-modules.mk`
+  with the modules `tools/render_test_modules.py --select` prints. A merge group, a push and any
+  doubt run the whole lane. A module whose text lists files always runs
+  (`LISTS_FILES` in that tool): it may judge a file it never names. `MAKEOVERRIDES :=` in `Repo.mk` keeps the selection out of the
+  makes that tests start; do not remove it.
+- **Cursor-Governance, l9-ci-sdk and l9-semantic-compiler-engine** carry `test_phase:
+  pull_request` in `.l9/pr-test-scope.json`: Core's check runs their affected tests, for at most
+  120 s. An unclear change runs `test-fast`, and the rest is the nightly's. §85 holds for every
+  other repository and event.
+- **It operates there only when Core's check runs there** (§87). Do not call Core from their own
+  workflows instead: the runtime contract prohibits it.
+- **Classes (§59):** the SDK and the compiler join `shadow`. None is `on`: no receipt
+  `tools/pr_class_promotion.py` accepts can be produced yet.
+
+Tests: `tests/tools/test_render_test_modules.py`, `tests/workflows/test_self_ci_gating.py`,
+`tests/actions/test_repository_verification_test_scope.py` (`PullRequestTestPhaseTests`).

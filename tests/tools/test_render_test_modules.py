@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,6 +141,170 @@ class RenderTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertNotEqual(text, damaged)
                 self.assert_refused_unchanged(damaged, line)
+
+
+class SelectionTests(unittest.TestCase):
+    """``--select``: a pull request runs what its change can affect
+    (CI-SELECTIVE-ACTIVATION-01); every doubt runs the whole lane."""
+
+    UNIT = [f"tests/x/test_{name}.py" for name in ("app", "guard", "other")]
+    REPO = ["tests/x/test_fast.py", "tests/x/test_lib.py"]
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("pr_test_scope.py", "expected_tests.py", "pr_class.py"):
+            self.write(f"tools/{name}", (ROOT / "tools" / name).read_text("utf-8"))
+        self.write("Repo.mk", "REPO_TEST_FAST_PATHS := \\\n\ttests/x/test_fast.py\n")
+        self.policy()
+        self.write("app.py", "VALUE = 1\n")
+        self.write("lib.py", "VALUE = 1\n")
+        self.write("docs/note.md", "one\n")
+        for module in self.UNIT + self.REPO:
+            name = module.split("test_")[1].removesuffix(".py")
+            text = f"import {name}\n" if name in ("app", "lib") else ""
+            self.write(module, text + "import unittest\n")
+        self.write(
+            tool.MANIFEST, tool.render({tool.REPO: self.REPO, tool.UNIT: self.UNIT})
+        )
+        self.git("init", "-q", "-b", "main")
+        self.commit("base")
+        always = unittest.mock.patch.object(tool, "ALWAYS", ("tests/x/test_guard.py",))
+        always.start()
+        self.addCleanup(always.stop)
+
+    def policy(self, mode: str = "on", *, kill: bool = False) -> None:
+        entry = {tool.CORE: {"mode": mode}}
+        text = json.dumps({"kill_switch": kill, "repositories": entry})
+        self.write(tool.POLICY, text)
+
+    def write(self, path: str, text: str) -> None:
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def git(self, *arguments: str) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        subprocess.run(
+            ["git", "-C", str(self.root), *identity, *arguments],
+            check=True, capture_output=True,
+        )  # fmt: skip
+
+    def commit(self, message: str) -> None:
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", message)
+
+    def pull_request(self, path: str, text: str) -> None:
+        """HEAD becomes GitHub's merge commit of a change to ``path``."""
+
+        self.git("checkout", "-q", "-b", "change")
+        self.write(path, text)
+        self.commit("change")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "change")
+
+    def selected(self, lane: str, event: str = "pull_request") -> list[str]:
+        return tool.select(self.root, lane, event)[0]
+
+    def test_a_narrow_change_runs_its_tests_and_the_always_run_ones(self) -> None:
+        self.pull_request("app.py", "VALUE = 2\n")
+        self.assertEqual(
+            ["tests/x/test_app.py", "tests/x/test_guard.py"], self.selected(tool.UNIT)
+        )
+        self.assertEqual(["tests/x/test_fast.py"], self.selected(tool.REPO))
+
+    def test_a_documentation_change_runs_only_the_always_run_ones(self) -> None:
+        self.pull_request("docs/note.md", "two\n")
+        self.assertEqual(["tests/x/test_guard.py"], self.selected(tool.UNIT))
+
+    def test_a_module_that_lists_files_always_runs(self) -> None:
+        # It may judge a file it never names.
+        scan = "import unittest\nFILES = list(ROOT.rglob('*'))\n"
+        self.write("tests/x/test_other.py", scan)
+        self.commit("a tree scanner")
+        self.pull_request("docs/note.md", "two\n")
+        self.assertIn("tests/x/test_other.py", self.selected(tool.UNIT))
+
+    def test_a_changed_test_is_selected(self) -> None:
+        self.pull_request("tests/x/test_other.py", "import unittest  # changed\n")
+        self.assertIn("tests/x/test_other.py", self.selected(tool.UNIT))
+
+    def test_shared_configuration_and_the_machinery_run_the_whole_lane(self) -> None:
+        for path in ("requirements-ci.txt", "tools/pr_test_scope.py"):
+            with self.subTest(path=path):
+                old = self.root / path
+                text = old.read_text("utf-8") if old.exists() else ""
+                self.pull_request(path, text + "# changed\n")
+                self.assertEqual(self.UNIT, self.selected(tool.UNIT))
+                self.git("branch", "-q", "-D", "change")
+
+    def test_every_other_event_runs_the_whole_lane(self) -> None:
+        self.pull_request("app.py", "VALUE = 2\n")
+        for event in ("merge_group", "push", "workflow_dispatch", ""):
+            with self.subTest(event=event):
+                self.assertEqual(self.UNIT, self.selected(tool.UNIT, event))
+
+    def test_the_policy_and_its_kill_switch_turn_it_off(self) -> None:
+        self.pull_request("app.py", "VALUE = 2\n")
+        for mode, kill in (("shadow", False), ("off", False), ("on", True)):
+            with self.subTest(mode=mode, kill=kill):
+                self.policy(mode, kill=kill)
+                self.assertEqual(self.UNIT, self.selected(tool.UNIT))
+        (self.root / tool.POLICY).unlink()
+        self.assertEqual(self.UNIT, self.selected(tool.UNIT))
+
+    def test_core_ships_it_on(self) -> None:
+        self.assertTrue(tool.scoping_on(ROOT))
+
+    def test_doubt_runs_the_whole_lane(self) -> None:
+        self.assertEqual(self.UNIT, self.selected(tool.UNIT))  # no merge commit
+        self.pull_request("app.py", "VALUE = 2\n")
+        for answer in (
+            "not json",
+            '{"mode": "scoped", "reason": "", "selected": ["tests/z/test_z.py"]}',
+        ):
+            with self.subTest(answer=answer):
+                self.write("tools/pr_test_scope.py", f"print({answer!r})\n")
+                self.assertEqual(self.UNIT, self.selected(tool.UNIT))
+        (self.root / "tools/pr_test_scope.py").unlink()
+        self.assertEqual(self.UNIT, self.selected(tool.UNIT))
+
+    def test_a_lane_nothing_selects_is_whole_never_empty(self) -> None:
+        self.write("Repo.mk", "REPO_TEST_FAST_PATHS := \\\n\ttests/x/test_guard.py\n")
+        self.commit("fast paths elsewhere")
+        self.pull_request("app.py", "VALUE = 2\n")
+        self.assertEqual(self.REPO, self.selected(tool.REPO))
+
+    def test_the_command_prints_one_output_line(self) -> None:
+        self.pull_request("app.py", "VALUE = 2\n")
+        out, summary = io.StringIO(), self.root / "summary.md"
+        env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_STEP_SUMMARY": str(summary)}
+        with (
+            unittest.mock.patch.dict(os.environ, env),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(0, tool.main(["--select", tool.UNIT], root=self.root))
+        self.assertEqual(
+            "modules=tests/x/test_app.py tests/x/test_guard.py\n", out.getvalue()
+        )
+        self.assertIn("2 of 3 modules", summary.read_text("utf-8"))
+
+    def test_the_always_run_modules_are_cores_own(self) -> None:
+        lanes = tool.parse((ROOT / tool.MANIFEST).read_text(encoding="utf-8"))
+        known = set(lanes[tool.REPO]) | set(lanes[tool.UNIT])
+        self.assertLessEqual(set(self.always_shipped()), known)
+        fast = tool.fast_paths(ROOT)
+        self.assertLessEqual(fast, known)
+        self.assertGreater(len(fast), 5)
+        for lane in tool.LANES:
+            self.assertTrue(set(lanes[lane]) & (set(self.always_shipped()) | fast))
+
+    @staticmethod
+    def always_shipped() -> tuple[str, ...]:
+        text = (ROOT / "tools" / "render_test_modules.py").read_text(encoding="utf-8")
+        return tuple(tool.MODULE.findall(text.split("ALWAYS = (")[1].split(")")[0]))
 
 
 if __name__ == "__main__":

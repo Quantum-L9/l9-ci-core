@@ -84,6 +84,10 @@ include tests/pr-modules.mk
 # default runs the suite exactly as before.
 REPO_TEST_RUNNER ?= $(PYTHON) -m unittest
 
+# self-ci.yml gives a lane's selected modules on the command line. make would pass
+# that to every make a test starts (MAKEFLAGS), and those read the committed lists.
+MAKEOVERRIDES :=
+
 repo-test: ## Run the explicit PR unittest subset
 	@for module in $(REPO_TEST_MODULES); do \
 		test -f "$$module" || { printf 'repo-test: missing %s\n' "$$module" >&2; exit 1; }; \

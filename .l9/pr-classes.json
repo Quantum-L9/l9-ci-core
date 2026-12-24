@@ -366,8 +366,7 @@
 		"Quantum-L9/l9-ci-core": {
 			"mode": "shadow",
 			"docs_allowlist": [
-				"docs/**",
-				"*.md"
+				"docs/**"
 			],
 			"code_docs": [
 				"AGENTS.md",
@@ -512,9 +511,15 @@
 			}
 		},
 		"Quantum-L9/l9-ci-sdk": {
-			"mode": "off",
+			"mode": "shadow",
 			"docs_allowlist": [
 				"docs/**"
+			],
+			"code_docs": [
+				"docs/adr/0020-all-applicable-capabilities-and-lossless-provider-evidence.md",
+				"docs/adr/0026-public-source-evaluator.md",
+				"docs/adr/README.md",
+				"docs/architecture/biome.md"
 			],
 			"test_roots": [
 				"tests/**"
@@ -885,9 +890,23 @@
 			}
 		},
 		"Quantum-L9/l9-semantic-compiler-engine": {
-			"mode": "off",
+			"mode": "shadow",
 			"docs_allowlist": [
 				"docs/**"
+			],
+			"code_docs": [
+				"docs/campaigns/SCE-BEHAVIORAL-REALIZATION-01/C2.md",
+				"docs/campaigns/scu-2026-12/A0-pattern-realization-census.md",
+				"docs/campaigns/scu-2026-12/P1-membership-dependency-census.md",
+				"docs/campaigns/scu-2026-12/P3-successor-consumption.spec.md",
+				"docs/campaigns/scu-2026-12/W2-1-behavior-contract.spec.md",
+				"docs/campaigns/scu-2026-12/W2-2-realization-census.md",
+				"docs/campaigns/scu-2026-12/W2-8-measurement.md",
+				"docs/evidence/cog-rebirth-01/UNKNOWNS.md",
+				"docs/evidence/cog-rebirth-01/W2-NATIVE-COMPILE.md",
+				"docs/evidence/realization-fidelity-w4/EVO/FRONTIER.md",
+				"docs/evidence/realization-fidelity-w4/WIT2/SELECTION.md",
+				"docs/release/**"
 			],
 			"test_roots": [
 				"tests/**"

@@ -444,6 +444,7 @@ class ReportedPhaseTests(ReportedPhaseCase):
             *,
             budget_scoped_only=False,
             full_argv=None,
+            grace=0,
         ):
             calls.append(phase)
             raise runner.PhaseError(phase, argv, 1, ["1 failed\n"])

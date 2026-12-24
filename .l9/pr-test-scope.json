@@ -10,16 +10,20 @@
 		"Quantum-L9/Cursor-Governance": {
 			"mode": "on",
 			"relaxed": "on",
-			"full_suite": "nightly"
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
 		},
 		"Quantum-L9/SplitWisely.ai": {
 			"mode": "off"
 		},
 		"Quantum-L9/l9-ci-core": {
-			"mode": "shadow"
+			"mode": "on"
 		},
 		"Quantum-L9/l9-ci-sdk": {
-			"mode": "shadow"
+			"mode": "on",
+			"relaxed": "on",
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
 		},
 		"Quantum-L9/l9-constellation-ingest": {
 			"mode": "off"
@@ -31,7 +35,10 @@
 			"mode": "off"
 		},
 		"Quantum-L9/l9-semantic-compiler-engine": {
-			"mode": "shadow"
+			"mode": "on",
+			"relaxed": "on",
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
 		},
 		"Quantum-L9/l9-state": {
 			"mode": "off"

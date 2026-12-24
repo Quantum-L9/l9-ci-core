@@ -41,7 +41,7 @@ jobs:
           auth_header="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
           git -c protocol.version=2 \
               -c "http.https://github.com/.extraheader=${auth_header}" \
-              fetch --depth=1 origin "${REVISION}"
+              fetch --depth=2 origin "${REVISION}"
           git checkout --detach FETCH_HEAD
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -58,12 +58,20 @@ jobs:
           pip install --require-hashes --only-binary :all: -r requirements-ci-locked.txt
           pip install --only-binary :all: -r requirements-repo-runtime.txt
           pip install --require-hashes --only-binary :all: -r requirements-coverage.txt
+      # CI-SELECTIVE-ACTIVATION-01: a pull request runs the lane's modules its change
+      # can affect. A merge group, a push and any doubt run the whole lane.
+      - name: Select the tests the change can affect
+        id: scope
+        run: |
+          set -euo pipefail
+          python3 tools/render_test_modules.py --select UNIT_TEST_MODULES >> "${GITHUB_OUTPUT}"
       # The other half of tests/pr-modules.mk; `make test` runs the first half in
       # Repository contract. A missing file or a zero collection fails.
       - name: make test-unit
         env:
           REPO_TEST_RUNNER: python -m coverage run --parallel-mode -m unittest
-        run: make test-unit
+          TEST_MODULES: ${{ steps.scope.outputs.modules }}
+        run: make test-unit UNIT_TEST_MODULES="${TEST_MODULES}"
       # Core's Sonar analysis imports coverage from this run rather than running
       # the suite a second time. Written even when a test failed, so a missing
       # report is never mistaken for an unmeasured one.
@@ -106,21 +114,25 @@ jobs:
           auth_header="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
           git -c protocol.version=2 \
               -c "http.https://github.com/.extraheader=${auth_header}" \
-              fetch --depth=1 origin "${REVISION}"
+              fetch --depth=2 origin "${REVISION}"
           git checkout --detach FETCH_HEAD
       # A Core self-pin in a required-path workflow must name a commit main
       # contains; a squash merge orphans branch commits (AGENTS.md §34). Only
-      # main's commit graph is fetched, no trees or blobs.
+      # main's commit graph is fetched, no trees or blobs, and into a repository of its
+      # own: unshallowing the two-commit checkout with a filter crashes git 2.56.
       - name: Core self-pins are ancestors of main
         env:
+          REPOSITORY: ${{ github.repository }}
           TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           auth_header="Authorization: Basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
-          git -c protocol.version=2 \
+          graph="${RUNNER_TEMP}/core-main-graph"
+          git init -q --bare "${graph}"
+          git -C "${graph}" -c protocol.version=2 \
               -c "http.https://github.com/.extraheader=${auth_header}" \
-              fetch --unshallow --filter=tree:0 --no-tags origin main
-          python3 tools/check_core_pin_ancestry.py --main FETCH_HEAD
+              fetch --filter=tree:0 --no-tags "https://github.com/${REPOSITORY}.git" main
+          python3 tools/check_core_pin_ancestry.py --repository "${graph}" --main FETCH_HEAD
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -138,12 +150,20 @@ jobs:
       # A hand-edited mirror fails here, naming its path:line.
       - name: SDK revision mirrors render the manifest
         run: python tools/render_sdk_pins.py --check
+      # CI-SELECTIVE-ACTIVATION-01: a pull request runs the lane's modules its change
+      # can affect. A merge group, a push and any doubt run the whole lane.
+      - name: Select the tests the change can affect
+        id: scope
+        run: |
+          set -euo pipefail
+          python3 tools/render_test_modules.py --select REPO_TEST_MODULES >> "${GITHUB_OUTPUT}"
       # The same `make test` run, measured: Repo.mk's REPO_TEST_RUNNER is the only
       # thing that changes, so the phase still runs Core's own leaf.
       - name: make test
         env:
           REPO_TEST_RUNNER: python -m coverage run --parallel-mode -m unittest
-        run: make test
+          TEST_MODULES: ${{ steps.scope.outputs.modules }}
+        run: make test REPO_TEST_MODULES="${TEST_MODULES}"
       - name: Write coverage report
         if: ${{ !cancelled() }}
         run: |

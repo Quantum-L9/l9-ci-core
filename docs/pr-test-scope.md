@@ -471,3 +471,28 @@ replay was not repeated for F-740-1, which only adds readers.
 self-ci's two test jobs: run everything, and count a failing module the
 selection left out. It turns on only after that count is zero over real pull
 requests.
+
+## Amendment 2026-12-24: on for four repositories (CI-SELECTIVE-ACTIVATION-01)
+
+Founder direction, 2026-12-24. Evidence and limits:
+`docs/campaigns/ci-selective-activation-01/QUALIFICATION.md`.
+
+- **`test_phase: pull_request` in an entry** brings that repository's test phase back on its
+  own pull requests, scoped, while the top-level `test_phase` stays `nightly`. It needs `mode:
+  on`; the kill switch ends it. Cursor-Governance, l9-ci-sdk and l9-semantic-compiler-engine
+  set it. Its only value is `pull_request`.
+- **Rule A (Founder, 2026-12-23).** With `full_suite: nightly`, a pull request whose scope is
+  unclear runs the bounded `test-fast` and leaves the whole suite to the nightly
+  (`whole_suite: nightly` in the record). This supersedes the 2026-12-10 fail-safe for those
+  repositories' pull requests only. A misfire counts as unclear.
+- **120 s.** Those tests are stopped at `PR_TEST_BUDGET_CEILING_SECONDS`. The record is then
+  `action: nightly`, and only when every pytest
+  session wrote its report and none shows a failure.
+- **Core's own suite is unittest**, so `self-ci.yml` scopes it with the same selector and
+  `--follow-workflows` (`tools/render_test_modules.py --select`). It reads Core's `mode` and
+  the kill switch. This turns on what "Not on" in the 2026-12-22 amendment left off; the
+  replay there stands in for the shadow record it asked for.
+- **Selector fixes.** A Make file's readers are selected beside the tests it lists, and a test
+  that names a script by its path is selected when that script imports a changed module. A test
+  helper's names count for the tests that import it, and a changed Python file no test reaches is
+  unclear whatever else the change selects.

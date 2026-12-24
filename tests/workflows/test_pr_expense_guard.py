@@ -29,6 +29,20 @@ ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 MAKE_V1 = ROOT / "tools" / "l9_repo" / "facades" / "make-v1.mk"
 GUARD_SOURCE = ROOT / "tools" / "pr_expense_guard.py"
 
+#: The fixtures are anonymous consumers. CI names the repository it runs in, Core, and
+#: the judge would read Core's own scope mode for them; a test that needs an identity
+#: sets its own.
+_IDENTITY = unittest.mock.patch.dict(os.environ)
+
+
+def setUpModule() -> None:
+    _IDENTITY.start()
+    os.environ.pop("GITHUB_REPOSITORY", None)
+
+
+def tearDownModule() -> None:
+    _IDENTITY.stop()
+
 
 def write(root: Path, relative: str, text: str) -> None:
     path = root / relative
@@ -3248,15 +3262,16 @@ class ScopedRepositoryBudgetTests(unittest.TestCase):
         )
         return path
 
-    def test_shipped_policy_reads_and_core_itself_is_shadow(self) -> None:
-        # P0 C.4 (CICV-M68): Core is enrolled in shadow, never `on` before the
-        # shadow-mismatch gate; shadow keeps the budget on every judged event.
+    def test_shipped_policy_reads_and_core_itself_is_on(self) -> None:
+        # CI-SELECTIVE-ACTIVATION-01 (Founder, 2026-12-24): Core is `on`, on the
+        # replay in docs/campaigns/ci-selective-activation-01/QUALIFICATION.md. It
+        # declares no budget, so no waiver changes.
         shipped = ROOT / ".l9" / "pr-test-scope.json"
         beside = (
             Path(guard.__file__).resolve().parents[1] / ".l9" / "pr-test-scope.json"
         )
         self.assertEqual(shipped.resolve(), beside)
-        self.assertEqual("shadow", guard.scope_mode("Quantum-L9/l9-ci-core", shipped))
+        self.assertEqual("on", guard.scope_mode("Quantum-L9/l9-ci-core", shipped))
         self.assertEqual("off", guard.scope_mode("Quantum-L9/.github", shipped))
         self.assertIn(
             guard.scope_mode("Quantum-L9/Cursor-Governance", shipped),

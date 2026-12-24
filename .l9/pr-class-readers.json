@@ -266,6 +266,128 @@
           }
         ]
       }
+    },
+    "Quantum-L9/l9-ci-sdk": {
+      "verified_at": "1623f44ecb7670f01fcedb507ba9095ab4dc1ea8",
+      "entries": {
+        "docs/adr/0020-all-applicable-capabilities-and-lossless-provider-evidence.md": [
+          {
+            "reader": "tests/invariants/test_ci_provider_invariants.py",
+            "contains": "    / \"0020-all-applicable-capabilities-and-lossless-provider-evidence.md\"",
+            "check": "test_adr_0020_is_proposed_and_indexed (ADR_0020, :57-62)"
+          }
+        ],
+        "docs/adr/0026-public-source-evaluator.md": [
+          {
+            "reader": "tests/architecture/test_adr_0026_lsp_protocol_audit.py",
+            "contains": "ADR = ROOT / \"docs/adr/0026-public-source-evaluator.md\"",
+            "check": "test_adr_0026_maps_the_lsp_pack_context"
+          }
+        ],
+        "docs/adr/README.md": [
+          {
+            "reader": "tests/invariants/test_ci_provider_invariants.py",
+            "contains": "ADR_INDEX = REPO_ROOT / \"docs\" / \"adr\" / \"README.md\"",
+            "check": "test_adr_0020_is_proposed_and_indexed"
+          }
+        ],
+        "docs/architecture/biome.md": [
+          {
+            "reader": "tests/biome/test_biome_scan.py",
+            "contains": "BIOME_DOC = ROOT / \"docs\" / \"architecture\" / \"biome.md\"",
+            "check": "test_every_in_repo_biome_version_agrees"
+          }
+        ]
+      }
+    },
+    "Quantum-L9/l9-semantic-compiler-engine": {
+      "verified_at": "933c3c1a04e7edd666e2f580005b62e286adcef7",
+      "entries": {
+        "docs/campaigns/SCE-BEHAVIORAL-REALIZATION-01/C2.md": [
+          {
+            "reader": "tests/test_mi_activation_i1_local_sat.py",
+            "contains": "    text = (record / \"C2.md\").read_text()",
+            "check": "test_the_solver_extra_pins_exactly_the_bound_version and its module"
+          }
+        ],
+        "docs/campaigns/scu-2026-12/A0-pattern-realization-census.md": [
+          {
+            "reader": "tests/scu_2026_12_audit/test_audit_112_a0_census_citations.py",
+            "contains": "CENSUS = ROOT / \"docs/campaigns/scu-2026-12/A0-pattern-realization-census.md\"",
+            "check": "test_audit_112_every_present_or_partial_cell_is_cited and its module"
+          }
+        ],
+        "docs/campaigns/scu-2026-12/P1-membership-dependency-census.md": [
+          {
+            "reader": "tests/scu_2026_12_audit/test_audit_114_p1_closure_census.py",
+            "contains": "CENSUS = ROOT / \"docs/campaigns/scu-2026-12/P1-membership-dependency-census.md\"",
+            "check": "test_audit_114_closure_table_names_every_profile_p2_changes and its module"
+          }
+        ],
+        "docs/campaigns/scu-2026-12/P3-successor-consumption.spec.md": [
+          {
+            "reader": "tests/audit/test_audit_126_candidate_basis.py",
+            "contains": "SPEC = ROOT / \"docs/campaigns/scu-2026-12/P3-successor-consumption.spec.md\"",
+            "check": "test_audit_126_the_record_does_not_call_the_merged_candidate_unmerged and its module"
+          }
+        ],
+        "docs/campaigns/scu-2026-12/W2-1-behavior-contract.spec.md": [
+          {
+            "reader": "tests/scu_2026_12_audit/test_audit_131_w2_1_budget_basis.py",
+            "contains": "SPEC = ROOT / \"docs/campaigns/scu-2026-12/W2-1-behavior-contract.spec.md\"",
+            "check": "test_the_cited_root_lines_permit_partial_output and its module"
+          }
+        ],
+        "docs/campaigns/scu-2026-12/W2-2-realization-census.md": [
+          {
+            "reader": "tests/scu_2026_12_audit/test_audit_133_w2_2_probe_digests.py",
+            "contains": "CENSUS = ROOT / \"docs/campaigns/scu-2026-12/W2-2-realization-census.md\"",
+            "check": "test_census_records_six_probe_outputs and its module"
+          }
+        ],
+        "docs/campaigns/scu-2026-12/W2-8-measurement.md": [
+          {
+            "reader": "tests/scu_2026_12_audit/test_audit_143_w2_8_e1_revision.py",
+            "contains": "REPORT = ROOT / \"docs/campaigns/scu-2026-12/W2-8-measurement.md\"",
+            "check": "test_the_report_binds_the_candidate_at_26b0ba5c and its module"
+          }
+        ],
+        "docs/evidence/cog-rebirth-01/UNKNOWNS.md": [
+          {
+            "reader": "tests/audit/test_audit_103_unknowns_classification.py",
+            "contains": "    text = (EVIDENCE / \"UNKNOWNS.md\").read_text(\"utf-8\")",
+            "check": "test_f103_1_u03_has_one_class_across_w2_and_unknowns"
+          }
+        ],
+        "docs/evidence/cog-rebirth-01/W2-NATIVE-COMPILE.md": [
+          {
+            "reader": "tests/audit/test_audit_103_unknowns_classification.py",
+            "contains": "    text = (EVIDENCE / \"W2-NATIVE-COMPILE.md\").read_text(\"utf-8\")",
+            "check": "test_f103_1_u03_has_one_class_across_w2_and_unknowns"
+          }
+        ],
+        "docs/evidence/realization-fidelity-w4/EVO/FRONTIER.md": [
+          {
+            "reader": "tests/audit/test_audit_99_frontier.py",
+            "contains": "DOC = ROOT / \"docs/evidence/realization-fidelity-w4/EVO/FRONTIER.md\"",
+            "check": "test_f99_1_the_90_audit_finding_cites_its_posted_record and its module"
+          }
+        ],
+        "docs/evidence/realization-fidelity-w4/WIT2/SELECTION.md": [
+          {
+            "reader": "tests/audit/test_audit_92_runtime_shape.py",
+            "contains": "DOC = ROOT / \"docs/evidence/realization-fidelity-w4/WIT2/SELECTION.md\"",
+            "check": "test_f92_1_eie_and_ceg_runtime_shape_are_scored_alike and its module"
+          }
+        ],
+        "docs/release/**": [
+          {
+            "reader": "tests/test_release_identity.py",
+            "contains": "    return _ROOT / \"docs\" / \"release\" / f\"v{version}\" / \"RELEASE-NOTES.md\"",
+            "check": "test_pyproject_and_runtime_version_agree and its module"
+          }
+        ]
+      }
     }
   }
 }

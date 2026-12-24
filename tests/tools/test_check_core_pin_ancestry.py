@@ -172,8 +172,20 @@ class RequiredPathTests(unittest.TestCase):
         )
         step = steps[names.index("Core self-pins are ancestors of main")]
         run = str(step["run"])
-        self.assertIn("fetch --unshallow --filter=tree:0 --no-tags origin main", run)
-        self.assertIn("python3 tools/check_core_pin_ancestry.py --main FETCH_HEAD", run)
+        # The whole graph of main, in a repository of its own: a shallow one would
+        # call an ancestor missing, and the checkout is left as it was.
+        self.assertIn(
+            "fetch --filter=tree:0 --no-tags "
+            '"https://github.com/${REPOSITORY}.git" main\n',
+            run,
+        )
+        self.assertNotIn("--depth", run)
+        self.assertNotIn("--unshallow", run)
+        self.assertIn(
+            "python3 tools/check_core_pin_ancestry.py "
+            '--repository "${graph}" --main FETCH_HEAD',
+            run,
+        )
         self.assertNotIn("continue-on-error", step)
         self.assertNotIn("if", step)
 

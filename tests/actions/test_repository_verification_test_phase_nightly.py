@@ -70,6 +70,32 @@ class ShippedPolicyTests(unittest.TestCase):
         self.assertTrue(runner.test_phase_nightly())
         self.assertTrue(guard.test_phase_nightly())
 
+    def test_only_the_activated_repositories_test_on_their_pull_requests(self) -> None:
+        # CI-SELECTIVE-ACTIVATION-01 (2026-12-24). Core's own lanes are scoped in
+        # self-ci.yml: its suite is unittest, which this action cannot scope.
+        activated = {
+            "Quantum-L9/Cursor-Governance",
+            "Quantum-L9/l9-ci-sdk",
+            "Quantum-L9/l9-semantic-compiler-engine",
+        }
+        listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
+        for repository in {*listed, "Quantum-L9/unlisted"}:
+            with self.subTest(repository=repository):
+                self.assertEqual(
+                    repository not in activated,
+                    runner.defers_test_phase(repository, "pull_request"),
+                )
+                self.assertEqual(
+                    repository in activated, guard.tests_on_pull_request(repository)
+                )
+                for event in ("push", "merge_group"):
+                    self.assertTrue(runner.defers_test_phase(repository, event))
+        for repository in activated:
+            self.assertTrue(runner.test_scope_relaxed(repository))
+            self.assertEqual(
+                120, runner.pull_request_test_budget(repository, "pull_request")
+            )
+
 
 class PhaseSelectionTests(unittest.TestCase):
     def test_a_judged_event_runs_no_test_phase_under_either_facade(self) -> None:

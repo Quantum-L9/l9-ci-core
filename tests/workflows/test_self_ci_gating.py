@@ -74,7 +74,9 @@ NIGHTLY = WORKFLOWS / "nightly-deep.yml"
 # Each lane's run, measured for Core's Sonar analysis (requirements-coverage.txt,
 # .coveragerc). Coverage wraps the one run; it adds no second test run.
 COVERED_RUNNER = "python -m coverage run --parallel-mode -m unittest"
-SUITE = "make test-unit"
+SUITE = 'make test-unit UNIT_TEST_MODULES="${TEST_MODULES}"'
+# CI-SELECTIVE-ACTIVATION-01: each lane runs the modules its selection step printed.
+SELECTED = "${{ steps.scope.outputs.modules }}"
 
 #: The exact check-run names the ruleset payload must require. Reusable-workflow
 #: callers are named ``<caller job name> / <called job name>`` by GitHub.
@@ -217,13 +219,61 @@ class UnitTestsJobTests(unittest.TestCase):
     def test_suite_is_the_unit_lane_of_the_manifest(self) -> None:
         suites = [s for s in self.unit["steps"] if "make " in str(s.get("run", ""))]
         self.assertEqual([SUITE], [str(step["run"]).strip() for step in suites])
-        self.assertEqual({"REPO_TEST_RUNNER": COVERED_RUNNER}, suites[0]["env"])
+        self.assertEqual(
+            {"REPO_TEST_RUNNER": COVERED_RUNNER, "TEST_MODULES": SELECTED},
+            suites[0]["env"],
+        )
         text = SELF_CI.read_text(encoding="utf-8")
         self.assertNotIn("unittest discover", text)
         self.assertNotIn("tests/", re.sub(r"(?m)^\s*#.*$", "", text.split("node-")[0]))
         self.assertNotIn("continue-on-error", self.unit)
         for step in self.unit["steps"]:
             self.assertNotIn("continue-on-error", step)
+
+    def test_each_lane_selects_its_own_modules_from_the_merge_commit(self) -> None:
+        contract = job_named(self.workflow, "Repository contract")
+        for job, lane in ((contract, REPO), (self.unit, UNIT)):
+            with self.subTest(lane=lane):
+                steps = job["steps"]
+                # The merge commit's first parent is the base the change is judged from.
+                self.assertIn('fetch --depth=2 origin "${REVISION}"', steps[0]["run"])
+                at = step_index(steps, lambda s: s.get("id") == "scope")
+                self.assertEqual(
+                    "set -euo pipefail\n"
+                    f"python3 tools/render_test_modules.py --select {lane} "
+                    '>> "${GITHUB_OUTPUT}"\n',
+                    steps[at]["run"],
+                )
+                runs = step_index(
+                    steps, lambda s: f'{lane}="${{TEST_MODULES}}"' in str(s.get("run"))
+                )
+                self.assertLess(at, runs)
+                self.assertEqual(SELECTED, steps[runs]["env"]["TEST_MODULES"])
+
+    @unittest.skipUnless(shutil.which("make"), "GNU make is not installed")
+    def test_a_lanes_selection_never_reaches_a_make_its_tests_start(self) -> None:
+        # Without MAKEOVERRIDES := in Repo.mk the selection travels in MAKEFLAGS.
+        # The runner prints that one variable alone, in an environment of two:
+        # a failure here must never print a runner's environment.
+        run = subprocess.run(
+            [
+                "make",
+                "--no-print-directory",
+                "PYTHON=true",
+                "test-unit",
+                f"{UNIT}=tests/tools/test_render_test_modules.py",
+            ],
+            cwd=ROOT,
+            env={
+                "PATH": os.environ["PATH"],
+                "REPO_TEST_RUNNER": 'echo "flags=[$$MAKEFLAGS]"; :',
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("flags=[", run.stdout)
+        self.assertNotIn(UNIT, run.stdout)
 
     @unittest.skipUnless(shutil.which("make"), "GNU make is not installed")
     def test_both_lanes_fail_closed_and_run_exactly_their_modules(self) -> None:
@@ -275,7 +325,7 @@ class RepositoryContractJobTests(unittest.TestCase):
         checkout = self.steps[0]
         self.assertEqual("Checkout immutable event revision", checkout["name"])
         self.assertEqual("${{ github.sha }}", checkout["env"]["REVISION"])
-        self.assertIn('fetch --depth=1 origin "${REVISION}"', checkout["run"])
+        self.assertIn('fetch --depth=2 origin "${REVISION}"', checkout["run"])
 
     def test_uses_the_same_pinned_python(self) -> None:
         unit = job_named(self.workflow, "Unit tests")
@@ -301,10 +351,13 @@ class RepositoryContractJobTests(unittest.TestCase):
             not in (
                 "Core self-pins are ancestors of main",
                 "SDK revision mirrors render the manifest",
+                # Judged by test_each_lane_selects_its_own_modules_from_the_merge_commit.
+                "Select the tests the change can affect",
             )
         ][1:]
         makes = [run for run in runs if run.startswith("make ")]
-        self.assertEqual(["make setup", "make test"], makes)
+        test = 'make test REPO_TEST_MODULES="${TEST_MODULES}"'
+        self.assertEqual(["make setup", test], makes)
         # validate and check are not dropped: org-ci.yml runs the contract on
         # every Core pull request (its events are pinned below).
         org = load(WORKFLOWS / "org-ci.yml")
@@ -320,10 +373,10 @@ class RepositoryContractJobTests(unittest.TestCase):
         others = [run for run in runs if not run.startswith("make ")]
         self.assertEqual(2, len(others))
         self.assertLess(runs.index("make setup"), runs.index(others[0]))
-        self.assertLess(runs.index(others[0]), runs.index("make test"))
+        self.assertLess(runs.index(others[0]), runs.index(test))
         self.assertIn("--require-hashes", others[0])
         self.assertIn("-r requirements-coverage.txt", others[0])
-        self.assertLess(runs.index("make test"), runs.index(others[1]))
+        self.assertLess(runs.index(test), runs.index(others[1]))
         self.assertIn("python -m coverage combine", others[1])
         self.assertNotIn("unittest", others[0] + others[1])
 

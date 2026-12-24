@@ -35,7 +35,8 @@ directories does, or when one of its string literals names a changed file
 (its repository path, or its basename as a path component). A changed file that
 is not Python also selects every test that imports, or names, a Python file
 whose string literals may read it (:func:`_data_readers`): product code can
-load a data file that only one test names. Imports are read statically with ``ast``; an
+load a data file that only one test names. A test that names a script by its path
+is selected when that script transitively imports a changed module. Imports are read statically with ``ast``; an
 import that resolves to no module of the repository is matched by its dotted
 suffix (``l9_repo.contract`` reaches ``tools/l9_repo/contract.py``), and a file
 ``ast`` cannot parse is assumed to import every changed module. Each of these
@@ -1447,6 +1448,7 @@ class Graph:
         self.literals: dict[str, set[str]] = {}
         self.unparsed: set[str] = set()
         self._pending: dict[str, list[list[str]]] = {}
+        self._importers: dict[str, set[str]] | None = None
         for path in python_files:
             self._read(path)
 
@@ -1480,6 +1482,7 @@ class Graph:
     def link(self) -> None:
         """Resolve every recorded import against the final module index."""
 
+        self._importers = None
         for path, groups in self._pending.items():
             edges: set[str] = set()
             for group in groups:
@@ -1497,10 +1500,13 @@ class Graph:
         module: it may, and assuming so only selects more.
         """
 
-        importers: dict[str, set[str]] = {}
-        for path, edges in self.imports.items():
-            for target in edges:
-                importers.setdefault(target, set()).add(path)
+        importers = self._importers
+        if importers is None:
+            importers = {}
+            for path, edges in self.imports.items():
+                for target in edges:
+                    importers.setdefault(target, set()).add(path)
+            self._importers = importers
         seen = set(changed)
         if changed:
             seen |= self.unparsed
@@ -1756,14 +1762,36 @@ def _select(
             raise ScopeError(f"no test reaches a reader of {path}")
         selected |= hits
 
+    # A test helper names a file for the tests that import it, so its literals count
+    # as theirs.
+    helpers = [
+        path
+        for path in python_files
+        if path not in test_set
+        and not TEST_DIRECTORIES.isdisjoint(PurePosixPath(path).parts[:-1])
+    ]
+
+    def through_helpers(found: set[str]) -> set[str]:
+        """The tests in ``found``, and those that reach a helper in it."""
+
+        named = found - test_set
+        hits = found & test_set
+        return hits | _reached_tests(graph, named, tests, conftests) if named else hits
+
     def referencing(path: str) -> set[str]:
-        hits = set()
-        for test in tests:
-            if any(
-                names_file(literal, path) for literal in graph.literals.get(test, ())
-            ):
-                hits.add(test)
-        return hits
+        return through_helpers(
+            {
+                file
+                for file in (*tests, *helpers)
+                if any(
+                    names_file(literal, path)
+                    for literal in graph.literals.get(file, ())
+                )
+            }
+        )
+
+    def loading(scripts: Iterable[str]) -> set[str]:
+        return through_helpers(_tests_naming(graph, scripts, (*tests, *helpers)))
 
     unnamed: list[str] = []
     data: list[str] = []
@@ -1771,7 +1799,8 @@ def _select(
         if path in followed:
             continue
         if path in listed:
-            selected |= set(listed[path]) & test_set
+            # The tests it lists, and the tests that read the list itself.
+            selected |= (set(listed[path]) & test_set) | referencing(path)
             continue
         if path.endswith(".py"):
             selected |= referencing(path)
@@ -1793,7 +1822,10 @@ def _select(
         for reader in found
     }
     selected |= _reached_tests(graph, readers, tests, conftests)
-    selected |= _tests_naming(graph, readers, tests)
+    selected |= loading(readers)
+    # A script that imports a changed module is run by the tests that load it by
+    # its path, which import nothing of it.
+    selected |= loading(graph.affected(changed_python) - test_set - changed_python)
 
     # A path the change adds in a test directory is judged by its readers
     # below, so it is not also an unnamed file.
@@ -1812,25 +1844,26 @@ def _select(
                     workspace, paths, tracked, graph, tests, conftests, relaxed
                 )
 
-    if not selected:
-        # P0 C.1 G3: an empty selection is authoritative only when nothing
-        # that could carry behaviour changed. A changed Python file that no
-        # test imports or names is untested by the selector's evidence, not
-        # proven irrelevant, so the whole suite runs (pull_request and
-        # merge_group alike) unless Core declares it not test-relevant. A file
-        # the change deletes carries no behaviour at the head (its importers
-        # are already selected through the graph), and a test file is not
-        # untested code, so neither escalates.
-        untested = sorted(
-            path
-            for path in changed_python
-            if (workspace / path).is_file()
-            and path not in test_set
-            and not is_test_file(path)
-            and not any(fnmatch.fnmatch(path, rule) for rule in NON_TEST_RELEVANT)
-        )
-        if untested:
-            raise ScopeError(f"no test reaches the changed Python file {untested[0]}")
+    # P0 C.1 G3: a changed Python file that no test imports or names is untested by
+    # the selector's evidence, not proven irrelevant, so the whole suite runs unless
+    # Core declares it not test-relevant. Each file is judged on its own: what another
+    # changed file selects says nothing about this one. A file the change deletes
+    # carries no behaviour at the head (its importers are already selected through
+    # the graph), and a test file is not untested code, so neither escalates.
+    for path in sorted(changed_python):
+        if (
+            not (workspace / path).is_file()
+            or path in test_set
+            or is_test_file(path)
+            or any(fnmatch.fnmatch(path, rule) for rule in NON_TEST_RELEVANT)
+        ):
+            continue
+        if not (
+            _reached_tests(graph, {path}, tests, conftests)
+            or referencing(path)
+            or loading(graph.affected({path}) - test_set - {path})
+        ):
+            raise ScopeError(f"no test reaches the changed Python file {path}")
 
     ignored = sorted(set(tests) - selected)
     decision: dict[str, object] = {
