@@ -6,11 +6,15 @@ in a hosted session a call to api.github.com acts on real repositories.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
+import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from typing import Any
 
@@ -528,6 +532,183 @@ class SecurityPlanTests(unittest.TestCase):
             weights["Security finding: crit (gitleaks)"],
             weights["Security finding: low (gitleaks)"],
         )
+
+
+class CommandTests(Enforced):
+    """The `run` command end to end, over one fake that also serves the run."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.github = FakeGitHub()
+        self.run_document = run()
+        self.jobs = [job("Full suite Quantum-L9/SEO-Bot", "failure", "Verify")]
+        self.default_branch = "main"
+        self.prefixes: list[str] = []
+
+        def transport(token: str, prefix: str) -> Any:
+            self.prefixes.append(prefix)
+
+            def call(method: str, path: str, body: Any) -> tuple[int, Any]:
+                if path == f"/repos/{CORE}/actions/runs/7":
+                    return 200, self.run_document
+                if path == f"/repos/{CORE}":
+                    return 200, {"default_branch": self.default_branch}
+                if path.startswith(f"/repos/{CORE}/actions/runs/7/jobs"):
+                    page = int(path.split("page=")[-1])
+                    return 200, {"jobs": self.jobs[(page - 1) * 100 : page * 100]}
+                return self.github(method, path, body)
+
+            return call
+
+        original = items.nightly_apply.http_transport
+        items.nightly_apply.http_transport = transport
+        self.addCleanup(setattr, items.nightly_apply, "http_transport", original)
+        self.environment = unittest.mock.patch.dict(
+            os.environ, {items.TOKEN_ENV: "write", items.READ_TOKEN_ENV: "read"}
+        )
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
+    def invoke(self, *extra: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = items.main(
+                ["run", "--repository", CORE, "--run-id", "7", "--creator", BOT, *extra]
+            )
+        return code, out.getvalue()
+
+    def test_a_failed_leg_is_published_in_its_repository_once(self) -> None:
+        code, out = self.invoke("--route-legs", "--receipts", str(self.receipts))
+        self.assertEqual(0, code)
+        (issue,) = self.github.issues["Quantum-L9/SEO-Bot"]
+        self.assertIn("`missing-evidence`", issue["body"])
+        self.assertIn('"opened": [1]', out)
+        # The writer is bound to the owner, the reader to the run's repository.
+        self.assertEqual(["/repos/Quantum-L9/", f"/repos/{CORE}"], self.prefixes)
+        _, again = self.invoke("--route-legs", "--receipts", str(self.receipts))
+        self.assertIn('"unchanged": [1]', again)
+        self.assertEqual(1, len(self.github.issues["Quantum-L9/SEO-Bot"]))
+
+    def test_receipts_judge_only_the_workflow_that_writes_them(self) -> None:
+        self.run_document = run(path=".github/workflows/nightly-sink.yml")
+        self.invoke("--route-legs", "--receipts", str(self.receipts))
+        (issue,) = self.github.issues["Quantum-L9/SEO-Bot"]
+        self.assertIn("`step-failure`", issue["body"])
+
+    def test_a_dry_run_reads_and_writes_no_issue(self) -> None:
+        code, out = self.invoke("--route-legs", "--dry-run")
+        self.assertEqual(0, code)
+        self.assertIn("Full suite Quantum-L9/SEO-Bot", out)
+        self.assertEqual({}, self.github.issues)
+
+    def test_an_untrusted_run_is_skipped_with_a_notice(self) -> None:
+        self.run_document = run(event="pull_request")
+        code, out = self.invoke()
+        self.assertEqual(0, code)
+        self.assertIn("is not read", out)
+        self.assertEqual({}, self.github.issues)
+
+    def test_more_than_one_page_of_jobs_is_read(self) -> None:
+        self.jobs = [job(f"Job {n:03d}", "failure", "x") for n in range(101)]
+        self.invoke("--dry-run")
+        code, out = self.invoke("--dry-run")
+        self.assertEqual(101, out.count("CI run failure"))
+
+    def test_one_repository_that_refuses_fails_the_run_and_spares_the_rest(
+        self,
+    ) -> None:
+        self.jobs.append(job("Plan the nightly full suite", "failure", "Resolve"))
+        refuse = self.github.__call__
+
+        def call(method: str, path: str, body: Any) -> tuple[int, Any]:
+            if path.startswith("/repos/Quantum-L9/SEO-Bot/issues"):
+                return 403, {"message": "Resource not accessible by integration"}
+            return refuse(method, path, body)
+
+        self.github = call  # type: ignore[assignment]
+        code, out = self.invoke("--route-legs")
+        self.assertEqual(1, code)
+        self.assertIn("Resource not accessible by integration", out)
+        self.assertIn('"opened": [1]', out)
+
+    def test_a_missing_token_or_a_bad_repository_is_an_error(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {items.TOKEN_ENV: ""}):
+            code, out = self.invoke()
+        self.assertEqual(1, code)
+        self.assertIn(items.TOKEN_ENV, out)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = items.main(
+                ["run", "--repository", "not a repo", "--run-id", "7", "--creator", BOT]
+            )
+        self.assertEqual(1, code)
+
+    def test_an_unreadable_run_is_an_error(self) -> None:
+        self.run_document = None  # type: ignore[assignment]
+        original = items._get
+
+        def get(transport: Any, path: str) -> Any:
+            raise items.ItemError(f"cannot read {path} (HTTP 404)")
+
+        items._get = get
+        self.addCleanup(setattr, items, "_get", original)
+        code, out = self.invoke()
+        self.assertEqual(1, code)
+        self.assertIn("HTTP 404", out)
+
+
+class ReadFailureTests(unittest.TestCase):
+    def test_an_unlistable_repository_is_an_error(self) -> None:
+        def refused(method: str, path: str, body: Any) -> tuple[int, Any]:
+            return 404, {"message": "Not Found"}
+
+        with self.assertRaisesRegex(items.ItemError, "Not Found"):
+            items.existing_items(refused, CORE, BOT)
+        self.assertEqual(set(), items._existing_labels(refused, CORE))
+        with self.assertRaisesRegex(items.ItemError, "HTTP 404"):
+            items._get(refused, "/repos/x/y")
+        with self.assertRaises(items.ItemError):
+            items._jobs(lambda m, p, b: (200, {"jobs": None}), CORE, 7)
+
+    def test_a_refused_comment_or_update_is_an_error(self) -> None:
+        def refused(method: str, path: str, body: Any) -> tuple[int, Any]:
+            return 403, None
+
+        with self.assertRaisesRegex(items.ItemError, "cannot comment"):
+            items._comment(refused, CORE, 1, "x")
+        with self.assertRaisesRegex(items.ItemError, "cannot update"):
+            items._patch(refused, CORE, 1, {"state": "closed"})
+        with self.assertRaises(items.ItemError):
+            items.reconcile(refused, "not a repo", BOT, items.Plan())
+
+    def test_a_long_body_is_truncated_and_keeps_its_marker(self) -> None:
+        item = items.Item(
+            "run", items.item_key("run", "a"), "t", "x" * (items.MAX_BODY + 50)
+        )
+        body = items.full_body(item)
+        self.assertIn("(truncated)", body)
+        self.assertIsNotNone(items.MARKER.search(body))
+
+    def test_a_run_without_a_repository_is_refused(self) -> None:
+        with self.assertRaises(items.ItemError):
+            items.run_plans({"repository": {}}, [])
+
+    def test_two_receipts_for_one_repository_are_used_by_neither(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for attempt in ("1", "2"):
+                out = (
+                    root
+                    / f"l9-core-analyze-receipt-7-{attempt}-nightly-full-suite-quantum-l9-seo-bot"
+                )
+                out.mkdir()
+                (out / "l9-core-analyze-receipt.json").write_text(
+                    "{}", encoding="utf-8"
+                )
+            self.assertIsNone(items._receipt_directory(root, "Quantum-L9/SEO-Bot"))
+            self.assertIsNone(
+                items._receipt_directory(root / "absent", "Quantum-L9/SEO-Bot")
+            )
 
 
 if __name__ == "__main__":
