@@ -157,6 +157,16 @@ core_release:
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release
+      # Feedback Gateway releases through its own l9-release.yml, which pins both
+      # surfaces by full SHA (binding census of l9-repo-template run 51618153637:
+      # l9-release.yml:63 and :94). It has no .l9/bindings.yaml and needs none: this
+      # entry derives its core-ref binding, so the engine moves both pins with every
+      # later Core revision. Founder order 2026-12-24.
+      - repository: Quantum-L9/l9-feedback-gateway
+        workflow: .github/workflows/l9-release.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
       # CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
       # 2026-12-21: "Admit https://github.com/Quantum-L9/LLM-Router and the 2 l9
       # repos" (the analysis callers below), and admit consumer-facing Core
