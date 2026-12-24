@@ -12,13 +12,14 @@ to the Founder, for these four.
 | l9-ci-core | `self-ci.yml`, both test jobs | the whole lane |
 | the other three | the test phase of Core's check | the bounded `test-fast` catalog; the whole suite is the nightly's (rule A) |
 
-In those three, tests have 120 s, Core's existing ceiling. A run stopped there with no failure
-is recorded as left to the nightly, never as a pass. One with a failure, or with no session
-report, fails. A merge group, a push and the nightly run what they ran before.
+In those three, tests have 120 s, Core's existing ceiling. The receipt of a run stopped there with
+no failure says the rest is the nightly's, and never passes as test evidence; the check itself is
+green. A run with a failure, or with a pytest session that did not end cleanly, fails. A merge group, a push and the nightly run what they ran before.
 
 **The other three are not operating yet.** The organization ruleset (21895545) has required
 no workflow since 2026-12-21, so Core's check does not run on their pull requests. Only the
-operator changes that ruleset (AGENTS.md §87).
+operator changes that ruleset (AGENTS.md §87). The runner also reads this policy at Core's own
+action pin, so it takes effect there after the binding engine's next `core-self` advance.
 
 ## Would it have caught real failures?
 
@@ -27,29 +28,37 @@ tested, against that commit's own base:
 
 | Repository | Failing revisions | Whole suite or catalog | Every failing file selected | Missed |
 |---|---|---|---|---|
-| l9-ci-core, since 12-10 | 53 | 22 | 27 | 4, all `test_required_check_name.py`, now always run |
+| l9-ci-core, since 12-10 | 53 | 24 | 25 | 4, all `test_required_check_name.py`, now always run |
 | l9-ci-sdk, since 11-10 | 22 | 11 | 8 | 3, one test that already failed on the base |
 | l9-semantic-compiler-engine, since 11-13 | 34 | 13 | 21 | 0 |
 
-**Two selector defects were fixed first.** Before that the compiler had two misses:
+**Selector defects fixed first.** The compiler had two misses in the replay (the first two below).
+An independent review reproduced the others by changing Core's own files:
 
 - A Make file that only lists tests selected the listed tests, not the tests that read the list.
 - A test that loads a script by its path was not selected when a module that script imports
   changed.
+- A test helper that loads or names a file did not count for the tests that import it.
+- A changed Python file no test reaches was reported only when nothing else was selected.
+- A Core test that lists the tree can judge a file it never names. Every module whose text lists
+  files now runs on every pull request (77 of 225 with the other always-run ones).
 
 ## Time
 
-- **Core** (measured module times over the last 40 merges): wall time falls by 69 s on average
-  and 4 s at the median, and by over 60 s on 18 of the 40. A change to the workflows or to a
-  shared tool still runs nearly everything.
+- **Core** (measured module times over the last 40 merges): the slower test lane falls by 38 s on
+  average and 3 s at the median, and by over 60 s on 17 of the 40, from 249 s. It cannot fall
+  below 146 s, the always-run modules. A change to a workflow or a shared tool still runs nearly
+  everything.
 - **The compiler and Cursor-Governance run no test on a pull request today.** Scoping adds up to
   120 s of tests there. It does not make them faster.
 
 ## Limits
 
+- A change that makes an affected test hang is stopped at 120 s and left to the nightly, so its
+  pull request is green in those three repositories.
 - The replay uses recorded failures. A break nobody saw is not in it.
 - A test that scans the whole tree is reached by no import or name. Core's known ones always
-  run (`tools/render_test_modules.py` `ALWAYS`); in the others the nightly finds such a break.
+  run (`tools/render_test_modules.py` `LISTS_FILES`); in the others the nightly finds such a break.
 - None of the four has a merge queue, so merge-group behaviour is proven by tests only.
 
 ## Change classes: all four in shadow, none on

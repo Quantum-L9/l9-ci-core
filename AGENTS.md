@@ -3617,8 +3617,8 @@ Record and evidence: `docs/campaigns/ci-selective-activation-01/QUALIFICATION.md
 
 - **Core's own test jobs are scoped.** `self-ci.yml` runs each lane of `tests/pr-modules.mk`
   with the modules `tools/render_test_modules.py --select` prints. A merge group, a push and any
-  doubt run the whole lane. A test that scans the whole tree is invisible to the selector: add
-  it to `ALWAYS` in that tool. `MAKEOVERRIDES :=` in `Repo.mk` keeps the selection out of the
+  doubt run the whole lane. A module whose text lists files always runs
+  (`LISTS_FILES` in that tool): it may judge a file it never names. `MAKEOVERRIDES :=` in `Repo.mk` keeps the selection out of the
   makes that tests start; do not remove it.
 - **Cursor-Governance, l9-ci-sdk and l9-semantic-compiler-engine** carry `test_phase:
   pull_request` in `.l9/pr-test-scope.json`: Core's check runs their affected tests, for at most

@@ -484,12 +484,15 @@ Founder direction, 2026-12-24. Evidence and limits:
 - **Rule A (Founder, 2026-12-23).** With `full_suite: nightly`, a pull request whose scope is
   unclear runs the bounded `test-fast` and leaves the whole suite to the nightly
   (`whole_suite: nightly` in the record). This supersedes the 2026-12-10 fail-safe for those
-  repositories' pull requests only. A misfire still reruns the whole suite.
+  repositories' pull requests only. A misfire counts as unclear.
 - **120 s.** Those tests are stopped at `PR_TEST_BUDGET_CEILING_SECONDS`. The record is then
-  `action: nightly`, and only when pytest's own session report shows no failure.
+  `action: nightly`, and only when every pytest
+  session wrote its report and none shows a failure.
 - **Core's own suite is unittest**, so `self-ci.yml` scopes it with the same selector and
   `--follow-workflows` (`tools/render_test_modules.py --select`). It reads Core's `mode` and
   the kill switch. This turns on what "Not on" in the 2026-12-22 amendment left off; the
   replay there stands in for the shadow record it asked for.
 - **Selector fixes.** A Make file's readers are selected beside the tests it lists, and a test
-  that names a script by its path is selected when that script imports a changed module.
+  that names a script by its path is selected when that script imports a changed module. A test
+  helper's names count for the tests that import it, and a changed Python file no test reaches is
+  unclear whatever else the change selects.
