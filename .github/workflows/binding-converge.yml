@@ -113,13 +113,16 @@ jobs:
       consumers: ${{ steps.list.outputs.consumers }}
       core: ${{ steps.list.outputs.core }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
         with:
+          # trusted-checkout proves core-ref is on Core's default branch before
+          # git fetches a byte. A check after actions/checkout is too late: the
+          # caller's revision is already on disk, and CodeQL reports it (#953,
+          # #954, #963; the check #712 added cleared none of them).
           # Under workflow_call actions/checkout defaults repository to the
           # CALLER (github.repository); a Core sha must be fetched from Core.
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
-          persist-credentials: false
       # WP1 (CodeQL #952-#954): qualify the caller and the revision before any
       # credential exists. core-ref is caller-supplied; job.workflow_sha is
       # the commit GitHub resolved this reusable workflow from (the caller's
@@ -290,11 +293,10 @@ jobs:
           persist-credentials: true
           path: consumer
       - name: Check out Core at the requested commit
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
         with:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
-          persist-credentials: false
           path: core
       - name: Prove the Core checkout is the requested Core commit
         env:
@@ -506,11 +508,10 @@ jobs:
           persist-credentials: true
           path: consumer
       - name: Check out Core at the requested commit
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
         with:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
-          persist-credentials: false
           path: core
       - name: Prove the Core checkout is the requested Core commit
         env:
@@ -669,11 +670,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
         with:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
-          persist-credentials: false
       - name: Prove the checkout is the requested Core commit
         env:
           REQUESTED: ${{ inputs.core-ref }}

@@ -26,7 +26,12 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
-CHECKOUT = "actions/checkout@"
+# Core's own trusted-checkout counts too: binding-converge.yml fetches Core with
+# it, and the repository it names must be stated there just the same.
+CHECKOUT = (
+    "actions/checkout@",
+    "Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@",
+)
 CORE_REF_INPUT = re.compile(r"\binputs\.core[-_]ref\b")
 CORE_STEP_NAME = re.compile(r"\bcheck\s*out\s+core\b", re.IGNORECASE)
 
