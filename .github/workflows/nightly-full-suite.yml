@@ -459,6 +459,20 @@ jobs:
           python3 -I "${core}/tools/receipt_reuse.py" key \
             || echo "::warning title=Receipt reuse key::no reuse key was written; this run is never reused"
 
+      # The failed command's name beside the receipt (phase, command, exit
+      # code; never its output), so the remediation item of a failed leg can
+      # name it (nightly-remediation-items.yml). Its own step: the write step
+      # above stays org-ci.yml's script, byte for byte.
+      - name: Keep the failed command's name with the receipt
+        if: always()
+        run: |
+          set -euo pipefail
+          sidecar="${RUNNER_TEMP}/l9-repository-verification-failure.json"
+          out="${RUNNER_TEMP}/l9-analyze-receipt"
+          if [ -s "${sidecar}" ] && [ -d "${out}" ]; then
+            cp -- "${sidecar}" "${out}/l9-repository-verification-failure.json"
+          fi
+
       - id: receipt_upload
         name: Upload the Analyze receipt
         if: always()

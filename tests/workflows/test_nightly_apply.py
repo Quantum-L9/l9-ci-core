@@ -488,6 +488,19 @@ class TransportTests(unittest.TestCase):
         self.assertEqual((0, None), self.call(urllib.error.URLError("down"))[0])
         self.assertEqual((0, None), self.call(TimeoutError())[0])
 
+    def test_a_refusal_returns_githubs_json_reason_when_it_gives_one(self) -> None:
+        # GitHub explains a refusal in the body; a caller can then say why.
+        import io
+
+        body = io.BytesIO(b'{"message": "Resource not accessible by integration"}')
+        refused = urllib.error.HTTPError("u", 403, "no", {}, body)  # type: ignore[arg-type]
+        self.assertEqual(
+            (403, {"message": "Resource not accessible by integration"}),
+            self.call(refused)[0],
+        )
+        unreadable = urllib.error.HTTPError("u", 502, "no", {}, io.BytesIO(b"<html>"))  # type: ignore[arg-type]
+        self.assertEqual((502, None), self.call(unreadable)[0])
+
     def test_redirects_are_refused(self) -> None:
         handler = apply._NoRedirect()
         request = apply.urllib.request.Request("https://api.github.com/x")

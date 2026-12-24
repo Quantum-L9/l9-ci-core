@@ -183,6 +183,7 @@ UNIT_TEST_MODULES := \
 	tests/release_engine/test_runner.py \
 	tests/release_engine/test_units.py \
 	tests/settings_engine/test_engine.py \
+	tests/tools/test_remediation_items.py \
 	tests/tools/test_render_test_modules.py \
 	tests/tools/test_scope_shadow.py \
 	tests/workflows/test_analyze_semgrep_event_class.py \
@@ -194,6 +195,7 @@ UNIT_TEST_MODULES := \
 	tests/workflows/test_consumer_defaulting.py \
 	tests/workflows/test_container_image_scan.py \
 	tests/workflows/test_container_release_action.py \
+	tests/workflows/test_nightly_remediation_items.py \
 	tests/workflows/test_org_ci_apt_archive_cache.py \
 	tests/workflows/test_org_ci_base_retarget.py \
 	tests/workflows/test_org_ci_event_resolution.py \

@@ -67,6 +67,7 @@ from urllib.parse import unquote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nightly_apply  # noqa: E402
+import remediation_items  # noqa: E402
 
 TOKEN_ENV = "L9_NIGHTLY_SINK_TOKEN"
 CATEGORY_PREFIX = "l9-central/"
@@ -1797,7 +1798,84 @@ def report(
                 f"cannot record the ratchet on issue #{number} "
                 f"({_refusal(status, response)})"
             )
-    return {"issue": number, **verdict}
+    items = remediation(
+        transport,
+        repository,
+        creator,
+        alerts,
+        advisory | set(waived),
+        audit,
+        ledger,
+        run_url,
+    )
+    return {"issue": number, "remediation_items": items, **verdict}
+
+
+def remediation(
+    transport: Transport,
+    repository: str,
+    creator: str,
+    alerts: Mapping[int, Mapping[str, str]],
+    uncounted: Set[int],
+    audit: Mapping[str, Any],
+    ledger: Sequence[Mapping[str, Any]],
+    run_url: str,
+) -> dict[str, Any]:
+    """One remediation item per scanner and rule (tools/remediation_items.py).
+
+    The rolling issue above says how much is open; these are the units of
+    work. Only counted findings make an item: an advisory or waived alert
+    (``uncounted``) and a waived vulnerability never do. The set is complete
+    for this repository, so an item whose group has no occurrence left is
+    closed by tonight's scan. An incomplete dependency audit knows nothing
+    about vulnerabilities, so it neither opens nor closes their items: the
+    alert items alone are reconciled as a partial set.
+    """
+    audited = audit.get("status") in ("executed", "not_applicable")
+    plan = remediation_items.security_plan(
+        repository,
+        alerts,
+        uncounted,
+        audit.get("vulns") or {} if audited else {},
+        waived_dependencies(audit, ledger) if audited else (),
+        tool_of,
+        category_name,
+        run_url,
+    )
+    try:
+        result = remediation_items.reconcile(
+            transport,
+            repository,
+            creator,
+            plan,
+            authoritative=("security",) if audited else (),
+            close_evidence=(
+                f"tonight's scan found no counted occurrence left ({run_url or 'n/a'})."
+            ),
+            max_new=SECURITY_ITEMS_PER_NIGHT,
+        )
+    except remediation_items.ItemError as error:
+        raise SinkError(f"cannot publish the remediation items: {error}") from None
+    return {
+        name: result[name]
+        if isinstance(result[name], (int, bool))
+        else len(result[name])
+        for name in (
+            "opened",
+            "reopened",
+            "updated",
+            "unchanged",
+            "closed",
+            "deferred",
+            "rate_limited",
+        )
+    }
+
+
+#: New remediation items one night may open in one repository. Every leg of
+#: the sink writes at once and GitHub limits content creation, so a backlog is
+#: opened over several nights, highest severity first.
+SECURITY_ITEMS_PER_NIGHT = 5
 
 
 def _migrated_categories(

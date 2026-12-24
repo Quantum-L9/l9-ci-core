@@ -380,11 +380,18 @@ class ReceiptTests(unittest.TestCase):
             if s.get("name") == "Enforce the full suite"
         )
         indices = [_suite_index(ident) for ident in self.RECEIPT_STEPS]
-        self.assertEqual([enforce + 1, enforce + 2, enforce + 3], indices)
-        confirm = self.steps[enforce + 4]
+        # Between the write and the upload, one step copies the failed
+        # command's name beside the receipt (nightly-remediation-items.yml).
+        self.assertEqual([enforce + 1, enforce + 2, enforce + 4], indices)
+        sidecar = self.steps[enforce + 3]
+        self.assertEqual(
+            "Keep the failed command's name with the receipt", sidecar["name"]
+        )
+        self.assertNotIn("tail", sidecar["run"], "the command's output is never copied")
+        confirm = self.steps[enforce + 5]
         self.assertEqual("Confirm the Analyze receipt artifact", confirm["name"])
         # CI-RECEIPT-INTEGRITY: the receipt, once published, is the leg's verdict.
-        self.assertEqual("Enforce the Analyze receipt", self.steps[enforce + 5]["name"])
+        self.assertEqual("Enforce the Analyze receipt", self.steps[enforce + 6]["name"])
         # docs/leg-evidence.md, docs/scope-shadow.md: only the evidence and the
         # scoped-test shadow follow the verdict.
         self.assertEqual(
@@ -394,9 +401,9 @@ class ReceiptTests(unittest.TestCase):
                 "Record what scoped tests would have run",
                 "Upload the scoped-test record",
             ],
-            [s["name"] for s in self.steps[enforce + 6 :]],
+            [s["name"] for s in self.steps[enforce + 7 :]],
         )
-        for step in self.steps[enforce + 1 : enforce + 6]:
+        for step in self.steps[enforce + 1 : enforce + 7]:
             with self.subTest(step=step.get("name")):
                 self.assertEqual("always()", step["if"])
 

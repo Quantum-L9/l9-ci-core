@@ -24,7 +24,8 @@ Every other event keeps its phases. The nightly full suite
 (`.github/workflows/nightly-full-suite.yml`, a `schedule` event, every
 repository declared in `.l9/promotion-canary.json`) runs
 `setup validate check test`: the whole suite, with each repository's coverage
-floor. A failure there is routed by `core-nightly-feedback.yml`.
+floor. A failure there is routed by `core-nightly-feedback.yml`, and
+opens an issue in the failing repository (`remediation-items.md`).
 
 `"pull_request"`, or no field, restores the earlier phases. The scope kill
 switch does not touch the field. A value that is not one of the two, or a

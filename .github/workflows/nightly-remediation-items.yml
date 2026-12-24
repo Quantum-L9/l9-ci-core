@@ -1,0 +1,141 @@
+# Remediation items for failed nightly and scheduled runs
+# (tools/remediation_items.py, docs/remediation-items.md).
+#
+# When one of the workflows below completes, every job of that run that did
+# not succeed becomes one GitHub issue, found again by a key and rewritten in
+# place while it keeps failing. A later run in which the same job succeeds
+# closes the issue and cites that run. Nothing else writes: no branch, no
+# pull request, no dispatch.
+#
+# It reads the run after the fact, through the API, so a failure before any
+# verdict or receipt exists (setup, a secret that cannot be bound, a lost
+# runner) is published like any other. A leg of the nightly full suite is
+# judged by its Analyze receipt (analyze_receipt.enforce), and its issue opens
+# in the repository the leg ran for.
+#
+# `workflow_run` matches a workflow by name only and this run holds Core's
+# secrets, so the tool reads a run only when a fork cannot have caused it
+# (schedule, workflow_dispatch or repository_dispatch, on the default branch
+# of the repository itself). The names are coupled to each workflow's `name:`;
+# tests/workflows/test_nightly_remediation_items.py fails when one disagrees.
+#
+# Another repository publishes its own failed runs with the same tool: it
+# listens to its own workflows and runs tools/remediation_items.py from a
+# pinned Core commit with its own token (docs/remediation-items.md).
+name: Nightly remediation items
+on:
+  workflow_run:
+    workflows:
+      - "Nightly full suite (Core)"
+      - "Nightly findings sink (Core)"
+      - "Nightly deep tests"
+      - "Organization nightly plan and apply"
+      - "Control plane attestation"
+      - "Core toolchain audit"
+      - "Core self supply chain"
+      - "CI-CLASS shadow mismatch count"
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: A completed run of this repository to publish (replay)
+        required: true
+        type: string
+      run-attempt:
+        description: The attempt whose Analyze receipts are read
+        required: false
+        default: "1"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: nightly-remediation-items-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  core:
+    name: Publish remediation items
+    if: github.repository == 'Quantum-L9/l9-ci-core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run-id }}
+      RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt || inputs.run-attempt }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - id: subject
+        name: Name the run and count its Analyze receipts
+        env:
+          L9_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "${RUN_ID}:${RUN_ATTEMPT}" in
+            *[!0-9:]* | :* | *:) echo "::error::run id and attempt must be numbers" >&2; exit 1 ;;
+            *) ;;
+          esac
+          prefix="l9-core-analyze-receipt-${RUN_ID}-${RUN_ATTEMPT}-"
+          # Only a nightly full suite run uploads receipts. The count decides
+          # whether the download below runs at all: a run with none is read
+          # without them, and each leg then reports that it left no evidence.
+          found="$(PREFIX="${prefix}" python3 -I - <<'PY'
+          import json, os, urllib.request
+          count, page = 0, 1
+          while True:
+              request = urllib.request.Request(
+                  "https://api.github.com/repos/%s/actions/runs/%s/artifacts?per_page=100&page=%d"
+                  % (os.environ["GITHUB_REPOSITORY"], os.environ["RUN_ID"], page),
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + os.environ["L9_READ_TOKEN"],
+                  },
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  artifacts = json.load(response)["artifacts"]
+              count += sum(a["name"].startswith(os.environ["PREFIX"]) for a in artifacts)
+              if len(artifacts) < 100:
+                  break
+              page += 1
+          print(count)
+          PY
+          )"
+          echo "receipts: ${found}"
+          {
+            echo "pattern=${prefix}*"
+            echo "found=${found}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Download the run's Analyze receipts
+        if: steps.subject.outputs.found != '0'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ${{ steps.subject.outputs.pattern }}
+          path: ${{ runner.temp }}/remediation-receipts
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - id: token
+        name: Mint the issues token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
+          private-key: ${{ secrets.L9_NIGHTLY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: write
+      - name: Publish
+        env:
+          L9_REMEDIATION_ITEMS_TOKEN: ${{ steps.token.outputs.token }}
+          L9_REMEDIATION_ITEMS_READ_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+          CREATOR: ${{ steps.token.outputs.app-slug }}[bot]
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/remediation-receipts"
+          python3 -I tools/remediation_items.py run \
+            --repository "${GITHUB_REPOSITORY}" \
+            --run-id "${RUN_ID}" \
+            --creator "${CREATOR}" \
+            --receipts "${RUNNER_TEMP}/remediation-receipts" \
+            --route-legs
