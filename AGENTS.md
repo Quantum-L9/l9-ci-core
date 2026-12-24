@@ -3509,3 +3509,25 @@ marker or a broken list and leaves the file unchanged: resolve it first.
 Tests: `tests/tools/test_render_test_modules.py`,
 `tests/repo_execution/test_core_self_hosting.py`,
 `tests/workflows/test_self_ci_gating.py`.
+
+## 90. Core lints changed Python in its own check (2026-12-22) — amends §88 and AGENTS-ADDENDUM.md — founder decision, CI-SELECTIVE-REUSE-01 N-5
+
+`.github/workflows/org-python-lint.yml`, check `Python lint (central Core)`, runs
+`ruff check` and `ruff format --check` on the Python a pull request or merge group
+changes. Record: `docs/python-lint-check.md`.
+
+- **It is not active.** Only the organization ruleset brings it to another
+  repository, and that is the founder's to change. Before it does, the promotion
+  canary learns this check, so that a later change to it is tried on the canary
+  repositories first. That condition was set in review, not by the founder, who can
+  lift it (the record, "Before activation").
+- **§88:** "only `org-ci.yml` `analyze` runs them in CI" no longer holds for ruff
+  and ruff format on Core's own changed files. The repeat is deliberate: it is the
+  only place the check runs before activation, and the ruleset will require it of
+  Core as of every repository. `make check` keeps the whole tree.
+- **Version:** a repository's own Ruff pin decides, at a sha256 recorded in
+  `run-python-lint/ruff-hashes.json` or in its `uv.lock`; the toolchain lock's
+  `ruff` applies where there is none. This is the one exception to the addendum's
+  "One version authority".
+
+Tests: `tests/actions/test_run_python_lint.py`.

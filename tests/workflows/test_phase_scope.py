@@ -132,6 +132,7 @@ EXPECTED_WORKFLOWS = {
     # docs/nightly-deep-consumer-contract.md "Opening apply"). It never runs a suite itself. The retired stem nightly
     # stays rejected.
     "org-nightly-dispatch.yml",
+    "org-python-lint.yml",
     # Resolver feedback for a failed nightly findings sink run
     # (docs/specs/CORE-FEEDBACK-TRIGGER-WRITE.md): workflow_run on
     # nightly-sink.yml, failure only, calls the Resolver's reusable
