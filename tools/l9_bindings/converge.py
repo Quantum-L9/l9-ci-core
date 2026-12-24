@@ -63,7 +63,7 @@ from . import core_ref, defaults, root_files
 from . import dispatch as broker
 from . import event as events
 from . import evidence as release_evidence
-from . import locks, model, readiness, remote, standard_release
+from . import locks, model, readiness, remote, standard_release, vendored
 from . import workflow_env, workflow_ref
 from .model import Binding, Bindings
 from .remote import (
@@ -657,6 +657,44 @@ def _evaluate_workflow_ref(
     )
 
 
+def _evaluate_vendored(
+    binding: Binding, workspace: pathlib.Path, producer_token: str | None
+) -> Verdict:
+    """Compare the consumer's copied files with the producer's branch.
+
+    The target is the producer commit that last changed any of them, not the
+    branch head, so an unrelated producer commit is not drift. The producer is
+    read with ``producer_token`` alone (or anonymously), as for a workflow-ref:
+    the consumer's write token is never offered to it.
+    """
+    with vendored.producer(binding, producer_token) as clone:
+        found = vendored.compare(workspace, binding, clone)
+    tag = f"refs/heads/{binding.channel}"
+    head = ChannelHead(binding.channel, tag, found.target, found.target, None)
+    identity = ReleaseIdentity(
+        repository=binding.producer,
+        channel=binding.channel,
+        tag=tag,
+        version=found.target,
+        commit=found.target,
+        files={},
+        source=model.PRODUCER_HEAD,
+        release_url=None,
+    )
+    at = f"{binding.producer} {binding.channel} at {found.target[:12]}"
+    return Verdict(
+        binding,
+        DRIFTED if found.behind else CONVERGED,
+        f"{', '.join(found.behind)} behind {at}"
+        if found.behind
+        else f"{len(binding.paths)} copied path(s) equal {at}",
+        current=found.current,
+        target=found.target,
+        head=head,
+        identity=identity,
+    )
+
+
 def evaluate(
     binding: Binding,
     workspace: pathlib.Path,
@@ -675,6 +713,11 @@ def evaluate(
         try:
             return _evaluate_core_self(binding, workspace, consumer)
         except core_ref.CoreRefError as error:
+            return Verdict(binding, BLOCKED, str(error))
+    if binding.klass == model.VENDORED:
+        try:
+            return _evaluate_vendored(binding, workspace, producer_token)
+        except vendored.VendoredError as error:
             return Verdict(binding, BLOCKED, str(error))
     if binding.klass == model.WORKFLOW_REF:
         try:
@@ -1740,8 +1783,9 @@ def discover(org: str, token: str) -> list[str]:
 
     A repository is in scope when it declares ``.l9/bindings.yaml``, when Core's
     release plane names it (core-ref defaults), when it carries the standard
-    release workflow (``standard_release.py``), or when its lock resolves a
-    package an organization default follows (``.l9/binding-defaults.yaml``).
+    release workflow (``standard_release.py``), when its lock resolves a package
+    an organization default follows, or when a vendored edge names it
+    (``.l9/binding-defaults.yaml``).
     The converge job then derives exactly what applies; a repository with
     nothing to converge reports "none declared or derived" and writes nothing.
 
@@ -1755,6 +1799,8 @@ def discover(org: str, token: str) -> list[str]:
     try:
         policy = defaults.load_policy()
         planned = set(defaults.release_plane_repositories())
+        # A vendored edge names its consumer, so there is nothing to look for.
+        planned |= {consumer for consumer, _ in policy.vendored}
         exceptions = defaults.exceptions()
         rule = standard_release.load()
     except (model.BindingsInvalid, core_ref.CoreRefError) as error:
@@ -2110,6 +2156,7 @@ def _write_change(
     bindings: Bindings,
     base: str,
     branch: str,
+    producer_token: str | None = None,
 ) -> tuple[str, str, dict[str, str], dict[str, str], list[str]] | None:
     """Write one binding's (or one core-ref group's) change on ``base``.
 
@@ -2130,7 +2177,26 @@ def _write_change(
     after: dict[str, str] = {}
     proof: list[str] = []
     details: list[str] = []
-    if binding.refresh is not None:
+    if binding.klass == model.VENDORED:
+        # The producer is read again: this tree starts from the live base, and
+        # the copy is checked against the producer's own objects.
+        try:
+            command = vendored.copy(
+                workspace,
+                binding,
+                verdict.identity.commit,
+                producer_token,
+            )
+        except vendored.VendoredError as error:
+            raise writer.ApplyError(str(error)) from error
+        for path in binding.paths:
+            before[path] = verdict.current or "an earlier state"
+            after[path] = verdict.identity.commit
+        details.append(
+            f"copied {', '.join(binding.paths)} from {binding.producer} "
+            f"{verdict.identity.commit}, then `{command}`"
+        )
+    elif binding.refresh is not None:
         # A library binding, or a contract with coupled carriers. The
         # lock moves first, so a refresh that fails or lands on the
         # wrong release blocks before any document field claims it.
@@ -2600,8 +2666,10 @@ def _close_outdated(
 def _pull_only(binding: Binding, consumer: str) -> bool:
     """Whether ``binding`` must reach its consumer as a pull request.
 
-    Two kinds never take the direct path, whatever the delivery policy says:
+    Three kinds never take the direct path, whatever the delivery policy says:
 
+    * a vendored binding: it changes the consumer's source code, so its CI must
+      run, and a direct commit carries ``[skip ci]`` (AGENTS.md §94);
     * a core-self binding: Core's own pins define what the fleet runs, and the
       promotion canary qualifies them on a pull request (AGENTS.md §84);
     * a core-ref binding on one of Core's own engine callers (the factory's
@@ -2614,7 +2682,7 @@ def _pull_only(binding: Binding, consumer: str) -> bool:
 
     A release plane that cannot be read is answered "pull": the safe path.
     """
-    if binding.klass == model.CORE_SELF:
+    if binding.klass in (model.CORE_SELF, model.VENDORED):
         return True
     if binding.klass != model.CORE_REF or binding.file is None:
         return False
@@ -2908,7 +2976,14 @@ def converge(
                     start = _Start(landed, start.dirty)
                     continue
             written = _write_change(
-                workspace, verdicts, position, riders, bindings, start.commit, branch
+                workspace,
+                verdicts,
+                position,
+                riders,
+                bindings,
+                start.commit,
+                branch,
+                producer_token,
             )
             if written is None:
                 _mirror(

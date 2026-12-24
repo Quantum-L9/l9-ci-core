@@ -3593,7 +3593,25 @@ every organization repository.
 
 Record: `docs/CONVERGENCE.md`. Tests: `tests/bindings/test_standard_release.py`.
 
-## 93. Four repositories run scoped tests on their pull requests (2026-12-24) — amends §59, §69, §83, §85, §89 — founder direction, CI-SELECTIVE-ACTIVATION-01
+## 94. Copied source follows its owner: the `vendored` class (2026-12-24) — amends §86 and PIN-DIRECT — operator decision
+
+Website-Bot and SEO-Bot commit the same packages and had drifted to two
+contracts, each green in its own CI. No binding class saw it: there is no pin.
+
+- **One owner.** `vendored` in `.l9/binding-defaults.yaml` names, per edge, the
+  repository that owns the files and the one that copies them. Change the files
+  in the owner. Only that policy declares the class, never a consumer.
+- **Never overwrite.** A copy that matches no state of the owner's branch is
+  somebody's work: it blocks and is reported.
+- **Always a pull request.** It changes source code, so the consumer's CI runs.
+  This is the one exception to PIN-DIRECT; do not add `vendored` to `delivery`.
+- **The schedule stays daily.** A change that needs both repositories at once is
+  merged as a pair: the owner first, the consumer directly after it.
+
+Record: `docs/CONVERGENCE.md` § Copied source. Tests:
+`tests/bindings/test_vendored.py`.
+
+## 95. Four repositories run scoped tests on their pull requests (2026-12-24) — amends §59, §69, §83, §85, §89 — founder direction, CI-SELECTIVE-ACTIVATION-01
 
 Record and evidence: `docs/campaigns/ci-selective-activation-01/QUALIFICATION.md`.
 
