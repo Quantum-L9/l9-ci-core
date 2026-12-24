@@ -223,6 +223,29 @@ class ToolchainMismatchTests(unittest.TestCase):
             self.assertEqual(2, main(["--root", str(root)]))
 
     @REQUIRES_REAL_TOOLCHAIN
+    def test_a_module_already_imported_does_not_hide_a_shadow(self) -> None:
+        """The full suite imports ruff before this check runs (2026-12-24).
+
+        ``find_spec`` answers from ``sys.modules`` when it can, so the shadow
+        was never looked for and the check passed.
+        """
+        imported = importlib.import_module("ruff")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            _write_lock(
+                root,
+                {name: importlib.metadata.version(name) for name in GATE_DISTRIBUTIONS},
+            )
+            shadow = root / "ruff"
+            shadow.mkdir()
+            (shadow / "__init__.py").write_text("", encoding="utf-8")
+
+            violations, _ = check(root)
+
+        self.assertIn(str(shadow), "\n".join(violations))
+        self.assertIs(imported, sys.modules["ruff"], "the check must restore it")
+
+    @REQUIRES_REAL_TOOLCHAIN
     def test_unshadowed_tree_is_not_falsely_refused(self) -> None:
         """The shadow check must not fire on a normal repository."""
         with tempfile.TemporaryDirectory() as temporary:
