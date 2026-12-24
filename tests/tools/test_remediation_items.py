@@ -1,0 +1,534 @@
+"""Remediation items (tools/remediation_items.py): keys, dedupe, classify, close.
+
+Every GitHub call goes to an in-memory fake. No test here reaches the network:
+in a hosted session a call to api.github.com acts on real repositories.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "tools" / "remediation_items.py"
+BOT = "l9-nightly-dispatch[bot]"
+CORE = "Quantum-L9/l9-ci-core"
+SUITE = ".github/workflows/nightly-full-suite.yml"
+
+
+def _load() -> Any:
+    spec = importlib.util.spec_from_file_location("remediation_items", TOOL)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+items = _load()
+
+
+class FakeGitHub:
+    """Issues, labels and comments of any number of repositories."""
+
+    def __init__(self) -> None:
+        self.issues: dict[str, list[dict[str, Any]]] = {}
+        self.comments: list[tuple[str, int, str]] = []
+        self.labels: dict[str, list[str]] = {}
+        self.writes: list[tuple[str, str]] = []
+        self.refuse_create_after: int | None = None
+
+    def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+        parts = path.split("?")[0].strip("/").split("/")
+        repository = f"{parts[1]}/{parts[2]}"
+        rest = parts[3:]
+        held = self.issues.setdefault(repository, [])
+        if method != "GET":
+            self.writes.append((method, path))
+        if method == "GET" and rest == ["issues"]:
+            page = int(path.split("page=")[-1])
+            return 200, held[(page - 1) * 100 : page * 100]
+        if method == "GET" and rest == ["labels"]:
+            return 200, [{"name": n} for n in self.labels.get(repository, [])]
+        if method == "POST" and rest == ["issues"]:
+            created = sum(1 for m, p in self.writes if m == "POST" and p == path) - 1
+            if (
+                self.refuse_create_after is not None
+                and created >= self.refuse_create_after
+            ):
+                return 403, {"message": "You have exceeded a secondary rate limit"}
+            issue = {
+                "number": len(held) + 1,
+                "state": "open",
+                "user": {"login": BOT},
+                **body,
+            }
+            held.append(issue)
+            return 201, issue
+        if method == "PATCH" and rest[0] == "issues":
+            issue = held[int(rest[1]) - 1]
+            issue.update(body)
+            return 200, issue
+        if method == "POST" and rest[-1] == "comments":
+            self.comments.append((repository, int(rest[1]), body["body"]))
+            return 201, {}
+        raise AssertionError(f"unexpected call {method} {path}")
+
+
+def run(
+    conclusion: str = "failure", path: str = SUITE, **changes: Any
+) -> dict[str, Any]:
+    return {
+        "id": 7,
+        "name": "Nightly full suite (Core)",
+        "path": path,
+        "status": "completed",
+        "conclusion": conclusion,
+        "event": "schedule",
+        "head_branch": "main",
+        "head_sha": "a" * 40,
+        "html_url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/7",
+        "repository": {"full_name": CORE},
+        "head_repository": {"full_name": CORE},
+        **changes,
+    }
+
+
+def job(name: str, conclusion: str, *failed: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "html_url": f"https://github.com/Quantum-L9/l9-ci-core/actions/runs/7/job/{abs(hash(name)) % 1000}",
+        "steps": [{"name": step, "conclusion": "failure"} for step in failed],
+    }
+
+
+def receipt(directory: Path, repository: str, result: str, **verdict: Any) -> None:
+    """A receipt directory as the full suite uploads it; enforce is stubbed."""
+    slug = repository.lower().replace("/", "-")
+    out = directory / f"l9-core-analyze-receipt-7-1-nightly-full-suite-{slug}"
+    out.mkdir(parents=True)
+    (out / "l9-core-analyze-receipt.json").write_text(
+        json.dumps(
+            {
+                "tested_revision": "b" * 40,
+                "core_sha": "c" * 40,
+                "run_id": 7,
+                "verdict": {"result": result, "failure_kind": "none", **verdict},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+class Enforced(unittest.TestCase):
+    """Replace analyze_receipt.enforce with the verdict a test names."""
+
+    def setUp(self) -> None:
+        self.verdicts: dict[str, tuple[bool, list[str]]] = {}
+        original = items.analyze_receipt.enforce
+
+        def enforce(directory: Path) -> tuple[bool, list[str]]:
+            for slug, verdict in self.verdicts.items():
+                if directory.name.endswith(slug):
+                    return verdict
+            raise AssertionError(f"no verdict named for {directory.name}")
+
+        items.analyze_receipt.enforce = enforce
+        self.addCleanup(setattr, items.analyze_receipt, "enforce", original)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.receipts = Path(temp.name)
+
+
+class KeyTests(unittest.TestCase):
+    def test_a_key_is_stable_and_separates_kinds_and_fields(self) -> None:
+        one = items.item_key("run", "a/b", "w.yml", "job")
+        self.assertEqual(one, items.item_key("run", "a/b", "w.yml", "job"))
+        self.assertNotEqual(one, items.item_key("run", "a/b", "w.yml", "job2"))
+        self.assertNotEqual(one, items.item_key("security", "a/b", "w.yml", "job"))
+        self.assertRegex(one, r"^[0-9a-f]{64}$")
+
+    def test_an_unknown_kind_is_refused(self) -> None:
+        with self.assertRaises(items.ItemError):
+            items.item_key("other", "x")
+
+    def test_the_marker_is_not_the_rolling_trackers(self) -> None:
+        # The issue remediation skill treats the tracker's marker and title as
+        # a standing issue it must not automate; an item must carry neither.
+        text = items.marker("run", "0" * 64)
+        self.assertNotIn("l9-nightly-findings", text)
+        self.assertIsNotNone(items.MARKER.search(text))
+
+
+class ReconcileTests(unittest.TestCase):
+    def plan(self, *names: str) -> Any:
+        return items.Plan(
+            desired=[
+                items.Item(
+                    "run", items.item_key("run", name), f"T {name}", f"B {name}", "E"
+                )
+                for name in names
+            ]
+        )
+
+    def test_first_evidence_opens_one_issue_and_a_repeat_changes_nothing(self) -> None:
+        github = FakeGitHub()
+        first = items.reconcile(github, CORE, BOT, self.plan("a"))
+        self.assertEqual([1], first["opened"])
+        writes = len(github.writes)
+        second = items.reconcile(github, CORE, BOT, self.plan("a"))
+        self.assertEqual([1], second["unchanged"])
+        self.assertEqual(writes, len(github.writes))
+        self.assertEqual([], github.comments)
+        self.assertEqual(1, len(github.issues[CORE]))
+
+    def test_changed_evidence_rewrites_the_body_without_a_comment(self) -> None:
+        github = FakeGitHub()
+        items.reconcile(github, CORE, BOT, self.plan("a"))
+        plan = self.plan("a")
+        plan.desired[0] = items.Item("run", plan.desired[0].key, "T a", "new", "E")
+        result = items.reconcile(github, CORE, BOT, plan)
+        self.assertEqual([1], result["updated"])
+        self.assertEqual([], github.comments)
+        self.assertIn("new", github.issues[CORE][0]["body"])
+
+    def test_resolution_closes_with_evidence_and_only_what_is_open(self) -> None:
+        github = FakeGitHub()
+        plan = self.plan("a")
+        items.reconcile(github, CORE, BOT, plan)
+        key = ("run", plan.desired[0].key)
+        green = items.Plan(resolved={key: "the job succeeded in run 9"})
+        self.assertEqual([1], items.reconcile(github, CORE, BOT, green)["closed"])
+        issue = github.issues[CORE][0]
+        self.assertEqual(
+            ("closed", "completed"), (issue["state"], issue["state_reason"])
+        )
+        self.assertIn("run 9", github.comments[0][2])
+        # A second green run finds nothing open: no comment, no write.
+        writes = len(github.writes)
+        self.assertEqual([], items.reconcile(github, CORE, BOT, green)["closed"])
+        self.assertEqual(writes, len(github.writes))
+
+    def test_a_recurrence_reopens_the_same_issue(self) -> None:
+        github = FakeGitHub()
+        plan = self.plan("a")
+        items.reconcile(github, CORE, BOT, plan)
+        key = ("run", plan.desired[0].key)
+        items.reconcile(github, CORE, BOT, items.Plan(resolved={key: "green"}))
+        again = items.reconcile(github, CORE, BOT, self.plan("a"))
+        self.assertEqual([1], again["reopened"])
+        self.assertEqual(1, len(github.issues[CORE]))
+        self.assertEqual("open", github.issues[CORE][0]["state"])
+        self.assertIn("recurred", github.comments[-1][2])
+
+    def test_a_failure_and_a_resolution_of_one_key_keep_it_open(self) -> None:
+        github = FakeGitHub()
+        plan = self.plan("a")
+        plan.resolved[("run", plan.desired[0].key)] = "green"
+        self.assertEqual([1], items.reconcile(github, CORE, BOT, plan)["opened"])
+
+    def test_authoritative_kind_closes_what_is_no_longer_desired(self) -> None:
+        github = FakeGitHub()
+        both = items.Plan(
+            desired=[
+                items.Item("security", items.item_key("security", n), n, n)
+                for n in "ab"
+            ]
+        )
+        items.reconcile(github, CORE, BOT, both)
+        run_item = self.plan("job")
+        items.reconcile(github, CORE, BOT, run_item)
+        only_a = items.Plan(desired=[both.desired[0]])
+        result = items.reconcile(
+            github,
+            CORE,
+            BOT,
+            only_a,
+            authoritative=("security",),
+            close_evidence="scan 3",
+        )
+        self.assertEqual(1, len(result["closed"]))
+        states = {issue["title"]: issue["state"] for issue in github.issues[CORE]}
+        self.assertEqual({"a": "open", "b": "closed", "T job": "open"}, states)
+
+    def test_only_the_creators_marked_issues_are_items(self) -> None:
+        github = FakeGitHub()
+        key = items.item_key("run", "a")
+        github.issues[CORE] = [
+            {"number": 1, "state": "open", "body": "<!-- l9-nightly-findings -->"},
+            {
+                "number": 2,
+                "state": "open",
+                "body": items.marker("run", key),
+                "pull_request": {},
+            },
+        ]
+        self.assertEqual({}, items.existing_items(github, CORE, BOT))
+
+    def test_new_issues_are_bounded_and_ordered_by_weight(self) -> None:
+        github = FakeGitHub()
+        plan = items.Plan(
+            desired=[
+                items.Item(
+                    "security",
+                    items.item_key("security", str(n)),
+                    f"w{n}",
+                    "b",
+                    weight=n,
+                )
+                for n in range(5)
+            ]
+        )
+        result = items.reconcile(github, CORE, BOT, plan, max_new=2)
+        self.assertEqual(3, result["deferred"])
+        self.assertEqual(["w4", "w3"], [i["title"] for i in github.issues[CORE]])
+
+    def test_a_rate_limit_after_a_write_defers_and_a_first_refusal_fails(self) -> None:
+        github = FakeGitHub()
+        github.refuse_create_after = 1
+        result = items.reconcile(github, CORE, BOT, self.plan("a", "b", "c"))
+        self.assertTrue(result["rate_limited"])
+        self.assertEqual((1, 2), (len(result["opened"]), result["deferred"]))
+        refused = FakeGitHub()
+        refused.refuse_create_after = 0
+        with self.assertRaisesRegex(items.ItemError, "secondary rate limit"):
+            items.reconcile(refused, CORE, BOT, self.plan("a"))
+
+    def test_only_labels_the_repository_already_has_are_applied(self) -> None:
+        github = FakeGitHub()
+        github.labels[CORE] = ["bug", "question"]
+        items.reconcile(github, CORE, BOT, self.plan("a"))
+        self.assertEqual(["bug"], github.issues[CORE][0]["labels"])
+
+
+class EligibilityTests(unittest.TestCase):
+    def test_only_a_trusted_default_branch_run_of_the_repository_is_read(self) -> None:
+        self.assertEqual((True, ""), items.eligible(run(), "main"))
+        for change in (
+            {"event": "pull_request"},
+            {"event": "push"},
+            {"head_branch": "feature"},
+            {"head_repository": {"full_name": "fork/l9-ci-core"}},
+            {"status": "in_progress"},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(items.eligible(run(**change), "main")[0])
+
+
+class RunPlanTests(Enforced):
+    def plans(self, jobs: list[dict[str, Any]], **options: Any) -> dict[str, Any]:
+        options.setdefault("route_legs", True)
+        options.setdefault("receipts", self.receipts)
+        return items.run_plans(options.pop("run", run()), jobs, **options)
+
+    def test_a_failed_leg_opens_in_the_repository_it_ran_for(self) -> None:
+        receipt(self.receipts, "Quantum-L9/SEO-Bot", "incomplete")
+        self.verdicts["quantum-l9-seo-bot"] = (
+            False,
+            ["receipt incomplete: counts unknown"],
+        )
+        plans = self.plans(
+            [
+                job(
+                    "Full suite Quantum-L9/SEO-Bot",
+                    "failure",
+                    "Enforce the Analyze receipt",
+                )
+            ]
+        )
+        (item,) = plans["Quantum-L9/SEO-Bot"].desired
+        self.assertIn("`receipt-incomplete`", item.body)
+        self.assertIn("counts unknown", item.body)
+        self.assertEqual([], plans[CORE].desired)
+
+    def test_a_failed_leg_with_no_receipt_is_missing_evidence(self) -> None:
+        plans = self.plans([job("Full suite Quantum-L9/SEO-Bot", "failure", "Verify")])
+        self.assertIn("`missing-evidence`", plans["Quantum-L9/SEO-Bot"].desired[0].body)
+
+    def test_the_receipts_failure_kind_and_failed_tests_are_reported(self) -> None:
+        receipt(self.receipts, "Quantum-L9/SEO-Bot", "fail", failure_kind="command")
+        directory = next(self.receipts.iterdir())
+        (directory / "pytest-sessions-test.jsonl").write_text(
+            json.dumps({"outcomes": {"failed": ["t::b", "t::a"], "errored": ["t::c"]}})
+            + "\n",
+            encoding="utf-8",
+        )
+        (directory / items.FAILURE_SIDECAR).write_text(
+            json.dumps({"phase": "test", "command": "make test", "exit": 2}),
+            encoding="utf-8",
+        )
+        self.verdicts["quantum-l9-seo-bot"] = (False, ["receipt fail"])
+        body = (
+            self.plans([job("Full suite Quantum-L9/SEO-Bot", "failure", "Verify")])[
+                "Quantum-L9/SEO-Bot"
+            ]
+            .desired[0]
+            .body
+        )
+        self.assertIn("`command`", body)
+        self.assertLess(body.index("t::a"), body.index("t::b"))
+        self.assertIn("`make test` exited `2`", body)
+
+    def test_a_green_leg_closes_only_on_an_accepted_receipt_that_ran_a_suite(
+        self,
+    ) -> None:
+        name = "Full suite Quantum-L9/SEO-Bot"
+        key = ("run", items.item_key("run", CORE.lower(), SUITE, name))
+        # No receipt: green proves nothing.
+        self.assertNotIn(
+            key, self.plans([job(name, "success")])["Quantum-L9/SEO-Bot"].resolved
+        )
+        receipt(self.receipts, "Quantum-L9/SEO-Bot", "pass")
+        self.verdicts["quantum-l9-seo-bot"] = (True, ["receipt pass"])
+        resolved = self.plans([job(name, "success")])["Quantum-L9/SEO-Bot"].resolved
+        self.assertIn("b" * 40, resolved[key])
+        self.assertIn("c" * 40, resolved[key])
+
+    def test_a_leg_that_ran_no_suite_never_closes(self) -> None:
+        receipt(
+            self.receipts,
+            "Quantum-L9/SEO-Bot",
+            "incomplete",
+            repository_verification="not_applicable",
+        )
+        self.verdicts["quantum-l9-seo-bot"] = (True, ["no suite is claimed"])
+        plans = self.plans([job("Full suite Quantum-L9/SEO-Bot", "success")])
+        self.assertEqual({}, plans["Quantum-L9/SEO-Bot"].resolved)
+
+    def test_cancelled_and_timed_out_jobs_are_failures(self) -> None:
+        plans = self.plans(
+            [job("Plan the nightly full suite", "cancelled"), job("Other", "timed_out")]
+        )
+        bodies = [item.body for item in plans[CORE].desired]
+        self.assertEqual(2, len(bodies))
+        self.assertTrue(any("`cancelled`" in b for b in bodies))
+        self.assertTrue(any("`timed-out`" in b for b in bodies))
+
+    def test_skipped_and_advisory_jobs_are_not_items(self) -> None:
+        plans = self.plans(
+            [
+                job("Unresolved repositories", "skipped"),
+                job("Shadow evaluation (advisory)", "failure", "Evaluate"),
+            ],
+            run=run("success"),
+        )
+        self.assertEqual([], plans[CORE].desired)
+
+    def test_a_run_that_failed_before_any_job_is_one_item(self) -> None:
+        plans = self.plans([], run=run("startup_failure"))
+        (item,) = plans[CORE].desired
+        self.assertIn(items.WHOLE_RUN, item.title)
+        self.assertIn("`infrastructure`", item.body)
+        green = self.plans([], run=run("success"))
+        self.assertIn(("run", item.key), green[CORE].resolved)
+
+    def test_without_routing_every_item_stays_in_the_workflows_repository(self) -> None:
+        plans = self.plans(
+            [job("Nightly Quantum-L9/SEO-Bot", "failure", "Report")],
+            route_legs=False,
+            receipts=None,
+        )
+        self.assertEqual([CORE], list(plans))
+        self.assertIn("`step-failure`", plans[CORE].desired[0].body)
+
+    def test_a_leg_of_another_owner_is_not_routed(self) -> None:
+        plans = self.plans(
+            [job("Nightly other-org/thing", "failure", "x")], receipts=None
+        )
+        self.assertEqual([CORE], list(plans))
+
+    def test_a_job_keeps_one_key_whatever_step_fails(self) -> None:
+        first = self.plans([job("Deploy", "failure", "Log in")], receipts=None)
+        second = self.plans([job("Deploy", "failure", "Render secrets")], receipts=None)
+        self.assertEqual(first[CORE].desired[0].key, second[CORE].desired[0].key)
+
+
+class SecurityPlanTests(unittest.TestCase):
+    def plan(
+        self, alerts: dict[int, dict[str, str]], excluded: set[int] = set(), **kw: Any
+    ) -> Any:
+        return items.security_plan(
+            "Quantum-L9/SEO-Bot",
+            alerts,
+            excluded,
+            kw.get("vulns", {}),
+            kw.get("waived", ()),
+            lambda category: "gitleaks" if category == "gitleaks" else "Semgrep",
+            lambda category: category.removeprefix("l9-central/").rstrip("/"),
+            "https://example.invalid/run",
+        )
+
+    def alert(
+        self, rule: str, category: str = "l9-central/gitleaks", **more: str
+    ) -> dict[str, str]:
+        return {
+            "rule": rule,
+            "category": category,
+            "path": "a.ts",
+            "url": "u",
+            "severity": "",
+            **more,
+        }
+
+    def test_one_item_per_scanner_and_rule(self) -> None:
+        plan = self.plan(
+            {
+                1: self.alert("r1"),
+                2: self.alert("r1"),
+                3: self.alert("r2"),
+                4: self.alert("r1", "l9-central/python/"),
+            }
+        )
+        self.assertEqual(3, len(plan.desired))
+        self.assertEqual(3, len({item.key for item in plan.desired}))
+        self.assertTrue(
+            any("2 open counted finding(s)" in item.body for item in plan.desired)
+        )
+
+    def test_excluded_alerts_make_no_item(self) -> None:
+        plan = self.plan({1: self.alert("r1"), 2: self.alert("r2")}, {1})
+        self.assertEqual(
+            ["Security finding: r2 (gitleaks)"], [i.title for i in plan.desired]
+        )
+        self.assertEqual([], self.plan({1: self.alert("r1")}, {1}).desired)
+
+    def test_category_spelling_does_not_change_the_key(self) -> None:
+        one = self.plan({1: self.alert("r", "l9-central/python/")}).desired[0].key
+        two = self.plan({9: self.alert("r", "l9-central/python")}).desired[0].key
+        self.assertEqual(one, two)
+
+    def test_a_vulnerability_is_an_item_unless_waived(self) -> None:
+        vulns = {
+            "pkg==1.0 CVE-1": {
+                "name": "pkg",
+                "version": "1.0",
+                "id": "CVE-1",
+                "fix_versions": ["1.1"],
+            }
+        }
+        (item,) = self.plan({}, vulns=vulns).desired
+        self.assertIn("pkg", item.title)
+        self.assertIn("1.1", item.body)
+        self.assertEqual(
+            [], self.plan({}, vulns=vulns, waived=["pkg==1.0 CVE-1"]).desired
+        )
+
+    def test_severity_orders_what_opens_first(self) -> None:
+        plan = self.plan(
+            {1: self.alert("low"), 2: self.alert("crit", severity="critical")}
+        )
+        weights = {item.title: item.weight for item in plan.desired}
+        self.assertGreater(
+            weights["Security finding: crit (gitleaks)"],
+            weights["Security finding: low (gitleaks)"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

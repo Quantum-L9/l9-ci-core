@@ -155,5 +155,7 @@ for the last merges ([scope-shadow.md](scope-shadow.md)). It changes no verdict.
 
 - A repository's whole suite runs once a night instead of on every pull
   request, once pull requests are scoped.
-- A failing night is a red job in Core's Actions for that repository. It does
-  not open an issue yet.
+- A failing night is a red job in Core's Actions for that repository, and one
+  issue in that repository, closed by the next night whose receipt is accepted
+  ([remediation-items.md](remediation-items.md), 2026-12-24). This workflow
+  stays read-only: `nightly-remediation-items.yml` reads its finished run.

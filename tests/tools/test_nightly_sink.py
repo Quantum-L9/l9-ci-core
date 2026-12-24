@@ -134,21 +134,38 @@ class FakeGitHub:
         if method == "GET" and path.startswith(f"{base}/issues?"):
             return 200, self.issues
         if method == "POST" and path == f"{base}/issues":
-            issue = {"number": 7, "body": body["body"], "title": body["title"]}
+            # The rolling issue is the first one opened; the remediation items
+            # (tools/remediation_items.py) follow it.
+            issue = {
+                "number": 7 + len(self.made("POST", "/issues")) - 1,
+                "state": "open",
+                "body": body["body"],
+                "title": body["title"],
+            }
             self.issues.append(issue)
             return 201, issue
         if method == "PATCH" and path.startswith(f"{base}/issues/"):
             number = int(path.rsplit("/", 1)[1])
             for issue in self.issues:
                 if issue["number"] == number:
-                    issue["body"] = body["body"]
+                    issue.update(body)
             return 200, {}
+        if method == "GET" and path.startswith(f"{base}/labels"):
+            return 200, []
         if method == "POST" and path.endswith("/comments"):
             return 201, {}
         return 404, None
 
     def made(self, method: str, suffix: str) -> list[Any]:
         return [body for m, p, body in self.calls if m == method and p.endswith(suffix)]
+
+    def rolling_opened(self) -> list[Any]:
+        """The rolling issue's own creations, apart from remediation items."""
+        return [
+            body
+            for body in self.made("POST", "/issues")
+            if sink.ISSUE_MARKER in body["body"]
+        ]
 
 
 class PublishTests(unittest.TestCase):
@@ -676,7 +693,7 @@ class ReportTests(unittest.TestCase):
         github.alerts = [alert(1), alert(2)]
         result = self.run_report(github)
         self.assertEqual((7, "pass"), (result["issue"], result["ratchet"]))
-        [created] = github.made("POST", "/issues")
+        [created] = github.rolling_opened()
         self.assertEqual(sink.ISSUE_TITLE, created["title"])
         self.assertIn("@quantum-l9/core", created["body"])
         self.assertIn("first night sets the baseline", created["body"])
@@ -691,7 +708,7 @@ class ReportTests(unittest.TestCase):
         self.run_report(github)
         github.alerts = [alert(2)]
         result = self.run_report(github)
-        self.assertEqual(1, len(github.made("POST", "/issues")), "never one per night")
+        self.assertEqual(1, len(github.rolling_opened()), "never one per night")
         self.assertEqual(1, len(github.made("PATCH", "/issues/7")))
         self.assertEqual(
             ([], [1], "pass"), (result["new"], result["fixed"], result["ratchet"])
@@ -957,9 +974,7 @@ class DependencyAuditTests(unittest.TestCase):
         self.assertIn(
             "known vulnerabilities (pip-audit) rose from 1 to 2", comment["body"]
         )
-        self.assertEqual(
-            1, len(github.made("POST", "/issues")), "still one rolling issue"
-        )
+        self.assertEqual(1, len(github.rolling_opened()), "still one rolling issue")
 
 
 class CommandLineTests(unittest.TestCase):
@@ -1930,7 +1945,7 @@ class A3IssueBodyTests(unittest.TestCase):
         github = FakeGitHub()
         github.alerts = many_alerts(3000)
         self.run_report(github)
-        [created] = github.made("POST", "/issues")
+        [created] = github.rolling_opened()
         body = created["body"]
         self.assertLessEqual(len(body), GITHUB_BODY_LIMIT)
         self.assertTrue(body.startswith(sink.ISSUE_MARKER), "the marker is intact")
@@ -2332,7 +2347,7 @@ class L5aTrackedFilesOnlyTests(unittest.TestCase):
             "https://github.com/Quantum-L9/l9-ci-core/actions/runs/1",
             dropped={"python": 7},
         )
-        [created] = github.made("POST", "/issues")
+        [created] = github.rolling_opened()
         self.assertTrue(
             [
                 line
@@ -2575,7 +2590,7 @@ class L5aReportCommandTests(unittest.TestCase):
             dropped.write_text(json.dumps({"python": 469, "bandit": 0}))
             code, github = self.run_report(self.report_args(tmp, dropped))
             self.assertEqual(0, code, "a first night sets the baseline")
-            [created] = github.made("POST", "/issues")
+            [created] = github.rolling_opened()
             lines = created["body"].splitlines()
             self.assertTrue(
                 [line for line in lines if "`python`" in line and "469" in line]

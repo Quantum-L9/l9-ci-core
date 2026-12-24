@@ -3531,3 +3531,25 @@ changes. Record: `docs/python-lint-check.md`.
   "One version authority".
 
 Tests: `tests/actions/test_run_python_lint.py`.
+
+## 91. A nightly failure opens an issue, and a green night closes it (2026-12-24) — amends §47, §64 — founder decision, Nightly Failure-to-Remediation Convergence
+
+`tools/remediation_items.py` publishes one GitHub issue per actionable nightly
+failure. Record: `docs/remediation-items.md`.
+
+- **Run failures:** `nightly-remediation-items.yml` reads each completed
+  scheduled Core run and opens one issue per job that did not succeed. A full
+  suite leg's issue opens in the repository the leg ran for and is judged by its
+  Analyze receipt. The next run in which the job succeeds closes it.
+- **Security findings:** the sink's report step opens one issue per scanner and
+  rule over the counted findings. Advisory and waived findings make none. The
+  rolling issue of §47 is unchanged.
+- **One publisher.** Another repository calls the same workflow for its own
+  runs. Do not add a second issue publisher, here or in a consumer.
+- **`nightly-full-suite.yml` stays read-only.** The listener holds the App
+  token, with `issues: write` and nothing else.
+- **No test may reach GitHub.** `tests/tools/test_remediation_items.py` uses an
+  in-memory fake.
+
+Tests: `tests/tools/test_remediation_items.py`,
+`tests/workflows/test_nightly_remediation_items.py`.

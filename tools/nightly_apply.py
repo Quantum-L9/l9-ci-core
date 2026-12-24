@@ -88,7 +88,12 @@ def http_transport(token: str, allowed_prefix: str) -> Transport:
                 status = int(getattr(response, "status", 0))
                 raw = response.read(5_000_000)
         except urllib.error.HTTPError as error:
-            return int(error.code), None
+            # GitHub explains a refusal in the response body. It is returned
+            # when it is JSON, so a caller can say why; never raised.
+            try:
+                return int(error.code), json.loads(error.read(1_000_000))
+            except (OSError, ValueError, TypeError, AttributeError):
+                return int(error.code), None
         except OSError:
             # URLError and timeouts are OSError subclasses.
             return 0, None

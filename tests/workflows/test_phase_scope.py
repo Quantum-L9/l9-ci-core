@@ -75,6 +75,10 @@ EXPECTED_WORKFLOWS = {
     # factory with the repo-birth App, like release-runner.yml.
     "binding-converge.yml",
     "release-runner.yml",
+    # Core-hosted remediation items: one issue per failed job of a completed
+    # nightly or scheduled run, closed by the next green run of the same job
+    # (tools/remediation_items.py, docs/remediation-items.md).
+    "nightly-remediation-items.yml",
     # Core-hosted GitHub settings runner: plans (and, only on an explicit
     # dry-run=false dispatch, applies) the settings Quantum-L9/.github declares
     # under settings/. Scheduled by the factory with the repo-birth App, like
