@@ -38,7 +38,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
-from l9_bindings import converge, core_ref, model  # noqa: E402
+from l9_bindings import converge, core_ref, defaults, model  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "core-ref"
 GATE_BEFORE = FIXTURES / "gate-l9-release.before.yml"
@@ -885,6 +885,23 @@ ADMITTED_BY_L3_PART_2 = {
         ".github/actions/install-consumer-ci",
     ),
 }
+INSTALLER = ".github/actions/install-consumer-ci"
+CHECKOUT_ACTION = ".github/actions/trusted-checkout"
+#: The pins Cognitive.Engine.Graphs#881 and Enrichment.Inference.Engine#639
+#: added (docs/campaigns/ceg-eie-code-fixes-12-24-26/SPEC.md): each workflow, the
+#: one surface it pins, and how many times, read at CEG 23fa4d2c and EIE 30901c6a.
+CEG_EIE_FIX_PINS = {
+    (CEG, ".github/workflows/accept-eie-ceg.yml"): (CHECKOUT_ACTION, 1),
+    (CEG, ".github/workflows/accept-gate-seam.yml"): (CHECKOUT_ACTION, 1),
+    (CEG, ".github/workflows/ci-quality.yml"): (INSTALLER, 1),
+    (CEG, ".github/workflows/nightly.yml"): (INSTALLER, 1),
+    (EIE, ".github/workflows/accept-eie-ceg.yml"): (CHECKOUT_ACTION, 3),
+    (EIE, ".github/workflows/accept-gate-seam.yml"): (CHECKOUT_ACTION, 3),
+    (EIE, ".github/workflows/l9-contract-control.yml"): (CHECKOUT_ACTION, 1),
+}
+ADMITTED_BY_CEG_EIE_FIXES = {
+    pair: (surface,) for pair, (surface, _count) in CEG_EIE_FIX_PINS.items()
+}
 #: A repository the release plane does not list, for the refusal tests.
 UNLISTED = "Quantum-L9/not-a-release-plane-consumer"
 #: The engines' l9-release.yml byte for byte: Cognitive.Engine.Graphs 8eaa4847
@@ -960,12 +977,15 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
                         core_ref.edges(self.work, binding, surfaces)
 
     def test_another_engine_workflow_is_refused(self) -> None:
-        # deep-plan.yml, ci.yml and pr-pipeline.yml are admitted by L3 part 2
-        # (ADMITTED_BY_L3_PART_2); ci-quality.yml and nightly.yml pin @v2,
-        # which follows the tag, so they stay unadmitted for core-ref.
+        # A listed repository's other workflows stay refused. ci-quality.yml and
+        # nightly.yml stood here while they pinned @v2, which follows the tag;
+        # they pin a commit since Cognitive.Engine.Graphs#881 and are admitted
+        # (ADMITTED_BY_CEG_EIE_FIXES). These four carry no Core pin.
         for consumer, workflow in (
-            (CEG, ".github/workflows/ci-quality.yml"),
-            (CEG, ".github/workflows/nightly.yml"),
+            (CEG, ".github/workflows/ci.yml"),
+            (CEG, ".github/workflows/contracts.yml"),
+            (EIE, ".github/workflows/compliance.yml"),
+            (EIE, ".github/workflows/supply-chain.yml"),
         ):
             with self.subTest(consumer=consumer, workflow=workflow):
                 binding = self.binding(consumer, workflow)
@@ -978,6 +998,78 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
                 binding = self.binding(consumer, workflow)
                 self.assertEqual(surfaces, core_ref.narrowing(consumer, binding))
                 self.assertFalse(core_ref.engine_caller(consumer, binding))
+
+    def fix_workflow(self, consumer: str, workflow: str, revision: str) -> str:
+        """The workflow's Core pins as merged, comment style included."""
+        surface, count = CEG_EIE_FIX_PINS[(consumer, workflow)]
+        return "jobs:\n  accept:\n    steps:\n" + "".join(
+            f"      - name: Step {number}\n"
+            f"        uses: Quantum-L9/l9-ci-core/{surface}@{revision}  # v2\n"
+            for number in range(count)
+        )
+
+    def test_the_engine_finds_and_moves_the_ceg_and_eie_fix_pins(self) -> None:
+        # Neither repository declares a core-ref binding, so what the engine
+        # scans is what it derives from the release plane, as a real run does.
+        for consumer in (CEG, EIE):
+            files = [file for owner, file in CEG_EIE_FIX_PINS if owner == consumer]
+            with tempfile.TemporaryDirectory(prefix="l9-core-ref-fixes-") as scratch:
+                work = pathlib.Path(scratch)
+                (work / ".github" / "workflows").mkdir(parents=True)
+                for file in files:
+                    (work / file).write_text(
+                        self.fix_workflow(consumer, file, OLD), encoding="utf-8"
+                    )
+                found = defaults.resolve(consumer, work)
+                assert found is not None, f"the engine derives nothing for {consumer}"
+                bindings = {str(binding.file): binding for binding in found.bindings}
+                self.assertEqual(set(files), set(bindings))
+                answer = mock.Mock(return_value=core_ref.Qualified(QUALIFIED, MAIN))
+                for file in files:
+                    with (
+                        self.subTest(consumer=consumer, workflow=file),
+                        mock.patch.object(core_ref, "qualified_revision", answer),
+                    ):
+                        count = CEG_EIE_FIX_PINS[(consumer, file)][1]
+                        binding = bindings[file]
+                        verdict = converge.evaluate(
+                            binding, work, None, consumer=consumer
+                        )
+                        self.assertEqual(
+                            converge.DRIFTED, verdict.state, verdict.detail
+                        )
+                        self.assertEqual(OLD, verdict.current)
+                        self.assertEqual(QUALIFIED, verdict.target)
+                        self.assertEqual(
+                            count, core_ref.rewrite(work, binding, QUALIFIED)
+                        )
+                        self.assertEqual(
+                            self.fix_workflow(consumer, file, QUALIFIED),
+                            (work / file).read_text(encoding="utf-8"),
+                        )
+                        verdict = converge.evaluate(
+                            binding, work, None, consumer=consumer
+                        )
+                        self.assertEqual(
+                            converge.CONVERGED, verdict.state, verdict.detail
+                        )
+
+    def test_a_fix_workflow_may_pin_only_its_own_surface(self) -> None:
+        for (consumer, workflow), (surface, _) in CEG_EIE_FIX_PINS.items():
+            other = INSTALLER if surface == CHECKOUT_ACTION else CHECKOUT_ACTION
+            with self.subTest(consumer=consumer, workflow=workflow):
+                binding = self.binding(consumer, workflow)
+                surfaces = core_ref.narrowing(consumer, binding)
+                self.assertEqual((surface,), surfaces)
+                self.assertFalse(core_ref.engine_caller(consumer, binding))
+                (self.work / workflow).write_text(
+                    self.fix_workflow(consumer, workflow, OLD).replace(surface, other),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(
+                    core_ref.CoreRefError, "not a permitted surface"
+                ):
+                    core_ref.edges(self.work, binding, surfaces)
 
     def test_the_settings_caller_is_admitted_for_the_settings_runner_only(
         self,
@@ -1067,6 +1159,7 @@ class StateBuildProofTests(unittest.TestCase):
                 **ADMITTED_BY_CG_RELEASE_C2,
                 **ADMITTED_COMMAND_CENTER,
                 **ADMITTED_BY_L3_PART_2,
+                **ADMITTED_BY_CEG_EIE_FIXES,
             },
             admitted,
         )

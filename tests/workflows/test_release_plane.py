@@ -122,6 +122,32 @@ CHANNEL_CONSUMERS = {
     ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/pr-pipeline.yml"): [
         ".github/actions/install-consumer-ci"
     ],
+    # The pins Cognitive.Engine.Graphs#881 and Enrichment.Inference.Engine#639
+    # added (docs/campaigns/ceg-eie-code-fixes-12-24-26/SPEC.md).
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/accept-eie-ceg.yml"): [
+        ".github/actions/trusted-checkout"
+    ],
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/accept-gate-seam.yml"): [
+        ".github/actions/trusted-checkout"
+    ],
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/ci-quality.yml"): [
+        ".github/actions/install-consumer-ci"
+    ],
+    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/nightly.yml"): [
+        ".github/actions/install-consumer-ci"
+    ],
+    (
+        "Quantum-L9/Enrichment.Inference.Engine",
+        ".github/workflows/accept-eie-ceg.yml",
+    ): [".github/actions/trusted-checkout"],
+    (
+        "Quantum-L9/Enrichment.Inference.Engine",
+        ".github/workflows/accept-gate-seam.yml",
+    ): [".github/actions/trusted-checkout"],
+    (
+        "Quantum-L9/Enrichment.Inference.Engine",
+        ".github/workflows/l9-contract-control.yml",
+    ): [".github/actions/trusted-checkout"],
 }
 
 
