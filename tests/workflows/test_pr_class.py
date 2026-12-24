@@ -763,7 +763,8 @@ class KillSwitchTests(ClassifierCase):
 
     def test_the_shipped_configuration_opts_in_shadow_only(self) -> None:
         """Shadow opt-in 1 (CI-CLASS spec): Core and Cursor-Governance are in
-        shadow; no repository is `on`, and the kill switch is off. Foundation
+        shadow, and since CI-SELECTIVE-ACTIVATION-01 the SDK and the compiler; no
+        repository is `on`, and the kill switch is off. Foundation
         (Quantum-L9/.github) is listed `off`: classification stays full there;
         its entry only declares the test_roots the Analyze receipt reads.
         Quantum-L9/l9-state is listed `off` for the same reason, and so is every
@@ -774,7 +775,12 @@ class KillSwitchTests(ClassifierCase):
         self.assertIs(False, config["kill_switch"])
         modes = {name: entry["mode"] for name, entry in config["repositories"].items()}
         self.assertEqual(
-            {"Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci-core"},
+            {
+                "Quantum-L9/Cursor-Governance",
+                "Quantum-L9/l9-ci-core",
+                "Quantum-L9/l9-ci-sdk",
+                "Quantum-L9/l9-semantic-compiler-engine",
+            },
             {name for name, mode in modes.items() if mode == "shadow"},
         )
         self.assertEqual({"off", "shadow"}, set(modes.values()))
@@ -814,6 +820,22 @@ class KillSwitchTests(ClassifierCase):
             ("Quantum-L9/l9-ci-core", "docs/a-new-note.md", "docs", True),
             ("Quantum-L9/l9-ci-core", "AGENTS.md", "code", False),
             ("Quantum-L9/l9-ci-core", "docs/campaigns/x/y.md", "code", False),
+            # `make check` formats Core's root Markdown, so it is never docs.
+            ("Quantum-L9/l9-ci-core", "ROADMAP.md", "code", False),
+            ("Quantum-L9/l9-ci-sdk", "docs/a-new-note.md", "docs", True),
+            ("Quantum-L9/l9-ci-sdk", "docs/adr/README.md", "code", False),
+            (
+                "Quantum-L9/l9-semantic-compiler-engine",
+                "docs/a-new-note.md",
+                "docs",
+                True,
+            ),
+            (
+                "Quantum-L9/l9-semantic-compiler-engine",
+                "docs/release/v1/RELEASE-NOTES.md",
+                "code",
+                False,
+            ),
             ("Quantum-L9/Cursor-Governance", "docs/memory/note.md", "docs", True),
             # Shadow opt-in 2 (CG-CODE-DOCS = A): only the built shelf of
             # docs/plans is read by a check; an open plan is docs.
