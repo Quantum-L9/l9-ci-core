@@ -288,6 +288,62 @@ class ScopeDecisionTests(ConsumerCase):
             decision["selected"],
         )
 
+    #: A script nothing imports, which imports ``lib``, and how a file names it.
+    SCRIPT = {"tools/run.py": "import lib\n", "tools/lib.py": "VALUE = 1\n"}
+    LOADS = "SCRIPT = 'tools/run.py'\n"
+
+    def test_a_script_loaded_by_path_is_followed_to_what_it_imports(self) -> None:
+        self.repo.write({**self.SCRIPT, "tests/test_script.py": self.LOADS})
+        self.repo.base = self.repo.commit("a script its test loads by path")
+        decision = self.repo.change({"tools/lib.py": "VALUE = 2\n"})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(["tests/test_script.py"], decision["selected"])
+
+    def test_a_helper_that_loads_a_script_speaks_for_its_tests(self) -> None:
+        self.repo.write(
+            {
+                **self.SCRIPT,
+                "tests/loader.py": self.LOADS,
+                "tests/test_script.py": "from tests import loader\n",
+            }
+        )
+        self.repo.base = self.repo.commit("a helper loads the script")
+        for path in self.SCRIPT:
+            with self.subTest(path=path):
+                decision = self.repo.change({path: f"import lib  # {path}\n"})
+                self.assertIn("tests/test_script.py", decision["selected"])
+
+    def test_an_unreached_module_is_unclear_whatever_else_changed(self) -> None:
+        self.repo.write({"tools/alone.py": "VALUE = 1\n"})
+        self.repo.base = self.repo.commit("a module no test reaches")
+        decision = self.repo.change(
+            {"tools/alone.py": "VALUE = 2\n", "pkg/other.py": "def other(): ...\n"}
+        )
+        self.assertEqual("full", decision["mode"])
+        self.assertIn("tools/alone.py", str(decision["reason"]))
+
+    def test_a_make_list_selects_the_tests_that_read_it_too(self) -> None:
+        listing = "PATHS := \\\n\ttests/test_other.py"
+        self.repo.write(
+            {
+                "Repo.mk": listing + "\n",
+                "tests/test_listing.py": "LIST = 'Repo.mk'\n",
+            }
+        )
+        self.repo.base = self.repo.commit("a test reads the list")
+        self.repo.write({"Repo.mk": listing + " \\\n\ttests/test_leaf.py\n"})
+        head = self.repo.commit("list one more test")
+        decision = scope.run(
+            self.repo.root,
+            self.repo.base,
+            head,
+            self.repo.root.parent / "out",
+            relaxed=True,
+        )
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertIn("tests/test_leaf.py", decision["selected"])
+        self.assertIn("tests/test_listing.py", decision["selected"])
+
     def test_a_folder_joined_beside_a_glob_reads_the_files_in_it(self) -> None:
         self.repo.write(
             {

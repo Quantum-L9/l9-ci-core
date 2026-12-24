@@ -218,6 +218,14 @@ class SelectionTests(unittest.TestCase):
         self.pull_request("docs/note.md", "two\n")
         self.assertEqual(["tests/x/test_guard.py"], self.selected(tool.UNIT))
 
+    def test_a_module_that_lists_files_always_runs(self) -> None:
+        # It may judge a file it never names.
+        scan = "import unittest\nFILES = list(ROOT.rglob('*'))\n"
+        self.write("tests/x/test_other.py", scan)
+        self.commit("a tree scanner")
+        self.pull_request("docs/note.md", "two\n")
+        self.assertIn("tests/x/test_other.py", self.selected(tool.UNIT))
+
     def test_a_changed_test_is_selected(self) -> None:
         self.pull_request("tests/x/test_other.py", "import unittest  # changed\n")
         self.assertIn("tests/x/test_other.py", self.selected(tool.UNIT))

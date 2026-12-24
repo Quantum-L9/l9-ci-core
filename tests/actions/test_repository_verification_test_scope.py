@@ -14,6 +14,7 @@ A declared budget (CI-LAT-2, CTO answer A-CL-004): in a repository Core has
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -705,18 +706,35 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
                 self.assertNotIn("selection", record)
                 self.assertNotIn("full_suite", record)
 
-    def test_a_misfire_still_reruns_the_whole_suite(self) -> None:
+    def test_a_misfire_is_an_unclear_change_under_one_ceiling(self) -> None:
         self.failures = [
             runner.PhaseError(
                 "test-fast", ["make", "test-fast"], 2, ["3 deselected in 0.10s\n"]
             )
         ]
-        self.assertEqual(["make", "test"], self.final_run())
+        with unittest.mock.patch.object(
+            runner.time, "monotonic", side_effect=itertools.count(0, 50)
+        ):
+            self.assertEqual(["make", "test-fast"], self.final_run())
+        self.assertEqual("-x", self.calls[-1][1])
+        first, second = self._final_budgets()
+        self.assertEqual(120, first)
+        self.assertLess(second or 0, 120)
+        record = self.scope_record()
+        self.assertEqual("full", record["action"])
+        self.assertEqual("nightly", record["whole_suite"])
+        self.assertNotIn("selection", record)
 
     def stopped(self, **counts: int) -> None:
         """The phase is stopped at its budget; its pytest wrote ``counts``."""
 
-        line = {"role": "session", "failed": 0, "errored": 0, "collection_errors": 0}
+        line = {
+            "role": "session",
+            "exitstatus": 2,
+            "failed": 0,
+            "errored": 0,
+            "collection_errors": 0,
+        }
         self.failures = [
             runner.PhaseBudgetExceeded("test-fast", ["make", "test-fast"], 120, 121, [])
         ]
@@ -729,6 +747,8 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / runner.phase_report_file(phase)
             path.write_text(self.report_line, encoding="utf-8")
+            if getattr(self, "still_open", False):
+                path.with_name(f"{path.name}.7.open").write_text("", encoding="utf-8")
         super().fake_phase(phase, argv, workspace, budget)
 
     def test_the_tests_have_cores_ceiling_and_the_rest_is_nightly(self) -> None:
@@ -747,12 +767,39 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
         self.assertNotIn("selection", record)
 
     def test_a_stop_with_a_failure_or_no_evidence_fails(self) -> None:
-        for counts in ({"failed": 1}, {"errored": 1}, {"collection_errors": 1}, {}):
+        for counts in (
+            {"failed": 1},
+            {"errored": 1},
+            {"collection_errors": 1},
+            {"exitstatus": 3},  # pytest's own internal error, all counts zero
+            {},
+        ):
             with self.subTest(counts=counts):
                 self.stopped(**counts)
                 with self.assertRaises(runner.PhaseBudgetExceeded):
                     self.run_v2()
                 self.assertEqual("fail", self.scope_record()["phase_status"])
+
+    def test_a_session_killed_before_its_line_is_not_a_clean_stop(self) -> None:
+        # An earlier session's clean line must not speak for it.
+        self.stopped(failed=0)
+        self.still_open = True
+        with self.assertRaises(runner.PhaseBudgetExceeded):
+            self.run_v2()
+
+    def test_a_declared_budget_does_not_lift_the_ceiling(self) -> None:
+        self.decision = {"mode": "full", "reason": "doubt"}
+        self.run_v2(budget=30)
+        self.assertEqual([120], self._final_budgets())
+
+    def test_the_verdict_line_says_when_tests_were_left_to_the_nightly(self) -> None:
+        self.assertFalse(runner.stopped_for_nightly())
+        self.stopped(failed=0)
+        self.run_v2()
+        self.assertTrue(runner.stopped_for_nightly())
+        self.failures = []
+        self.run_v2()
+        self.assertFalse(runner.stopped_for_nightly())
 
     def test_only_a_nightly_whole_suite_has_the_ceiling(self) -> None:
         self.set_entry({"mode": "on", "test_phase": "pull_request"})

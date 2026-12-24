@@ -26,7 +26,8 @@ them.
 ``--select`` (CI-SELECTIVE-ACTIVATION-01, docs/pr-test-scope.md) prints
 ``modules=<paths>`` for ``GITHUB_OUTPUT``: on a pull request, the lane's modules that
 Core's one selector (``tools/pr_test_scope.py``) says the change can affect, plus
-:data:`ALWAYS` and Repo.mk's ``REPO_TEST_FAST_PATHS``. The change is ``HEAD^1..HEAD`` of
+:data:`ALWAYS`, every module that lists files (:data:`LISTS_FILES`) and Repo.mk's
+``REPO_TEST_FAST_PATHS``. The change is ``HEAD^1..HEAD`` of
 GitHub's merge commit. Every other event and every doubt print the whole lane, never
 an empty one, and so does a scope policy (``.l9/pr-test-scope.json``) that does not have
 Core ``on`` or has its kill switch set.
@@ -50,18 +51,16 @@ LANES = (REPO, UNIT)
 ASSIGNMENT = re.compile(r"([A-Z_]+) :=(.*)")
 MODULE = re.compile(r"tests/(?:[^\s\\]+/)?test_[^\s\\/]*\.py")
 
-#: Modules every pull request runs, whatever it changes. The first four scan the whole
-#: tracked tree, so no import or name leads the selector to them; the first is the one
-#: it missed in 53 real failing revisions. The rest hold the machinery that selects.
+#: Modules every pull request runs, whatever it changes: they hold what selects.
 ALWAYS = (
-    "tests/workflows/test_required_check_name.py",
-    "tests/architecture/test_control_plane_boundary.py",
-    "tests/architecture/test_forbidden_sdk_ownership.py",
-    "tests/repo_execution/test_boundary.py",
     "tests/workflows/test_self_ci_gating.py",
     "tests/tools/test_render_test_modules.py",
     "tests/repo_execution/test_core_self_hosting.py",
 )
+#: A module that lists a directory may judge a file it never names, so no import or name
+#: leads the selector to it. It runs on every pull request too. The rule reads the
+#: module's own text and cannot tell the tree from a temporary directory: it runs more.
+LISTS_FILES = re.compile(r"\.(?:rglob|iterdir|glob)\(|os\.walk\(|\bls-files\b")
 #: A change to what selects is not judged by its own selection.
 MACHINERY = frozenset(
     {
@@ -168,6 +167,16 @@ def fast_paths(root: Path) -> set[str]:
     return set(MODULE.findall(block.group(1)))
 
 
+def file_listers(root: Path, modules: list[str]) -> set[str]:
+    """The modules whose own text lists a directory (:data:`LISTS_FILES`)."""
+
+    return {
+        module
+        for module in modules
+        if LISTS_FILES.search((root / module).read_text(encoding="utf-8"))
+    }
+
+
 def _git(root: Path, *arguments: str) -> str:
     return subprocess.run(
         ["git", "-C", str(root), *arguments],
@@ -237,7 +246,7 @@ def select(root: Path, lane: str, event: str) -> tuple[list[str], str]:
     if not chosen <= known:
         # The selector and the manifest disagree on what Core's tests are.
         return modules, f"{min(chosen - known)} is in neither lane"
-    needed = chosen | set(ALWAYS) | fast_paths(root)
+    needed = chosen | set(ALWAYS) | fast_paths(root) | file_listers(root, modules)
     return [module for module in modules if module in needed] or modules, reason
 
 

@@ -695,6 +695,8 @@ BUDGET_EXCEEDED_EXIT = 124
 #: How long a pull request's tests stopped at Core's ceiling have to write their
 #: session report. A consumer's declared budget has no such grace.
 BUDGET_STOP_GRACE_SECONDS = 15
+#: pytest's exit statuses that report no failure: all passed, interrupted, no tests.
+STOPPED_CLEANLY = frozenset({0, 2, 5})
 
 
 class PhaseError(subprocess.CalledProcessError):
@@ -1231,7 +1233,7 @@ def reset_analyze_report() -> None:
                 entry.name in (PHASES_RECORD_FILE, SCOPE_RECORD_FILE)
                 or (
                     entry.name.startswith("pytest-sessions-")
-                    and entry.name.endswith(".jsonl")
+                    and entry.name.endswith((".jsonl", ".open"))
                 )
             ):
                 entry.unlink()
@@ -1468,24 +1470,45 @@ def stopped_without_failure(phase: str) -> bool:
     """Whether the stopped phase's own pytest sessions say no test had failed.
 
     Read from the report plugin's session lines, never from log text. No line, an
-    unreadable one, or any failure or error is ``False``: a stop proves nothing,
-    so only positive evidence may turn it into a deferral.
+    unreadable one, a session that never wrote its line, one that ended in anything
+    but success, an interrupt or no tests, or any failure or error is ``False``: a
+    stop proves nothing, so only positive evidence may turn it into a deferral.
     """
 
     directory = analyze_report_dir()
     if directory is None:
         return False
     try:
+        if any(directory.glob(f"{phase_report_file(phase)}.*.open")):
+            return False
         text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
         lines = [json.loads(line) for line in text.splitlines() if line.strip()]
         sessions = [line for line in lines if line["role"] == "session"]
         return bool(sessions) and all(
-            line[count] == 0
+            line["exitstatus"] in STOPPED_CLEANLY
+            and line["failed"] == line["errored"] == line["collection_errors"] == 0
             for line in sessions
-            for count in ("failed", "errored", "collection_errors")
         )
     except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
         return False
+
+
+def stopped_for_nightly() -> bool:
+    """Whether this run's scope record says its test phase was stopped and deferred."""
+
+    directory = analyze_report_dir()
+    if directory is None:
+        return False
+    try:
+        text = (directory / SCOPE_RECORD_FILE).read_text(encoding="utf-8")
+        record = json.loads(text)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    return (
+        isinstance(record, dict)
+        and record.get("phase_status") == "not_run"
+        and (record.get("action") == "nightly")
+    )
 
 
 def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> None:
@@ -1526,7 +1549,7 @@ def run_reported_test_phase(
 
     def run() -> None:
         try:
-            run_test_phase(
+            misfired = run_test_phase(
                 phase,
                 argv,
                 workspace,
@@ -1540,6 +1563,11 @@ def run_reported_test_phase(
             if not nightly_past_budget or not stopped_without_failure(phase):
                 raise
             _leave_to_nightly(record, error)
+            return
+        if misfired and nightly_past_budget:
+            # The selection was not what ran: an unclear change, not a scoped one.
+            record.pop("selection", None)
+            record.update({"action": "full", "whole_suite": "nightly"})
 
     try:
         with _coverage_environment(workspace):
@@ -2262,7 +2290,8 @@ def pull_request_test_budget(repository: str, event_name: str) -> int | None:
 
     Rule A, for a repository whose tests are back on its pull requests
     (:func:`defers_test_phase`) and whose whole suite is nightly: Core's own
-    ceiling. ``None`` everywhere else, an unreadable policy included.
+    ceiling, whatever the consumer declares. ``None`` everywhere else, an
+    unreadable policy included.
     """
 
     try:
@@ -2281,15 +2310,11 @@ def pull_request_test_budget(repository: str, event_name: str) -> int | None:
 def _defer_unclear(event: str, repository: str, record: dict[str, object]) -> bool:
     """Record that an unclear pull request leaves its whole suite to the nightly.
 
-    Rule A (founder decision 2026-12-23), for a repository with ``mode: on`` and
-    ``full_suite: nightly``; :func:`full_suite_argv` then keeps the bounded
-    phase. An unreadable policy defers nothing.
+    Rule A (founder decision 2026-12-23): :func:`full_suite_argv` then keeps the
+    bounded phase. An unreadable policy defers nothing.
     """
 
-    try:
-        if event != "pull_request" or not merge_group_scoped(repository):
-            return False
-    except ScopeUnavailable:
+    if pull_request_test_budget(repository, event) is None:
         return False
     record["whole_suite"] = "nightly"
     return True
@@ -2487,7 +2512,7 @@ def run_test_phase(
     budget_scoped_only: bool = False,
     full_argv: list[str] | None = None,
     grace: int = 0,
-) -> None:
+) -> bool:
     """The final test phase, scoped when ``scope`` says so.
 
     A scoped run that fails because of the scope (:func:`scope_misfired`) runs
@@ -2503,15 +2528,19 @@ def run_test_phase(
     event in a repository Core has ``on``, :func:`full_suite_argv` makes it the
     facade's whole suite, never the consumer's bounded catalog. It defaults to
     ``argv``.
+
+    With ``grace`` the ``budget`` covers both runs of a misfire together. Returns
+    whether the scoped run misfired.
     """
 
+    started = time.monotonic()
     full_budget = None if budget_scoped_only else budget
     stop = {"grace": grace} if grace else {}
     full = argv if full_argv is None else full_argv
     action, addopts = scope
     if action == "none":
         print(f"phase {phase} skipped: scope: no affected tests", flush=True)
-        return
+        return False
     if action != "scoped":
         if full != argv:
             print(
@@ -2519,7 +2548,7 @@ def run_test_phase(
                 flush=True,
             )
         _run_full_phase(phase, full, argv, workspace, full_budget, **stop)
-        return
+        return False
     try:
         with _phase_environment(TEST_SCOPE_ENV, addopts):
             run_phase(phase, argv, workspace, budget=budget, **stop)
@@ -2530,7 +2559,11 @@ def run_test_phase(
             f"pr-test-scope: the scoped {phase} failed because of the scope; "
             "running the full test phase"
         )
+        if grace and full_budget is not None:
+            full_budget = max(1, full_budget - int(time.monotonic() - started))
         _run_full_phase(phase, full, argv, workspace, full_budget, **stop)
+        return True
+    return False
 
 
 def _run_full_phase(
@@ -2564,19 +2597,14 @@ def full_suite_argv(facade: str, phase: str, record: dict[str, object]) -> list[
     facade's ``test``: the whole suite, never the catalog alone. Every other
     case runs the phase itself, exactly as before.
 
-    One exception (founder decision 2026-12-23, rule A): a pull request whose
-    scope is unclear leaves its whole suite to the nightly in a repository with
-    ``full_suite: nightly``. The bounded catalog still runs there, and the
-    record's ``whole_suite: nightly`` says the rest did not. A scoped run that
-    misfires is not unclear: its tests are known, so it reruns the whole suite.
+    One exception (founder decision 2026-12-23, rule A): a repository whose pull
+    requests test under Core's ceiling (:func:`pull_request_test_budget`) runs its
+    bounded catalog, and the record's ``whole_suite: nightly`` says the rest did not.
     """
 
     event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
-    if (
-        event == "pull_request"
-        and record.get("whole_suite") == "nightly"
-        and record.get("action") == "full"
-    ):
+    repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
+    if pull_request_test_budget(repository, event) is not None:
         return ["make", phase]
     if (
         facade == "make-v2"
@@ -2659,9 +2687,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                 scope = plan_test_scope(
                     workspace, repository, os.environ, record, delta_base, proven_base
                 )
-                nightly_after = None
-                if phase_budget is None and budget is None:
-                    nightly_after = pull_request_test_budget(repository, event_name)
+                nightly_after = pull_request_test_budget(repository, event_name)
                 full_argv = full_suite_argv(facade, phase, record)
                 if full_argv != argv:
                     record["full_suite"] = " ".join(full_argv)
@@ -2673,7 +2699,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                     nightly_after or phase_budget,
                     scope,
                     record,
-                    budget_scoped_only=scoped_only,
+                    budget_scoped_only=scoped_only and nightly_after is None,
                     full_argv=full_argv,
                     nightly_past_budget=nightly_after is not None,
                 )
@@ -3135,6 +3161,8 @@ def main() -> int:
             ran = " + ".join(
                 v2_run_phases(facade, event, nightly=defers_test_phase(identity, event))
             )
+            if stopped_for_nightly():
+                ran += ", stopped; the rest is left to the nightly"
         elif mode == REQUIRED_MODE:
             raise ContractError(
                 "a V1 contract is not admitted in required mode; declare the "
