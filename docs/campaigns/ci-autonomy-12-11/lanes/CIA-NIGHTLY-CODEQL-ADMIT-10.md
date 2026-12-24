@@ -46,3 +46,14 @@ through Core's existing nightly CodeQL population.
   `test_the_operator_admitted_codeql_population`) and
   `tests/tools/test_nightly_sink.py` (`PlanTests`).
 - **Rollback:** remove the ten entries.
+
+## Amendment, 2026-12-24: Quantum-Website-Cursor retired
+
+The operator retired Quantum-Website-Cursor ("yes, take it off the list and
+archive it"). Its entry is removed from `.l9/promotion-canary.json`, so the
+nightly sink and the nightly full suite plan 28 legs. The canary's 6 legs are
+unchanged.
+
+`contract-policy.json` and `required-repositories.receipt.json` still name it.
+Both are projected from the `Quantum-L9/.github` repository registry, so they
+change when its lifecycle there does, not by hand.

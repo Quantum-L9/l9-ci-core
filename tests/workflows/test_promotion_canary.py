@@ -37,8 +37,9 @@ import canary_reuse  # noqa: E402
 # CIA-NIGHTLY-CODEQL-ADMIT-10 (operator ruling 2026-12-12): the ten repositories
 # admitted to the nightly CodeQL population, in declaration order, with the
 # language the ruling names for each and whether the repository is private.
+# Nine remain: Quantum-Website-Cursor left on 2026-12-24, when the operator
+# retired that repository.
 CODEQL_ADMITTED: dict[str, tuple[str, bool]] = {
-    "Quantum-L9/Quantum-Website-Cursor": ("typescript", True),
     "Quantum-L9/SEO-Bot": ("typescript", False),
     "Quantum-L9/Website-Bot": ("typescript", False),
     "Quantum-L9/l9-cognitive-runtime": ("python", True),
@@ -761,7 +762,7 @@ class DeclarationTests(unittest.TestCase):
         # canary; since 2026-12-11 it is also scanned nightly (CodeQL).
         self.assertEqual([], [e["repository"] for e in entries if not e["nightly"]])
         self.assertEqual(6, len(pc.canary_entries(entries)))
-        self.assertEqual(29, len([e for e in entries if e["nightly"]]))
+        self.assertEqual(28, len([e for e in entries if e["nightly"]]))
 
     def test_the_operator_admitted_codeql_population(self) -> None:
         # CIA-NIGHTLY-CODEQL-ADMIT-10 (master M-ASN-CI-240), operator ruling
@@ -769,11 +770,13 @@ class DeclarationTests(unittest.TestCase):
         # default setup went off, exactly these ten join the nightly sink.
         # Their CodeQL languages are detected from tracked files by
         # org-ci.yml's codeql_scope step; the ruling names the language each
-        # must be analysed in.
+        # must be analysed in. Quantum-Website-Cursor was retired on 2026-12-24
+        # and is no longer declared.
         entries = {e["repository"]: e for e in pc.load_declaration(ROOT)}
-        self.assertEqual(10, len(CODEQL_ADMITTED))
+        self.assertNotIn("Quantum-L9/Quantum-Website-Cursor", entries)
+        self.assertEqual(9, len(CODEQL_ADMITTED))
         self.assertEqual(
-            {"typescript": 3, "python": 7},
+            {"typescript": 2, "python": 7},
             {
                 language: sum(
                     1 for lang, _ in CODEQL_ADMITTED.values() if lang == language
