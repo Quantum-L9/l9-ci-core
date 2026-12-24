@@ -146,6 +146,7 @@ UNIT_TEST_MODULES := \
 	tests/bindings/test_settle_wait.py \
 	tests/bindings/test_standard_release.py \
 	tests/bindings/test_units.py \
+	tests/bindings/test_vendored.py \
 	tests/bindings/test_workflow_env.py \
 	tests/bindings/test_workflow_ref.py \
 	tests/bindings/test_workflow_ref_mesh.py \

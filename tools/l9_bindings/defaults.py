@@ -45,6 +45,7 @@ _TOP_KEYS = {
     "libraries",
     "contracts",
     "workflow_refs",
+    "vendored",
     "delivery",
     "exceptions",
 }
@@ -58,6 +59,11 @@ _CORE_REF_KEYS = {"channel", "id_prefix"}
 _LIBRARY_KEYS = {"id", "producer", "channel", "package", "lock", "refresh"}
 _CONTRACT_REQUIRED = {"id", "producer", "channel", "file", "fields", "proof"}
 _CONTRACT_KEYS = _CONTRACT_REQUIRED | {"artifact"}
+_VENDORED_KEYS = {"id", "consumer", "producer", "branch", "paths", "lock", "refresh"}
+_VENDORED_ID = re.compile(r"^[a-z][a-z0-9-]*$")
+_VENDORED_PATH = re.compile(
+    r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"
+)
 
 
 class DefaultsInvalid(model.BindingsInvalid):
@@ -82,6 +88,8 @@ class DefaultsPolicy:
     #: Contract defaults, kept as raw binding mappings: each is validated by the
     #: same closed model as a declared contract binding (``_check``).
     contracts: tuple[dict[str, Any], ...] = ()
+    #: Vendored edges by consumer: each names the one repository it applies to.
+    vendored: tuple[tuple[str, Binding], ...] = ()
 
 
 def load_policy(path: pathlib.Path = POLICY) -> DefaultsPolicy:
@@ -112,7 +120,9 @@ def load_policy(path: pathlib.Path = POLICY) -> DefaultsPolicy:
             raise DefaultsInvalid(f"{where}: every value must be a non-empty string")
         libraries.append(Library(**{key: raw[key] for key in _LIBRARY_KEYS}))
     contracts = _contracts(document.get("contracts", []), path)
+    vendored = _vendored(document.get("vendored", []), path)
     ids = [library.id for library in libraries] + [c["id"] for c in contracts]
+    ids += [binding.id for _, binding in vendored]
     if len(set(ids)) != len(ids):
         raise DefaultsInvalid(f"{path}: a default id is listed twice")
     policy = DefaultsPolicy(
@@ -120,6 +130,7 @@ def load_policy(path: pathlib.Path = POLICY) -> DefaultsPolicy:
         core_ref_prefix=str(core["id_prefix"]),
         libraries=tuple(libraries),
         contracts=contracts,
+        vendored=vendored,
     )
     # Every derived binding must pass the same closed model a declared one does.
     _check(policy, path)
@@ -239,6 +250,64 @@ def _contracts(raw: object, path: pathlib.Path) -> tuple[dict[str, Any], ...]:
             )
         contracts.append(dict(entry))
     return tuple(contracts)
+
+
+def _vendored(raw: object, path: pathlib.Path) -> tuple[tuple[str, Binding], ...]:
+    """Vendored edges: files ``consumer`` commits as a copy of ``producer``'s.
+
+    Only this policy declares the class (``vendored.py``), so the entry is the
+    admission. It always reaches its consumer as a pull request and merges when
+    its CI is green: it changes source code.
+    """
+    if not isinstance(raw, list):
+        raise DefaultsInvalid(f"{path}.vendored must be a list")
+    found: list[tuple[str, Binding]] = []
+    for position, entry in enumerate(raw):
+        where = f"{path}.vendored[{position}]"
+        if not isinstance(entry, dict) or set(entry) != _VENDORED_KEYS:
+            raise DefaultsInvalid(f"{where} must name exactly {sorted(_VENDORED_KEYS)}")
+        texts = {key: value for key, value in entry.items() if key != "paths"}
+        if not all(isinstance(value, str) and value for value in texts.values()):
+            raise DefaultsInvalid(f"{where}: every value must be a non-empty string")
+        paths = entry["paths"]
+        if (
+            not isinstance(paths, list)
+            or not paths
+            or not all(isinstance(p, str) and _VENDORED_PATH.match(p) for p in paths)
+        ):
+            raise DefaultsInvalid(f"{where}.paths must list repository-relative paths")
+        if any(
+            a == b or b.startswith(f"{a}/")
+            for i, a in enumerate(paths)
+            for j, b in enumerate(paths)
+            if i != j
+        ):
+            raise DefaultsInvalid(f"{where}.paths names a path twice")
+        if not _VENDORED_ID.match(entry["id"]):
+            raise DefaultsInvalid(f"{where}.id must match {_VENDORED_ID.pattern}")
+        for key in ("consumer", "producer"):
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", entry[key]):
+                raise DefaultsInvalid(f"{where}.{key} must be owner/name")
+        if entry["consumer"].lower() == entry["producer"].lower():
+            raise DefaultsInvalid(f"{where}: a repository cannot copy from itself")
+        binding = Binding(
+            id=entry["id"],
+            producer=entry["producer"],
+            channel=entry["branch"],
+            klass=model.VENDORED,
+            policy=model.Policy(auto_pr=True, auto_merge=True, requires_proof=False),
+            description=(
+                f"Organization default: a copy of {entry['producer']} source."
+            ),
+            lock=entry["lock"],
+            refresh=entry["refresh"],
+            version_source=model.VersionSource(
+                kind=model.PRODUCER_HEAD, branch=entry["branch"]
+            ),
+            paths=tuple(paths),
+        )
+        found.append((entry["consumer"], binding))
+    return tuple(found)
 
 
 def _contract_raw(contract: dict[str, Any]) -> dict[str, Any]:
@@ -412,12 +481,18 @@ def derive(
             continue
         if (workspace / str(contract["file"])).is_file():
             raw.append(_contract_raw(contract))
+    copies = tuple(
+        binding for name, binding in policy.vendored if name.lower() == consumer.lower()
+    )
     if not raw:
-        return ()
-    return model.parse(
-        {"schema": model.SCHEMA, "consumer": consumer, "bindings": raw},
-        f"{consumer} (organization defaults)",
-    ).bindings
+        return copies
+    return (
+        *model.parse(
+            {"schema": model.SCHEMA, "consumer": consumer, "bindings": raw},
+            f"{consumer} (organization defaults)",
+        ).bindings,
+        *copies,
+    )
 
 
 def _edge(binding: Binding) -> tuple[str, str, str]:
@@ -436,6 +511,8 @@ def _edge(binding: Binding) -> tuple[str, str, str]:
             binding.producer,
             ",".join(sorted(target.label for target in binding.env)),
         )
+    if binding.klass == model.VENDORED:
+        return (model.VENDORED, binding.producer, ",".join(binding.paths))
     if binding.package:
         return ("package", binding.producer, binding.package)
     return (binding.klass, binding.producer, str(binding.file))

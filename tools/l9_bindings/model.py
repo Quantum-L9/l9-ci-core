@@ -38,6 +38,10 @@ WORKFLOW_ENV = "workflow-env"
 # A reusable-workflow ``uses:`` pin on a non-Core producer, moved with the
 # same-revision input its job passes (tools/l9_bindings/workflow_ref.py).
 WORKFLOW_REF = "workflow-ref"
+# Source files a consumer commits as a copy of a producer's
+# (tools/l9_bindings/vendored.py). Core's policy alone declares it, so it is not
+# in CLASSES: a consumer file that names it is refused like any unknown class.
+VENDORED = "vendored"
 CLASSES = (
     "library",
     "deployed",
@@ -305,6 +309,8 @@ class Binding:
     call: Call | None = None
     #: contract only: release evidence derived beside the pin (``evidence.py``).
     evidence: tuple[Evidence, ...] = ()
+    #: vendored only: the paths the consumer copies from the producer, together.
+    paths: tuple[str, ...] = ()
 
     @property
     def producer_url(self) -> str:
