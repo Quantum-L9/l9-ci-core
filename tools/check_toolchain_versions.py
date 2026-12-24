@@ -112,6 +112,9 @@ def _shadowing_module(name: str, gate_cwd: pathlib.Path) -> str | None:
         return None  # absence is reported by the version comparison
 
     original = list(sys.path)
+    # `-m` runs in a new process. A module this process already imported would
+    # be returned from sys.modules without any search, and hide the shadow.
+    cached = sys.modules.pop(name, None)
     try:
         sys.path.insert(0, str(gate_cwd))
         importlib.invalidate_caches()
@@ -132,6 +135,8 @@ def _shadowing_module(name: str, gate_cwd: pathlib.Path) -> str | None:
             return None
         return str(resolved)
     finally:
+        if cached is not None:
+            sys.modules[name] = cached
         sys.path[:] = original
         importlib.invalidate_caches()
 
