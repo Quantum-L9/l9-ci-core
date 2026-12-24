@@ -1,7 +1,7 @@
 schema: l9.repo-spec/v1
 metadata:
   repository: Quantum-L9/l9-ci-core
-  version: 2.0.0
+  version: 3.0.0
   status: authoritative
 purpose: >
   Thin control plane that provisions and invokes l9-ci-sdk through its public
