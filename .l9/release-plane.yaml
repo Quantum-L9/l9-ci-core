@@ -211,6 +211,40 @@ core_release:
         workflow: .github/workflows/pr-pipeline.yml
         permitted_surfaces:
           - .github/actions/install-consumer-ci
+      # The code-scanning fixes of 2026-12-24 (Cognitive.Engine.Graphs #881,
+      # Enrichment.Inference.Engine #639; docs/campaigns/
+      # ceg-eie-code-fixes-12-24-26/SPEC.md) pin Core by full SHA (e065ed58) in
+      # seven more workflows. Each may pin exactly the one surface it uses at its
+      # merged main (23fa4d2c, 30901c6a). Unlisted, these pins would never move
+      # and the binding census would report them as unexplained.
+      - repository: Quantum-L9/Cognitive.Engine.Graphs
+        workflow: .github/workflows/accept-eie-ceg.yml
+        permitted_surfaces:
+          - .github/actions/trusted-checkout
+      - repository: Quantum-L9/Cognitive.Engine.Graphs
+        workflow: .github/workflows/accept-gate-seam.yml
+        permitted_surfaces:
+          - .github/actions/trusted-checkout
+      - repository: Quantum-L9/Cognitive.Engine.Graphs
+        workflow: .github/workflows/ci-quality.yml
+        permitted_surfaces:
+          - .github/actions/install-consumer-ci
+      - repository: Quantum-L9/Cognitive.Engine.Graphs
+        workflow: .github/workflows/nightly.yml
+        permitted_surfaces:
+          - .github/actions/install-consumer-ci
+      - repository: Quantum-L9/Enrichment.Inference.Engine
+        workflow: .github/workflows/accept-eie-ceg.yml
+        permitted_surfaces:
+          - .github/actions/trusted-checkout
+      - repository: Quantum-L9/Enrichment.Inference.Engine
+        workflow: .github/workflows/accept-gate-seam.yml
+        permitted_surfaces:
+          - .github/actions/trusted-checkout
+      - repository: Quantum-L9/Enrichment.Inference.Engine
+        workflow: .github/workflows/l9-contract-control.yml
+        permitted_surfaces:
+          - .github/actions/trusted-checkout
     safeguards:
       # AGENTS.md section 86: the canary-qualified core-self advance replaces the
       # human pin-file review before the tag moves.
