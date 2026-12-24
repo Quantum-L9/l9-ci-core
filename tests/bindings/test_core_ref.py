@@ -854,6 +854,7 @@ ADMITTED_BY_CG_RELEASE_C2 = {
 #: ADR-0062, with a `core` core-ref binding of its own.
 ADMITTED_COMMAND_CENTER = {
     ("Quantum-L9/l9-command-center", WORKFLOW): (ANALYZE, CONTAINER),
+    ("Quantum-L9/l9-feedback-gateway", WORKFLOW): (ANALYZE, CONTAINER),
 }
 #: CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
 #: 2026-12-21: the three analysis callers, and consumer-facing action pins
