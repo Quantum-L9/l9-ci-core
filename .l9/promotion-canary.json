@@ -110,12 +110,6 @@
       "canary": false
     },
     {
-      "repository": "Quantum-L9/Quantum-Website-Cursor",
-      "branch": "main",
-      "private": true,
-      "canary": false
-    },
-    {
       "repository": "Quantum-L9/SEO-Bot",
       "branch": "main",
       "private": false,
