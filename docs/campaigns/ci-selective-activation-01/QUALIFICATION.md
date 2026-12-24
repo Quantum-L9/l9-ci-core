@@ -31,6 +31,12 @@ tested, against that commit's own base:
 | l9-ci-core, since 12-10 | 53 | 24 | 25 | 4, all `test_required_check_name.py`, now always run |
 | l9-ci-sdk, since 11-10 | 22 | 11 | 8 | 3, one test that already failed on the base |
 | l9-semantic-compiler-engine, since 11-13 | 34 | 13 | 21 | 0 |
+| Cursor-Governance, 12-14 to 12-23 | 47 | 14 | 21 | 12, none shown to be the change's |
+
+The 12 in Cursor-Governance: five fail only in files its CI does not collect
+(`environment/program-execution`). In the other seven the same tests also failed on unrelated
+branches at the time, or timed out. That they are broken bases or flakes is inferred from this,
+not proven for each.
 
 **Selector defects fixed first.** The compiler had two misses in the replay (the first two below).
 An independent review reproduced the others by changing Core's own files:
