@@ -78,18 +78,11 @@ class NightlyRemediationItemsTests(unittest.TestCase):
         self.assertIn("--route-legs", publish["run"])
         self.assertIn("--receipts", publish["run"])
 
-    def test_a_caller_writes_only_its_own_issues_and_pins_core(self) -> None:
-        job = self.jobs["caller"]
-        self.assertEqual(
-            {"contents": "read", "actions": "read", "issues": "write"},
-            job["permissions"],
-        )
-        self.assertEqual("inputs.core-ref != ''", job["if"])
-        publish = job["steps"][-1]
-        self.assertNotIn("--route-legs", publish["run"])
-        self.assertNotIn("secrets.", str(job))
-        call = self.on["workflow_call"]["inputs"]
-        self.assertTrue(call["run-id"]["required"] and call["core-ref"]["required"])
+    def test_it_is_core_only(self) -> None:
+        # No workflow_call: a consumer runs the tool from a pinned Core commit
+        # with its own token, and can never borrow Core's App key.
+        self.assertEqual({"workflow_run", "workflow_dispatch"}, set(self.on))
+        self.assertEqual(["core"], list(self.jobs))
 
     def test_no_untrusted_value_is_interpolated_into_a_script(self) -> None:
         for job in self.jobs.values():

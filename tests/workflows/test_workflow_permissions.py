@@ -30,10 +30,6 @@ class WorkflowPermissionTests(unittest.TestCase):
         "publish-analysis.yml": ["checks"],
         "publish-sarif.yml": ["security-events"],
         "self-analysis.yml": ["checks"],
-        # The reusable `caller` job only: a repository that publishes its own
-        # failed runs as issues with its own token. Core's own job mints an
-        # App token and asks for no write permission.
-        "nightly-remediation-items.yml": ["issues"],
     }
 
     def test_only_authorized_workflows_request_write(self) -> None:

@@ -59,10 +59,12 @@ repository as its own head. Anything else is skipped with a notice.
 
 ## Other repositories
 
-`nightly-remediation-items.yml` is also callable. A repository adds a
-`workflow_run` listener over its own workflows and calls it with the run id and
-the Core revision it pins. The called job uses the caller's own token, so
-issues open only in the calling repository.
+A repository publishes its own failed runs with the same tool. It adds a
+`workflow_run` listener over its own workflows, fetches Core at a commit it
+pins in a workflow `env:` key, and runs `tools/remediation_items.py run` with
+its own token (`issues: write`, `actions: read`). Issues then open only in
+that repository. A `workflow-env` binding on Core lets the binding engine move
+the pin. l9-deploy is the first consumer (`failure-items.yml`).
 
 ## Replay
 

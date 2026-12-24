@@ -3544,8 +3544,8 @@ failure. Record: `docs/remediation-items.md`.
 - **Security findings:** the sink's report step opens one issue per scanner and
   rule over the counted findings. Advisory and waived findings make none. The
   rolling issue of §47 is unchanged.
-- **One publisher.** Another repository calls the same workflow for its own
-  runs. Do not add a second issue publisher, here or in a consumer.
+- **One publisher.** Another repository runs the same tool from a pinned Core
+  commit for its own runs. Do not add a second issue publisher, here or in a consumer.
 - **`nightly-full-suite.yml` stays read-only.** The listener holds the App
   token, with `issues: write` and nothing else.
 - **No test may reach GitHub.** `tests/tools/test_remediation_items.py` uses an

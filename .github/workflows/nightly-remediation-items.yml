@@ -19,9 +19,9 @@
 # of the repository itself). The names are coupled to each workflow's `name:`;
 # tests/workflows/test_nightly_remediation_items.py fails when one disagrees.
 #
-# `workflow_call` lets another repository publish its own failed runs with the
-# same tool and its own token: the caller passes the run and the Core revision
-# it pins. Issues then open only in the calling repository.
+# Another repository publishes its own failed runs with the same tool: it
+# listens to its own workflows and runs tools/remediation_items.py from a
+# pinned Core commit with its own token (docs/remediation-items.md).
 name: Nightly remediation items
 on:
   workflow_run:
@@ -46,16 +46,6 @@ on:
         required: false
         default: "1"
         type: string
-  workflow_call:
-    inputs:
-      run-id:
-        description: The caller's completed run
-        required: true
-        type: string
-      core-ref:
-        description: The full Core commit SHA the caller pins this workflow at
-        required: true
-        type: string
 permissions:
   contents: read
 concurrency:
@@ -64,7 +54,7 @@ concurrency:
 jobs:
   core:
     name: Publish remediation items
-    if: github.repository == 'Quantum-L9/l9-ci-core' && inputs.core-ref == ''
+    if: github.repository == 'Quantum-L9/l9-ci-core'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -149,39 +139,3 @@ jobs:
             --creator "${CREATOR}" \
             --receipts "${RUNNER_TEMP}/remediation-receipts" \
             --route-legs
-
-  caller:
-    name: Publish remediation items (caller)
-    if: inputs.core-ref != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-      issues: write
-    steps:
-      - name: Check out Core at the pinned revision
-        env:
-          CORE_REF: ${{ inputs.core-ref }}
-        run: |
-          set -euo pipefail
-          case "${CORE_REF}" in
-            *[!0-9a-f]* | "") echo "::error::core-ref must be a full commit SHA" >&2; exit 1 ;;
-            *) ;;
-          esac
-          [ "${#CORE_REF}" -eq 40 ] || { echo "::error::core-ref must be a full commit SHA" >&2; exit 1; }
-          core="${RUNNER_TEMP}/l9-ci-core"
-          git init -q "${core}"
-          git -C "${core}" remote add origin https://github.com/Quantum-L9/l9-ci-core.git
-          git -C "${core}" -c protocol.version=2 fetch -q --depth=1 origin "${CORE_REF}"
-          git -C "${core}" checkout -q --detach FETCH_HEAD
-      - name: Publish
-        env:
-          L9_REMEDIATION_ITEMS_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run-id }}
-        run: |
-          set -euo pipefail
-          python3 -I "${RUNNER_TEMP}/l9-ci-core/tools/remediation_items.py" run \
-            --repository "${GITHUB_REPOSITORY}" \
-            --run-id "${RUN_ID}" \
-            --creator "github-actions[bot]"
