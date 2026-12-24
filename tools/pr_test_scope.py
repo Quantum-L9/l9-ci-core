@@ -35,7 +35,8 @@ directories does, or when one of its string literals names a changed file
 (its repository path, or its basename as a path component). A changed file that
 is not Python also selects every test that imports, or names, a Python file
 whose string literals may read it (:func:`_data_readers`): product code can
-load a data file that only one test names. Imports are read statically with ``ast``; an
+load a data file that only one test names. A test that names a script by its path
+is selected when that script transitively imports a changed module. Imports are read statically with ``ast``; an
 import that resolves to no module of the repository is matched by its dotted
 suffix (``l9_repo.contract`` reaches ``tools/l9_repo/contract.py``), and a file
 ``ast`` cannot parse is assumed to import every changed module. Each of these
@@ -1771,7 +1772,8 @@ def _select(
         if path in followed:
             continue
         if path in listed:
-            selected |= set(listed[path]) & test_set
+            # The tests it lists, and the tests that read the list itself.
+            selected |= (set(listed[path]) & test_set) | referencing(path)
             continue
         if path.endswith(".py"):
             selected |= referencing(path)
@@ -1794,6 +1796,11 @@ def _select(
     }
     selected |= _reached_tests(graph, readers, tests, conftests)
     selected |= _tests_naming(graph, readers, tests)
+    # A script that imports a changed module is run by the tests that load it by
+    # its path, which import nothing of it.
+    selected |= _tests_naming(
+        graph, graph.affected(changed_python) - test_set - changed_python, tests
+    )
 
     # A path the change adds in a test directory is judged by its readers
     # below, so it is not also an unnamed file.

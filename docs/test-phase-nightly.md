@@ -65,3 +65,13 @@ names the breaking repository. Running a test phase on demand remains
 repository.
 
 Tests: `tests/actions/test_repository_verification_test_phase_nightly.py`.
+
+## Amendment 2026-12-24: four repositories test on their pull requests
+
+Founder direction (CI-SELECTIVE-ACTIVATION-01). An entry of the policy may carry
+`test_phase: pull_request`: that repository's own pull requests run the tests their change can
+affect (`docs/pr-test-scope.md`, amendment 2026-12-24). Cursor-Governance, l9-ci-sdk and
+l9-semantic-compiler-engine set it, and Core scopes its own test jobs in `self-ci.yml`. "None can
+opt out" above still holds for a consumer: the entry is Core's. A push, a merge group and every
+other repository keep the rule. The judge judges the phase when its own reading or the pinned
+action's brings it back. Reader: `run.py` `defers_test_phase`.

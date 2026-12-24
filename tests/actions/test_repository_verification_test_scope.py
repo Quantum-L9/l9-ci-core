@@ -628,6 +628,198 @@ class NightlyWholeSuiteTests(ScopeWiringCase):
         self.assertNotIn("whole_suite", self.scope_record())
 
 
+class PullRequestTestPhaseTests(ScopeWiringCase):
+    """CI-SELECTIVE-ACTIVATION-01: under ``test_phase: nightly`` an entry with
+    ``mode: on`` and ``test_phase: pull_request`` runs its scoped tests on its
+    own pull requests, and nothing else about the nightly rule changes."""
+
+    ON = {
+        "mode": "on",
+        "relaxed": "on",
+        "full_suite": "nightly",
+        "test_phase": "pull_request",
+    }
+
+    def set_entry(self, entry: object, *, kill: bool = False) -> None:
+        self.policy.write_text(
+            json.dumps(
+                {
+                    "schema": "l9.pr-test-scope/v1",
+                    "kill_switch": kill,
+                    "default_mode": "on",
+                    "test_phase": "nightly",
+                    "repositories": {REPOSITORY: entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def setUp(self) -> None:
+        self.graces: list[tuple[str, int]] = []
+        super().setUp()
+        self.set_entry(self.ON)
+
+    def scope_record(self) -> dict[str, object]:
+        path = self.temp / runner.ANALYZE_REPORT_DIR / runner.SCOPE_RECORD_FILE
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def final_run(self) -> list[str]:
+        self.argvs.clear()
+        self.run_v2()
+        return self.argvs[-1]
+
+    def test_a_pull_request_runs_its_scoped_selection(self) -> None:
+        self.assertEqual(["make", "test-fast"], self.final_run())
+        self.assertIn(f"@{self.argsfile}", str(self.calls[-1][1]))
+        record = self.scope_record()
+        self.assertEqual("scoped", record["action"])
+        self.assertEqual("authoritative", record["selection"])
+
+    def test_no_affected_test_runs_no_test_phase(self) -> None:
+        self.decision = dict(self.scoped(), mode="none", selected=[], argsfile="")
+        self.assertEqual(["make", "check"], self.final_run())
+        self.assertEqual("none", self.scope_record()["action"])
+
+    def test_a_failing_affected_test_fails_the_phase(self) -> None:
+        self.failures = [
+            runner.PhaseError("test-fast", ["make", "test-fast"], 2, ["1 failed\n"])
+        ]
+        with self.assertRaises(runner.PhaseError):
+            self.run_v2()
+        self.assertEqual(["make", "test-fast"], self.argvs[-1])
+
+    def test_an_unclear_change_runs_the_bounded_catalog_unscoped(self) -> None:
+        # Rule A: the whole suite is the nightly's; the record says so, and
+        # claims no authoritative selection.
+        for decision in (
+            {"mode": "full", "reason": "a change to uv.lock can change every test"},
+            OSError("no python"),
+        ):
+            with self.subTest(decision=decision):
+                self.decision = decision  # type: ignore[assignment]
+                self.assertEqual(["make", "test-fast"], self.final_run())
+                self.assertEqual("-x", self.calls[-1][1])
+                record = self.scope_record()
+                self.assertEqual("full", record["action"])
+                self.assertEqual("nightly", record["whole_suite"])
+                self.assertNotIn("selection", record)
+                self.assertNotIn("full_suite", record)
+
+    def test_a_misfire_still_reruns_the_whole_suite(self) -> None:
+        self.failures = [
+            runner.PhaseError(
+                "test-fast", ["make", "test-fast"], 2, ["3 deselected in 0.10s\n"]
+            )
+        ]
+        self.assertEqual(["make", "test"], self.final_run())
+
+    def stopped(self, **counts: int) -> None:
+        """The phase is stopped at its budget; its pytest wrote ``counts``."""
+
+        line = {"role": "session", "failed": 0, "errored": 0, "collection_errors": 0}
+        self.failures = [
+            runner.PhaseBudgetExceeded("test-fast", ["make", "test-fast"], 120, 121, [])
+        ]
+        self.report_line = json.dumps({**line, **counts}) + "\n" if counts else ""
+
+    def fake_phase(self, phase, argv, workspace, budget=None, grace=0) -> None:
+        self.graces.append((phase, grace))
+        directory = runner.analyze_report_dir()
+        if phase == "test-fast" and getattr(self, "report_line", ""):
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / runner.phase_report_file(phase)
+            path.write_text(self.report_line, encoding="utf-8")
+        super().fake_phase(phase, argv, workspace, budget)
+
+    def test_the_tests_have_cores_ceiling_and_the_rest_is_nightly(self) -> None:
+        self.stopped(failed=0)
+        self.assertEqual(["make", "test-fast"], self.final_run())
+        self.assertEqual([120], self._final_budgets())
+        # Only this stop waits for the session report.
+        self.assertEqual(
+            {("test-fast", runner.BUDGET_STOP_GRACE_SECONDS)},
+            {item for item in self.graces if item[1]},
+        )
+        record = self.scope_record()
+        self.assertEqual("nightly", record["action"])
+        self.assertEqual("nightly", record["whole_suite"])
+        self.assertEqual("not_run", record["phase_status"])
+        self.assertNotIn("selection", record)
+
+    def test_a_stop_with_a_failure_or_no_evidence_fails(self) -> None:
+        for counts in ({"failed": 1}, {"errored": 1}, {"collection_errors": 1}, {}):
+            with self.subTest(counts=counts):
+                self.stopped(**counts)
+                with self.assertRaises(runner.PhaseBudgetExceeded):
+                    self.run_v2()
+                self.assertEqual("fail", self.scope_record()["phase_status"])
+
+    def test_only_a_nightly_whole_suite_has_the_ceiling(self) -> None:
+        self.set_entry({"mode": "on", "test_phase": "pull_request"})
+        self.assertEqual(["make", "test-fast"], self.final_run())
+        self.assertEqual([None], self._final_budgets())
+
+    def test_every_other_event_keeps_the_nightly_rule(self) -> None:
+        for event in ("push", "merge_group", "pull_request_target"):
+            with self.subTest(event=event):
+                os.environ["GITHUB_EVENT_NAME"] = event
+                self.assertEqual(["make", "check"], self.final_run())
+                self.assertEqual("nightly", self.scope_record()["action"])
+
+    def test_the_nightly_still_runs_the_whole_suite(self) -> None:
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        self.assertEqual(["make", "test"], self.final_run())
+
+    def test_only_an_on_entry_with_the_field_is_excepted(self) -> None:
+        for entry, kill in (
+            ({"mode": "on", "full_suite": "nightly"}, False),
+            ({"mode": "shadow", "test_phase": "pull_request"}, False),
+            ({"mode": "off", "test_phase": "pull_request"}, False),
+            (self.ON, True),
+        ):
+            with self.subTest(entry=entry, kill=kill):
+                self.set_entry(entry, kill=kill)
+                self.assertEqual(["make", "check"], self.final_run())
+        self.set_entry(self.ON)
+        self.assertTrue(runner.defers_test_phase("Quantum-L9/Other", "pull_request"))
+        self.assertTrue(runner.defers_test_phase("", "pull_request"))
+
+    def test_a_malformed_field_never_removes_testing(self) -> None:
+        for value in ("nightly", "weekly", ["pull_request"], None):
+            with self.subTest(value=value):
+                self.set_entry({"mode": "on", "test_phase": value})
+                self.assertFalse(runner.defers_test_phase(REPOSITORY, "pull_request"))
+                self.assertIsNone(guard.scope_mode(REPOSITORY, self.policy))
+
+    def test_the_judge_judges_the_phase_when_either_reading_runs_it(self) -> None:
+        pinned = self.temp / "pinned.json"
+        pinned.write_bytes(self.policy.read_bytes())
+        nightly = json.loads(self.policy.read_text(encoding="utf-8"))
+        nightly["repositories"] = {REPOSITORY: {"mode": "shadow"}}
+        without = self.temp / "without.json"
+        without.write_text(json.dumps(nightly), encoding="utf-8")
+        for own, other, deferred in (
+            (self.policy, pinned, False),
+            (self.policy, without, False),
+            (without, pinned, False),
+            (without, without, True),
+        ):
+            with (
+                self.subTest(own=own.name, pinned=other.name),
+                unittest.mock.patch.object(guard, "SCOPE_POLICY", own),
+                unittest.mock.patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_REPOSITORY": REPOSITORY,
+                        guard.PINNED_SCOPE_POLICY_ENV: str(other),
+                    },
+                ),
+            ):
+                self.assertEqual(deferred, guard.core_defers_test_phase("pull_request"))
+                self.assertTrue(guard.core_defers_test_phase("merge"))
+                self.assertTrue(guard.core_defers_test_phase("push"))
+
+
 class DefaultModeTests(ScopeWiringCase):
     """CI-TEST-SCOPE: an unlisted repository takes the policy's default_mode.
 
@@ -1043,11 +1235,19 @@ class RelaxedPolicyTests(ScopeWiringCase):
 
 
 class ShippedPolicyTests(unittest.TestCase):
-    def test_only_cursor_governance_runs_the_relaxed_selection(self) -> None:
+    def test_only_the_qualified_repositories_run_the_relaxed_selection(self) -> None:
         # Founder, 2026-12-20 (CI-SELECTIVE-REUSE-01): activated for
         # Cursor-Governance on the retro-qualification recorded in
         # docs/campaigns/ci-selective-reuse-01/lanes/L1-SELECTION.md, the
-        # 48-hour window waived. Every other repository is a separate change.
+        # 48-hour window waived. Founder, 2026-12-24 (CI-SELECTIVE-ACTIVATION-01):
+        # the SDK and the compiler, on the same kind of evidence
+        # (docs/campaigns/ci-selective-activation-01/QUALIFICATION.md). Every other
+        # repository is a separate change.
+        qualified = {
+            "Quantum-L9/Cursor-Governance",
+            "Quantum-L9/l9-ci-sdk",
+            "Quantum-L9/l9-semantic-compiler-engine",
+        }
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         relaxed = {
             name
@@ -1059,8 +1259,8 @@ class ShippedPolicyTests(unittest.TestCase):
             for name in data["repositories"]
             if runner.merge_group_scoped(name, POLICY)
         }
-        self.assertEqual({"Quantum-L9/Cursor-Governance"}, relaxed)
-        self.assertEqual({"Quantum-L9/Cursor-Governance"}, nightly)
+        self.assertEqual(qualified, relaxed)
+        self.assertEqual(qualified, nightly)
 
     def test_shipped_policy_is_valid_and_defaults_on(self) -> None:
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
@@ -1074,45 +1274,35 @@ class ShippedPolicyTests(unittest.TestCase):
         # 2026-12-18, CI-SDK-SCOPE: the SDK explicitly in shadow, advisory
         # only, not the `on` default. Core's scope replaces an SDK-local
         # selector; `on` waits for the shadow-mismatch gate like Core's own.
+        # 2026-12-24, CI-SELECTIVE-ACTIVATION-01 (Founder): Core, the SDK and the
+        # compiler on, and the three pytest repositories' tests back on their pull
+        # requests.
+        scoped = {
+            "mode": "on",
+            "relaxed": "on",
+            "full_suite": "nightly",
+            "test_phase": "pull_request",
+        }
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertFalse(data["kill_switch"])
         self.assertEqual("on", data["default_mode"])
         self.assertEqual(
             {
                 "Quantum-L9/.github": {"mode": "off"},
-                # 2026-12-20, CI-SELECTIVE-REUSE-01 (Founder): the relaxed
-                # selection on, and the whole suite nightly only (D6).
-                "Quantum-L9/Cursor-Governance": {
-                    "mode": "on",
-                    "relaxed": "on",
-                    "full_suite": "nightly",
-                },
+                "Quantum-L9/Cursor-Governance": scoped,
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
-                "Quantum-L9/l9-ci-core": {"mode": "shadow"},
-                "Quantum-L9/l9-ci-sdk": {"mode": "shadow"},
+                "Quantum-L9/l9-ci-core": {"mode": "on"},
+                "Quantum-L9/l9-ci-sdk": scoped,
                 "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},
                 "Quantum-L9/l9-node-template": {"mode": "off"},
-                "Quantum-L9/l9-semantic-compiler-engine": {"mode": "shadow"},
+                "Quantum-L9/l9-semantic-compiler-engine": scoped,
                 "Quantum-L9/l9-state": {"mode": "off"},
             },
             data["repositories"],
         )
-        self.assertEqual(
-            "shadow", runner.test_scope_mode("Quantum-L9/l9-ci-core", POLICY)
-        )
-        self.assertEqual(
-            "on",
-            runner.test_scope_mode("quantum-l9/cursor-governance", POLICY),
-        )
-        self.assertEqual(
-            "shadow",
-            runner.test_scope_mode("Quantum-L9/l9-semantic-compiler-engine", POLICY),
-        )
-        self.assertEqual(
-            "shadow", runner.test_scope_mode("Quantum-L9/l9-ci-sdk", POLICY)
-        )
         self.assertEqual("on", runner.test_scope_mode("Quantum-L9/Other", POLICY))
+        self.assertEqual("on", runner.test_scope_mode("quantum-l9/l9-ci-sdk", POLICY))
         self.assertEqual("off", runner.test_scope_mode("Quantum-L9/.github", POLICY))
 
 

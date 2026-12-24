@@ -102,6 +102,7 @@ from l9_repo.contract import (  # noqa: E402
     CONTRACT_PATH,
     FAST_TEST_PHASE,
     PHASES,
+    PR_TEST_BUDGET_CEILING_SECONDS,
     ContractError,
     TEST_BUDGET_KEY,
     RepositoryExecution,
@@ -691,6 +692,9 @@ FAILURE_TAIL = "l9-repository-verification-tail.txt"
 
 #: The exit a phase stopped at its budget reports (GNU ``timeout``'s).
 BUDGET_EXCEEDED_EXIT = 124
+#: How long a pull request's tests stopped at Core's ceiling have to write their
+#: session report. A consumer's declared budget has no such grace.
+BUDGET_STOP_GRACE_SECONDS = 15
 
 
 class PhaseError(subprocess.CalledProcessError):
@@ -778,7 +782,11 @@ def _tee_output(tail: collections.deque[str]) -> Iterator[None]:
 
 
 def run_phase(
-    phase: str, argv: list[str], workspace: Path, budget: int | None = None
+    phase: str,
+    argv: list[str],
+    workspace: Path,
+    budget: int | None = None,
+    grace: int = 0,
 ) -> None:
     """Run one phase, keeping the last lines of its output.
 
@@ -792,7 +800,8 @@ def run_phase(
     runs with that timeout in its own process group, and its measured
     duration is recorded either way (:func:`record_phase_duration`). Past the
     budget the whole group is stopped and :class:`PhaseBudgetExceeded` names
-    the phase, the budget and the measured seconds.
+    the phase, the budget and the measured seconds. ``grace`` is how long it
+    has to finish its report first; none by default.
     """
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     failure: subprocess.CalledProcessError | None = None
@@ -808,7 +817,7 @@ def run_phase(
             raise PhaseError(phase, argv, failure.returncode, list(tail)) from failure
         return
     with _tee_output(tail):
-        exceeded, code = _run_within(argv, workspace, budget)
+        exceeded, code = _run_within(argv, workspace, budget, grace)
     elapsed = time.monotonic() - started
     record_phase_duration(phase, argv, budget, elapsed, exceeded=exceeded)
     record_invoked_phase_duration(phase, argv, elapsed)
@@ -822,18 +831,29 @@ def run_phase(
         raise PhaseError(phase, argv, code, list(tail))
 
 
-def _run_within(argv: list[str], workspace: Path, budget: int) -> tuple[bool, int]:
+def _run_within(
+    argv: list[str], workspace: Path, budget: int, grace: int = 0
+) -> tuple[bool, int]:
     """Run ``argv`` with ``budget`` seconds as its timeout.
 
     Returns ``(exceeded, exit code)``. The phase leads its own process group,
     so stopping it at the budget stops everything it started, not only
     ``make``: a suite that overran must not keep running behind the failure.
+    With ``grace`` it is interrupted first, so pytest can still write what its
+    tests had done (:func:`stopped_without_failure`), and killed that many
+    seconds later.
     """
 
     process = subprocess.Popen(argv, cwd=workspace, start_new_session=True)
     try:
         return False, process.wait(timeout=budget)
     except subprocess.TimeoutExpired:
+        if grace:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGINT)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=grace)
+        # The leader's exit says nothing about its children: stop the group.
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
@@ -1021,7 +1041,7 @@ def v2_run_phases(
     return ("setup", "validate", "check", final)
 
 
-def budgeted_phase(facade: str, event_name: str) -> str | None:
+def budgeted_phase(facade: str, event_name: str, repository: str = "") -> str | None:
     """The phase a declared ``pr_test_budget_seconds`` bounds, if any.
 
     The required test phase: ``test`` under make-v1 on every event, and
@@ -1030,7 +1050,9 @@ def budgeted_phase(facade: str, event_name: str) -> str | None:
     budget.
     """
 
-    phase = v2_run_phases(facade, event_name, nightly=test_phase_nightly())[-1]
+    phase = v2_run_phases(
+        facade, event_name, nightly=defers_test_phase(repository, event_name)
+    )[-1]
     if phase not in TEST_PHASES:
         return None
     if facade == "make-v2" and phase != FAST_TEST_PHASE:
@@ -1442,6 +1464,47 @@ def run_reported_phase(
     record["phase_status"] = "pass"
 
 
+def stopped_without_failure(phase: str) -> bool:
+    """Whether the stopped phase's own pytest sessions say no test had failed.
+
+    Read from the report plugin's session lines, never from log text. No line, an
+    unreadable one, or any failure or error is ``False``: a stop proves nothing,
+    so only positive evidence may turn it into a deferral.
+    """
+
+    directory = analyze_report_dir()
+    if directory is None:
+        return False
+    try:
+        text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+        sessions = [line for line in lines if line["role"] == "session"]
+        return bool(sessions) and all(
+            line[count] == 0
+            for line in sessions
+            for count in ("failed", "errored", "collection_errors")
+        )
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> None:
+    """Record a stopped phase as deferred: never a pass, never a selection."""
+
+    record.pop("selection", None)
+    record.update(
+        {
+            "action": "nightly",
+            "whole_suite": "nightly",
+            "reason": (
+                f"stopped after {error.elapsed:.0f} s with no failure; the tests it "
+                "did not finish run in the nightly full suite"
+            ),
+        }
+    )
+    _summary(f"pr-test-scope: deferred to the nightly ({record['reason']})")
+
+
 def run_reported_test_phase(
     phase: str,
     argv: list[str],
@@ -1452,26 +1515,39 @@ def run_reported_test_phase(
     *,
     budget_scoped_only: bool = False,
     full_argv: list[str] | None = None,
+    nightly_past_budget: bool = False,
 ) -> None:
     """:func:`run_test_phase` under :func:`run_reported_phase`; ``record`` (the
-    scope decision and the phase's outcome) is written as the scope record."""
+    scope decision and the phase's outcome) is written as the scope record.
+
+    ``nightly_past_budget`` (rule A, :func:`pull_request_test_budget`): a phase
+    stopped at ``budget`` with no failure so far is left to the nightly.
+    """
 
     def run() -> None:
-        run_test_phase(
-            phase,
-            argv,
-            workspace,
-            budget,
-            scope,
-            budget_scoped_only=budget_scoped_only,
-            full_argv=full_argv,
-        )
+        try:
+            run_test_phase(
+                phase,
+                argv,
+                workspace,
+                budget,
+                scope,
+                budget_scoped_only=budget_scoped_only,
+                full_argv=full_argv,
+                grace=BUDGET_STOP_GRACE_SECONDS if nightly_past_budget else 0,
+            )
+        except PhaseBudgetExceeded as error:
+            if not nightly_past_budget or not stopped_without_failure(phase):
+                raise
+            _leave_to_nightly(record, error)
 
     try:
         with _coverage_environment(workspace):
             run_reported_phase(phase, run, record, workspace)
-        if scope[0] == "none" and record.get("phase_status") == "pass":
-            # A skipped phase did not run. It stays not_run and is never pass.
+        if (scope[0] == "none" or record.get("action") == "nightly") and record.get(
+            "phase_status"
+        ) == "pass":
+            # A skipped or deferred phase did not run. It is never pass.
             record["phase_status"] = "not_run"
     finally:
         write_scope_record(record)
@@ -1546,6 +1622,38 @@ def test_phase_nightly(path: Path | None = None) -> bool:
     return data.get("test_phase") == "nightly"
 
 
+def defers_test_phase(
+    repository: str, event_name: str, path: Path | None = None
+) -> bool:
+    """Whether this event leaves ``repository``'s test phase to the nightly.
+
+    :func:`test_phase_nightly`, except on a ``pull_request`` of a repository
+    whose entry has ``mode: on`` and ``test_phase: pull_request``
+    (CI-SELECTIVE-ACTIVATION-01). A push and a merge group keep the rule. The
+    kill switch ends the exception with the scoping it depends on, so it never
+    puts a whole suite on a pull request.
+    """
+
+    path = TEST_SCOPE_POLICY if path is None else path
+    if not test_phase_nightly(path):
+        return False
+    if event_name != "pull_request" or not repository:
+        return True
+    try:
+        data = _read_scope_policy(path)
+        entries = _scope_policy_entries(path.name, data["repositories"])
+    except ScopeUnavailable:
+        # An unreadable rule never removes testing.
+        return False
+    if data["kill_switch"]:
+        return True
+    return not any(
+        entry["mode"] == "on" and entry["test_phase"] == TEST_PHASE_ON_PULL_REQUEST
+        for name, entry in entries.items()
+        if name.casefold() == repository.casefold()
+    )
+
+
 #: The optional ``relaxed`` setting of a repository in the scope policy
 #: (CI-SELECTIVE-REUSE L1, docs/pr-test-scope-docs-data.md). ``shadow``, the
 #: meaning of an entry without it, records what the relaxed selection would
@@ -1560,6 +1668,12 @@ TEST_SCOPE_RELAXED = frozenset({"shadow", "on"})
 TEST_SCOPE_FULL_SUITE = frozenset({"merge_group", "nightly"})
 
 
+#: The optional ``test_phase`` setting of an entry (CI-SELECTIVE-ACTIVATION-01,
+#: 2026-12-24, docs/test-phase-nightly.md amendment): its one value brings the
+#: test phase back on the repository's own pull requests, scoped to the change.
+TEST_PHASE_ON_PULL_REQUEST = "pull_request"
+
+
 def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str, str]]:
     """Each listed repository's entry; any malformed entry raises."""
 
@@ -1569,7 +1683,9 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
     for repository, entry in repositories.items():
         if (
             not isinstance(entry, dict)
-            or not {"mode"} <= set(entry) <= {"mode", "relaxed", "full_suite"}
+            or not {"mode"}
+            <= set(entry)
+            <= {"mode", "relaxed", "full_suite", "test_phase"}
             or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
@@ -1582,10 +1698,16 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
             raise ScopeUnavailable(
                 f"{name}: {repository} full_suite must be merge_group or nightly"
             )
+        test_phase = entry.get("test_phase", "")
+        if test_phase not in ("", TEST_PHASE_ON_PULL_REQUEST):
+            raise ScopeUnavailable(
+                f"{name}: {repository} test_phase must be {TEST_PHASE_ON_PULL_REQUEST}"
+            )
         entries[str(repository)] = {
             "mode": str(entry["mode"]),
             "relaxed": relaxed,
             "full_suite": full_suite,
+            "test_phase": str(test_phase),
         }
     return entries
 
@@ -2135,6 +2257,44 @@ def read_reuse_delta(
     return reuse_delta(workspace, environ)
 
 
+def pull_request_test_budget(repository: str, event_name: str) -> int | None:
+    """Seconds a pull request's tests may take before the rest is the nightly's.
+
+    Rule A, for a repository whose tests are back on its pull requests
+    (:func:`defers_test_phase`) and whose whole suite is nightly: Core's own
+    ceiling. ``None`` everywhere else, an unreadable policy included.
+    """
+
+    try:
+        if (
+            event_name == "pull_request"
+            and test_phase_nightly()
+            and not defers_test_phase(repository, event_name)
+            and merge_group_scoped(repository)
+        ):
+            return PR_TEST_BUDGET_CEILING_SECONDS
+    except ScopeUnavailable:
+        pass
+    return None
+
+
+def _defer_unclear(event: str, repository: str, record: dict[str, object]) -> bool:
+    """Record that an unclear pull request leaves its whole suite to the nightly.
+
+    Rule A (founder decision 2026-12-23), for a repository with ``mode: on`` and
+    ``full_suite: nightly``; :func:`full_suite_argv` then keeps the bounded
+    phase. An unreadable policy defers nothing.
+    """
+
+    try:
+        if event != "pull_request" or not merge_group_scoped(repository):
+            return False
+    except ScopeUnavailable:
+        return False
+    record["whole_suite"] = "nightly"
+    return True
+
+
 def plan_test_scope(
     workspace: Path,
     repository: str,
@@ -2206,6 +2366,7 @@ def plan_test_scope(
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
         record["reason"] = f"scope unavailable: {error}"
+        _defer_unclear(event, repository, record)
         return "full", ""
     decision = _apply_delta(workspace, environ, mode, decision, record, delta_base)
     action = str(decision["mode"])
@@ -2227,6 +2388,8 @@ def plan_test_scope(
         effect = f"run {count} of {total} test file(s) ({reason}){coverage}"
     elif action == "none":
         effect = f"skip the test phase (scope: no affected tests; {reason})"
+    elif _defer_unclear(event, repository, record):
+        effect = f"run the bounded catalog; the whole suite is nightly ({reason})"
     else:
         effect = f"run the full test phase ({reason})"
     if mode == "shadow":
@@ -2323,6 +2486,7 @@ def run_test_phase(
     *,
     budget_scoped_only: bool = False,
     full_argv: list[str] | None = None,
+    grace: int = 0,
 ) -> None:
     """The final test phase, scoped when ``scope`` says so.
 
@@ -2342,6 +2506,7 @@ def run_test_phase(
     """
 
     full_budget = None if budget_scoped_only else budget
+    stop = {"grace": grace} if grace else {}
     full = argv if full_argv is None else full_argv
     action, addopts = scope
     if action == "none":
@@ -2353,11 +2518,11 @@ def run_test_phase(
                 "+ " + " ".join(full) + " (scope fail-safe: the whole suite)",
                 flush=True,
             )
-        _run_full_phase(phase, full, argv, workspace, full_budget)
+        _run_full_phase(phase, full, argv, workspace, full_budget, **stop)
         return
     try:
         with _phase_environment(TEST_SCOPE_ENV, addopts):
-            run_phase(phase, argv, workspace, budget=budget)
+            run_phase(phase, argv, workspace, budget=budget, **stop)
     except PhaseError as error:
         if not scope_misfired(error):
             raise
@@ -2365,7 +2530,7 @@ def run_test_phase(
             f"pr-test-scope: the scoped {phase} failed because of the scope; "
             "running the full test phase"
         )
-        _run_full_phase(phase, full, argv, workspace, full_budget)
+        _run_full_phase(phase, full, argv, workspace, full_budget, **stop)
 
 
 def _run_full_phase(
@@ -2374,6 +2539,7 @@ def _run_full_phase(
     argv: list[str],
     workspace: Path,
     budget: int | None,
+    **stop: int,
 ) -> None:
     """Run the full phase; signal the whole suite when Core escalated to it.
 
@@ -2383,10 +2549,10 @@ def _run_full_phase(
     without it, exactly as before.
     """
     if full == argv:
-        run_phase(phase, full, workspace, budget=budget)
+        run_phase(phase, full, workspace, budget=budget, **stop)
         return
     with _phase_environment(CORE_TEST_SCOPE_ENV, CORE_TEST_SCOPE_FULL):
-        run_phase(phase, full, workspace, budget=budget)
+        run_phase(phase, full, workspace, budget=budget, **stop)
 
 
 def full_suite_argv(facade: str, phase: str, record: dict[str, object]) -> list[str]:
@@ -2397,9 +2563,21 @@ def full_suite_argv(facade: str, phase: str, record: dict[str, object]) -> list[
     cannot be resolved (``full``), or a scoped run misfires, the phase runs the
     facade's ``test``: the whole suite, never the catalog alone. Every other
     case runs the phase itself, exactly as before.
+
+    One exception (founder decision 2026-12-23, rule A): a pull request whose
+    scope is unclear leaves its whole suite to the nightly in a repository with
+    ``full_suite: nightly``. The bounded catalog still runs there, and the
+    record's ``whole_suite: nightly`` says the rest did not. A scoped run that
+    misfires is not unclear: its tests are known, so it reruns the whole suite.
     """
 
     event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    if (
+        event == "pull_request"
+        and record.get("whole_suite") == "nightly"
+        and record.get("action") == "full"
+    ):
+        return ["make", phase]
     if (
         facade == "make-v2"
         and phase == FAST_TEST_PHASE
@@ -2432,7 +2610,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     os.environ.pop(COVERAGE_ENV, None)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
-    bounded = None if budget is None else budgeted_phase(facade, event_name)
+    bounded = None if budget is None else budgeted_phase(facade, event_name, repository)
     # CI-LAT-2 (A-CL-004, R-CL-007): a budget bounds only a scoped run when both
     # this action's policy and the judge's own reading are `on`; otherwise every
     # run keeps it (L1), so no judge waiver ever meets an unbudgeted full run.
@@ -2441,7 +2619,9 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
         and budget_scope_mode(repository) == "on"
         and judge_scope_on(os.environ)
     )
-    phases = v2_run_phases(facade, event_name, nightly=test_phase_nightly())
+    phases = v2_run_phases(
+        facade, event_name, nightly=defers_test_phase(repository, event_name)
+    )
     if phases[-1] not in TEST_PHASES:
         # TEST-NIGHTLY: the record names where the test phase went, so the
         # receipt says it was moved, never that it is missing.
@@ -2479,6 +2659,9 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                 scope = plan_test_scope(
                     workspace, repository, os.environ, record, delta_base, proven_base
                 )
+                nightly_after = None
+                if phase_budget is None and budget is None:
+                    nightly_after = pull_request_test_budget(repository, event_name)
                 full_argv = full_suite_argv(facade, phase, record)
                 if full_argv != argv:
                     record["full_suite"] = " ".join(full_argv)
@@ -2487,11 +2670,12 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                     phase,
                     argv,
                     workspace,
-                    phase_budget,
+                    nightly_after or phase_budget,
                     scope,
                     record,
                     budget_scoped_only=scoped_only,
                     full_argv=full_argv,
+                    nightly_past_budget=nightly_after is not None,
                 )
                 continue
             print("+", " ".join(argv), flush=True)
@@ -2946,12 +3130,10 @@ def main() -> int:
             verify_v2(workspace, mode)
             facade = str(document.get("facade", "make-v1"))
             run_v2(workspace, facade, declared_test_budget(document))
+            event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+            identity = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
             ran = " + ".join(
-                v2_run_phases(
-                    facade,
-                    os.environ.get("GITHUB_EVENT_NAME", "").strip(),
-                    nightly=test_phase_nightly(),
-                )
+                v2_run_phases(facade, event, nightly=defers_test_phase(identity, event))
             )
         elif mode == REQUIRED_MODE:
             raise ContractError(

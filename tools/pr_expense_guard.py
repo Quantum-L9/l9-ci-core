@@ -2924,10 +2924,13 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
             # `relaxed` (shadow | on) is the action's setting for the relaxed
             # selection (CI-SELECTIVE-REUSE L1). The budget keys on the mode
             # alone, so the judge only has to accept the key the action reads.
-            or not {"mode"} <= set(entry) <= {"mode", "relaxed", "full_suite"}
+            or not {"mode"}
+            <= set(entry)
+            <= {"mode", "relaxed", "full_suite", "test_phase"}
             or not _is_scope_mode(entry["mode"])
             or entry.get("relaxed", "shadow") not in ("shadow", "on")
             or entry.get("full_suite", "merge_group") not in ("merge_group", "nightly")
+            or entry.get("test_phase", "pull_request") != "pull_request"
         ):
             return None
         if repository and name.casefold() == repository.casefold():
@@ -3051,6 +3054,22 @@ def test_phase_nightly(policy: Path | None = None) -> bool:
     return data.get("test_phase") == "nightly"
 
 
+def tests_on_pull_request(repository: str, policy: Path | None = None) -> bool:
+    """Whether the policy brings the test phase back, scoped, on the repository's
+    pull requests (``mode: on`` with ``test_phase: pull_request``,
+    CI-SELECTIVE-ACTIVATION-01); ``False`` when unreadable or killed."""
+
+    if not repository or scope_mode(repository, policy) != "on":
+        return False
+    path = SCOPE_POLICY if policy is None else policy
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return any(
+        entry.get("test_phase") == "pull_request"
+        for name, entry in data["repositories"].items()
+        if name.casefold() == repository.casefold()
+    )
+
+
 def core_defers_test_phase(event: str) -> bool:
     """Whether the required workflow runs no make test phase on this event.
 
@@ -3058,15 +3077,23 @@ def core_defers_test_phase(event: str) -> bool:
     both readings, this module's policy and the pinned action's, say
     ``test_phase: nightly`` (F-690-3: either alone is not enough, because the
     pinned action is what runs the phase). Then on every judged event
-    ``run-repository-verification`` runs ``setup validate check`` only.
+    ``run-repository-verification`` runs ``setup validate check`` only. Where
+    either reading brings a pull request's test phase back
+    (``tests_on_pull_request``), the phase is judged.
     """
 
     raw = os.environ.get(PINNED_SCOPE_POLICY_ENV, "").strip()
-    return (
-        event in JUDGED_EVENTS
-        and bool(raw)
-        and test_phase_nightly()
-        and test_phase_nightly(Path(raw))
+    if (
+        event not in JUDGED_EVENTS
+        or not raw
+        or not test_phase_nightly()
+        or not test_phase_nightly(Path(raw))
+    ):
+        return False
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    return event != "pull_request" or not (
+        tests_on_pull_request(repository)
+        or tests_on_pull_request(repository, Path(raw))
     )
 
 

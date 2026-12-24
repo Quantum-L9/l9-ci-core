@@ -178,7 +178,9 @@ class SonarCoverageTests(unittest.TestCase):
 
     def test_repository_contract_measures_the_make_test_run(self) -> None:
         job = job_named(self.self_ci, "Repository contract")
-        test_step = next(s for s in job["steps"] if s.get("run") == "make test")
+        test_step = next(
+            s for s in job["steps"] if str(s.get("run")).startswith("make test ")
+        )
         self.assertEqual(
             "python -m coverage run --parallel-mode -m unittest",
             test_step["env"]["REPO_TEST_RUNNER"],
