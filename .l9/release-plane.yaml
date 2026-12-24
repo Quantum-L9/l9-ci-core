@@ -78,6 +78,17 @@ core_release:
       Provides a reviewed compatibility channel for the named consumer release
       workflows below. It is neither a Core release nor the organization CI
       runtime, and it does not authorize general consumer Core revision choice.
+    # The standing admission (Founder order 2026-12-24): any organization
+    # repository whose standard release workflow pins only these surfaces, by
+    # full SHA, is admitted without an entry below. A file with any other Core
+    # pin, any other file, and every repository .l9/binding-defaults.yaml
+    # `exceptions` names still need a decision. An entry below for the same
+    # file wins. Read by tools/l9_bindings/standard_release.py.
+    standard_release_workflow:
+      workflow: .github/workflows/l9-release.yml
+      permitted_surfaces:
+        - .github/workflows/analyze-semgrep.yml
+        - .github/actions/container-release
     consumers:
       - repository: Quantum-L9/l9-cognitive-runtime
         workflow: .github/workflows/release-staging.yml

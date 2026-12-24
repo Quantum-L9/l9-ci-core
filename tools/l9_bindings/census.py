@@ -9,7 +9,9 @@ classifies each reference to a Quantum-L9 producer:
 ``managed``
     A binding moves it. A Core reference in Core is a core-self pin; elsewhere
     it is a core-ref pin when Core's release plane admits that (repository,
-    workflow) and permits that surface; ``@v2`` follows the qualified revision
+    workflow) and permits that surface, or when the whole file is the
+    organization's standard release workflow (``standard_release.py``);
+    ``@v2`` follows the qualified revision
     through the tag the core-self path moves (AGENTS.md section 86). A
     non-Core reference is managed when ``.l9/binding-defaults.yaml``
     ``workflow_refs`` admits that exact edge.
@@ -45,7 +47,7 @@ from typing import Any
 
 import yaml
 
-from . import core_ref, defaults, model, remote
+from . import core_ref, defaults, model, remote, standard_release
 
 SCHEMA = "l9.binding-census/v1"
 ORG = "Quantum-L9"
@@ -134,6 +136,7 @@ class Admissions:
     core_ref: dict[tuple[str, str], frozenset[str]]
     workflow_refs: frozenset[tuple[str, str, str, str]]
     exceptions: tuple[defaults.Exception_, ...]
+    standard: standard_release.StandardRelease | None = None
 
     @classmethod
     def load(
@@ -166,7 +169,21 @@ class Admissions:
             )
             for edge in (raw.get("workflow_refs") or [])
         )
-        return cls(admitted, edges, defaults.exceptions(policy))
+        return cls(
+            admitted,
+            edges,
+            defaults.exceptions(policy),
+            standard_release.parse(document, plane),
+        )
+
+    def standard_file(self, repository: str, file: str, text: str) -> bool:
+        """Whether this whole file is an unlisted standard release workflow."""
+        return (
+            self.standard is not None
+            and (repository.lower(), file) not in self.core_ref
+            and self.standard.covers(repository, file, self.exceptions)
+            and self.standard.fits(text)
+        )
 
 
 class CoreHistory:
@@ -229,8 +246,13 @@ def classify(
     admissions: Admissions,
     history: CoreHistory | None,
     archived: bool,
+    standard: bool = False,
 ) -> Reference:
-    """``reference`` with its class and the reason for it."""
+    """``reference`` with its class and the reason for it.
+
+    ``standard`` says its whole file is the standard release workflow
+    (``Admissions.standard_file``), which one reference cannot show.
+    """
 
     def as_(klass: str, reason: str) -> Reference:
         return dataclasses.replace(reference, klass=klass, reason=reason)
@@ -288,6 +310,8 @@ def classify(
             )
     if not reference.core:
         return as_(UNTRACKED, "no workflow_refs edge admits it")
+    if standard:
+        return as_(MANAGED, "core-ref (standard release workflow)")
     if (repository, reference.file) in admissions.core_ref:
         return as_(
             UNEXPLAINED, "the release plane admits this file but not this surface"
@@ -355,10 +379,15 @@ def run(
             unreadable.append(f"{repository}: {error}")
             continue
         for path, text in files:
+            standard = admissions.standard_file(repository, path, text)
             for reference in references(repository, path, text):
                 found.append(
                     classify(
-                        reference, admissions, history, bool(entry.get("archived"))
+                        reference,
+                        admissions,
+                        history,
+                        bool(entry.get("archived")),
+                        standard,
                     )
                 )
     return document(found, unreadable, history)
