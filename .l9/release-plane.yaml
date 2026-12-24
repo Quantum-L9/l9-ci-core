@@ -68,8 +68,9 @@ core_release:
       No Core release moves a major alias. The refs/tags/v2 ref is not a
       release alias and is not a governed organization-enforcement consumption
       path. It is a mutable compatibility tag for the bounded optional
-      consumer integration channel and toolchain installer, moved only by
-      tools/publish_consumer_ci_tag.sh after a human pin-file PR.
+      consumer integration channel and toolchain installer. The binding engine
+      moves it forward to the qualified revision, and
+      tools/publish_consumer_ci_tag.sh stays for an emergency (release_writers).
   optional_integration_channel:
     enabled: true
     tag: v2
@@ -145,6 +146,17 @@ core_release:
         permitted_surfaces:
           - .github/workflows/analyze-semgrep.yml
           - .github/actions/container-release
+      # Command Center is its own service since 2026-12-22 (Cursor-Governance
+      # ADR-0062). Its release workflow pins both surfaces by full SHA (binding
+      # census of l9-repo-template run 51291596645: l9-release.yml:92 and :123)
+      # and its .l9/bindings.yaml declares a `core` core-ref binding. While it was
+      # not listed here, that binding was refused, its pins never moved, and every
+      # full binding run ended red.
+      - repository: Quantum-L9/l9-command-center
+        workflow: .github/workflows/l9-release.yml
+        permitted_surfaces:
+          - .github/workflows/analyze-semgrep.yml
+          - .github/actions/container-release
       # CI-SELECTIVE-REUSE-01 L3 part 2 (AGENTS.md section 86), Founder decisions
       # 2026-12-21: "Admit https://github.com/Quantum-L9/LLM-Router and the 2 l9
       # repos" (the analysis callers below), and admit consumer-facing Core
@@ -211,7 +223,9 @@ core_release:
       # the live head, current with its base, all of the consumer's core-ref pins
       # equal and moved in one pull request, never in Quantum-L9/Cursor-Governance
       # or Quantum-L9/.github (merges reserved to the Founder), and a binding may
-      # opt out with an explicit auto_merge: false.
+      # opt out with an explicit auto_merge: false. That holds for pull requests.
+      # Where the consumer's main accepts the engine's direct commit, none is
+      # opened and auto_merge is not read (.l9/binding-defaults.yaml, delivery).
       - mechanically_gated_consumer_change_before_use
       - source_revision_and_image_digest_are_release_evidence
       - never_organization_required_workflow
@@ -254,8 +268,9 @@ core_release:
 release_writers:
   principle: >-
     Two deliberately distinct tag namespaces exist and must never be
-    conflated. Exactly one executable surface may create, move, or push each,
-    and neither authorized writer may mutate the other's namespace. The
+    conflated. Exactly one executable surface may create, move, or push each
+    with git, and neither authorized writer may mutate the other's namespace.
+    The v2 tag also has one routine writer, over the Git refs API. The
     invariant is namespace ownership, not the absence of tagging commands:
     "only one git tag in the repository" is the wrong rule.
   namespaces:
@@ -274,9 +289,9 @@ release_writers:
       # path moves refs/tags/v2 forward to the qualified revision through the
       # Git refs API (force false), after the canary-qualified pin advance has
       # merged and only when no @v2 reference in that run's census would
-      # break. tools/check_release_writers.py reads shell git writes and cannot
-      # see a REST write, so tests/bindings/test_core_self_tag.py proves this
-      # is the only REST writer of a tag ref.
+      # break. tools/check_release_writers.py does not see a REST write in
+      # Python, so tests/bindings/test_core_self_tag.py checks that no other
+      # file under tools/ or .github/ names a git/refs/tags/ path.
       routine_writer: tools/l9_bindings/converge.py
       description: >-
         The mutable compatibility tag for install-consumer-ci@v2 and the
@@ -296,7 +311,7 @@ consumer_release_engine:
   engine: tools/l9_release
   runner: .github/workflows/release-runner.yml
   runner_triggers: [workflow_call]
-  scheduled_by: Quantum-L9/l9-repo-template .github/workflows/release-schedule.yml (workflow_dispatch only, main only)
+  scheduled_by: Quantum-L9/l9-repo-template .github/workflows/release-schedule.yml (workflow_dispatch or the l9.release-prep.v1 repository_dispatch, main only, never on a schedule)
   write_credential: per-repository installation token of the repo-birth GitHub App (contents:write), from the caller's existing repo-birth environment (vars.BIRTH_APP_ID, secrets.BIRTH_APP_PRIVATE_KEY)
   engine_revision: the Core commit the caller pins in uses:, passed as core-ref and verified against the checkout
   declaration: .l9/release.json
@@ -320,8 +335,8 @@ consumer_release_engine:
   # main qualified; it never moves any other line. Core still selects the
   # revision (production.consumer.core_revision_selection_allowed stays false),
   # proposals auto-merge only through the engine's MC-A545 gate (green required
-  # checks on the live head, current with its base), and the release runner stays
-  # dispatch-only (only its pin moves). Read by tools/l9_bindings/core_ref.py.
+  # checks on the live head, current with its base), and what starts the release
+  # runner stays as it is (only its pin moves). Read by tools/l9_bindings/core_ref.py.
   engine_callers:
     - repository: Quantum-L9/l9-repo-template
       workflow: .github/workflows/binding-schedule.yml

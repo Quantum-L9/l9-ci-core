@@ -242,6 +242,7 @@ class AdvanceTests(unittest.TestCase):
             mock.patch.object(workflow_ref, "observe", return_value=seed),
             mock.patch.object(converge, "_pr", pull),
             mock.patch.object(converge, "_settle", merge),
+            mock.patch.object(converge, "_open_proposals", return_value=[]),
         ):
             verdicts = converge.converge(
                 self.bindings, self.work, "token", dry_run=False
