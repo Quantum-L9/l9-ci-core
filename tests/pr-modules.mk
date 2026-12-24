@@ -214,6 +214,7 @@ UNIT_TEST_MODULES := \
 	tests/workflows/test_registry_required_mode.py \
 	tests/workflows/test_release_plane.py \
 	tests/workflows/test_release_runner_workflow.py \
+	tests/workflows/test_release_tag_workflow.py \
 	tests/workflows/test_repository_execution_v2_bridge.py \
 	tests/workflows/test_reusable_workflow_outputs.py \
 	tests/workflows/test_reusable_workflow_permission_chain.py \

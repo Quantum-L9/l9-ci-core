@@ -1,0 +1,110 @@
+# Cut one immutable Core release from GitHub Actions.
+#
+# Cloud agent sessions cannot push refs/tags/*, and before this workflow a
+# Core release needed a person's clone. This only RUNS the exact-release
+# namespace's one authorized writer, docs/release/tag-and-release.sh
+# (.l9/release-plane.yaml release_writers); it creates, moves and pushes no
+# ref of its own. Founder decision 2026-12-24 (AGENTS.md section 92).
+#
+# Manual dispatch on main only. `dry-run` (the default) runs the script's
+# full preflight on the exact commit and writes nothing.
+#
+# GitHub starts no workflow for a tag that GITHUB_TOKEN pushed, so the
+# independent post-tag attestation (release-validation.yml) is dispatched by
+# the `attest` job. That is the one event GITHUB_TOKEN may start.
+name: Cut a Core release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact MAJOR.MINOR.PATCH, as .l9/repo-spec.yaml declares it
+        required: true
+        type: string
+      commit:
+        description: The 40-hex commit to release; it must be on main
+        required: true
+        type: string
+      dry-run:
+        description: Run the preflight only; create no tag and no release
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-release-tag
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: ${{ inputs.dry-run && 'Preflight' || 'Release' }} ${{ inputs.version }}
+    if: github.repository == 'Quantum-L9/l9-ci-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      # Full history: the script compares, checks out and tags exact commits.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Refuse a commit that is not on main
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit input '${COMMIT}' is not a full lowercase 40-hex SHA"
+            exit 2
+          fi
+          if ! git merge-base --is-ancestor "${COMMIT}" origin/main; then
+            echo "::error::commit ${COMMIT} is not reachable from origin/main; only merged commits are released"
+            exit 2
+          fi
+      # The interpreter and pins the nightly full suite passes with.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the pinned test toolchain
+        run: |
+          set -euo pipefail
+          make setup
+      # git reads the token from GH_TOKEN through gh when it pushes, so it is
+      # never written to the git configuration the preflight worktree shares.
+      # The script removes GH_TOKEN from the validation suite's environment.
+      - name: Run the authorized release writer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+          DRY_RUN: ${{ inputs.dry-run && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+          bash docs/release/tag-and-release.sh "${VERSION}" "${COMMIT}"
+
+  attest:
+    name: Start the post-tag attestation
+    needs: release
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch release-validation.yml for the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh workflow run release-validation.yml \
+            --repo "${GITHUB_REPOSITORY}" --ref main -f "tag=v${VERSION#v}"

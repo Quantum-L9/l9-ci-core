@@ -23,7 +23,7 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - id: release
         name: Resolve annotated release identity and checkout peeled commit
@@ -93,6 +93,16 @@ jobs:
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
           echo "tag-object=${tag_object}" >> "${GITHUB_OUTPUT}"
           echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+      # The validator runs the full unittest suite with `python3`. These are the
+      # interpreter and pins that suite passes with in nightly-deep.yml.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the release commit's pinned test toolchain
+        run: |
+          set -euo pipefail
+          make setup
       - name: Validate immutable Core release
         uses: ./.github/actions/validate-release
         with:

@@ -8,6 +8,8 @@
 # (if gh is available) creates the GitHub Release from
 # docs/release/RELEASE_NOTES_vX.Y.Z.md. The preflight runs the full unittest
 # suite, so python3 with PyYAML must be available where this script runs.
+# DRY_RUN=1 stops after the preflight and writes nothing. In GitHub Actions the
+# release-tag.yml workflow runs this script; it is still the only writer.
 #
 # Releases are audit anchors (.l9/release-plane.yaml). The organization CI
 # runtime is Core main, bound directly by the GitHub organization ruleset, so
@@ -65,7 +67,10 @@ trap cleanup_preflight EXIT
 say "Preflight: checking out ${TARGET} into ${PREFLIGHT_DIR}"
 git worktree add --detach "${PREFLIGHT_DIR}" "${TARGET}" >/dev/null
 say "Preflight: validate_release.py (tag ${RELEASE_TAG})"
-if ! GITHUB_WORKSPACE="${PREFLIGHT_DIR}" \
+# The suite gets no GitHub token: a test that reaches GitHub must not be able
+# to write there with the credential this script pushes the tag with.
+if ! env -u GH_TOKEN -u GITHUB_TOKEN \
+     GITHUB_WORKSPACE="${PREFLIGHT_DIR}" \
      L9_RELEASE_TAG="${RELEASE_TAG}" \
      L9_RELEASE_TAG_OBJECT="" \
      L9_RELEASE_COMMIT="" \
@@ -75,6 +80,10 @@ if ! GITHUB_WORKSPACE="${PREFLIGHT_DIR}" \
   die "release preflight failed for ${TARGET}; no tag was created. Fix main and re-run."
 fi
 say "Preflight passed for ${RELEASE_TAG} at ${TARGET}"
+if [ "${DRY_RUN:-0}" = "1" ]; then
+  echo "DRY_RUN=1: no tag and no GitHub Release were created."
+  exit 0
+fi
 
 # Guard: refuse to move an existing immutable release tag.
 if git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then

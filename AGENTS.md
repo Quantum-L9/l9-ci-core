@@ -3553,3 +3553,21 @@ failure. Record: `docs/remediation-items.md`.
 
 Tests: `tests/tools/test_remediation_items.py`,
 `tests/workflows/test_nightly_remediation_items.py`.
+
+## 92. A Core release is cut by a dispatched workflow (2026-12-24) — amends §7 — founder decision
+
+`.github/workflows/release-tag.yml` runs `docs/release/tag-and-release.sh` on a
+GitHub runner. Before it, a release needed a person's clone, because automated
+sessions cannot push `refs/tags/*`. Record: `docs/release/README.md`.
+
+- **Still one writer.** The script is the only surface that creates or pushes
+  `vX.Y.Z`. The workflow names no ref mutation and must not grow one.
+- **Manual dispatch on `main` only**, for one exact version and one full commit
+  that is already on `main`. `dry-run` defaults to true and writes nothing.
+- **`contents: write` is in the release job alone**, and `actions: write` in the
+  job that dispatches `release-validation.yml`, which a tag pushed with
+  `GITHUB_TOKEN` does not start by itself.
+- **The validation suite gets no token.** The script unsets `GH_TOKEN` and
+  `GITHUB_TOKEN` for it.
+
+Tests: `tests/workflows/test_release_tag_workflow.py`.

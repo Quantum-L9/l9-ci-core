@@ -237,6 +237,9 @@ core_release:
     expected_version_hardcoded_in_workflow: false
     preflight_before_tag: true
     preflight_script: docs/release/tag-and-release.sh
+    # Where the script runs without a person's clone (AGENTS.md section 92).
+    # A runner of the one writer, never a second writer.
+    preflight_and_tag_runner: .github/workflows/release-tag.yml
     post_tag_identity:
       remote_ref_source: exact_refs_tags_name
       tag_object_required: annotated
