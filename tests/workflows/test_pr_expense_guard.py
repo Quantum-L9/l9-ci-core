@@ -29,6 +29,20 @@ ORG_CI = ROOT / ".github" / "workflows" / "org-ci.yml"
 MAKE_V1 = ROOT / "tools" / "l9_repo" / "facades" / "make-v1.mk"
 GUARD_SOURCE = ROOT / "tools" / "pr_expense_guard.py"
 
+#: The fixtures are anonymous consumers. CI names the repository it runs in, Core, and
+#: the judge would read Core's own scope mode for them; a test that needs an identity
+#: sets its own.
+_IDENTITY = unittest.mock.patch.dict(os.environ)
+
+
+def setUpModule() -> None:
+    _IDENTITY.start()
+    os.environ.pop("GITHUB_REPOSITORY", None)
+
+
+def tearDownModule() -> None:
+    _IDENTITY.stop()
+
 
 def write(root: Path, relative: str, text: str) -> None:
     path = root / relative
