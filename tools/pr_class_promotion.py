@@ -14,9 +14,11 @@ verdict, ``PROMOTE`` or ``HOLD``, with every criterion it judged:
     The snapshot was scanned at most ``FRESH_HOURS`` before the evaluation,
     and not after it.
 ``shadow_window``
-    At least 48 hours between the first and last counted docs-classed run.
+    At least ``EXIT_HOURS`` between the first and last counted docs-classed run.
 ``clean_docs_prs``
-    At least 10 distinct clean docs-classed pull requests.
+    At least ``EXIT_DOCS`` distinct clean docs-classed pull requests. Both are 0
+    since the founder lifted them (2026-12-25), so a repository with no recorded
+    docs-classed run has nothing against it.
 ``zero_mismatches`` / ``zero_unknowns``
     No mismatch and no unknown run, ever. An unknown blocks like a mismatch.
 ``kill_switch``
@@ -316,6 +318,9 @@ def _evidence_criteria(
     counts = shadow_mismatch.tally(
         snapshot.get("runs") or [], snapshot.get("folded") or {}
     ).get(_entry_key(snapshot, repository))
+    if counts is None and not (shadow_mismatch.EXIT_DOCS or shadow_mismatch.EXIT_HOURS):
+        counts = {"hours": 0.0, "docs_prs": 0, "first": "", "last": ""}
+        counts |= {"mismatch": 0, "unknown": 0}
     if counts is None:
         return found + [
             Criterion(name, False, "no recorded run for this repository")

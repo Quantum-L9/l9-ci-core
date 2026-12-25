@@ -3652,3 +3652,18 @@ pinner through a change in Core".
 
 Tests: `tests/bindings/test_auto_merge.py`, `tests/bindings/test_direct_delivery.py`,
 `tests/bindings/test_private_producer.py`.
+
+## 96. Change classes are on for four repositories (2026-12-25) — amends §59 and §95 — founder decision, CI-SELECTIVE-ACTIVATION-01
+
+Core, Cursor-Governance, l9-ci-sdk and l9-semantic-compiler-engine are `on` in
+`.l9/pr-classes.json`. Record: `docs/campaigns/ci-selective-activation-01/QUALIFICATION.md`.
+
+- **The Founder lifted the count of clean documentation-only pull requests** a repository
+  needed to leave `shadow` (`EXIT_DOCS`, `EXIT_HOURS` in `tools/shadow_mismatch.py`). A recorded
+  mismatch or unknown, stale evidence or a missing receipt still refuses `on`.
+- **A new check that reads a document** must declare it in `code_docs` and
+  `.l9/pr-class-readers.json`, or a change to that document skips the check on a pull request.
+- **It acts outside Core only when Core's check runs there** (§87).
+
+Tests: `tests/tools/test_pr_class_promotion.py` (`LiftedThresholdTests`),
+`tests/workflows/test_pr_class.py`.

@@ -495,6 +495,8 @@ first by an auditor, as in L8 and L11.
    - **Exit criterion.** A consumer leaves shadow only after **at least 48
      hours AND at least 10 docs-class pull requests** classified with **zero**
      lean-versus-full mismatches.
+   - **Lifted.** The Founder lifted the 48 hours on 2026-12-20 and the 10 pull
+     requests on 2026-12-25. Zero mismatches and zero unknowns still bind.
    - **A mismatch** is a docs-classed run whose full run failed, or whose full
      run produced a finding a lean run would not have.
    - **One mismatch stops trust for that consumer.** The canary reports it with
