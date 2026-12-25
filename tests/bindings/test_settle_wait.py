@@ -163,7 +163,7 @@ class SettleWaitTests(unittest.TestCase):
 
     def test_held_and_opted_out_proposals_are_never_waited_on(self) -> None:
         for name, binding, consumer in (
-            ("held", LIBRARY, "Quantum-L9/Cursor-Governance"),
+            ("held", LIBRARY, "Quantum-L9/.github"),
             (
                 "opt-out",
                 {**LIBRARY, "policy": {"auto_merge": False}},

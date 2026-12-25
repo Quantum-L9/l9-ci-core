@@ -3631,3 +3631,24 @@ Record and evidence: `docs/campaigns/ci-selective-activation-01/QUALIFICATION.md
 
 Tests: `tests/tools/test_render_test_modules.py`, `tests/workflows/test_self_ci_gating.py`,
 `tests/actions/test_repository_verification_test_scope.py` (`PullRequestTestPhaseTests`).
+
+## 91. The engine merges its own updates in Cursor-Governance (2026-12-24) — amends MC-A545 — founder decision
+
+The founder asked that the automatic pinner keep Cursor-Governance aligned with every
+release, and answered "Yes to all" to a question that included "the pinner merging its
+own updates in Cursor-Governance once all tests pass" and "connecting State to the
+pinner through a change in Core".
+
+- **Merging.** Cursor-Governance leaves `HELD_REPOSITORIES`. The gate is unchanged:
+  the engine's own proposal, current with its base, GitHub's verdict `clean`, and the
+  proof green where one is required. `.github` stays held.
+- **Pull requests only.** The organization delivers pins by direct commit, which runs no
+  CI. `PULL_REQUEST_REPOSITORIES` keeps Cursor-Governance off that path.
+- **Contracts.** A `contract` binding may declare `auto_merge: true`. The default stays
+  false, and a contract always requires its proof.
+- **Private producers.** `private_producers` in `.l9/binding-defaults.yaml` names the
+  private repositories a consumer's bindings may read. Core admits the pair; a consumer
+  file cannot.
+
+Tests: `tests/bindings/test_auto_merge.py`, `tests/bindings/test_direct_delivery.py`,
+`tests/bindings/test_private_producer.py`.

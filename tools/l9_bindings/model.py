@@ -66,8 +66,9 @@ _BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
 # workflows and actions in a consumer workflow (tools/l9_bindings/core_ref.py).
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 #: Classes whose proposal auto-merges unless the binding opts out (MC-A545).
-#: A contract never does: its pin carries prose invariants a field rewrite
-#: cannot regenerate. A deployed binding opens no pull request.
+#: A contract does only when the binding says ``auto_merge: true``: its pin may
+#: carry prose a field rewrite cannot regenerate, so the consumer decides, and
+#: its proof must be green. A deployed binding opens no pull request.
 AUTO_MERGE_DEFAULT_CLASSES = frozenset(
     {"library", "core-ref", "workflow-env", CORE_SELF}
 )
@@ -77,7 +78,14 @@ CORE_SELF_PROOF = ".github/workflows/promotion-canary.yml"
 #: Repositories whose engine proposals are never merged by the engine, whatever
 #: the binding says: their merges are reserved to the Founder (MC-A545). A
 #: proposal there stops at green and waits (converge.py _merge_ready).
-HELD_REPOSITORIES = frozenset({"quantum-l9/cursor-governance", "quantum-l9/.github"})
+#: Quantum-L9/Cursor-Governance left this set on 2026-12-24 (founder decision,
+#: AGENTS.md section 91): the engine merges its own proposal there once green.
+HELD_REPOSITORIES = frozenset({"quantum-l9/.github"})
+#: Repositories whose bindings always move by pull request, whatever the
+#: organization's delivery policy says. A direct commit runs no CI, and the
+#: founder admitted the engine's own merges in Cursor-Governance only once every
+#: test passed.
+PULL_REQUEST_REPOSITORIES = HELD_REPOSITORIES | {"quantum-l9/cursor-governance"}
 FIELD_NAMES = ("version", "revision", "digest", "revision_note")
 
 _TOP_KEYS = {"schema", "consumer", "bindings", "defaults"}
@@ -521,12 +529,6 @@ def _policy(raw: object, klass: str, where: str) -> Policy:
     )
     if klass == "contract" and not requires_proof:
         raise _fail(where, "a contract binding always requires its proof")
-    if klass == "contract" and auto_merge:
-        raise _fail(
-            where,
-            "a contract binding is never auto-merged: its pin carries prose "
-            "invariants a field rewrite cannot regenerate",
-        )
     if klass == "deployed" and auto_pr:
         raise _fail(where, "a deployed binding has no pull request; it dispatches")
     if klass == WORKFLOW_ENV and requires_proof:

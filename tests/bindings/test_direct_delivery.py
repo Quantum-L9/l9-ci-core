@@ -16,7 +16,7 @@ They hold:
 * a binding already converged on the moved branch writes nothing;
 * a refusal that leaves ``main`` where it was (a ruleset) blocks, with GitHub's words;
 * a backward move is refused before anything is written;
-* a held repository still takes the pull path, and so does an absent policy;
+* Cursor-Governance still takes the pull path, and so does an absent policy;
 * the organization policy names ``direct`` for every class, and a malformed one raises.
 """
 
@@ -609,11 +609,14 @@ class PullPathTests(Fixture):
         )
 
 
-class HeldRepositoryTests(Fixture):
+class PullRequestRepositoryTests(Fixture):
     consumer = "Quantum-L9/Cursor-Governance"
 
-    def test_a_held_repository_still_takes_the_pull_path(self) -> None:
-        self.assertIn(self.consumer.lower(), model.HELD_REPOSITORIES)
+    def test_cursor_governance_still_takes_the_pull_path(self) -> None:
+        # The engine merges there since 2026-12-24, but only a tested pull request.
+        self.assertNotIn(self.consumer.lower(), model.HELD_REPOSITORIES)
+        self.assertIn(self.consumer.lower(), model.PULL_REQUEST_REPOSITORIES)
+        self.assertLess(model.HELD_REPOSITORIES, model.PULL_REQUEST_REPOSITORIES)
         self.pull.side_effect = None
         self.pull.return_value = {"number": 9}
         # Cursor-Governance has no admitted workflow-ref edge, so admit it here only.
