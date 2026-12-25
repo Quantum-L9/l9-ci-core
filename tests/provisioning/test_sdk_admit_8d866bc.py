@@ -120,5 +120,28 @@ class SdkAdmit471942eTests(unittest.TestCase):
             self.assertIn(fact, comment)
 
 
+class SdkAdmit156bacbTests(unittest.TestCase):
+    """l9-ci 2.6.0 listed, not the default, with 2.5.0's fields: its
+    requirements.txt is byte-identical."""
+
+    RELEASE = "156bacba6e521f926e57d30711697764423f2318"
+
+    def test_it_is_listed_once_with_2_5_0s_fields(self) -> None:
+        text = MANIFEST.read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+        self.assertNotEqual(self.RELEASE, data["default"]["revision"])
+        by_revision = {e["revision"]: dict(e) for e in data["supported"]}
+        self.assertEqual(len(data["supported"]), len(by_revision))
+        release = by_revision[self.RELEASE]
+        previous = by_revision[SdkAdmit471942eTests.RELEASE]
+        release.pop("revision")
+        previous.pop("revision")
+        self.assertEqual(previous, release)
+        head, _, _ = text.partition(f"revision: {self.RELEASE}")
+        comment = head[head.rfind("  # 156bacba") :]
+        for fact in ("v2.6.0", "9f172397", "project-leg", "--help"):
+            self.assertIn(fact, comment)
+
+
 if __name__ == "__main__":
     unittest.main()
