@@ -189,11 +189,15 @@ def _decode_run(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 COUNTED = ("clean", "mismatch", "unknown")
-EXIT_DOCS = 10
+#: How many clean documentation-only pull requests, over how many hours, a repository
+#: needs to leave ``shadow``. The founder lifted both: the hours on 2026-12-20, the pull
+#: requests on 2026-12-25 (Core had one in 166 merges). They were 48 and 10. A recorded
+#: mismatch or unknown still holds a repository, whatever these are.
+EXIT_DOCS = 0
 #: The back-read start: before Shadow opt-in 1 (#412), so every shadow run is
 #: read from its log, including those that ran before this counter existed.
 BACK_READ_SINCE = "2026-12-02T00:00:00Z"
-EXIT_HOURS = 48
+EXIT_HOURS = 0
 
 # The class step's log lines (tools/pr_class.py main): the outputs line, and in
 # shadow the would-be line. A reason holds spaces, so the fields are anchored
@@ -1271,9 +1275,14 @@ def render(
             else f"- Scanned: {point} (scan point; this partial scan ran at "
             f"{scanned}), run {run_url or 'n/a'}"
         ),
-        f"- Exit criterion: at least {EXIT_HOURS} h and at least {EXIT_DOCS} "
-        "clean docs-classed pull requests (distinct; re-runs and merge-group "
-        "runs count once), with zero mismatches and zero unknowns, counted "
+        "- Exit criterion: "
+        + (
+            f"at least {EXIT_HOURS} h and at least {EXIT_DOCS} clean docs-classed "
+            "pull requests (distinct; re-runs and merge-group runs count once), with "
+            if EXIT_DOCS or EXIT_HOURS
+            else ""
+        )
+        + "zero mismatches and zero unknowns, counted "
         "only under the classifier rules now in force: a change to "
         "`tools/pr_class.py` or a repository's class policy restarts it, and "
         "earlier runs are listed under Prior rules.",

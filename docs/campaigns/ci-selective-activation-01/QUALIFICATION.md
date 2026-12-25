@@ -67,7 +67,26 @@ An independent review reproduced the others by changing Core's own files:
   run (`tools/render_test_modules.py` `LISTS_FILES`); in the others the nightly finds such a break.
 - None of the four has a merge queue, so merge-group behaviour is proven by tests only.
 
-## Change classes: all four in shadow, none on
+## Change classes: all four on (2026-12-25)
+
+**The Founder lifted the count on 2026-12-25:** "lift this restriction: ... Promotion needs 10 clean
+docs-only PRs". The 48 hours were lifted on 2026-12-20. `tools/shadow_mismatch.py` `EXIT_DOCS` and
+`EXIT_HOURS` are 0. All else in the gate stands: fresh evidence, no recorded mismatch or unknown, the
+kill switch, the rollback and the fail-closed fallback. Each repository has a receipt under
+`.l9/pr-class-promotions/`, judged on issue #421's scan of 2026-12-25T00:51:07Z.
+
+- **That evidence holds no documentation-only run**, so it proves no mismatch by absence only.
+- **What was checked instead:** which documents a check reads. In Core, all 32 documents classed
+  `docs` were replaced and `make validate`, `ruff check` and `ruff format --check` still passed. The
+  SDK and the compiler were traced and their readers declared. In Cursor-Governance a static search
+  found no check that reads the content of a document classed `docs`; that is weaker than a trace.
+- **What a miss costs:** in the three repositories without their own test job on a documentation
+  change, a test broken by a document is found by the nightly.
+- **Undo:** `mode: shadow` for one repository, or the kill switch for all, on the next run.
+
+The rest of this section is the record of 2026-12-24, before that decision.
+
+## Change classes on 2026-12-24: all four in shadow
 
 `tools/pr_class_promotion.py` lets a repository leave `shadow` only on a receipt it can
 re-evaluate: 10 clean documentation-only pull requests over 48 hours, with no mismatch. On

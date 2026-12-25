@@ -761,15 +761,11 @@ class KillSwitchTests(ClassifierCase):
         self.assertEqual("full", result.codeql)
         self.assertIn("kill switch", result.reason)
 
-    def test_the_shipped_configuration_opts_in_shadow_only(self) -> None:
-        """Shadow opt-in 1 (CI-CLASS spec): Core and Cursor-Governance are in
-        shadow, and since CI-SELECTIVE-ACTIVATION-01 the SDK and the compiler; no
-        repository is `on`, and the kill switch is off. Foundation
-        (Quantum-L9/.github) is listed `off`: classification stays full there;
-        its entry only declares the test_roots the Analyze receipt reads.
-        Quantum-L9/l9-state is listed `off` for the same reason, and so is every
-        repository whose roots CICV M34 A-a derived: an `off` entry never
-        changes classification."""
+    def test_the_shipped_configuration_has_four_repositories_on(self) -> None:
+        """Core, Cursor-Governance, the SDK and the compiler are `on` (founder,
+        2026-12-25), each backed by its promotion receipt; the kill switch is off.
+        Every other repository is listed `off`, only to declare the test_roots the
+        Analyze receipt reads: an `off` entry never changes classification."""
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
         self.assertEqual("l9.pr-classes/v1", config["schema"])
         self.assertIs(False, config["kill_switch"])
@@ -781,9 +777,9 @@ class KillSwitchTests(ClassifierCase):
                 "Quantum-L9/l9-ci-sdk",
                 "Quantum-L9/l9-semantic-compiler-engine",
             },
-            {name for name, mode in modes.items() if mode == "shadow"},
+            {name for name, mode in modes.items() if mode == "on"},
         )
-        self.assertEqual({"off", "shadow"}, set(modes.values()))
+        self.assertEqual({"off", "on"}, set(modes.values()))
         for name, mode in modes.items():
             if mode == "off":
                 with self.subTest(repository=name):
@@ -793,29 +789,40 @@ class KillSwitchTests(ClassifierCase):
         self.assertIn("Quantum-L9/l9-state", modes)
         pr_class.load_config(CONFIG)
 
-    def test_the_shipped_configuration_classes_every_change_code(self) -> None:
-        for path in (
-            "docs/guide.md",
-            "README.md",
-            "src/app.py",
-            ".github/workflows/x.yml",
+    def test_the_shipped_configuration_acts_only_where_it_is_on(self) -> None:
+        # Lean is for documentation alone; CodeQL is short without analysed code.
+        for path, lean, codeql in (
+            ("docs/guide.md", True, "short"),
+            ("README.md", False, "short"),
+            ("src/app.py", False, "full"),
+            (".github/workflows/x.yml", False, "full"),
         ):
             with self.subTest(path=path):
                 self.repo.write(path, "changed\n")
                 head = self.repo.commit(path)
-                for repository, mode in (
-                    (REPO, "off"),
-                    ("Quantum-L9/Cursor-Governance", "shadow"),
-                    ("Quantum-L9/l9-ci-core", "shadow"),
+                base = _git(self.repo.root, "rev-parse", "HEAD~1")
+                off = self.classify(head, base=base, config=CONFIG, repository=REPO)
+                self.assertEqual(
+                    ("off", False, "full"), (off.mode, off.lean, off.codeql)
+                )
+                for repository in (
+                    "Quantum-L9/Cursor-Governance",
+                    "Quantum-L9/l9-ci-core",
+                    "Quantum-L9/l9-ci-sdk",
+                    "Quantum-L9/l9-semantic-compiler-engine",
                 ):
-                    result = self.classify(head, config=CONFIG, repository=repository)
-                    self.assertFalse(result.lean, (repository, path))
-                    self.assertEqual("full", result.codeql)
-                    self.assertEqual(mode, result.mode)
+                    result = self.classify(
+                        head, base=base, config=CONFIG, repository=repository
+                    )
+                    self.assertEqual(
+                        ("on", lean, codeql),
+                        (result.mode, result.lean, result.codeql),
+                        (repository, path),
+                    )
 
-    def test_the_shipped_shadow_entries_class_but_never_act(self) -> None:
-        """A docs path is docs in shadow (would be lean) but runs in full; a
-        declared code-docs path is code (the tests read it)."""
+    def test_the_shipped_entries_are_lean_for_unread_documentation_only(self) -> None:
+        """A docs path is lean; a declared code-docs path is code (a check reads
+        it) and runs in full."""
         cases = (
             ("Quantum-L9/l9-ci-core", "docs/a-new-note.md", "docs", True),
             ("Quantum-L9/l9-ci-core", "AGENTS.md", "code", False),
@@ -857,9 +864,8 @@ class KillSwitchTests(ClassifierCase):
                 result = pr_class.classify(
                     repo.root, CONFIG, repository, "pull_request", repo.base, head
                 )
-                self.assertEqual((expected, "shadow"), (result.pr_class, result.mode))
-                self.assertEqual((False, "full"), (result.lean, result.codeql))
-                self.assertEqual(would, result.would_lean)
+                self.assertEqual((expected, "on"), (result.pr_class, result.mode))
+                self.assertEqual((would, "short"), (result.lean, result.codeql))
 
 
 class CodeqlShortCircuitTests(ClassifierCase):

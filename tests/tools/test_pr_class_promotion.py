@@ -104,6 +104,36 @@ def judge(
     return promotion.evaluate(REPO, cfg or config(), evidence, NOW, spec_text)
 
 
+class LiftedThresholdTests(unittest.TestCase):
+    """Founder, 2026-12-25: no number of documentation-only pull requests, and no
+    window, is needed to leave ``shadow``. What was recorded still counts."""
+
+    def test_no_recorded_run_no_longer_holds(self) -> None:
+        self.assertEqual((0, 0), (counter.EXIT_DOCS, counter.EXIT_HOURS))
+        for snap in (snapshot(prs=0), snapshot(prs=1)):
+            with self.subTest(runs=len(snap["runs"])):
+                verdict = judge(snap=snap)
+                self.assertEqual(promotion.PROMOTE, verdict.verdict, verdict.lines())
+
+    def test_a_mismatch_or_an_unknown_still_holds(self) -> None:
+        for kind, criterion in (
+            ("mismatch", "zero_mismatches"),
+            ("unknown", "zero_unknowns"),
+        ):
+            with self.subTest(kind=kind):
+                snap = snapshot(prs=0, extra=[record(9, verdict=kind)])
+                verdict = judge(snap=snap)
+                self.assertEqual(promotion.HOLD, verdict.verdict)
+                self.assertEqual([criterion], verdict.failed())
+
+    def test_missing_or_stale_evidence_still_holds(self) -> None:
+        stale = snapshot(prs=0, scanned_hours_before_now=promotion.FRESH_HOURS + 1)
+        self.assertIn("evidence_present", judge(snap=None).failed())
+        self.assertEqual(["evidence_fresh"], judge(snap=stale).failed())
+
+
+@unittest.mock.patch.object(counter, "EXIT_DOCS", 10)
+@unittest.mock.patch.object(counter, "EXIT_HOURS", 48)
 class ReadinessTests(unittest.TestCase):
     def assertHoldOn(self, verdict: promotion.Readiness, criterion: str) -> None:
         self.assertEqual(verdict.verdict, promotion.HOLD, verdict.lines())
@@ -322,6 +352,8 @@ class CliInputTests(unittest.TestCase):
         self.assertEqual(path.parent.parent, receipts)
 
 
+@unittest.mock.patch.object(counter, "EXIT_DOCS", 10)
+@unittest.mock.patch.object(counter, "EXIT_HOURS", 48)
 class ModeFlipGateTests(unittest.TestCase):
     """A repository may be ``on`` only with a PROMOTE receipt for it, then."""
 

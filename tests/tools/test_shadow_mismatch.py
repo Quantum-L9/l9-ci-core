@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -542,6 +543,9 @@ class BackReadTests(unittest.TestCase):
             )
 
 
+# The mechanism at the thresholds it had before the founder lifted them (2026-12-25).
+@unittest.mock.patch.object(counter, "EXIT_DOCS", 10)
+@unittest.mock.patch.object(counter, "EXIT_HOURS", 48)
 class ExitCriterionTests(unittest.TestCase):
     def record(self, n: int, verdict: str, hour: int) -> dict[str, Any]:
         return {

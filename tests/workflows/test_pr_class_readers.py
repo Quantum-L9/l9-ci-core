@@ -130,10 +130,10 @@ class ShippedListsTests(unittest.TestCase):
         self.config = json.loads(CONFIG.read_text(encoding="utf-8"))
         self.manifest = pr_class_readers.load_manifest(MANIFEST)
 
-    def test_cursor_governance_code_docs_is_exactly_the_ruling_in_shadow(self) -> None:
+    def test_cursor_governance_code_docs_is_exactly_the_ruling(self) -> None:
         entry = self.config["repositories"][CG]
         self.assertEqual(CG_RULING, entry["code_docs"])
-        self.assertEqual("shadow", entry["mode"])
+        self.assertEqual("on", entry["mode"])
         self.assertIs(False, self.config["kill_switch"])
 
     def test_every_code_docs_entry_has_a_reader_and_every_reader_an_entry(self) -> None:

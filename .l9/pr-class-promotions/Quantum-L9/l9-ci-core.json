@@ -1,0 +1,2166 @@
+{
+ "criteria": [
+  {
+   "evidence": "mode=shadow",
+   "name": "shadow_mode",
+   "ok": true
+  },
+  {
+   "evidence": "snapshot l9.shadow-mismatch-snapshot/v4",
+   "name": "evidence_present",
+   "ok": true
+  },
+  {
+   "evidence": "scanned 2026-12-25T00:51:07Z, 4.2 h before evaluation (limit 24 h)",
+   "name": "evidence_fresh",
+   "ok": true
+  },
+  {
+   "evidence": "0.0 h from - to - (need 0 h)",
+   "name": "shadow_window",
+   "ok": true
+  },
+  {
+   "evidence": "0 distinct clean docs PRs (need 0)",
+   "name": "clean_docs_prs",
+   "ok": true
+  },
+  {
+   "evidence": "0 mismatches",
+   "name": "zero_mismatches",
+   "ok": true
+  },
+  {
+   "evidence": "0 unknowns",
+   "name": "zero_unknowns",
+   "ok": true
+  },
+  {
+   "evidence": "present and off; when set: mode=off (kill switch: Core forces every repository to full)",
+   "name": "kill_switch",
+   "ok": true
+  },
+  {
+   "evidence": "spec 8a: kill switch for every repository, mode off for one",
+   "name": "rollback_documented",
+   "ok": true
+  },
+  {
+   "evidence": "malformed config, mode on: class=code lean=false codeql=full (Quantum-L9/l9-ci-core: unknown keys ['unknown_key'])",
+   "name": "fail_closed_fallback",
+   "ok": true
+  }
+ ],
+ "entry": {
+  "audit_intensity": {
+   "default": "standard",
+   "rules": [
+    {
+     "paths": [
+      ".github/workflows/**",
+      ".l9/**",
+      "tools/pr_class.py"
+     ],
+     "tier": "critical",
+     "why": "Core shared workflows and the CI policy every consumer inherits"
+    },
+    {
+     "paths": [
+      "**/action.yml",
+      "**/action.yaml",
+      "presets/**",
+      "tools/**"
+     ],
+     "tier": "high_impact",
+     "why": "shared actions, presets and tooling consumer repositories run"
+    },
+    {
+     "paths": [
+      "docs/**",
+      "*.md"
+     ],
+     "tier": "routine",
+     "why": "documentation no check reads"
+    }
+   ]
+  },
+  "code_docs": [
+   "AGENTS.md",
+   "AGENTS-ADDENDUM.md",
+   "SECURITY.md",
+   "docs/ACTIVATION.md",
+   "docs/RELEASING.md",
+   "docs/actionlint-check.md",
+   "docs/biome-check.md",
+   "docs/blocking-check-classification.md",
+   "docs/codeql-check.md",
+   "docs/consumer-lint-test.md",
+   "docs/gitleaks-core-rules.md",
+   "docs/hygiene-checks.md",
+   "docs/nightly-deep-consumer-contract.md",
+   "docs/repository-execution-runtime.md",
+   "docs/security-checks.md",
+   "docs/semgrep-runs-nightly.md",
+   "docs/supply-chain.md",
+   "docs/adr/**",
+   "docs/campaigns/**",
+   "docs/release/**"
+  ],
+  "docs_allowlist": [
+   "docs/**"
+  ],
+  "mode": "shadow",
+  "test_roots": [
+   "tests/**"
+  ]
+ },
+ "entry_digest": "312096d44d810516f11eeae36011d49304fd01b3ebbb196ca12127f73304f0c7",
+ "evaluated_at": "2026-12-25T05:01:18Z",
+ "repository": "Quantum-L9/l9-ci-core",
+ "schema": "l9.pr-class-promotion/v1",
+ "snapshot": {
+  "folded": {
+   "Quantum-L9/Cursor-Governance": {
+    "counts": {
+     "baseline": 79,
+     "clean": 0,
+     "fallback": 51,
+     "mismatch": 0,
+     "not_docs": 1548,
+     "prior_rules": 274,
+     "superseded": 332,
+     "unknown": 0
+    },
+    "fallback_by_reason": {
+     "base-unavailable": 51
+    },
+    "first": "",
+    "last": "",
+    "prs": [],
+    "recent": [],
+    "rules": "682bd3b996aaea20a220630437daf797fe9abfaaf7ad948a66a61b65a3627d74",
+    "through": 50710473659
+   },
+   "Quantum-L9/l9-ci-core": {
+    "counts": {
+     "baseline": 16,
+     "clean": 0,
+     "fallback": 8,
+     "mismatch": 0,
+     "not_docs": 750,
+     "prior_rules": 7,
+     "superseded": 105,
+     "unknown": 0
+    },
+    "fallback_by_reason": {
+     "base-unavailable": 8
+    },
+    "first": "",
+    "last": "",
+    "prs": [],
+    "recent": [],
+    "rules": "edfaa486e2bce623bc82dd500a3f769f17f18f5ac2abc1f81208048224888c4d",
+    "through": 51191653569
+   }
+  },
+  "runs": [
+   {
+    "class": "code",
+    "created": "2026-12-22T22:55:11Z",
+    "event": "pull_request",
+    "head": "e973c0a5e816664694e87ae37a0b797e969bc515",
+    "mode": "shadow",
+    "pr": [
+     749
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51191655955,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51191655955",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-22T23:52:25Z",
+    "event": "pull_request",
+    "head": "70ee5b428ee58c2d8b463ced303a471dbf5f4caf",
+    "mode": "",
+    "pr": [
+     753
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51202099745,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51202099745",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-22T23:52:55Z",
+    "event": "pull_request",
+    "head": "70ee5b428ee58c2d8b463ced303a471dbf5f4caf",
+    "mode": "shadow",
+    "pr": [
+     753
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51202188124,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51202188124",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T00:34:56Z",
+    "event": "pull_request",
+    "head": "bafdd800b8b4b61b4aa899cdbf71cc30040066f7",
+    "mode": "shadow",
+    "pr": [
+     754
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51209617329,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51209617329",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T01:22:19Z",
+    "event": "pull_request",
+    "head": "42a15b0a0507247f077c2271a8ab3b3d42f82bfc",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51217685756,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51217685756",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T01:22:20Z",
+    "event": "pull_request",
+    "head": "42a15b0a0507247f077c2271a8ab3b3d42f82bfc",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51217688430,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51217688430",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T02:03:47Z",
+    "event": "pull_request",
+    "head": "9b04f617ba7266d78f18f2fd3ccb2952c5faadfc",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51224341524,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51224341524",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T02:03:47Z",
+    "event": "pull_request",
+    "head": "9b04f617ba7266d78f18f2fd3ccb2952c5faadfc",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51224341606,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51224341606",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T04:16:04Z",
+    "event": "pull_request",
+    "head": "f91db7702446744b024ce1add9f9ad2afb9f6155",
+    "mode": "shadow",
+    "pr": [
+     755
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51245317737,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51245317737",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T04:26:26Z",
+    "event": "pull_request",
+    "head": "51ab488a74e70914e1ee4c33ec37eb4af0587308",
+    "mode": "shadow",
+    "pr": [
+     756
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51246925938,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51246925938",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T04:27:23Z",
+    "event": "pull_request",
+    "head": "ae0ddd5f8a508eec75f0dba8091e45935e364da1",
+    "mode": "",
+    "pr": [
+     751
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51247067668,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51247067668",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T04:27:25Z",
+    "event": "pull_request",
+    "head": "ae0ddd5f8a508eec75f0dba8091e45935e364da1",
+    "mode": "shadow",
+    "pr": [
+     751
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51247073825,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51247073825",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T05:22:45Z",
+    "event": "pull_request",
+    "head": "446015a620099e61f7e258ec74a2278f3209a30f",
+    "mode": "",
+    "pr": [
+     755
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51255623142,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51255623142",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T05:22:45Z",
+    "event": "pull_request",
+    "head": "446015a620099e61f7e258ec74a2278f3209a30f",
+    "mode": "shadow",
+    "pr": [
+     755
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51255624207,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51255624207",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T06:30:14Z",
+    "event": "pull_request",
+    "head": "b917a728bade06a3d65933dd6f7ea45060b8823d",
+    "mode": "",
+    "pr": [
+     749
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51266403345,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51266403345",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:30:17Z",
+    "event": "pull_request",
+    "head": "b917a728bade06a3d65933dd6f7ea45060b8823d",
+    "mode": "shadow",
+    "pr": [
+     749
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51266411378,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51266411378",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T06:36:38Z",
+    "event": "pull_request",
+    "head": "d351dc4833a588c1a4c4419bbe5e1605cf163855",
+    "mode": "",
+    "pr": [
+     755
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51267485516,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51267485516",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:36:38Z",
+    "event": "pull_request",
+    "head": "d351dc4833a588c1a4c4419bbe5e1605cf163855",
+    "mode": "shadow",
+    "pr": [
+     755
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51267486024,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51267486024",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:38:17Z",
+    "event": "pull_request",
+    "head": "8a761b03395899928a27fd0bb859b9d23a2ba04a",
+    "mode": "shadow",
+    "pr": [
+     748
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51267758578,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51267758578",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:38:22Z",
+    "event": "pull_request",
+    "head": "d2f8e8bd3c06bf0d9b1d90ff0c795eb14f60102d",
+    "mode": "shadow",
+    "pr": [
+     750
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51267773029,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51267773029",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:38:29Z",
+    "event": "pull_request",
+    "head": "6dd7500385b9ffc1efc43393fb225e5b4b771872",
+    "mode": "shadow",
+    "pr": [
+     756
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51267792521,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51267792521",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T06:40:28Z",
+    "event": "pull_request",
+    "head": "1b81de8ea85ad7b0dc6a0dc9e484e369a7809684",
+    "mode": "",
+    "pr": [
+     748
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51268123333,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51268123333",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:40:30Z",
+    "event": "pull_request",
+    "head": "1b81de8ea85ad7b0dc6a0dc9e484e369a7809684",
+    "mode": "shadow",
+    "pr": [
+     748
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51268128404,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51268128404",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-23T06:46:53Z",
+    "event": "pull_request",
+    "head": "28bde036e12b001b8bbca8f2138b91eb28820a9b",
+    "mode": "shadow",
+    "pr": [
+     757
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51269200470,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51269200470",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-23T06:46:59Z",
+    "event": "pull_request",
+    "head": "d5e4e6a9b9fcbd121b16bd40c52e828a2ebb4cd1",
+    "mode": "shadow",
+    "pr": [
+     758
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51269219088,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51269219088",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-23T06:47:05Z",
+    "event": "pull_request",
+    "head": "8e2a0248803322e944aa540239ac1c7aae1cf3ce",
+    "mode": "shadow",
+    "pr": [
+     759
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51269234804,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51269234804",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T06:48:47Z",
+    "event": "pull_request",
+    "head": "647cf9fb0706ef2bd83338ad0273e15f86151fe1",
+    "mode": "",
+    "pr": [
+     750
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51269510375,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51269510375",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:48:49Z",
+    "event": "pull_request",
+    "head": "647cf9fb0706ef2bd83338ad0273e15f86151fe1",
+    "mode": "shadow",
+    "pr": [
+     750
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51269514661,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51269514661",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T06:51:49Z",
+    "event": "pull_request",
+    "head": "47bc5e50a93d79dcc3e667674a191b093caa9dfd",
+    "mode": "",
+    "pr": [
+     756
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51270017371,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270017371",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:51:49Z",
+    "event": "pull_request",
+    "head": "47bc5e50a93d79dcc3e667674a191b093caa9dfd",
+    "mode": "shadow",
+    "pr": [
+     756
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51270019257,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270019257",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T06:52:08Z",
+    "event": "pull_request",
+    "head": "6c7ebd4bc6515499d1bc97b762165ff648d93e23",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51270072630,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270072630",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:52:10Z",
+    "event": "pull_request",
+    "head": "6c7ebd4bc6515499d1bc97b762165ff648d93e23",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51270079100,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270079100",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-23T06:53:55Z",
+    "event": "pull_request",
+    "head": "30421ebcf70cbc8f4e904bc330a027b52c21258c",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51270369656,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270369656",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-23T06:53:58Z",
+    "event": "pull_request",
+    "head": "7274d1fba5461fb14b1d246905eea97c2698c123",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51270379436,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270379436",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T06:54:35Z",
+    "event": "pull_request",
+    "head": "fff24fd16cd4aa36e2714f49f7d0242f82e9fb02",
+    "mode": "",
+    "pr": [
+     756
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51270480437,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270480437",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T06:54:36Z",
+    "event": "pull_request",
+    "head": "fff24fd16cd4aa36e2714f49f7d0242f82e9fb02",
+    "mode": "shadow",
+    "pr": [
+     756
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51270482290,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51270482290",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-23T06:59:11Z",
+    "event": "pull_request",
+    "head": "530dfac993a981e3f51eaceae003a259e8edf235",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51271217438,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51271217438",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:01:19Z",
+    "event": "pull_request",
+    "head": "061e9d03e15a57a61d9921765e20fdcf26435bc4",
+    "mode": "",
+    "pr": [
+     749
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51271588536,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51271588536",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:01:20Z",
+    "event": "pull_request",
+    "head": "061e9d03e15a57a61d9921765e20fdcf26435bc4",
+    "mode": "shadow",
+    "pr": [
+     749
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51271592214,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51271592214",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:07:55Z",
+    "event": "pull_request",
+    "head": "916ddbbbce2d940c319fa031e954fbf07aac44ed",
+    "mode": "",
+    "pr": [
+     756
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51272726423,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51272726423",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:07:58Z",
+    "event": "pull_request",
+    "head": "916ddbbbce2d940c319fa031e954fbf07aac44ed",
+    "mode": "shadow",
+    "pr": [
+     756
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51272736412,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51272736412",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:09:35Z",
+    "event": "pull_request",
+    "head": "770436cbff732388db2f838fb9995b28725505a8",
+    "mode": "",
+    "pr": [
+     753
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51273005528,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51273005528",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:09:36Z",
+    "event": "pull_request",
+    "head": "770436cbff732388db2f838fb9995b28725505a8",
+    "mode": "shadow",
+    "pr": [
+     753
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51273007421,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51273007421",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "tests",
+    "created": "2026-12-23T07:11:19Z",
+    "event": "pull_request",
+    "head": "4eb2feeb7a03ef4aebce8264f65978c9d8090b10",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51273309019,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51273309019",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:11:40Z",
+    "event": "pull_request",
+    "head": "c855dc47ae0a53c5667e7149036dd16e5ceac93c",
+    "mode": "",
+    "pr": [
+     751
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51273369363,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51273369363",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:11:40Z",
+    "event": "pull_request",
+    "head": "c855dc47ae0a53c5667e7149036dd16e5ceac93c",
+    "mode": "shadow",
+    "pr": [
+     751
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51273369492,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51273369492",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:14:26Z",
+    "event": "pull_request",
+    "head": "0a2a9534c3abcb26dd226f66717187c0fa0d9b3b",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51273838441,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51273838441",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:14:27Z",
+    "event": "pull_request",
+    "head": "0a2a9534c3abcb26dd226f66717187c0fa0d9b3b",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51273842443,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51273842443",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:18:55Z",
+    "event": "pull_request",
+    "head": "8d25068b4c61cdefac7e6cc3101ae9ce247d2c78",
+    "mode": "",
+    "pr": [
+     751
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51274611909,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51274611909",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:18:57Z",
+    "event": "pull_request",
+    "head": "8d25068b4c61cdefac7e6cc3101ae9ce247d2c78",
+    "mode": "shadow",
+    "pr": [
+     751
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51274616786,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51274616786",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:19:39Z",
+    "event": "pull_request",
+    "head": "0f9ae862f6616bb483c12e0226e72a643ca1c15d",
+    "mode": "",
+    "pr": [
+     749
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51274733868,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51274733868",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:19:40Z",
+    "event": "pull_request",
+    "head": "0f9ae862f6616bb483c12e0226e72a643ca1c15d",
+    "mode": "shadow",
+    "pr": [
+     749
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51274736751,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51274736751",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:20:21Z",
+    "event": "pull_request",
+    "head": "950a894918f2553579fe741d7a94d48700610d68",
+    "mode": "",
+    "pr": [
+     753
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51274859677,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51274859677",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:20:22Z",
+    "event": "pull_request",
+    "head": "950a894918f2553579fe741d7a94d48700610d68",
+    "mode": "shadow",
+    "pr": [
+     753
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51274861475,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51274861475",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:21:26Z",
+    "event": "pull_request",
+    "head": "4d1a7eb5b64d8f67d8a74f506b4fcf2dc2806712",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51275048617,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51275048617",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T07:21:26Z",
+    "event": "pull_request",
+    "head": "4d1a7eb5b64d8f67d8a74f506b4fcf2dc2806712",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51275048891,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51275048891",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T07:30:52Z",
+    "event": "pull_request",
+    "head": "d6b5521e820cb5d3f99a3378c2983ea6922c12a3",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51276652400,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51276652400",
+    "verdict": "superseded"
+   },
+   {
+    "class": "tests",
+    "created": "2026-12-23T07:30:54Z",
+    "event": "pull_request",
+    "head": "d6b5521e820cb5d3f99a3378c2983ea6922c12a3",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51276657501,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51276657501",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T08:00:45Z",
+    "event": "pull_request",
+    "head": "b7f1bcfb1edc9f95fca6e9c112d7b05222e9d6a0",
+    "mode": "",
+    "pr": [
+     750
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51281742953,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51281742953",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T08:00:46Z",
+    "event": "pull_request",
+    "head": "b7f1bcfb1edc9f95fca6e9c112d7b05222e9d6a0",
+    "mode": "shadow",
+    "pr": [
+     750
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51281746458,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51281746458",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T08:01:32Z",
+    "event": "pull_request",
+    "head": "16283d0ebf29afdceee486818d1899c628fb8b40",
+    "mode": "",
+    "pr": [
+     756
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51281891378,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51281891378",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T08:01:34Z",
+    "event": "pull_request",
+    "head": "16283d0ebf29afdceee486818d1899c628fb8b40",
+    "mode": "shadow",
+    "pr": [
+     756
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51281895062,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51281895062",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T08:16:05Z",
+    "event": "pull_request",
+    "head": "e84af823fb6c5374535927099a72e4df2e81b3b0",
+    "mode": "shadow",
+    "pr": [
+     750
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51284510937,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51284510937",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T08:16:05Z",
+    "event": "pull_request",
+    "head": "e84af823fb6c5374535927099a72e4df2e81b3b0",
+    "mode": "shadow",
+    "pr": [
+     750
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51284511066,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51284511066",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T08:17:00Z",
+    "event": "pull_request",
+    "head": "1d1f3284e9742afacfea53b6796bc4e541da9f66",
+    "mode": "",
+    "pr": [
+     756
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51284675439,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51284675439",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T08:17:00Z",
+    "event": "pull_request",
+    "head": "1d1f3284e9742afacfea53b6796bc4e541da9f66",
+    "mode": "shadow",
+    "pr": [
+     756
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51284677727,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51284677727",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-23T08:27:10Z",
+    "event": "pull_request",
+    "head": "b44af77333fc64dd061fbbdb075af1802d530a2e",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51286541902,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51286541902",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T08:41:34Z",
+    "event": "pull_request",
+    "head": "9fa1d121d303677f229ae6a73aae2fa1f209702d",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51289190240,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51289190240",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T08:41:35Z",
+    "event": "pull_request",
+    "head": "9bf030feb44059398d12a9d87cda598de825e5af",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51289192960,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51289192960",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T09:08:51Z",
+    "event": "pull_request",
+    "head": "0c528424d3dcf5ac6f8507a4aa665d5ddb062e51",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51294282158,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51294282158",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T09:18:41Z",
+    "event": "pull_request",
+    "head": "32ef030670a575c65a053b0001a5017c9e019dc4",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51296177980,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51296177980",
+    "verdict": "superseded"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T09:18:43Z",
+    "event": "pull_request",
+    "head": "32ef030670a575c65a053b0001a5017c9e019dc4",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51296183849,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51296183849",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T09:18:44Z",
+    "event": "pull_request",
+    "head": "32ef030670a575c65a053b0001a5017c9e019dc4",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51296186355,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51296186355",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T09:25:49Z",
+    "event": "pull_request",
+    "head": "ba336558ef369453b5612dfeb53e5ab9f18ff00e",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51297562253,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51297562253",
+    "verdict": "superseded"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T09:25:51Z",
+    "event": "pull_request",
+    "head": "ba336558ef369453b5612dfeb53e5ab9f18ff00e",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51297566794,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51297566794",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T09:25:51Z",
+    "event": "pull_request",
+    "head": "ba336558ef369453b5612dfeb53e5ab9f18ff00e",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51297567341,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51297567341",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T09:59:34Z",
+    "event": "pull_request",
+    "head": "3d1b7530758442e3287fcd75d4816346d0f38164",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51303939913,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51303939913",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T09:59:36Z",
+    "event": "pull_request",
+    "head": "3d1b7530758442e3287fcd75d4816346d0f38164",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51303944824,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51303944824",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T10:06:51Z",
+    "event": "pull_request",
+    "head": "8d0586fdf61b04a58a064a708763edc368e7f492",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51305377554,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51305377554",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T10:06:51Z",
+    "event": "pull_request",
+    "head": "8d0586fdf61b04a58a064a708763edc368e7f492",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51305379590,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51305379590",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T10:17:42Z",
+    "event": "pull_request",
+    "head": "b4bae8298871d7bd5e8f3e8d1164863e1a649c7c",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51307487954,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51307487954",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T10:17:45Z",
+    "event": "pull_request",
+    "head": "b4bae8298871d7bd5e8f3e8d1164863e1a649c7c",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51307497555,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51307497555",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T10:32:09Z",
+    "event": "pull_request",
+    "head": "fef968aa1122cf4531fc983588491309f8c1678c",
+    "mode": "shadow",
+    "pr": [
+     765
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51310280241,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51310280241",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T11:30:27Z",
+    "event": "pull_request",
+    "head": "2439b0418bbe28e020c50d679333aeaf01405fe4",
+    "mode": "",
+    "pr": [
+     765
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51321361543,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51321361543",
+    "verdict": "superseded"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T11:30:27Z",
+    "event": "pull_request",
+    "head": "2439b0418bbe28e020c50d679333aeaf01405fe4",
+    "mode": "",
+    "pr": [
+     765
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51321361578,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51321361578",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T11:30:28Z",
+    "event": "pull_request",
+    "head": "2439b0418bbe28e020c50d679333aeaf01405fe4",
+    "mode": "shadow",
+    "pr": [
+     765
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51321366515,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51321366515",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T12:34:31Z",
+    "event": "pull_request",
+    "head": "9e6e36b0124fd079b45371f18701f5859c05468c",
+    "mode": "",
+    "pr": [
+     765
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51333432219,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51333432219",
+    "verdict": "superseded"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T12:34:31Z",
+    "event": "pull_request",
+    "head": "9e6e36b0124fd079b45371f18701f5859c05468c",
+    "mode": "",
+    "pr": [
+     765
+    ],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51333433899,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51333433899",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T12:34:36Z",
+    "event": "pull_request",
+    "head": "9e6e36b0124fd079b45371f18701f5859c05468c",
+    "mode": "shadow",
+    "pr": [
+     765
+    ],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51333447708,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51333447708",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T13:18:00Z",
+    "event": "pull_request",
+    "head": "3a855d3b76aa3f495c0d7ba9f4f6ab522e9f0d18",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51341862305,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51341862305",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T13:18:03Z",
+    "event": "pull_request",
+    "head": "3a855d3b76aa3f495c0d7ba9f4f6ab522e9f0d18",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51341870773,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51341870773",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "pin",
+    "created": "2026-12-23T14:36:45Z",
+    "event": "pull_request",
+    "head": "529c28cce6c0ccbb8c18f4ffd90ff4d2dee385fd",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51357946298,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51357946298",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T14:43:30Z",
+    "event": "pull_request",
+    "head": "19b7c671f8878423d7748d27af34eaef7173d594",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51359358121,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51359358121",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T14:51:21Z",
+    "event": "pull_request",
+    "head": "f425a7c315e5ee9aa3186790fd800bd73eb837d8",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51361018294,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51361018294",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T15:00:42Z",
+    "event": "pull_request",
+    "head": "52035ba76b8ddde5188815c8628ed345bc117ae0",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51362972511,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51362972511",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T15:09:25Z",
+    "event": "pull_request",
+    "head": "f06b5870842df770cc03856883a6f7a1075b1507",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51364870455,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51364870455",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T15:18:42Z",
+    "event": "pull_request",
+    "head": "1d1f3284e9742afacfea53b6796bc4e541da9f66",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51366902482,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51366902482",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T15:18:54Z",
+    "event": "pull_request",
+    "head": "4fce76855da6bac36902fcaf7132e1848986b877",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51366945023,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51366945023",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-23T15:26:24Z",
+    "event": "pull_request",
+    "head": "fae433ebd5dc6064f9b9ebd19acbb2310752a2fe",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51368580517,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51368580517",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-23T15:26:25Z",
+    "event": "pull_request",
+    "head": "fae433ebd5dc6064f9b9ebd19acbb2310752a2fe",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51368584237,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51368584237",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-24T06:47:56Z",
+    "event": "pull_request",
+    "head": "b9e0ca764ea9f74348a5f177819c498515d30fa7",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51529833161,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51529833161",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-24T06:48:01Z",
+    "event": "pull_request",
+    "head": "48f6cbdfc27c2184d206bfc92d338e1104466659",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51529847009,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51529847009",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-24T06:55:07Z",
+    "event": "pull_request",
+    "head": "148529324a747c2ef4be905a0766a580bfaf351b",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51530931454,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51530931454",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T12:23:46Z",
+    "event": "pull_request",
+    "head": "3064cb4704764c17266091b4e828c907435aee5c",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51584294656,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51584294656",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T14:11:18Z",
+    "event": "pull_request",
+    "head": "2a38dbd4bb5c483500fa2ebd987d88728dd7420c",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51601858726,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51601858726",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T15:56:44Z",
+    "event": "pull_request",
+    "head": "b84cba83747ee77b7020870a36366b1ef4353c56",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51619605079,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51619605079",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-24T16:00:29Z",
+    "event": "pull_request",
+    "head": "a70a8c30782af133f496cef9a259616b8d89d920",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51620211098,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51620211098",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T16:00:31Z",
+    "event": "pull_request",
+    "head": "a70a8c30782af133f496cef9a259616b8d89d920",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51620217442,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51620217442",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-24T16:09:40Z",
+    "event": "pull_request",
+    "head": "266d9e9e01f8abbbf25649f0ba1accc840a0a733",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51621751156,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51621751156",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T16:09:41Z",
+    "event": "pull_request",
+    "head": "266d9e9e01f8abbbf25649f0ba1accc840a0a733",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51621754585,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51621754585",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T17:32:48Z",
+    "event": "pull_request",
+    "head": "a3b7c786757803001d39e04655deb10c58594b13",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51635255681,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51635255681",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T17:53:14Z",
+    "event": "pull_request",
+    "head": "51e055586501cf00da867d980f40b990ea8468f0",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51638437234,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51638437234",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T19:19:18Z",
+    "event": "pull_request",
+    "head": "5f2b374e9f71084cd71a4a760a18a11dc74f2d59",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51651596090,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51651596090",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-24T19:23:17Z",
+    "event": "pull_request",
+    "head": "20ccc0a90a84b05cb4e40776b9c20ef5e2290a4b",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51652193106,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51652193106",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T19:23:19Z",
+    "event": "pull_request",
+    "head": "20ccc0a90a84b05cb4e40776b9c20ef5e2290a4b",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51652197389,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51652197389",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T20:57:06Z",
+    "event": "pull_request",
+    "head": "d6048ddfae9034fe88cee5e82f694c276d023035",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51665686907,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51665686907",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-24T21:00:36Z",
+    "event": "pull_request",
+    "head": "b11e5b1a6a7a5a7f97ff089130bdb145a8cacc60",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51666161792,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51666161792",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "ci",
+    "created": "2026-12-24T21:15:22Z",
+    "event": "pull_request",
+    "head": "79f4a585d57888100effd17f2ac4560f7cbd3a78",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51668286517,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51668286517",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T21:32:13Z",
+    "event": "pull_request",
+    "head": "46f4808ec48188d3d311250df0bf290ca8015844",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51670651663,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51670651663",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T21:46:12Z",
+    "event": "pull_request",
+    "head": "f6b56cfc2dee858e18b12261203b4a29b7893c4a",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51672602113,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51672602113",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-24T21:52:41Z",
+    "event": "pull_request",
+    "head": "29963b7adc19bece9f01077cde8ab9378966e37b",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51673477153,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51673477153",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T21:52:42Z",
+    "event": "pull_request",
+    "head": "29963b7adc19bece9f01077cde8ab9378966e37b",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51673480173,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51673480173",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T21:54:10Z",
+    "event": "pull_request",
+    "head": "30ef921fc71d9a4566c9f3d31b347fa939051638",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51673681186,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51673681186",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T22:02:45Z",
+    "event": "pull_request",
+    "head": "30ef921fc71d9a4566c9f3d31b347fa939051638",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51674852547,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51674852547",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-24T22:09:48Z",
+    "event": "pull_request",
+    "head": "79ec0244d6a11200ce406a22486880b9567f10d8",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51675844089,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51675844089",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T22:09:51Z",
+    "event": "pull_request",
+    "head": "79ec0244d6a11200ce406a22486880b9567f10d8",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "71e38be755d117aad9275590519c7511cd46a868642a0a6e787d8aeb246baa08",
+    "run": 51675850281,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51675850281",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T22:23:51Z",
+    "event": "pull_request",
+    "head": "5cc0b79e215939231289b1dc2260318daa90f1cb",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "edfaa486e2bce623bc82dd500a3f769f17f18f5ac2abc1f81208048224888c4d",
+    "run": 51677807958,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51677807958",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T22:49:55Z",
+    "event": "pull_request",
+    "head": "95aae5821519fd3c9761686a62aa7bf00a0a325f",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "edfaa486e2bce623bc82dd500a3f769f17f18f5ac2abc1f81208048224888c4d",
+    "run": 51681271590,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51681271590",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "",
+    "created": "2026-12-24T22:53:44Z",
+    "event": "pull_request",
+    "head": "8c845517146bc51bd53d759beba5e7d89a75d133",
+    "mode": "",
+    "pr": [],
+    "reasons": [
+     "cancelled: a newer event on the pull request replaced it"
+    ],
+    "repository": "Quantum-L9/l9-ci-core",
+    "run": 51681783587,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51681783587",
+    "verdict": "superseded"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T22:53:48Z",
+    "event": "pull_request",
+    "head": "8c845517146bc51bd53d759beba5e7d89a75d133",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "edfaa486e2bce623bc82dd500a3f769f17f18f5ac2abc1f81208048224888c4d",
+    "run": 51681790287,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51681790287",
+    "verdict": "not_docs"
+   },
+   {
+    "class": "code",
+    "created": "2026-12-24T23:02:40Z",
+    "event": "pull_request",
+    "head": "37605a2fb6bfb19675e1564850ae3994fc829755",
+    "mode": "shadow",
+    "pr": [],
+    "reasons": [],
+    "repository": "Quantum-L9/l9-ci-core",
+    "rules": "edfaa486e2bce623bc82dd500a3f769f17f18f5ac2abc1f81208048224888c4d",
+    "run": 51682953618,
+    "url": "https://github.com/Quantum-L9/l9-ci-core/actions/runs/51682953618",
+    "verdict": "not_docs"
+   }
+  ],
+  "scanned": "2026-12-25T00:51:07Z",
+  "schema": "l9.shadow-mismatch-snapshot/v4"
+ },
+ "snapshot_digest": "4da3dde089b8598cd75a23788e6840a20815887af5cb149af0b6950921c7258b",
+ "verdict": "PROMOTE"
+}
