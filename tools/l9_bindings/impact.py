@@ -165,7 +165,9 @@ def judge(row: dict[str, Any], consumer: str, impact: dict[str, Any]) -> dict[st
     if len(pairs) > 1:
         return {"judged": UNDETERMINED, "reason": "more than one unit covers this pin"}
     pair = pairs[0]
-    said = {key: pair[key] for key in ("timing", "status", "reason") if key in pair}
+    said: dict[str, Any] = {
+        key: pair[key] for key in ("timing", "status", "reason") if key in pair
+    }
     current, target = row.get("current"), row.get("target")
     at = pair.get("timing") == "CURRENT" or pair.get("status") == "MATCHES_OBSERVED"
     behind = (
