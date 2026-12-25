@@ -113,7 +113,7 @@ jobs:
       consumers: ${{ steps.list.outputs.consumers }}
       core: ${{ steps.list.outputs.core }}
     steps:
-      - uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
+      - uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@5629dc68d608612343fdf66c8fa4d495821c2e3c # v2
         with:
           # trusted-checkout proves core-ref is on Core's default branch before
           # git fetches a byte. A check after actions/checkout is too late: the
@@ -293,7 +293,7 @@ jobs:
           persist-credentials: true
           path: consumer
       - name: Check out Core at the requested commit
-        uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
+        uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@5629dc68d608612343fdf66c8fa4d495821c2e3c # v2
         with:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
@@ -508,7 +508,7 @@ jobs:
           persist-credentials: true
           path: consumer
       - name: Check out Core at the requested commit
-        uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
+        uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@5629dc68d608612343fdf66c8fa4d495821c2e3c # v2
         with:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
@@ -670,7 +670,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
-      - uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@e065ed588d266687cdd5951cadd8cdd6b836df0c # v2
+      - uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@5629dc68d608612343fdf66c8fa4d495821c2e3c # v2
         with:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ inputs.core-ref }}
