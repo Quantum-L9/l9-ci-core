@@ -40,7 +40,7 @@ from test_auto_merge import (  # noqa: E402
     verdict,
 )
 
-HELD = "Quantum-L9/Cursor-Governance"
+HELD = "Quantum-L9/.github"
 START = "5" * 40  # the commit the run checked out
 RUN_BEGINS = 1_796_193_660  # 2026-12-02T06:41:00Z
 OLD = f"l9/binding/core/{OTHER}"
@@ -220,7 +220,7 @@ class OutdatedProposalTests(unittest.TestCase):
             "the current one": pull(6, NEW),
             "another binding's": pull(6, f"l9/binding/memory/{OTHER}"),
             "a person's": pull(6, OLD, user="User"),
-            "a fork's": pull(6, OLD, source="somebody/Cursor-Governance"),
+            "a fork's": pull(6, OLD, source="somebody/.github"),
             "no binding branch": pull(6, "claude/work"),
             "with somebody's work": pull(6, OLD) | {"somebody's": True},
             "in conflict, with somebody's work": pull(6, NEW)
@@ -250,7 +250,7 @@ class OutdatedProposalTests(unittest.TestCase):
     def test_a_failed_request_changes_no_verdict(self) -> None:
         for refuses, left_open, said in (
             ("/pulls?state", [5, 6], "out-of-date proposals: GET"),
-            ("PATCH /repos/Quantum-L9/Cursor-Governance/pulls/5", [5], f"{HEAD}; PATCH"),
+            ("PATCH /repos/Quantum-L9/.github/pulls/5", [5], f"{HEAD}; PATCH"),
             ("/issues/5/comments", [], f"{HEAD}; closed; POST"),
         ):  # fmt: skip
             with self.subTest(refuses):

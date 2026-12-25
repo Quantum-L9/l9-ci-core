@@ -133,13 +133,19 @@ class SettleTests(unittest.TestCase):
         self.assertNotIn(MERGE, [url for url, _ in github.writes()])
 
     def test_a_held_repository_is_never_merged(self) -> None:
-        for repository in ("Quantum-L9/Cursor-Governance", "Quantum-L9/.github"):
-            with self.subTest(repository):
-                github = Proposal(source=repository)
-                outcome = run(github, LIBRARY, consumer=repository)
-                self.assertEqual(converge.PROPOSED, outcome.state)
-                self.assertIn("reserved to the Founder", outcome.detail)
-                self.assertEqual([], github.writes())
+        repository = "Quantum-L9/.github"
+        github = Proposal(source=repository)
+        outcome = run(github, LIBRARY, consumer=repository)
+        self.assertEqual(converge.PROPOSED, outcome.state)
+        self.assertIn("reserved to the Founder", outcome.detail)
+        self.assertEqual([], github.writes())
+
+    def test_cursor_governance_is_merged_once_green(self) -> None:
+        # Founder decision 2026-12-24 (AGENTS.md section 91).
+        repository = "Quantum-L9/Cursor-Governance"
+        github = Proposal(source=repository)
+        outcome = run(github, LIBRARY, consumer=repository)
+        self.assertEqual(converge.MERGED, outcome.state, outcome.detail)
 
     def test_a_contract_or_opted_out_binding_is_never_merged(self) -> None:
         for name, binding, branch in (

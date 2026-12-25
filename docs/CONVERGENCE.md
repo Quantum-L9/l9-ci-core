@@ -20,7 +20,7 @@ at all, which reads exactly like "everything converged".
 | Class | What moves | Gate |
 |---|---|---|
 | `library` | the lock, via the declared `refresh` (must name `{package}`), after the engine moves the consumer's own `pyproject.toml` pin on the package to the release (a direct-reference or `[tool.uv.sources]` commit to the release commit, a non-channel tag to the release tag, an exact `==` to the version; ranges, channel tags and branches are left to the refresh); the engine reads the lock back and blocks unless it pins the target | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
-| `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; never auto-merged |
+| `contract` | the named `fields` of a JSON document (`file`), plus optionally a coupled `lock`/`package`/`refresh` triple moved first in the same commit | the `proof` workflow; auto-merged through the [MC-A545 gate](#auto-merge-mc-a545) only when the binding declares `auto_merge: true` |
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
 | `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545), all of the consumer's core-ref pins together |
 | `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
@@ -46,8 +46,9 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
 - **Default on, opt-out per binding.** `auto_merge` defaults to true for every
   class that opens a pull request (`library`, `core-ref`, `workflow-env`). A
   binding keeps its proposal for review with an explicit `auto_merge: false`.
-  A `contract` binding never auto-merges: its pin carries prose invariants a
-  field rewrite cannot regenerate.
+  A `contract` binding auto-merges only with an explicit `auto_merge: true`,
+  and always needs its proof green: its pin may carry prose a field rewrite
+  cannot regenerate, so its consumer decides (`AGENTS.md` §91).
 - **Live head, current base.** The engine merges only its own open proposal,
   on a later run, when the base branch's rules require at least one status
   check, the pull request is current with its base, and GitHub reports it
@@ -84,9 +85,14 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
   blocked or opens no proposal, targets that differ, or a pin that is not the
   target on the proposal's tree. The pull request carries the consistency
   proof (every Core pin and paired `core-ref:` literal at that revision).
-- **Held repositories.** Quantum-L9/Cursor-Governance and Quantum-L9/.github
-  are never merged by the engine, whatever a binding says: their merges are
-  reserved to the Founder, so a proposal there stops at green and waits.
+- **Held repository.** Quantum-L9/.github is never merged by the engine,
+  whatever a binding says: its merges are reserved to the Founder, so a proposal
+  there stops at green and waits.
+- **Pull requests only.** Quantum-L9/Cursor-Governance was held too until the
+  founder's decision of 2026-12-24. The engine now merges its own proposal there
+  by the rules above. It never delivers there directly, whatever `delivery`
+  says: a direct commit runs no CI, and the decision was for updates whose tests
+  passed (`model.PULL_REQUEST_REPOSITORIES`).
 
 A merged proposal is reported as `merged`.
 
@@ -149,6 +155,16 @@ only that commit: one binding's commit or a failed refresh's leftovers never
 reach another binding's pull request. A workspace that already had
 uncommitted changes when the first write began blocks every write and is left
 untouched.
+
+## Private producers
+
+A binding reads its producer's release with the token of its consumer, which
+reaches public repositories and no other private one. For a private producer, Core
+names the pair in `.l9/binding-defaults.yaml` `private_producers`. The workflow
+then adds that producer to the read-only producer token (`contents: read`), and
+the engine reads it with that token alone. A pair Core does not name gets no
+token, whatever the consumer declares. The token is removed from the environment
+before any consumer's `refresh` command runs.
 
 ## Release evidence: `evidence`
 
@@ -613,7 +629,7 @@ engine's own checkout) derives each consumer's bindings from its checkout:
 - **contract:** one binding per policy contract whose JSON pin file the
   consumer carries (MC-A431: l9-semantic-compiler-engine in Website-Bot's
   `config/semantic-compiler.json`, channel v0). It is proof-gated by the
-  consumer's own verifier and never auto-merged. The `artifact` glob selects
+  consumer's own verifier and never auto-merged by default. The `artifact` glob selects
   the digest from the release's published files or from a top-level
   `l9-release.json` field whose value is `sha256:<hex>` (MC-A434: the
   compiler's `package_digest`, over `src/l9_semantic_compiler` at the release

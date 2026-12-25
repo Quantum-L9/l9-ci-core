@@ -460,14 +460,14 @@ class LibraryConvergeTests(Fixture):
             )
         return verdicts, pull, merge
 
-    def test_the_declared_refresh_moves_the_lock_and_a_held_consumer_is_not_armed(
+    def test_the_declared_refresh_moves_the_lock_and_the_proposal_is_armed(
         self,
     ) -> None:
         verdicts, pull, merge = self._converge()
         self.assertEqual([verdict.state for verdict in verdicts], [converge.PROPOSED])
-        # MC-A545: CONSUMER is Quantum-L9/Cursor-Governance, a held repository:
-        # its proposal is opened but never armed or merged by the engine.
-        self.assertNotIn("auto-merge armed", verdicts[0].detail)
+        # CONSUMER is Quantum-L9/Cursor-Governance, which the engine may merge
+        # since 2026-12-24 (AGENTS.md section 91), once its checks are green.
+        self.assertIn("auto-merge armed", verdicts[0].detail)
 
         branch = "l9/binding/sdk/1.3.4"
         self.assertEqual(
@@ -2298,11 +2298,11 @@ class CoupledContractModelTests(unittest.TestCase):
             model.parse(declared)
         self.assertIn("not a lock or target", str(caught.exception))
 
-    def test_a_coupled_contract_is_still_never_auto_merged(self) -> None:
-        declared = _coupled_document(policy={"auto_merge": True})
-        with self.assertRaises(model.BindingsInvalid) as caught:
-            model.parse(declared)
-        self.assertIn("never auto-merged", str(caught.exception))
+    def test_a_coupled_contract_auto_merges_only_when_declared(self) -> None:
+        self.assertFalse(model.parse(_coupled_document()).bindings[0].policy.auto_merge)
+        declared = model.parse(_coupled_document(policy={"auto_merge": True}))
+        self.assertTrue(declared.bindings[0].policy.auto_merge)
+        self.assertTrue(declared.bindings[0].policy.requires_proof)
 
     def test_a_coupled_contract_still_requires_its_proof(self) -> None:
         declared = _coupled_without("proof")

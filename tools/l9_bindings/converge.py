@@ -63,8 +63,8 @@ from . import core_ref, defaults, root_files
 from . import dispatch as broker
 from . import event as events
 from . import evidence as release_evidence
-from . import locks, model, readiness, remote, standard_release, vendored
-from . import workflow_env, workflow_ref
+from . import locks, model, private_producer, readiness, remote, standard_release
+from . import vendored, workflow_env, workflow_ref
 from .model import Binding, Bindings
 from .remote import (
     API,
@@ -734,6 +734,14 @@ def evaluate(
             readiness.ReadinessError,
         ) as error:
             return Verdict(binding, BLOCKED, str(error))
+    # A private producer Core admits for this consumer is read with the producer
+    # read token alone; the consumer's own token is scoped to the consumer and
+    # would find nothing there. Every other producer is read as before.
+    try:
+        if private_producer.admitted(consumer, binding.producer):
+            token = producer_token
+    except private_producer.PolicyInvalid as error:
+        return Verdict(binding, BLOCKED, str(error))
     try:
         head, absent = _target(binding, token, expected_version)
         if head is None:
@@ -1327,9 +1335,10 @@ def _merge_ready(
     / Reduce friction: true / Close autonomous dependency updating loop: true".
     The engine merges its own proposal only when ALL hold:
 
-    * the repository is not held (Cursor-Governance and .github merges are the
-      Founder's: the proposal stops at green and waits);
-    * every member binding auto-merges (none opted out) and none is a contract;
+    * the repository is not held (.github merges are the Founder's: the
+      proposal stops at green and waits);
+    * every member binding auto-merges: none opted out, and a contract says so
+      explicitly (``auto_merge: true``);
     * the pull request is open, not a draft, and current with its base;
     * the base branch requires at least one status check (its rules), and
       GitHub reports the pull request ``clean`` on the LIVE head this call
@@ -1381,7 +1390,7 @@ def _policy_refusal(repository: str, members: Sequence[Binding]) -> str | None:
             "the proposal stops at green and waits"
         )
     for binding in members:
-        if binding.klass == "contract" or not binding.policy.auto_merge:
+        if not binding.policy.auto_merge:
             return f"{binding.id} does not auto-merge"
     return None
 
@@ -2715,7 +2724,8 @@ def converge(
 
     ``delivery`` maps a binding class to ``direct`` or ``pull``
     (``defaults.delivery``; the CLI passes the organization policy). Absent,
-    every class takes the pull path. A held repository always does. A direct
+    every class takes the pull path. A repository in
+    ``model.PULL_REQUEST_REPOSITORIES`` always does. A direct
     binding is delivered whatever its ``auto_pr``, ``auto_merge`` or
     ``requires_proof`` say; an open proposal it already has is still settled.
 
@@ -2792,7 +2802,7 @@ def converge(
         if verdict.state != DRIFTED:
             continue
         direct = (
-            armed_here
+            bindings.consumer.lower() not in model.PULL_REQUEST_REPOSITORIES
             and delivery is not None
             and delivery.get(verdict.binding.klass) == DIRECT
             and not _pull_only(verdict.binding, bindings.consumer)
@@ -3330,9 +3340,10 @@ def _census_main(arguments: argparse.Namespace, token: str) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     token = arguments.token or os.environ.get("GITHUB_TOKEN") or ""
-    producer_token = (
-        arguments.producer_token or os.environ.get(PRODUCER_TOKEN_VARIABLE) or None
-    )
+    # Taken out of the environment: a binding's declared refresh is the consumer's
+    # own code and inherits it, and it has no use for another repository's token.
+    from_environment = os.environ.pop(PRODUCER_TOKEN_VARIABLE, None)
+    producer_token = arguments.producer_token or from_environment or None
     if arguments.stage == "census":
         return _census_main(arguments, token)
     if arguments.stage == "report":

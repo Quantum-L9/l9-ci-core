@@ -39,12 +39,15 @@ SCHEMA = "l9.binding-defaults/v1"
 # workflow_refs is read by workflow_ref.admitted (the edges a workflow-ref
 # binding may move); it derives no binding. delivery is read by ``delivery``
 # below (how a drifted binding reaches the consumer); it derives no binding.
+# private_producers is read by private_producer.pairs (the private producers a
+# consumer's bindings may read); it derives no binding either.
 _TOP_KEYS = {
     "schema",
     "core_ref",
     "libraries",
     "contracts",
     "workflow_refs",
+    "private_producers",
     "vendored",
     "delivery",
     "exceptions",

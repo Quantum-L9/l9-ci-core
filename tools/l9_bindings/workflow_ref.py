@@ -35,7 +35,7 @@ from typing import Any
 
 import yaml
 
-from . import remote, workflow_env
+from . import private_producer, remote, workflow_env
 from .model import CORE_REPOSITORY, WORKFLOW_REF, Binding, Bindings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -160,7 +160,8 @@ def locate(workspace: pathlib.Path, binding: Binding) -> Pin:
 
 
 def producers(bindings: Bindings) -> list[str]:
-    """The producers this consumer's admitted workflow-ref bindings read, sorted.
+    """The producers this consumer reads with the producer token, sorted: those of
+    its admitted workflow-ref bindings, and the private ones Core admits for it.
 
     This is the whole scope of the producer read token binding-converge.yml
     mints (contents: read). A binding Core does not admit blocks before any
@@ -169,6 +170,8 @@ def producers(bindings: Bindings) -> list[str]:
     found: set[str] = set()
     for binding in bindings.bindings:
         if binding.klass != WORKFLOW_REF:
+            if private_producer.admitted(bindings.consumer, binding.producer):
+                found.add(binding.producer)
             continue
         try:
             admitted(bindings.consumer, binding)

@@ -167,10 +167,14 @@ class ModelTests(unittest.TestCase):
                 declared = {**binding, "policy": {"auto_merge": False}}
                 self.assertFalse(one(declared).policy.auto_merge)
 
-    def test_a_contract_never_auto_merges(self) -> None:
+    def test_a_contract_auto_merges_only_when_it_says_so_and_is_proven(self) -> None:
+        # Founder decision 2026-12-24 (AGENTS.md section 91).
         self.assertFalse(one(CONTRACT).policy.auto_merge)
-        with self.assertRaisesRegex(model.BindingsInvalid, "never auto-merged"):
-            one({**CONTRACT, "policy": {"auto_merge": True}})
+        declared = one({**CONTRACT, "policy": {"auto_merge": True}}).policy
+        self.assertTrue(declared.auto_merge)
+        self.assertTrue(declared.requires_proof)
+        with self.assertRaisesRegex(model.BindingsInvalid, "always requires its proof"):
+            one({**CONTRACT, "policy": {"auto_merge": True, "requires_proof": False}})
 
     def test_no_per_repository_allowlist(self) -> None:
         # Any consumer: the same default, no release-plane list consulted.
@@ -317,12 +321,27 @@ class GateTests(unittest.TestCase):
                 self.assertIn("does not auto-merge", detail)
                 self.assertEqual([], github.calls)
 
-    def test_cursor_governance_and_dot_github_are_held(self) -> None:
-        for repository in (
-            "Quantum-L9/Cursor-Governance",
-            "Quantum-L9/.github",
-            "quantum-l9/cursor-governance",
+    def test_cursor_governance_merges_through_the_same_gate(self) -> None:
+        # Founder decision 2026-12-24 (AGENTS.md section 91): no longer held.
+        repository = "Quantum-L9/Cursor-Governance"
+        proven = one({**CONTRACT, "policy": {"auto_merge": True}})
+        for name, member, runs, expected in (
+            ("a library", one(LIBRARY), [], True),
+            ("a contract without its proof", proven, [], False),
+            (
+                "a proven contract",
+                proven,
+                [run(".github/workflows/proof.yml", "success")],
+                True,
+            ),
         ):
+            with self.subTest(name):
+                github = GitHub(workflow_runs=runs)
+                merged, detail = self.settle(github, [member], repository)
+                self.assertEqual(expected, merged, detail)
+
+    def test_dot_github_is_held(self) -> None:
+        for repository in ("Quantum-L9/.github", "quantum-l9/.github"):
             with self.subTest(repository):
                 github = GitHub()
                 merged, detail = self.settle(github, [one(LIBRARY)], repository)
@@ -549,7 +568,7 @@ class ReplayMergeTests(unittest.TestCase):
 
     def test_a_held_repository_stays_proposed_at_green(self) -> None:
         github = GitHub()
-        bindings = parse(LIBRARY, consumer="Quantum-L9/Cursor-Governance")
+        bindings = parse(LIBRARY, consumer="Quantum-L9/.github")
         verdicts = self.run_replay(github, bindings)
         self.assertEqual([converge.PROPOSED], [v.state for v in verdicts])
         self.assertIn("reserved to the Founder", verdicts[0].detail)

@@ -65,7 +65,7 @@ libraries:
 
 # Contract pins: a consumer's JSON pin file the engine rewrites from the
 # producer's qualified release (MC-A431). Derived only where the consumer has
-# `file`; the consumer's own verifier is the proof; never auto-merged.
+# `file`; the consumer's own verifier is the proof; never auto-merged by default.
 #
 # semantic-compiler: Website-Bot pins l9-semantic-compiler-engine in
 # config/semantic-compiler.json (sha, version, package_digest). The compiler
@@ -184,6 +184,17 @@ workflow_refs:
     job: feedback
     producer: Quantum-L9/l9-ci-debt-resolver
     workflow: .github/workflows/resolver-feedback.yml
+
+# Private producers: the (consumer, producer) pairs whose releases the engine reads
+# with the read-only producer token (tools/l9_bindings/private_producer.py, AGENTS.md
+# section 91). A consumer's own token reaches no other private repository, and a
+# consumer file cannot grant one.
+#
+# l9-state: Cursor-Governance installs the released State client from the private
+# repository (ops/config/state-binding.json).
+private_producers:
+  - consumer: Quantum-L9/Cursor-Governance
+    producer: Quantum-L9/l9-state
 
 # Copied source (vendored, AGENTS.md section 94). `consumer` commits `paths` as a
 # byte-identical copy of `producer`'s, because it installs them with `file:` and

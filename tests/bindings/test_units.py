@@ -94,12 +94,12 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(model.BindingsInvalid):
             model.parse(document)
 
-    def test_contract_may_not_auto_merge(self) -> None:
+    def test_contract_auto_merges_only_when_declared(self) -> None:
         document = json.loads(json.dumps(CONTRACT))
+        document["bindings"][0].pop("policy", None)
+        self.assertFalse(model.parse(document).bindings[0].policy.auto_merge)
         document["bindings"][0]["policy"] = {"auto_merge": True}
-        with self.assertRaises(model.BindingsInvalid) as caught:
-            model.parse(document)
-        self.assertIn("never auto-merged", str(caught.exception))
+        self.assertTrue(model.parse(document).bindings[0].policy.auto_merge)
 
     def test_digest_field_requires_an_artifact(self) -> None:
         document = json.loads(json.dumps(CONTRACT))
