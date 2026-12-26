@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 36de6804016909ef52e1d1c4176ef9042c42963ecb66452f481753384797e4c0
+# and issues: write. Analyze steps digest: 7790bd65be2608689b710f057e9373ece5c50cd2d968009b6706527e322bfe87
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1167,7 +1167,7 @@ jobs:
           config="${RUNNER_TEMP:-/tmp}/l9-gitleaks.toml"
           core_rules="${RUNNER_TEMP:-/tmp}/l9-gitleaks-core-rules.toml"
           defaults="${RUNNER_TEMP:-/tmp}/l9-gitleaks-defaults.toml"
-          curl --proto '=https' --tlsv1.2 -sSfL -o "${defaults}" \
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "${defaults}" \
             "https://raw.githubusercontent.com/gitleaks/gitleaks/v${GITLEAKS_VERSION}/config/gitleaks.toml"
           actual_defaults="$(sha256sum "${defaults}" | awk '{print $1}')"
           if [ "${actual_defaults}" != "${GITLEAKS_DEFAULTS_SHA256}" ]; then
@@ -1350,7 +1350,7 @@ jobs:
             range_args=(--log-opts="${GITLEAKS_LOG_OPTS}")
           fi
           # HTTPS only, on every redirect too (the release redirects to a CDN).
-          curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/gitleaks.tar.gz \
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o /tmp/gitleaks.tar.gz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           actual_sha="$(sha256sum /tmp/gitleaks.tar.gz | awk '{print $1}')"
           if [ "${actual_sha}" != "${GITLEAKS_SHA256}" ]; then
@@ -1805,7 +1805,7 @@ jobs:
           CODEQL_SHA256="141e6eb4e99c8498a1258e282e6f7b59c747b4b1a7eabc7cbf7d1aa92792edf0"
           bundle="${RUNNER_TEMP}/codeql-bundle.tar.zst"
           # HTTPS only, on every redirect too (the release redirects to a CDN).
-          curl --proto '=https' --tlsv1.2 -sSfL -o "${bundle}" \
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "${bundle}" \
             "https://github.com/github/codeql-action/releases/download/codeql-bundle-v${CODEQL_VERSION}/codeql-bundle-linux64.tar.zst"
           actual="$(sha256sum "${bundle}" | awk '{print $1}')"
           if [ "${actual}" != "${CODEQL_SHA256}" ]; then
@@ -1926,7 +1926,7 @@ jobs:
           ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
           archive="${RUNNER_TEMP}/actionlint.tar.gz"
           # HTTPS only, on every redirect too (the release redirects to a CDN).
-          curl --proto '=https' --tlsv1.2 -sSfL -o "${archive}" \
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "${archive}" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           actual="$(sha256sum "${archive}" | awk '{print $1}')"
           if [ "${actual}" != "${ACTIONLINT_SHA256}" ]; then
