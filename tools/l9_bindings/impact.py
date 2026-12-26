@@ -40,6 +40,8 @@ UNDETERMINED, OTHER_REVISION = "undetermined", "other_revision"
 NOT_OBSERVED = "not_observed"
 #: The engine's states in which it read a pin that is not at the target.
 BEHIND = ("drifted", "blocked", "proposed", "merged", "delivered")
+#: The states in which this run moved the pin: ``current`` is what it was before.
+MOVED = ("merged", "delivered")
 
 Api = Callable[[str], bytes]
 
@@ -175,6 +177,9 @@ def judge(row: dict[str, Any], consumer: str, impact: dict[str, Any]) -> dict[st
     )
     if at == behind:
         return {"judged": UNDETERMINED, **said}
+    if at and row.get("state") in MOVED and target in pair.get("refs", []):
+        # The document was published after the merge, and sees the pin at its target.
+        return {"judged": AGREES, **said}
     if "refs" in pair and current not in pair["refs"]:
         return {"judged": OTHER_REVISION, **said}
     # A pin that matches the observed producer is itself the observed commit.
