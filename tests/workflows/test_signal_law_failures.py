@@ -275,7 +275,7 @@ class BudgetedPhaseTests(unittest.TestCase):
                 self.assertEqual(phase, runner.budgeted_phase(facade, event))
 
     def test_the_budget_times_only_the_test_phase_subprocess(self) -> None:
-        """setup, validate and check run exactly as before; only `make test`
+        """setup and check run exactly as before; only `make test`
         (and any prerequisites that invocation re-runs) is under the timer."""
 
         process = unittest.mock.Mock()
@@ -305,7 +305,7 @@ class BudgetedPhaseTests(unittest.TestCase):
         self.assertEqual(
             [
                 unittest.mock.call(["make", phase], cwd=self.dir, check=True)
-                for phase in ("setup", "validate", "check")
+                for phase in ("setup", "check")
             ],
             run.call_args_list,
         )

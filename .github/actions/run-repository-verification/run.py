@@ -17,7 +17,8 @@ reads two contract generations from ``.l9/repo-workflow.json``:
     against the Core-owned facade, and checks the ``Repo.mk`` ABI before any
     phase runs. Execution then runs ``make setup -> validate -> check -> test``
     sequentially from the supplied workspace, argv-only, and stops at the first
-    failing phase. A declared ``pr_test_budget_seconds`` bounds the required
+    failing phase; a judged event leaves ``validate`` to the nightly
+    (docs/test-phase-nightly.md). A declared ``pr_test_budget_seconds`` bounds the required
     test phase (``test``; ``test-fast`` on a judged event under make-v2): it
     runs with the budget as its timeout, fails naming the phase, the budget
     and the measured seconds when it overruns, and its measured duration is
@@ -1025,22 +1026,21 @@ def v2_run_phases(
 ) -> tuple[str, ...]:
     """The facade phases one verification run executes, in order.
 
-    make-v1 runs its four phases on every event. make-v2 runs
-    ``setup validate check test-fast`` on a judged event and
-    ``setup validate check test`` on any other: a pull request never runs the
-    whole suite, and the whole suite is never silently dropped elsewhere.
+    Every event but a judged one runs ``setup validate check test``. A judged
+    event (FAST_TEST_EVENTS) runs ``setup check`` and the test phase:
+    ``test-fast`` under make-v2, ``test`` under make-v1. It never runs
+    ``validate`` (operator decision 2026-12-26, docs/test-phase-nightly.md):
+    the nightly full suite does, on a ``schedule`` event.
 
-    ``nightly`` (TEST-NIGHTLY, :func:`test_phase_nightly`): a judged event runs
-    ``setup validate check`` alone under either facade. The test phase is not
-    dropped: the nightly full suite runs it, on a ``schedule`` event.
+    ``nightly`` (TEST-NIGHTLY, :func:`test_phase_nightly`): a judged event
+    leaves its test phase to the nightly as well, under either facade.
     """
 
-    if nightly and event_name in FAST_TEST_EVENTS:
-        return ("setup", "validate", "check")
-    if facade != "make-v2":
+    if event_name not in FAST_TEST_EVENTS:
         return V2_REQUIRED_PHASES
-    final = FAST_TEST_PHASE if event_name in FAST_TEST_EVENTS else "test"
-    return ("setup", "validate", "check", final)
+    if nightly:
+        return ("setup", "check")
+    return ("setup", "check", FAST_TEST_PHASE if facade == "make-v2" else "test")
 
 
 def budgeted_phase(facade: str, event_name: str, repository: str = "") -> str | None:
@@ -2664,6 +2664,12 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     phases = v2_run_phases(
         facade, event_name, nightly=defers_test_phase(repository, event_name)
     )
+    if "validate" not in phases:
+        print(
+            f"make validate does not run on {event_name}: the nightly full suite "
+            "runs it (docs/test-phase-nightly.md)",
+            flush=True,
+        )
     if phases[-1] not in TEST_PHASES:
         # TEST-NIGHTLY: the record names where the test phase went, so the
         # receipt says it was moved, never that it is missing.

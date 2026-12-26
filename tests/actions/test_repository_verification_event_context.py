@@ -290,11 +290,9 @@ class ConsumerCommandsSeeTheContextTests(unittest.TestCase):
                 (root / ".l9").mkdir()
                 (root / ".l9" / "repo-workflow.json").write_text("{}", encoding="utf-8")
                 self.assertEqual(0, runner.main())
-            self.assertEqual(
-                [f"make {phase}" for phase in runner.V2_REQUIRED_PHASES], calls
-            )
+            self.assertEqual(["make setup", "make check", "make test"], calls)
             lines = seen.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(runner.V2_REQUIRED_PHASES), len(lines))
+            self.assertEqual(len(calls), len(lines))
             self.assertEqual({f"push {head}"}, set(lines))
             self.assertIn("status=pass", output.read_text(encoding="utf-8"))
 

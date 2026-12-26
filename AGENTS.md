@@ -3354,7 +3354,9 @@ carries `"test_phase": "nightly"`. On `pull_request`, `pull_request_target`,
 only, under make-v1 and make-v2, for every repository. The test phase runs in
 the nightly full suite. `Analyze (central Core)` stays the one required
 check. The expense judge waives the make test phase only when both its own
-policy and the pinned action's say `nightly` (F-690-3). The receipt records
+policy and the pinned action's say `nightly` (F-690-3). **Amended 2026-12-26
+(operator decision):** none of those events runs `make validate` either, in any
+repository; the nightly does. The receipt records
 `selected_suite.action: nightly` and never reports the test obligations as
 passed. An unreadable or invalid field keeps the test phase. Record:
 `docs/test-phase-nightly.md`. Tests:

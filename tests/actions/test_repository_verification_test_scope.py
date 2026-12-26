@@ -292,7 +292,6 @@ class ScopeAppliedTests(ScopeWiringCase):
         self.assertEqual(
             [
                 ("setup", "-x"),
-                ("validate", "-x"),
                 ("check", "-x"),
                 ("test-fast", f"-x @{self.argsfile}"),
             ],
@@ -319,7 +318,7 @@ class ScopeAppliedTests(ScopeWiringCase):
     def test_no_affected_test_skips_the_phase_and_says_so(self) -> None:
         self.decision = dict(self.scoped(), mode="none", selected=[], argsfile="")
         self.run_v2()
-        self.assertEqual(["setup", "validate", "check"], [c[0] for c in self.calls])
+        self.assertEqual(["setup", "check"], [c[0] for c in self.calls])
         self.assertIn("scope: no affected tests", self.summary_text())
 
     def test_scope_misfire_reruns_the_phase_unscoped(self) -> None:
@@ -355,10 +354,11 @@ class ScopeAppliedTests(ScopeWiringCase):
 
 class ScopeNotAppliedTests(ScopeWiringCase):
     def assert_unchanged(self) -> None:
+        judged = os.environ["GITHUB_EVENT_NAME"] in runner.FAST_TEST_EVENTS
         self.assertEqual(
             [
                 ("setup", "-x"),
-                ("validate", "-x"),
+                *([] if judged else [("validate", "-x")]),
                 ("check", "-x"),
                 (self.calls[-1][0], "-x"),
             ],
@@ -1002,7 +1002,7 @@ class BytecodeEnvironmentTests(ScopeWiringCase):
                 if event == "merge_group":
                     self.as_merge_group()
                 self.run_v2()
-                self.assertEqual(4, len(self.seen))
+                self.assertEqual(4 if event == "schedule" else 3, len(self.seen))
                 self.assertTrue(all(value == "1" for _, value in self.seen), self.seen)
 
     def test_core_replaces_a_callers_value(self) -> None:
@@ -1071,7 +1071,7 @@ class ScopedBudgetTests(ScopeWiringCase):
     def test_on_a_scoped_pull_request_runs_under_the_budget(self) -> None:
         self.run_v2(budget=60)
         self.assertEqual([60], self._final_budgets())
-        self.assertEqual([None, None, None], [b for _, b in self.budgets[:3]])
+        self.assertEqual([None, None], [b for _, b in self.budgets[:-1]])
 
     def test_on_a_merge_group_runs_its_whole_suite_without_the_budget(self) -> None:
         # CI-TEST-SCOPE: a group is never scoped, so the budget (which bounds

@@ -14,10 +14,10 @@ concurrency:
   group: core-phase-1-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  # Ruff, ruff format, mypy and the toolchain check are `make check`, and the
-  # contract validation is `make validate`. The organization's check of Core
-  # (org-ci.yml `analyze`) runs both on this same revision, so no job here
-  # repeats them (lane P2-LA). It runs no test phase on a pull request
+  # Ruff, ruff format, mypy and the toolchain check are `make check`, which the
+  # organization's check of Core (org-ci.yml `analyze`) runs on this same
+  # revision, so no job here repeats it (lane P2-LA). `make validate` runs
+  # nightly (docs/test-phase-nightly.md). That check runs no test phase on a pull request
   # (docs/test-phase-nightly.md): the two test jobs below are the only
   # pull-request runs of Core's tests.
   validate:
@@ -91,8 +91,8 @@ jobs:
           retention-days: 3
   # The test phase of Core's own repository contract (.l9/repo-workflow.json,
   # make-v1) at the event revision, through the Repo.mk repo-test leaf, with the
-  # two checks no other job runs. `make validate` and `make check` are the
-  # organization's check of Core's to run, once (lane P2-LA).
+  # two checks no other job runs. `make check` is the organization's check of
+  # Core's to run, once (lane P2-LA); `make validate` is the nightly's.
   repository-contract:
     name: Repository contract
     runs-on: ubuntu-latest
