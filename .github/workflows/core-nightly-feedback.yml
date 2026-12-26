@@ -47,11 +47,11 @@ jobs:
       github.event.workflow_run.conclusion == 'failure' &&
       (github.event.workflow_run.event == 'schedule' ||
       github.event.workflow_run.event == 'workflow_dispatch')
-    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@cacccb640735380221a0d6b67735f4ce230090d8
+    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@b57e70bcc0090bd0e80311335032b9ee8e0c47f2
     with:
       run-id: ${{ github.event.workflow_run.id }}
       attempt-number: ${{ github.event.workflow_run.run_attempt }}
-      resolver_revision: cacccb640735380221a0d6b67735f4ce230090d8
+      resolver_revision: b57e70bcc0090bd0e80311335032b9ee8e0c47f2
     secrets:
       L9_FEEDBACK_TOKEN: ${{ secrets.L9_FEEDBACK_TOKEN }}
       L9_FEEDBACK_PSEUDONYM_KEY: ${{ secrets.L9_FEEDBACK_PSEUDONYM_KEY }}
