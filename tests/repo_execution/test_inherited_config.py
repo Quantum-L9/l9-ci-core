@@ -408,16 +408,16 @@ class CliAndBridgeTests(InheritedConfigCase):
         # and must not inherit the runner's own identity (Core is enrolled).
         # Unlisted no longer means off (PR-TEST-SCOPE default_mode "on"), so
         # its mode is pinned off here rather than read from Core's policy.
-        consumer = {"L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer"}
+        consumer = {
+            "L9_REPOSITORY_IDENTITY": "Quantum-L9/example-consumer",
+            # Every phase must see the materialized config. A judged event leaves
+            # `validate` and the test phase to the nightly (docs/test-phase-nightly.md),
+            # so the event is the nightly's, whatever job runs this test.
+            "GITHUB_EVENT_NAME": "schedule",
+        }
         with (
             unittest.mock.patch.dict(os.environ, consumer),
             unittest.mock.patch.object(bridge, "test_scope_mode", return_value="off"),
-            # Every phase, the test phase included, must see the materialized
-            # config: TEST-NIGHTLY, which drops that phase on a judged event,
-            # is held off so all four run.
-            unittest.mock.patch.object(
-                bridge, "test_phase_nightly", return_value=False
-            ),
             unittest.mock.patch.object(bridge.subprocess, "run", fake_run),
         ):
             with contextlib.redirect_stdout(io.StringIO()):
