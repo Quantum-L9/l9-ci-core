@@ -2512,9 +2512,10 @@ jobs:
       # A pull request's own earlier run that already verified this exact tree
       # (same Core revision, matrix leg and runner image) and passed is reused,
       # and repository verification is skipped for this job: a re-run on an
-      # unchanged tree, or a merge group on the base its pull request was
-      # verified on (AGENTS.md §99). A moved base, another pull request ahead
-      # or a narrowed source is no reuse: the group verifies in full. Core's
+      # unchanged tree. A merge group never reuses: the merge queue runs the
+      # complete required suite on every entry (CI-TEST-SCOPE). The step still
+      # runs there, and tools/receipt_reuse.py (REUSE_EVENTS) answers "never
+      # reused" for it without a GitHub read, so nothing is skipped. Core's
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
       # before. The token is this step's alone and no consumer code has run.
