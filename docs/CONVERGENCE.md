@@ -396,6 +396,19 @@ follows. The `core-self` binding (Core only, AGENTS.md section 84) moves them:
     since 2026-12-22.
   - **Gate:** the report job fails only on an unexplained Core reference. It
     runs after convergence and never blocks a move.
+  - **Topology's change impact (advisory, 2026-12-25):** `tools/l9_bindings/impact.py`
+    reads the newest `l9.change-impact/v1` document of each published Topology unit and
+    compares it with the engine's verdict on every commit pin.
+
+    | `judged` | Meaning |
+    |---|---|
+    | `agrees`, `differs` | both describe the same producer commit |
+    | `other_revision` | the document is about another producer commit or pin |
+    | `undetermined` | Topology or the engine cannot tell |
+    | `not_observed` | no document covers the pin. This is never "unaffected" |
+
+    Nothing reads the result: no pin, gate or exit code. Relying on it, for a pin or for
+    skipping a check, is a separate decision to take on these counts.
 - **`v2`:** once Core's `core-self` binding is converged or merged, Core's leg
   moves `refs/tags/v2` to the qualified revision (Git refs API, `force: false`).
   - **Forward only:** the current tag must be an ancestor of the qualified

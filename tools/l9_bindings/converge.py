@@ -3238,6 +3238,13 @@ def _parser() -> argparse.ArgumentParser:
     reporting.add_argument("--census", type=pathlib.Path, default=None)
     reporting.add_argument("--verdicts", type=pathlib.Path, required=True)
     reporting.add_argument("--out", type=pathlib.Path, default=None)
+    reporting.add_argument(
+        "--change-impact-from",
+        default=None,
+        metavar="OWNER/NAME",
+        help="set Topology's change impact, published by this repository's runs, "
+        "beside each commit pin (impact.py; advisory)",
+    )
     stages.add_parser("validate", help="parse and validate the declared bindings")
     stages.add_parser(
         "producers",
@@ -3347,7 +3354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.stage == "census":
         return _census_main(arguments, token)
     if arguments.stage == "report":
-        from . import report
+        from . import impact, report
 
         def read(url: str, read_token: str) -> tuple[int, Any]:
             # A failed read degrades the report (an unknown age, an unreadable
@@ -3366,9 +3373,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         document = report.build(
             _read_census(arguments.census), verdict_folder, token, read
         )
+        if arguments.change_impact_from:
+            impact.annotate(
+                document,
+                impact.collect(arguments.change_impact_from, impact.github(token)),
+            )
         if out is not None:
             out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-        for line in report.lines(document):
+        for line in [*report.lines(document), *impact.lines(document)]:
             print(line)
         return 1 if report.failed(document) else 0
     if arguments.stage == "discover":

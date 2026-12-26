@@ -691,6 +691,9 @@ jobs:
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           permission-contents: read
+          # Topology's change impact is an artifact of the publishing runs
+          # (tools/l9_bindings/impact.py). Reads only.
+          permission-actions: read
       - name: Read this run's census
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -710,6 +713,7 @@ jobs:
         run: |
           mkdir -p "$VERDICTS"
           args=(--token "$TOKEN" report --verdicts "$VERDICTS" --out "$OUT")
+          args+=(--change-impact-from Quantum-L9/l9-meta-injector)
           if [ -f "$CENSUS" ]; then
             args+=(--census "$CENSUS")
           fi
