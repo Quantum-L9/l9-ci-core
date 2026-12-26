@@ -76,21 +76,19 @@ class ReuseWiringTests(unittest.TestCase):
         self.assertEqual("push", caller["with"]["event"])
         self.assertEqual("read", caller["permissions"]["actions"])
 
-    def test_a_merge_group_runs_the_step_and_the_tool_never_reuses(self) -> None:
-        # CI-TEST-SCOPE: the merge queue runs the complete required suite. The
-        # step's condition still names a merge group; what decides is the
-        # tool, whose reusable events are a pull request only, and every step
-        # that verification needs is gated on its `reused` output alone.
+    def test_a_merge_group_is_decided_by_the_tool_alone(self) -> None:
+        # AGENTS.md §97: the workflow never decides for a merge group. The tool
+        # proves the source (tests/tools/test_receipt_reuse.py MergeGroupTests),
+        # and verification is gated on its `reused` output alone.
         sys.path.insert(0, str(ROOT / "tools"))
         try:
             import receipt_reuse
         finally:
             sys.path.pop(0)
-        # A push is the other reusable event (§78); a merge group is not one.
         self.assertEqual(
-            frozenset({"pull_request", "push"}), receipt_reuse.REUSE_EVENTS
+            frozenset({"pull_request", "push", "merge_group"}),
+            receipt_reuse.REUSE_EVENTS,
         )
-        self.assertNotIn("merge_group", receipt_reuse.REUSE_EVENTS)
         verify = next(s for s in self.steps if s.get("id") == "repository_verify")
         self.assertIn("steps.receipt_reuse.outputs.reused != 'true'", str(verify["if"]))
         self.assertNotIn("merge_group", str(verify["if"]))

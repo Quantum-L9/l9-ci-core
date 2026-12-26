@@ -19,7 +19,7 @@ copy of the canary, so what a canary run says about itself is only a claim:
   canary run uploaded.
 
 Another pull request's leg is never a source (docs/receipt-reuse.md, 2026-12-18), and
-a merge group never reuses (AGENTS.md §77). GitHub reads, the age bound and Core's
+a merge group reuses only its pull request's run (AGENTS.md §97). GitHub reads, the age bound and Core's
 executed inputs are ``tools/receipt_reuse.py``'s; this module adds no authority of
 its own and executes nothing it downloads.
 """

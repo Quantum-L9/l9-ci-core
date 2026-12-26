@@ -496,3 +496,10 @@ Founder direction, 2026-12-24. Evidence and limits:
   that names a script by its path is selected when that script imports a changed module. A test
   helper's names count for the tests that import it, and a changed Python file no test reaches is
   unclear whatever else the change selects.
+
+## Amendment 2026-12-26: a merge group may reuse its pull request's run (AGENTS.md §97)
+
+"Receipt reuse stays off in the merge group" (2026-12-20) no longer holds. A
+merge group whose pull request already passed the same tree from the same base,
+unscoped, reuses that run. What a merge group runs when it does not reuse is
+unchanged. Conditions: `docs/receipt-reuse.md` § Merge group.

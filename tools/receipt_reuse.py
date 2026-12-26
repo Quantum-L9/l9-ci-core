@@ -7,9 +7,10 @@ the exact tree this job is about to verify, under the same Core revision,
 matrix leg and runner image, running repository verification again proves
 nothing new: same inputs, same deterministic contract. That repeat happens on
 every pull-request re-run whose tree did not change (a body edit, a
-re-request). A merge group never reuses: it runs the whole required suite
-(CI-TEST-SCOPE, docs/pr-test-scope.md), and its pull request's own run may
-have tested a scoped selection only. This tool finds that earlier run and proves the match. org-ci then
+re-request), and on every merge group whose base did not move since its pull
+request was verified (AGENTS.md §97). A merge group reuses only a run that did
+everything the group would do: the same tree, from the same base, at full
+scope (:func:`check_scope`). This tool finds that earlier run and proves the match. org-ci then
 skips repository verification for this job, says so in the job summary, and
 records the source in the receipt artifact.
 
@@ -104,12 +105,18 @@ RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
 #: Events whose job may reuse. A scheduled run verifies a branch head with no
 #: pull request to bind to. A push binds only on its default branch, to the one
 #: pull request GitHub says it merged (RECEIPT-REUSE push, AGENTS.md §78).
-#: A merge group is deliberately absent: the merge queue runs the complete
-#: required suite on every entry, and neither an exact reuse nor an R2 delta
-#: may skip or narrow it (CI-TEST-SCOPE; the source run is a pull request's,
-#: whose test phase Core may have scoped).
-REUSE_EVENTS = frozenset({"pull_request", "push"})
+#: A merge group binds to the one pull request its queue ref names
+#: (AGENTS.md §97, founder decision 2026-12-26). It takes an exact reuse from
+#: an unscoped source on the same base, never an R2 delta.
+REUSE_EVENTS = frozenset({"pull_request", "push", "merge_group"})
 PUSH_EVENT = "push"
+MERGE_GROUP_EVENT = "merge_group"
+#: GitHub's merge-queue ref: the target branch, the queued pull request and the
+#: revision the group was built on.
+QUEUE_REF = re.compile(
+    r"^refs/heads/gh-readonly-queue/(?P<base>.+)/pr-(?P<number>[1-9][0-9]*)-"
+    r"(?P<sha>[0-9a-f]{40})$"
+)
 #: The workflow a push's source run must have run: Core's org-ci.yml itself,
 #: not the push caller (whose run has another workflow id).
 SOURCE_WORKFLOW_PATH = ".github/workflows/org-ci.yml"
@@ -189,10 +196,32 @@ def pull_request_number(
 
     if event_name == "pull_request":
         return _pull_request(payload, repository)
+    if event_name == MERGE_GROUP_EVENT:
+        return _queued_pull_request(payload)
     if event_name == PUSH_EVENT:
         # Bound from GitHub in decide() (:func:`bind_push`); 0 until then.
         return 0, ""
     return None, f"event {event_name or 'unknown'} is never reused"
+
+
+def _queued_pull_request(payload: Mapping[str, Any]) -> tuple[int | None, str]:
+    """The one pull request a merge group's queue ref names, or ``(None, reason)``.
+
+    The ref must agree with the payload's own target branch and base revision.
+    A fork's pull request is refused later: :func:`source_runs` takes only runs
+    whose head is in this repository."""
+
+    group = payload.get("merge_group")
+    if not isinstance(group, dict):
+        return None, "the merge_group payload names no merge group"
+    found = QUEUE_REF.match(str(group.get("head_ref") or ""))
+    if found is None:
+        return None, "the merge group's head_ref is not a merge-queue ref"
+    if group.get("base_ref") != f"refs/heads/{found['base']}":
+        return None, "the merge group's head_ref and base_ref name two branches"
+    if group.get("base_sha") != found["sha"]:
+        return None, "the merge group was not built on the revision its ref names"
+    return int(found["number"]), ""
 
 
 def _head_repository(pull: Mapping[str, Any]) -> str | None:
@@ -233,10 +262,12 @@ class Key:
     core_tree: str | None = None
     #: A push only: the merged pull request's head, whose runs are the sources.
     source_head_sha: str | None = None
-    #: A pull request only: the revision its test scope diffs from. A source
-    #: whose test phase was scoped proves this job only from the same base
-    #: (:func:`check_scope`, AGENTS.md §82).
+    #: A pull request or merge group: the revision its test scope diffs from. A
+    #: source whose test phase was scoped proves this job only from the same
+    #: base (:func:`check_scope`, AGENTS.md §82).
     scope_base: str | None = None
+    #: The verified event is a merge group (AGENTS.md §97).
+    merge_group: bool = False
 
 
 def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, str]:
@@ -270,7 +301,14 @@ def current_key(env: Mapping[str, str], workspace: Path) -> tuple[Key | None, st
     scope_base, _why = scope_base_revision(env, workspace)
     return (
         Key(
-            repository, number, tree, core_sha, matrix_id, image, scope_base=scope_base
+            repository,
+            number,
+            tree,
+            core_sha,
+            matrix_id,
+            image,
+            scope_base=scope_base,
+            merge_group=event_name == MERGE_GROUP_EVENT,
         ),
         "",
     )
@@ -488,7 +526,32 @@ def check_receipt(
     }
     if key.core_tree is None:
         expected["core_sha"] = key.core_sha
-    check_pass(receipt, expected, archive, validate)
+    # A pull request and a merge group leave the test phase to the nightly
+    # under one Core policy (docs/test-phase-nightly.md), and the source ran
+    # this job's Core revision: what it left out, this job leaves out too. A
+    # push names Core by tree and keeps the strict bar.
+    check_pass(
+        receipt, expected, archive, validate, tests_deferred=key.core_tree is None
+    )
+
+
+def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
+    """Whether the one thing keeping ``receipt`` from ``pass`` is the test phase
+    Core left to its nightly: every other obligation is satisfied and
+    ``tests_passed`` is unknown, not failed."""
+
+    suite = receipt.get("selected_suite")
+    if not isinstance(suite, dict) or suite.get("action") != "nightly":
+        return False
+    rows = receipt.get("obligations")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return False
+    status = {row.get("id"): row.get("status") for row in rows}
+    return (
+        len(status) == len(rows) > 1
+        and status.pop("tests_passed", None) == "unknown"
+        and set(status.values()) == {"satisfied"}
+    )
 
 
 def check_pass(
@@ -496,16 +559,27 @@ def check_pass(
     expected: Mapping[str, Any],
     archive: Archive,
     validate: Validator,
+    *,
+    tests_deferred: bool = False,
 ) -> None:
     """Raise unless ``receipt`` is valid, names ``expected`` and records a full
-    pass whose raw report files match their recorded digests."""
+    pass whose raw report files match their recorded digests.
+
+    ``tests_deferred`` also accepts an ``incomplete`` receipt whose only open
+    obligation is the test phase Core left to its nightly."""
 
     problems = validate(receipt)
     if problems:
         raise ReuseRefused("the receipt is invalid: " + "; ".join(problems[:3]))
     _require_fields(receipt, expected, "receipt")
     verdict = receipt.get("verdict")
-    if not isinstance(verdict, dict) or verdict.get("result") != "pass":
+    result = verdict.get("result") if isinstance(verdict, dict) else None
+    if not isinstance(verdict, dict) or not (
+        result == "pass"
+        or tests_deferred
+        and result == "incomplete"
+        and _only_tests_deferred(receipt)
+    ):
         raise ReuseRefused("the receipt's verdict is not pass")
     if verdict.get("repository_verification") != "pass":
         raise ReuseRefused("the source run did not run repository verification to pass")
@@ -574,6 +648,10 @@ class Source:
     #: hash-bound ``test-scope.json``), and the base a scoped phase diffed from.
     scope_rule: str = "full"
     scope_base: str | None = None
+    #: The receipt is ``incomplete`` only for the test phase left to the nightly.
+    tests_deferred: bool = False
+    #: The test phase was a bounded catalog (:func:`_ran_bounded`).
+    bounded: bool = False
 
 
 def check_scope(key: Key, source: Source) -> None:
@@ -583,8 +661,25 @@ def check_scope(key: Key, source: Source) -> None:
     A source that ran the whole suite covers any job. A source whose test
     phase was scoped never covers a push, which is never scoped and owes the
     whole suite, and covers a pull request only when both diff from the same
-    scope base. An unknown base on either side is a refusal."""
+    scope base. An unknown base on either side is a refusal.
 
+    A merge group (AGENTS.md §97) takes no scoped or bounded source. It, and any
+    job reusing a run that left its tests to the nightly, needs the source's
+    base to be its own: a consumer's ``validate`` may choose its work from the
+    change against that base, so an equal tree alone does not prove equal work."""
+
+    if key.merge_group and (source.scope_rule != "full" or source.bounded):
+        raise ReuseRefused(
+            "the source narrowed its test phase; it proves no merge group "
+            "(AGENTS.md §97)"
+        )
+    if (key.merge_group or source.tests_deferred) and (
+        key.scope_base is None or source.scope_base != key.scope_base
+    ):
+        raise ReuseRefused(
+            "the source verified this tree from another base "
+            f"({source.scope_base!r}, not {key.scope_base!r})"
+        )
     if source.scope_rule == "full":
         return
     if key.core_tree is not None:
@@ -680,6 +775,8 @@ def load_source(
             if isinstance(source_base, str) and SHA.match(source_base)
             else None
         ),
+        tests_deferred=_only_tests_deferred(receipt),
+        bounded=_ran_bounded(archive, receipt),
     )
 
 
@@ -813,8 +910,10 @@ def decide(
             continue
         if source.tree != key.tree:
             # R2: the newest proven pass on another tree is the delta base,
-            # but an older run may still prove this exact tree.
-            if delta is None:
+            # but an older run may still prove this exact tree. A merge group
+            # is never narrowed, so it is offered no delta, and a run that left
+            # its tests to the nightly proved no test for a delta to build on.
+            if delta is None and not key.merge_group and not source.tests_deferred:
                 delta = source
             decision["refused"].append(
                 {
@@ -895,13 +994,28 @@ def scope_base_revision(
 def _scope_rule(archive: Archive, receipt: Mapping[str, Any]) -> str:
     """``scoped`` when the proving run tested a selection, else ``full``."""
 
+    record = _scope_record(archive, receipt)
+    return "scoped" if record.get("action") in ("scoped", "none") else "full"
+
+
+def _ran_bounded(archive: Archive, receipt: Mapping[str, Any]) -> bool:
+    """Whether the run's test phase was the bounded catalog of an unclear change,
+    which leaves the whole suite to the nightly. A run with no test phase at all
+    (action ``nightly``) narrowed nothing."""
+
+    record = _scope_record(archive, receipt)
+    return record.get("action") != "nightly" and record.get("whole_suite") == "nightly"
+
+
+def _scope_record(archive: Archive, receipt: Mapping[str, Any]) -> dict[str, Any]:
+    """The run's own hash-bound ``test-scope.json``, empty when it has none."""
+
     raw = receipt.get("raw_report")
     entry = raw.get("test_scope") if isinstance(raw, dict) else None
     name = entry.get("file") if isinstance(entry, dict) else None
     if not isinstance(name, str):
-        return "full"
-    record = _json_object(_member(archive, name), name)
-    return "scoped" if record.get("action") in ("scoped", "none") else "full"
+        return {}
+    return _json_object(_member(archive, name), name)
 
 
 def _hop(

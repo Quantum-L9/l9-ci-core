@@ -289,27 +289,6 @@ class ReuseDecisionTests(ReuseCase):
             decision["source_receipt_sha256"],
         )
 
-    def test_a_merge_group_never_reuses_its_pull_requests_run(self) -> None:
-        # CI-TEST-SCOPE: the merge queue runs the complete required suite on
-        # every entry. The pull request's own run may have tested a scoped
-        # selection, so its receipt must not skip the group's verification,
-        # and no GitHub read is made for it.
-        self.event_path.write_text(
-            json.dumps(
-                {
-                    "merge_group": {
-                        "head_ref": f"refs/heads/gh-readonly-queue/main/pr-{PR}-{'d' * 40}"
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-        api = self.api()
-        decision = self.decide(api, GITHUB_EVENT_NAME="merge_group")
-        self.assertFalse(decision["reused"], decision)
-        self.assertIsNone(decision.get("delta"), decision)
-        self.assertEqual([], api.paths, "no GitHub read for a merge group")
-
     def test_a_changed_tree_is_never_reused(self) -> None:
         # GitHub's git database says the source revision has another tree.
         decision = self.decide(self.api(tree="e" * 40))
@@ -416,6 +395,8 @@ class ReuseDecisionTests(ReuseCase):
         self.assertEqual([], api.paths, "no GitHub read for an unbound job")
 
     def test_events_other_than_a_pull_request_never_reuse(self) -> None:
+        # A merge group's payload binds it (MergeGroupTests); this pull request
+        # payload names no merge group.
         for event in ("merge_group", "push", "schedule", "workflow_dispatch"):
             with self.subTest(event=event):
                 decision = self.decide(self.api(), GITHUB_EVENT_NAME=event)
@@ -446,6 +427,241 @@ class ReuseDecisionTests(ReuseCase):
         self.assertTrue(decision["reused"], decision)
         self.assertEqual(SOURCE_RUN, decision["source_run_id"])
         self.assertEqual(SOURCE_RUN + 1, decision["refused"][0]["run_id"])
+
+
+#: The record Core writes when it leaves the test phase to the nightly
+#: (docs/test-phase-nightly.md): a receipt that is ``incomplete`` for that alone.
+NIGHTLY_SCOPE = b'{"action": "nightly", "whole_suite": "nightly"}\n'
+OBLIGATIONS = (
+    "revision_bound",
+    "scope_recorded",
+    "expected_derived",
+    "collection_complete",
+    "tests_passed",
+)
+
+
+class DeferredCase(ReuseCase):
+    """A source whose pull request ran setup, validate and check only."""
+
+    def deferred_archive(
+        self,
+        *,
+        scope: bytes = NIGHTLY_SCOPE,
+        action: str = "nightly",
+        verification: str = "pass",
+        base: str | None = SCOPE_BASE,
+        tree: str | None = None,
+        **status: str,
+    ) -> bytes:
+        states = {name: "satisfied" for name in OBLIGATIONS}
+        states.update({"tests_passed": "unknown", **status})
+        receipt = self.receipt(
+            verdict={"result": "incomplete", "repository_verification": verification},
+            selected_suite={"action": action},
+            obligations=[{"id": k, "status": v} for k, v in states.items()],
+        )
+        receipt["raw_report"]["test_scope"] = {
+            "file": "test-scope.json",
+            "sha256": hashlib.sha256(scope).hexdigest(),
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("l9-core-analyze-receipt.json", json.dumps(receipt))
+            archive.writestr(
+                "l9-core-reuse-key.json",
+                json.dumps(self.key(scope_base=base, tree=tree or self.tree)),
+            )
+            archive.writestr("phases.json", self.phases.decode())
+            archive.writestr("test-scope.json", scope.decode())
+        return buffer.getvalue()
+
+
+class DeferredTestPhaseTests(DeferredCase):
+    """A re-run of an unchanged pull request reuses a run that left only its
+    test phase to the nightly (AGENTS.md §97)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.scope_payload()
+
+    def test_the_deferred_test_phase_alone_does_not_block_reuse(self) -> None:
+        decision = self.decide(self.api(archive=self.deferred_archive()))
+        self.assertTrue(decision["reused"], decision)
+
+    def test_any_other_open_obligation_is_refused(self) -> None:
+        cases: list[dict[str, Any]] = [
+            {name: state}
+            for name in OBLIGATIONS[:-1]
+            for state in ("unknown", "unsatisfied")
+        ]
+        cases += [
+            {"tests_passed": "unsatisfied"},
+            {"action": "full"},
+            {"verification": "fail"},
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                archive = self.deferred_archive(**case)
+                decision = self.decide(self.api(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIsNone(decision["delta"], decision)
+
+    def test_it_is_never_a_delta_base(self) -> None:
+        # Its tests never ran, so a later push may not be narrowed to the change
+        # since it. The same source with its tests run is one.
+        tree = "e" * 40
+        deferred = self.deferred_archive(tree=tree)
+        full = self.archive(key=self.key(tree=tree, scope_base=SCOPE_BASE))
+        for archive, offered in ((deferred, False), (full, True)):
+            with self.subTest(offered=offered):
+                decision = self.decide(self.api(archive=archive, tree=tree))
+                self.assertFalse(decision["reused"], decision)
+                self.assertEqual(offered, decision["delta"] is not None, decision)
+
+    def test_a_malformed_obligation_list_is_refused(self) -> None:
+        suite = {"action": "nightly"}
+        good = [{"id": k, "status": "satisfied"} for k in OBLIGATIONS[:-1]]
+        open_tests = {"id": "tests_passed", "status": "unknown"}
+        for rows in (
+            None,
+            [],
+            ["x"],
+            good,
+            [open_tests],
+            [*good, open_tests, open_tests],
+        ):
+            with self.subTest(rows=rows):
+                receipt = {"selected_suite": suite, "obligations": rows}
+                self.assertFalse(reuse._only_tests_deferred(receipt))
+        self.assertTrue(
+            reuse._only_tests_deferred(
+                {"selected_suite": suite, "obligations": [*good, open_tests]}
+            )
+        )
+
+    def test_another_or_unknown_base_is_refused(self) -> None:
+        for base in ("e" * 40, None):
+            with self.subTest(base=base):
+                archive = self.deferred_archive(base=base)
+                decision = self.decide(self.api(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("another base", decision["refused"][0]["reason"])
+
+
+class MergeGroupTests(DeferredCase):
+    """A merge group reuses its pull request's run only when that run did
+    everything the group would do (AGENTS.md §97)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.queue()
+
+    def queue(self, number: int = PR, **overrides: Any) -> None:
+        group: dict[str, Any] = {
+            "head_ref": f"refs/heads/gh-readonly-queue/main/pr-{number}-{SCOPE_BASE}",
+            "base_ref": "refs/heads/main",
+            "base_sha": SCOPE_BASE,
+        }
+        group.update(overrides)
+        self.event_path.write_text(json.dumps({"merge_group": group}), encoding="utf-8")
+
+    def group(self, api: FakeApi, **env: str) -> dict[str, Any]:
+        return self.decide(api, GITHUB_EVENT_NAME="merge_group", **env)
+
+    def test_the_identical_tree_on_the_same_base_is_reused(self) -> None:
+        full = self.archive(key=self.key(scope_base=SCOPE_BASE))
+        for what, archive in (("deferred", self.deferred_archive()), ("full", full)):
+            with self.subTest(source=what):
+                decision = self.group(self.api(archive=archive))
+                self.assertTrue(decision["reused"], decision)
+                self.assertEqual(SOURCE_RUN, decision["source_run_id"])
+
+    def test_a_queue_ref_that_does_not_name_one_pull_request_is_refused(self) -> None:
+        queue = "refs/heads/gh-readonly-queue"
+        cases: list[dict[str, Any]] = [
+            {"head_ref": None},
+            {"head_ref": "refs/heads/main"},
+            {"head_ref": f"{queue}/main/pr-0-{SCOPE_BASE}"},
+            {"head_ref": f"{queue}/main/pr-{PR}-{SCOPE_BASE[:12]}"},
+            {"head_ref": f"{queue}/main/pr-{PR}-{SCOPE_BASE}/x"},
+            {"base_ref": "refs/heads/release"},
+            {"base_ref": None},
+            {"base_sha": "e" * 40},
+            {"base_sha": None},
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                self.queue(**case)
+                api = self.api(archive=self.deferred_archive())
+                self.assertFalse(self.group(api)["reused"])
+                self.assertEqual([], api.paths, "no GitHub read for an unbound job")
+
+    def test_a_target_branch_with_slashes_is_read_whole(self) -> None:
+        self.queue(
+            head_ref=(f"refs/heads/gh-readonly-queue/release/v1/pr-{PR}-{SCOPE_BASE}"),
+            base_ref="refs/heads/release/v1",
+        )
+        self.assertTrue(self.group(self.api(archive=self.deferred_archive()))["reused"])
+
+    def test_another_pull_requests_run_is_never_a_source(self) -> None:
+        self.queue(number=PR + 1)
+        decision = self.group(self.api(archive=self.deferred_archive()))
+        self.assertFalse(decision["reused"])
+        self.assertEqual(
+            "no successful earlier run of this pull request", decision["reason"]
+        )
+
+    def test_a_fork_is_never_a_source(self) -> None:
+        run = self.run_entry(head_repository={"full_name": "someone/fork"})
+        api = self.api(runs=[run], archive=self.deferred_archive())
+        self.assertFalse(self.group(api)["reused"])
+
+    def test_another_tree_runs_in_full_and_offers_no_delta(self) -> None:
+        # Another pull request ahead in the queue, or a base that moved.
+        archive = self.archive(key=self.key(tree="e" * 40, scope_base=SCOPE_BASE))
+        decision = self.group(self.api(archive=archive, tree="e" * 40))
+        self.assertFalse(decision["reused"], decision)
+        self.assertIsNone(decision["delta"], decision)
+
+    def test_a_narrowed_source_is_refused(self) -> None:
+        for scope in (
+            b'{"action": "scoped"}\n',
+            b'{"action": "none"}\n',
+            b'{"action": "full", "whole_suite": "nightly"}\n',
+        ):
+            with self.subTest(scope=scope):
+                archive = self.scoped_archive(self.key(scope_base=SCOPE_BASE), scope)
+                decision = self.group(self.api(archive=archive))
+                self.assertFalse(decision["reused"], decision)
+                self.assertIn("proves no merge group", decision["refused"][0]["reason"])
+
+    def test_another_or_unknown_base_is_refused(self) -> None:
+        for base in ("e" * 40, None):
+            for what, archive in (
+                ("deferred", self.deferred_archive(base=base)),
+                ("full", self.archive(key=self.key(scope_base=base))),
+            ):
+                with self.subTest(base=base, source=what):
+                    decision = self.group(self.api(archive=archive))
+                    self.assertFalse(decision["reused"], decision)
+                    self.assertIn("another base", decision["refused"][0]["reason"])
+
+    def test_every_other_bound_still_holds(self) -> None:
+        archive = self.deferred_archive()
+        for env in (
+            {"CORE_SHA": "a" * 40},
+            {"REUSE_MATRIX_ID": "other"},
+            {"ImageVersion": "20270101.1.0"},
+        ):
+            with self.subTest(env=env):
+                self.assertFalse(self.group(self.api(archive=archive), **env)["reused"])
+        old = self.run_entry(created_at="2026-12-09T00:00:00Z")
+        self.assertFalse(self.group(self.api(runs=[old], archive=archive))["reused"])
+        chained = self.key(scope_base=SCOPE_BASE, reused_from={"run_id": 1})
+        self.assertFalse(
+            self.group(self.api(archive=self.archive(key=chained)))["reused"]
+        )
 
 
 PUSH_CORE = "a" * 40

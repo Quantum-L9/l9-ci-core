@@ -3667,3 +3667,23 @@ Core, Cursor-Governance, l9-ci-sdk and l9-semantic-compiler-engine are `on` in
 
 Tests: `tests/tools/test_pr_class_promotion.py` (`LiftedThresholdTests`),
 `tests/workflows/test_pr_class.py`.
+
+## 97. A merge group reuses its pull request's run on the same tree and base (2026-12-26) — amends §76, §77, §82, §83 — founder decision
+
+Founder, 2026-12-26, verbatim: "run ONE time - use receipt to not run again after
+enqued". This supersedes the 2026-12-19 amendment of §77 where it says a merge
+group never reuses. Evidence: Quantum-L9/.github#470 ran 23.8 minutes on its pull
+request and again in the queue on the identical tree.
+
+- **Merge group.** `tools/receipt_reuse.py` binds it to the one pull request its
+  queue ref names and reuses that run only on the same tree, from the same base,
+  Core revision, matrix leg and runner image, within seven days, from a source
+  that did not narrow its tests. Anything else verifies in full. It never takes
+  an R2 delta.
+- **Tests left to the nightly.** On a pull request or merge group, a receipt that
+  is `incomplete` only because §85 left `tests_passed` to the nightly is a pass
+  for reuse. This also restores §76's pull-request re-run, which no receipt had
+  satisfied since §85. Core's push (§78) and the nightly (§80) are unchanged.
+
+Details: `docs/receipt-reuse.md` § Merge group. Tests:
+`tests/tools/test_receipt_reuse.py` (`MergeGroupTests`, `DeferredTestPhaseTests`).
