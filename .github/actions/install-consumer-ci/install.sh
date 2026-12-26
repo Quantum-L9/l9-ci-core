@@ -9,7 +9,7 @@ PIN="${HERE}/requirements-consumer-ci.txt"
 
 if [[ ! -f "${PIN}" ]]; then
   PIN="$(mktemp)"
-  curl -fsSL --proto '=https' --tlsv1.2 \
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 \
     "https://raw.githubusercontent.com/Quantum-L9/l9-ci-core/${REF}/.github/actions/install-consumer-ci/requirements-consumer-ci.txt" \
     -o "${PIN}"
 fi
