@@ -3667,3 +3667,22 @@ Core, Cursor-Governance, l9-ci-sdk and l9-semantic-compiler-engine are `on` in
 
 Tests: `tests/tools/test_pr_class_promotion.py` (`LiftedThresholdTests`),
 `tests/workflows/test_pr_class.py`.
+
+## 97. Live control plane on 2026-12-26: a second ruleset requires the check on three repositories — amends §87 — L9-CI-CORE-SDK-OPERATIONAL-CONSUMPTION-01
+
+A record of what was read, not a decision. Rulesets stay the operator's.
+
+- **§87's "Live state" is no longer complete.** Organization ruleset 30479387
+  (created 2026-12-25) requires `org-ci.yml` at `refs/heads/main` and the
+  required check, not strict, on the default branch of l9-ci-sdk,
+  l9-semantic-compiler-engine and Cursor-Governance. So §95 and §96 act there.
+- **Ruleset 21895545 is as §87 describes,** and Core `main` is bound by
+  neither ruleset. The control-plane attestation fails until one binds it.
+- **§87's "Record" changed in review.** The record merged with
+  `"bypass_actors": []`. Applying it removes the live administrator bypass
+  unless `Quantum-L9/.github`#453 is decided first.
+
+Detail and the operator's steps:
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`
+("Reconciliation, 2026-12-26"). Campaign register:
+`docs/campaigns/ci-operational-consumption-01/LEDGER.md`.
