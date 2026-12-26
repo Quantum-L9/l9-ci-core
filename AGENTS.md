@@ -3686,3 +3686,18 @@ Detail and the operator's steps:
 `docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`
 ("Reconciliation, 2026-12-26"). Campaign register:
 `docs/campaigns/ci-operational-consumption-01/LEDGER.md`.
+
+## 98. The bounded catalog under Core's ceiling runs without coverage (2026-12-26) — amends §95 — L9-CI-CORE-SDK-OPERATIONAL-CONSUMPTION-01
+
+A repository whose pull requests test under Core's 120 s ceiling runs its catalog when a
+change is unclear. That run gets `--no-cov`, as a scoped run already does. Measuring took most
+of the ceiling before the first test, and a stopped run reports no coverage.
+
+- **Unchanged:** the ceiling, the catalog, what fails a run, the merge group, the nightly, and
+  every repository that is not under the ceiling.
+- **Given up:** a catalog that finishes inside the ceiling no longer applies the repository's
+  `--cov-fail-under` on the pull request. None of the 29 runs read finished.
+- A catalog that refuses `--no-cov` runs again without it, inside the same ceiling.
+
+Record: `docs/pr-test-scope.md`. Tests:
+`tests/actions/test_repository_verification_test_scope.py`, `tests/tools/test_pr_test_scope.py`.
