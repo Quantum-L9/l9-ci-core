@@ -479,6 +479,19 @@ class ScopeDecisionTests(ConsumerCase):
                 any(path in line for line in lines if line.startswith("-"))
             )
 
+    def test_a_full_decision_says_whether_the_repository_uses_pytest_cov(self) -> None:
+        # Core turns coverage off for a catalog it stops at its ceiling.
+        for text, expected in (("addopts = '--cov=.'\n", True), ("\n", False)):
+            with (
+                self.subTest(expected=expected),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                workspace = Path(directory)
+                (workspace / "pyproject.toml").write_text(text, encoding="utf-8")
+                decision = scope.run(workspace, "", "", workspace / "out")
+                self.assertEqual("full", decision["mode"])
+                self.assertIs(expected, decision["no_cov"])
+
     def test_no_cov_only_when_the_repository_uses_pytest_cov(self) -> None:
         self.repo.write({"Makefile": "test:\n\tpython -m pytest tests\n"})
         self.repo.base = self.repo.commit("no coverage")

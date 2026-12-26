@@ -706,6 +706,47 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
                 self.assertNotIn("selection", record)
                 self.assertNotIn("full_suite", record)
 
+    def test_the_bounded_catalog_runs_without_coverage(self) -> None:
+        # A run stopped at the ceiling discards its coverage, and measuring
+        # took most of the ceiling before the first test.
+        self.decision = {"mode": "full", "reason": "a new test file", "no_cov": True}
+        self.assertEqual(["make", "test-fast"], self.final_run())
+        self.assertEqual("-x --no-cov", self.calls[-1][1])
+        self.assertEqual([120], self._final_budgets())
+        record = self.scope_record()
+        self.assertEqual("full", record["action"])
+        self.assertEqual("nightly", record["whole_suite"])
+        self.assertNotIn("selection", record)
+        self.assertEqual("-x", os.environ.get("PYTEST_ADDOPTS"))
+
+    def test_a_catalog_that_refuses_no_cov_runs_again_with_it_on(self) -> None:
+        self.decision = {"mode": "full", "reason": "a new test file", "no_cov": True}
+        self.failures = [
+            runner.PhaseError(
+                "test-fast",
+                ["make", "test-fast"],
+                2,
+                ["pytest: error: unrecognized arguments: --no-cov\n"],
+            )
+        ]
+        self.assertEqual(["make", "test-fast"], self.final_run())
+        self.assertEqual("-x", self.calls[-1][1])
+
+    def test_a_failing_catalog_without_coverage_still_fails(self) -> None:
+        self.decision = {"mode": "full", "reason": "a new test file", "no_cov": True}
+        self.failures = [
+            runner.PhaseError("test-fast", ["make", "test-fast"], 2, ["1 failed\n"])
+        ]
+        with self.assertRaises(runner.PhaseError):
+            self.run_v2()
+        self.assertEqual(["make", "test-fast"], self.argvs[-1])
+
+    def test_a_shadow_repository_keeps_its_coverage(self) -> None:
+        self.set_entry(dict(self.ON, mode="shadow"))
+        self.decision = {"mode": "full", "reason": "a new test file", "no_cov": True}
+        self.final_run()
+        self.assertEqual("-x", self.calls[-1][1])
+
     def test_a_misfire_is_an_unclear_change_under_one_ceiling(self) -> None:
         self.failures = [
             runner.PhaseError(
