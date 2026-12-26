@@ -191,12 +191,22 @@ claims:
       branches, but since 2026-12-21 it does not require this workflow. It
       required it before that date. The founder decided on 2026-12-22 to
       require it again (AGENTS.md section 87); this claim changes when the
-      operator applies that record.
+      operator applies that record. Since 2026-12-25 a second organization
+      ruleset, 30479387, requires this workflow and its check on the default
+      branch of l9-ci-sdk, l9-semantic-compiler-engine and Cursor-Governance,
+      not on this repository (AGENTS.md section 97).
     evidence:
       - >-
-        orgs/Quantum-L9/rulesets/21895545 — read 2026-12-22, updated_at
-        2026-12-21T10:45:07Z: enforcement active, no workflows rule, and an
-        empty required_status_checks list
+        orgs/Quantum-L9/rulesets/21895545 — read 2026-12-22 and again
+        2026-12-26, updated_at 2026-12-21T10:45:07Z: enforcement active, no
+        workflows rule, and an empty required_status_checks list
+      - >-
+        orgs/Quantum-L9/rulesets/30479387 — read 2026-12-26 through
+        repos/Quantum-L9/<repository>/rules/branches/main: a workflows rule
+        for org-ci.yml at refs/heads/main and the required check, with
+        strict_required_status_checks_policy false, on l9-ci-sdk,
+        l9-semantic-compiler-engine and Cursor-Governance; absent on
+        l9-ci-core and l9-ci-debt-lsp
     status: VALIDATED
 
   - id: ruleset-instantiates-workflow-on-native-push

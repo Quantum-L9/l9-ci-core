@@ -328,6 +328,11 @@ request runs are full and its push still reuses. The push rule matters on the
 day that mode becomes `on`: from then a push whose pull request ran a selection
 verifies in full.
 
+> **2026-12-26 correction.** Core's scope mode has been `on` since 2026-12-24
+> (`AGENTS.md` §95), so the push rule above is in force. Independently of it, no
+> Core push has reused: all 27 pushes read on 2026-12-26 found no successful
+> earlier run (`docs/campaigns/ci-operational-consumption-01/LEDGER.md`, R-07).
+
 ### Age
 
 A source run created more than `MAX_SOURCE_AGE_DAYS` (7) days ago, or whose
