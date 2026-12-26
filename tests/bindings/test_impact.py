@@ -165,6 +165,16 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual("agrees", self.judged(row(), document()))
         self.assertEqual("agrees", self.judged(row("converged", current=NEW), moved()))
 
+    def test_a_pin_this_run_moved_agrees_before_and_after_its_merge(self) -> None:
+        for state in ("merged", "delivered"):
+            self.assertEqual("agrees", self.judged(row(state), document()))
+            self.assertEqual("agrees", self.judged(row(state), moved()))
+        # Seen at another commit than the one this run moved it to.
+        elsewhere = row("merged", target="e" * 40)
+        self.assertEqual("other_revision", self.judged(elsewhere, moved()))
+        # A proposal that has not merged did not move the pin.
+        self.assertEqual("other_revision", self.judged(row("proposed"), moved()))
+
     def test_a_contradiction_about_the_same_commits_differs(self) -> None:
         self.assertEqual("differs", self.judged(row("converged"), document()))
 
