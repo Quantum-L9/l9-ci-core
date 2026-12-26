@@ -2,7 +2,7 @@
 
 Founder decision 2026-12-21 (docs/test-phase-nightly.md): when Core's scope
 policy ``.l9/pr-test-scope.json`` carries ``"test_phase": "nightly"``, the
-required check's repository verification runs ``setup validate check`` alone
+required check's repository verification runs ``setup check`` alone
 on ``pull_request``, ``pull_request_target``, ``merge_group`` and ``push``,
 under make-v1 and make-v2 alike. The nightly full suite (a ``schedule`` event)
 still runs the test phase. The expense judge stops judging a phase that does
@@ -103,9 +103,20 @@ class PhaseSelectionTests(unittest.TestCase):
             for event in JUDGED:
                 with self.subTest(facade=facade, event=event):
                     self.assertEqual(
-                        ("setup", "validate", "check"),
+                        ("setup", "check"),
                         runner.v2_run_phases(facade, event, nightly=True),
                     )
+
+    def test_validate_runs_on_no_judged_event_and_on_every_other(self) -> None:
+        # Operator, 2026-12-26: never on a pull request, whatever the test rule says.
+        for facade in ("make-v1", "make-v2"):
+            for nightly in (True, False):
+                for event in (*JUDGED, "schedule", "workflow_dispatch", ""):
+                    with self.subTest(facade=facade, nightly=nightly, event=event):
+                        phases = runner.v2_run_phases(facade, event, nightly=nightly)
+                        self.assertEqual(event not in JUDGED, "validate" in phases)
+                        self.assertEqual("setup", phases[0])
+                        self.assertIn("check", phases)
 
     def test_the_nightly_and_every_other_event_keep_the_whole_test_phase(
         self,
@@ -123,11 +134,11 @@ class PhaseSelectionTests(unittest.TestCase):
 
     def test_without_the_rule_the_phases_are_unchanged(self) -> None:
         self.assertEqual(
-            ("setup", "validate", "check", "test-fast"),
+            ("setup", "check", "test-fast"),
             runner.v2_run_phases("make-v2", "pull_request"),
         )
         self.assertEqual(
-            runner.V2_REQUIRED_PHASES, runner.v2_run_phases("make-v1", "push")
+            ("setup", "check", "test"), runner.v2_run_phases("make-v1", "push")
         )
 
     def test_no_budget_binds_a_phase_that_does_not_run(self) -> None:
@@ -175,9 +186,9 @@ class PolicyReadingTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
-    """``run_v2`` runs three phases and records where the test phase went."""
+    """``run_v2`` runs two phases and records where the test phase went."""
 
-    def test_a_pull_request_runs_setup_validate_check_and_records_nightly(
+    def test_a_pull_request_runs_setup_and_check_and_records_nightly(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -206,15 +217,13 @@ class RunnerTests(unittest.TestCase):
                 ),
             ):
                 runner.run_v2(temp, facade="make-v2")
-            self.assertEqual(["make setup", "make validate", "make check"], calls)
+            self.assertEqual(["make setup", "make check"], calls)
             report = temp / runner.ANALYZE_REPORT_DIR
             scope = json.loads((report / runner.SCOPE_RECORD_FILE).read_text("utf-8"))
             self.assertEqual("nightly", scope["action"])
             self.assertEqual("test-fast", scope["phase"])
             phases = json.loads((report / runner.PHASES_RECORD_FILE).read_text("utf-8"))
-            self.assertEqual(
-                ["setup", "validate", "check"], [p["phase"] for p in phases]
-            )
+            self.assertEqual(["setup", "check"], [p["phase"] for p in phases])
 
 
 class JudgeTests(unittest.TestCase):
@@ -357,6 +366,8 @@ class ReceiptTests(unittest.TestCase):
         phases = [
             {"phase": phase, "phase_status": "pass", "report": "plugin"}
             for phase in ("setup", "validate", "check")
+            # A judged event plans no `validate`; only the full run below has it.
+            if action != "nightly" or phase != "validate"
         ]
         (report / receipt.PHASES_RECORD_FILE).write_text(json.dumps(phases), "utf-8")
         session = {
@@ -378,7 +389,8 @@ class ReceiptTests(unittest.TestCase):
             "passed": 1,
             "exitstatus": 0,
         }
-        ran = receipt.phase_report_file(test_phase or "check")
+        measured = test_phase if test_phase and action != "nightly" else "check"
+        ran = receipt.phase_report_file(measured)
         (report / ran).write_text(json.dumps(session) + "\n", "utf-8")
         env = {
             "RECEIPT_REPOSITORY": "Quantum-L9/Consumer",
@@ -406,10 +418,10 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual([], receipt.validate(built))
                 jsonschema.validate(built, self.schema)
                 self.assertEqual("nightly", built["selected_suite"]["action"])
-                self.assertEqual(3, len(built["phases"]))
+                self.assertEqual(2, len(built["phases"]))
 
     def test_a_nightly_receipt_never_proves_the_tests(self) -> None:
-        # Quantum-L9/.github declares `validate`, which runs whole on every event;
+        # Quantum-L9/.github declares `validate`, which this event does not run;
         # another repository's `check` may run a pytest session too. Neither is the
         # test phase this event left to the nightly.
         for test_phase in (None, "validate"):

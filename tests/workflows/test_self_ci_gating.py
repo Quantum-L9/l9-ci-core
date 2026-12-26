@@ -16,8 +16,8 @@ C. The Core main-protection ruleset payload required the bare context
 ``Unit tests`` runs ``make test-unit``, the second lane of the generated manifest
 tests/pr-modules.mk. It does not run ``unittest discover`` or ``make test``. A
 missing listed file or a zero collection fails that job. ``Repository contract`` runs ``make test``; ruff,
-mypy, ``make validate`` and ``make check`` run once, in the organization's
-check of Core (lane P2-LA).
+mypy and ``make check`` run once, in the organization's check of Core (lane
+P2-LA). ``make validate`` runs nightly.
 Full discovery runs only from ``nightly-deep.yml`` via ``make test-deep``.
 """
 
@@ -307,7 +307,7 @@ class UnitTestsJobTests(unittest.TestCase):
 class RepositoryContractJobTests(unittest.TestCase):
     """Defect B: Core's make-v1 contract runs at the event revision.
 
-    ``make validate`` and ``make check`` run once, in the organization's check
+    ``make check`` runs once, in the organization's check
     (org-ci.yml ``analyze``); the test phase runs here, because that check runs
     no test phase on a pull request.
     """
@@ -494,7 +494,9 @@ class NightlyDeepWorkflowTests(unittest.TestCase):
         self.assertEqual("3.12", nightly_python["with"]["python-version"])
         self.assertGreaterEqual(self.job["timeout-minutes"], 10)
         runs = [str(step.get("run", "")) for step in self.steps]
-        self.assertIn("make setup", runs[-2])
+        self.assertIn("make setup", runs[-3])
+        # No pull request runs it (docs/test-phase-nightly.md): Core's own is here.
+        self.assertIn("make validate", runs[-2])
         self.assertIn("make test-deep", runs[-1])
         self.assertNotIn("unittest discover", runs[-1])
         self.assertNotIn("continue-on-error", self.job)

@@ -16,8 +16,8 @@ One top-level field of Core's scope policy, `.l9/pr-test-scope.json`:
 ```
 
 On `pull_request`, `pull_request_target`, `merge_group` and `push`
-(`FAST_TEST_EVENTS`), repository verification runs `setup validate check` and
-no test phase, under `make-v1` and `make-v2` alike, for every repository Core
+(`FAST_TEST_EVENTS`), repository verification runs `setup check` (`validate` too
+until the amendment of 2026-12-26 below) and no test phase, under `make-v1` and `make-v2` alike, for every repository Core
 verifies. No consumer edit is needed and none can opt out.
 
 Every other event keeps its phases. The nightly full suite
@@ -39,7 +39,7 @@ removes testing.
   is to be required on every repository; the live ruleset has not required it since
   2026-12-21 and does so again once the operator applies the record
   (`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`). It fails
-  on a failed `setup`, `validate` or `check`, as before. Test work a consumer
+  on a failed `setup` or `check`, as before. Test work a consumer
   puts in those phases still runs, and the expense judge still judges it.
 - Scanners and CodeQL (changed lines), unchanged.
 - A consumer's own workflows, unchanged, and still judged.
@@ -75,3 +75,30 @@ l9-semantic-compiler-engine set it, and Core scopes its own test jobs in `self-c
 opt out" above still holds for a consumer: the entry is Core's. A push, a merge group and every
 other repository keep the rule. The judge judges the phase when its own reading or the pinned
 action's brings it back. Reader: `run.py` `defers_test_phase`.
+
+## Amendment 2026-12-26: `make validate` runs nightly, never on a pull request
+
+Operator decision: "I don't want make validate running on every pr", and "Central core runs it.
+It must not be required for every pr". On every judged event (`FAST_TEST_EVENTS`: a pull request,
+the merge queue, a push) repository verification runs `setup`, `check` and the test phase the
+rules above leave it. One rule for every repository, with no setting. Every other event still
+runs `setup validate check test`.
+
+**Why.** `Quantum-L9/.github` runs its suite inside `validate`. Four of its six latest pull
+request runs on 2026-12-26 spent 1,387 to 1,879 s there, of 1,417 to 1,918 s in all, and its
+merge queue then paid again (runs of 32 and 41 minutes). Elsewhere `validate` is short: 0 to 3 s
+in Core, Cursor-Governance and l9-state.
+
+**Where it runs.** `nightly-full-suite.yml`, for every repository it covers, and
+`nightly-deep.yml` for Core, which that workflow leaves out. A release still runs every phase.
+
+**Given up.** A pull request can merge with a failing `validate`; the nightly names it. In
+`Quantum-L9/.github` that covers the SHA-pin audit and the semantic closure. Its own pull-request
+workflows (projection admission, registration tools, actionlint) are unchanged.
+
+**Receipt.** `Quantum-L9/.github` declares `validate` as the phase that measures its tests. On a
+judged event that phase is not planned, so the receipt says the tests were left to the nightly
+and is never a pass.
+
+The verification action reads its own revision, so this reaches consumers when the binding
+engine advances Core's action pin. Undo: revert this change. Reader: `run.py` `v2_run_phases`.

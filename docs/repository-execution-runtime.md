@@ -420,7 +420,7 @@ byte-for-byte unchanged, so the new phase is a new facade, `make-v2`
 |---|---|---|
 | `required_phases` | `setup validate check test` | `setup validate check test-fast test` |
 | `Repo.mk` leaves | `repo-setup repo-validate repo-check repo-test` | adds `repo-test-fast` |
-| Required check on `pull_request`, `pull_request_target`, `merge_group`, `push` | `setup validate check test` | `setup validate check test-fast` |
+| Required check on `pull_request`, `pull_request_target`, `merge_group`, `push` | `setup check test` | `setup check test-fast` |
 | Required check on any other event | `setup validate check test` | `setup validate check test` |
 | What the expense judge reads | `test` | `test-fast` |
 
@@ -590,7 +590,7 @@ delta selection in `.github/actions/run-repository-verification/run.py`
 
 When Core's `.l9/pr-test-scope.json` says `"test_phase": "nightly"` (it does,
 for every repository), a judged event (`pull_request`, `pull_request_target`,
-`merge_group`, `push`) runs `setup validate check` under either facade. No
+`merge_group`, `push`) runs `setup check` under either facade. No
 `test` or `test-fast` phase runs there, so no budget binds one. `test-fast`
 stays a required make-v2 leaf and is still the selection the expense judge
 holds bounded wherever the rule is off. The nightly full suite runs `test`.
