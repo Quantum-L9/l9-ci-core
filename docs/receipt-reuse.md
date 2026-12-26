@@ -14,16 +14,8 @@ org-ci.yml's `analyze` job) verified the same thing twice in one common case:
   and on re-requests; a body edit re-ran the full verification of a tree that
   had just passed.
 
-**A merge group never reuses (2026-12-19, CI-TEST-SCOPE).** The merge queue
-runs the complete required suite on every entry
-(`docs/pr-test-scope.md`, amendment 2026-12-18). The earlier rule reused the
-pull request's own run for a merge group whose base did not move. That run's
-test phase may have been scoped to the changed paths, so reusing it would let
-a merge skip the tests the queue exists to run. `REUSE_EVENTS` in
-`tools/receipt_reuse.py` holds no merge group (a pull request, and Core's own
-default-branch push, § Push below). The reuse step still runs on
-a merge group; the tool answers "never reused" for it without a GitHub read,
-so repository verification is never skipped there.
+- **A merge group on an unmoved base (2026-12-26).** The merge queue verified
+  the tree its pull request had just passed. See "Merge group" below.
 
 When an earlier run of the same pull request already passed the exact same
 verification, the job now skips repository verification and the steps that
@@ -36,7 +28,7 @@ source run, and the enforce step accepts the skip.
 
 | Element | Read by this run from |
 |---|---|
-| repository, pull request | the event payload: `pull_request.number` (head in this repository, never a fork). A merge group binds no pull request here and never reuses |
+| repository, pull request | the event payload: `pull_request.number` (head in this repository, never a fork). A merge group: the one pull request its queue ref names |
 | tested tree | `git rev-parse HEAD^{tree}` here; the source's tree from GitHub's git database (`git/commits/<tested_revision>`), never from the source's word |
 | core_sha | `github.workflow_sha` (Core's tools, workflow and pinned actions are all fixed by it) |
 | matrix id | the runtime step |
@@ -46,7 +38,8 @@ A source run must be this same required workflow (`workflow_id` read from this
 run), event `pull_request`, conclusion `success`, for this pull request, from
 this repository. Its artifact `l9-core-analyze-receipt-<run>-<attempt>-<matrix>`
 must hold a receipt that `analyze_receipt.validate` accepts with verdict
-`pass` and repository verification `pass`, whose raw report files match their
+`pass` (or `incomplete` only for the test phase left to the nightly, see "Merge
+group") and repository verification `pass`, whose raw report files match their
 recorded sha256, and the reuse key `l9-core-reuse-key.json`
 (`l9.core-reuse-key/v1`) agreeing on every element. A run that reused evidence
 records `reused_from` and is never a source: evidence is not laundered through
@@ -77,8 +70,8 @@ verdict alone, as `Quantum-L9/.github` `receipt_catalog.yaml`
 ## What it does not do
 
 - It never reuses across a changed tree.
-- It never reuses, and R2 never narrows, on a merge group: every merge group
-  verifies in full.
+- It never narrows a merge group: a merge group reuses the whole of its pull
+  request's run (§ Merge group) or verifies in full.
 - It never applies to `push`, `schedule`, dispatch, or the promotion canary's
   legs (their condition names an event that never happens).
 - The receipt of a reusing job is honest: verification `skipped`, so its
@@ -137,6 +130,35 @@ Activation: the `receipt_reuse.py` and `org-ci.yml` halves run at
 and the fetch. The selection itself is in `run-repository-verification`, so it
 acts only after Core's action pins advance (AGENTS.md §16, §34). Rollback is
 reverting that pin advance.
+
+## Merge group: the pull request's run on the same tree and base (2026-12-26)
+
+Founder decision, 2026-12-26, verbatim: "run ONE time - use receipt to not run
+again after enqued". It supersedes the 2026-12-19 rule that a merge group never
+reuses. That rule existed because a pull request could have tested less than its
+merge group. Since TEST-NIGHTLY (2026-12-21) a merge group runs `setup validate
+check` and no test phase, so its pull request's unscoped run did all of it.
+
+A merge group reuses when every condition of the key holds, and also:
+
+- its queue ref `refs/heads/gh-readonly-queue/<base>/pr-<n>-<sha>` names one pull
+  request, and agrees with the payload's `base_ref` and `base_sha`;
+- the source did not narrow its test phase (`scoped`, `none`, or the bounded
+  catalog of an unclear change);
+- the source verified the tree from the same base revision. A consumer's
+  `validate` may choose its work from the change against that base, so an equal
+  tree alone does not prove equal work.
+
+Another pull request ahead in the queue, or a base that moved, gives another tree
+or base: the group then verifies in full. It is offered no R2 delta.
+
+**The test phase left to the nightly.** Such a receipt reads `incomplete`, which
+also stopped every pull-request re-run from reusing (R1) since 2026-12-21. For a
+pull request and a merge group, `incomplete` is accepted when `selected_suite`
+is `nightly`, `tests_passed` is `unknown` and every other obligation is
+`satisfied`, from the same base. A failed test phase is never accepted, and such
+a run is never an R2 delta base: it proved no test. Core's
+push and the nightly keep the strict bar.
 
 ## Push: Core's own default-branch push (2026-12-17)
 
@@ -304,7 +326,7 @@ A job's obligation and what a source proved are compared before a skip:
 | `pull_request` | the scope law's selection from its scope base | reused | reused only from the same scope base |
 | `push` (Core's default branch) | the whole suite: a push is never scoped | reused | never reused |
 | nightly leg | the whole suite | reused | never reused |
-| `merge_group` | the whole suite | never reuses | never reuses |
+| `merge_group` | what its pull request ran, unscoped (2026-12-26) | reused, same scope base | refused |
 
 What a source ran is read from its own `test-scope.json`, which its receipt
 binds by sha256 (`_scope_rule`): `scoped` or `none` is a selection, anything
