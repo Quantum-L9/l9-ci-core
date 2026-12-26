@@ -8,7 +8,7 @@ matrix leg and runner image, running repository verification again proves
 nothing new: same inputs, same deterministic contract. That repeat happens on
 every pull-request re-run whose tree did not change (a body edit, a
 re-request), and on every merge group whose base did not move since its pull
-request was verified (AGENTS.md §97). A merge group reuses only a run that did
+request was verified (AGENTS.md §99). A merge group reuses only a run that did
 everything the group would do: the same tree, from the same base, at full
 scope (:func:`check_scope`). This tool finds that earlier run and proves the match. org-ci then
 skips repository verification for this job, says so in the job summary, and
@@ -106,7 +106,7 @@ RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
 #: pull request to bind to. A push binds only on its default branch, to the one
 #: pull request GitHub says it merged (RECEIPT-REUSE push, AGENTS.md §78).
 #: A merge group binds to the one pull request its queue ref names
-#: (AGENTS.md §97, founder decision 2026-12-26). It takes an exact reuse from
+#: (AGENTS.md §99, founder decision 2026-12-26). It takes an exact reuse from
 #: an unscoped source on the same base, never an R2 delta.
 REUSE_EVENTS = frozenset({"pull_request", "push", "merge_group"})
 PUSH_EVENT = "push"
@@ -266,7 +266,7 @@ class Key:
     #: source whose test phase was scoped proves this job only from the same
     #: base (:func:`check_scope`, AGENTS.md §82).
     scope_base: str | None = None
-    #: The verified event is a merge group (AGENTS.md §97).
+    #: The verified event is a merge group (AGENTS.md §99).
     merge_group: bool = False
 
 
@@ -663,7 +663,7 @@ def check_scope(key: Key, source: Source) -> None:
     whole suite, and covers a pull request only when both diff from the same
     scope base. An unknown base on either side is a refusal.
 
-    A merge group (AGENTS.md §97) takes no scoped or bounded source. It, and any
+    A merge group (AGENTS.md §99) takes no scoped or bounded source. It, and any
     job reusing a run that left its tests to the nightly, needs the source's
     base to be its own: a consumer's ``validate`` may choose its work from the
     change against that base, so an equal tree alone does not prove equal work."""
@@ -671,7 +671,7 @@ def check_scope(key: Key, source: Source) -> None:
     if key.merge_group and (source.scope_rule != "full" or source.bounded):
         raise ReuseRefused(
             "the source narrowed its test phase; it proves no merge group "
-            "(AGENTS.md §97)"
+            "(AGENTS.md §99)"
         )
     if (key.merge_group or source.tests_deferred) and (
         key.scope_base is None or source.scope_base != key.scope_base

@@ -402,7 +402,7 @@ follows. The `core-self` binding (Core only, AGENTS.md section 84) moves them:
 
     | `judged` | Meaning |
     |---|---|
-    | `agrees`, `differs` | both describe the same producer commit |
+    | `agrees`, `differs` | both describe the same producer commit. A pin this run moved agrees with a document from before its merge or after it |
     | `other_revision` | the document is about another producer commit or pin |
     | `undetermined` | Topology or the engine cannot tell |
     | `not_observed` | no document covers the pin. This is never "unaffected" |

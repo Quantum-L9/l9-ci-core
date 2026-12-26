@@ -195,3 +195,69 @@ counts once the rule is active. It needs GitHub Enterprise.
 ## After apply
 
 NOT RUN. Waits for step 6.
+
+## Reconciliation, 2026-12-26 (L9-CI-CORE-SDK-OPERATIONAL-CONSUMPTION-01)
+
+Read on 2026-12-26 through `repos/Quantum-L9/<repository>/rules/branches/main`.
+Nothing here was applied; rulesets stay the operator's.
+
+**What changed since this file was written.**
+
+- `Quantum-L9/.github`#441 merged on 2026-12-24T23:41:51Z. Operator step 1 is
+  done.
+- **The merged record does not carry the administrator bypass.** Step 2 above
+  says it does; that was true of #441's head on 2026-12-22 and stopped being
+  true in its remediation commit `5896859`. The record on `.github` main has
+  `"bypass_actors": []`, because org policy 4.1.0 admits no standing entry.
+  Live 21895545 still carries `OrganizationAdmin`, `always`. **Applying the
+  record as merged removes that entry.** `Quantum-L9/.github`#453 (policy
+  4.2.0, standing entry `SBE-001`) is the amendment that would keep it. It is
+  open and waits for the owner. Decide #453 before step 5.
+- **A second organization ruleset is live: 30479387**, created
+  2026-12-25T05:05:57Z. It carries a `workflows` rule for `org-ci.yml` at
+  `refs/heads/main` and requires the required check, with
+  `strict_required_status_checks_policy: false`. It is present on l9-ci-sdk,
+  l9-semantic-compiler-engine and Cursor-Governance, and absent on l9-ci-core
+  and l9-ci-debt-lsp. Its name and full target list cannot be read from an
+  agent session. No file in Core or `.github` records it.
+- **Ruleset 21895545 is unchanged:** active, a pull-request rule, no
+  `workflows` rule, an empty check list (`updated_at` 2026-12-21T10:45:07Z).
+- **Core `main` is bound by neither.** The control-plane attestation has failed
+  on every push and schedule since its last pass, run 50706035118 on
+  2026-12-21T01:13:34Z. Latest: 51912197590. Item: #771.
+
+**Day-one preflight, refreshed for what an agent session can read.** Of the 60
+repositories in `contract-policy.json` `required_repositories`, 21 were
+readable. 19 hold `.l9/repo-workflow.json` on the default branch. Two do not,
+and every pull request in them would fail `Enforce repository verification`:
+`l9-wip` and `odoo-enterprise`. The other 39 were not readable (state
+unknown from here; the 2026-12-22 table above is their last evidence).
+
+**Smallest safe path, for the operator.** Either path ends the same way; the
+first exposes no repository that is red on day one.
+
+1. Decide `Quantum-L9/.github`#453.
+2. Bind Core `main` first. In Organization settings, Rules, Rulesets, open
+   ruleset 30479387, add `l9-ci-core` to its target repositories, and turn on
+   "Require branches to be up to date before merging" (the attestation's
+   freshness rule accepts strict checks or a merge queue, nothing else:
+   `.l9/release-plane.yaml` `admission_freshness`).
+3. Verify. `[]` means the binding is not live:
+
+   ```bash
+   gh api repos/Quantum-L9/l9-ci-core/rules/branches/main \
+     --jq '[.[].parameters | .workflows[]?.path, .required_status_checks[]?.context]'
+   ```
+
+   Then run `make attest-control-plane`, or wait for the next push to `main`;
+   item #771 closes itself when the job passes.
+4. Widen 30479387 to the repositories this file lists as green, or continue
+   with the evaluate copy and step 5 above once the red repositories have a
+   contract or are retired in the registry.
+
+**Rollback.** Remove `l9-ci-core` from the ruleset's targets. Nothing in a
+repository changes when the rule is added or removed.
+
+**Expected effect on Core.** A pull request into Core `main` already runs
+`org-ci.yml` natively; the rule makes its `analyze` job required and makes a
+stale head unmergeable until it is updated.

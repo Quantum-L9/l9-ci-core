@@ -479,7 +479,7 @@ class DeferredCase(ReuseCase):
 
 class DeferredTestPhaseTests(DeferredCase):
     """A re-run of an unchanged pull request reuses a run that left only its
-    test phase to the nightly (AGENTS.md §97)."""
+    test phase to the nightly (AGENTS.md §99)."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -551,7 +551,7 @@ class DeferredTestPhaseTests(DeferredCase):
 
 class MergeGroupTests(DeferredCase):
     """A merge group reuses its pull request's run only when that run did
-    everything the group would do (AGENTS.md §97)."""
+    everything the group would do (AGENTS.md §99)."""
 
     def setUp(self) -> None:
         super().setUp()

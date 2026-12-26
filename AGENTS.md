@@ -3668,7 +3668,41 @@ Core, Cursor-Governance, l9-ci-sdk and l9-semantic-compiler-engine are `on` in
 Tests: `tests/tools/test_pr_class_promotion.py` (`LiftedThresholdTests`),
 `tests/workflows/test_pr_class.py`.
 
-## 97. A merge group reuses its pull request's run on the same tree and base (2026-12-26) — amends §76, §77, §82, §83 — founder decision
+## 97. Live control plane on 2026-12-26: a second ruleset requires the check on three repositories — amends §87 — L9-CI-CORE-SDK-OPERATIONAL-CONSUMPTION-01
+
+A record of what was read, not a decision. Rulesets stay the operator's.
+
+- **§87's "Live state" is no longer complete.** Organization ruleset 30479387
+  (created 2026-12-25) requires `org-ci.yml` at `refs/heads/main` and the
+  required check, not strict, on the default branch of l9-ci-sdk,
+  l9-semantic-compiler-engine and Cursor-Governance. So §95 and §96 act there.
+- **Ruleset 21895545 is as §87 describes,** and Core `main` is bound by
+  neither ruleset. The control-plane attestation fails until one binds it.
+- **§87's "Record" changed in review.** The record merged with
+  `"bypass_actors": []`. Applying it removes the live administrator bypass
+  unless `Quantum-L9/.github`#453 is decided first.
+
+Detail and the operator's steps:
+`docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`
+("Reconciliation, 2026-12-26"). Campaign register:
+`docs/campaigns/ci-operational-consumption-01/LEDGER.md`.
+
+## 98. The bounded catalog under Core's ceiling runs without coverage (2026-12-26) — amends §95 — L9-CI-CORE-SDK-OPERATIONAL-CONSUMPTION-01
+
+A repository whose pull requests test under Core's 120 s ceiling runs its catalog when a
+change is unclear. That run gets `--no-cov`, as a scoped run already does. Measuring took most
+of the ceiling before the first test, and a stopped run reports no coverage.
+
+- **Unchanged:** the ceiling, the catalog, what fails a run, the merge group, the nightly, and
+  every repository that is not under the ceiling.
+- **Given up:** a catalog that finishes inside the ceiling no longer applies the repository's
+  `--cov-fail-under` on the pull request. None of the 29 runs read finished.
+- A catalog that refuses `--no-cov` runs again without it, inside the same ceiling.
+
+Record: `docs/pr-test-scope.md`. Tests:
+`tests/actions/test_repository_verification_test_scope.py`, `tests/tools/test_pr_test_scope.py`.
+
+## 99. A merge group reuses its pull request's run on the same tree and base (2026-12-26) — amends §76, §77, §82, §83 — founder decision
 
 Founder, 2026-12-26, verbatim: "run ONE time - use receipt to not run again after
 enqued". This supersedes the 2026-12-19 amendment of §77 where it says a merge

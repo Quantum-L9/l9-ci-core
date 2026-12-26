@@ -77,7 +77,7 @@ class ReuseWiringTests(unittest.TestCase):
         self.assertEqual("read", caller["permissions"]["actions"])
 
     def test_a_merge_group_is_decided_by_the_tool_alone(self) -> None:
-        # AGENTS.md §97: the workflow never decides for a merge group. The tool
+        # AGENTS.md §99: the workflow never decides for a merge group. The tool
         # proves the source (tests/tools/test_receipt_reuse.py MergeGroupTests),
         # and verification is gated on its `reused` output alone.
         sys.path.insert(0, str(ROOT / "tools"))

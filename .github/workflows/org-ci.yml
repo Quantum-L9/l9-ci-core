@@ -2513,7 +2513,7 @@ jobs:
       # (same Core revision, matrix leg and runner image) and passed is reused,
       # and repository verification is skipped for this job: a re-run on an
       # unchanged tree, or a merge group on the base its pull request was
-      # verified on (AGENTS.md §97). A moved base, another pull request ahead
+      # verified on (AGENTS.md §99). A moved base, another pull request ahead
       # or a narrowed source is no reuse: the group verifies in full. Core's
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as

@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 5d49bf50a925c094e819c5f3e200ac532551a0117499a4118cd3cd1c217a3f3d
+# worse. Head steps digest: 82b95f94d3d939c1952511f9db3277c16aa32fc85824cdd86ee3fb5b124dcf73
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2494,7 +2494,7 @@ jobs:
       # (same Core revision, matrix leg and runner image) and passed is reused,
       # and repository verification is skipped for this job: a re-run on an
       # unchanged tree, or a merge group on the base its pull request was
-      # verified on (AGENTS.md §97). A moved base, another pull request ahead
+      # verified on (AGENTS.md §99). A moved base, another pull request ahead
       # or a narrowed source is no reuse: the group verifies in full. Core's
       # tools/receipt_reuse.py proves every element of the key from this run's
       # own reads; anything unproven is no reuse and the job verifies as
@@ -3055,7 +3055,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 5d49bf50a925c094e819c5f3e200ac532551a0117499a4118cd3cd1c217a3f3d
+          DIGEST: 82b95f94d3d939c1952511f9db3277c16aa32fc85824cdd86ee3fb5b124dcf73
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4055,7 +4055,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 5d49bf50a925c094e819c5f3e200ac532551a0117499a4118cd3cd1c217a3f3d
+          DIGEST: 82b95f94d3d939c1952511f9db3277c16aa32fc85824cdd86ee3fb5b124dcf73
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4365,7 +4365,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 5d49bf50a925c094e819c5f3e200ac532551a0117499a4118cd3cd1c217a3f3d
+          DIGEST: 82b95f94d3d939c1952511f9db3277c16aa32fc85824cdd86ee3fb5b124dcf73
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

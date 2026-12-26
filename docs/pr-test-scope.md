@@ -123,6 +123,15 @@ error where pytest-cov is not installed. It is added only when `--cov` appears
 in `Makefile`, `Repo.mk`, a `*.mk` at the root or in `ops/make`,
 `pyproject.toml`, `pytest.ini`, `setup.cfg` or `tox.ini`.
 
+**The bounded catalog runs without it too (2026-12-26).** In a repository whose pull
+requests test under Core's 120 s ceiling (`test_phase: pull_request`), an unclear change
+runs the catalog, and that run now also gets `--no-cov`. Coverage took most of the ceiling
+before the first test: the Cursor-Governance catalog starts in 65 to 70 s with coverage and
+39 to 40 s without (two alternating local pairs, 4 workers). Of the 29 test phases read from
+2026-12-25 and 2026-12-26 all 29 were stopped at the ceiling, and a stopped run reports no
+coverage. A catalog that would finish inside the ceiling no longer applies the repository's
+`--cov-fail-under` on the pull request; no run read did.
+
 ### A scope that misfires runs the whole phase
 
 pytest exits 5 ("no tests ran") when every test of one call is deselected, as
@@ -497,7 +506,7 @@ Founder direction, 2026-12-24. Evidence and limits:
   helper's names count for the tests that import it, and a changed Python file no test reaches is
   unclear whatever else the change selects.
 
-## Amendment 2026-12-26: a merge group may reuse its pull request's run (AGENTS.md §97)
+## Amendment 2026-12-26: a merge group may reuse its pull request's run (AGENTS.md §99)
 
 "Receipt reuse stays off in the merge group" (2026-12-20) no longer holds. A
 merge group whose pull request already passed the same tree from the same base,
