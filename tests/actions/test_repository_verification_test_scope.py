@@ -1183,7 +1183,8 @@ class ScopedBudgetTests(ScopeWiringCase):
                 self.assertEqual([None], self._final_budgets())  # make-v2 test
                 self.budgets.clear()
                 self.run_v2("make-v1", budget=60)
-                self.assertEqual([60], self._final_budgets())  # make-v1 test
+                # The nightly's whole suite (docs/test-phase-nightly.md, 2026-12-27).
+                self.assertEqual([None], self._final_budgets())  # make-v1 test
 
     def test_a_kill_switch_or_unreadable_policy_keeps_the_budget_everywhere(
         self,
@@ -1258,12 +1259,14 @@ class JudgeEvidenceBudgetTests(ScopedBudgetTests):
         del os.environ["RUNNER_TEMP"]
         self.assertEqual([60], self.full_fallback_budgets())
 
-    def test_push_and_make_v1_schedule_keep_the_budget_without_evidence(self) -> None:
+    def test_a_push_keeps_the_budget_without_evidence_and_a_schedule_has_none(
+        self,
+    ) -> None:
         self.judge_policy.unlink()
         for event, facade, expected in (
             ("push", "make-v2", [60]),
             ("push", "make-v1", [60]),
-            ("schedule", "make-v1", [60]),
+            ("schedule", "make-v1", [None]),
             ("schedule", "make-v2", [None]),
         ):
             with self.subTest(event=event, facade=facade):

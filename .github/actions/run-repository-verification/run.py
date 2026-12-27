@@ -1047,20 +1047,18 @@ def v2_run_phases(
 def budgeted_phase(facade: str, event_name: str, repository: str = "") -> str | None:
     """The phase a declared ``pr_test_budget_seconds`` bounds, if any.
 
-    The required test phase: ``test`` under make-v1 on every event, and
-    ``test-fast`` under make-v2 on a judged event. make-v2's ``test`` (the
-    whole suite, run off the judged events) is not bounded by a pull-request
-    budget.
+    The required test phase of a judged event: ``test`` under make-v1, ``test-fast``
+    under make-v2. Off the judged events either facade runs the whole suite, which is
+    the only run that proves what a pull request left out, so no pull-request budget
+    bounds it.
     """
 
+    if event_name not in FAST_TEST_EVENTS:
+        return None
     phase = v2_run_phases(
         facade, event_name, nightly=defers_test_phase(repository, event_name)
     )[-1]
-    if phase not in TEST_PHASES:
-        return None
-    if facade == "make-v2" and phase != FAST_TEST_PHASE:
-        return None
-    return phase
+    return phase if phase in TEST_PHASES else None
 
 
 # PR-TEST-SCOPE (docs/pr-test-scope.md): on a pull_request the final test phase

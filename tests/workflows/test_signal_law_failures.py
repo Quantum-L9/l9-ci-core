@@ -263,7 +263,8 @@ class BudgetedPhaseTests(unittest.TestCase):
     def test_the_budget_binds_only_the_required_test_phase(self) -> None:
         cases = {
             ("make-v1", "pull_request"): "test",
-            ("make-v1", "schedule"): "test",
+            ("make-v1", "push"): "test",
+            ("make-v1", "schedule"): None,
             ("make-v2", "pull_request"): "test-fast",
             ("make-v2", "merge_group"): "test-fast",
             ("make-v2", "push"): "test-fast",

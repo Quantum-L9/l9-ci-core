@@ -6,6 +6,7 @@ asks ``tools/pr_test_scope.py`` for the decision between the two.
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import io
 import json
@@ -466,7 +467,10 @@ class ScopeDecisionTests(ConsumerCase):
         self.assertEqual("--no-cov", lines[-1])
         for path in decision["ignored"]:
             self.assertIn(f"--deselect={path}", lines)
-            self.assertIn(f"--ignore={(self.root.resolve() / path).as_posix()}", lines)
+        ignores = [line.partition("=")[2] for line in lines if "--ignore" in line]
+        for path in decision["ignored"]:
+            full = (self.root.resolve() / path).as_posix()
+            self.assertTrue(any(fnmatch.fnmatchcase(full, one) for one in ignores))
         # The selection is positional and absolute, before every option, and
         # no option names a selected file.
         selected = [
@@ -1066,6 +1070,28 @@ class ScopedPytestEndToEndTests(ConsumerCase):
         result = self.pytest(str(decision["argsfile"]), "tests", "evicted")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("3 passed", result.stdout)
+
+    def test_an_untouched_folder_is_one_option_and_still_skipped_when_named(
+        self,
+    ) -> None:
+        # The far tests fail if they run, and cannot even be imported.
+        folders = ("far/", "far/deep/", "tests/odd[1]/")
+        far = {
+            f"{folder}test_{n}.py": "import no_such_module\n"
+            for folder in folders
+            for n in range(5)
+        }
+        self.repo.write(far)
+        self.repo.base = self.repo.commit("two far folders")
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
+        self.assertLessEqual(set(far), set(decision["ignored"]))
+        lines = Path(str(decision["argsfile"])).read_text(encoding="utf-8").splitlines()
+        about = [x for x in lines if "ignore" in x and ("/far" in x or "/odd" in x)]
+        self.assertEqual(2, len(about), about)
+        # Each is under a named folder, and one is named itself with its subfolder.
+        result = self.pytest(str(decision["argsfile"]), "tests", "far", "far/deep")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("2 passed", result.stdout)
 
     def test_directory_collection_skips_unselected_files(self) -> None:
         decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})

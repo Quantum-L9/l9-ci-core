@@ -116,6 +116,15 @@ files explicitly (Cursor-Governance's `REPO_TEST_FAST_PATHS`).
 command line, and `@argsfile` (pytest 8.2+, one argument per line) works
 inside it, so the list never meets an environment-size limit.
 
+Since 2026-12-27 a folder that holds no selected file is one `--ignore-glob=<folder>/*`
+(the outermost such folder; pytest's `*` crosses `/`). Files beside a selected one keep
+their own `--ignore`. pytest resolves every ignore option again for every path it visits,
+in every xdist worker: on Cursor-Governance#2410 (run 52144291998) that was 1,095
+options and 41.6 s before the first test. Replayed on the small change of that pull
+request, 329 options collect the same 30 tests in 5.8 s instead of 17.0. The glob names
+what is under the folder because pytest never ignores a folder its command names. Anything
+else pytest would collect in such a folder, a doctest text file for example, is skipped too.
+
 ### `--no-cov` only where pytest-cov is used
 
 `--no-cov` turns measurement off and lifts `--cov-fail-under`, but is a usage
@@ -572,3 +581,8 @@ it is under, in a line that is nothing but test paths. An entry below the listed
 still hides its tests, and a path no Make file lists stays excluded, as before. On the
 same change pytest now collects 2 files and 30 tests, and every file Cursor-Governance's
 `test-fast` command collects is a candidate.
+
+**Why 40 and not fewer.** The same 42 heads replayed at lower limits, counting
+Cursor-Governance's quick set: some failing file still runs in 31 at 40, 25 at 20 and 23 at
+10. On hosted runners a 40-file selection ran its tests in 30 to 60 s; the rest of the
+phase was pytest starting, which the folder option above shortens.

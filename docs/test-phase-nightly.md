@@ -102,3 +102,10 @@ and is never a pass.
 
 The verification action reads its own revision, so this reaches consumers when the binding
 engine advances Core's action pin. Undo: revert this change. Reader: `run.py` `v2_run_phases`.
+
+## Amendment 2026-12-27: no pull-request budget on the nightly
+
+`pr_test_budget_seconds` bounded a make-v1 repository's `test` on every event, the nightly
+included. Since this phase left the pull request, that stopped the only full run of the
+suite: nightly 52093515054 ended `.github`'s at its declared 37 s. The budget now binds a
+judged event only (`budgeted_phase`), under either facade.

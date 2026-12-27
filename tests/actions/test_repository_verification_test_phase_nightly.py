@@ -147,7 +147,17 @@ class PhaseSelectionTests(unittest.TestCase):
         ):
             self.assertIsNone(runner.budgeted_phase("make-v2", "pull_request"))
             self.assertIsNone(runner.budgeted_phase("make-v1", "merge_group"))
-            self.assertEqual("test", runner.budgeted_phase("make-v1", "schedule"))
+
+    def test_a_pull_request_budget_never_stops_the_nightly_suite(self) -> None:
+        # Nightly full suite 52093515054: .github's suite was stopped at 37 s.
+        for facade in ("make-v1", "make-v2"):
+            for event in ("schedule", "workflow_dispatch", "workflow_run"):
+                with self.subTest(facade=facade, event=event):
+                    self.assertIsNone(runner.budgeted_phase(facade, event))
+        with unittest.mock.patch.object(
+            runner, "test_phase_nightly", return_value=False
+        ):
+            self.assertEqual("test", runner.budgeted_phase("make-v1", "pull_request"))
 
 
 class PolicyReadingTests(unittest.TestCase):
