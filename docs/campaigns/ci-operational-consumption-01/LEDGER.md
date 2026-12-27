@@ -56,7 +56,7 @@ No reuse mechanism skipped any computation in the runs read.
 | R-23 | Promotion canary reuse | `canary-reuse-shadow.yml`, `tools/promotion_canary.py` | **shadow**: 27 of 372 legs agree, 0 mismatch, 3 pull-request branches of the 10 required | 51275733108, 51674166750, 51682767018 | Founder | Keep counting; criteria in `lanes/P2-LE-CANARY-REUSE.md` |
 | R-24 | Nightly sink scan-key reuse | `nightly-sink.yml`, `docs/nightly-sink-reuse.md` | **shadow, three nights of agreement**: CodeQL 14 of 29, 7 of 28, 11 of 24 keys matched; bandit 12 of 23, 6 of 23, 11 of 21; Semgrep 11 of 24 and Biome 1 of 7 on the third night only. 0 mismatches | 51549241322, 51758113762, 51924180898 (scan-key artifacts) | Founder | Condition 1 of `lanes/P2-LG-SINK-REUSE.md` holds for CodeQL and bandit. Still open: the bandit dependency lock (2), the §81 amendment (3), a kill switch and the feedback hold (4) |
 | R-25 | One run of a workflow per head | concurrency groups in `org-ci.yml`, `promotion-canary.yml` | **explained, by design**: `30ef921f` ran again when its base pull request #779 merged and GitHub retargeted it. `79ec0244` and `29963b7a` have a second run 1 to 3 s after the first, which supersedes it; `org-ci.yml` re-evaluates on every `edited` event on purpose, because a skipped required job reads as a pass | #780 `automatic_base_change_succeeded` 2026-12-24T22:02:43Z; the second runs cost 148 s and 153 s | Core | None. `3901441b` and `8c845517` were not read |
-| R-26 | Toolchain provisioned once per run | canary legs | **friction**: one head ran 63 jobs; SDK provisioned 14 times (212 s), Semgrep 13 (156 s), CodeQL 13 (67 s) | #789 head `8f1b8112` | Core | Diagnose with R-25 |
+| R-26 | Toolchain provisioned once per run | canary legs | **diagnosed**: the repetition is six repositories at two sets of pins on separate machines, plus Core's own scan, and costs 192 of 1,720 job-minutes (11 %) over the 199 pull-request canary runs completed 2026-12-22 to 2026-12-26. The larger waste was legs that could not run the change: 8 of the 30 runs with legs, 317 job-minutes (18 %), and one run already refused at planning, 36 | #789, #798; canary runs 51755749172, 52016063591, 51954879138 | Core | Legs run only when they can judge the change (`AGENTS.md` §40, 2026-12-27). Provisioning stays as it is |
 
 ### Distribution (P4)
 
@@ -98,7 +98,7 @@ No reuse mechanism skipped any computation in the runs read.
 | B-2 | A green pull-request check usually means "stopped at 120 s", after a median 4 % of the selection (R-14) | Coverage off on the capped catalog (done here); then a Founder ruling on the ceiling with a fresh measurement | Core, then Founder |
 | B-3 | #421 reads as a live pass when nothing is scanned (R-16) | `render` states that no repository is in shadow | Core |
 | B-4 | Reuse never hits because receipts are `incomplete` (R-20) | Founder ruling, or per-unit receipts | Founder |
-| B-5 | A canary provisions the same tools 13 times (R-26) | Diagnose the legs' setup | Core |
+| B-5 | A canary verdict read as proof of a change no leg had run (R-26) | Done: "Not exercised" verdict, no legs. Open: no canary leg runs the pull-request test phase, so a change to it is proven only on consumer pull requests | Core |
 | B-6 | A new test module reached `main` unlisted and failed only at night (R-15, topology) | Find why the guard test did not run on the pull request | l9-constellation-topology |
 | B-7 | Ruleset 30479387 is recorded nowhere (R-02) | Add it under `.github` `rulesets/observed/` | Owner |
 

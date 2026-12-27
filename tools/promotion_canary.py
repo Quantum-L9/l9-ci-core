@@ -58,6 +58,12 @@ pull request rendered) fails the verdict with the instruction to re-render. A
 pull request that leaves the steps alone never runs the base leg, so a stale
 embedded base never blocks it.
 
+Two plans run no leg at all (AGENTS.md §40, 2026-12-27). ``unexercised``: only
+Core actions or the SDK compatibility list changed, and the pins did not, so
+every leg would run the old action; the verdict passes and says the change was
+not exercised. ``refused``: the render is stale, so the verdict fails whatever a
+leg would find.
+
 The committed file is compact (AGENTS.md §62). ``render`` builds the workflow
 in full, then writes every step that repeats an earlier step byte for byte as a
 YAML alias (``- *c<digest>``) of that first occurrence, which carries the
@@ -166,6 +172,27 @@ STATIC_PATHS = (
     str(CANARY),
     "tools/promotion_canary.py",
 )
+
+# The Core files a leg reads from the pull request's own commit
+# (`github.workflow_sha`), and what those files load; everything else a leg runs
+# is at org-ci.yml's pins. `tests/workflows/test_promotion_canary.py`
+# (`LegSourcesTests`) fails when a leg reads a file that is not here.
+LEG_SOURCES = (
+    "tools/pr_expense_guard.py",
+    "tools/pr_class.py",
+    "tools/analyze_receipt.py",
+    "tools/receipt_reuse.py",
+    "tools/expected_tests.py",
+    ".l9/pr-classes.json",
+    ".l9/pr-test-scope.json",
+)
+
+# The plan's `applies` output. A leg job runs only on APPLIES; the verdict passes
+# UNEXERCISED as "not exercised" and fails REFUSED (AGENTS.md §40).
+APPLIES = "true"
+NOT_APPLICABLE = "false"
+UNEXERCISED = "unexercised"
+REFUSED = "refused"
 
 # Target identity in the analyze job, and what a leg uses instead. Each must
 # occur at least once; anything target-shaped that is left is refused. The
@@ -1645,6 +1672,37 @@ def touched(paths: Sequence[str], watched: Sequence[str]) -> list[str]:
     )
 
 
+def applies(
+    changed: Sequence[str],
+    reasons: Sequence[str],
+    actions: Sequence[str],
+    *,
+    differential: bool,
+    renders_current: bool,
+    admitted: str,
+    force: bool,
+) -> str:
+    """Whether the legs run, and why not (the plan's ``applies`` output).
+
+    ``reasons`` are the changed canary paths and ``actions`` the Core actions
+    the legs call. A leg calls an action at org-ci.yml's pin and reads the SDK
+    compatibility list inside that action, so a change to either is
+    ``unexercised`` while the pins stand. Anything a leg does take from the pull
+    request keeps the legs: another canary path, a changed step, an admitted SDK
+    revision or a ``LEG_SOURCES`` file.
+    """
+    if not reasons:
+        return NOT_APPLICABLE
+    if not renders_current:
+        return REFUSED
+    if force or differential or admitted:
+        return APPLIES
+    pinned = touched(reasons, [*actions, str(SDK_COMPATIBILITY)])
+    if len(pinned) != len(reasons) or touched(changed, LEG_SOURCES):
+        return APPLIES
+    return UNEXERCISED
+
+
 #: A declared branch is a plain ref name: no option, no revision syntax.
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 
@@ -1797,14 +1855,22 @@ def _cmd_plan(args: argparse.Namespace) -> None:
     base_current = differential and embedded == base_block(
         base, provider, base_scan_text
     )
-    watched = [*STATIC_PATHS, *core_action_paths(org_ci + scan)]
+    actions = core_action_paths(org_ci + scan)
+    changed = [] if args.force else changed_paths(args.root, revision)
     reasons = (
-        ["dispatch"]
-        if args.force
-        else touched(changed_paths(args.root, revision), watched)
+        ["dispatch"] if args.force else touched(changed, [*STATIC_PATHS, *actions])
+    )
+    decision = applies(
+        changed,
+        reasons,
+        actions,
+        differential=differential,
+        renders_current=head_current and (base_current or not differential),
+        admitted=admitted,
+        force=args.force,
     )
     outputs = {
-        "applies": "false",
+        "applies": decision,
         "differential": "true" if differential else "false",
         "base-current": "true" if base_current else "false",
         "head-current": "true" if head_current else "false",
@@ -1834,6 +1900,14 @@ def _cmd_plan(args: argparse.Namespace) -> None:
             "the base tip's: fetch the pull request's base and run "
             "python3 tools/promotion_canary.py render --base origin/<base>"
         )
+    if decision == REFUSED:
+        print("No leg runs: the verdict fails on this plan.")
+        _write_output(outputs)
+        return
+    if decision == UNEXERCISED:
+        print("No leg runs: at these pins none would run the change.")
+        _write_output(outputs)
+        return
     if admitted:
         print(
             f"The tree admits SDK {admitted}, which org-ci.yml does not run yet: "
@@ -1844,7 +1918,6 @@ def _cmd_plan(args: argparse.Namespace) -> None:
     include = [resolve(entry, dict(os.environ)) for entry in canary_entries(entries)]
     for leg in include:
         print(f"{leg['repository']}@{leg['revision']}")
-    outputs["applies"] = "true"
     outputs["admitted"] = admitted
     outputs["matrix"] = json.dumps({"include": include}, separators=(",", ":"))
     _write_output(outputs)
@@ -2072,8 +2145,23 @@ def judge(env: dict[str, str]) -> tuple[bool, list[str]]:
     plan_result = env.get("L9_CANARY_PLAN_RESULT", "")
     if plan_result != "success":
         return False, [f"FAIL the canary plan did not succeed ({plan_result or '?'})"]
-    if env.get("L9_CANARY_APPLIES") != "true":
+    decision = env.get("L9_CANARY_APPLIES", "")
+    if decision in ("", NOT_APPLICABLE):
         return True, ["No canary path changed: not applicable."]
+    if decision == UNEXERCISED:
+        return True, [
+            "Not exercised: this pull request changes only Core actions or the "
+            "SDK compatibility list, and org-ci.yml's pins stand, so every leg "
+            "would run the old ones. This pass is no evidence for the change; "
+            "the canary judges it when the pins advance (AGENTS.md §40)."
+        ]
+    if decision != APPLIES:
+        detail = (
+            _plan_problem(env)
+            if decision == REFUSED
+            else f"the plan's applies value is unknown: {decision}"
+        )
+        return False, [f"FAIL {detail or 'the plan refused to run its legs'}"]
     legs, problem = _planned_legs(env)
     if problem:
         return False, [f"FAIL {problem}"]
