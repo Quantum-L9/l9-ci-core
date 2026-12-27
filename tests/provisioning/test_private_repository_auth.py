@@ -16,13 +16,20 @@ read token, and these tests hold the rules that keep it safe:
 from __future__ import annotations
 
 import base64
+import contextlib
+import hashlib
 import importlib.util
+import io
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import yaml
@@ -505,6 +512,134 @@ class LockRuntimeOutputTests(unittest.TestCase):
             Path(os.path.realpath(locks / "x.txt")),
             self.module.contained_output(str(locks / "x.txt"), locks),
         )
+
+
+DROPPED = 0  # close the connection without an answer
+
+
+class LockRuntimeDownloadTests(unittest.TestCase):
+    """A 503 is tried again (2026-12-26): GitHub's file server answered "503
+    Backend.max_conn reached" for moments at a time. The downloads run against a
+    server on this machine, and the waits are recorded, not waited."""
+
+    def setUp(self) -> None:
+        self.module = _load(
+            "lock_runtime_download", ACTIONS / "provision-sdk" / "lock_runtime.py"
+        )
+        self.faults: list[int] = []
+        self.asked: list[tuple[str, str]] = []
+        self.waits: list[int] = []
+        self.body = b"PyYAML==6.0.4\n"
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                case.asked.append((self.path, self.headers["Accept"]))
+                status = case.faults.pop(0) if case.faults else 200
+                if status == DROPPED:
+                    return
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(case.body)))
+                self.end_headers()
+                self.wfile.write(case.body)
+
+            def log_message(self, *_: object) -> None:
+                """Keep the test output quiet."""
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}
+        )
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        for patch in (
+            unittest.mock.patch.dict(os.environ, {"no_proxy": "*"}),
+            unittest.mock.patch.object(self.module, "SDK_RAW", origin),
+            unittest.mock.patch.object(self.module, "PYPI", origin),
+            unittest.mock.patch.object(
+                self.module.time, "sleep", side_effect=self.waits.append
+            ),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def test_a_passing_fault_is_tried_again(self) -> None:
+        for fault in (408, 429, 500, 502, 503, 504, DROPPED):
+            with self.subTest(fault=fault):
+                self.faults, self.asked[:], self.waits[:] = [fault, fault], [], []
+                self.assertEqual(
+                    self.module.fetch_requirements("a" * 40, None), self.body
+                )
+                self.assertEqual((len(self.asked), self.waits), (3, [1, 2]))
+
+    def test_a_lasting_503_fails_after_four_attempts(self) -> None:
+        self.faults = [503] * 9
+        with self.assertRaisesRegex(urllib.error.HTTPError, "503"):
+            self.module.fetch_requirements("a" * 40, None)
+        self.assertEqual((len(self.asked), self.waits), (4, [1, 2, 4]))
+
+    def test_a_definite_refusal_is_asked_once(self) -> None:
+        for status in (404, 403):
+            with self.subTest(status=status):
+                self.faults, self.asked[:] = [status], []
+                with self.assertRaisesRegex(urllib.error.HTTPError, str(status)):
+                    self.module.fetch_requirements("a" * 40, None)
+                self.assertEqual((len(self.asked), self.waits), (1, []))
+
+    def test_the_pypi_wheel_digests_are_tried_again(self) -> None:
+        self.body = json.dumps(
+            {
+                "info": {"name": "PyYAML"},
+                "urls": [
+                    {"packagetype": "bdist_wheel", "digests": {"sha256": "b" * 64}}
+                ],
+            }
+        ).encode()
+        self.faults = [503, 503]
+        self.assertEqual(
+            self.module.wheel_digests("PyYAML", "6.0.4", None),
+            ("pyyaml", ["b" * 64]),
+        )
+        self.assertEqual(self.asked, [("/PyYAML/6.0.4/json", "application/json")] * 3)
+
+    def test_the_resolver_metadata_is_tried_again(self) -> None:
+        payload = b"wheel"
+        self.body = json.dumps(
+            {
+                "urls": [
+                    {
+                        "filename": "pip-26.2.1-py3-none-any.whl",
+                        "packagetype": "bdist_wheel",
+                        "url": "https://files.pythonhosted.org/pip.whl",
+                        "digests": {"sha256": hashlib.sha256(payload).hexdigest()},
+                    }
+                ]
+            }
+        ).encode()
+        self.faults = [503, 503]
+        real = self.module.download
+
+        def download(url: str, *arguments: object) -> bytes:
+            wheel = url.startswith("https://files.pythonhosted.org/")
+            return payload if wheel else real(url, *arguments)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            unittest.mock.patch.object(self.module, "download", download),
+        ):
+            wheel = self.module.fetch_resolver_wheel(
+                "26.2.1", None, Path(tmp) / "resolver"
+            )
+            self.assertEqual(wheel.read_bytes(), payload)
+        self.assertEqual(self.asked, [("/pip/26.2.1/json", "application/json")] * 3)
+
+    def test_every_download_is_the_retried_one(self) -> None:
+        source = Path(self.module.__file__).read_text(encoding="utf-8")
+        self.assertEqual(source.count("urlopen("), 1)
 
 
 if __name__ == "__main__":
