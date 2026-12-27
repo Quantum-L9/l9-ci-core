@@ -1229,8 +1229,8 @@ class LegSourcesTests(unittest.TestCase):
         legs = text[: text.index("\n  verdict:")]
         reads = set(re.findall(r"\$\{core\}\"?/([\w./-]+)", legs))
         self.assertTrue(reads, "the legs no longer read Core through ${core}")
-        for names in re.findall(r"for file in ((?:(?:tools|\.l9)/[\w./-]+ ?)+);", legs):
-            reads |= set(names.split())
+        for names in re.findall(r"for file in ([^;\n]+);", legs):
+            reads |= {n for n in names.split() if n.startswith(("tools/", ".l9/"))}
         # The scope policy is read by revision, not from the checkout.
         reads |= set(re.findall(r":(\.l9/[\w.-]+\.json)", legs))
         return reads
