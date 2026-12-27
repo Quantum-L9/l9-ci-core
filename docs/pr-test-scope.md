@@ -581,3 +581,8 @@ it is under, in a line that is nothing but test paths. An entry below the listed
 still hides its tests, and a path no Make file lists stays excluded, as before. On the
 same change pytest now collects 2 files and 30 tests, and every file Cursor-Governance's
 `test-fast` command collects is a candidate.
+
+**Why 40 and not fewer.** The same 42 heads replayed at lower limits, counting
+Cursor-Governance's quick set: some failing file still runs in 31 at 40, 25 at 20 and 23 at
+10. On hosted runners a 40-file selection ran its tests in 30 to 60 s; the rest of the
+phase was pytest starting, which the folder option above shortens.
