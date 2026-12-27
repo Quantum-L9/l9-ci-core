@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -24,6 +25,8 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -37,6 +40,10 @@ PLATFORMS = (
 )
 DEFAULT_PIP = "26.2.1"
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+#: Answers that say "not now" rather than "no", and the seconds before each
+#: further attempt.
+RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+RETRY_WAITS = (1, 2, 4)
 
 
 class LockError(RuntimeError):
@@ -47,13 +54,31 @@ def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def download(url: str, context: ssl.SSLContext) -> bytes:
-    request = urllib.request.Request(
-        url, headers={"Accept": "application/octet-stream"}
-    )
-    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS origins above
-    with urllib.request.urlopen(request, context=context, timeout=60) as response:  # noqa: S310
-        return response.read()
+def download(
+    url: str, context: ssl.SSLContext, accept: str = "application/octet-stream"
+) -> bytes:
+    """The body at ``url``. A lost connection, a timeout or a ``RETRY_STATUSES``
+    answer is tried again after each of ``RETRY_WAITS``; any other answer (a 404)
+    and the last failure are raised as they came."""
+    request = urllib.request.Request(url, headers={"Accept": accept})
+    for wait in (*RETRY_WAITS, None):
+        try:
+            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS origins above
+            with urllib.request.urlopen(request, context=context, timeout=60) as reply:  # noqa: S310
+                return reply.read()
+        except (OSError, http.client.HTTPException) as error:
+            refused = (
+                isinstance(error, urllib.error.HTTPError)
+                and error.code not in RETRY_STATUSES
+            )
+            if wait is None or refused:
+                raise
+            print(
+                f"lock_runtime: {url}: {error}; trying again in {wait}s",
+                file=sys.stderr,
+            )
+            time.sleep(wait)
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def fetch_requirements(revision: str, context: ssl.SSLContext) -> bytes:
@@ -64,12 +89,9 @@ def fetch_resolver_wheel(
     version: str, context: ssl.SSLContext, destination: Path
 ) -> Path:
     """Fetch and verify the exact universal pip wheel used as the resolver."""
-    request = urllib.request.Request(
-        f"{PYPI}/pip/{version}/json", headers={"Accept": "application/json"}
+    document = json.loads(
+        download(f"{PYPI}/pip/{version}/json", context, "application/json")
     )
-    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS PyPI prefix above
-    with urllib.request.urlopen(request, context=context, timeout=60) as response:  # noqa: S310
-        document = json.load(response)
     filename = f"pip-{version}-py3-none-any.whl"
     candidates = [
         entry
@@ -138,12 +160,9 @@ def resolve_closure(
 def wheel_digests(
     name: str, version: str, context: ssl.SSLContext
 ) -> tuple[str, list[str]]:
-    request = urllib.request.Request(
-        f"{PYPI}/{name}/{version}/json", headers={"Accept": "application/json"}
+    document = json.loads(
+        download(f"{PYPI}/{name}/{version}/json", context, "application/json")
     )
-    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS PyPI prefix above
-    with urllib.request.urlopen(request, context=context, timeout=60) as response:  # noqa: S310
-        document = json.load(response)
     digests = sorted(
         {
             str(entry["digests"]["sha256"])
