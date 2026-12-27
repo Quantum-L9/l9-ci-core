@@ -3761,3 +3761,7 @@ becomes uncertain."
 Details and measured misses: `docs/pr-test-scope.md`, amendment 2026-12-27. Tests:
 `tests/tools/test_pr_test_scope.py` (`BoundTests`) and
 `tests/actions/test_repository_verification_test_scope.py`.
+
+*(2026-12-27, addendum to §100: a test the root conftest's `collect_ignore` excludes is a
+candidate when a Make file lists the path it is under, because pytest then runs it anyway.
+`docs/pr-test-scope.md`, addendum 2026-12-27.)*

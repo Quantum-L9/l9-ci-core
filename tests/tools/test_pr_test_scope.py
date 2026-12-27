@@ -1049,6 +1049,24 @@ class ScopedPytestEndToEndTests(ConsumerCase):
         self.assertIn("2 passed", result.stdout)
         self.assertIn("2 deselected", result.stdout)
 
+    def test_a_listed_folder_under_collect_ignore_runs_its_selected_tests(self) -> None:
+        # The far test fails if it runs (Cursor-Governance#2410, run 52071958716).
+        self.repo.write(
+            {
+                "conftest.py": 'collect_ignore = ["evicted"]\n',
+                "Makefile": "FAST := evicted\ntest:\n\tpython -m pytest tests $(FAST)\n",
+                "evicted/test_near.py": "from pkg.core import value\n\n"
+                "def test_near():\n    assert value() == 1\n",
+                "evicted/test_far.py": "def test_far():\n    raise AssertionError\n",
+            }
+        )
+        self.repo.base = self.repo.commit("a listed evicted folder")
+        decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
+        self.assertIn("evicted/test_near.py", decision["selected"])
+        result = self.pytest(str(decision["argsfile"]), "tests", "evicted")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("3 passed", result.stdout)
+
     def test_directory_collection_skips_unselected_files(self) -> None:
         decision = self.repo.change({"pkg/core.py": "def value():\n    return 1\n\n"})
         result = self.pytest(str(decision["argsfile"]), "tests", "integration")
@@ -1285,6 +1303,51 @@ class CollectIgnoreTests(ConsumerCase):
             ],
             discovery["collect_ignore"],
         )
+
+    #: A second evicted suite beside the shadowing one, as in Cursor-Governance.
+    LISTED = "environment/program-execution/tests/test_listed.py"
+    LISTED_SHAPE = {
+        **CG_SHAPE,
+        LISTED: "from pkg.core import value\n\n"
+        "def test_listed():\n    assert value() == 1\n",
+        "environment/program-execution/tests/test_far.py": "def test_far():\n    pass\n",
+    }
+
+    def listed(self, make: str) -> dict[str, object]:
+        self.configure(CG_CONFTEST, {**self.LISTED_SHAPE, "Repo.mk": make})
+        return self.decide()
+
+    def test_an_ignored_path_a_make_file_lists_is_a_candidate(self) -> None:
+        # Cursor-Governance#2410, run 52071958716: pytest collects a path its command
+        # names whatever collect_ignore says, so 142 unselected files ran.
+        for make in (
+            "FAST := environment/program-execution/tests\n",
+            "FAST := \\\n\ttests \\\n\tenvironment/program-execution/tests/ \\\n",
+        ):
+            with self.subTest(make):
+                self.root = Path(self.directory.name) / f"listed-{len(make)}"
+                self.repo = self.built.copy(self.root)
+                decision = self.listed(make)
+                self.assertEqual("scoped", decision["mode"], decision["reason"])
+                self.assertIn(self.LISTED, decision["selected"])
+                self.assertIn(
+                    "environment/program-execution/tests/test_far.py",
+                    decision["ignored"],
+                )
+                self.assertIn(EVICTED, self.excluded(decision))
+
+    def test_an_entry_below_the_listed_path_still_hides_its_tests(self) -> None:
+        decision = self.listed("FAST := environment/program-execution\n")
+        self.assertIn(self.LISTED, decision["selected"])
+        self.assertIn(EVICTED, self.excluded(decision))
+
+    def test_a_make_line_that_is_not_a_test_list_admits_nothing(self) -> None:
+        decision = self.listed(
+            "# environment/program-execution/tests\n"
+            "lint:\n\truff check environment/program-execution/tests\n"
+        )
+        self.assertIn(self.LISTED, self.excluded(decision))
+        self.assertNotIn(self.LISTED, decision["selected"])
 
     def test_collect_ignore_glob_is_honoured(self) -> None:
         self.configure(

@@ -88,10 +88,11 @@ only for a change with no such test.
 
 ``testpaths`` is deliberately not applied. pytest uses it only for an
 invocation that names no path, and the consumer's test target names its own
-paths, so narrowing on ``testpaths`` could drop tests the phase runs. A path
-the consumer's test target names explicitly is collected by pytest even inside
-an excluded directory. That contradicts the consumer's own configuration and
-is not modelled. An unreadable configuration is the full suite.
+paths, so narrowing on ``testpaths`` could drop tests the phase runs. pytest
+collects a path its command names even when ``collect_ignore`` covers it, so a
+test under such a path is a candidate when a Make file lists the path
+(:func:`_listed_despite_ignore`); left out, it would run on every pull request
+whatever was selected. An unreadable configuration is the full suite.
 
 Standard library only. It imports nothing from Core except its sibling
 ``tools/expected_tests.py`` (loaded by path), and runs as
@@ -1168,6 +1169,22 @@ class Discovery(NamedTuple):
             return ""
         return self._ignored(path) or self._not_recursed(path)
 
+    def collected_under(self, path: str, listed: str) -> bool:
+        """Whether ``pytest <listed>`` collects ``path``, which only ``collect_ignore``
+        excludes.
+
+        pytest asks ``collect_ignore`` about what it finds below a path it was given,
+        never about that path or its parents. An entry that covers ``listed`` therefore
+        hides nothing under it; one further down still does.
+        """
+
+        by_config = self._replace(collect_ignore=())
+        return by_config.exclusion(path) is None and all(
+            _under(listed, entry)
+            for entry in self.collect_ignore
+            if _under(path, entry)
+        )
+
     def _ignored(self, path: str) -> str | None:
         """The first ignore rule that removes ``path``: ``addopts`` first,
         then the root conftest's lists, each as pytest matches it."""
@@ -1600,17 +1617,58 @@ def _candidates(
     discovery = read_discovery(workspace, _resolve_commit(workspace, head))
     tests: list[str] = []
     excluded: list[dict[str, str]] = []
+    listed = _listed_despite_ignore(workspace, tracked, discovery)
     for path in tracked:
         if not path.endswith(".py"):
             continue
         reason = discovery.exclusion(path)
-        if reason is None:
+        if reason is None or path in listed:
             tests.append(path)
         elif reason or is_test_file(path):
             # Test-shaped (or python_files-shaped) but outside the consumer's
             # discovery scope: never a candidate, listed with the reason.
             excluded.append({"path": path, "reason": reason or "python_files"})
     return tests, excluded, discovery
+
+
+def _listed_despite_ignore(
+    workspace: Path, tracked: Sequence[str], discovery: Discovery
+) -> set[str]:
+    """The tests ``collect_ignore`` excludes that run anyway: a Make file lists the
+    path they are under, in a line that is nothing but test paths."""
+
+    if not discovery.collect_ignore:
+        return set()
+    shaped = [p for p in tracked if p.endswith(".py") and discovery.exclusion(p) != ""]
+    hidden = [
+        path
+        for path in shaped
+        if any(_under(path, entry) for entry in discovery.collect_ignore)
+    ]
+    found: set[str] = set()
+    for make in filter(is_make_file, tracked):
+        text = (workspace / make).read_text(encoding="utf-8", errors="replace")
+        for word in _listed_paths(text, shaped):
+            found.update(
+                path
+                for path in hidden
+                if _under(path, word) and discovery.collected_under(path, word)
+            )
+    return found
+
+
+def _listed_paths(text: str, tests: Sequence[str]) -> set[str]:
+    """Every path in a Make file's lines that only list test paths."""
+
+    test_set = set(tests)
+    return {
+        word.rstrip("/")
+        for line in text.splitlines()
+        if _listed_tests(line, tests, test_set)
+        for word in _MAKE_ASSIGNMENT.sub(
+            "", line.strip().removesuffix("\\"), count=1
+        ).split()
+    }
 
 
 def _listed_by_make(
