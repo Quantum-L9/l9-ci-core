@@ -706,6 +706,40 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
                 self.assertNotIn("selection", record)
                 self.assertNotIn("full_suite", record)
 
+    def test_the_selection_is_bounded_before_pytest_starts(self) -> None:
+        self.final_run()
+        call = self.tool_calls[-1]
+        self.assertEqual(
+            str(runner.PR_TEST_FILE_LIMIT), call[call.index("--max-files") + 1]
+        )
+
+    def test_a_bounded_selection_says_what_it_left_to_the_nightly(self) -> None:
+        bounded = {"limit": 40, "reached": 901, "deferred": 861}
+        self.decision = dict(self.scoped(), bounded=bounded)
+        self.assertEqual(["make", "test-fast"], self.final_run())
+        self.assertIn(f"@{self.argsfile}", str(self.calls[-1][1]))
+        record = self.scope_record()
+        self.assertEqual("scoped", record["action"])
+        self.assertEqual("nightly", record["whole_suite"])
+        self.assertEqual(bounded, record["bounded"])
+
+    def test_a_delta_does_not_hide_what_the_bound_left_out(self) -> None:
+        self.decision = dict(
+            self.scoped(), bounded={"limit": 40, "reached": 901, "deferred": 861}
+        )
+        with unittest.mock.patch.object(
+            runner, "_apply_delta", return_value=self.scoped()
+        ):
+            self.final_run()
+        record = self.scope_record()
+        self.assertEqual("nightly", record["whole_suite"])
+        self.assertEqual(861, record["bounded"]["deferred"])  # type: ignore[index]
+
+    def test_only_a_repository_under_the_ceiling_is_bounded(self) -> None:
+        self.set_policy("on")
+        self.run_v2()
+        self.assertNotIn("--max-files", self.tool_calls[-1])
+
     def test_the_bounded_catalog_runs_without_coverage(self) -> None:
         # A run stopped at the ceiling discards its coverage, and measuring
         # took most of the ceiling before the first test.

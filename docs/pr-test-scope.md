@@ -512,3 +512,48 @@ Founder direction, 2026-12-24. Evidence and limits:
 merge group whose pull request already passed the same tree from the same base,
 unscoped, reuses that run. What a merge group runs when it does not reuse is
 unchanged. Conditions: `docs/receipt-reuse.md` § Merge group.
+
+## Amendment 2026-12-27: the selection is bounded before it runs (AGENTS.md §100)
+
+Founder direction, 2026-12-27: "Enforce this before test execution begins. The existing
+timeout remains the last safety boundary, not the normal selection mechanism."
+
+**What was wrong.** Nothing limited the selection. Cursor-Governance #2404 selected 901 of
+901 files and #2399 410 of 900; pytest was then stopped at 120 s, wherever it had got to
+(runs 52042639830, 52054177564). The replay before activation counted which failures were
+*selected*, not which would have *run*.
+
+**What runs now.** For a repository under the ceiling, `--max-files 40`
+(`PR_TEST_FILE_LIMIT`):
+
+- A selection of at most 40 files is unchanged.
+- A wider one, or a change the selector cannot resolve, keeps only tests one step from the
+  change: a changed test, one that imports a changed module, names a changed file with its
+  directory, reads a changed data file, or sits beside a changed `conftest.py`. Changed
+  tests come first; then each changed file takes a turn.
+- If a wide selection has no such test, the nearest ones run. If an unresolved change has
+  none, the repository's own `test-fast` runs, unscoped, as before.
+- The record carries `bounded: {limit, reached, deferred}` and `whole_suite: nightly`, and
+  the step summary names the number left. For receipt reuse the run is narrowed, so it
+  never stands in for a merge group (§99).
+- An error while bounding runs `test-fast`, never the wide selection.
+
+Merge groups, pushes, the nightly, R2's delta and Core's own suite pass no limit.
+
+**What it costs.** Replay on 42 distinct Cursor-Governance pull-request heads whose tests failed
+between 2026-12-08 and 2026-12-27, with the change to Cursor-Governance's quick set that
+goes with this one:
+
+| Outcome | Heads |
+|---|---|
+| Every failing file runs | 16 |
+| Some failing file runs, so the pull request is still red | 15 |
+| No failing file runs; the nightly finds it | 11 |
+
+Of the 11, the unbounded selection could name the failing file in 6, missed it in 1 and was unresolved in 4.
+Naming it was not running it: 120 s covered part of such a selection. The heads were replayed at the
+pull request's own commit, not the merge commit, and 47 heads that `main` contains as
+they are were skipped.
+
+**Speed.** Each file is parsed once, for its text and its imports, and once for both
+selections. On #2399 the decision took 8 s instead of 19 on the same machine; it is the same decision.

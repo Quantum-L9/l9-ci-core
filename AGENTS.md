@@ -3723,3 +3723,20 @@ request and again in the queue on the identical tree.
 
 Details: `docs/receipt-reuse.md` § Merge group. Tests:
 `tests/tools/test_receipt_reuse.py` (`MergeGroupTests`, `DeferredTestPhaseTests`).
+
+## 100. A pull request's tests are bounded before they run (2026-12-27) — amends §95 — founder direction
+
+Founder, 2026-12-27: "An ordinary PR must never expand into full-repository validation or
+testing because classification, selection, dependency resolution or evidence retrieval
+becomes uncertain."
+
+- **Bound.** Under the pull-request ceiling the selector gets `--max-files`
+  (`PR_TEST_FILE_LIMIT` in `run-repository-verification/run.py`). A wider or unresolvable
+  selection keeps the tests one step from the change and leaves the rest to the nightly.
+- **The 120 s stop stays**, as the last resort only.
+- **Say what did not run.** The record's `bounded.deferred` and `whole_suite: nightly` are
+  the only claim about the other tests. Never report them as passed.
+
+Details and measured misses: `docs/pr-test-scope.md`, amendment 2026-12-27. Tests:
+`tests/tools/test_pr_test_scope.py` (`BoundTests`) and
+`tests/actions/test_repository_verification_test_scope.py`.

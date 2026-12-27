@@ -80,6 +80,12 @@ A workflow, Make, shell or tool configuration file that names such a path
 cannot be followed to a test, and a reader no test reaches is untested by this
 evidence: either keeps the record at ``full`` (:func:`docs_data_readers`).
 
+``--max-files N`` (Core's repositories under its pull-request ceiling) bounds the result
+before anything runs (:func:`bound`). A selection of more than N files, or a change that
+is ``full``, keeps at most N test files, one step from the change, and the decision says
+under ``bounded`` how many affected files it left to the nightly. ``full`` then remains
+only for a change with no such test.
+
 ``testpaths`` is deliberately not applied. pytest uses it only for an
 invocation that names no path, and the consumer's test target names its own
 paths, so narrowing on ``testpaths`` could drop tests the phase runs. A path
@@ -104,6 +110,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import functools
 import importlib.util
 import json
 import os
@@ -1418,18 +1425,39 @@ def _import_candidates(node: ast.AST, package: str) -> list[list[str]]:
     return groups
 
 
-def string_literals(tree: ast.AST) -> set[str]:
-    return {
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    }
+@functools.lru_cache(maxsize=None)
+def _parsed(source: bytes, package: str) -> tuple[set[str], list[list[str]]]:
+    """The string literals and the import candidates of one Python source.
+
+    Keyed by content: the strict and the relaxed selection of one run read the same
+    files, and parsing them is most of the run. Callers never change the result.
+    """
+
+    literals: set[str] = set()
+    groups: list[list[str]] = []
+    pending: list[Any] = [ast.parse(source)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                literals.add(node.value)
+            continue
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            groups.extend(_import_candidates(node, package))
+            continue
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if isinstance(value, list):
+                pending.extend(item for item in value if isinstance(item, ast.AST))
+            elif isinstance(value, ast.AST):
+                pending.append(value)
+    return literals, groups
 
 
 def names_file(literal: str, path: str) -> bool:
     """True when ``literal`` names ``path`` by its path or as a basename."""
 
-    name = PurePosixPath(path).name
+    name = path.rpartition("/")[2]
     text = literal.replace("\\", "/")
     if path in text:
         index = text.find(path)
@@ -1464,19 +1492,12 @@ class Graph:
     def _read(self, path: str) -> None:
         try:
             source = (self.workspace / path).read_bytes()
-            tree = ast.parse(source, filename=path)
+            literals, groups = _parsed(source, self.index.package.get(path, ""))
         except (OSError, SyntaxError, ValueError):
             self.unparsed.add(path)
             return
-        literals = string_literals(tree)
         self.literals[path] = literals
         self.imports[path] = set()
-        package = self.index.package.get(path, "")
-        groups = [
-            group
-            for node in ast.walk(tree)
-            for group in _import_candidates(node, package)
-        ]
         self._pending[path] = groups
 
     def link(self) -> None:
@@ -1543,6 +1564,17 @@ def _conftests_for(test: str, conftests: set[str]) -> list[str]:
         if candidate in conftests:
             found.append(candidate)
     return found
+
+
+class _Trace:
+    """What the last selection read, kept so that :func:`bound` need not read it again.
+
+    ``readers`` are the Python files that may read a changed data file.
+    """
+
+    def __init__(self) -> None:
+        self.graph: Graph | None = None
+        self.readers: set[str] = set()
 
 
 class _Relaxed:
@@ -1650,6 +1682,7 @@ def _follow_readers(
     tests: Sequence[str],
     conftests: set[str],
     relaxed: _Relaxed,
+    trace: _Trace,
 ) -> set[str]:
     """The tests that reach a reader of one of ``paths`` (relaxed mode).
 
@@ -1672,6 +1705,7 @@ def _follow_readers(
             # evidence, not proven irrelevant (P0 C.1 G3).
             raise ScopeError(f"no test reaches {found[0]}, which may read {path}")
         relaxed.readers[path] = found[:5]
+        trace.readers |= set(found)
         selected |= hits
     relaxed.paths.extend(paths)
     return selected
@@ -1684,6 +1718,7 @@ def _select(
     tree_diff: bool,
     relaxed: _Relaxed | None,
     follow_workflows: bool = False,
+    trace: _Trace | None = None,
 ) -> dict[str, object]:
     """One selection. ``relaxed`` is ``None`` for the decision that runs.
 
@@ -1694,6 +1729,7 @@ def _select(
     readers. Everything else is exactly the strict selection.
     """
 
+    trace = trace or _Trace()
     changed = changed_paths(workspace, base, head, tree_diff=tree_diff)
     if not changed:
         raise ScopeError("the change lists no path")
@@ -1745,6 +1781,7 @@ def _select(
     changed_python = {path for path in changed if path.endswith(".py")}
     graph.add_virtual(path for path in changed_python if path not in graph.imports)
     graph.link()
+    trace.graph = graph
     unreadable_tests = sorted(
         path for path in graph.unparsed if path in test_set or path in changed
     )
@@ -1821,6 +1858,7 @@ def _select(
         for found in _data_readers(data, tracked, graph.literals).values()
         for reader in found
     }
+    trace.readers |= readers
     selected |= _reached_tests(graph, readers, tests, conftests)
     selected |= loading(readers)
     # A script that imports a changed module is run by the tests that load it by
@@ -1841,7 +1879,7 @@ def _select(
         for paths in (added, unnamed):
             if paths:
                 selected |= _follow_readers(
-                    workspace, paths, tracked, graph, tests, conftests, relaxed
+                    workspace, paths, tracked, graph, tests, conftests, relaxed, trace
                 )
 
     # P0 C.1 G3: a changed Python file that no test imports or names is untested by
@@ -1892,6 +1930,7 @@ def _shadow(
     head: str,
     tree_diff: bool,
     follow_workflows: bool = False,
+    trace: _Trace | None = None,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
     """The record of what the relaxed selection would have decided, and that
     decision itself when it is narrower than the whole suite."""
@@ -1900,7 +1939,9 @@ def _shadow(
     record: dict[str, object] = {"would": MODE_FULL}
     decision: dict[str, object] | None = None
     try:
-        decision = _select(workspace, base, head, tree_diff, relaxed, follow_workflows)
+        decision = _select(
+            workspace, base, head, tree_diff, relaxed, follow_workflows, trace
+        )
     except ScopeError as error:
         record["reason"] = str(error)
     else:
@@ -1925,6 +1966,7 @@ def decide(
     tree_diff: bool = False,
     relaxed: bool = False,
     follow_workflows: bool = False,
+    trace: _Trace | None = None,
 ) -> dict[str, object]:
     """The scope decision; raises ``ScopeError`` for anything unknowable.
 
@@ -1937,12 +1979,12 @@ def decide(
     """
 
     try:
-        return _select(workspace, base, head, tree_diff, None, follow_workflows)
+        return _select(workspace, base, head, tree_diff, None, follow_workflows, trace)
     except ScopeError as error:
         if not error.cause:
             raise
         error.shadow, decision = _shadow(
-            workspace, base, head, tree_diff, follow_workflows
+            workspace, base, head, tree_diff, follow_workflows, trace
         )
         if relaxed and decision is not None:
             decision["shadow"] = error.shadow
@@ -1950,6 +1992,176 @@ def decide(
             decision["reason"] = f"relaxed ({error}): {decision['reason']}"
             return decision
         raise
+
+
+def _links(
+    changed: Sequence[str], graph: Graph, tests: Sequence[str]
+) -> tuple[dict[str, set[str]], set[str]]:
+    """The tests one step from each changed file, and those that only share its name.
+
+    One step: the test is the file, imports it, names it with its directory, or sits
+    beside it when it is a ``conftest.py``. A bare name is weaker: many files are called
+    ``README.md``.
+    """
+
+    test_set = set(tests)
+    links: dict[str, set[str]] = {path: {path} & test_set for path in changed}
+    for test in tests:
+        for path in links.keys() & graph.imports.get(test, set()):
+            links[path].add(test)
+    weak: set[str] = set()
+    for path in changed:
+        folder = PurePosixPath(path).parent
+        for test in tests:
+            if folder == PurePosixPath(test).parent and path.endswith("conftest.py"):
+                links[path].add(test)
+            literals = graph.literals.get(test, set())
+            named = [literal for literal in literals if names_file(literal, path)]
+            # ``ROOT / "cto-mode" / "MODE.yaml"`` names the directory in its own literal.
+            if named and (
+                folder.name in literals or any(folder.name in text for text in named)
+            ):
+                links[path].add(test)
+            elif named:
+                weak.add(test)
+    return links, weak
+
+
+def _distances(
+    changed: Sequence[str], graph: Graph, readers: Iterable[str]
+) -> dict[str, int]:
+    """Import steps from the change to every Python file that reaches it.
+
+    A file that reads a changed data file is one step from it.
+    """
+
+    importers: dict[str, set[str]] = {}
+    for path, edges in graph.imports.items():
+        for target in edges:
+            importers.setdefault(target, set()).add(path)
+    steps = {path: 0 for path in changed if path.endswith(".py")}
+    frontier, distance = set(steps), 0
+    waiting = set(readers)
+    while frontier or waiting:
+        distance += 1
+        following = {user for path in frontier for user in importers.get(path, ())}
+        following |= waiting
+        waiting = set()
+        frontier = following - steps.keys()
+        steps.update(dict.fromkeys(frontier, distance))
+    return steps
+
+
+def _kinship(test: str, path: str) -> tuple[bool, int]:
+    """Whether ``test`` is named after ``path``, and how many directories they share."""
+
+    stem = PurePosixPath(test).stem.removeprefix("test_").removesuffix("_test")
+    name = re.sub(r"[^a-z0-9]+", "_", PurePosixPath(path).stem.lower())
+    shared = set(PurePosixPath(test).parts[:-1]) & set(PurePosixPath(path).parts[:-1])
+    return bool(name) and (stem == name or stem.startswith(f"{name}_")), len(shared)
+
+
+def _pick(
+    pool: Sequence[str],
+    limit: int,
+    changed: Sequence[str],
+    links: dict[str, set[str]],
+    weak: set[str],
+    steps: dict[str, int],
+) -> list[str]:
+    """At most ``limit`` of ``pool``, nearest first: changed tests, then each changed
+    file's own tests in turn, so one widely named file cannot take every place, then the
+    rest by distance."""
+
+    far = max(steps.values(), default=0) + 1
+
+    def closeness(path: str, test: str) -> tuple[int, int, str]:
+        named, shared = _kinship(test, path)
+        return -int(named), -shared, test
+
+    allowed = set(pool)
+    order = [path for path in changed if path in allowed]
+    queues = [
+        sorted(links[path] & allowed, key=functools.partial(closeness, path))
+        for path in changed
+    ]
+    for turn in range(max(map(len, queues), default=0)):
+        order.extend(queue[turn] for queue in queues if turn < len(queue))
+    order.extend(
+        sorted(
+            pool,
+            key=lambda test: (
+                steps.get(test, far),
+                test not in weak,
+                min(closeness(path, test) for path in changed),
+            ),
+        )
+    )
+    return sorted(list(dict.fromkeys(order))[:limit])
+
+
+def bound(
+    workspace: Path,
+    base: str,
+    head: str,
+    decision: dict[str, object],
+    limit: int,
+    trace: _Trace,
+    *,
+    tree_diff: bool = False,
+) -> dict[str, object] | None:
+    """The at most ``limit`` test files nearest the change; the rest is the nightly's.
+
+    ``decision`` is ``scoped`` with more files than that, or ``full``: no selection could
+    be made. Either way only the tests one step from the change run: they are it, import
+    it, name it (:func:`_links`) or read it. When there is none, a ``scoped`` decision
+    keeps its nearest files and a ``full`` one gives ``None``. ``bounded`` on the result
+    says what was left out: such a run proves the files it ran and nothing about the rest.
+    """
+
+    changed = changed_paths(workspace, base, head, tree_diff=tree_diff)
+    tracked = tracked_files(workspace)
+    tests, excluded, discovery = _candidates(workspace, tracked, head)
+    graph = trace.graph
+    if graph is None:
+        graph = Graph(
+            workspace,
+            [p for p in tracked if p.endswith(".py") and (workspace / p).is_file()],
+        )
+        graph.link()
+    links, weak = _links(changed, graph, tests)
+    steps = _distances(changed, graph, trace.readers)
+    reached = decision["selected"]
+    assert isinstance(reached, list)
+    direct = set().union(*links.values()) | {
+        test for test in tests if steps.get(test, len(tests)) <= 1
+    }
+    pool = sorted(direct) or reached
+    if not pool:
+        return None
+    selected = _pick(pool, limit, changed, links, weak, steps)
+    scoped = decision["mode"] == MODE_SCOPED
+    deferred = len(set(reached) - set(selected)) if scoped else None
+    left = (
+        "every other test" if deferred is None else f"{deferred} affected test file(s)"
+    )
+    return {
+        **decision,
+        "mode": MODE_SCOPED,
+        "total": len(tests),
+        "changed": len(changed),
+        "excluded": excluded,
+        "discovery": discovery.as_dict(),
+        "selected": selected,
+        "ignored": sorted(set(tests) - set(selected)),
+        "reason": f"{decision['reason']}; the {len(selected)} test file(s) nearest the "
+        f"change run, {left} left to the nightly",
+        "bounded": {
+            "limit": limit,
+            "reached": len(reached) if scoped else None,
+            "deferred": deferred,
+        },
+    }
 
 
 def write_argsfile(
@@ -1985,27 +2197,58 @@ def run(
     tree_diff: bool = False,
     relaxed: bool = False,
     follow_workflows: bool = False,
+    max_files: int | None = None,
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``.
 
     ``relaxed`` applies the relaxed selection (:func:`decide`). It is never
     combined with ``tree_diff``: RECEIPT-REUSE R2's delta stays strict.
+    ``max_files`` bounds the result before anything runs (:func:`bound`).
     """
+
+    # The default call is unchanged; R2 and an activated relaxed selection each pass
+    # their own flag, never both. ``follow_workflows`` is Core's own.
+    options: dict[str, Any] = {}
+    if follow_workflows:
+        options = {"relaxed": relaxed, "follow_workflows": True}
+    elif tree_diff:
+        options = {"tree_diff": True}
+    elif relaxed:
+        options = {"relaxed": True}
+    trace = _Trace()
+    if max_files is not None:
+        options["trace"] = trace
+    decision = _run(workspace, base, head, output_dir, options)
+    selected = decision["selected"]
+    assert isinstance(selected, list)
+    if (
+        max_files is None
+        or decision["mode"] == MODE_NONE
+        or (decision["mode"] == MODE_SCOPED and len(selected) <= max_files)
+    ):
+        return decision
+    root = workspace.resolve()
+    try:
+        bounded = bound(
+            root, base, head, decision, max_files, trace, tree_diff=tree_diff
+        )
+        if bounded is not None:
+            bounded["argsfile"] = str(write_argsfile(root, bounded, output_dir))
+            return bounded
+    except Exception as error:  # noqa: BLE001 - never an unbounded run instead
+        decision["reason"] = f"{decision['reason']}; no bound: {error}"
+    # Never the oversized selection: the caller runs its own bounded phase.
+    return {**decision, "mode": MODE_FULL, "selected": [], "argsfile": ""}
+
+
+def _run(
+    workspace: Path, base: str, head: str, output_dir: Path, options: dict[str, Any]
+) -> dict[str, object]:
+    """The unbounded decision."""
 
     shadow: dict[str, object] | None = None
     try:
-        # The default call is unchanged; R2 and an activated relaxed selection
-        # each pass their own flag, never both. ``follow_workflows`` is Core's own.
-        if follow_workflows:
-            decision = decide(
-                workspace.resolve(), base, head, relaxed=relaxed, follow_workflows=True
-            )
-        elif tree_diff:
-            decision = decide(workspace.resolve(), base, head, tree_diff=True)
-        elif relaxed:
-            decision = decide(workspace.resolve(), base, head, relaxed=True)
-        else:
-            decision = decide(workspace.resolve(), base, head)
+        decision = decide(workspace.resolve(), base, head, **options)
         if decision["mode"] == MODE_SCOPED:
             decision["argsfile"] = str(
                 write_argsfile(workspace.resolve(), decision, output_dir)
@@ -2056,7 +2299,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="select the tests that may read a changed workflow, not every test",
     )
+    parser.add_argument(
+        "--max-files",
+        type=int,
+        default=None,
+        help="run at most this many test files, the nearest the change",
+    )
     args = parser.parse_args(argv)
+    if args.max_files is not None and args.max_files < 1:
+        parser.error("--max-files must be at least 1")
     if args.follow_workflows and args.tree_diff:
         parser.error("--follow-workflows does not combine with --tree-diff")
     output_dir = Path(
@@ -2070,6 +2321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tree_diff=args.tree_diff,
         relaxed=args.relaxed,
         follow_workflows=args.follow_workflows,
+        max_files=args.max_files,
     )
     json.dump(decision, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")

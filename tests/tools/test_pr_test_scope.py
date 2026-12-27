@@ -1476,5 +1476,168 @@ class TreeDiffTests(ConsumerCase):
         self.assertNotIn("tests/test_helper.py", decision["selected"])
 
 
+class BoundTests(ConsumerCase):
+    """``max_files``: a wide or unresolvable selection is cut before anything runs."""
+
+    @classmethod
+    def extend(cls, repo: ScopeRepository) -> None:
+        # pkg/core.py reaches every one of these; only test_core.py is one step away.
+        repo.write(
+            {
+                **{
+                    f"tests/test_far_{number}.py": "from pkg.helper import double\n\n"
+                    f"def test_far():\n    assert double() == {number} or True\n"
+                    for number in range(6)
+                },
+                "tests/test_core.py": "from pkg.core import value\n\n"
+                "def test_value():\n    assert value()\n",
+            }
+        )
+        repo.base = repo.commit("more tests")
+
+    def bounded(
+        self, files: dict[str, str | None], limit: int = 3, **options: bool
+    ) -> dict[str, object]:
+        self.repo.write(files)
+        head = self.repo.commit("change")
+        return scope.run(
+            self.root,
+            self.repo.base,
+            head,
+            self.root.parent / "out",
+            max_files=limit,
+            **options,
+        )
+
+    CORE = {"pkg/core.py": "def value():\n    return 1\n\n"}
+
+    def test_a_wide_change_keeps_what_is_one_step_away(self) -> None:
+        decision = self.bounded(self.CORE)
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(["tests/test_core.py"], decision["selected"])
+        self.assertEqual({"limit": 3, "reached": 9, "deferred": 8}, decision["bounded"])
+        self.assertIn("8 affected test file(s) left to the nightly", decision["reason"])
+
+    def test_the_argsfile_holds_the_bounded_selection_only(self) -> None:
+        decision = self.bounded(self.CORE)
+        lines = Path(str(decision["argsfile"])).read_text(encoding="utf-8").splitlines()
+        self.assertIn((self.root / "tests/test_core.py").as_posix(), lines)
+        self.assertIn("--deselect=tests/test_far_0.py", lines)
+        self.assertNotIn((self.root / "tests/test_far_0.py").as_posix(), lines)
+
+    def test_a_selection_within_the_bound_is_untouched(self) -> None:
+        self.repo.write(self.CORE)
+        head = self.repo.commit("change")
+        out = self.root.parent / "out"
+        plain = scope.run(self.root, self.repo.base, head, out)
+        bounded = scope.run(self.root, self.repo.base, head, out, max_files=9)
+        self.assertEqual(plain, bounded)
+        self.assertNotIn("bounded", bounded)
+
+    def test_with_no_direct_test_the_nearest_run(self) -> None:
+        # Nothing imports leaf's caller directly here: every test is two steps away.
+        self.repo.write({"tests/test_core.py": None, "tests/test_leaf.py": None})
+        self.repo.base = self.repo.commit("no direct test")
+        decision = self.bounded(self.CORE)
+        self.assertEqual("scoped", decision["mode"])
+        self.assertEqual(3, len(decision["selected"]))  # type: ignore[arg-type]
+        self.assertEqual({"limit": 3, "reached": 7, "deferred": 4}, decision["bounded"])
+
+    def test_every_changed_test_comes_before_any_other(self) -> None:
+        changed = {
+            f"tests/test_far_{number}.py": "def test_far():\n    assert True\n"
+            for number in range(3)
+        }
+        decision = self.bounded({**self.CORE, **changed})
+        self.assertEqual(sorted(changed), decision["selected"])
+
+    def test_a_widely_named_file_does_not_take_every_place(self) -> None:
+        named = {
+            f"tests/test_named_{number}.py": "NAME = 'config/shared.yaml'\n\n"
+            "def test_named():\n    assert NAME\n"
+            for number in range(6)
+        }
+        self.repo.write({**named, "config/shared.yaml": "a: 1\n"})
+        self.repo.base = self.repo.commit("shared")
+        decision = self.bounded(
+            {
+                "config/shared.yaml": "a: 2\n",
+                "pkg/other.py": "def other():\n    return 4\n",
+            }
+        )
+        self.assertIn("tests/test_other.py", decision["selected"])  # type: ignore[arg-type]
+        self.assertEqual(3, len(decision["selected"]))  # type: ignore[arg-type]
+
+    def test_a_path_named_in_pieces_is_a_direct_link(self) -> None:
+        # Cursor-Governance runs 48200291400 and 48221354770: test_cto_relay_due.py read
+        # ROOT / "governance" / "cto-mode" / "MODE.yaml" and was ranked as a bare name.
+        pieces = "PATH = ROOT / 'modes' / 'cto' / 'MODE.yaml'\n"
+        bare = "NAME = 'MODE.yaml'\n"
+        tail = "\ndef test_it():\n    assert True\n"
+        self.repo.write(
+            {
+                "modes/cto/MODE.yaml": "a: 1\n",
+                "modes/pec/MODE.yaml": "a: 1\n",
+                "tests/test_pieces.py": "from pathlib import Path\n\n"
+                f"ROOT = Path()\n{pieces}{tail}",
+                **{f"tests/test_bare_{n}.py": bare + tail for n in range(4)},
+            }
+        )
+        self.repo.base = self.repo.commit("modes")
+        decision = self.bounded({"modes/cto/MODE.yaml": "a: 2\n"})
+        self.assertEqual(["tests/test_pieces.py"], decision["selected"])
+
+    def test_an_unresolvable_change_runs_its_direct_tests(self) -> None:
+        # A Makefile edit alone is the whole suite; beside it, the module's own test.
+        makefile = BASE_FILES["Makefile"] + "\nother:\n\ttrue\n"
+        decision = self.bounded({**self.CORE, "Makefile": makefile})
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(["tests/test_core.py"], decision["selected"])
+        self.assertEqual(
+            {"limit": 3, "reached": None, "deferred": None}, decision["bounded"]
+        )
+        self.assertIn("can change every test", str(decision["reason"]))
+        self.assertIn("every other test left to the nightly", str(decision["reason"]))
+
+    def test_an_added_test_file_runs(self) -> None:
+        decision = self.bounded(
+            {"tests/test_new.py": "def test_new():\n    assert True\n"}
+        )
+        self.assertEqual(["tests/test_new.py"], decision["selected"])
+
+    def test_an_unresolvable_change_with_no_direct_test_stays_full(self) -> None:
+        decision = self.bounded({"config/unread.yaml": "b: 3\n"})
+        self.assertEqual("full", decision["mode"])
+        self.assertEqual([], decision["selected"])
+
+    def test_a_bound_that_fails_never_returns_the_wide_selection(self) -> None:
+        with unittest.mock.patch.object(scope, "bound", side_effect=ValueError("no")):
+            decision = self.bounded(self.CORE)
+        self.assertEqual("full", decision["mode"])
+        self.assertEqual("", decision["argsfile"])
+        self.assertIn("no bound: no", str(decision["reason"]))
+
+    def test_none_stays_none(self) -> None:
+        decision = self.bounded({"docs/guide.md": "# Guide 2\n"})
+        self.assertEqual("none", decision["mode"], decision["reason"])
+
+    def test_each_file_is_parsed_once_for_both_selections(self) -> None:
+        # The strict selection reads every file before it gives this change up.
+        scope._parsed.cache_clear()
+        self.bounded({"config/unread.yaml": "b: 3\n"}, relaxed=True)
+        parsed = scope._parsed.cache_info()
+        self.assertGreater(parsed.hits, 0)
+        self.assertLessEqual(
+            parsed.misses, len(git(self.root, "ls-files", "*.py").splitlines())
+        )
+
+    def test_the_cli_refuses_a_bound_below_one(self) -> None:
+        with (
+            unittest.mock.patch.object(sys, "stderr", io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            scope.main(["--max-files", "0"])
+
+
 if __name__ == "__main__":
     unittest.main()
