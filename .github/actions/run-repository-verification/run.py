@@ -17,7 +17,8 @@ reads two contract generations from ``.l9/repo-workflow.json``:
     against the Core-owned facade, and checks the ``Repo.mk`` ABI before any
     phase runs. Execution then runs ``make setup -> validate -> check -> test``
     sequentially from the supplied workspace, argv-only, and stops at the first
-    failing phase. A declared ``pr_test_budget_seconds`` bounds the required
+    failing phase; a judged event leaves ``validate`` to the nightly
+    (docs/test-phase-nightly.md). A declared ``pr_test_budget_seconds`` bounds the required
     test phase (``test``; ``test-fast`` on a judged event under make-v2): it
     runs with the budget as its timeout, fails naming the phase, the budget
     and the measured seconds when it overruns, and its measured duration is
@@ -1025,22 +1026,21 @@ def v2_run_phases(
 ) -> tuple[str, ...]:
     """The facade phases one verification run executes, in order.
 
-    make-v1 runs its four phases on every event. make-v2 runs
-    ``setup validate check test-fast`` on a judged event and
-    ``setup validate check test`` on any other: a pull request never runs the
-    whole suite, and the whole suite is never silently dropped elsewhere.
+    Every event but a judged one runs ``setup validate check test``. A judged
+    event (FAST_TEST_EVENTS) runs ``setup check`` and the test phase:
+    ``test-fast`` under make-v2, ``test`` under make-v1. It never runs
+    ``validate`` (operator decision 2026-12-26, docs/test-phase-nightly.md):
+    the nightly full suite does, on a ``schedule`` event.
 
-    ``nightly`` (TEST-NIGHTLY, :func:`test_phase_nightly`): a judged event runs
-    ``setup validate check`` alone under either facade. The test phase is not
-    dropped: the nightly full suite runs it, on a ``schedule`` event.
+    ``nightly`` (TEST-NIGHTLY, :func:`test_phase_nightly`): a judged event
+    leaves its test phase to the nightly as well, under either facade.
     """
 
-    if nightly and event_name in FAST_TEST_EVENTS:
-        return ("setup", "validate", "check")
-    if facade != "make-v2":
+    if event_name not in FAST_TEST_EVENTS:
         return V2_REQUIRED_PHASES
-    final = FAST_TEST_PHASE if event_name in FAST_TEST_EVENTS else "test"
-    return ("setup", "validate", "check", final)
+    if nightly:
+        return ("setup", "check")
+    return ("setup", "check", FAST_TEST_PHASE if facade == "make-v2" else "test")
 
 
 def budgeted_phase(facade: str, event_name: str, repository: str = "") -> str | None:
@@ -1083,6 +1083,9 @@ TEST_SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
 FULL_SUITE_EVENTS = frozenset({"merge_group"})
 TEST_SCOPE_TIMEOUT_SECONDS = 180
 TEST_SCOPE_ENV = "PYTEST_ADDOPTS"
+#: A catalog under Core's ceiling runs without coverage, as a scoped run does:
+#: measuring slows its start-up, and a stopped run's coverage is discarded.
+NO_COVERAGE_OPTION = "--no-cov"
 #: Core's test-scope signal (docs/core-test-scope.md). Set to
 #: ``CORE_TEST_SCOPE_FULL`` in the environment of the one run Core makes the
 #: facade's whole suite by its own decision (the CCVC L3 fail-safe: the scope
@@ -2339,6 +2342,8 @@ def plan_test_scope(
 
     ``action`` is ``full`` (run the phase as before), ``scoped`` (run it with
     ``addopts`` as PYTEST_ADDOPTS) or ``none`` (skip it: no affected test).
+    A ``full`` with ``addopts`` is the bounded catalog under Core's ceiling,
+    run with coverage off (docs/pr-test-scope.md).
     Only a ``pull_request`` in a repository Core has ``on`` can return
     anything but ``full``; ``shadow`` reports what ``on`` would do. A merge
     group is always ``full`` and never runs the scope tool (CI-TEST-SCOPE); its
@@ -2395,6 +2400,7 @@ def plan_test_scope(
         return "full", ""
     decision = _apply_delta(workspace, environ, mode, decision, record, delta_base)
     action = str(decision["mode"])
+    catalog_no_cov = False
     reason = str(decision.get("reason", ""))
     selected = decision.get("selected") or []
     total = decision.get("total") or 0
@@ -2414,7 +2420,11 @@ def plan_test_scope(
     elif action == "none":
         effect = f"skip the test phase (scope: no affected tests; {reason})"
     elif _defer_unclear(event, repository, record):
-        effect = f"run the bounded catalog; the whole suite is nightly ({reason})"
+        catalog_no_cov = action == "full" and decision.get("no_cov") is True
+        coverage = "; coverage off" if catalog_no_cov else ""
+        effect = (
+            f"run the bounded catalog; the whole suite is nightly ({reason}){coverage}"
+        )
     else:
         effect = f"run the full test phase ({reason})"
     if mode == "shadow":
@@ -2431,6 +2441,9 @@ def plan_test_scope(
         existing = environ.get(TEST_SCOPE_ENV, "").strip()
         option = f"@{decision['argsfile']}"
         return "scoped", f"{existing} {option}".strip()
+    if catalog_no_cov:
+        existing = environ.get(TEST_SCOPE_ENV, "").strip()
+        return action, f"{existing} {NO_COVERAGE_OPTION}".strip()
     return action, ""
 
 
@@ -2547,8 +2560,9 @@ def run_test_phase(
                 "+ " + " ".join(full) + " (scope fail-safe: the whole suite)",
                 flush=True,
             )
-        _run_full_phase(phase, full, argv, workspace, full_budget, **stop)
-        return False
+        if not addopts:
+            _run_full_phase(phase, full, argv, workspace, full_budget, **stop)
+            return False
     try:
         with _phase_environment(TEST_SCOPE_ENV, addopts):
             run_phase(phase, argv, workspace, budget=budget, **stop)
@@ -2650,6 +2664,12 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     phases = v2_run_phases(
         facade, event_name, nightly=defers_test_phase(repository, event_name)
     )
+    if "validate" not in phases:
+        print(
+            f"make validate does not run on {event_name}: the nightly full suite "
+            "runs it (docs/test-phase-nightly.md)",
+            flush=True,
+        )
     if phases[-1] not in TEST_PHASES:
         # TEST-NIGHTLY: the record names where the test phase went, so the
         # receipt says it was moved, never that it is missing.

@@ -21,6 +21,14 @@ no workflow since 2026-12-21, so Core's check does not run on their pull request
 operator changes that ruleset (AGENTS.md §87). The runner also reads this policy at Core's own
 action pin, so it takes effect there after the binding engine's next `core-self` advance.
 
+> **2026-12-26 correction.** The paragraph above was true when written. Since
+> 2026-12-25 05:05 UTC a second organization ruleset, 30479387, requires Core's
+> workflow and check on the default branch of l9-ci-sdk,
+> l9-semantic-compiler-engine and Cursor-Governance, so the policy operates in
+> Cursor-Governance and the compiler. No pull request into l9-ci-sdk `main` has
+> run since. Runs and what they show:
+> `docs/campaigns/ci-operational-consumption-01/LEDGER.md`.
+
 ## Would it have caught real failures?
 
 Replay of the selector on past revisions whose tests failed, each at the merge commit CI

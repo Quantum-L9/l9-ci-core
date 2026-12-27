@@ -1227,7 +1227,8 @@ def _tests_passed(
 
     final = phases[-1] if phases else None
     measured = measured_phase(phases, declared) if declared else final
-    if declared and measured is None:
+    # `.github` declares `validate`, which a judged event leaves to the nightly too.
+    if declared and measured is None and not deferred:
         return "unknown", f"the declared test phase {declared!r} is not a planned phase"
     counts = (measured or {}).get("counts") or {}
     failures = (counts.get("failed") or 0) + (counts.get("errored") or 0)

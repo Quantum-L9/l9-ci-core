@@ -194,6 +194,13 @@ jobs:
         run: |
           set -euo pipefail
           make setup
+      # No pull request runs it (docs/test-phase-nightly.md), and
+      # nightly-full-suite.yml leaves Core to this workflow.
+      - name: make validate
+        if: steps.receipt.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          make validate
       - name: make test-deep
         if: steps.receipt.outputs.run == 'true'
         run: |

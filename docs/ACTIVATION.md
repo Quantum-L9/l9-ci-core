@@ -9,6 +9,15 @@ the check named in `.l9/org-runtime-contract.yaml`
 exists; a merge to Core `main` is production for its next evaluation
 (`.l9/release-plane.yaml`).
 
+> **Not the live state since 2026-12-21.** That ruleset (21895545) has required
+> no workflow and no check since the operator removed them. The Founder decided
+> on 2026-12-22 to require Core's check again; the operator has not applied the
+> record yet. Since 2026-12-25 a second ruleset (30479387) requires it on
+> l9-ci-sdk, l9-semantic-compiler-engine and Cursor-Governance only. A new
+> repository is therefore not governed on creation today. Record and operator
+> steps: `AGENTS.md` §87 and §97,
+> `docs/campaigns/ci-selective-reuse-01/lanes/P2-LK-REQUIRE-CORE-CHECK.md`.
+
 What the organization workflow does to a repository, in order:
 
 | Step | Owner | What it checks | Blocks? |

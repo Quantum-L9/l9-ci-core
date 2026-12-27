@@ -2027,7 +2027,8 @@ def run(
         "ignored": [],
         "total": 0,
         "changed": 0,
-        "no_cov": False,
+        # Core turns coverage off for a catalog it will stop at its ceiling.
+        "no_cov": uses_pytest_cov(workspace.resolve()),
         "excluded": [],
         "discovery": None,
         "argsfile": "",
