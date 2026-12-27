@@ -557,3 +557,18 @@ they are were skipped.
 
 **Speed.** Each file is parsed once, for its text and its imports, and once for both
 selections. On #2399 the decision took 8 s instead of 19 on the same machine; it is the same decision.
+
+### Addendum 2026-12-27: tests the bound could not see
+
+The first hosted run under the bound (Cursor-Governance#2410, run 52071958716) selected 2
+of 902 files for a one-line change, then collected 144 files and 2,019 tests and hit the
+120 s stop. Those files are under paths Cursor-Governance's root `conftest.py` names in
+`collect_ignore` and its `Repo.mk` also lists for `test-fast`. pytest collects a path its
+command names whatever `collect_ignore` says, so they ran on every scoped pull request,
+and the selector counted them as excluded.
+
+A test only `collect_ignore` excludes is now a candidate when a Make file lists the path
+it is under, in a line that is nothing but test paths. An entry below the listed path
+still hides its tests, and a path no Make file lists stays excluded, as before. On the
+same change pytest now collects 2 files and 30 tests, and every file Cursor-Governance's
+`test-fast` command collects is a candidate.
