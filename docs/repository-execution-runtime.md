@@ -555,8 +555,8 @@ elsewhere. The passing statuses are exactly `BOUNDED_FAST`, `NOT_APPLICABLE`
 and `BUDGETED_FULL`.
 
 **Enforcement.** `run-repository-verification` runs the budgeted phase (`test`
-under make-v1 on every event; `test-fast` under make-v2 on a judged event;
-make-v2's whole-suite `test` is never budget-bound) with the budget as its
+under make-v1 and `test-fast` under make-v2, on a judged event; since 2026-12-27 the
+whole suite a nightly or a dispatch runs is never budget-bound under either facade) with the budget as its
 timeout, in its own process group. Past the budget the whole group is stopped
 and the run fails as a `command` failure with exit 124 naming the phase, the
 budget and the measured seconds (L9-SIGNAL-001); the same sentence is the last
