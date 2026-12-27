@@ -78,6 +78,7 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_blocking_check_classification.py \
 	tests/workflows/test_central_semgrep_required_instances.py \
 	tests/workflows/test_core_checkout_repository.py \
+	tests/workflows/test_downloads_retry.py \
 	tests/workflows/test_gitleaks_core_rules.py \
 	tests/workflows/test_instance_runner_scan_root_paths.py \
 	tests/workflows/test_merge_queue_triggers.py \

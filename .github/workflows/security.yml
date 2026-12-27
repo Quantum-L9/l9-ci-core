@@ -160,7 +160,7 @@ jobs:
           config="${RUNNER_TEMP:-/tmp}/l9-gitleaks.toml"
           core_rules="${RUNNER_TEMP:-/tmp}/l9-gitleaks-core-rules.toml"
           defaults="${RUNNER_TEMP:-/tmp}/l9-gitleaks-defaults.toml"
-          curl --proto '=https' --tlsv1.2 -sSfL -o "${defaults}" \
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "${defaults}" \
             "https://raw.githubusercontent.com/gitleaks/gitleaks/v${GITLEAKS_VERSION}/config/gitleaks.toml"
           actual_defaults="$(sha256sum "${defaults}" | awk '{print $1}')"
           if [ "${actual_defaults}" != "${GITLEAKS_DEFAULTS_SHA256}" ]; then
@@ -323,7 +323,7 @@ jobs:
             range_args=(--log-opts="${GITLEAKS_LOG_OPTS}")
           fi
           # HTTPS only, on every redirect too (the release redirects to a CDN).
-          curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/gitleaks.tar.gz \
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o /tmp/gitleaks.tar.gz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           actual_sha="$(sha256sum /tmp/gitleaks.tar.gz | awk '{print $1}')"
           if [ "${actual_sha}" != "${GITLEAKS_SHA256}" ]; then
