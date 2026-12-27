@@ -112,6 +112,7 @@ import argparse
 import ast
 import fnmatch
 import functools
+import glob
 import importlib.util
 import json
 import os
@@ -2222,6 +2223,33 @@ def bound(
     }
 
 
+def _ignored_roots(
+    selected: Iterable[str], ignored: Iterable[str]
+) -> tuple[list[str], list[str]]:
+    """``ignored`` as the outermost folders holding no selected file, and the files beside
+    one.
+
+    pytest resolves every ignore option again for every path it visits, in every worker,
+    so one option a file cost more than the tests (Cursor-Governance#2410, run
+    52144291998). The option names what is under a folder, not the folder: pytest never
+    ignores a folder its command names.
+    """
+
+    kept = {
+        parent.as_posix() for path in selected for parent in PurePosixPath(path).parents
+    } | {"."}
+    folders: set[str] = set()
+    files: list[str] = []
+    for path in ignored:
+        parents = [p.as_posix() for p in reversed(PurePosixPath(path).parents)]
+        outermost = next((p for p in parents if p not in kept), None)
+        if outermost is None:
+            files.append(path)
+        else:
+            folders.add(outermost)
+    return sorted(folders), sorted(files)
+
+
 def write_argsfile(
     workspace: Path, decision: dict[str, object], output_dir: Path
 ) -> Path:
@@ -2235,9 +2263,11 @@ def write_argsfile(
     # the consumer's own test paths is added (CCVC F-001 / L3).
     for path in selected:
         lines.append((workspace / path).as_posix())
-    for path in ignored:
-        lines.append(f"--ignore={(workspace / path).as_posix()}")
-        lines.append(f"--deselect={path}")
+    folders, files = _ignored_roots(selected, ignored)
+    root = glob.escape(workspace.as_posix())
+    lines.extend(f"--ignore-glob={root}/{glob.escape(folder)}/*" for folder in folders)
+    lines.extend(f"--ignore={(workspace / path).as_posix()}" for path in files)
+    lines.extend(f"--deselect={path}" for path in ignored)
     if decision.get("no_cov"):
         lines.append("--no-cov")
     output_dir.mkdir(parents=True, exist_ok=True)
