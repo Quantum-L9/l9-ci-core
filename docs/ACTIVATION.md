@@ -149,7 +149,8 @@ Do not hand-author `biome.json`; see `presets/typescript/README.md`.
 
 `.l9/ci.json` (`l9.ci-consumer/v1`) may carry only `owner`, `repo_class`
 (`auto`, `python`, `typescript`), centrally issued `waiver_refs`, and
-`product_kind` (`node` or `dependency`, the Quantum-L9/.github ProductKinds).
+`product_kind` (`node`, `dependency`, `website` or `service`, the
+Quantum-L9/.github ProductKinds).
 A Constellation node behind Constellation.Gate declares `"product_kind":
 "node"`; only declared nodes are held to the Gate routing rules
 (`AGENTS.md` §21). It cannot

@@ -92,7 +92,9 @@ class ConstellationScopeTests(unittest.TestCase):
         self.assertEqual(8, len(expected))
         self.assertEqual(expected, set(self.rules["rules"]))
         self.assertEqual("node", self.rules["gate_bound"])
-        self.assertEqual({"node", "dependency"}, set(self.rules["admitted"]))
+        self.assertEqual(
+            {"node", "dependency", "website", "service"}, set(self.rules["admitted"])
+        )
         self.assertEqual("disabled", self.rules["mode"])
 
     def test_scope_document_pins_its_github_source_revision(self) -> None:
@@ -112,12 +114,14 @@ class ConstellationScopeTests(unittest.TestCase):
     def test_declared_kind_maps_to_scope(self) -> None:
         self.assertEqual("non-node", module.constellation_scope("", self.rules))
         self.assertEqual("node", module.constellation_scope("node", self.rules))
-        self.assertEqual(
-            "non-node", module.constellation_scope("dependency", self.rules)
-        )
+        for kind in ("dependency", "website", "service"):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    "non-node", module.constellation_scope(kind, self.rules)
+                )
 
     def test_unadmitted_kind_fails_closed(self) -> None:
-        for kind in ("sdk", "gate", "Node"):
+        for kind in ("sdk", "gate", "Node", "Service", "service "):
             with self.subTest(kind=kind), self.assertRaises(module.GovernanceError):
                 module.constellation_scope(kind, self.rules)
 
@@ -219,11 +223,17 @@ class ConstellationScopeTests(unittest.TestCase):
     def test_scope_is_bound_into_the_governance_digest(self) -> None:
         _, node, _ = run_main({"L9_PRODUCT_KIND": "node"})
         _, undeclared, _ = run_main({})
-        _, dependency, _ = run_main({"L9_PRODUCT_KIND": "dependency"})
         self.assertNotEqual(node["governance-digest"], undeclared["governance-digest"])
-        self.assertEqual(
-            undeclared["governance-digest"], dependency["governance-digest"]
-        )
+        # A non-node kind changes no rule beyond the routing scope: its staged
+        # policy, and so its digest, is the undeclared one.
+        for kind in ("dependency", "website", "service"):
+            with self.subTest(kind=kind):
+                code, outputs, _ = run_main({"L9_PRODUCT_KIND": kind})
+                self.assertEqual(0, code)
+                self.assertEqual("non-node", outputs["constellation-scope"])
+                self.assertEqual(
+                    undeclared["governance-digest"], outputs["governance-digest"]
+                )
 
     def test_main_refuses_an_unadmitted_kind(self) -> None:
         code, _, _ = run_main({"L9_PRODUCT_KIND": "sdk"})
