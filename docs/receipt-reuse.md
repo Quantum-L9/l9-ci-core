@@ -155,7 +155,8 @@ or base: the group then verifies in full. It is offered no R2 delta.
 **The test phase left to the nightly.** Such a receipt reads `incomplete`, which
 also stopped every pull-request re-run from reusing (R1) since 2026-12-21. For a
 pull request and a merge group, `incomplete` is accepted when `selected_suite`
-is `nightly`, `tests_passed` is `unknown` and every other obligation is
+is `nightly`, the three obligations about those tests (`expected_derived`,
+`collection_complete`, `tests_passed`) are `unknown` and every other obligation is
 `satisfied`, from the same base. A failed test phase is never accepted, and such
 a run is never an R2 delta base: it proved no test. Core's
 push and the nightly keep the strict bar.

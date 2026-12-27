@@ -109,6 +109,9 @@ RECEIPT_ARTIFACT_PREFIX = "l9-core-analyze-receipt-"
 #: (AGENTS.md §99, founder decision 2026-12-26). It takes an exact reuse from
 #: an unscoped source on the same base, never an R2 delta.
 REUSE_EVENTS = frozenset({"pull_request", "push", "merge_group"})
+#: What tools/analyze_receipt.py leaves unknown, all three, when the test phase
+#: did not run because the event leaves it to the nightly.
+TEST_OBLIGATIONS = ("expected_derived", "collection_complete", "tests_passed")
 PUSH_EVENT = "push"
 MERGE_GROUP_EVENT = "merge_group"
 #: GitHub's merge-queue ref: the target branch, the queued pull request and the
@@ -537,8 +540,8 @@ def check_receipt(
 
 def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
     """Whether the one thing keeping ``receipt`` from ``pass`` is the test phase
-    Core left to its nightly: every other obligation is satisfied and
-    ``tests_passed`` is unknown, not failed."""
+    Core left to its nightly: every obligation about those tests is unknown, not
+    failed, and every other obligation is satisfied."""
 
     suite = receipt.get("selected_suite")
     if not isinstance(suite, dict) or suite.get("action") != "nightly":
@@ -547,9 +550,10 @@ def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return False
     status = {row.get("id"): row.get("status") for row in rows}
+    tests = {status.pop(name, None) for name in TEST_OBLIGATIONS}
     return (
-        len(status) == len(rows) > 1
-        and status.pop("tests_passed", None) == "unknown"
+        len(status) + len(TEST_OBLIGATIONS) == len(rows)
+        and tests == {"unknown"}
         and set(status.values()) == {"satisfied"}
     )
 
@@ -566,7 +570,7 @@ def check_pass(
     pass whose raw report files match their recorded digests.
 
     ``tests_deferred`` also accepts an ``incomplete`` receipt whose only open
-    obligation is the test phase Core left to its nightly."""
+    obligations are about the test phase Core left to its nightly."""
 
     problems = validate(receipt)
     if problems:
