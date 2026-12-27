@@ -92,6 +92,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from pathlib import Path
+from typing import Any
 
 CORE_ROOT = Path(__file__).resolve().parents[3]
 CORE_TOOLS = CORE_ROOT / "tools"
@@ -1083,6 +1084,11 @@ TEST_SCOPE_EVENTS = frozenset({"pull_request", "merge_group"})
 FULL_SUITE_EVENTS = frozenset({"merge_group"})
 TEST_SCOPE_TIMEOUT_SECONDS = 180
 TEST_SCOPE_ENV = "PYTEST_ADDOPTS"
+#: Test files a pull request under Core's ceiling runs (docs/pr-test-scope.md, the
+#: 2026-12-27 amendment). A wider or unresolvable selection keeps the nearest and leaves
+#: the rest to the nightly before pytest starts; the ceiling is only the last resort.
+#: At this size the two pull requests that ran into the ceiling took 29 and 58 s.
+PR_TEST_FILE_LIMIT = 40
 #: A catalog under Core's ceiling runs without coverage, as a scoped run does:
 #: measuring slows its start-up, and a stopped run's coverage is discarded.
 NO_COVERAGE_OPTION = "--no-cov"
@@ -1991,7 +1997,12 @@ def judge_scope_on(environ: MutableMapping[str, str]) -> bool:
 
 
 def compute_test_scope(
-    workspace: Path, base: str, *, tree_diff: bool = False, relaxed: bool = False
+    workspace: Path,
+    base: str,
+    *,
+    tree_diff: bool = False,
+    relaxed: bool = False,
+    max_files: int | None = None,
 ) -> dict[str, object]:
     """Run ``tools/pr_test_scope.py`` against the checked-out revision.
 
@@ -2005,6 +2016,9 @@ def compute_test_scope(
     ``tree_diff`` (R2) diffs the two trees ``base..HEAD`` even where a merge
     base exists: from an earlier proven tree, the change is what differs from
     that tree, never what HEAD added since a common ancestor.
+
+    ``max_files`` bounds the selection. It is never passed with ``tree_diff``: a delta
+    that cannot be resolved must not look smaller than today's selection.
     """
 
     try:
@@ -2027,6 +2041,7 @@ def compute_test_scope(
                 scratch,
                 *(["--tree-diff"] if tree_diff else []),
                 *(["--relaxed"] if relaxed and not tree_diff else []),
+                *(["--max-files", str(max_files)] if max_files else []),
             ],
             capture_output=True,
             text=True,
@@ -2388,16 +2403,23 @@ def plan_test_scope(
             record["whole_suite"] = "nightly"
         base = scope_base(event, environ, workspace)
         # The default call is unchanged; only a repository whose relaxed
-        # selection is activated passes the flag.
+        # selection is activated, or whose pull requests test under Core's
+        # ceiling, passes an option.
+        options: dict[str, Any] = {}
         if mode == "on" and test_scope_relaxed(repository):
-            decision = compute_test_scope(workspace, base, relaxed=True)
-        else:
-            decision = compute_test_scope(workspace, base)
+            options["relaxed"] = True
+        if mode == "on" and pull_request_test_budget(repository, event) is not None:
+            options["max_files"] = PR_TEST_FILE_LIMIT
+        decision = compute_test_scope(workspace, base, **options)
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
         record["reason"] = f"scope unavailable: {error}"
         _defer_unclear(event, repository, record)
         return "full", ""
+    if isinstance(decision.get("bounded"), dict):
+        # Kept when a delta replaces this selection too: what it left out still ran nowhere.
+        record["bounded"] = decision["bounded"]
+        record["whole_suite"] = "nightly"
     decision = _apply_delta(workspace, environ, mode, decision, record, delta_base)
     action = str(decision["mode"])
     catalog_no_cov = False
