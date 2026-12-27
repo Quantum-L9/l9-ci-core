@@ -29,6 +29,7 @@ import threading
 import unittest
 import unittest.mock
 import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -555,8 +556,16 @@ class LockRuntimeDownloadTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         origin = f"http://127.0.0.1:{server.server_port}"
+        # ``tests/bindings`` refuses urlopen for the whole process, so this class
+        # brings its own: a real client, without a proxy, for this server only.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def urlopen(request, *, context, timeout):  # noqa: ANN001 - the used signature
+            self.assertTrue(request.full_url.startswith(f"{origin}/"))
+            return direct.open(request, timeout=timeout)
+
         for patch in (
-            unittest.mock.patch.dict(os.environ, {"no_proxy": "*"}),
+            unittest.mock.patch.object(self.module.urllib.request, "urlopen", urlopen),
             unittest.mock.patch.object(self.module, "SDK_RAW", origin),
             unittest.mock.patch.object(self.module, "PYPI", origin),
             unittest.mock.patch.object(
