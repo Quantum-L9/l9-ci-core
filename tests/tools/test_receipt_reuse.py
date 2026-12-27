@@ -40,6 +40,7 @@ def _load(name: str, path: Path) -> Any:
 
 
 reuse = _load("l9_receipt_reuse", TOOL)
+receipt_tool = _load("l9_reuse_analyze_receipt", RECEIPT_TOOL)
 scope_tool = _load("l9_reuse_test_scope", ROOT / "tools" / "pr_test_scope.py")
 
 REPO = "Quantum-L9/consumer"
@@ -441,6 +442,34 @@ OBLIGATIONS = (
 )
 
 
+def deferred_obligations(declared: str = "test") -> dict[str, str]:
+    """The obligation statuses Core itself records for a run that left its test
+    phase to the nightly. Never written out by hand: an invented set once passed
+    here while every real receipt was refused."""
+
+    phases = [
+        {"phase": name, "status": "pass", "counts": {"status": "unknown"}}
+        for name in ("setup", "check")
+    ]
+    completeness, _ = receipt_tool.completeness_for(
+        receipt_tool.CompletenessInput(
+            workspace=ROOT,
+            tested="d" * 40,
+            phases=phases,
+            scope={"action": "nightly"},
+            action="nightly",
+            report=ROOT,
+            out=ROOT,
+            roots=["tests/**"],
+            test_phase=declared,
+        )
+    )
+    rows = receipt_tool.obligations_for(
+        "d" * 40, {"action": "nightly"}, completeness, "success", phases, declared
+    )
+    return {row["id"]: row["status"] for row in rows}
+
+
 class DeferredCase(ReuseCase):
     """A source whose pull request ran setup, validate and check only."""
 
@@ -454,8 +483,7 @@ class DeferredCase(ReuseCase):
         tree: str | None = None,
         **status: str,
     ) -> bytes:
-        states = {name: "satisfied" for name in OBLIGATIONS}
-        states.update({"tests_passed": "unknown", **status})
+        states = {**deferred_obligations(), **status}
         receipt = self.receipt(
             verdict={"result": "incomplete", "repository_verification": verification},
             selected_suite={"action": action},
@@ -492,11 +520,11 @@ class DeferredTestPhaseTests(DeferredCase):
     def test_any_other_open_obligation_is_refused(self) -> None:
         cases: list[dict[str, Any]] = [
             {name: state}
-            for name in OBLIGATIONS[:-1]
+            for name in ("revision_bound", "scope_recorded")
             for state in ("unknown", "unsatisfied")
         ]
+        cases += [{name: "unsatisfied"} for name in reuse.TEST_OBLIGATIONS]
         cases += [
-            {"tests_passed": "unsatisfied"},
             {"action": "full"},
             {"verification": "fail"},
         ]
@@ -521,8 +549,9 @@ class DeferredTestPhaseTests(DeferredCase):
 
     def test_a_malformed_obligation_list_is_refused(self) -> None:
         suite = {"action": "nightly"}
-        good = [{"id": k, "status": "satisfied"} for k in OBLIGATIONS[:-1]]
-        open_tests = {"id": "tests_passed", "status": "unknown"}
+        real = [{"id": k, "status": v} for k, v in deferred_obligations().items()]
+        good, open_tests = real[:-1], real[-1]
+        self.assertEqual("tests_passed", open_tests["id"])
         for rows in (
             None,
             [],
@@ -539,6 +568,19 @@ class DeferredTestPhaseTests(DeferredCase):
                 {"selected_suite": suite, "obligations": [*good, open_tests]}
             )
         )
+
+    def test_the_receipts_core_really_writes_are_recognised(self) -> None:
+        # ``.github`` declares ``validate``; most repositories declare ``test``.
+        for declared in ("test", "validate"):
+            with self.subTest(declared=declared):
+                states = deferred_obligations(declared)
+                self.assertEqual(set(OBLIGATIONS), set(states))
+                rows = [{"id": k, "status": v} for k, v in states.items()]
+                receipt = {
+                    "selected_suite": {"action": "nightly"},
+                    "obligations": rows,
+                }
+                self.assertTrue(reuse._only_tests_deferred(receipt), states)
 
     def test_another_or_unknown_base_is_refused(self) -> None:
         for base in ("e" * 40, None):
