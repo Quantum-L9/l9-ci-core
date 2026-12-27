@@ -13,6 +13,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / ".github" / "actions" / "resolve-consumer-metadata" / "metadata.py"
 SCHEMA_PATH = ROOT / ".l9" / "ci-consumer.schema.json"
+SCOPE_PATH = (
+    ROOT
+    / ".github"
+    / "actions"
+    / "resolve-governance"
+    / "constellation-node-rules.json"
+)
 
 spec = importlib.util.spec_from_file_location("resolve_consumer_metadata", MODULE_PATH)
 assert spec and spec.loader
@@ -90,7 +97,7 @@ class ConsumerMetadataTests(unittest.TestCase):
         self.assertEqual("", payload["product_kind"])
 
     def test_admitted_product_kinds_load(self) -> None:
-        for kind in ("node", "dependency"):
+        for kind in ("node", "dependency", "website", "service"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
                 payload = module.load_metadata(
                     self._write(
@@ -118,6 +125,14 @@ class ConsumerMetadataTests(unittest.TestCase):
             set(schema["properties"]["product_kind"]["enum"]),
         )
 
+    def test_governance_admits_the_kinds_the_validator_admits(self) -> None:
+        # A kind only the validator admits would pass metadata and then stop
+        # governance; one only governance admits could never be declared.
+        scope = json.loads(SCOPE_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(
+            module.ALLOWED_PRODUCT_KINDS, set(scope["product_kinds"]["admitted"])
+        )
+
     def test_main_emits_product_kind(self) -> None:
         cases = (
             (None, "product-kind="),
@@ -125,6 +140,10 @@ class ConsumerMetadataTests(unittest.TestCase):
             (
                 {"schema": "l9.ci-consumer/v1", "product_kind": "node"},
                 "product-kind=node",
+            ),
+            (
+                {"schema": "l9.ci-consumer/v1", "product_kind": "service"},
+                "product-kind=service",
             ),
         )
         for payload, expected in cases:

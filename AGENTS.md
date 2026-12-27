@@ -792,6 +792,9 @@ such obligation, yet was failed by it.
   repository says what it is. An unadmitted kind (including the unresolved
   `sdk`), an empty string, or a non-string fails closed. Absent means not
   declared.
+  *(2026-12-27, INFRA-SERVICE-READINESS-01: Semantic Foundation v3.64.0 also
+  admits `website` and `service`. Both are accepted, and neither is bound to
+  Gate, so each gets the scope of a `dependency`.)*
 - §4 is amended: `resolve-governance` takes a `product-kind` input and emits
   `constellation-scope` (`node` | `non-node`). The Core-owned
   `.github/actions/resolve-governance/constellation-node-rules.json`

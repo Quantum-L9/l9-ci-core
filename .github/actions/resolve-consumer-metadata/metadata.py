@@ -15,7 +15,9 @@ ALLOWED_KEYS = {"schema", "owner", "repo_class", "waiver_refs", "product_kind"}
 ALLOWED_REPO_CLASSES = {"auto", "python", "typescript"}
 # Quantum-L9/.github l9.product-kinds/global@1 admitted kinds. A repository
 # declares what it is; Core decides which obligations that kind carries.
-ALLOWED_PRODUCT_KINDS = {"node", "dependency"}
+# resolve-governance's constellation-node-rules.json holds the same set and the
+# .github commit it was read from; test_consumer_metadata.py keeps them equal.
+ALLOWED_PRODUCT_KINDS = {"node", "dependency", "website", "service"}
 OWNER_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 

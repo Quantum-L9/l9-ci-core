@@ -5,9 +5,9 @@
 			"repository": "Quantum-L9/.github",
 			"path": "semantics/product_kinds.yaml",
 			"artifact_id": "l9.product-kinds/global@1",
-			"commit": "020a94bea86e7c5c5e4107da7014ec259508f397"
+			"commit": "bd9cf6641f8cd11837c5abce220381539e862227"
 		},
-		"admitted": ["dependency", "node"],
+		"admitted": ["dependency", "node", "service", "website"],
 		"gate_bound": "node"
 	},
 	"gate_routing_rules": [

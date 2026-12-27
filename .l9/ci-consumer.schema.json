@@ -23,7 +23,7 @@
 		},
 		"product_kind": {
 			"type": "string",
-			"enum": ["node", "dependency"],
+			"enum": ["node", "dependency", "website", "service"],
 			"description": "Declared Quantum-L9/.github ProductKind (l9.product-kinds/global@1). `node` marks a Constellation node behind Constellation.Gate; only nodes receive the Gate routing rules as blocking."
 		}
 	},

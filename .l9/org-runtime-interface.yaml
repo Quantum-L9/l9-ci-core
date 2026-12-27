@@ -97,7 +97,7 @@ claims:
       waiver_refs, and product_kind. Unknown fields fail closed; consumers
       cannot set policy, versions, providers, workflow refs, permissions, or
       enforcement mode. product_kind declares a Quantum-L9/.github ProductKind
-      (node or dependency); Core alone decides which rules that kind carries.
+      (node, dependency, website or service); Core alone decides which rules that kind carries.
     evidence:
       - .l9/ci-consumer.schema.json
       - .github/actions/resolve-consumer-metadata/metadata.py
