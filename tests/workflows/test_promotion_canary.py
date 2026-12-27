@@ -962,7 +962,17 @@ class PlanTests(unittest.TestCase):
         (root / "README.md").write_text("y\n", encoding="utf-8")
         _git(tmp, "commit", "-qam", "change")
 
-    def plan(self, tmp: str) -> dict[str, str]:
+    def change(self, tmp: str, *paths: str) -> None:
+        """Amend the second commit with a new line in each of ``paths``."""
+        for path in paths:
+            target = Path(tmp) / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            text = target.read_text(encoding="utf-8") if target.is_file() else ""
+            target.write_text(text + "\n", encoding="utf-8")
+        _git(tmp, "add", ".")
+        _git(tmp, "commit", "-q", "--amend", "--no-edit")
+
+    def plan(self, tmp: str, *extra: str) -> dict[str, str]:
         out = io.StringIO()
         with (
             redirect_stdout(out),
@@ -972,7 +982,7 @@ class PlanTests(unittest.TestCase):
             # pin; the provider is an IO boundary, like ls_remote.
             mock.patch.object(pc, "git_provider", return_value=security_provider),
         ):
-            self.assertEqual(0, pc.main(["--root", tmp, "plan"]))
+            self.assertEqual(0, pc.main(["--root", tmp, "plan", *extra]))
         return dict(
             line.split("=", 1) for line in out.getvalue().splitlines() if "=" in line
         )
@@ -1107,6 +1117,68 @@ class PlanTests(unittest.TestCase):
             values = self.plan(tmp)
         self.assertEqual("true", values["differential"])
         self.assertEqual("false", values["base-current"])
+        self.assertEqual(pc.REFUSED, values["applies"])
+        self.assertEqual([], json.loads(values["matrix"])["include"])
+
+    def test_a_stale_inlined_job_runs_no_leg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.org_ci, self.org_ci)
+            self.change(tmp, str(pc.CANARY))
+            values = self.plan(tmp)
+            forced = self.plan(tmp, "--force")
+        self.assertEqual("false", values["head-current"])
+        self.assertEqual(pc.REFUSED, values["applies"])
+        self.assertEqual(pc.REFUSED, forced["applies"])
+
+    ACTION = ".github/actions/run-repository-verification/run.py"
+
+    def test_a_change_no_leg_would_run_is_unexercised(self) -> None:
+        for paths in (
+            (self.ACTION,),
+            (str(pc.SDK_COMPATIBILITY),),
+            (self.ACTION, str(pc.SDK_COMPATIBILITY), "tools/pr_test_scope.py"),
+        ):
+            with self.subTest(paths=paths), tempfile.TemporaryDirectory() as tmp:
+                self.repo(tmp, self.org_ci, self.org_ci)
+                group_base = _git(tmp, "rev-parse", "HEAD^1")
+                self.change(tmp, *paths)
+                values = self.plan(tmp)
+                self.assertEqual(pc.UNEXERCISED, values["applies"])
+                self.assertEqual([], json.loads(values["matrix"])["include"])
+                self.assertEqual("true", self.plan(tmp, "--force")["applies"])
+                group = self.plan_merge_group(tmp, group_base)
+                self.assertEqual(pc.UNEXERCISED, group["applies"])
+
+    def test_a_change_a_leg_takes_from_the_pull_request_keeps_the_legs(self) -> None:
+        for path in (str(pc.DECLARATION), "tools/promotion_canary.py", *pc.LEG_SOURCES):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
+                self.repo(tmp, self.org_ci, self.org_ci)
+                self.change(tmp, self.ACTION, path)
+                values = self.plan(tmp)
+                self.assertEqual("true", values["applies"])
+                self.assertTrue(json.loads(values["matrix"])["include"])
+
+    def test_an_admitted_sdk_keeps_the_legs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.org_ci, self.org_ci)
+            self.change(tmp, str(pc.SDK_COMPATIBILITY))
+            with mock.patch.object(pc, "admitted_revision", return_value="d" * 40):
+                values = self.plan(tmp)
+        self.assertEqual("true", values["applies"])
+        self.assertEqual("d" * 40, values["admitted"])
+
+    def test_a_pin_change_is_never_unexercised(self) -> None:
+        # The binding engine reads a green canary on a core-self advance as its
+        # proof, so an advance must always run its legs.
+        pins = re.compile(r"(l9-ci-core/\.github/actions/[a-z-]+@)[0-9a-f]{40}")
+        self.assertRegex(self.org_ci, pins)
+        moved = pins.sub(r"\g<1>" + "e" * 40, self.org_ci)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, moved, self.org_ci)
+            self.change(tmp, self.ACTION)
+            values = self.plan(tmp)
+        self.assertEqual("true", values["differential"])
+        self.assertEqual("true", values["applies"])
 
     def test_a_change_outside_the_analyze_steps_is_not_differential(self) -> None:
         header_only = "# header comment\n" + self.org_ci
@@ -1147,6 +1219,51 @@ class PlanTests(unittest.TestCase):
             (root / pc.SCAN).write_text(SCAN_TEXT, encoding="utf-8")
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(2, pc.main(["--root", tmp, "plan"]))
+
+
+class LegSourcesTests(unittest.TestCase):
+    """LEG_SOURCES names every Core file a leg reads from the pull request."""
+
+    def leg_reads(self) -> set[str]:
+        text = pc.expand((ROOT / pc.CANARY).read_text(encoding="utf-8"))
+        legs = text[: text.index("\n  verdict:")]
+        reads = set(re.findall(r"\$\{core\}\"?/([\w./-]+)", legs))
+        self.assertTrue(reads, "the legs no longer read Core through ${core}")
+        for names in re.findall(r"for file in ([^;\n]+);", legs):
+            reads |= {n for n in names.split() if n.startswith(("tools/", ".l9/"))}
+        # The scope policy is read by revision, not from the checkout.
+        reads |= set(re.findall(r":(\.l9/[\w.-]+\.json)", legs))
+        return reads
+
+    def test_every_core_file_a_leg_reads_is_listed(self) -> None:
+        watched = set(pc.STATIC_PATHS)
+        self.assertEqual(set(), self.leg_reads() - set(pc.LEG_SOURCES) - watched)
+
+    def test_what_those_tools_load_is_listed(self) -> None:
+        loads = re.compile(r"with_name\(\"(\w+\.py)\"\)|/ \"tools\" / \"(\w+\.py)\"")
+        for source in pc.LEG_SOURCES:
+            if not source.startswith("tools/"):
+                continue
+            text = (ROOT / source).read_text(encoding="utf-8")
+            for match in loads.finditer(text):
+                with self.subTest(source=source, loads=match.group(0)):
+                    name = match.group(1) or match.group(2)
+                    self.assertIn(f"tools/{name}", pc.LEG_SOURCES)
+
+    def test_the_core_policies_those_tools_read_are_listed(self) -> None:
+        # `.l9/repo-workflow.json` is the judged repository's contract, not Core's.
+        for source in pc.LEG_SOURCES:
+            if not source.startswith("tools/"):
+                continue
+            text = (ROOT / source).read_text(encoding="utf-8")
+            named = set(re.findall(r"\"(\.l9/[\w.-]+\.json)\"", text))
+            named.discard(".l9/repo-workflow.json")
+            with self.subTest(source=source):
+                self.assertEqual(set(), named - set(pc.LEG_SOURCES))
+
+    def test_every_listed_file_exists(self) -> None:
+        for source in pc.LEG_SOURCES:
+            self.assertTrue((ROOT / source).is_file(), source)
 
 
 DIGEST_A = "a" * 64
@@ -1236,6 +1353,38 @@ class VerdictTests(unittest.TestCase):
         self.assertFalse(pc.judge(self.env(L9_CANARY_HEAD_DIGEST="nope"))[0])
         contradicting = self.env(L9_CANARY_HEAD_DIGEST=DIGEST_A)
         self.assertFalse(pc.judge(contradicting)[0])
+
+    def test_an_unexercised_change_passes_and_claims_nothing(self) -> None:
+        passed, report = pc.judge(
+            {
+                "L9_CANARY_PLAN_RESULT": "success",
+                "L9_CANARY_APPLIES": pc.UNEXERCISED,
+                "L9_CANARY_HEAD_RESULT": "skipped",
+            }
+        )
+        self.assertTrue(passed)
+        self.assertIn("Not exercised", report[0])
+        self.assertIn("no evidence", report[0])
+        self.assertNotIn("kept green", "".join(report))
+
+    def test_a_refused_plan_fails_with_the_fix(self) -> None:
+        for stale in ("L9_CANARY_HEAD_CURRENT", "L9_CANARY_BASE_CURRENT"):
+            with self.subTest(stale=stale):
+                env = self.env(
+                    **{
+                        "L9_CANARY_APPLIES": pc.REFUSED,
+                        "L9_CANARY_MATRIX": '{"include": []}',
+                        "L9_CANARY_HEAD_RESULT": "skipped",
+                        stale: "false",
+                    }
+                )
+                passed, report = pc.judge(env)
+                self.assertFalse(passed)
+                self.assertIn("promotion_canary.py render", report[0])
+        # A refusal nothing explains, and a value this tool does not know, fail.
+        for value in (pc.REFUSED, "maybe"):
+            with self.subTest(value=value):
+                self.assertFalse(pc.judge(self.env(L9_CANARY_APPLIES=value))[0])
 
     def test_kept_green_and_kept_red_pass_and_print_the_table(self) -> None:
         self.both("pass", "pass")

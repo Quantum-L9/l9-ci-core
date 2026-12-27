@@ -1661,6 +1661,24 @@ deadlocked.
 - **Two-step pins (§16):** a step-one pull request that changes only action
   code leaves `org-ci.yml`'s pins unchanged, so its canary re-runs today's
   behaviour; the change is judged on the step-two pin advance, the #308 case.
+
+  > **2026-12-27 amendment (owner decision).** Such a pull request no longer
+  > runs its legs. They ran the old action and compared its result with itself,
+  > so a green verdict read as proof of a change nothing had run (#798). Two
+  > plans now run no leg:
+  > - **Not exercised (passes).** Every changed canary path is a Core action or
+  >   `.l9/sdk-compatibility.yaml`, `org-ci.yml`'s steps and pins stand, no SDK
+  >   revision is newly admitted, and no file a leg reads from the pull request
+  >   changed (`LEG_SOURCES` in `tools/promotion_canary.py`). **A green
+  >   `Promotion canary (Core)` that says "Not exercised" is not evidence for the
+  >   change.** The canary judges it when the pins advance, and a pin advance
+  >   always runs its legs.
+  > - **Refused (fails).** The inlined jobs or the embedded base leg are stale.
+  >   The verdict already failed on this; it no longer runs the legs first.
+  >
+  > A dispatch still runs every leg unless the render is stale. Known limit: a leg
+  > runs as a push (§45), so no canary leg runs the pull-request test phase (§95),
+  > before or after an advance. Only consumer pull requests exercise it.
 - **First live run (#311, run 44848185909):** Cognitive.Engine.Graphs,
   Enrichment.Inference.Engine and l9-ci-core green; Cursor-Governance red (29
   Semgrep findings, CG-CUTOVER); l9-ci-sdk main `0fa99e8` red at Core
