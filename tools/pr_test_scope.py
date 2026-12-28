@@ -81,10 +81,10 @@ cannot be followed to a test, and a reader no test reaches is untested by this
 evidence: either keeps the record at ``full`` (:func:`docs_data_readers`).
 
 ``--max-files N`` (Core's repositories under its pull-request ceiling) bounds the result
-before anything runs (:func:`bound`). A selection of more than N files, or a change that
-is ``full``, keeps at most N test files, one step from the change, and the decision says
-under ``bounded`` how many affected files it left to the nightly. ``full`` then remains
-only for a change with no such test.
+before anything runs (:func:`bound`). A selection of more than N files keeps the N one
+step from the change; a change that is ``full`` keeps half as many, or its own changed
+tests when they are more. The decision says under ``bounded`` how many affected files it
+left to the nightly. ``full`` then remains only for a change with no such test.
 
 ``testpaths`` is deliberately not applied. pytest uses it only for an
 invocation that names no path, and the consumer's test target names its own
@@ -2173,7 +2173,8 @@ def bound(
 
     ``decision`` is ``scoped`` with more files than that, or ``full``: no selection could
     be made. Either way only the tests one step from the change run: they are it, import
-    it, name it (:func:`_links`) or read it. When there is none, a ``scoped`` decision
+    it, name it (:func:`_links`) or read it. ``full`` keeps half as many, and always the
+    changed tests that fit ``limit``. When there is none, a ``scoped`` decision
     keeps its nearest files and a ``full`` one gives ``None``. ``bounded`` on the result
     says what was left out: such a run proves the files it ran and nothing about the rest.
     """
@@ -2198,8 +2199,13 @@ def bound(
     pool = sorted(direct) or reached
     if not pool:
         return None
-    selected = _pick(pool, limit, changed, links, weak, steps)
     scoped = decision["mode"] == MODE_SCOPED
+    if not scoped:
+        # Nothing says what the change affects, so half the places go to its nearest
+        # tests; every test the change itself touches still fits, up to the limit.
+        touched = len(set(changed) & set(pool))
+        limit = min(limit, max(1, limit // 2, touched))
+    selected = _pick(pool, limit, changed, links, weak, steps)
     deferred = len(set(reached) - set(selected)) if scoped else None
     left = (
         "every other test" if deferred is None else f"{deferred} affected test file(s)"
