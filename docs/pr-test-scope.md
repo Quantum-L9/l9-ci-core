@@ -586,3 +586,12 @@ same change pytest now collects 2 files and 30 tests, and every file Cursor-Gove
 Cursor-Governance's quick set: some failing file still runs in 31 at 40, 25 at 20 and 23 at
 10. On hosted runners a 40-file selection ran its tests in 30 to 60 s; the rest of the
 phase was pytest starting, which the folder option above shortens.
+
+**Half as many when nothing says what the change affects (2026-12-28).** A runner,
+dependency or unreadable file "can change every test", so its nearest tests are the only
+evidence and the last places went to loosely related ones. Such a change now fills half
+the limit (20), or every test it changes itself when that is more, never above 40. In the replay,
+the 11 unresolvable heads gave the same answer at 20 as at 40 (a failing file runs in 7), while the 31
+resolved ones lost 6 at 20, so those keep 40. On Cursor-Governance#2410 (run 52246740147) one line of
+`pyproject.toml` ran into the 120 s stop with 40 files; its 20 nearest finish locally
+in 60 s instead of 90.

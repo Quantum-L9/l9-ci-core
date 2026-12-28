@@ -1683,10 +1683,39 @@ class BoundTests(ConsumerCase):
         self.assertEqual("scoped", decision["mode"], decision["reason"])
         self.assertEqual(["tests/test_core.py"], decision["selected"])
         self.assertEqual(
-            {"limit": 3, "reached": None, "deferred": None}, decision["bounded"]
+            {"limit": 1, "reached": None, "deferred": None}, decision["bounded"]
         )
         self.assertIn("can change every test", str(decision["reason"]))
         self.assertIn("every other test left to the nightly", str(decision["reason"]))
+
+    def test_an_unresolvable_change_fills_half_the_places(self) -> None:
+        # Cursor-Governance#2410, run 52246740147: 40 loosely related files for one
+        # pyproject.toml line, stopped at the ceiling.
+        makefile = BASE_FILES["Makefile"] + "\nother:\n\ttrue\n"
+        near = {
+            f"tests/test_near_{n}.py": "from pkg.core import value\n\n"
+            "def test_near():\n    assert value()\n"
+            for n in range(8)
+        }
+        self.repo.write(near)
+        self.repo.base = self.repo.commit("near tests")
+        decision = self.bounded({**self.CORE, "Makefile": makefile}, limit=6)
+        self.assertEqual(3, len(decision["selected"]))
+        self.repo.base = self.repo.commit("next")
+        again = self.bounded(
+            {"pkg/core.py": "def value():\n    return 2 - 1\n"}, limit=6
+        )
+        self.assertEqual(6, len(again["selected"]))
+
+    def test_an_unresolvable_change_keeps_every_changed_test(self) -> None:
+        makefile = BASE_FILES["Makefile"] + "\nother:\n\ttrue\n"
+        changed = {
+            f"tests/test_far_{n}.py": "def test_far():\n    assert True\n"
+            for n in range(5)
+        }
+        decision = self.bounded({**changed, "Makefile": makefile}, limit=6)
+        self.assertLessEqual(set(changed), set(decision["selected"]))
+        self.assertEqual(5, len(decision["selected"]))
 
     def test_an_added_test_file_runs(self) -> None:
         decision = self.bounded(
