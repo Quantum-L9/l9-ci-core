@@ -71,6 +71,13 @@
     },
     {
       "ecosystems": {
+        "pip": ["pytest-xdist"],
+        "uv": ["pytest-xdist"]
+      },
+      "name": "pytest-xdist"
+    },
+    {
+      "ecosystems": {
         "pip": ["ruff"],
         "pre-commit": ["https://github.com/astral-sh/ruff-pre-commit"],
         "uv": ["ruff"]

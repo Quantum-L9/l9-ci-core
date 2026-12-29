@@ -29,9 +29,17 @@ REPO_RUNTIME = ROOT / "requirements-repo-runtime.txt"
 
 PIN_RE = re.compile(r"^(ruff|mypy|pytest)==([0-9][^\s]+)$", re.M)
 # Every Python package a consumer installs from Core instead of declaring it.
-INSTALLER_TOOLS = ("pip", "pre-commit", "ruff", "mypy", "pytest", "uv")
+INSTALLER_TOOLS = (
+    "pip",
+    "pre-commit",
+    "ruff",
+    "mypy",
+    "pytest",
+    "pytest-xdist",
+    "uv",
+)
 INSTALLER_RE = re.compile(
-    r"^(pip|pre-commit|ruff|mypy|pytest|uv)==([0-9][^\s]+)$", re.M
+    r"^(pip|pre-commit|ruff|mypy|pytest-xdist|pytest|uv)==([0-9][^\s]+)$", re.M
 )
 
 

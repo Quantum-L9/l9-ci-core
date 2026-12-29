@@ -117,6 +117,11 @@ class FixtureTests(WorkspaceCase):
                 # excerpt's own pins are drift from Core's lock.
                 ("pyproject.toml", "bandit", "==1.9.4"),
                 ("pyproject.toml", "pip-audit", "==2.10.1"),
+                # pytest-xdist is Core-owned since 2026-12-29. The excerpt is
+                # older than Cursor-Governance's own move to 3.9.0, the
+                # version Core locks.
+                ("pyproject.toml", "pytest-xdist", "==3.8.0"),
+                ("requirements.txt", "pytest-xdist", "==3.8.0"),
             },
             drift,
         )

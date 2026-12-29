@@ -3790,3 +3790,23 @@ to taking too long". This amends the 2026-12-26 amendment of §85.
 Record: `docs/test-phase-nightly.md`, amendment 2026-12-29. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ValidateCeilingTests`),
 `tests/repo_execution/test_facade.py`, `tests/workflows/test_signal_law_failures.py`.
+
+## 102. pytest-xdist is a Core-owned consumer tool; no repository is switched to it (2026-12-29) — amends §26
+
+- **What.** `toolchain-lock.json` pins `pytest-xdist` 3.9.0, `core-owned-tools.json` names
+  it, and `install-consumer-ci` installs it beside `pytest` (it requires pytest 7.0.0 or
+  later and Python 3.10 or later; `execnet` comes with it, unpinned, as pytest's own
+  dependencies do). The stamped `requirements-ci.txt` carries the line.
+- **No run changes.** Core passes `-n` nowhere and no stamped config does. A repository
+  opts in from its own `Repo.mk`.
+- **Why.** l9-semantic-compiler-engine's suite is serial: its nightly leg takes 27 to 61
+  minutes, and all nine of its pull-request runs from 2026-12-25 to 2026-12-29 stopped at
+  the 120 s ceiling after 76 to 975 of about 7,300 tests.
+- **Consumers that declare it.** Cursor-Governance, Cognitive.Engine.Graphs,
+  Enrichment.Inference.Engine and l9-assurance each lock 3.9.0. Alignment is advisory
+  (§26) and reports a match or an admitting range. A stamped file behind Core only warns.
+
+Record: `docs/consumer-lint-test.md` § pytest-xdist. Tests:
+`tests/actions/test_install_consumer_ci.py`, `tests/tools/test_tool_ownership.py`,
+`tests/repo_execution/test_stamp.py`, `tests/workflows/test_workflow_toolchain_pins.py`,
+`tests/tools/test_audit_core_toolchain.py`.

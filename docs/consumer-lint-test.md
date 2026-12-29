@@ -20,11 +20,11 @@ Never `@main`.
 Authority files in Core:
 
 - `.github/actions/install-consumer-ci/toolchain-lock.json` — **the** organization
-  toolchain-version authority: `ruff`, `mypy`, `pytest`, `biome`, `semgrep`,
+  toolchain-version authority: `ruff`, `mypy`, `pytest`, `pytest-xdist`, `biome`, `semgrep`,
   `python`, `pre-commit`, `pip`, `bandit`, `gitleaks`, `pip-audit`, `uv`. Every
   other Core copy of a version is bound to it by a test.
 - `.github/actions/install-consumer-ci/requirements-consumer-ci.txt` (pip,
-  pre-commit, ruff, mypy, pytest, uv installer pins; test-bound copy)
+  pre-commit, ruff, mypy, pytest, pytest-xdist, uv installer pins; test-bound copy)
 - `presets/typescript/biome.json` `$schema` (the locked consumer Biome
   contract stamped by `presets/typescript/stamp.sh`; test-bound copy)
 - `.github/actions/install-semgrep/locks/semgrep-<v>.txt` and
@@ -170,6 +170,26 @@ consumer names no Core-owned version anywhere. For a `uv.lock` consumer:
 `check-toolchain-alignment` then finds no declaration (status
 `not_applicable` for these tools), and a Core pin-file PR plus the `v2` move
 is the whole bump.
+
+### pytest-xdist (2026-12-29)
+
+`pytest-xdist` is Core-owned at the lock's version, 3.9.0, and the installer
+installs it beside `pytest`. Installing it changes no run: Core passes `-n` in
+no step and no stamped `pytest.ini` does, so a suite stays serial until its
+own `Repo.mk` asks for workers. It is there so that a serial suite can be made
+parallel without declaring a version. l9-semantic-compiler-engine's suite is
+serial: 27 to 61 minutes in the nightly, and stopped at the 120 s ceiling on
+every pull request from 2026-12-25 to 2026-12-29.
+
+Four repositories declare it themselves today (Cursor-Governance,
+Cognitive.Engine.Graphs, Enrichment.Inference.Engine, l9-assurance); each
+locks 3.9.0, so the advisory alignment report shows a match or an admitting
+range, never drift. Nothing fails on a declaration. To follow the rules above
+a repository drops its own entry and adds `pytest-xdist` to
+`exclude-dependencies`; until then a repository that checks itself against
+Core's list (Cognitive.Engine.Graphs' advisory `Core Toolchain` job) reports
+its own declaration. A stamped `requirements-ci.txt` gains the line at the
+next stamp; until then the stamp check warns that the file is behind Core.
 
 ### Semgrep (declare nothing)
 
