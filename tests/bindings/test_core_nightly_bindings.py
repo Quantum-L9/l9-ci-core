@@ -4,9 +4,10 @@ Core declares three workflow-env bindings in its own ``.l9/bindings.yaml``:
 ``shadow-assurance`` (l9-assurance) and ``shadow-harness`` (l9-harness), each
 naming the shadow job env of nightly-full-suite.yml and of the rendered
 nightly-sink.yml, and ``shadow-sdk`` (l9-ci-sdk), which only
-nightly-full-suite.yml holds. It also declares one workflow-ref binding,
-``resolver-feedback`` (CI-MESH, tests/bindings/test_workflow_ref_resolver.py);
-it is carried through the converge run below and must stay converged there.
+nightly-full-suite.yml holds. It also declares two workflow-ref bindings,
+``resolver-feedback`` and ``resolver-feedback-harvest`` (CI-MESH and the
+pull-request failure harvest, tests/bindings/test_workflow_ref_resolver.py);
+they are carried through the converge run below and must stay converged there.
 What these tests hold, against Core's committed files:
 
 * the engine plans each binding ``converged`` at today's pin;
@@ -122,6 +123,7 @@ def git(cwd: pathlib.Path, *arguments: str) -> str:
 
 
 CORE_CALLER = ".github/workflows/core-nightly-feedback.yml"
+HARVEST_CALLER = ".github/workflows/pr-failure-harvest.yml"
 
 
 def shadow(bindings: model.Bindings) -> list[model.Binding]:
@@ -140,6 +142,7 @@ class DeclarationTests(unittest.TestCase):
                 "shadow-harness",
                 "shadow-sdk",
                 "resolver-feedback",
+                "resolver-feedback-harvest",
                 "core-self",
             ],
             [binding.id for binding in bindings.bindings],
@@ -215,7 +218,7 @@ class AdvanceTests(unittest.TestCase):
             self.base, "git", "init", "--quiet", "--initial-branch=main", str(self.work)
         )
         git(self.work, "remote", "add", "origin", str(self.origin))
-        for path in (".l9/bindings.yaml", FULL, SINK, CORE_CALLER):
+        for path in (".l9/bindings.yaml", FULL, SINK, CORE_CALLER, HARVEST_CALLER):
             (self.work / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, self.work / path)
         git(self.work, "add", "--all")
@@ -231,15 +234,18 @@ class AdvanceTests(unittest.TestCase):
     ) -> None:
         pull = mock.Mock(return_value={"number": 700, "node_id": "PR_NODE"})
         merge = mock.Mock(return_value=(False, "required check(s) not green"))
-        # The resolver edge rides along at its seed: resolver main is unchanged,
-        # so it stays converged and adds nothing to the shadow proposal.
-        seed = workflow_ref.locate(
-            self.work, self.bindings.by_id("resolver-feedback")
-        ).revision
+
+        # The two resolver edges ride along, each at its own seed: resolver main
+        # is unchanged for each, so both stay converged and add nothing to the
+        # shadow proposal.
+        def seed(binding: model.Binding, token: str | None) -> str:
+            del token
+            return workflow_ref.locate(self.work, binding).revision
+
         with (
             patched(("2.3.0", ADVANCED)),
             mock.patch.object(workflow_env, "releases", side_effect=releases),
-            mock.patch.object(workflow_ref, "observe", return_value=seed),
+            mock.patch.object(workflow_ref, "observe", side_effect=seed),
             mock.patch.object(converge, "_pr", pull),
             mock.patch.object(converge, "_settle", merge),
             mock.patch.object(converge, "_open_proposals", return_value=[]),
@@ -253,6 +259,7 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(
             [
                 converge.PROPOSED,
+                converge.CONVERGED,
                 converge.CONVERGED,
                 converge.CONVERGED,
                 converge.CONVERGED,

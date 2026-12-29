@@ -3151,19 +3151,15 @@ def plan_matrix(root: Path, only: str, env: Mapping[str, str]) -> dict[str, Any]
     return matrix
 
 
-def plan_nightly(
-    root: Path, only: str, env: Mapping[str, str]
-) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """The matrix of every resolvable leg, and each leg that did not resolve.
+def nightly_entries(root: Path, only: str) -> list[dict[str, Any]]:
+    """The declared repositories that run nightly; ``only`` narrows it to one.
 
-    One repository whose head cannot be read (a transient token or permission
-    state, 2026-12-11) must not take every other repository's nightly scan and
-    suite with it. It is never dropped silently either: each one is returned
-    by name with its error, and the workflow fails the run on it.
+    The one reading of the nightly set: the sink's plan and
+    ``tools/pr_failure_harvest.py`` both take it from here.
     """
     pc = _canary()
     try:
-        entries = pc.load_declaration(root)
+        entries: list[dict[str, Any]] = pc.load_declaration(root)
     except pc.CanaryError as error:
         raise SinkError(str(error)) from error
     # A canary-only entry ("nightly": false) is judged on Core pull requests
@@ -3178,7 +3174,21 @@ def plan_nightly(
             raise SinkError(
                 f"{only} is canary-only (nightly: false) in {pc.DECLARATION}"
             )
-    entries = [e for e in entries if e["nightly"]]
+    return [e for e in entries if e["nightly"]]
+
+
+def plan_nightly(
+    root: Path, only: str, env: Mapping[str, str]
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """The matrix of every resolvable leg, and each leg that did not resolve.
+
+    One repository whose head cannot be read (a transient token or permission
+    state, 2026-12-11) must not take every other repository's nightly scan and
+    suite with it. It is never dropped silently either: each one is returned
+    by name with its error, and the workflow fails the run on it.
+    """
+    pc = _canary()
+    entries = nightly_entries(root, only)
     include = []
     unresolved = []
     for entry in entries:

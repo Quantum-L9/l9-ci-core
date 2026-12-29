@@ -1,0 +1,173 @@
+# Pull-request failure harvest, record only
+# (tools/pr_failure_harvest.py, docs/pr-failure-harvest.md, AGENTS.md §103).
+#
+# Only failures of Core's two nightly workflows reach the Intelligence corpus
+# (core-nightly-feedback.yml). A pull-request or merge-queue run of Core's check
+# executes in the consumer repository, so a `workflow_run` listener here never
+# sees it. Once a day this workflow lists those failed runs in each repository
+# of the nightly set (.l9/promotion-canary.json), hands each to the Resolver's
+# reusable feedback workflow in build-only mode (`publish: false`), and keeps
+# one record of what was built.
+#
+# Nothing is forwarded: the called workflow neither drains nor publishes, and
+# this workflow has no step that sends anything anywhere. `publish: false` is a
+# literal; tests/tools/test_pr_failure_harvest.py refuses an expression there.
+# `.l9/pr-failure-harvest.json` holds the mode (`off` or `record`) and a kill
+# switch; the tool refuses any other mode.
+#
+# Outside every verdict: `schedule` and `workflow_dispatch` only, never
+# `workflow_run`, `workflow_call` or a pull-request event; no other workflow
+# listens for it (nightly-remediation-items.yml does not name it), and it is
+# never a required check. A leg fails when a run's logs are incomplete or
+# expired. A job that calls a reusable workflow takes neither
+# `continue-on-error` nor `timeout-minutes`, so such a leg makes this run red;
+# the other legs still run (`fail-fast: false`) and the `record` job still
+# runs and names the leg and the reason. The called job's own timeout is 20
+# minutes.
+#
+# 13:23 UTC: after the nightly sink (08:47, legs up to 90 minutes) and the
+# nightly full suite (10:13, legs up to 120 minutes, then its shadow) have
+# finished, so the legs here never compete with a nightly leg for a runner,
+# and off the hour and half hour, where scheduled runs are delayed most.
+#
+# The Resolver workflow is pinned to a full commit SHA and runs the resolver at
+# `resolver_revision`, which must equal that SHA. Core's binding engine moves
+# the two together, following resolver main (.l9/bindings.yaml
+# `resolver-feedback-harvest`, class workflow-ref). Do not edit them by hand.
+name: Pull-request failure harvest
+on:
+  schedule:
+    - cron: "23 13 * * *"
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: One repository of the nightly set (owner/name); empty harvests every one
+        required: false
+        default: ""
+        type: string
+      hours:
+        description: Look-back window in hours (1 to 168)
+        required: false
+        default: "24"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: pr-failure-harvest
+  cancel-in-progress: false
+jobs:
+  plan:
+    name: Plan the harvest
+    if: github.repository == 'Quantum-L9/l9-ci-core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - id: plan
+        name: List each repository's failed pull-request runs
+        env:
+          INPUT_REPOSITORY: ${{ inputs.repository || '' }}
+          INPUT_HOURS: ${{ inputs.hours || '24' }}
+          L9_HARVEST_TOKEN: ${{ github.token }}
+          L9_HARVEST_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/pr_failure_harvest.py plan \
+            --repository "${INPUT_REPOSITORY}" \
+            --hours "${INPUT_HOURS}" \
+            --output "${RUNNER_TEMP}/pr-failure-harvest/plan.json"
+      - name: Keep the plan record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pr-failure-harvest-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-failure-harvest/plan.json
+          retention-days: 30
+          if-no-files-found: error
+
+  harvest:
+    name: Harvest ${{ matrix.slug }} ${{ matrix.run_id }}
+    needs: plan
+    # An empty plan writes an empty string, never an empty matrix.
+    if: needs.plan.outputs.matrix != ''
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@4d895991722d29206ab51a60f4f949f583c23a65
+    with:
+      repository: ${{ matrix.repository }}
+      run-id: ${{ matrix.run_id }}
+      attempt-number: ${{ matrix.attempt }}
+      resolver_revision: 4d895991722d29206ab51a60f4f949f583c23a65
+      publish: false
+    secrets:
+      # The called workflow requires these two even in build-only mode, where
+      # nothing is sent: the pseudonym key shapes the event that is built, and
+      # the token is declared required for every call.
+      L9_FEEDBACK_TOKEN: ${{ secrets.L9_FEEDBACK_TOKEN }}
+      L9_FEEDBACK_PSEUDONYM_KEY: ${{ secrets.L9_FEEDBACK_PSEUDONYM_KEY }}
+      # Reads the failed run (jobs, logs, artifacts) in its own repository.
+      L9_ACQUIRE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
+
+  record:
+    name: Record the harvest
+    needs: [plan, harvest]
+    # Runs whatever the legs concluded, and when there were none.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Download the plan record
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pr-failure-harvest-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-failure-harvest
+      - id: built
+        name: Count the reduced records the legs kept
+        env:
+          L9_HARVEST_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/pr_failure_harvest.py artifacts \
+            --host-repository "${GITHUB_REPOSITORY}" \
+            --host-run-id "${GITHUB_RUN_ID}"
+      - name: Download the reduced records
+        if: steps.built.outputs.found != '0'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: resolver-feedback-built-*
+          path: ${{ runner.temp }}/pr-failure-harvest/built
+      - name: Write the nightly record
+        env:
+          L9_HARVEST_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/pr-failure-harvest/built"
+          python3 -I tools/pr_failure_harvest.py record \
+            --host-repository "${GITHUB_REPOSITORY}" \
+            --host-run-id "${GITHUB_RUN_ID}" \
+            --plan "${RUNNER_TEMP}/pr-failure-harvest/plan.json" \
+            --built "${RUNNER_TEMP}/pr-failure-harvest/built" \
+            --output "${RUNNER_TEMP}/pr-failure-harvest/record/pr-failure-harvest.json"
+      - name: Keep the nightly record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pr-failure-harvest-record-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-failure-harvest/record/pr-failure-harvest.json
+          retention-days: 30
+          if-no-files-found: error

@@ -184,6 +184,14 @@ workflow_refs:
     job: feedback
     producer: Quantum-L9/l9-ci-debt-resolver
     workflow: .github/workflows/resolver-feedback.yml
+  # Pull-request failure harvest (2026-12-29, AGENTS.md section 103): Core's
+  # second call of the same resolver workflow, build-only, from its own file
+  # and job. Declared in Core's bindings.yaml as resolver-feedback-harvest.
+  - consumer: Quantum-L9/l9-ci-core
+    file: .github/workflows/pr-failure-harvest.yml
+    job: harvest
+    producer: Quantum-L9/l9-ci-debt-resolver
+    workflow: .github/workflows/resolver-feedback.yml
 
 # Private producers: the (consumer, producer) pairs whose releases the engine reads
 # with the read-only producer token (tools/l9_bindings/private_producer.py, AGENTS.md

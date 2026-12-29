@@ -3810,3 +3810,37 @@ Record: `docs/consumer-lint-test.md` § pytest-xdist. Tests:
 `tests/actions/test_install_consumer_ci.py`, `tests/tools/test_tool_ownership.py`,
 `tests/repo_execution/test_stamp.py`, `tests/workflows/test_workflow_toolchain_pins.py`,
 `tests/tools/test_audit_core_toolchain.py`.
+
+## 103. Failed pull-request runs are harvested and recorded; nothing is forwarded (2026-12-29) — operator decision
+
+Operator, 2026-12-29, verbatim: "one week of harvested events compared against the failures
+I classified by hand here, before anything is forwarded. go-ahead -> touch the intelligence
+repository's own campaign enabling and improving the intelligence loop".
+
+- **What.** `pr-failure-harvest.yml` runs daily at 13:23 UTC and by dispatch. For each
+  repository of the nightly set it lists the last 24 hours' runs of event `pull_request`
+  or `merge_group` that completed with `failure`, and calls the Resolver's
+  `resolver-feedback.yml` for each with `publish: false`. `tools/pr_failure_harvest.py`
+  joins the Resolver's reduced records into one nightly record, kept 30 days.
+- **Record only.** The call neither drains nor publishes. `publish: false` is a literal
+  and a test refuses an expression there. `.l9/pr-failure-harvest.json` admits `off` and
+  `record`; the loader refuses `forward`.
+- **Outside every verdict.** `schedule` and `workflow_dispatch` only. No workflow listens
+  for it, it opens no remediation item (§91) and it is not a required check.
+- **A failed leg.** A job that calls a reusable workflow takes neither `continue-on-error`
+  nor `timeout-minutes`, so a run whose logs cannot be acquired makes the harvest run
+  red. The other legs and the record still run, and the record names the reason.
+- **Never a zero.** A repository that cannot be listed is `not_harvested` with the reason.
+  Caps are 25 runs per repository and 100 in all; each dropped run is named.
+- **Privacy.** Core is public. The record holds event ids, fingerprints, closed-vocabulary
+  names and counts, and `owner/name` of the nightly set. No log text, path or branch name.
+- **Binding.** The call is Core's second onto that workflow. `.l9/bindings.yaml`
+  `resolver-feedback-harvest` (class workflow-ref) and its `workflow_refs` admission move
+  the `uses:` ref and `resolver_revision` together (§84, §86). First declared at resolver
+  `4d895991`, the first revision with `publish`.
+- **Known.** One failure seen on a pull request and again at night is two corpus records
+  today. `compare` lists each fingerprint with more than one event id.
+
+Record: `docs/pr-failure-harvest.md`. Tests: `tests/tools/test_pr_failure_harvest.py`,
+`tests/bindings/test_workflow_ref_resolver.py`, `tests/bindings/test_workflow_ref_mesh.py`,
+`tests/bindings/test_core_nightly_bindings.py`, `tests/workflows/test_phase_scope.py`.

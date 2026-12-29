@@ -73,6 +73,29 @@ bindings:
     policy:
       auto_merge: true
       requires_proof: true
+  - id: resolver-feedback-harvest
+    description: >-
+      The second caller of the l9-ci-debt-resolver feedback workflow:
+      pr-failure-harvest.yml job harvest, build-only (publish: false, record
+      only; AGENTS.md section 103). Declared 2026-12-29 at resolver main
+      4d895991, the first revision with the publish input. The uses: ref and
+      the resolver_revision input move together, following resolver main's
+      observed head; Core's binding-defaults.yaml workflow_refs admits the edge.
+    producer: Quantum-L9/l9-ci-debt-resolver
+    channel: v0
+    class: workflow-ref
+    file: .github/workflows/pr-failure-harvest.yml
+    call:
+      job: harvest
+      workflow: .github/workflows/resolver-feedback.yml
+      input: resolver_revision
+    version_source:
+      kind: producer-head
+      branch: main
+    proof: .github/workflows/org-ci.yml
+    policy:
+      auto_merge: true
+      requires_proof: true
   - id: core-self
     description: >-
       Core's own self-pins (AGENTS.md section 84). Every
