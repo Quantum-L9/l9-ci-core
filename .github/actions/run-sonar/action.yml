@@ -10,7 +10,11 @@ description: >
   as Core's own self-sonar.yml. Run it after checkout with fetch-depth 0 and
   after the coverage report is in the workspace, or name the Analyze job's
   coverage artifact (`coverage-artifact`, CORE-COV) and the step downloads
-  the Cobertura reports that job's own test run wrote. Skip it on fork pull
+  the Cobertura reports that job's own test run wrote. When a pull request's
+  Analyze run measured no coverage by Core's own decision (its receipt says the
+  test phase was left to the nightly, or was scoped), the scan still runs, with
+  coverage left out of it and the summary saying so; an absent artifact with
+  any other cause, or on any other event, fails closed. Skip it on fork pull
   requests, which have no token.
 inputs:
   sonar-token:
@@ -29,7 +33,10 @@ inputs:
       `coverage_upload`; the default matrix id is `org-semgrep`). It holds the
       Cobertura XML that Analyze's own `make test` run wrote, so no test runs
       here. When set, every report in it is imported and `coverage-reports` is
-      not read; an artifact with no report fails closed.
+      not read; an artifact with no report fails closed. An absent artifact
+      fails closed too, unless `coverage-run-id` names a pull request's Analyze
+      run whose receipt records that it measured no coverage
+      (coverage_handoff.py).
     required: false
     default: ''
   coverage-run-id:
@@ -41,8 +48,9 @@ inputs:
     default: ''
   github-token:
     description: >
-      A token with `actions: read` on this repository, used only to download
-      `coverage-artifact` from another run (`coverage-run-id`).
+      A token with `actions: read` on this repository, used only to find and
+      download `coverage-artifact`, and to read that run's Analyze receipt when
+      it is absent, from another run (`coverage-run-id`).
     required: false
     default: ${{ github.token }}
   project-base-dir:
@@ -80,14 +88,30 @@ inputs:
     default: ''
 outputs:
   coverage-reports:
-    description: The admitted report paths, comma-joined, as passed to the scanner.
+    description: >
+      The admitted report paths, comma-joined, as passed to the scanner. Empty
+      when coverage was not measured on this pull request.
     value: ${{ steps.coverage.outputs.reports }}
 runs:
   using: composite
   steps:
+    # A pull request whose test phase Core left to the nightly has no coverage
+    # artifact, and that is not a defect of the pull request. Everything else
+    # that leaves the artifact absent is one, and still fails.
+    - id: handoff
+      name: Check whether Analyze measured coverage
+      if: inputs.coverage-artifact != '' && inputs.coverage-run-id != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        L9_SONAR_ARTIFACT: ${{ inputs.coverage-artifact }}
+        L9_SONAR_RUN_ID: ${{ inputs.coverage-run-id }}
+      run: |
+        set -euo pipefail
+        python3 -I "${GITHUB_ACTION_PATH}/coverage_handoff.py"
     - id: download
       name: Download the Analyze coverage artifact
-      if: inputs.coverage-artifact != ''
+      if: inputs.coverage-artifact != '' && steps.handoff.outputs.measured != 'false'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ${{ inputs.coverage-artifact }}
@@ -103,6 +127,7 @@ runs:
         SONAR_TOKEN: ${{ inputs.sonar-token }}
         L9_SONAR_REPORTS: ${{ inputs.coverage-reports }}
         L9_SONAR_ARTIFACT: ${{ inputs.coverage-artifact }}
+        L9_SONAR_MEASURED: ${{ steps.handoff.outputs.measured }}
         L9_SONAR_BASE_DIR: ${{ inputs.project-base-dir }}
         L9_SONAR_QUALITY_GATE: ${{ inputs.quality-gate }}
         L9_SONAR_SETTINGS: ${{ inputs.settings-file }}
@@ -139,14 +164,21 @@ runs:
           fi
           extra="${extra} -Dsonar.host.url=${L9_SONAR_HOST_URL%/}"
         fi
-        echo "extra=${extra# }" >> "$GITHUB_OUTPUT"
         report_dir=""
         if [ -n "${L9_SONAR_ARTIFACT}" ]; then
           report_dir=".l9-core-coverage"
         fi
+        check=(--reports "${L9_SONAR_REPORTS}" --report-dir "${report_dir}")
+        if [ "${L9_SONAR_MEASURED:-}" = "false" ]; then
+          # Without this a scan with no report reads as 0% on new code and
+          # fails the quality gate. Excluded files carry no coverage measure,
+          # so the gate has no coverage condition to judge.
+          check=(--not-measured)
+          extra="${extra} -Dsonar.coverage.exclusions=**/*"
+        fi
+        echo "extra=${extra# }" >> "$GITHUB_OUTPUT"
         reports="$(python3 -I "${GITHUB_ACTION_PATH}/check_coverage.py" \
-          --reports "${L9_SONAR_REPORTS}" --report-dir "${report_dir}" \
-          --base-dir "${L9_SONAR_BASE_DIR}")"
+          "${check[@]}" --base-dir "${L9_SONAR_BASE_DIR}")"
         echo "reports=${reports}" >> "$GITHUB_OUTPUT"
         echo "wait=${wait}" >> "$GITHUB_OUTPUT"
     - name: SonarQube Cloud scan
@@ -157,7 +189,7 @@ runs:
         # float the scanner.
         scannerVersion: 8.4.0.16527
         args: >-
-          -Dsonar.python.coverage.reportPaths=${{ steps.coverage.outputs.reports }}
+          ${{ steps.coverage.outputs.reports != '' && format('-Dsonar.python.coverage.reportPaths={0}', steps.coverage.outputs.reports) || '' }}
           -Dsonar.qualitygate.wait=${{ steps.coverage.outputs.wait }}
           -Dsonar.qualitygate.timeout=300
           ${{ steps.coverage.outputs.extra }}

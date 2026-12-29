@@ -34,6 +34,11 @@ action downloaded the Analyze job's ``l9-core-coverage-*`` artifact into: every
 directory with none fails closed (the Analyze run exported no coverage). When
 it is given, ``--reports`` is not read.
 
+``--not-measured`` is passed only when ``coverage_handoff.py`` proved that the
+pull request's Analyze run measured no coverage by Core's own decision. No
+report is read and none is printed; the token and ``--base-dir`` are still
+checked.
+
 On success prints the admitted paths, comma-joined, on stdout and exits ``0``.
 Exit ``1`` is a missing, empty or malformed report or a blank token; exit ``2``
 is an invalid invocation or a path outside the workspace.
@@ -163,6 +168,7 @@ def run(
     workspace: Path,
     environ: dict[str, str],
     report_dir: str = "",
+    measured: bool = True,
 ) -> str:
     if not environ.get(TOKEN_ENV, "").strip():
         raise Refused(
@@ -173,6 +179,8 @@ def run(
     base = contained(base_dir, workspace, workspace, "project base directory")
     if not base.is_dir():
         raise Refused(2, f"project base directory {base_dir!r} does not exist")
+    if not measured:
+        return ""
     if report_dir.strip():
         reports = directory_reports(report_dir.strip(), base, workspace)
     else:
@@ -184,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reports", default="")
     parser.add_argument("--report-dir", default="")
+    parser.add_argument("--not-measured", action="store_true")
     parser.add_argument("--base-dir", default=".")
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
@@ -194,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
             args.workspace,
             dict(os.environ),
             report_dir=args.report_dir,
+            measured=not args.not_measured,
         )
     except Refused as exc:
         print(f"::error title=Core Sonar step::{exc}", file=sys.stderr)

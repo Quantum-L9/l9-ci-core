@@ -3931,3 +3931,22 @@ Record: `docs/repository-execution-runtime.md`. Tests:
 
 Record: `docs/CONVERGENCE.md` § Following the called file only. Tests:
 `tests/bindings/test_workflow_ref_callee.py`, `tests/bindings/test_workflow_ref_mesh.py`.
+
+## 109. `run-sonar` scans a pull request Core did not measure, without coverage and saying so (2026-12-29) — amends §36, follows §85
+
+- **Defect.** §85 left most repositories' pull requests with no coverage artifact, and
+  `run-sonar` failed on its download before any scan: red for a reason outside the diff.
+- **Rule.** On a `pull_request` whose artifact is absent, `run-sonar/coverage_handoff.py` reads
+  the same Analyze job's receipt (or, for a job that reused a run, that run's). When it records
+  `nightly`, `scoped` or `none`, the scan runs with `sonar.coverage.exclusions=**/*`, and the job
+  summary and a notice say coverage was not measured. Any other absence, and every other event,
+  still fails with no scan.
+- **Do not** drop the exclusion: a scan with no report reads as 0% on new code and fails the
+  quality gate. Do not skip the scan instead: a skipped check counts as passing in merge tooling.
+- **Do not** infer "not measured" from the absence, or from Core's policy at the action's own
+  pin. The receipt is what that run did.
+- **Reach.** The binding engine's advance of the consumer's `run-sonar` pin. Today that is
+  Cognitive.Engine.Graphs `sonar.yml` alone.
+
+Record: `docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md`, amendment 2026-12-29. Tests:
+`tests/actions/test_run_sonar.py` (`CoverageHandoffTests`).

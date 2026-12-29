@@ -175,3 +175,10 @@ l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy carry `test_phase: pu
 too, since Core's check became required there that day. Record and evidence:
 `docs/pr-test-scope.md`, amendment 2026-12-29 (AGENTS.md §104). Every other repository and
 event keeps the rule.
+
+## Amendment 2026-12-29: Sonar on a pull request with no test phase
+
+No test phase means no coverage artifact. `run-sonar` reads that from the Analyze receipt
+(`selected_suite.action`), scans the pull request with coverage left out, and says so in the job
+summary. An absence the receipt does not explain still fails. Record:
+`docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md`, amendment 2026-12-29 (AGENTS.md §109).
