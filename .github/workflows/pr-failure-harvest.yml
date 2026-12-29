@@ -102,12 +102,12 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@4d895991722d29206ab51a60f4f949f583c23a65
+    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@3c46f65efc3df2732294a2981417ec0079c1c9e4
     with:
       repository: ${{ matrix.repository }}
       run-id: ${{ matrix.run_id }}
       attempt-number: ${{ matrix.attempt }}
-      resolver_revision: 4d895991722d29206ab51a60f4f949f583c23a65
+      resolver_revision: 3c46f65efc3df2732294a2981417ec0079c1c9e4
       publish: false
     secrets:
       # The called workflow requires these two even in build-only mode, where
