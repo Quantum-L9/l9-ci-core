@@ -7,7 +7,7 @@ at `413e261dff37e2abc633c3854c54bda443695b5e`. Contract: [`docs/analyze-receipt.
 |---|---|---|
 | 1 | The job that wrote a receipt | implemented |
 | 2 | One repository, several test runners (A2, #770) | investigated; not implemented, needs changes outside this lane |
-| 3 | Locked installs and the rpds-py incident (A3) | not started |
+| 3 | Locked installs and the rpds-py incident (A3) | diagnosis confirmed; the fix belongs in the consumers' `repo-setup` |
 
 ## Slice 1: job identity
 
@@ -158,5 +158,42 @@ repository" cannot be met while no Core phase runs the suite.
 
 ## Slice 3: locked installs
 
-Scope: confirm or refute that an unlocked install caused the rpds-py incident, before any change.
-Status: not started.
+Status: diagnosis **confirmed** 2026-12-29, nothing changed. The install step is each
+consumer's own `Repo.mk` `repo-setup`; no Core file installs these projects.
+
+### Evidence
+
+rpds-py 2026.12.2 (2026-12-24) writes its stub in Python 3.12 syntax. mypy checks these three
+packages as Python 3.11 and stops on it. In nightly run `51768979678` (2026-12-25) `make check`
+failed that way in l9-ci-debt-resolver (job `160041637931`), l9-ci-debt-intelligence
+(`160041637879`) and l9-ci-debt-lsp (`160041637980`).
+
+| Repository, commit before its fix | `repo-setup` | rpds-py in `uv.lock` | Fix |
+|---|---|---|---|
+| l9-ci-debt-resolver `cacccb64` | `pip install -e ".[dev]"` | 2026.6.3 | #137, a mypy override for rpds |
+| l9-ci-debt-intelligence `d9a8a374` | the same | 2026.6.3 | #220, the same |
+| l9-ci-debt-lsp `6cc19740` | the same | 2026.6.3 | #151, the same |
+
+All three committed a lock with an earlier rpds-py, and none installed from it. Reproduced
+2026-12-29 on two of those trees, with Python 3.12 and mypy 2.3.0 in both environments:
+
+| Tree | `uv sync --locked --extra dev` | `pip install -e ".[dev]"` |
+|---|---|---|
+| l9-ci-debt-resolver `cacccb64` | rpds-py 2026.6.3, mypy passes 107 files | rpds-py 2026.12.2, mypy fails on the stub |
+| l9-ci-debt-lsp `6cc19740` | rpds-py 2026.6.3, mypy passes 89 files | rpds-py 2026.12.2, mypy fails on the stub |
+
+l9-ci-debt-intelligence was not reproduced; its log and its lock say the same. The run's other
+failed suites (.github, Cursor-Governance, Gate_SDK) show no such stub error.
+
+### Where the fix belongs
+
+- `repo-setup` in the three repositories: install from `uv.lock`. l9-repo-template already does
+  (`uv sync --locked --extra dev` when uv is present), and l9-conformance, l9-deploy and
+  l9-command-center install uv first when it is absent. No uv is set up before a consumer's
+  `make setup` in Core's jobs, so the fallback has to install uv, not fall back to pip.
+- l9-assurance, l9-harness and l9-state commit a `uv.lock` and install without it as well.
+- The three rpds overrides can be dropped only when the lock is known to hold a stub mypy can
+  read. A lock does not remove the incompatibility: it moves it from an unrelated nightly to the
+  pull request that updates the lock.
+- Cost: an unlocked nightly is also what notices a broken upstream release early. With locked
+  installs, only lock updates do.
