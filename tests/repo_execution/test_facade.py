@@ -365,7 +365,7 @@ class MakeV2RunnerPhaseTests(unittest.TestCase):
         self.assertEqual(
             runner.V2_REQUIRED_PHASES, runner.v2_run_phases("make-v1", "pull_request")
         )
-        self.assertEqual(60, runner.validate_ceiling("pull_request"))
+        self.assertEqual(120, runner.validate_ceiling("pull_request"))
         self.assertIsNone(runner.validate_ceiling("schedule"))
         for event in ("schedule", ""):
             with self.subTest(event=event):

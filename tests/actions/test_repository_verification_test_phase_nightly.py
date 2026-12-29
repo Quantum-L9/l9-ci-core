@@ -5,7 +5,7 @@ policy ``.l9/pr-test-scope.json`` carries ``"test_phase": "nightly"``, the
 required check's repository verification runs no test phase
 on ``pull_request``, ``pull_request_target``, ``merge_group`` and ``push``,
 under make-v1 and make-v2 alike. It runs ``setup validate check``, with
-``validate`` under a 60 s ceiling (operator decision 2026-12-29, amending
+``validate`` under a 120 s ceiling (owner decisions 2026-12-29, amending
 the one of 2026-12-26): past it the phase is stopped and left to the nightly. The nightly full suite (a ``schedule`` event)
 still runs the test phase. The expense judge stops judging a phase that does
 not run only when both readings, its own policy and the pinned action's, say
@@ -174,9 +174,9 @@ class PhaseSelectionTests(unittest.TestCase):
                         self.assertEqual(("setup", "validate", "check"), phases[:3])
 
     def test_only_a_judged_event_has_the_validate_ceiling(self) -> None:
-        self.assertEqual(60, runner.VALIDATE_CEILING_SECONDS)
+        self.assertEqual(120, runner.VALIDATE_CEILING_SECONDS)
         for event in JUDGED:
-            self.assertEqual(60, runner.validate_ceiling(event), event)
+            self.assertEqual(120, runner.validate_ceiling(event), event)
         for event in ("schedule", "workflow_dispatch", "workflow_run", "release", ""):
             self.assertIsNone(runner.validate_ceiling(event), event)
 
@@ -302,12 +302,14 @@ class RunnerTests(unittest.TestCase):
             )
 
 
-class ValidateCeilingTests(unittest.TestCase):
-    """``make validate`` on a judged event: 60 s, then the nightly's.
+CEILING = runner.VALIDATE_CEILING_SECONDS
 
-    Operator decision 2026-12-29 (docs/test-phase-nightly.md). Measured:
-    l9-semantic-compiler-engine's takes 0.5 to 0.8 s, ``.github``'s 23 to 31
-    minutes.
+
+class ValidateCeilingTests(unittest.TestCase):
+    """``make validate`` on a judged event: 120 s, then the nightly's.
+
+    Owner decisions 2026-12-29 (docs/test-phase-nightly.md): 60 s, raised to 120 s
+    the same day. Every repository but ``.github`` finishes in under 15 s.
     """
 
     def setUp(self) -> None:
@@ -360,7 +362,7 @@ class ValidateCeilingTests(unittest.TestCase):
                 with self.subTest(facade=facade, event=event):
                     self.run_v2(event, facade)
                     self.assertEqual(
-                        [("setup", None), ("validate", 60), ("check", None)],
+                        [("setup", None), ("validate", CEILING), ("check", None)],
                         self.calls,
                     )
                     record = self.phases()["validate"]
@@ -373,7 +375,7 @@ class ValidateCeilingTests(unittest.TestCase):
         with self.assertRaises(runner.PhaseError) as raised:
             self.run_v2()
         self.assertNotIsInstance(raised.exception, runner.PhaseBudgetExceeded)
-        self.assertEqual([("setup", None), ("validate", 60)], self.calls)
+        self.assertEqual([("setup", None), ("validate", CEILING)], self.calls)
         phases = self.phases()
         self.assertEqual("fail", phases["validate"]["phase_status"])
         self.assertEqual("not_run", phases["check"]["phase_status"])
@@ -385,22 +387,23 @@ class ValidateCeilingTests(unittest.TestCase):
             with self.subTest(facade=facade):
                 self.run_v2(facade=facade)  # no failure
                 self.assertEqual(
-                    [("setup", None), ("validate", 60), ("check", None)], self.calls
+                    [("setup", None), ("validate", CEILING), ("check", None)],
+                    self.calls,
                 )
                 phases = self.phases()
                 # Never a pass, never a failure.
                 self.assertEqual("not_run", phases["validate"]["phase_status"])
                 self.assertEqual(
                     {
-                        "ceiling_seconds": 60,
-                        "elapsed_seconds": 60.2,
+                        "ceiling_seconds": 120,
+                        "elapsed_seconds": 120.2,
                         "deferred": "nightly",
                     },
                     phases["validate"]["stopped"],
                 )
                 self.assertEqual("pass", phases["check"]["phase_status"])
                 sentence = (
-                    "make validate stopped at its 60 s ceiling; the nightly full "
+                    "make validate stopped at its 120 s ceiling; the nightly full "
                     "suite runs it (not a failure, and not a pass)"
                 )
                 self.assertIn(
@@ -427,14 +430,73 @@ class ValidateCeilingTests(unittest.TestCase):
 
     def test_the_stop_names_its_own_limit_not_the_test_budget(self) -> None:
         error = runner.PhaseBudgetExceeded(
-            "validate", ["make", "validate"], 60, 60.2, []
+            "validate", ["make", "validate"], 120, 120.2, []
         )
         self.assertEqual(
-            "phase validate exceeded validate_ceiling_seconds=60 (measured 60.2 s)",
+            "phase validate exceeded validate_ceiling_seconds=120 (measured 120.2 s)",
             str(error),
         )
         test = runner.PhaseBudgetExceeded("test", ["make", "test"], 30, 31.0, [])
         self.assertIn("pr_test_budget_seconds=30", str(test))
+
+    def run_for(self, seconds: float) -> tuple[dict[str, object], str]:
+        """``validate`` under Core's own ceiling, as if it needed ``seconds``.
+
+        The real mechanism (``run_phase``) on a simulated clock: only the process
+        and the clock it is timed with are replaced.
+        """
+
+        now = [0.0]
+
+        def wait(timeout: float | None = None) -> int:
+            if timeout is not None and seconds > timeout:
+                now[0] += timeout
+                raise subprocess.TimeoutExpired(["make", "validate"], timeout)
+            now[0] = max(now[0], min(seconds, runner.VALIDATE_CEILING_SECONDS))
+            return 0
+
+        process = unittest.mock.Mock(pid=0)
+        process.wait.side_effect = wait
+        record: dict[str, object] = {}
+        ceiling = runner.validate_ceiling("pull_request")
+        assert ceiling is not None
+        output = io.StringIO()
+        with (
+            unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.temp)}),
+            unittest.mock.patch.object(
+                runner.subprocess, "Popen", return_value=process
+            ),
+            unittest.mock.patch.object(runner.os, "killpg") as killpg,
+            unittest.mock.patch.object(runner.time, "monotonic", lambda: now[0]),
+            contextlib.redirect_stdout(output),
+        ):
+            runner.run_ceilinged_phase(
+                "validate", ["make", "validate"], self.temp, ceiling, record
+            )
+        self.assertEqual(seconds > ceiling, killpg.called)
+        return record, output.getvalue()
+
+    def test_a_validate_of_100_seconds_passes(self) -> None:
+        # 60 s stopped it until 2026-12-29.
+        record, output = self.run_for(100)
+        self.assertEqual("pass", record["phase_status"])
+        self.assertNotIn("stopped", record)
+        self.assertIn("took 100.0 s of validate_ceiling_seconds=120\n", output)
+        self.assertNotIn("::notice", output)
+
+    def test_a_longer_validate_is_stopped_at_120_seconds(self) -> None:
+        # Not a failure (nothing is raised) and not a pass.
+        record, output = self.run_for(121)
+        self.assertEqual("not_run", record["phase_status"])
+        self.assertEqual(
+            {"ceiling_seconds": 120, "elapsed_seconds": 120.0, "deferred": "nightly"},
+            record["stopped"],
+        )
+        self.assertIn(
+            "make validate stopped at its 120 s ceiling; the nightly full suite "
+            "runs it (not a failure, and not a pass)",
+            output,
+        )
 
     def test_the_real_budget_mechanism_stops_the_phase(self) -> None:
         # One mechanism: run_phase's budget, which stops the process group.
@@ -674,8 +736,8 @@ class ReceiptTests(unittest.TestCase):
     STOPPED = {
         "phase_status": "not_run",
         "stopped": {
-            "ceiling_seconds": 60,
-            "elapsed_seconds": 60.2,
+            "ceiling_seconds": 120,
+            "elapsed_seconds": 120.2,
             "deferred": "nightly",
         },
     }
@@ -700,7 +762,7 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual("unknown", entry["counts"]["status"])
                 reason = entry["counts"]["reason"]
                 self.assertTrue(reason.startswith(receipt.STOPPED_AT_CEILING), reason)
-                self.assertIn("of 60 s", reason)
+                self.assertIn("of 120 s", reason)
                 self.assertNotIn("test(s)", reason)
                 self.assertNotIn("did not run", reason)
                 rows = {row["id"]: row for row in built["obligations"]}
@@ -713,8 +775,11 @@ class ReceiptTests(unittest.TestCase):
 
     def test_a_run_whose_validate_was_stopped_is_never_reused(self) -> None:
         # AGENTS.md §99 admits one gap, the test phase left to the nightly.
-        deferred = self.built("nightly")
-        self.assertTrue(reuse._only_tests_deferred(deferred))
+        # A `validate` that finished leaves that gap alone, also where the repository
+        # declares `validate` as its test phase, as Quantum-L9/.github does.
+        for test_phase in (None, "validate"):
+            deferred = self.built("nightly", test_phase)
+            self.assertTrue(reuse._only_tests_deferred(deferred), test_phase)
         for action in ("nightly", "full"):
             with self.subTest(action=action):
                 built = self.built(action, validate=self.STOPPED)
