@@ -6,6 +6,7 @@ asks ``tools/pr_test_scope.py`` for the decision between the two.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import importlib.util
 import io
@@ -1622,6 +1623,65 @@ class BoundTests(ConsumerCase):
         bounded = scope.run(self.root, self.repo.base, head, out, max_files=9)
         self.assertEqual(plain, bounded)
         self.assertNotIn("bounded", bounded)
+
+    def test_the_proximity_record_changes_nothing_a_run_reads(self) -> None:
+        """``--proximity`` is the test-order shadow's (2026-12-29). No run passes it:
+        without it the decision and the argsfile are byte for byte what they were, and
+        with it only the one key is added."""
+
+        changes: tuple[dict[str, str | None], ...] = (
+            self.CORE,
+            {"tests/test_far_0.py": "def test_far():\n    assert True\n"},
+            {"pyproject.toml": "[project]\nname = 'changed'\n"},
+        )
+        for files in changes:
+            self.repo.write(files)
+            head = self.repo.commit("change")
+            for limit in ((), ("--max-files", "3")):
+                printed, argsfiles = [], []
+                for extra in ((), ("--proximity",)):
+                    out = self.root.parent / f"out-{len(extra)}"
+                    arguments = [
+                        "--workspace", str(self.root), "--base", self.repo.base,
+                        "--head", head, "--output-dir", str(out), "--relaxed",
+                        *limit, *extra,
+                    ]  # fmt: skip
+                    with contextlib.redirect_stdout(io.StringIO()) as stream:
+                        self.assertEqual(0, scope.main(arguments))
+                    decision = json.loads(stream.getvalue())
+                    target = (
+                        Path(decision["argsfile"]) if decision["argsfile"] else None
+                    )
+                    argsfiles.append(target.read_bytes() if target else b"")
+                    decision["argsfile"] = bool(decision["argsfile"])
+                    printed.append(decision)
+                plain, recorded = printed
+                with self.subTest(files=sorted(files), limit=limit):
+                    self.assertNotIn("proximity", plain)
+                    tiers = recorded.pop("proximity")
+                    self.assertEqual(plain, recorded)
+                    self.assertEqual(argsfiles[0], argsfiles[1])
+                    if plain["mode"] == "scoped":
+                        self.assertEqual(plain["selected"], sorted(tiers))
+                        self.assertLessEqual(set(tiers.values()), {0, 1, 2})
+                    else:
+                        self.assertIsNone(tiers)
+
+    def test_proximity_is_the_distance_the_bound_reads(self) -> None:
+        self.repo.write(
+            {**self.CORE, "tests/test_far_0.py": "from pkg.helper import double\n"}
+        )
+        head = self.repo.commit("change")
+        trace = scope._Trace()
+        out = self.root.parent / "out"
+        decision = scope.run(self.root, self.repo.base, head, out, trace=trace)
+        selected = decision["selected"]
+        assert isinstance(selected, list)
+        tiers = scope.proximity(self.root, self.repo.base, head, selected, trace)
+        self.assertEqual(0, tiers["tests/test_far_0.py"])
+        self.assertEqual(1, tiers["tests/test_core.py"])
+        self.assertEqual(2, tiers["tests/test_far_1.py"])
+        self.assertEqual(decision, scope.run(self.root, self.repo.base, head, out))
 
     def test_with_no_direct_test_the_nearest_run(self) -> None:
         # Nothing imports leaf's caller directly here: every test is two steps away.

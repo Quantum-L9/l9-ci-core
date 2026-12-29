@@ -624,3 +624,81 @@ stopped)". The verdict is unchanged; the words are not:
 
 `tests/actions/test_repository_verification_test_scope.py`, `tests/tools/test_analyze_receipt.py`
 (`PhaseTests`).
+
+## Record 2026-12-29: would a cost-aware test order finish more? (shadow, changes nothing)
+
+**This is a record only.** No pull request, merge group or push selects, orders, runs or
+judges anything differently because of it, and no decision to change the order exists.
+
+**Why.** In l9-semantic-compiler-engine the three pull-request runs under the 40-file bound
+finished 76, 150 and 167 tests in 120 s, while the bounded catalog finished 474 to 975 in the
+same time. The files nearest a change can be the slow ones. Whether running the cheaper
+affected files first would finish more of them is not known. This measures it.
+
+**Where the seconds come from.** In every run that is not a pull request, a merge group or a
+push, Core's pytest report plugin writes `pytest-file-seconds-<phase>.jsonl` beside its
+session lines: for each test file, the summed setup, call and teardown seconds of its tests,
+as pytest reports them. It names no test. The session lines, the receipt and its schema are
+unchanged, and no receipt reader opens the new file. On a judged event the plugin is not
+asked for it (`L9_ANALYZE_FILE_SECONDS` is unset) and writes nothing.
+
+**What each nightly leg records.** `tools/scope_shadow.py record`, the existing step, adds
+`order` to `scope-shadow.json` and writes `file-seconds.json` beside it (same artifact). For
+each merge it already replays, it asks the selector for what a pull request under the ceiling
+gets (`--relaxed --max-files 40`) and, with `--proximity`, each selected file's distance from
+the change. Then, from that night's seconds:
+
+| Field | Meaning |
+|---|---|
+| `current` | the selection in today's order: by path, as the argsfile lists it |
+| `candidate` | the same files in the cost-aware order below |
+| `finished_files`, `finished_tests` | what ends inside the budget; a file the stop interrupts is not counted |
+| `failing_reached` | tests that failed that night in the finished files; `null` when the night does not say how every test ended |
+| `left` | the files the order leaves to the nightly |
+| `undetermined` | the files from the first one with no recorded seconds on: nothing is said about them |
+| `unknown_duration` | selected files with no recorded seconds |
+
+**The candidate order, exactly.** Sort the selected files by:
+
+1. proximity tier: 0 the change touches the test file itself, 1 the test is one step from the
+   change as the bound reads it (it imports, names or reads a changed file, or sits beside a
+   changed `conftest.py`), 2 further;
+2. inside a tier, a file with recorded seconds before one without;
+3. fewest recorded seconds first;
+4. the path.
+
+Proximity stays the first key: a slow test the change touches still runs before a fast one a
+step away. Which files are selected does not change, only their order.
+
+**Budget.** 120 s, or the repository's `pr_test_budget_seconds`. No start-up time is
+measured, so none is subtracted, and `startup_assumption` says so; both orders therefore
+finish at least as much here as on a pull request. `--startup-seconds` subtracts a measured one.
+
+**Not evaluated, never a number.** A night with no per-file seconds, an unreadable file, a
+merge whose selection is the repository's own bounded phase, a selection without proximity,
+or a merge not reached in time is recorded with `evaluated: false` and its reason.
+
+**Limits.** The seconds are the night's, at the night's revision, in a serial sum: a suite
+that runs in parallel workers, or a test whose cost the merge changed, differs. A file with a
+test the night never reported has no seconds. Under pytest-xdist a pull request does not run
+files in argsfile order, so `current` is not what ran there.
+
+**Reading several nights.**
+
+```bash
+python3 -I tools/scope_shadow.py order <directory>
+```
+
+One row per repository: changes evaluated, the median tests and files finished under each
+order, the failing tests each reaches, the changes where the cost-aware order reaches fewer,
+and the share of files without recorded seconds. Medians and failing counts use only changes
+where neither order met an untimed file.
+
+**What switching it on would need.** None of it exists yet: at least a week of these
+records; no evaluated change where the cost-aware order reaches fewer failing tests than
+today's; and an operator decision. It would also need a mechanism, since the argsfile is
+sorted by path today.
+
+Tests: `tests/tools/test_scope_shadow.py` (`OrderRuleTests`, `OrderRecordTests`,
+`OrderReportTests`), `tests/tools/test_pr_test_scope.py` (`BoundTests`),
+`tests/actions/test_repository_verification_receipt_report.py`.

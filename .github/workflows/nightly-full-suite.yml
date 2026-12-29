@@ -555,6 +555,10 @@ jobs:
       # merges (docs/scope-shadow.md). It reads files and runs no test. A tool
       # that does not finish records nothing and leaves the leg as it is. A
       # refused upload still fails the leg, as the receipt's own does.
+      # The same record carries the test-order shadow (docs/pr-test-scope.md,
+      # 2026-12-29): from the night's per-file test seconds, what today's order
+      # and a cost-aware one would have finished inside the pull-request
+      # budget. Record only: it selects, orders and judges nothing.
       - id: scope_shadow
         name: Record what scoped tests would have run
         if: ${{ !cancelled() && steps.scope_history.outcome == 'success' && steps.receipt.outcome == 'success' }}
@@ -572,6 +576,7 @@ jobs:
             --core-revision "${CORE_SHA}" \
             --receipt "${RUNNER_TEMP}/l9-analyze-receipt" \
             --durations "${RUNNER_TEMP}/l9-phase-durations/phase-durations.json" \
+            --file-seconds "${RUNNER_TEMP}/l9-analyze-report" \
             --repository "${REPOSITORY}" \
             --revision "${REVISION}" \
             --run-id "${GITHUB_RUN_ID}" \

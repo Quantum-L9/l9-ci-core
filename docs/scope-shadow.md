@@ -70,6 +70,12 @@ would have run the file, not that this merge broke it.
 The report also names every repository whose nights were selected by different versions of
 the selector. Their numbers are added together; compare them only within one version.
 
+## The test-order record (2026-12-29)
+
+The same step also records, under `order`, what a cost-aware test order would have finished
+inside the pull-request budget. It is record only and changes nothing:
+[pr-test-scope.md](pr-test-scope.md), record 2026-12-29.
+
 ## Limits
 
 - A new failure is not always a merge's fault: a clock, a service or a flaky test also counts.

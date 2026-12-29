@@ -12,6 +12,10 @@ change reaches, its tests are left to the nightly.
             predicted time, and for each test file that started failing, whether a merge of
             that night would have run it.
 
+``order``   the same records, for the test-order shadow (docs/pr-test-scope.md,
+            2026-12-29): what the selection's files would have finished inside the
+            pull-request budget in today's order and in a cost-aware one. Record only.
+
 It reads git and files only: no network, no token and no repository command.
 """
 
@@ -29,13 +33,18 @@ import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from l9_repo.contract import PR_TEST_BUDGET_CEILING_SECONDS  # noqa: E402
+from l9_repo.contract import (  # noqa: E402
+    CONTRACT_PATH,
+    PR_TEST_BUDGET_CEILING_SECONDS,
+    TEST_BUDGET_KEY,
+    valid_test_budget,
+)
 
 SCHEMA = "l9.scope-shadow/v1"
 RECORD_FILE = "scope-shadow.json"
@@ -66,6 +75,27 @@ SELECTOR_SECONDS = 60
 TEST_PHASES = ("test", "test-fast")
 #: pytest's exit codes of a session that ran to its end: passed, failed, no test.
 ENDED = (0, 1, 5)
+
+# --- the test-order shadow (docs/pr-test-scope.md, 2026-12-29): record only ------
+ORDER_SCHEMA = "l9.scope-order-shadow/v1"
+FILE_SECONDS_SCHEMA = "l9.analyze-pytest-file-seconds/v1"
+FILE_SECONDS_FILE = "file-seconds.json"
+#: ``PR_TEST_FILE_LIMIT`` of run-repository-verification/run.py; a test binds the two.
+ORDER_FILE_LIMIT = 40
+#: The selection a pull request under the ceiling gets, with each file's distance.
+ORDER_OPTIONS = ("--relaxed", "--max-files", str(ORDER_FILE_LIMIT), "--proximity")
+#: Seconds from the tool's start after which no further merge is evaluated: the
+#: step stops the tool at 420 s, and one selection may take ``SELECTOR_SECONDS``.
+ORDER_DEADLINE_SECONDS = 330
+TIERS = (0, 1, 2)
+ORDER_RULE = (
+    "proximity tier first (0 the change touches the test, 1 one step from the "
+    "change, 2 further); inside a tier the fewest recorded seconds first, a file "
+    "with no recorded seconds after every timed one; then the path"
+)
+CURRENT_ORDER = "by path, as the argsfile lists the selection"
+ORDERS = ("current", "candidate")
+COUNTING = "whole files: the file a stop interrupts is not counted as finished"
 
 
 def _git(root: Path, *args: str) -> str:
@@ -177,6 +207,36 @@ def _holds(history: Path, revision: str) -> bool:
     return True
 
 
+def _each(
+    history: Path,
+    revision: str,
+    pairs: Sequence[tuple[str, str]],
+    one: Callable[[Path, tuple[str, str]], dict[str, Any]],
+    expired: Callable[[], bool],
+) -> list[dict[str, Any]]:
+    """``one`` for each pair, a few at a time, each in a work tree of its own; a pair
+    not started before ``expired()`` has no row."""
+
+    with tempfile.TemporaryDirectory(prefix="l9-scope-shadow-") as directory:
+        trees: queue.SimpleQueue[Path] = queue.SimpleQueue()
+        for number in range(min(WORKERS, len(pairs))):
+            tree = Path(directory, str(number))
+            _git(history, "worktree", "add", "-q", "--detach", str(tree), revision)
+            trees.put(tree)
+
+        def run(pair: tuple[str, str]) -> dict[str, Any] | None:
+            if expired():
+                return None
+            tree = trees.get()
+            try:
+                return one(tree, pair)
+            finally:
+                trees.put(tree)
+
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            return [row for row in pool.map(run, pairs) if row is not None]
+
+
 def replay(
     history: Path,
     revision: str,
@@ -187,26 +247,15 @@ def replay(
     """Every merge since ``since`` under each rule, a few at a time, newest first."""
 
     found, cut = _window(history, revision, since)
-    chosen, rows = found[:MAX_MERGES], []
+    chosen = found[:MAX_MERGES]
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="l9-scope-shadow-") as directory:
-        trees: queue.SimpleQueue[Path] = queue.SimpleQueue()
-        for number in range(min(WORKERS, len(chosen))):
-            tree = Path(directory, str(number))
-            _git(history, "worktree", "add", "-q", "--detach", str(tree), revision)
-            trees.put(tree)
-
-        def one(pair: tuple[str, str]) -> dict[str, Any] | None:
-            if time.monotonic() - started > limit:
-                return None
-            tree = trees.get()
-            try:
-                return _replay_one(tree, *pair, seconds)
-            finally:
-                trees.put(tree)
-
-        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-            rows = [row for row in pool.map(one, chosen) if row is not None]
+    rows = _each(
+        history,
+        revision,
+        chosen,
+        lambda tree, pair: _replay_one(tree, *pair, seconds),
+        lambda: time.monotonic() - started > limit,
+    )
     return {
         "status": "partial" if cut else "known",
         "reason": "the fetched history ends inside the window" if cut else None,
@@ -246,6 +295,13 @@ def _test_sessions(receipt: Path) -> list[dict[str, Any]]:
     return [line for line in lines if line.get("role") == "session"]
 
 
+def _prefix(session: dict[str, Any], workspace: Path) -> Path:
+    """Where the session's node ids start, from the repository's root."""
+
+    root = Path(str(session.get("rootdir") or workspace))
+    return root.relative_to(workspace) if root.is_relative_to(workspace) else Path()
+
+
 def failing_files(receipt: Path, workspace: Path) -> list[str] | None:
     """The test files with a failed or errored test this night, repository-relative;
     ``None`` when the test phase does not say how every test it collected ended: no
@@ -263,10 +319,7 @@ def failing_files(receipt: Path, workspace: Path) -> list[str] | None:
             or session.get("exitstatus") not in ENDED
         ):
             return None
-        root = Path(str(session.get("rootdir") or workspace))
-        prefix = (
-            root.relative_to(workspace) if root.is_relative_to(workspace) else Path()
-        )
+        prefix = _prefix(session, workspace)
         items, unreported, bad = (
             {PurePosixPath(prefix, str(node)).as_posix() for node in nodes}
             for nodes in (
@@ -305,7 +358,278 @@ def selector_digest() -> str | None:
     return digest.hexdigest()
 
 
+# --- the test-order shadow -------------------------------------------------------
+
+
+class Costs(NamedTuple):
+    """The night's test files: recorded seconds, tests, and failing tests when the
+    night says how every test ended (``None`` otherwise)."""
+
+    seconds: dict[str, float]
+    tests: dict[str, int]
+    failing: dict[str, int] | None
+
+
+def file_costs(directory: Path, receipt: Path, workspace: Path) -> Costs:
+    """What each test file cost this night, repository-relative.
+
+    Seconds come from the report plugin's per-file lines (``pytest-file-seconds-
+    <phase>.jsonl`` in ``directory``), joined to their session by its process. A file
+    with a test the session never reported has no seconds: its sum is part of a run.
+    ``ValueError`` says why nothing can be read."""
+
+    sessions = _test_sessions(receipt)
+    if not sessions:
+        raise ValueError("the night has no test session")
+    timed: dict[Any, dict[str, Any]] = {}
+    for phase in TEST_PHASES:
+        path = Path(directory, f"pytest-file-seconds-{phase}.jsonl")
+        if not path.is_file():
+            continue
+        for text in path.read_text(encoding="utf-8").splitlines():
+            line = json.loads(text)
+            if line["schema"] != FILE_SECONDS_SCHEMA or type(line["files"]) is not dict:
+                raise ValueError(f"{path.name} is not {FILE_SECONDS_SCHEMA}")
+            timed[line["pid"]] = line["files"]
+    if not timed:
+        raise ValueError("the night recorded no per-file seconds")
+    seconds: dict[str, float] = {}
+    tests: dict[str, set[str]] = defaultdict(set)
+    failed: dict[str, set[str]] = defaultdict(set)
+    partial: set[str] = set()
+    for session in sessions:
+        prefix = _prefix(session, workspace)
+
+        def name(node: object, prefix: Path = prefix) -> str:
+            return PurePosixPath(prefix, str(node).split("::", 1)[0]).as_posix()
+
+        outcomes = session.get("outcomes") or {}
+        for node in session.get("items") or ():
+            tests[name(node)].add(str(node))
+        for node in (*outcomes.get("failed", ()), *outcomes.get("errored", ())):
+            failed[name(node)].add(str(node))
+        partial |= {name(node) for node in outcomes.get("unreported", ())}
+        for file, spent in (timed.get(session.get("pid")) or {}).items():
+            if type(spent) not in (int, float) or not 0 <= spent < float("inf"):
+                raise ValueError("a recorded duration is not a number of seconds")
+            seconds[name(file)] = seconds.get(name(file), 0.0) + float(spent)
+    known = failing_files(receipt, workspace) is not None
+    return Costs(
+        {f: s for f, s in seconds.items() if f in tests and f not in partial},
+        {file: len(nodes) for file, nodes in tests.items()},
+        {file: len(nodes) for file, nodes in failed.items()} if known else None,
+    )
+
+
+def budget_seconds(workspace: Path) -> tuple[int, str]:
+    """The pull-request test budget: the repository's declared one, or the ceiling."""
+
+    try:
+        data = json.loads((workspace / CONTRACT_PATH).read_text(encoding="utf-8"))
+        declared = data.get(TEST_BUDGET_KEY)
+    except (OSError, ValueError, AttributeError):
+        declared = None
+    if valid_test_budget(declared):
+        return int(declared), "declared"
+    return PR_TEST_BUDGET_CEILING_SECONDS, "ceiling"
+
+
+def cost_order(
+    selected: Iterable[str], tiers: dict[str, int], seconds: dict[str, float]
+) -> list[str]:
+    """``ORDER_RULE``: proximity stays the first key, cost orders inside a tier."""
+
+    return sorted(
+        selected,
+        key=lambda file: (
+            tiers[file],
+            file not in seconds,
+            seconds.get(file, 0.0),
+            file,
+        ),
+    )
+
+
+def simulate(order: Sequence[str], costs: Costs, available: float) -> dict[str, Any]:
+    """What ``order`` finishes inside ``available`` seconds, one file after another.
+
+    A file that ends exactly at the budget is finished. The first file that does not
+    fit, and every file after it, is ``left`` to the nightly. From the first file with
+    no recorded seconds on, nothing is known: those files are ``undetermined`` and are
+    counted neither as finished nor as left."""
+
+    spent, finished = 0.0, 0
+    for file in order:
+        if file not in costs.seconds or spent + costs.seconds[file] > available:
+            break
+        spent += costs.seconds[file]
+        finished += 1
+    done, rest = list(order[:finished]), list(order[finished:])
+    unknown = bool(rest) and rest[0] not in costs.seconds
+    return {
+        "finished_files": finished,
+        "finished_tests": sum(costs.tests.get(file, 0) for file in done),
+        "failing_reached": None
+        if costs.failing is None
+        else sum(costs.failing.get(file, 0) for file in done),
+        "seconds": round(spent, 3),
+        "left": [] if unknown else rest,
+        "undetermined": rest if unknown else [],
+    }
+
+
+def evaluate(
+    selected: Sequence[str], tiers: dict[str, int], costs: Costs, available: float
+) -> dict[str, Any]:
+    """One selection under today's order and under the cost-aware one."""
+
+    if any(tiers.get(file) not in TIERS for file in selected):
+        raise ValueError("the selector gave no proximity for a selected file")
+    return {
+        "selected": len(selected),
+        "unknown_duration": sum(file not in costs.seconds for file in selected),
+        "tiers": {str(t): sum(tiers[f] == t for f in selected) for t in TIERS},
+        "failing_selected": None
+        if costs.failing is None
+        else sum(costs.failing.get(file, 0) for file in selected),
+        "current": simulate(sorted(selected), costs, available),
+        "candidate": simulate(
+            cost_order(selected, tiers, costs.seconds), costs, available
+        ),
+    }
+
+
+def _order_one(
+    tree: Path, commit: str, parent: str, costs: Costs, available: float
+) -> dict[str, Any]:
+    """One merge as a pull request under the ceiling would have selected it."""
+
+    row: dict[str, Any] = {"revision": commit, "parent": parent, "evaluated": False}
+    try:
+        _git(tree, "checkout", "-q", "--force", "--detach", commit)
+        selection = _select(tree, parent, commit, ORDER_OPTIONS)
+        selected = selection.get("selected") or []
+        if selection["mode"] != "scoped" or not selected:
+            row["reason"] = (
+                "no test is selected"
+                if selection["mode"] == "none"
+                else "no selection: the repository's own bounded phase runs"
+            )
+            return row
+        tiers = selection.get("proximity")
+        if type(tiers) is not dict:
+            raise ValueError("the selector gave no proximity")
+        row.update(
+            evaluate(sorted(selected), tiers, costs, available),
+            evaluated=True,
+            bounded=isinstance(selection.get("bounded"), dict),
+        )
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        row["reason"] = f"{type(error).__name__}: {error}"
+    except subprocess.SubprocessError as error:
+        row["reason"] = type(error).__name__
+    return row
+
+
+def order_record(
+    arguments: argparse.Namespace, document: dict[str, Any], started: float
+) -> dict[str, Any]:
+    """The night's test-order record. Whatever cannot be read is ``evaluated: false``
+    with its reason, never a number."""
+
+    workspace = Path(arguments.workspace)
+    startup = float(arguments.startup_seconds)
+    budget, source = budget_seconds(workspace)
+    record: dict[str, Any] = {
+        "schema": ORDER_SCHEMA,
+        "evaluated": False,
+        "reason": None,
+        "rule": ORDER_RULE,
+        "current_order": CURRENT_ORDER,
+        "counting": COUNTING,
+        "limit": ORDER_FILE_LIMIT,
+        "budget_seconds": budget,
+        "budget_source": source,
+        "startup_seconds": startup,
+        "startup_assumption": "given on the command line"
+        if startup
+        else "none measured: pytest's start and collection take nothing from the "
+        "budget, so both orders finish at least as much here as on a pull request",
+        "merges": [],
+        "not_reached": 0,
+    }
+    if not arguments.file_seconds:
+        return {**record, "reason": "no per-file seconds directory was named"}
+    if not 0 <= startup < budget:
+        return {**record, "reason": "the start-up allowance leaves no budget"}
+    try:
+        costs = file_costs(
+            Path(arguments.file_seconds), Path(arguments.receipt), workspace
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {**record, "reason": f"{type(error).__name__}: {error}"}
+    files = {
+        file: {"seconds": costs.seconds.get(file), "tests": count}
+        for file, count in sorted(costs.tests.items())
+    }
+    Path(arguments.output).with_name(FILE_SECONDS_FILE).write_text(
+        json.dumps({"schema": ORDER_SCHEMA, "files": files}, indent=1, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+    )
+    pairs = [(row["revision"], row["parent"]) for row in document["merges"]]
+    rows = (
+        _each(
+            Path(arguments.history),
+            arguments.revision,
+            pairs,
+            lambda tree, pair: _order_one(tree, *pair, costs, budget - startup),
+            lambda: time.monotonic() - started > ORDER_DEADLINE_SECONDS,
+        )
+        if pairs
+        else []
+    )
+    return {
+        **record,
+        "evaluated": True,
+        "files_timed": len(costs.seconds),
+        "failing_known": costs.failing is not None,
+        "merges": rows,
+        "not_reached": len(pairs) - len(rows),
+    }
+
+
+def order_line(record: dict[str, Any]) -> str:
+    """The step summary's one line."""
+
+    if not record["evaluated"]:
+        return f"- Test order, shadow: not evaluated ({record['reason']})"
+    rows = [row for row in record["merges"] if row["evaluated"]]
+    skipped = len(record["merges"]) - len(rows) + record["not_reached"]
+
+    def total(order: str, key: str) -> str:
+        values = [row[order][key] for row in rows]
+        return "unknown" if None in values else str(sum(values))
+
+    return (
+        f"- Test order, shadow (record only): {len(rows)} change(s) evaluated in "
+        f"{record['budget_seconds']} s: today's order finishes "
+        f"{total('current', 'finished_tests')} test(s) and reaches "
+        f"{total('current', 'failing_reached')} failing; the cost-aware order "
+        f"{total('candidate', 'finished_tests')} and "
+        f"{total('candidate', 'failing_reached')}; "
+        f"{sum(row['unknown_duration'] for row in rows)} file(s) without recorded "
+        f"seconds; {skipped} change(s) not evaluated"
+    )
+
+
+def _write(output: Path, document: dict[str, Any]) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", "utf-8")
+
+
 def record(arguments: argparse.Namespace) -> int:
+    started = time.monotonic()
     seconds = test_seconds(Path(arguments.durations))
     try:
         failing = failing_files(Path(arguments.receipt), Path(arguments.workspace))
@@ -331,15 +655,29 @@ def record(arguments: argparse.Namespace) -> int:
         ),
     }
     output = Path(arguments.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", "utf-8")
+    _write(output, document)
     counts = Counter(row["rules"]["relaxed"]["decision"] for row in document["merges"])
     print(
         f"- Scoped tests, shadow: {len(document['merges'])} merge(s): "
         f"{counts[RUN]} would run tests, {counts[UNTIMED]} would if they fit the "
         f"budget (no test phase was timed), {counts[NONE]} need none, "
-        f"{counts[NIGHTLY]} left to the nightly, {counts[ERROR]} unreadable"
+        f"{counts[NIGHTLY]} left to the nightly, {counts[ERROR]} unreadable",
+        flush=True,
     )
+    # The record above is written and said before this starts: the order shadow can
+    # add to it and can never cost it.
+    try:
+        order = order_record(arguments, document, started)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        order = {
+            "schema": ORDER_SCHEMA,
+            "evaluated": False,
+            "reason": type(e).__name__,
+            "merges": [],
+            "not_reached": 0,
+        }
+    _write(output, {**document, "order": order})
+    print(order_line(order))
     return 0
 
 
@@ -524,6 +862,116 @@ def report(arguments: argparse.Namespace) -> int:
     return 0
 
 
+# --- order: several nights of the test-order shadow ------------------------------
+
+
+def summarize_order(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """One repository's test-order records. A change counts once: its first
+    evaluation, or its first appearance when no night evaluated it.
+
+    Medians and failing counts are over the comparable changes only: those where
+    neither order met a file without recorded seconds before it stopped."""
+
+    changes: dict[str, dict[str, Any]] = {}
+    reasons: Counter[str] = Counter()
+    for night in records:
+        order = night.get("order")
+        if not isinstance(order, dict) or not order.get("evaluated"):
+            reason = order.get("reason") if isinstance(order, dict) else None
+            reasons[str(reason or "the night has no order record")] += 1
+            continue
+        for row in order["merges"]:
+            seen = changes.get(row["revision"])
+            if seen is None or (row["evaluated"] and not seen["evaluated"]):
+                changes[row["revision"]] = row
+    rows = [row for row in changes.values() if row["evaluated"]]
+    comparable = [
+        row
+        for row in rows
+        if not row["current"]["undetermined"] and not row["candidate"]["undetermined"]
+    ]
+    judged = [
+        row for row in comparable if row["current"]["failing_reached"] is not None
+    ]
+
+    def median(order: str, key: str) -> float | None:
+        values = [row[order][key] for row in comparable]
+        return float(statistics.median(values)) if values else None
+
+    def reached(order: str) -> int | None:
+        return sum(row[order]["failing_reached"] for row in judged) if judged else None
+
+    selected = sum(row["selected"] for row in rows)
+    return {
+        "nights": len(records),
+        "nights_not_evaluated": dict(reasons),
+        "changes": len(changes),
+        "evaluated": len(rows),
+        "comparable": len(comparable),
+        "median_tests": {o: median(o, "finished_tests") for o in ORDERS},
+        "median_files": {o: median(o, "finished_files") for o in ORDERS},
+        "failing_judged": len(judged),
+        "failing_reached": {o: reached(o) for o in ORDERS},
+        "candidate_reached_fewer": [
+            row["revision"]
+            for row in judged
+            if row["candidate"]["failing_reached"] < row["current"]["failing_reached"]
+        ],
+        "unknown_duration_share": round(
+            sum(row["unknown_duration"] for row in rows) / selected, 3
+        )
+        if selected
+        else None,
+    }
+
+
+def order_markdown(report: dict[str, dict[str, Any]]) -> str:
+    lines = [
+        "## Test order, shadow (record only)",
+        "",
+        "| Repository | Nights | Changes evaluated | Comparable | Median tests "
+        "finished: today / cost-aware | Median files finished: today / cost-aware | "
+        "Failing tests reached: today / cost-aware (changes judged) | Changes where "
+        "cost-aware reaches fewer failing | Files without recorded seconds |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    notes = []
+    for name, row in sorted(report.items()):
+
+        def pair(key: str, row: dict[str, Any] = row) -> str:
+            return " / ".join(
+                "–" if row[key][o] is None else f"{row[key][o]:g}" for o in ORDERS
+            )
+
+        share = row["unknown_duration_share"]
+        cells = [
+            name, row["nights"], f"{row['evaluated']} of {row['changes']}",
+            row["comparable"], pair("median_tests"), pair("median_files"),
+            f"{pair('failing_reached')} ({row['failing_judged']})",
+            len(row["candidate_reached_fewer"]),
+            "–" if share is None else f"{share:.1%}",
+        ]  # fmt: skip
+        lines.append("| " + " | ".join(str(cell) for cell in cells) + " |")
+        notes += [
+            f"- {name}: {count} night(s) not evaluated: {reason}"
+            for reason, count in sorted(row["nights_not_evaluated"].items())
+        ]
+    return "\n".join([*lines, "", "Not evaluated:", *(notes or ["- nothing"]), ""])
+
+
+def order(arguments: argparse.Namespace) -> int:
+    nights = load(Path(arguments.directory))
+    if not nights:
+        print(f"no {RECORD_FILE} under {arguments.directory}", file=sys.stderr)
+        return 1
+    result = {name: summarize_order(records) for name, records in nights.items()}
+    if arguments.json:
+        print(json.dumps(result, indent=1, sort_keys=True))
+    else:
+        print(order_markdown(result))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -532,11 +980,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                  "revision", "run-id", "attempt", "core-revision", "output"):  # fmt: skip
         one.add_argument(f"--{name}", required=True)
     one.add_argument("--since", required=True, type=int, help="epoch seconds")
+    one.add_argument(
+        "--file-seconds",
+        default="",
+        help="the directory of the night's per-file test seconds (the order shadow)",
+    )
+    one.add_argument(
+        "--startup-seconds",
+        default=0.0,
+        type=float,
+        help="seconds of the budget a pull request's pytest spends before its tests",
+    )
     one.set_defaults(run=record)
     many = commands.add_parser("report", help="the records of several nights")
     many.add_argument("directory")
     many.add_argument("--json", action="store_true")
     many.set_defaults(run=report)
+    orders = commands.add_parser(
+        "order", help="the test-order shadow of several nights"
+    )
+    orders.add_argument("directory")
+    orders.add_argument("--json", action="store_true")
+    orders.set_defaults(run=order)
     arguments = parser.parse_args(argv)
     return int(arguments.run(arguments))
 
