@@ -97,7 +97,13 @@ cannot be written or uploaded, or that ends without its artifact, is red.
 A phase is never left out. A phase that ran no pytest or unittest session the
 report saw (it ran no tests, or ran them with node, a container or a custom
 unittest runner) is listed with
-`counts.status: unknown` and that reason; so is a phase that did not run.
+`counts.status: unknown` and that reason; so is a phase that did not run. A phase Core
+stopped at its ceiling also stays `not_run` with unknown counts; its reason says it ran
+and was stopped, with the passed count its sessions recorded (2026-12-29,
+`docs/pr-test-scope.md`). A `validate` stopped at its
+60 s ceiling on a judged event is listed the same way, and `tests_passed` is then `unknown`:
+the receipt reads `incomplete` and is not reusable (`docs/test-phase-nightly.md`, amendment
+2026-12-29).
 There is no total across phases: one phase's counts never stand for another's.
 
 **Follow-up in another repository.** `Quantum-L9/.github`'s admission checker

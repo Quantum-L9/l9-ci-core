@@ -549,6 +549,17 @@ def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
     rows = receipt.get("obligations")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return False
+    # Only the suite's own test phase may be unfinished. A `validate` stopped at
+    # its ceiling (docs/test-phase-nightly.md, 2026-12-29) is a second gap, and
+    # this rule admits the one. A valid receipt always lists its phases.
+    phases = receipt.get("phases")
+    if any(
+        not isinstance(phase, dict)
+        or phase.get("status") != "pass"
+        and phase.get("phase") != suite.get("phase")
+        for phase in (phases if isinstance(phases, list) else [])
+    ):
+        return False
     status = {row.get("id"): row.get("status") for row in rows}
     tests = {status.pop(name, None) for name in TEST_OBLIGATIONS}
     return (

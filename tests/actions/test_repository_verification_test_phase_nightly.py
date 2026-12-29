@@ -2,9 +2,11 @@
 
 Founder decision 2026-12-21 (docs/test-phase-nightly.md): when Core's scope
 policy ``.l9/pr-test-scope.json`` carries ``"test_phase": "nightly"``, the
-required check's repository verification runs ``setup check`` alone
+required check's repository verification runs no test phase
 on ``pull_request``, ``pull_request_target``, ``merge_group`` and ``push``,
-under make-v1 and make-v2 alike. The nightly full suite (a ``schedule`` event)
+under make-v1 and make-v2 alike. It runs ``setup validate check``, with
+``validate`` under a 60 s ceiling (operator decision 2026-12-29, amending
+the one of 2026-12-26): past it the phase is stopped and left to the nightly. The nightly full suite (a ``schedule`` event)
 still runs the test phase. The expense judge stops judging a phase that does
 not run only when both readings, its own policy and the pinned action's, say
 so; the Analyze receipt records the deferral, never a missing scope.
@@ -12,7 +14,9 @@ so; the Analyze receipt records the deferral, never a missing scope.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -35,6 +39,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import analyze_receipt as receipt  # noqa: E402
 import pr_expense_guard as guard  # noqa: E402
+import receipt_reuse as reuse  # noqa: E402
 
 
 def _load_runner():
@@ -103,20 +108,25 @@ class PhaseSelectionTests(unittest.TestCase):
             for event in JUDGED:
                 with self.subTest(facade=facade, event=event):
                     self.assertEqual(
-                        ("setup", "check"),
+                        ("setup", "validate", "check"),
                         runner.v2_run_phases(facade, event, nightly=True),
                     )
 
-    def test_validate_runs_on_no_judged_event_and_on_every_other(self) -> None:
-        # Operator, 2026-12-26: never on a pull request, whatever the test rule says.
+    def test_validate_runs_on_every_event_in_its_contract_position(self) -> None:
+        # Operator, 2026-12-29: back on a judged event, whatever the test rule says.
         for facade in ("make-v1", "make-v2"):
             for nightly in (True, False):
                 for event in (*JUDGED, "schedule", "workflow_dispatch", ""):
                     with self.subTest(facade=facade, nightly=nightly, event=event):
                         phases = runner.v2_run_phases(facade, event, nightly=nightly)
-                        self.assertEqual(event not in JUDGED, "validate" in phases)
-                        self.assertEqual("setup", phases[0])
-                        self.assertIn("check", phases)
+                        self.assertEqual(("setup", "validate", "check"), phases[:3])
+
+    def test_only_a_judged_event_has_the_validate_ceiling(self) -> None:
+        self.assertEqual(60, runner.VALIDATE_CEILING_SECONDS)
+        for event in JUDGED:
+            self.assertEqual(60, runner.validate_ceiling(event), event)
+        for event in ("schedule", "workflow_dispatch", "workflow_run", "release", ""):
+            self.assertIsNone(runner.validate_ceiling(event), event)
 
     def test_the_nightly_and_every_other_event_keep_the_whole_test_phase(
         self,
@@ -134,11 +144,12 @@ class PhaseSelectionTests(unittest.TestCase):
 
     def test_without_the_rule_the_phases_are_unchanged(self) -> None:
         self.assertEqual(
-            ("setup", "check", "test-fast"),
+            ("setup", "validate", "check", "test-fast"),
             runner.v2_run_phases("make-v2", "pull_request"),
         )
         self.assertEqual(
-            ("setup", "check", "test"), runner.v2_run_phases("make-v1", "push")
+            ("setup", "validate", "check", "test"),
+            runner.v2_run_phases("make-v1", "push"),
         )
 
     def test_no_budget_binds_a_phase_that_does_not_run(self) -> None:
@@ -227,13 +238,188 @@ class RunnerTests(unittest.TestCase):
                 ),
             ):
                 runner.run_v2(temp, facade="make-v2")
-            self.assertEqual(["make setup", "make check"], calls)
+            self.assertEqual(["make setup", "make validate", "make check"], calls)
             report = temp / runner.ANALYZE_REPORT_DIR
             scope = json.loads((report / runner.SCOPE_RECORD_FILE).read_text("utf-8"))
             self.assertEqual("nightly", scope["action"])
             self.assertEqual("test-fast", scope["phase"])
             phases = json.loads((report / runner.PHASES_RECORD_FILE).read_text("utf-8"))
-            self.assertEqual(["setup", "check"], [p["phase"] for p in phases])
+            self.assertEqual(
+                [("setup", "pass"), ("validate", "pass"), ("check", "pass")],
+                [(p["phase"], p["phase_status"]) for p in phases],
+            )
+
+
+class ValidateCeilingTests(unittest.TestCase):
+    """``make validate`` on a judged event: 60 s, then the nightly's.
+
+    Operator decision 2026-12-29 (docs/test-phase-nightly.md). Measured:
+    l9-semantic-compiler-engine's takes 0.5 to 0.8 s, ``.github``'s 23 to 31
+    minutes.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.temp = Path(self._tmp.name)
+        self.summary = self.temp / "summary.md"
+        self.summary.write_text("", encoding="utf-8")
+        self.calls: list[tuple[str, int | None]] = []
+        self.outcome: dict[str, object] = {}
+        self.output = ""
+
+    def fake_phase(self, phase, argv, workspace, budget=None, grace=0):  # noqa: ANN001
+        self.calls.append((phase, budget))
+        outcome = self.outcome.get(phase)
+        if outcome == "stop" and budget is not None:
+            raise runner.PhaseBudgetExceeded(phase, argv, budget, budget + 0.2, [])
+        if isinstance(outcome, int):
+            raise runner.PhaseError(phase, argv, outcome, ["boom\n"])
+
+    def run_v2(self, event: str = "pull_request", facade: str = "make-v2") -> None:
+        self.calls.clear()
+        env = {
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_STEP_SUMMARY": str(self.summary),
+            "RUNNER_TEMP": str(self.temp),
+            "L9_REPOSITORY_IDENTITY": "Quantum-L9/Consumer",
+        }
+        output = io.StringIO()
+        try:
+            with (
+                unittest.mock.patch.dict(os.environ, env, clear=False),
+                unittest.mock.patch.object(
+                    runner, "materialize_inherited", return_value=None
+                ),
+                unittest.mock.patch.object(runner, "run_phase", self.fake_phase),
+                contextlib.redirect_stdout(output),
+            ):
+                runner.run_v2(self.temp, facade=facade)
+        finally:
+            self.output = output.getvalue()
+
+    def phases(self) -> dict[str, dict[str, Any]]:
+        path = self.temp / runner.ANALYZE_REPORT_DIR / runner.PHASES_RECORD_FILE
+        return {p["phase"]: p for p in json.loads(path.read_text("utf-8"))}
+
+    def test_a_short_validate_passes_as_any_phase_under_either_facade(self) -> None:
+        for facade in ("make-v1", "make-v2"):
+            for event in JUDGED:
+                with self.subTest(facade=facade, event=event):
+                    self.run_v2(event, facade)
+                    self.assertEqual(
+                        [("setup", None), ("validate", 60), ("check", None)],
+                        self.calls,
+                    )
+                    record = self.phases()["validate"]
+                    self.assertEqual("pass", record["phase_status"])
+                    self.assertNotIn("stopped", record)
+                    self.assertNotIn("::notice", self.output)
+
+    def test_a_validate_that_fails_inside_the_ceiling_fails_the_check(self) -> None:
+        self.outcome = {"validate": 2}
+        with self.assertRaises(runner.PhaseError) as raised:
+            self.run_v2()
+        self.assertNotIsInstance(raised.exception, runner.PhaseBudgetExceeded)
+        self.assertEqual([("setup", None), ("validate", 60)], self.calls)
+        phases = self.phases()
+        self.assertEqual("fail", phases["validate"]["phase_status"])
+        self.assertEqual("not_run", phases["check"]["phase_status"])
+        self.assertNotIn("stopped", phases["check"])
+
+    def test_at_the_ceiling_it_is_left_to_the_nightly_and_the_rest_runs(self) -> None:
+        self.outcome = {"validate": "stop"}
+        for facade in ("make-v1", "make-v2"):
+            with self.subTest(facade=facade):
+                self.run_v2(facade=facade)  # no failure
+                self.assertEqual(
+                    [("setup", None), ("validate", 60), ("check", None)], self.calls
+                )
+                phases = self.phases()
+                # Never a pass, never a failure.
+                self.assertEqual("not_run", phases["validate"]["phase_status"])
+                self.assertEqual(
+                    {
+                        "ceiling_seconds": 60,
+                        "elapsed_seconds": 60.2,
+                        "deferred": "nightly",
+                    },
+                    phases["validate"]["stopped"],
+                )
+                self.assertEqual("pass", phases["check"]["phase_status"])
+                sentence = (
+                    "make validate stopped at its 60 s ceiling; the nightly full "
+                    "suite runs it (not a failure, and not a pass)"
+                )
+                self.assertIn(
+                    f"::notice title=Repository verification::{sentence}", self.output
+                )
+                self.assertIn(sentence, self.summary.read_text("utf-8"))
+                with unittest.mock.patch.dict(
+                    os.environ, {"RUNNER_TEMP": str(self.temp)}
+                ):
+                    self.assertEqual([sentence], runner.stopped_phases())
+
+    def test_the_test_phase_still_runs_after_a_stopped_validate(self) -> None:
+        self.outcome = {"validate": "stop"}
+        with unittest.mock.patch.object(
+            runner, "test_phase_nightly", return_value=False
+        ):
+            self.run_v2(facade="make-v2")
+        self.assertEqual(
+            ["setup", "validate", "check", "test-fast"], [c[0] for c in self.calls]
+        )
+        phases = self.phases()
+        self.assertEqual("not_run", phases["validate"]["phase_status"])
+        self.assertEqual("pass", phases["test-fast"]["phase_status"])
+
+    def test_the_stop_names_its_own_limit_not_the_test_budget(self) -> None:
+        error = runner.PhaseBudgetExceeded(
+            "validate", ["make", "validate"], 60, 60.2, []
+        )
+        self.assertEqual(
+            "phase validate exceeded validate_ceiling_seconds=60 (measured 60.2 s)",
+            str(error),
+        )
+        test = runner.PhaseBudgetExceeded("test", ["make", "test"], 30, 31.0, [])
+        self.assertIn("pr_test_budget_seconds=30", str(test))
+
+    def test_the_real_budget_mechanism_stops_the_phase(self) -> None:
+        # One mechanism: run_phase's budget, which stops the process group.
+        record: dict[str, object] = {}
+        with (
+            unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.temp)}),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            runner.run_ceilinged_phase(
+                "validate",
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                self.temp,
+                1,
+                record,
+            )
+        self.assertEqual("not_run", record["phase_status"])
+        stopped = record["stopped"]
+        assert isinstance(stopped, dict)
+        self.assertEqual(1, stopped["ceiling_seconds"])
+        self.assertLess(stopped["elapsed_seconds"], 10)
+
+    def test_the_nightly_and_a_dispatch_run_validate_with_no_ceiling(self) -> None:
+        self.outcome = {"validate": "stop"}  # only a budgeted run can be stopped
+        for facade in ("make-v1", "make-v2"):
+            for event in ("schedule", "workflow_dispatch"):
+                with self.subTest(facade=facade, event=event):
+                    self.run_v2(event, facade)
+                    self.assertEqual(
+                        [
+                            ("setup", None),
+                            ("validate", None),
+                            ("check", None),
+                            ("test", None),
+                        ],
+                        self.calls,
+                    )
+                    self.assertEqual("pass", self.phases()["validate"]["phase_status"])
 
 
 class JudgeTests(unittest.TestCase):
@@ -344,7 +530,10 @@ class ReceiptTests(unittest.TestCase):
         self.assertNotEqual("fail", receipt.final_result("success", rows))
 
     def built(
-        self, action: str = "nightly", test_phase: str | None = None
+        self,
+        action: str = "nightly",
+        test_phase: str | None = None,
+        validate: dict[str, object] | None = None,
     ) -> dict[str, Any]:
         """The receipt the writer builds for a judged event's records, as run
         51172998087 left them: no test phase, a ``nightly`` scope. Core's
@@ -373,12 +562,12 @@ class ReceiptTests(unittest.TestCase):
             "report": "plugin",
         }
         (report / receipt.SCOPE_RECORD_FILE).write_text(json.dumps(scope), "utf-8")
-        phases = [
+        phases: list[dict[str, object]] = [
             {"phase": phase, "phase_status": "pass", "report": "plugin"}
             for phase in ("setup", "validate", "check")
-            # A judged event plans no `validate`; only the full run below has it.
-            if action != "nightly" or phase != "validate"
         ]
+        # ``validate``: what the runner recorded for a phase stopped at its ceiling.
+        phases[1].update(validate or {})
         (report / receipt.PHASES_RECORD_FILE).write_text(json.dumps(phases), "utf-8")
         session = {
             "schema": receipt.SESSION_SCHEMAS[-1],
@@ -428,7 +617,72 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual([], receipt.validate(built))
                 jsonschema.validate(built, self.schema)
                 self.assertEqual("nightly", built["selected_suite"]["action"])
-                self.assertEqual(2, len(built["phases"]))
+                self.assertEqual(3, len(built["phases"]))
+
+    STOPPED = {
+        "phase_status": "not_run",
+        "stopped": {
+            "ceiling_seconds": 60,
+            "elapsed_seconds": 60.2,
+            "deferred": "nightly",
+        },
+    }
+
+    def test_a_validate_stopped_at_its_ceiling_makes_the_receipt_incomplete(
+        self,
+    ) -> None:
+        # With the tests run and passed, and with the tests left to the nightly.
+        for action, test_phase in (
+            ("full", None),
+            ("nightly", None),
+            ("nightly", "validate"),
+        ):
+            with self.subTest(action=action, test_phase=test_phase):
+                built = self.built(action, test_phase, validate=self.STOPPED)
+                self.assertEqual([], receipt.validate(built))
+                jsonschema.validate(built, self.schema)
+                entry = built["phases"][1]
+                self.assertEqual(
+                    ("validate", "not_run"), (entry["phase"], entry["status"])
+                )
+                self.assertEqual("unknown", entry["counts"]["status"])
+                reason = entry["counts"]["reason"]
+                self.assertTrue(reason.startswith(receipt.STOPPED_AT_CEILING), reason)
+                self.assertIn("of 60 s", reason)
+                self.assertNotIn("test(s)", reason)
+                self.assertNotIn("did not run", reason)
+                rows = {row["id"]: row for row in built["obligations"]}
+                self.assertEqual("unknown", rows["tests_passed"]["status"])
+                self.assertIn(
+                    "phase validate was stopped at its ceiling",
+                    rows["tests_passed"]["detail"],
+                )
+                self.assertEqual("incomplete", built["verdict"]["result"])
+
+    def test_a_run_whose_validate_was_stopped_is_never_reused(self) -> None:
+        # AGENTS.md §99 admits one gap, the test phase left to the nightly.
+        deferred = self.built("nightly")
+        self.assertTrue(reuse._only_tests_deferred(deferred))
+        for action in ("nightly", "full"):
+            with self.subTest(action=action):
+                built = self.built(action, validate=self.STOPPED)
+                self.assertFalse(reuse._only_tests_deferred(built))
+                with self.assertRaises(reuse.ReuseRefused):
+                    reuse.check_pass(
+                        built,
+                        {},
+                        None,
+                        receipt.validate,
+                        tests_deferred=True,  # type: ignore[arg-type]
+                    )
+
+    def test_a_stopped_validate_never_hides_a_failure(self) -> None:
+        built = self.built("full", validate=self.STOPPED)
+        phases = built["phases"]
+        self.assertEqual(
+            "unsatisfied",
+            receipt._tests_passed("failure", phases, stopped=["validate"])[0],
+        )
 
     def test_a_nightly_receipt_never_proves_the_tests(self) -> None:
         # Quantum-L9/.github declares `validate`, which this event does not run;

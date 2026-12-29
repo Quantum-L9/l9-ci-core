@@ -3765,3 +3765,48 @@ Details and measured misses: `docs/pr-test-scope.md`, amendment 2026-12-27. Test
 *(2026-12-27, addendum to §100: a test the root conftest's `collect_ignore` excludes is a
 candidate when a Make file lists the path it is under, because pytest then runs it anyway.
 `docs/pr-test-scope.md`, addendum 2026-12-27.)*
+
+## 101. `make validate` runs on a judged event again, for 60 seconds (2026-12-29) — amends §85 — operator decision
+
+Operator, 2026-12-29, verbatim: "If it is under a minute we can add it back I removed it due
+to taking too long". This amends the 2026-12-26 amendment of §85.
+
+- **What.** On a pull request, the merge queue and a push, repository verification runs
+  `setup validate check` and the test phase §85 and §95 leave it, under make-v1 and make-v2.
+  `validate` has a 60 s ceiling (`VALIDATE_CEILING_SECONDS` in
+  `run-repository-verification/run.py`), enforced by the test ceiling's own budget mechanism.
+- **Outcomes.** Within 60 s it passes or fails the check as any phase. At 60 s it is stopped
+  and left to the nightly, with a notice that names the phase and the ceiling; the later
+  phases still run. A stop is never a failure and never a pass.
+- **Why.** l9-semantic-compiler-engine's `validate` takes 0.5 to 0.8 s and had not run on a
+  pull request since 2026-12-26. `Quantum-L9/.github`'s takes 23 to 31 minutes, which is what
+  that amendment removed; it is now stopped at 60 s.
+- **Evidence.** A stopped `validate` makes the receipt `incomplete`, and such a run is never
+  reused: §99 admits the deferred test phase alone. A merge group in `Quantum-L9/.github`
+  therefore verifies again, for about a minute of `validate`.
+- **Unchanged.** The nightly and a dispatch run `validate` whole, with no ceiling.
+  `nightly-deep.yml` keeps Core's. A `docs` change still skips verification.
+
+Record: `docs/test-phase-nightly.md`, amendment 2026-12-29. Tests:
+`tests/actions/test_repository_verification_test_phase_nightly.py` (`ValidateCeilingTests`),
+`tests/repo_execution/test_facade.py`, `tests/workflows/test_signal_law_failures.py`.
+
+## 102. pytest-xdist is a Core-owned consumer tool; no repository is switched to it (2026-12-29) — amends §26
+
+- **What.** `toolchain-lock.json` pins `pytest-xdist` 3.9.0, `core-owned-tools.json` names
+  it, and `install-consumer-ci` installs it beside `pytest` (it requires pytest 7.0.0 or
+  later and Python 3.10 or later; `execnet` comes with it, unpinned, as pytest's own
+  dependencies do). The stamped `requirements-ci.txt` carries the line.
+- **No run changes.** Core passes `-n` nowhere and no stamped config does. A repository
+  opts in from its own `Repo.mk`.
+- **Why.** l9-semantic-compiler-engine's suite is serial: its nightly leg takes 27 to 61
+  minutes, and all nine of its pull-request runs from 2026-12-25 to 2026-12-29 stopped at
+  the 120 s ceiling after 76 to 975 of about 7,300 tests.
+- **Consumers that declare it.** Cursor-Governance, Cognitive.Engine.Graphs,
+  Enrichment.Inference.Engine and l9-assurance each lock 3.9.0. Alignment is advisory
+  (§26) and reports a match or an admitting range. A stamped file behind Core only warns.
+
+Record: `docs/consumer-lint-test.md` § pytest-xdist. Tests:
+`tests/actions/test_install_consumer_ci.py`, `tests/tools/test_tool_ownership.py`,
+`tests/repo_execution/test_stamp.py`, `tests/workflows/test_workflow_toolchain_pins.py`,
+`tests/tools/test_audit_core_toolchain.py`.

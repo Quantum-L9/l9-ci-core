@@ -17,8 +17,8 @@ reads two contract generations from ``.l9/repo-workflow.json``:
     against the Core-owned facade, and checks the ``Repo.mk`` ABI before any
     phase runs. Execution then runs ``make setup -> validate -> check -> test``
     sequentially from the supplied workspace, argv-only, and stops at the first
-    failing phase; a judged event leaves ``validate`` to the nightly
-    (docs/test-phase-nightly.md). A declared ``pr_test_budget_seconds`` bounds the required
+    failing phase; on a judged event ``validate`` has a 60 s ceiling, and past it
+    is stopped and left to the nightly (docs/test-phase-nightly.md). A declared ``pr_test_budget_seconds`` bounds the required
     test phase (``test``; ``test-fast`` on a judged event under make-v2): it
     runs with the budget as its timeout, fails naming the phase, the budget
     and the measured seconds when it overruns, and its measured duration is
@@ -697,6 +697,13 @@ BUDGET_EXCEEDED_EXIT = 124
 #: How long a pull request's tests stopped at Core's ceiling have to write their
 #: session report. A consumer's declared budget has no such grace.
 BUDGET_STOP_GRACE_SECONDS = 15
+#: How long ``make validate`` may run on a judged event (FAST_TEST_EVENTS) before
+#: it is stopped and left to the nightly (operator decision 2026-12-29,
+#: docs/test-phase-nightly.md). It stands beside the tests' own ceiling,
+#: ``PR_TEST_BUDGET_CEILING_SECONDS``; every other event runs the phase in full.
+VALIDATE_CEILING_SECONDS = 60
+VALIDATE_PHASE = "validate"
+VALIDATE_CEILING_KEY = "validate_ceiling_seconds"
 #: pytest's exit statuses that report no failure: all passed, interrupted, no tests.
 STOPPED_CLEANLY = frozenset({0, 2, 5})
 
@@ -711,7 +718,8 @@ class PhaseError(subprocess.CalledProcessError):
 
 
 class PhaseBudgetExceeded(PhaseError):
-    """The required test phase ran past its declared ``pr_test_budget_seconds``.
+    """A phase ran past its budget: the test phase's ``pr_test_budget_seconds``
+    or Core's ceiling, or ``make validate``'s ceiling on a judged event.
 
     The whole process group was stopped. The error names the phase, the
     budget and the measured seconds (signal law, L9-SIGNAL-001), and the same
@@ -734,11 +742,18 @@ class PhaseBudgetExceeded(PhaseError):
     @property
     def reason(self) -> str:
         return (
-            f"exceeded {TEST_BUDGET_KEY}={self.budget} (measured {self.elapsed:.1f} s)"
+            f"exceeded {budget_key(self.phase)}={self.budget} "
+            f"(measured {self.elapsed:.1f} s)"
         )
 
     def __str__(self) -> str:
         return f"phase {self.phase} {self.reason}"
+
+
+def budget_key(phase: str) -> str:
+    """The name of the limit that bounds ``phase``, as the log states it."""
+
+    return VALIDATE_CEILING_KEY if phase == VALIDATE_PHASE else TEST_BUDGET_KEY
 
 
 @contextlib.contextmanager
@@ -873,7 +888,7 @@ def record_phase_duration(
     command = " ".join(argv)
     outcome = " (exceeded)" if exceeded else ""
     print(
-        f"phase {phase} took {elapsed:.1f} s of {TEST_BUDGET_KEY}={budget}{outcome}",
+        f"phase {phase} took {elapsed:.1f} s of {budget_key(phase)}={budget}{outcome}",
         flush=True,
     )
     summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
@@ -881,7 +896,7 @@ def record_phase_duration(
         with Path(summary).open("a", encoding="utf-8") as stream:
             stream.write(
                 f"- phase {phase}: `{command}` took {elapsed:.1f} s of "
-                f"{TEST_BUDGET_KEY}={budget}{outcome}\n"
+                f"{budget_key(phase)}={budget}{outcome}\n"
             )
 
 
@@ -1028,10 +1043,12 @@ def v2_run_phases(
     """The facade phases one verification run executes, in order.
 
     Every event but a judged one runs ``setup validate check test``. A judged
-    event (FAST_TEST_EVENTS) runs ``setup check`` and the test phase:
-    ``test-fast`` under make-v2, ``test`` under make-v1. It never runs
-    ``validate`` (operator decision 2026-12-26, docs/test-phase-nightly.md):
-    the nightly full suite does, on a ``schedule`` event.
+    event (FAST_TEST_EVENTS) runs ``setup validate check`` and the test phase:
+    ``test-fast`` under make-v2, ``test`` under make-v1. Its ``validate`` runs
+    under :data:`VALIDATE_CEILING_SECONDS` (:func:`validate_ceiling`; operator
+    decision 2026-12-29, docs/test-phase-nightly.md, which amends the one of
+    2026-12-26): past it the phase is stopped and left to the nightly full
+    suite, which runs it whole on a ``schedule`` event.
 
     ``nightly`` (TEST-NIGHTLY, :func:`test_phase_nightly`): a judged event
     leaves its test phase to the nightly as well, under either facade.
@@ -1039,9 +1056,21 @@ def v2_run_phases(
 
     if event_name not in FAST_TEST_EVENTS:
         return V2_REQUIRED_PHASES
+    judged = ("setup", VALIDATE_PHASE, "check")
     if nightly:
-        return ("setup", "check")
-    return ("setup", "check", FAST_TEST_PHASE if facade == "make-v2" else "test")
+        return judged
+    return (*judged, FAST_TEST_PHASE if facade == "make-v2" else "test")
+
+
+def validate_ceiling(event_name: str) -> int | None:
+    """Seconds ``make validate`` may run on this event; ``None`` is no ceiling.
+
+    A judged event has :data:`VALIDATE_CEILING_SECONDS`, in every repository and
+    under either facade. The nightly, a dispatch and every other event run the
+    phase in full.
+    """
+
+    return VALIDATE_CEILING_SECONDS if event_name in FAST_TEST_EVENTS else None
 
 
 def budgeted_phase(facade: str, event_name: str, repository: str = "") -> str | None:
@@ -1500,39 +1529,182 @@ def stopped_without_failure(phase: str) -> bool:
         return False
 
 
-def stopped_for_nightly() -> bool:
-    """Whether this run's scope record says its test phase was stopped and deferred."""
+def stopped_passed(phase: str) -> int | None:
+    """How many tests the stopped phase's own pytest sessions recorded as passed.
+
+    Read from the report plugin's session lines, as :func:`stopped_without_failure`
+    reads them. ``None`` when any of it cannot be read: the count is then unknown,
+    and it is never guessed.
+    """
 
     directory = analyze_report_dir()
     if directory is None:
-        return False
+        return None
+    try:
+        text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+        counts = [line["passed"] for line in lines if line["role"] == "session"]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return None
+    if not counts or not all(type(count) is int and count >= 0 for count in counts):
+        return None
+    return sum(counts)
+
+
+def stopped_sentence(ceiling: object, passed: object) -> str:
+    """What a pull request's stopped test phase is reported as, in plain words."""
+
+    limit = f"{ceiling} s" if type(ceiling) is int else "their ceiling"
+    if type(passed) is int:
+        return (
+            f"tests stopped at {limit} after {passed} passed; "
+            "the rest run in the nightly"
+        )
+    return (
+        f"tests stopped at {limit}; how many had run is unknown; "
+        "the rest run in the nightly"
+    )
+
+
+def _scope_record() -> dict[str, object] | None:
+    directory = analyze_report_dir()
+    if directory is None:
+        return None
     try:
         text = (directory / SCOPE_RECORD_FILE).read_text(encoding="utf-8")
         record = json.loads(text)
     except (OSError, UnicodeDecodeError, ValueError):
-        return False
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def stopped_for_nightly() -> bool:
+    """Whether this run's scope record says its test phase was stopped and deferred."""
+
+    record = _scope_record()
     return (
-        isinstance(record, dict)
+        record is not None
         and record.get("phase_status") == "not_run"
         and (record.get("action") == "nightly")
     )
 
 
+def stopped_report() -> str:
+    """The sentence for this run's stopped test phase, from its scope record.
+
+    A record written before the ``stopped`` entry existed names no ceiling and no
+    count; the sentence then says the count is unknown.
+    """
+
+    record = _scope_record() or {}
+    stopped = record.get("stopped")
+    detail = stopped if isinstance(stopped, dict) else {}
+    return stopped_sentence(detail.get("ceiling_seconds"), detail.get("passed"))
+
+
 def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> None:
     """Record a stopped phase as deferred: never a pass, never a selection."""
 
+    passed = stopped_passed(error.phase)
+    sentence = stopped_sentence(error.budget, passed)
     record.pop("selection", None)
     record.update(
         {
             "action": "nightly",
             "whole_suite": "nightly",
+            # The phase ran and was stopped: the receipt reads this entry, so it
+            # never reports the phase as one that did not run.
+            "stopped": {
+                "ceiling_seconds": error.budget,
+                "elapsed_seconds": round(error.elapsed, 1),
+                "passed": passed,
+            },
             "reason": (
-                f"stopped after {error.elapsed:.0f} s with no failure; the tests it "
-                "did not finish run in the nightly full suite"
+                f"{sentence} (stopped after {error.elapsed:.0f} s with no failure; "
+                "the tests it did not finish run in the nightly full suite)"
             ),
         }
     )
     _summary(f"pr-test-scope: deferred to the nightly ({record['reason']})")
+    print(f"::notice title=Repository verification::{sentence}", flush=True)
+
+
+def run_ceilinged_phase(
+    phase: str,
+    argv: list[str],
+    workspace: Path,
+    ceiling: int,
+    record: dict[str, object],
+) -> None:
+    """Run ``phase`` under ``ceiling`` seconds; past it, leave it to the nightly.
+
+    The one budget mechanism (:func:`run_phase`, :class:`PhaseBudgetExceeded`)
+    stops the phase's whole process group. A phase that finishes in time passes
+    or fails as any phase does. A stopped one is recorded ``not_run`` with a
+    ``stopped`` entry and a notice that names the phase and the ceiling: it is
+    never a failure and never a pass, and the phases after it still run.
+    """
+
+    stops: list[PhaseBudgetExceeded] = []
+
+    def run() -> None:
+        try:
+            run_phase(phase, argv, workspace, budget=ceiling)
+        except PhaseBudgetExceeded as error:
+            stops.append(error)
+
+    run_reported_phase(phase, run, record, workspace)
+    if not stops:
+        return
+    error = stops[-1]
+    record.update(
+        {
+            "phase_status": "not_run",
+            "stopped": {
+                "ceiling_seconds": error.budget,
+                "elapsed_seconds": round(error.elapsed, 1),
+                "deferred": "nightly",
+            },
+        }
+    )
+    sentence = ceiling_sentence(phase, error.budget)
+    _summary(f"repository verification: {sentence} (measured {error.elapsed:.1f} s)")
+    print(f"::notice title=Repository verification::{sentence}", flush=True)
+
+
+def ceiling_sentence(phase: str, ceiling: object) -> str:
+    """What a phase stopped at its ceiling is reported as, in plain words."""
+
+    limit = f"its {ceiling} s ceiling" if type(ceiling) is int else "its ceiling"
+    return (
+        f"make {phase} stopped at {limit}; the nightly full suite runs it "
+        "(not a failure, and not a pass)"
+    )
+
+
+def stopped_phases() -> list[str]:
+    """One sentence per phase this run stopped at a ceiling, the test phase aside.
+
+    Read from the phase record, as the receipt reads it.
+    """
+
+    directory = analyze_report_dir()
+    if directory is None:
+        return []
+    try:
+        text = (directory / PHASES_RECORD_FILE).read_text(encoding="utf-8")
+        records = json.loads(text)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    return [
+        ceiling_sentence(str(record["phase"]), record["stopped"].get("ceiling_seconds"))
+        for record in (records if isinstance(records, list) else [])
+        if isinstance(record, dict)
+        and isinstance(record.get("stopped"), dict)
+        and record.get("phase_status") == "not_run"
+        and isinstance(record.get("phase"), str)
+        and record["phase"] not in TEST_PHASES
+    ]
 
 
 def run_reported_test_phase(
@@ -2684,12 +2856,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     phases = v2_run_phases(
         facade, event_name, nightly=defers_test_phase(repository, event_name)
     )
-    if "validate" not in phases:
-        print(
-            f"make validate does not run on {event_name}: the nightly full suite "
-            "runs it (docs/test-phase-nightly.md)",
-            flush=True,
-        )
+    ceiling = validate_ceiling(event_name)
     if phases[-1] not in TEST_PHASES:
         # TEST-NIGHTLY: the record names where the test phase went, so the
         # receipt says it was moved, never that it is missing.
@@ -2745,6 +2912,10 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                 )
                 continue
             print("+", " ".join(argv), flush=True)
+            if phase == VALIDATE_PHASE and ceiling is not None:
+                run_ceilinged_phase(phase, argv, workspace, ceiling, record)
+                ledger.write()
+                continue
             run_reported_phase(
                 phase,
                 functools.partial(
@@ -3201,8 +3372,10 @@ def main() -> int:
             ran = " + ".join(
                 v2_run_phases(facade, event, nightly=defers_test_phase(identity, event))
             )
+            for sentence in stopped_phases():
+                ran += f"; {sentence}"
             if stopped_for_nightly():
-                ran += ", stopped; the rest is left to the nightly"
+                ran += f"; {stopped_report()}"
         elif mode == REQUIRED_MODE:
             raise ContractError(
                 "a V1 contract is not admitted in required mode; declare the "

@@ -23,6 +23,7 @@ updates:
       - dependency-name: "pip-audit"
       - dependency-name: "pre-commit"
       - dependency-name: "pytest"
+      - dependency-name: "pytest-xdist"
       - dependency-name: "ruff"
       - dependency-name: "semgrep"
       - dependency-name: "uv"

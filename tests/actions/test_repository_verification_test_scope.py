@@ -13,7 +13,9 @@ A declared budget (CI-LAT-2, CTO answer A-CL-004): in a repository Core has
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -292,6 +294,7 @@ class ScopeAppliedTests(ScopeWiringCase):
         self.assertEqual(
             [
                 ("setup", "-x"),
+                ("validate", "-x"),
                 ("check", "-x"),
                 ("test-fast", f"-x @{self.argsfile}"),
             ],
@@ -318,7 +321,7 @@ class ScopeAppliedTests(ScopeWiringCase):
     def test_no_affected_test_skips_the_phase_and_says_so(self) -> None:
         self.decision = dict(self.scoped(), mode="none", selected=[], argsfile="")
         self.run_v2()
-        self.assertEqual(["setup", "check"], [c[0] for c in self.calls])
+        self.assertEqual(["setup", "validate", "check"], [c[0] for c in self.calls])
         self.assertIn("scope: no affected tests", self.summary_text())
 
     def test_scope_misfire_reruns_the_phase_unscoped(self) -> None:
@@ -354,11 +357,10 @@ class ScopeAppliedTests(ScopeWiringCase):
 
 class ScopeNotAppliedTests(ScopeWiringCase):
     def assert_unchanged(self) -> None:
-        judged = os.environ["GITHUB_EVENT_NAME"] in runner.FAST_TEST_EVENTS
         self.assertEqual(
             [
                 ("setup", "-x"),
-                *([] if judged else [("validate", "-x")]),
+                ("validate", "-x"),
                 ("check", "-x"),
                 (self.calls[-1][0], "-x"),
             ],
@@ -876,6 +878,85 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
         self.run_v2()
         self.assertFalse(runner.stopped_for_nightly())
 
+    def test_a_stop_says_the_ceiling_and_how_many_tests_had_passed(self) -> None:
+        # l9-semantic-compiler-engine, 2026-12-25..29: nine runs stopped at 120 s
+        # after 76 to 975 of about 7,300 tests and read as a plain pass.
+        sentence = (
+            "tests stopped at 120 s after 412 passed; the rest run in the nightly"
+        )
+        self.stopped(failed=0, passed=412)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.run_v2()
+        record = self.scope_record()
+        self.assertEqual(
+            {"ceiling_seconds": 120, "elapsed_seconds": 121.0, "passed": 412},
+            record["stopped"],
+        )
+        self.assertIn(sentence, str(record["reason"]))
+        self.assertEqual(sentence, runner.stopped_report())
+        self.assertIn(sentence, self.summary_text())
+        self.assertIn(
+            f"::notice title=Repository verification::{sentence}", output.getvalue()
+        )
+        # The verdict is unchanged: deferred, never a pass.
+        self.assertEqual("nightly", record["action"])
+        self.assertEqual("not_run", record["phase_status"])
+
+    def test_a_stop_with_no_readable_count_says_the_count_is_unknown(self) -> None:
+        sentence = (
+            "tests stopped at 120 s; how many had run is unknown; "
+            "the rest run in the nightly"
+        )
+        for passed in (None, "many", -1, True):
+            with self.subTest(passed=passed):
+                self.stopped(failed=0)
+                if passed is not None:
+                    self.stopped(failed=0, passed=passed)  # type: ignore[arg-type]
+                self.run_v2()
+                record = self.scope_record()
+                self.assertIsNone(record["stopped"]["passed"])  # type: ignore[index]
+                self.assertEqual(sentence, runner.stopped_report())
+                self.assertIn(sentence, str(record["reason"]))
+
+    def test_several_sessions_add_up_and_one_without_a_count_is_unknown(self) -> None:
+        line = {
+            "role": "session",
+            "exitstatus": 0,
+            "failed": 0,
+            "errored": 0,
+            "collection_errors": 0,
+        }
+        self.stopped(failed=0)
+        self.report_line = "".join(
+            json.dumps({**line, "passed": count}) + "\n" for count in (5, 71)
+        )
+        self.run_v2()
+        self.assertEqual(76, self.scope_record()["stopped"]["passed"])  # type: ignore[index]
+        self.stopped(failed=0)
+        self.report_line = json.dumps({**line, "passed": 5}) + "\n" + json.dumps(line)
+        self.run_v2()
+        self.assertIsNone(self.scope_record()["stopped"]["passed"])  # type: ignore[index]
+
+    def test_a_record_from_before_the_count_still_reads_as_stopped(self) -> None:
+        directory = runner.analyze_report_dir()
+        assert directory is not None
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / runner.SCOPE_RECORD_FILE).write_text(
+            json.dumps({"action": "nightly", "phase_status": "not_run"}),
+            encoding="utf-8",
+        )
+        self.assertTrue(runner.stopped_for_nightly())
+        self.assertEqual(
+            "tests stopped at their ceiling; how many had run is unknown; "
+            "the rest run in the nightly",
+            runner.stopped_report(),
+        )
+
+    def test_a_phase_that_finished_carries_no_stop(self) -> None:
+        self.run_v2()
+        self.assertNotIn("stopped", self.scope_record())
+
     def test_only_a_nightly_whole_suite_has_the_ceiling(self) -> None:
         self.set_entry({"mode": "on", "test_phase": "pull_request"})
         self.assertEqual(["make", "test-fast"], self.final_run())
@@ -1036,7 +1117,7 @@ class BytecodeEnvironmentTests(ScopeWiringCase):
                 if event == "merge_group":
                     self.as_merge_group()
                 self.run_v2()
-                self.assertEqual(4 if event == "schedule" else 3, len(self.seen))
+                self.assertEqual(4, len(self.seen))
                 self.assertTrue(all(value == "1" for _, value in self.seen), self.seen)
 
     def test_core_replaces_a_callers_value(self) -> None:
@@ -1105,7 +1186,7 @@ class ScopedBudgetTests(ScopeWiringCase):
     def test_on_a_scoped_pull_request_runs_under_the_budget(self) -> None:
         self.run_v2(budget=60)
         self.assertEqual([60], self._final_budgets())
-        self.assertEqual([None, None], [b for _, b in self.budgets[:-1]])
+        self.assertEqual([None, 60, None], [b for _, b in self.budgets[:-1]])
 
     def test_on_a_merge_group_runs_its_whole_suite_without_the_budget(self) -> None:
         # CI-TEST-SCOPE: a group is never scoped, so the budget (which bounds
@@ -1206,7 +1287,11 @@ class ScopedBudgetTests(ScopeWiringCase):
                 if event == "merge_group":
                     self.as_merge_group()
                 self.run_v2()
-                self.assertTrue(all(b is None for _, b in self.budgets))
+                # Only Core's own validate ceiling: no test budget is invented.
+                self.assertEqual(
+                    {("validate", runner.VALIDATE_CEILING_SECONDS)},
+                    {item for item in self.budgets if item[1] is not None},
+                )
 
 
 class JudgeEvidenceBudgetTests(ScopedBudgetTests):

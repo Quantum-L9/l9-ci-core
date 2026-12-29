@@ -160,6 +160,7 @@ REQUIREMENTS_TOOLS: tuple[str, ...] = (
     "ruff",
     "mypy",
     "pytest",
+    "pytest-xdist",
     "uv",
 )
 

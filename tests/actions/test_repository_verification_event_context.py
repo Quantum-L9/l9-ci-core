@@ -281,6 +281,16 @@ class ConsumerCommandsSeeTheContextTests(unittest.TestCase):
                     runner, "materialize_inherited", return_value=None
                 ),
                 unittest.mock.patch.object(runner.subprocess, "run", fake_run),
+                # `validate` runs under its ceiling on a push (2026-12-29), so it
+                # is started by the budget mechanism, with the same context.
+                unittest.mock.patch.object(
+                    runner,
+                    "_run_within",
+                    lambda argv, workspace, budget, grace=0: (
+                        False,
+                        fake_run(argv).returncode,
+                    ),
+                ),
                 # Every phase sees the push context; TEST-NIGHTLY, which drops
                 # the test phase on a push, is held off so all four are seen.
                 unittest.mock.patch.object(
@@ -290,7 +300,9 @@ class ConsumerCommandsSeeTheContextTests(unittest.TestCase):
                 (root / ".l9").mkdir()
                 (root / ".l9" / "repo-workflow.json").write_text("{}", encoding="utf-8")
                 self.assertEqual(0, runner.main())
-            self.assertEqual(["make setup", "make check", "make test"], calls)
+            self.assertEqual(
+                ["make setup", "make validate", "make check", "make test"], calls
+            )
             lines = seen.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(calls), len(lines))
             self.assertEqual({f"push {head}"}, set(lines))

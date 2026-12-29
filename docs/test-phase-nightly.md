@@ -16,8 +16,8 @@ One top-level field of Core's scope policy, `.l9/pr-test-scope.json`:
 ```
 
 On `pull_request`, `pull_request_target`, `merge_group` and `push`
-(`FAST_TEST_EVENTS`), repository verification runs `setup check` (`validate` too
-until the amendment of 2026-12-26 below) and no test phase, under `make-v1` and `make-v2` alike, for every repository Core
+(`FAST_TEST_EVENTS`), repository verification runs `setup validate check` (`validate`
+under a 60 s ceiling: amendments of 2026-12-26 and 2026-12-29 below) and no test phase, under `make-v1` and `make-v2` alike, for every repository Core
 verifies. No consumer edit is needed and none can opt out.
 
 Every other event keeps its phases. The nightly full suite
@@ -109,3 +109,62 @@ engine advances Core's action pin. Undo: revert this change. Reader: `run.py` `v
 included. Since this phase left the pull request, that stopped the only full run of the
 suite: nightly 52093515054 ended `.github`'s at its declared 37 s. The budget now binds a
 judged event only (`budgeted_phase`), under either facade.
+
+## Amendment 2026-12-29: `make validate` is back on a judged event, for 60 seconds
+
+This amends the amendment of 2026-12-26. Operator decision, 2026-12-29, verbatim: "If it is
+under a minute we can add it back I removed it due to taking too long".
+
+**The rule.** On a judged event (`FAST_TEST_EVENTS`) repository verification runs `validate`
+again, in its contract position: `setup`, `validate`, `check`, then the test phase the rules
+above leave it. It runs under `VALIDATE_CEILING_SECONDS` (60) in `run.py`, with the budget
+mechanism the test ceiling already uses, which stops the phase's whole process group. One rule
+for every repository and both facades, with no setting.
+
+| `validate` on a judged event | Result |
+|---|---|
+| ends within 60 s, exit 0 | pass, as any phase |
+| ends within 60 s, non-zero | the check fails, as any phase failure; later phases do not run |
+| reaches 60 s | stopped and left to the nightly; `check` and the tests still run |
+
+A stopped `validate` is not a failure and is never recorded as a pass. The log, the job summary
+and a notice on the check say `make validate stopped at its 60 s ceiling; the nightly full suite
+runs it (not a failure, and not a pass)`, and the verdict line repeats it. Every other event (the
+nightly, a dispatch, a release) runs `validate` whole, with no ceiling, as before.
+
+**Why.** The 2026-12-26 rule was written for one repository. Measured:
+
+| Repository | `make validate` |
+|---|---|
+| l9-semantic-compiler-engine | 0.5 to 0.8 s |
+| Core, Cursor-Governance, l9-state | 0 to 3 s |
+| `Quantum-L9/.github` | 23 to 31 minutes (its suite runs inside it) |
+
+So every repository but one lost a check that costs about a second. `Quantum-L9/.github` is
+stopped at 60 s on each judged event, which adds about a minute to its job; its nightly still
+runs the phase whole.
+
+**Receipt.** A stopped `validate` is listed `not_run`, with unknown counts and the reason "the
+phase ran and was stopped at its ceiling of 60 s". `tests_passed` is then `unknown` with that
+cause, so the receipt is `incomplete`, never `pass`, whatever the tests did.
+
+**Reuse.** A run whose `validate` was stopped is not reusable evidence. AGENTS.md §99 admits one
+gap, the test phase left to the nightly, and `tools/receipt_reuse.py` `_only_tests_deferred`
+refuses a receipt that lists any other unfinished phase. In `Quantum-L9/.github` a merge group
+therefore verifies again where §99 reused its pull request's run: `setup`, 60 s of `validate` and
+`check`, not the 23.8 minutes §99 was written against. A run whose `validate` finished is reused
+exactly as before.
+
+**Unchanged.** The expense judge already walks `validate` on every event and refuses nothing
+because the phase runs. A `docs` change still skips verification (CI-CLASS). Core's own
+`validate` (0.3 s) still runs in `nightly-deep.yml`; once the binding engine advances Core's
+action pin it also runs in Core's own check, under the ceiling.
+
+**Given up.** A `validate` that needs more than 60 s is not checked before merge; the nightly
+names it. Up to 60 s is added to a judged run whose `validate` is that long.
+
+The verification action reads its own revision, so this reaches consumers when the binding engine
+advances Core's action pin. Undo: revert this change. Readers: `run.py` `v2_run_phases`,
+`validate_ceiling`, `run_ceilinged_phase`. Tests:
+`tests/actions/test_repository_verification_test_phase_nightly.py` (`ValidateCeilingTests`,
+`PhaseSelectionTests`, and the receipt tests).

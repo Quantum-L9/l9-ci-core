@@ -5,19 +5,19 @@
   "sources": [
     {
       "path": ".github/actions/install-consumer-ci/toolchain-lock.json",
-      "sha256": "sha256:8f45443d3c0475028b1e9c7f4fab8a5cf98b79bcf1024a6eee1dc4251c11e169"
+      "sha256": "sha256:6c96fbe4a29289670c7215c8292c7a5cb17820adbf785ec16c88c7cc3742dad2"
     },
     {
       "path": ".github/actions/install-consumer-ci/core-owned-tools.json",
-      "sha256": "sha256:2aa1f4a715027db8ee8a4a4e727c935243a6966a0c3b4f7929e70ec84cdeeda0"
+      "sha256": "sha256:d5c08de8cc2bc9708243627da6695036653f151903293e1b19fe68349934992a"
     },
     {
       "path": "tools/l9_repo/stamp.py",
-      "sha256": "sha256:97133acb564b21dc7baf0f5c908bc756804a5e76da2117ce0256a05e42696d44"
+      "sha256": "sha256:a290acc7af9b650a77291916c5287edb0e546e25878cf364d880e1e49dee557a"
     },
     {
       "path": "tools/l9_repo/tool_ownership.py",
-      "sha256": "sha256:b62240ae4a6e6ea80ac4fab7f193e1e1468dabcab07a7ccfe526280a6746444c"
+      "sha256": "sha256:b6d0ad3f745c6fded6ea1e99fc8a4f961431166ce403ff23e5925b09d14af376"
     }
   ],
   "profiles": [
@@ -200,6 +200,18 @@
       "configs": [
         "pytest.ini"
       ],
+      "profiles": [
+        "python",
+        "python+typescript"
+      ],
+      "pre_commit_hook_profiles": [],
+      "runs": [],
+      "action_runs": []
+    },
+    {
+      "name": "pytest-xdist",
+      "version": "3.9.0",
+      "configs": [],
       "profiles": [
         "python",
         "python+typescript"

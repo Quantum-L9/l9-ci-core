@@ -101,6 +101,7 @@ class CoresOwnLockTests(unittest.TestCase):
                 "pip-audit",
                 "pre-commit",
                 "pytest",
+                "pytest-xdist",
                 "ruff",
                 "semgrep",
                 "uv",

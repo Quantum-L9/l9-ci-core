@@ -128,6 +128,13 @@ TOOLS: Mapping[str, Mapping[str, Any]] = {
         "configs": ("pytest.ini",),
         "runs": (),
     },
+    # Installed beside pytest so a repository can run its suite in parallel
+    # (`-n`). Installing it changes no run: no stamped config and no Core step
+    # passes `-n`, and a repository opts in from its own `Repo.mk`.
+    "pytest-xdist": {
+        "configs": (),
+        "runs": (),
+    },
     "python": {
         "configs": (".python-version",),
         "runs": (

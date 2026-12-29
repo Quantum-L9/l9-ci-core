@@ -137,6 +137,9 @@ class LockBindingTests(unittest.TestCase):
         "pip-audit",
         "pre-commit",
         "pytest",
+        # installed beside pytest for a repository that runs `-n`; no Core
+        # step or stamped config passes it
+        "pytest-xdist",
         "python",
         "ruff",
         "semgrep",
