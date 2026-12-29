@@ -67,6 +67,15 @@ Quantum-Website-Cursor `fail` (no `.l9/repo-workflow.json`). Root causes:
 | Cursor-Governance | `skills/*/scripts/*self_test.py` (54) | root `conftest.py` `collect_ignore`; the `skill-contracts` suite runs them as scripts with their own runners, which write no session line | Yes, nightly, unreported |
 | Cursor-Governance | seven `environment/program-execution/` subtrees (523) | root `conftest.py:100` `collect_ignore` (program-execution eviction target, CANONICAL_LAW.md) | **No suite runs them** |
 
+> **2026-12-29 amendment.** The last row is withdrawn. Cursor-Governance's
+> `program-execution-packages` and `program-execution-compiler` suites
+> (`ops/config/python-contract.json`, 2026-12-23) run those seven subtrees every
+> night: the receipt of nightly run 52499109446 collected all 523 of their
+> expected tests and assigned none to the exclusion. Left in place, it would have
+> kept the leg green if they stopped running, so `.l9/pr-classes.json` no longer
+> declares it. `test_exclusions` is read only by `tools/analyze_receipt.py`; it
+> never took part in the pull-request selection (`tools/pr_test_scope.py`).
+
 ## Cursor-Governance gap (D)
 
 `test_roots` stay as declared: every one of the 726 misses is a real

@@ -155,18 +155,6 @@
 						"skills/*/scripts/*self_test.py"
 					],
 					"why": "run by the skill-contracts suite of ops/config/python-contract.json as scripts with their own runners, which write no session report the receipt can read"
-				},
-				{
-					"paths": [
-						"environment/program-execution/adapters/**",
-						"environment/program-execution/campaigns/scripts/**",
-						"environment/program-execution/compiler/tests/**",
-						"environment/program-execution/core/tests/**",
-						"environment/program-execution/integrations/**",
-						"environment/program-execution/mission/tests/**",
-						"environment/program-execution/peer_execution/tests/**"
-					],
-					"why": "program-execution eviction target (CANONICAL_LAW.md): the root conftest.py collect_ignore leaves these out and no suite in ops/config/python-contract.json runs them, so they run nowhere"
 				}
 			],
 			"audit_intensity": {
