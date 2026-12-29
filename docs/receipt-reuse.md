@@ -255,6 +255,121 @@ change; nothing here prepares one.
 
 Tests: `tests/tools/test_push_reuse_shadow.py`.
 
+## Push reuse shadow: the first day, and the corrected rule (2026-12-29)
+
+**Still a shadow. Nothing here turns reuse on.** This section supersedes the
+rule, the record and the "later decision" paragraph of the section above. The
+workflow, its permissions and its trigger are unchanged.
+
+### What the first day's records showed
+
+Eighteen `l9.push-reuse-shadow/v1` records, two per push, cover nine pushes to
+`main` (#816, #823 to #830). Eight were recorded `would_reuse: true`; #828 had
+another tree. Read against the job logs of the pull-request runs:
+
+| Pushes | Pull-request run of `self-ci.yml` | Push run | Reuse would have been |
+|---|---|---|---|
+| #816, #823, #824, #827 | whole lanes: 125 or 126 of the unit lane, 105 of 105 | the same tests | sound |
+| #825, #826, #829, #830 | scoped: 102 of 126 and 102 of 105 modules, 2,185 + 2,728 tests | whole lanes, 2,432 + 2,760 tests | unsound: 279 tests never run on that tree |
+
+So whole-run reuse of `self-ci.yml` was sound for four pushes in nine.
+
+### The defect
+
+The v1 decision compared trees and run conclusions only. A pull-request run of
+`self-ci.yml` passes after running the modules its change can affect
+(`tools/render_test_modules.py --select`, docs/pr-test-scope.md); the push runs
+the whole lane. A green scoped run does not prove the whole lane, and live
+reuse already refuses exactly this (`tools/receipt_reuse.py` `check_scope`:
+"the source ran a scoped test phase; it proves no push"). The shadow had no such
+check and did not name scope under `not_compared`.
+
+### How the selection reaches the shadow
+
+`render_test_modules.py --select <lane>` writes the selection it prints as JSON
+(`l9.test-selection/v1`) to the file `TEST_SELECTION_RECORD` names: lane, event,
+the tree at `HEAD`, modules selected and total, `full`, the reason, the modules
+left out, and how many tests the selected and all modules define (a static
+count by `tools/expected_tests.py`; `null` when it cannot be read). Each test
+lane's job in `self-ci.yml` uploads it as `l9-test-selection-<lane>`, kept 14
+days. The shadow reads it from the pull-request run with the `actions: read` it
+already holds. No second selector exists: the file is written by the tool that
+selects, from the same answer.
+
+### The corrected rule (`l9.push-reuse-shadow/v2`)
+
+Each workflow has its own entry in `decisions`: `would_reuse` or `would_run`
+with `reason_codes`.
+
+| Workflow | `would_reuse` only when | Otherwise `would_run` with |
+|---|---|---|
+| `self-ci.yml` | one merged pull request is bound, the trees are equal, the newest pull-request run is `success` within seven days, and every lane's selection is read, names the pushed tree and ran N of N modules | `push_not_bound`, `tree_differs`, `source_run_not_passed`, `selection_unreadable`, `selection_other_tree`, `scoped_pull_request_run` |
+| `self-analysis.yml` | never today | `profile_differs` (and any of the first three above) |
+
+- **Scope** is judged by `receipt_reuse.check_scope` itself, asked as a push
+  asks it. The shadow adds no second predicate. `self-ci.yml` has no deferred
+  or time-bounded test phase: a lane that stops on time fails its job, and the
+  run is then not `success`.
+- **The complement.** For each lane the record keeps
+  `complement: {modules, tests_defined}`: what the pull request did not run.
+  The record's top-level `complement` adds the lanes up. An uncounted lane is
+  `null`, never zero.
+- **`profile_differs`.** `self-analysis.yml` runs profile `merge` on a push and
+  `pr_fast` on a pull request. Core's own defaults give the two profiles the
+  same SDK profile, strictness, mode, provider, policy, thresholds and rule
+  mode (`.github/actions/resolve-governance/defaults/`). That is not a proof:
+  what the SDK does with the profile name and the event is not readable from
+  this repository, and a repository's governance may set the two apart.
+  UNKNOWN, so it stays `would_run`.
+- **`push_duties: ["sonar_coverage"]`.** On a push, `self-ci.yml`'s Sonar job
+  reads the coverage reports of that same run. A reused push would still have
+  to run or carry coverage.
+- **The merge ref's tree** is now compared: each selection names the tree its
+  job checked out. `not_compared` keeps that line only when a lane was unread.
+- **`comparison`**, per workflow and for the whole push: `agrees`, `mismatch`,
+  `push_run_cancelled` (the next push cancelled it; no verdict),
+  `push_run_unfinished`, or `not_proposed`. `agrees` keeps its meaning.
+- **`would_reuse`** at the top is true only when every workflow would reuse,
+  which `profile_differs` rules out today.
+
+The schema is `v2` because the meaning of `would_reuse` changed, as
+`tools/shadow_mismatch.py` did for its snapshots. Every v1 field is still
+present. A v1 record's `would_reuse` is unqualified and is never counted as a
+reuse.
+
+### Reading a week of records
+
+```
+python3 -I tools/push_reuse_shadow.py summarize --records <folder> [--json]
+```
+
+One record counts per pushed revision. It reports, per workflow, how often
+reuse was proposed and how it compared (`unsound` is the number of
+mismatches), why the others would run, and the complement totals per lane. The
+first day, replayed through the new rule: `self-ci.yml` would reuse 4 (agrees
+4, unsound 0) and would run 4 for `scoped_pull_request_run`, leaving out 27
+modules and 279 tests each time (24 modules and 247 tests in the unit lane, 3
+and 32 in the repository lane).
+
+### What would justify switching whole-run reuse on for Core
+
+An operator decision, on this evidence at least:
+
+- a week of v2 records covering every push to `main` in that week;
+- zero `unsound` for `self-ci.yml`, and no `would_reuse` whose comparison is
+  still `push_run_cancelled` or `push_run_unfinished` left unexplained;
+- an answer for the runner image (`not_compared`) and for `sonar_coverage`;
+- for `self-analysis.yml`, a proof that `pr_fast` proves what `merge` proves.
+
+### Recorded option, not built: run only the complement on push
+
+After a scoped pull-request run, a push could run only the modules that run
+left out, on the same tree, instead of the whole lane. The records now measure
+what that would cover. Nothing implements it and nothing here prepares it.
+
+Tests: `tests/tools/test_push_reuse_shadow.py`,
+`tests/tools/test_render_test_modules.py`.
+
 ## A canary leg as a consumer's delta base: not possible today (2026-12-17)
 
 A promotion-canary leg could seed a consumer's R2 delta only from a

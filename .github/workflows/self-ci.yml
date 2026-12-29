@@ -62,9 +62,21 @@ jobs:
       # can affect. A merge group, a push and any doubt run the whole lane.
       - name: Select the tests the change can affect
         id: scope
+        env:
+          TEST_SELECTION_RECORD: ${{ runner.temp }}/l9-test-selection/UNIT_TEST_MODULES.json
         run: |
           set -euo pipefail
           python3 tools/render_test_modules.py --select UNIT_TEST_MODULES >> "${GITHUB_OUTPUT}"
+      # The selection as data (l9.test-selection/v1): how many of the lane's modules
+      # this run ran, on which tree, and which it left out. A run that passed a
+      # scoped lane has not proven the whole lane; this is how a reader tells.
+      - name: Keep the selection
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-test-selection-UNIT_TEST_MODULES
+          path: ${{ runner.temp }}/l9-test-selection/UNIT_TEST_MODULES.json
+          if-no-files-found: warn
+          retention-days: 14
       # The other half of tests/pr-modules.mk; `make test` runs the first half in
       # Repository contract. A missing file or a zero collection fails.
       - name: make test-unit
@@ -154,9 +166,21 @@ jobs:
       # can affect. A merge group, a push and any doubt run the whole lane.
       - name: Select the tests the change can affect
         id: scope
+        env:
+          TEST_SELECTION_RECORD: ${{ runner.temp }}/l9-test-selection/REPO_TEST_MODULES.json
         run: |
           set -euo pipefail
           python3 tools/render_test_modules.py --select REPO_TEST_MODULES >> "${GITHUB_OUTPUT}"
+      # The selection as data (l9.test-selection/v1): how many of the lane's modules
+      # this run ran, on which tree, and which it left out. A run that passed a
+      # scoped lane has not proven the whole lane; this is how a reader tells.
+      - name: Keep the selection
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-test-selection-REPO_TEST_MODULES
+          path: ${{ runner.temp }}/l9-test-selection/REPO_TEST_MODULES.json
+          if-no-files-found: warn
+          retention-days: 14
       # The same `make test` run, measured: Repo.mk's REPO_TEST_RUNNER is the only
       # thing that changes, so the phase still runs Core's own leaf.
       - name: make test
