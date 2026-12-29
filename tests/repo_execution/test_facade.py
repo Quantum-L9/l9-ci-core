@@ -348,7 +348,7 @@ class MakeV2RunnerPhaseTests(unittest.TestCase):
         for event in ("pull_request", "pull_request_target", "merge_group", "push"):
             with self.subTest(event=event):
                 self.assertEqual(
-                    ("setup", "check", "test-fast"),
+                    ("setup", "validate", "check", "test-fast"),
                     runner.v2_run_phases("make-v2", event),
                 )
 
@@ -360,10 +360,13 @@ class MakeV2RunnerPhaseTests(unittest.TestCase):
                     runner.v2_run_phases("make-v2", event),
                 )
 
-    def test_make_v1_leaves_only_validate_out_of_a_judged_event(self) -> None:
+    def test_make_v1_runs_every_phase_on_every_event(self) -> None:
+        # 2026-12-29: `validate` is back on a judged event, under its ceiling.
         self.assertEqual(
-            ("setup", "check", "test"), runner.v2_run_phases("make-v1", "pull_request")
+            runner.V2_REQUIRED_PHASES, runner.v2_run_phases("make-v1", "pull_request")
         )
+        self.assertEqual(60, runner.validate_ceiling("pull_request"))
+        self.assertIsNone(runner.validate_ceiling("schedule"))
         for event in ("schedule", ""):
             with self.subTest(event=event):
                 self.assertEqual(

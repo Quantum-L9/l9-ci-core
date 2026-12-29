@@ -477,15 +477,38 @@ def stopped_reason(stopped: Mapping[str, Any]) -> str:
     ceiling = _int(stopped.get("ceiling_seconds"))
     passed = _int(stopped.get("passed"))
     limit = "" if ceiling is None else f" of {ceiling} s"
-    ran = (
-        "how many tests had passed is unknown"
-        if passed is None
-        else f"{passed} test(s) had passed"
-    )
+    if "passed" not in stopped and "deferred" in stopped:
+        # A phase that is not the test phase (`validate`): no test count is claimed.
+        ran = ""
+    elif passed is None:
+        ran = "; how many tests had passed is unknown"
+    else:
+        ran = f"; {passed} test(s) had passed"
     return (
-        f"{STOPPED_AT_CEILING}{limit}; {ran}; the rest is left to the nightly "
+        f"{STOPPED_AT_CEILING}{limit}{ran}; the rest is left to the nightly "
         "and nothing here is a pass"
     )
+
+
+def stopped_early(
+    phases: Sequence[dict[str, Any]], suite: Mapping[str, Any]
+) -> list[str]:
+    """The phases Core stopped at a ceiling, the suite's own test phase aside.
+
+    That one is the selected suite's deferral (``action: nightly``). Any other,
+    ``validate`` on a judged event, ran and was left unfinished: the run cannot
+    say it passed.
+    """
+
+    return [
+        phase["phase"]
+        for phase in phases
+        if phase["status"] == "not_run"
+        and phase["phase"] != suite.get("phase")
+        and str((phase.get("counts") or {}).get("reason") or "").startswith(
+            STOPPED_AT_CEILING
+        )
+    ]
 
 
 def counts_for_phase(
@@ -1242,6 +1265,7 @@ def _tests_passed(
     declared: str | None = None,
     empty_selection: bool = False,
     deferred: bool = False,
+    stopped: Sequence[str] = (),
 ) -> tuple[str, str]:
     """``empty_selection``: the scope tool authoritatively selected no test
     (#575). Its final phase is truthfully ``not_run``; on a successful job
@@ -1250,7 +1274,10 @@ def _tests_passed(
 
     ``deferred``: the event left the test phase to the nightly (AGENTS.md §85).
     Whatever tests an earlier phase ran, that phase did not run, so a run
-    without a failure proves nothing about it."""
+    without a failure proves nothing about it.
+
+    ``stopped``: the phases Core stopped at a ceiling (:func:`stopped_early`).
+    A run that left one unfinished is never a pass, whatever its tests did."""
 
     final = phases[-1] if phases else None
     measured = measured_phase(phases, declared) if declared else final
@@ -1262,6 +1289,12 @@ def _tests_passed(
     failed = any(p and p["status"] == "fail" for p in (final, measured))
     if job_status == "failure" or failed or failures:
         return "unsatisfied", "the job or its test phase failed"
+    if stopped:
+        left = (
+            f"phase {', '.join(stopped)} was stopped at its ceiling and left to the "
+            "nightly full suite; a stopped phase is never a pass"
+        )
+        return "unknown", f"{left}; {DEFERRED}" if deferred else left
     if deferred:
         return "unknown", DEFERRED
 
@@ -1312,6 +1345,7 @@ def obligations_for(
         empty_selection=suite.get("action") == "none"
         and suite.get("selection") == SELECTION_AUTHORITATIVE,
         deferred=suite.get("action") == "nightly",
+        stopped=stopped_early(phases, suite),
     )
     if not tested:
         bound, bound_detail = "unsatisfied", "no tested revision"

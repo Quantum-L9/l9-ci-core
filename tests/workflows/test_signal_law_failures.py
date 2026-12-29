@@ -310,10 +310,24 @@ class BudgetedPhaseTests(unittest.TestCase):
             ],
             run.call_args_list,
         )
-        popen.assert_called_once_with(
-            ["make", "test"], cwd=self.dir, start_new_session=True
+        # `validate` runs under Core's own ceiling on a judged event (2026-12-29),
+        # through the same budget mechanism; the declared budget times `test` alone.
+        self.assertEqual(
+            [
+                unittest.mock.call(
+                    ["make", phase], cwd=self.dir, start_new_session=True
+                )
+                for phase in ("validate", "test")
+            ],
+            popen.call_args_list,
         )
-        process.wait.assert_called_once_with(timeout=60)
+        self.assertEqual(
+            [
+                unittest.mock.call(timeout=runner.VALIDATE_CEILING_SECONDS),
+                unittest.mock.call(timeout=60),
+            ],
+            process.wait.call_args_list,
+        )
 
     def test_run_v2_passes_the_budget_to_that_phase_alone(self) -> None:
         cases = {
@@ -332,13 +346,15 @@ class BudgetedPhaseTests(unittest.TestCase):
             ):
                 runner.run_v2(self.dir, facade, budget)
             phases = runner.v2_run_phases(facade, event)
+            ceiling = runner.validate_ceiling(event)
+            ceilings = {} if ceiling is None else {"validate": ceiling}
             self.assertEqual(
                 [
                     unittest.mock.call(
                         phase,
                         ["make", phase],
                         self.dir,
-                        budget=expected.get(phase),
+                        budget=expected.get(phase, ceilings.get(phase)),
                     )
                     for phase in phases
                 ],

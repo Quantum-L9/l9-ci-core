@@ -161,6 +161,11 @@ is `nightly`, the three obligations about those tests (`expected_derived`,
 a run is never an R2 delta base: it proved no test. Core's
 push and the nightly keep the strict bar.
 
+**A `validate` stopped at its ceiling (2026-12-29).** On a judged event `validate` runs for at
+most 60 s (`docs/test-phase-nightly.md`). A receipt that lists any phase but the deferred test
+phase as unfinished is not accepted: the rule above admits that one gap. Such a run is
+verified again, on a pull-request re-run and in the merge queue alike.
+
 ## Push: Core's own default-branch push (2026-12-17)
 
 **2026-12-22: no push reuses today.** GitHub lists no pull request on a merged
