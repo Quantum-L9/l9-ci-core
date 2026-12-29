@@ -1469,8 +1469,15 @@ class ShippedPolicyTests(unittest.TestCase):
             for name in data["repositories"]
             if runner.merge_group_scoped(name, POLICY)
         }
+        # 2026-12-29 (AGENTS.md §104): three more repositories test on their pull
+        # requests under the ceiling, with the relaxed selection still in shadow.
+        ceilinged = {
+            "Quantum-L9/l9-ci-debt-intelligence",
+            "Quantum-L9/l9-ci-debt-resolver",
+            "Quantum-L9/l9-deploy",
+        }
         self.assertEqual(qualified, relaxed)
-        self.assertEqual(qualified, nightly)
+        self.assertEqual(qualified | ceilinged, nightly)
 
     def test_shipped_policy_is_valid_and_defaults_on(self) -> None:
         # 2026-12-03, operator: shadow mode off, Cursor-Governance scoped (on).
@@ -1487,9 +1494,16 @@ class ShippedPolicyTests(unittest.TestCase):
         # 2026-12-24, CI-SELECTIVE-ACTIVATION-01 (Founder): Core, the SDK and the
         # compiler on, and the three pytest repositories' tests back on their pull
         # requests.
+        # 2026-12-29 (AGENTS.md §104): the Resolver, the Intelligence repository
+        # and l9-deploy test on their pull requests too, without `relaxed`.
         scoped = {
             "mode": "on",
             "relaxed": "on",
+            "full_suite": "nightly",
+            "test_phase": "pull_request",
+        }
+        ceilinged = {
+            "mode": "on",
             "full_suite": "nightly",
             "test_phase": "pull_request",
         }
@@ -1502,9 +1516,12 @@ class ShippedPolicyTests(unittest.TestCase):
                 "Quantum-L9/Cursor-Governance": scoped,
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
                 "Quantum-L9/l9-ci-core": {"mode": "on"},
+                "Quantum-L9/l9-ci-debt-intelligence": ceilinged,
+                "Quantum-L9/l9-ci-debt-resolver": ceilinged,
                 "Quantum-L9/l9-ci-sdk": scoped,
                 "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},
+                "Quantum-L9/l9-deploy": ceilinged,
                 "Quantum-L9/l9-node-template": {"mode": "off"},
                 "Quantum-L9/l9-semantic-compiler-engine": scoped,
                 "Quantum-L9/l9-state": {"mode": "off"},
