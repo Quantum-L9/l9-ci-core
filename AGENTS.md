@@ -3931,3 +3931,25 @@ Record: `docs/repository-execution-runtime.md`. Tests:
 
 Record: `docs/CONVERGENCE.md` § Following the called file only. Tests:
 `tests/bindings/test_workflow_ref_callee.py`, `tests/bindings/test_workflow_ref_mesh.py`.
+
+## 108. `make validate` has 120 seconds on a judged event (2026-12-29) — amends §101 — owner decision
+
+The owner accepts up to two minutes for this phase. `VALIDATE_CEILING_SECONDS`
+(`run-repository-verification/run.py`) is 120, one value for every repository. The rest of §101
+stands: a `validate` that ends in time passes or fails the check, and one that reaches the
+ceiling is stopped, left to the nightly, and is neither a failure nor a pass.
+
+- **Why.** At 60 s, `Quantum-L9/.github` was stopped in 22 of 22 runs read that day.
+- **What to expect there.** Without its projection-admission suite the phase needs 86 to 126 s,
+  about 110 s in the middle: most runs finish, with about 10 s to spare. With the suite, which
+  runs when the change touches `ops/admission-suite-paths.txt` (11 of 15 pull requests), it needs
+  152 to 219 s and is still stopped. Do not read this change as "it now always finishes".
+- **Reuse.** A finished `validate` restores merge-group receipt reuse (§99). A stopped one is
+  still never reused.
+- **Elsewhere.** No cost: the other 26 repositories of nightly 52499109446 took 0.1 to 14.1 s.
+- **Text.** Only the number in the stopped sentence changed. A reader must not pin the number.
+- **Reach.** Through Core's action pin in `org-ci.yml`, which the binding engine advances.
+
+Record: `docs/test-phase-nightly.md`, last amendment. Tests:
+`tests/actions/test_repository_verification_test_phase_nightly.py` (`ValidateCeilingTests`),
+`tests/repo_execution/test_facade.py`.
