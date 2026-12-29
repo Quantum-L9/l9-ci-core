@@ -113,6 +113,8 @@ class AnalyzeReceiptWorkflowTests(unittest.TestCase):
             "${{ steps.repository_verify.outcome }}", env["RECEIPT_VERIFY_OUTCOME"]
         )
         self.assertEqual("${{ steps.pr_class.outputs.class }}", env["RECEIPT_CLASS"])
+        # The REST job id of this job, needing no permission.
+        self.assertEqual("${{ job.check_run_id }}", env["RECEIPT_CHECK_RUN_ID"])
         run = self.write["run"]
         self.assertIn('fetch -q --depth=1 origin "${CORE_SHA}"', run)
         self.assertIn(
@@ -163,6 +165,10 @@ class CanaryReceiptTests(unittest.TestCase):
             names = [s.get("name") for s in steps]
             with self.subTest(leg=name):
                 self.assertIn("Write the Analyze receipt", names)
+                write = next(s for s in steps if s.get("id") == "receipt")
+                self.assertEqual(
+                    "${{ job.check_run_id }}", write["env"]["RECEIPT_CHECK_RUN_ID"]
+                )
                 upload = next(
                     s for s in steps if s.get("name") == "Upload the Analyze receipt"
                 )

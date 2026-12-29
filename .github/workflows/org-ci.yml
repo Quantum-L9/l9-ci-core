@@ -2994,6 +2994,9 @@ jobs:
           RECEIPT_VERIFY_OUTCOME: ${{ steps.repository_verify.outcome }}
           RECEIPT_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
           RECEIPT_VERIFY_FAILURE: ${{ steps.repository_verify.outputs.failure-kind }}
+          # The job itself: its check run id is its REST job id, so a reader
+          # binds this receipt to one job of the run (docs/analyze-receipt.md).
+          RECEIPT_CHECK_RUN_ID: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/l9-analyze-receipt"
