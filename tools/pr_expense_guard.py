@@ -44,6 +44,16 @@ has ``on`` (its own entry, or the policy's ``default_mode``) with an
 the affected tests, so a whole-tree pytest selection there is ``BOUNDED``. The
 same selection is still refused anywhere Core does not scope it: a merge
 group, a push, ``shadow`` or ``off``, and a consumer workflow's own step.
+
+Another repository's script (EXTERNAL-CHECKOUT). A workflow step may run a
+script from a repository the same job checks out beside, or instead of, this
+one. That file is not in the revision and is not unknown: the job names the
+repository it comes from. It is reported as ``EXTERNAL_CHECKOUT`` naming that
+repository, is never read, and is neither a finding against this repository nor
+a test selection for it, as a reusable workflow of another repository already
+is. A script under a checkout of *this* repository is judged as the file it is.
+``_Checkouts`` states what counts as proof; without it the script stays
+``UNKNOWN_SCRIPT``.
 """
 
 from __future__ import annotations
@@ -77,6 +87,9 @@ _PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
 #: The finding of a make test phase the required workflow does not run on the
 #: event (TEST-NIGHTLY); never a failing status.
 _NIGHTLY = "TEST_PHASE_NIGHTLY"
+#: The finding of a script a job runs from its checkout of another repository.
+#: Never a failing status, and never a selection of this repository's tests.
+_EXTERNAL = "EXTERNAL_CHECKOUT"
 _PYTEST_COMMANDS = frozenset({"pytest", "py.test"})
 # How the judge words code that leaves the revision ("escapes", always kept
 # under a budget) and a node script or vitest config it cannot find there
@@ -513,7 +526,8 @@ def _collect(root: Path, event: str) -> list[_Hit]:
     seen: set[Path] = set()
     for path in relevant:
         _walk_workflow(root, path, event, hits, seen, inherited=True)
-    return hits
+    # The log prints the first findings only; what decides the verdict comes first.
+    return sorted(hits, key=lambda hit: hit.code == _EXTERNAL)
 
 
 def _workflow_paths(root: Path) -> list[Path]:
@@ -655,6 +669,7 @@ def _walk_job(
         raise GuardParseError(f"{workflow} steps are not a list")
     skipped_test = False
     checkout_paths: set[str] = set()
+    checkouts = _Checkouts()
     pins_allowed = _job_allows_pins(job, steps)
     earlier_inert = True
     for step in steps:
@@ -667,6 +682,7 @@ def _walk_job(
         checkout_path = _own_checkout_path(step)
         if checkout_path:
             checkout_paths.add(checkout_path)
+        checkouts.observe(step)
         step_if = _text(step.get("if"))
         step_name = str(step.get("name", ""))
         step_sonar = (
@@ -690,12 +706,14 @@ def _walk_job(
                 depth=0,
                 seen=set(),
                 pins_allowed=step_pins,
+                workspace=checkouts.workspace(step, job),
             )
-            hits.extend(
-                _step_declaration(
-                    step, step_hits, f"{workflow.name}:{job_id}:{step_name or 'step'}"
-                )
-            )
+            for hit in _step_declaration(
+                step, step_hits, f"{workflow.name}:{job_id}:{step_name or 'step'}"
+            ):
+                # A harness run in ten steps is one fact, reported once.
+                if hit.code != _EXTERNAL or hit not in hits:
+                    hits.append(hit)
     if skipped_test and not any(hit.code == "BOUNDED" for hit in hits):
         reachable_bad = any(hit.code in _STATUS_ORDER[:5] for hit in hits)
         if not reachable_bad:
@@ -936,6 +954,158 @@ def _under_checkout(directory: str, checkout_paths: set[str]) -> str:
     return directory
 
 
+# ── Scripts of another repository's checkout (EXTERNAL-CHECKOUT) ────────────
+# A job's workspace is what its checkout steps put there, which need not be
+# this revision at the root. A step may run a script of another repository's
+# checkout; the judge cannot read that file, and it does not have to: whose
+# file it is, is written in the workflow. It is that repository's code, judged
+# where it lives, as `_other_repository_workflow` already decides for `uses:`.
+#
+# The claim must be proven by the job itself, before the step, from literals:
+# an unconditional `actions/checkout` of a literal `owner/name` that is not the
+# judged repository, at a literal path that holds the script. The innermost
+# checkout holding the path decides. Anything less proves nothing and the
+# script keeps the verdict it has without this section.
+_JUDGED = "judged revision"
+_UNPROVEN = ""
+_REPOSITORY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+_ALWAYS_RUNS = frozenset({"", "true", "always()", "success()"})
+# The refs of a checkout of this repository that are the revision under
+# judgement. Another branch or tag holds other files.
+_JUDGED_REFS = frozenset(
+    {
+        "github.sha",
+        "github.ref",
+        "github.head_ref",
+        "github.event.pull_request.head.sha",
+        "github.event.pull_request.head.ref",
+    }
+)
+# A shell text that may leave the step's directory: after it, a relative path
+# is not known to be under any checkout.
+_CHANGES_DIRECTORY = re.compile(
+    r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])|(?<!\S)(?:-[CD]|--chdir|--directory)"
+)
+
+
+@dataclass(frozen=True)
+class _Workspace:
+    """Where a step runs, and which repository each checkout path holds."""
+
+    owners: tuple[tuple[str, str], ...]
+    directory: str
+
+    def place(self, token: str) -> tuple[str, str]:
+        """``(owner, path inside that checkout)`` of a literal relative path."""
+
+        relative = token.strip().strip("'\"")
+        if relative.startswith(("/", "~")) or ".." in relative.split("/"):
+            return _UNPROVEN, ""
+        path = posixpath.normpath(posixpath.join(self.directory, relative))
+        best: tuple[str, str] | None = None
+        for prefix, owner in self.owners:
+            held = prefix == "" or path.startswith(prefix + "/")
+            if held and (best is None or len(prefix) > len(best[0])):
+                best = (prefix, owner)
+        if best is None:
+            return _UNPROVEN, ""
+        prefix, owner = best
+        return owner, path[len(prefix) + 1 :] if prefix else path
+
+
+class _Checkouts:
+    """The checkouts of one job, in step order."""
+
+    def __init__(self) -> None:
+        self.owners: dict[str, str] = {}
+        # A checkout that may hold this repository landed at a path the judge
+        # cannot read, so it may be anywhere, another checkout included.
+        self.unplaced = False
+
+    def observe(self, step: Mapping[str, object]) -> None:
+        uses = step.get("uses")
+        if not isinstance(uses, str) or not uses.strip().startswith(
+            "actions/checkout@"
+        ):
+            return
+        options = step.get("with")
+        if options is None:
+            options = {}
+        if not isinstance(options, dict):
+            self.unplaced = True
+            return
+        owner = _checkout_owner(options)
+        path = _literal_directory(options.get("path"))
+        if path is None:
+            self.unplaced = self.unplaced or owner in {_JUDGED, _UNPROVEN}
+            return
+        condition = _bare_expression(_text(step.get("if")) or "").lower()
+        self.owners[path] = owner if condition in _ALWAYS_RUNS else _UNPROVEN
+
+    def workspace(
+        self, step: Mapping[str, object], job: Mapping[str, object]
+    ) -> _Workspace | None:
+        """The workspace a run step sees, or ``None`` when it proves nothing."""
+
+        if self.unplaced or not self.owners:
+            return None
+        declared = _text(step.get("working-directory")) or ""
+        if not declared.strip():
+            declared = _text(_nested_workdir(job.get("defaults"))) or ""
+        directory = _literal_directory(declared)
+        if directory is None:
+            return None
+        return _Workspace(tuple(self.owners.items()), directory)
+
+
+def _bare_expression(value: str) -> str:
+    """``value`` on one line, without one enclosing ``${{ }}``."""
+
+    compact = " ".join(value.split())
+    if (
+        compact.startswith("${{")
+        and compact.endswith("}}")
+        and "${{" not in compact[3:]
+    ):
+        return compact[3:-2].strip()
+    return compact
+
+
+def _literal_directory(value: object) -> str | None:
+    """A literal directory inside the workspace (``""`` is its root)."""
+
+    if value is None:
+        return ""
+    if not isinstance(value, str) or "$" in value:
+        return None
+    text = value.strip()
+    if text.startswith(("/", "~")) or ".." in text.split("/"):
+        return None
+    normalized = posixpath.normpath(text)
+    return "" if normalized == "." else normalized
+
+
+def _checkout_owner(options: Mapping[str, object]) -> str:
+    """Whose files a checkout step holds: the judged revision, the literal
+    ``owner/name`` of another repository, or unproven."""
+
+    declared = _text(options.get("repository")) or ""
+    named = declared.strip()
+    current = _current_repository()
+    if (
+        named
+        and _bare_expression(named) != "github.repository"
+        and (named.casefold() != current.casefold())
+    ):
+        # Without GITHUB_REPOSITORY no name is known to be another repository.
+        external = current and _REPOSITORY_NAME.fullmatch(named)
+        return named if external else _UNPROVEN
+    ref = _bare_expression(_text(options.get("ref")) or "")
+    if ref and not all(part.strip() in _JUDGED_REFS for part in _split_top(ref, "||")):
+        return _UNPROVEN
+    return _JUDGED
+
+
 def _with_workflow_workdir(
     job: Mapping[str, object], workflow_workdir: object
 ) -> Mapping[str, object]:
@@ -980,12 +1150,15 @@ def _scan_shell(
     seen: set[str],
     test_recipe: bool = False,
     pins_allowed: bool = True,
+    workspace: _Workspace | None = None,
 ) -> None:
     if depth > 8:
         hits.append(_Hit("UNKNOWN_SCRIPT", "nested script depth exceeded"))
         return
     stripped = _strip_heredocs(script)
     stripped = _strip_shell_comments(stripped)
+    if _CHANGES_DIRECTORY.search(stripped):
+        workspace = None
     arrays = _parse_arrays(stripped)
     stripped = _strip_arrays(stripped)
     arrays = {**_parse_literal_scalars(stripped), **arrays}
@@ -1009,7 +1182,11 @@ def _scan_shell(
                 test_recipe=test_recipe,
                 pinned=pins.current(),
                 pins_allowed=pins.allowed,
+                workspace=workspace,
             )
+            if {"source", "."}.intersection(argv[:2]):
+                # A sourced script may change this shell's directory.
+                workspace = None
         pins.pin_line(line)
 
 
@@ -2136,6 +2313,7 @@ def _classify_argv(
     test_recipe: bool = False,
     pinned: frozenset[str] = frozenset(),
     pins_allowed: bool = True,
+    workspace: _Workspace | None = None,
 ) -> None:
     argv = _strip_command_prefix(argv)
     if not argv:
@@ -2189,6 +2367,7 @@ def _classify_argv(
             depth=depth,
             seen=seen,
             test_recipe=test_recipe,
+            workspace=workspace,
         )
         return
     if base == "coverage" and "pytest" in argv:
@@ -2210,6 +2389,7 @@ def _classify_argv(
             test_recipe=test_recipe,
             pinned=pinned,
             pins_allowed=pins_allowed,
+            workspace=workspace,
         )
         return
     if command.startswith("./") or command.endswith((".sh", ".bash", ".py")):
@@ -2224,6 +2404,7 @@ def _classify_argv(
             test_recipe=test_recipe,
             pinned=pinned,
             pins_allowed=pins_allowed,
+            workspace=workspace,
         )
         return
     if "$" in command and (
@@ -2415,6 +2596,7 @@ def _classify_python(
     depth: int,
     seen: set[str],
     test_recipe: bool = False,
+    workspace: _Workspace | None = None,
 ) -> None:
     if "-c" in argv:
         return
@@ -2439,6 +2621,7 @@ def _classify_python(
                 depth=depth,
                 seen=seen,
                 test_recipe=test_recipe,
+                workspace=workspace,
             )
         return
 
@@ -2634,6 +2817,7 @@ def _follow_shell(
     test_recipe: bool = False,
     pinned: frozenset[str] = frozenset(),
     pins_allowed: bool = True,
+    workspace: _Workspace | None = None,
 ) -> None:
     command = argv[0]
     args = argv[1:]
@@ -2653,6 +2837,7 @@ def _follow_shell(
             test_recipe=test_recipe,
             pinned=pinned,
             pins_allowed=pins_allowed,
+            workspace=workspace,
         )
         return
     if len(args) < 1:
@@ -2669,6 +2854,7 @@ def _follow_shell(
         test_recipe=test_recipe,
         pinned=pinned,
         pins_allowed=pins_allowed,
+        workspace=workspace,
     )
 
 
@@ -2684,6 +2870,7 @@ def _follow_path(
     test_recipe: bool = False,
     pinned: frozenset[str] = frozenset(),
     pins_allowed: bool = True,
+    workspace: _Workspace | None = None,
 ) -> None:
     if "$" in token:
         # A script behind a variable (an external rail, a peer checkout) is
@@ -2693,7 +2880,12 @@ def _follow_path(
         if test_recipe or _names_a_test(token):
             hits.append(_Hit("UNKNOWN_SCRIPT", f"unresolved script {token}"))
         return
-    path = _safe_path(root, token, directory)
+    owner, inside = workspace.place(token) if workspace else (_UNPROVEN, "")
+    if owner == _JUDGED:
+        # The job's own checkout of this repository: the revision's own file.
+        path = _safe_path(root, inside, "")
+    else:
+        path = _safe_path(root, token, directory)
     if path is None:
         # Outside the revision. Only a content-pinned tool outside a test
         # recipe is decided (see _ContentPins); anything else is unknown code.
@@ -2706,6 +2898,15 @@ def _follow_path(
     if key in seen:
         return
     if not path.is_file():
+        if owner not in {_JUDGED, _UNPROVEN} and not test_recipe:
+            hits.append(
+                _Hit(
+                    _EXTERNAL,
+                    f"script {token} belongs to {owner}, which this job checks "
+                    "out; it is judged there",
+                )
+            )
+            return
         if test_recipe or _missing_script_is_a_test(token):
             hits.append(_Hit("UNKNOWN_SCRIPT", f"missing script {token}"))
         return
@@ -2723,6 +2924,7 @@ def _follow_path(
         depth=depth + 1,
         seen=seen,
         pins_allowed=pins_allowed,
+        workspace=workspace,
     )
 
 

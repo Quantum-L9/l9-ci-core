@@ -261,3 +261,9 @@ repository changes when the rule is added or removed.
 **Expected effect on Core.** A pull request into Core `main` already runs
 `org-ci.yml` natively; the rule makes its `analyze` job required and makes a
 stale head unmergeable until it is updated.
+
+## Expense judge, 2026-12-29
+
+The Cognitive.Engine.Graphs failure under "Red on day one" is repaired in the
+judge, not in that repository's workflow: `EXTERNAL_CHECKOUT` in
+`docs/repository-execution-runtime.md`, AGENTS.md §106.

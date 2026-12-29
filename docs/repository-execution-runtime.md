@@ -482,6 +482,49 @@ Both verdicts are the policy. The consumer remedy is the make-v2
 `repo-test-fast` above, with a selection written as runner arguments the
 judge can read.
 
+## Scripts of another repository's checkout in the expense judge (2026-12-29)
+
+A pull-request workflow may check a second repository out beside, or instead
+of, this one and run that repository's script. The file is not in the revision
+the judge reads, so the judge used to call it a missing script and refuse
+every pull request of a repository that has such a workflow. The script is not
+unknown: the job names whose it is.
+
+| The path a workflow step runs | Verdict |
+|---|---|
+| under an `actions/checkout` of another repository, made earlier in the same job | `EXTERNAL_CHECKOUT`, naming that repository. Not read, not a failure, and not a test selection: a repository with nothing else is still `ZERO_TESTS` |
+| under an `actions/checkout` of this repository at the revision under judgement | the revision's own file, judged as if it were run from its own path |
+| anything else missing | `UNKNOWN_SCRIPT`, as before |
+
+It is the standing a reusable workflow of another repository already has
+(`_other_repository_workflow`): that tree's tests are judged there, never as
+this repository's pull-request expense.
+
+**What counts as proof** (`_Checkouts` in `tools/pr_expense_guard.py`):
+
+- The checkout comes before the step, in the same job, with no `if:` other than
+  `always()`, `success()` or `true`.
+- `repository:` is a literal `owner/name` other than `GITHUB_REPOSITORY`. Without
+  `GITHUB_REPOSITORY` no name is known to be another repository.
+- `path:` is literal and holds the script. No `path:` is the workspace root. The
+  innermost checkout decides, so this repository checked out inside another one
+  keeps its own files.
+- No checkout that may hold this repository sits at a path the judge cannot read.
+- The step's `working-directory` is literal, and its script neither changes
+  directory (`cd`, `pushd`, `-C`, `--chdir`, `--directory`) nor has sourced another.
+- The path does not contain `..` and does not start with `/`, `~` or a variable.
+
+**Limits.** The judge does not read the other repository's script, so work it
+does on this repository's files is not measured here. It does not track a step
+that copies this repository's files into the other checkout. A file of this
+revision at the same path is judged even when the other checkout is the one at
+the root. `pytest` and `make` commands, pre-commit hooks and the required make
+phase see no checkouts and keep their verdict.
+
+The judge reads every workflow with a pull-request trigger, whatever the change
+touches: `paths:` filters are not evaluated, so the verdict does not depend on
+the diff.
+
 ## The optional repo-test-services leaf (2026-11-30, dormant)
 
 A repository may declare a `Repo.mk` target `repo-test-services`: the bounded
