@@ -17,7 +17,7 @@ One top-level field of Core's scope policy, `.l9/pr-test-scope.json`:
 
 On `pull_request`, `pull_request_target`, `merge_group` and `push`
 (`FAST_TEST_EVENTS`), repository verification runs `setup validate check` (`validate`
-under a 60 s ceiling: amendments of 2026-12-26 and 2026-12-29 below) and no test phase, under `make-v1` and `make-v2` alike, for every repository Core
+under a 120 s ceiling: amendments of 2026-12-26 and 2026-12-29 below) and no test phase, under `make-v1` and `make-v2` alike, for every repository Core
 verifies. No consumer edit is needed and none can opt out.
 
 Every other event keeps its phases. The nightly full suite
@@ -112,6 +112,8 @@ judged event only (`budgeted_phase`), under either facade.
 
 ## Amendment 2026-12-29: `make validate` is back on a judged event, for 60 seconds
 
+**The ceiling is 120 s since the last amendment below; the 60 s here is what it was first.**
+
 This amends the amendment of 2026-12-26. Operator decision, 2026-12-29, verbatim: "If it is
 under a minute we can add it back I removed it due to taking too long".
 
@@ -175,6 +177,48 @@ l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy carry `test_phase: pu
 too, since Core's check became required there that day. Record and evidence:
 `docs/pr-test-scope.md`, amendment 2026-12-29 (AGENTS.md §104). Every other repository and
 event keeps the rule.
+
+## Amendment 2026-12-29: the ceiling of `make validate` is 120 seconds
+
+The owner accepts up to two minutes for this phase. `VALIDATE_CEILING_SECONDS` in `run.py` is
+120, one value for every repository. Everything else in the amendment that brought `validate`
+back stands: what a pass, a failure and a stop mean, the receipt, and the events it covers.
+
+**Why.** At 60 s, `Quantum-L9/.github` was stopped in 22 of 22 runs read that day (15 pull
+requests, 7 merge groups; 52589947784 to 52612143680). None finished, so the condition the first
+ceiling was set on, under a minute, was never met there.
+
+**What its phase needs.** Four parts run in order:
+
+| Part | Seconds | Source |
+|---|---|---|
+| `repo-setup`, the SHA-pin audit and `verify-pack.sh` | 10 to 15 | the 22 runs, before the stop |
+| `scripts/validate-semantics.py` | 75 to 112, median 98 | `.github`'s own `admission-suite` job, 13 pull requests of the same hours |
+| the projection-admission suite, when the change touches `ops/admission-suite-paths.txt` | 62 to 95 | the same job |
+
+- **Without the suite:** 86 to 126 s, about 110 s in the middle. Most such runs finish; the
+  margin is about 10 s, and a slow runner is still stopped.
+- **With the suite:** 152 to 219 s. Every such run is still stopped. That was 11 of the 15 pull
+  requests. The suite's own job proves it there (`projection-admission-tests.yml`).
+
+A run that is stopped now costs two minutes of its job instead of one. `.github` can bring its
+phase under the ceiling by leaving the suite to that job on a pull request, or by making
+`validate-semantics.py` faster; Core's limit does not move for it.
+
+**Every other repository.** No change. In nightly 52499109446, which runs the phase whole, the
+other 26 took 0.1 to 14.1 s (Cognitive.Engine.Graphs 14.1, Enrichment.Inference.Engine 11.3,
+l9-cognitive-runtime 7.7, l9-ci-sdk 7.0; the rest under 5). `.github` took 250 s, suite included.
+
+**Reuse.** A `validate` that finishes leaves the test phase as the only gap in the receipt, which
+AGENTS.md §99 admits. So a merge group in `.github` reuses its pull request's run again when that
+run's `validate` finished. A stopped one is still never reused.
+
+**What readers see.** The sentence keeps its shape; only the number changed: `make validate
+stopped at its 120 s ceiling; the nightly full suite runs it (not a failure, and not a pass)`.
+The log line reads `validate_ceiling_seconds=120`, and the receipt `its ceiling of 120 s`.
+
+It reaches consumers when the binding engine advances Core's action pin. Tests:
+`tests/actions/test_repository_verification_test_phase_nightly.py` (`ValidateCeilingTests`).
 
 ## Amendment 2026-12-29: Sonar on a pull request with no test phase
 
