@@ -8,7 +8,10 @@
 # no configuration of its own. Core's gitleaks check applies these rules to
 # every repository whatever its .gitleaks.toml says. A repository's [[rules]]
 # are not copied, so a default id cannot replace a default rule. Every Core
-# rule id starts with `l9-`. A reviewed false
+# rule id starts with `l9-`. The entries after them that carry a gitleaks
+# default id (`github-pat`, `generic-api-key`) are not rules: each has an id
+# and allowlists only, which gitleaks merges into its own default rule of that
+# id, leaving its regex, entropy and keywords as they are. A reviewed false
 # positive is recorded by fingerprint in the repository's own .gitleaksignore,
 # never as a rule or path allowlist here.
 
@@ -95,4 +98,18 @@ regexes = ['''^\*\*\*REDACTED-BY-L9-[A-Z0-9-]+\*\*\*$''']
 description = "A value that is only a shell variable reference ($NAME or ${NAME}) is not a literal (l9-graphiti-memory alert 180)"
 regexTarget = "secret"
 regexes = ['''^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$''']
+
+[[rules]]
+id = "github-pat"
+[[rules.allowlists]]
+description = "A token whose whole body is the alphabet and the digits in order is a documentation placeholder (docs/gitleaks-core-rules.md, 2026-12-29)"
+regexTarget = "secret"
+regexes = ['''^ghp_(?:(?:abcdefghijklmnopqrstuvwxyz|ABCDEFGHIJKLMNOPQRSTUVWXYZ)(?:0123456789|1234567890)|(?:0123456789|1234567890)(?:abcdefghijklmnopqrstuvwxyz|ABCDEFGHIJKLMNOPQRSTUVWXYZ))$''']
+
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "A SonarCloud issue key alone on a line under key, issue_key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
+regexTarget = "line"
+regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey|key)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
 # --- Core rules (end) ---

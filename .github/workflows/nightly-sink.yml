@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: f55487a6d13445cb0080af7b48ddc864d04c0c938164ec8823ae8e5afc769d0c
+# and issues: write. Analyze steps digest: 1de256994d5939976158d180382792934ebed7719493b7d1e05250c3643e7a58
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1252,6 +1252,20 @@ jobs:
           description = "A value that is only a shell variable reference ($NAME or ${NAME}) is not a literal (l9-graphiti-memory alert 180)"
           regexTarget = "secret"
           regexes = ['''^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$''']
+
+          [[rules]]
+          id = "github-pat"
+          [[rules.allowlists]]
+          description = "A token whose whole body is the alphabet and the digits in order is a documentation placeholder (docs/gitleaks-core-rules.md, 2026-12-29)"
+          regexTarget = "secret"
+          regexes = ['''^ghp_(?:(?:abcdefghijklmnopqrstuvwxyz|ABCDEFGHIJKLMNOPQRSTUVWXYZ)(?:0123456789|1234567890)|(?:0123456789|1234567890)(?:abcdefghijklmnopqrstuvwxyz|ABCDEFGHIJKLMNOPQRSTUVWXYZ))$''']
+
+          [[rules]]
+          id = "generic-api-key"
+          [[rules.allowlists]]
+          description = "A SonarCloud issue key alone on a line under key, issue_key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
+          regexTarget = "line"
+          regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey|key)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys

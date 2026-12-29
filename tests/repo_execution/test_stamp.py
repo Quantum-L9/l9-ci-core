@@ -443,9 +443,14 @@ class RenderedContentTests(unittest.TestCase):
         config = tomllib.loads(render_file(".gitleaks.toml").decode())
         self.assertEqual({"title", "extend", "rules"}, set(config))
         self.assertEqual({"useDefault": True}, config["extend"])
-        # Core rules only (docs/gitleaks-core-rules.md), never an allowlist.
+        # Core rules only (docs/gitleaks-core-rules.md), never a global
+        # allowlist. An entry under a gitleaks default id carries allowlists
+        # and nothing that could replace the default rule (2026-12-29).
         for rule in config["rules"]:
-            self.assertTrue(rule["id"].startswith("l9-"), rule["id"])
+            if rule["id"].startswith("l9-"):
+                self.assertIn("regex", rule, rule["id"])
+            else:
+                self.assertEqual({"id", "allowlists"}, set(rule), rule["id"])
 
     def test_pre_commit_config_parses_as_yaml(self) -> None:
         import yaml  # Core dev dependency (requirements-ci.txt)
