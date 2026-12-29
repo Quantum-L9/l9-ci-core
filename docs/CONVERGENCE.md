@@ -737,11 +737,36 @@ CI-completion event reaches the engine's App identity without a new credential
 run that opens or finds an auto-merge proposal waits for it instead: every 30
 seconds it calls the settle entry point above until the proposal merges or
 `SECONDS` pass (`converge._await_settle`). A proposal still not clean at the
-deadline (pending, red, behind, unreadable) stays `proposed` with the gate's
+deadline (pending, behind, unreadable) stays `proposed` with the gate's
 last reason and is left for the next run. Held repositories and proposals that
 do not auto-merge are never waited on. `binding-converge.yml` passes its
 `settle-wait` input (default 1500, at most 2700, inside the one-hour App token)
 on every run that is not a dry run.
+
+**A proposal that cannot turn green is not waited on (2026-12-29).** Two
+refusals cannot change while the proposal's head stays where it is, so the wait
+drops the proposal as soon as the gate gives one, with the verdict it would get
+at the deadline (`proposed`, "left for the next run", and the seconds actually
+waited):
+
+- every workflow run on the live head has completed and at least one is not
+  green (failed or cancelled). Where the base requires checks, GitHub's
+  `blocked` and `unstable` do not tell failing from pending, so the gate reads
+  the Actions runs on the head to tell them apart;
+- the proposal conflicts with its base: GitHub reports it `dirty`, or
+  `update-branch` answers HTTP 422 with a merge conflict.
+
+Everything else is waited on as before: a run that is queued or in progress, no
+run yet (right after a push or an update-branch), a red run beside one still
+running, runs that cannot be read, and any other unclean state. The gate itself
+is unchanged: nothing merges that did not merge before, and the wait closes
+nothing. Measured reason: over 2026-12-22 to 2026-12-29, 51 of the 803 converge
+jobs the schedule started ran about 2,740 s each (about 140,000 of 198,000
+job-seconds), silent inside the 2,700 s wait on such proposals (LLM-Router
+#154, l9-dependency-template #33, l9-ci-core #794, and
+Enrichment.Inference.Engine #641, whose update-branch conflict was asked for 45
+minutes). A conflicting proposal for the current target is then closed by the
+same run's out-of-date pass, which runs after the wait (`_close_outdated`).
 
 ## One invalid binding fails only itself (BINDING-ISOLATE)
 

@@ -1269,6 +1269,8 @@ class Readiness:
     reason: str
     head: str | None = None
     behind: bool = False
+    #: The refusal cannot change while the head stays where it is (``_Final``).
+    final: bool = False
 
 
 def _rule_contexts(rule: object) -> list[str]:
@@ -1298,6 +1300,9 @@ def _required_contexts(repository: str, token: str, base: str) -> list[str]:
 #: ``has_hooks``, ``unknown`` (not computed yet) or absent.
 _CLEAN = "clean"
 
+#: The states GitHub gives a failing check and a pending one alike.
+_RED_OR_PENDING = frozenset({"blocked", "unstable"})
+
 #: Why a ``mergeable_state`` other than clean refuses, for the run's log.
 _UNCLEAN = {
     "blocked": "a required check is failing or pending, or another base rule is unmet",
@@ -1307,6 +1312,49 @@ _UNCLEAN = {
     "draft": "it is a draft",
     "unknown": "GitHub has not computed its mergeability yet",
 }
+
+
+#: The one ``mergeable_state`` that says the pull request conflicts with its base.
+_DIRTY = "dirty"
+
+
+class _Final(str):
+    """A refusal no wait can change while the proposal's head stays where it is.
+
+    Two things are final: every workflow run on the live head has completed and
+    at least one is not green, or the pull request conflicts with its base. A
+    bounded settle wait stops asking about such a proposal at once
+    (``_await_settle``); the gate's answer and the merge are unchanged. Anything
+    still running, not started, ambiguous or unreadable is an ordinary ``str``,
+    and is waited on.
+    """
+
+    __slots__ = ()
+
+
+def _red_and_complete(repository: str, token: str, head: str) -> bool:
+    """Whether the workflow runs on ``head`` are all complete and one is not green.
+
+    Read from the Actions runs (``actions:read``; MC-A557 denies check runs),
+    newest per workflow file. No run at all, a queued or running one, and an
+    unreadable answer are all False: the proposal's checks may not have started
+    yet, so it is waited on.
+    """
+    try:
+        _, listing = _request(
+            "GET",
+            f"{API}/repos/{repository}/actions/runs?head_sha={head}&per_page=100",
+            token,
+        )
+    except writer.ApplyError:
+        return False
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    if not isinstance(runs, list):
+        return False
+    newest = _newest_runs(runs)
+    if not newest or any(r.get("status") != "completed" for r in newest.values()):
+        return False
+    return any(r.get("conclusion") not in _GREEN | _NEUTRAL for r in newest.values())
 
 
 def _proof_green(repository: str, token: str, sha: str, proof: str) -> bool:
@@ -1369,11 +1417,15 @@ def _merge_ready(
         return Readiness(
             False, f"#{number} is behind {base}; it merges once current", head, True
         )
-    refusal = _checks_refusal(
-        repository, token, base, head, number, pull.get("mergeable_state")
-    ) or _proof_refusal(repository, token, head, members)
+    state = pull.get("mergeable_state")
+    refusal = _checks_refusal(repository, token, base, head, number, state)
+    if refusal is None:
+        refusal = _proof_refusal(repository, token, head, members)
+        if refusal is not None and _red_and_complete(repository, token, head):
+            refusal = _Final(refusal)
     if refusal is not None:
-        return Readiness(False, refusal, head)
+        final = isinstance(refusal, _Final) or state == _DIRTY
+        return Readiness(False, refusal, head, final=final)
     return Readiness(
         True,
         f"GitHub reports {head[:12]} clean, and {base}'s required checks or, "
@@ -1417,10 +1469,16 @@ def _checks_refusal(
         return _runs_refusal(repository, token, base, head, number, state)
     if state != _CLEAN:
         why = _UNCLEAN.get(str(state), "its merge state is not clean")
-        return (
+        reason = (
             f"#{number} at {head[:12]} is {state or 'of unknown merge state'}, "
             f"not clean: {why} (required: {', '.join(required)})"
         )
+        # ``blocked`` and ``unstable`` do not say failing from pending; the
+        # workflow runs on the head do. A red run there keeps the state unclean
+        # for as long as the head stays.
+        if state in _RED_OR_PENDING and _red_and_complete(repository, token, head):
+            return _Final(reason)
+        return reason
     return None
 
 
@@ -1487,7 +1545,9 @@ def _runs_refusal(
         p for p, r in newest.items() if r.get("conclusion") not in _GREEN | _NEUTRAL
     )
     if failing:
-        return f"#{number} at {head[:12]} has workflows not green: {', '.join(failing)}"
+        return _Final(
+            f"#{number} at {head[:12]} has workflows not green: {', '.join(failing)}"
+        )
     if not any(r.get("conclusion") in _GREEN for r in newest.values()):
         return (
             f"{base} requires no status check and every workflow on {head[:12]} "
@@ -1534,10 +1594,19 @@ def _update_branch(repository: str, token: str, number: int, head: str) -> None:
     )
 
 
+def _merge_conflict(error: writer.ApplyError) -> bool:
+    """Whether ``update-branch`` was refused because base and head conflict."""
+    text = str(error)
+    return "failed with HTTP 422" in text and "merge conflict" in text.lower()
+
+
 def _settle(
     repository: str, token: str, number: int, members: Sequence[Binding]
 ) -> tuple[bool, str]:
-    """Merge an open proposal that passes the gate; otherwise say why it waits."""
+    """Merge an open proposal that passes the gate; otherwise say why it waits.
+
+    The reason is a ``_Final`` when no wait can change it on this head.
+    """
     try:
         readiness = _merge_ready(repository, token, number, members)
         if readiness.ready:
@@ -1548,8 +1617,15 @@ def _settle(
                 f"merged #{number} at {readiness.head[:12]} ({readiness.reason})",
             )
         if readiness.behind and readiness.head is not None:
-            _update_branch(repository, token, number, readiness.head)
+            try:
+                _update_branch(repository, token, number, readiness.head)
+            except writer.ApplyError as error:
+                refused = f"#{number} not merged: {error}"
+                # GitHub could not merge the base in: the proposal conflicts.
+                return False, _Final(refused) if _merge_conflict(error) else refused
             return False, f"updated #{number} with its base; {readiness.reason}"
+        if readiness.final:
+            return False, _Final(readiness.reason)
         return False, readiness.reason
     except writer.ApplyError as error:
         return False, f"#{number} not merged: {error}"
@@ -1568,6 +1644,8 @@ class Settlement:
     state: str
     detail: str
     members: tuple[str, ...] = ()
+    #: A ``proposed`` that waiting cannot change on this head (``_Final``).
+    final: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -1681,7 +1759,12 @@ def settle(bindings: Bindings, token: str, number: int) -> Settlement:
         return Settlement(IGNORED, f"#{number} is not a binding proposal: {why}")
     names = tuple(member.id for member in members)
     merged, detail = _settle(repository, token, number, members)
-    return Settlement(MERGED if merged else PROPOSED, detail, names)
+    return Settlement(
+        MERGED if merged else PROPOSED,
+        detail,
+        names,
+        final=not merged and isinstance(detail, _Final),
+    )
 
 
 def _optional(url: str, token: str) -> tuple[int, dict | list]:
@@ -1874,10 +1957,17 @@ def _await_settle(
     run that opened (or found) a proposal waits for it, bounded by ``wait``
     seconds, asking the settle entry point (``settle``, the MC-A545/A557 gate)
     every ``SETTLE_POLL_SECONDS``. A proposal that merges is ``merged``; one
-    the gate still refuses at the deadline (red, pending, behind, unreadable)
+    the gate still refuses at the deadline (pending, behind, unreadable)
     stays ``proposed`` for the next run, with the gate's last reason logged.
+
+    A refusal that cannot change on the proposal's head is not waited on
+    (2026-12-29): every workflow run there completed and one is not green, or
+    the proposal conflicts with its base (``_Final``). It gets the deadline's
+    verdict at once, with the seconds actually waited. Over 2026-12-22..29
+    such proposals held 51 of 803 scheduled converge jobs for the whole 2700 s.
     """
-    deadline = _clock() + wait
+    began = _clock()
+    deadline = began + wait
     pending = list(waiting)
     last: dict[int, str] = {}
     while pending:
@@ -1888,6 +1978,14 @@ def _await_settle(
                 _mirror(verdicts, positions, MERGED, outcome.detail)
             elif outcome.state == IGNORED:
                 _mirror(verdicts, positions, PROPOSED, outcome.detail)
+            elif outcome.final:
+                _mirror(
+                    verdicts,
+                    positions,
+                    PROPOSED,
+                    f"#{number} not merged after waiting {_clock() - began:g}s "
+                    f"for its CI: {outcome.detail}; left for the next run",
+                )
             else:
                 last[number] = outcome.detail
                 still.append((positions, number))
