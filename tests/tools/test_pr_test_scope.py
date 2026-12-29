@@ -1707,6 +1707,34 @@ class BoundTests(ConsumerCase):
         )
         self.assertEqual(6, len(again["selected"]))
 
+    #: One test per way of reading or writing a file called like the repository's own.
+    ROOT_FILE_TESTS = {
+        "tests/test_reads_root.py": "from pathlib import Path\n\n"
+        "HERE = Path(__file__).resolve()\nROOT = HERE.parents[1]\n\n\n"
+        'def test_it():\n    assert (ROOT / "setup.cfg").exists() or True\n',
+        "tests/test_reads_root_inline.py": "from pathlib import Path\n\n\n"
+        "def test_it():\n"
+        '    assert Path(__file__).parents[1] / "setup.cfg"\n',
+        "tests/test_writes_its_own.py": "def test_it(tmp_path):\n"
+        '    (tmp_path / "setup.cfg").write_text("")\n',
+        "tests/test_reads_a_nested_one.py": "from pathlib import Path\n\n"
+        "ROOT = Path(__file__).parents[1]\n\n\n"
+        'def test_it():\n    assert ROOT / "template" / "setup.cfg"\n',
+        "tests/test_only_says_it.py": 'def test_it():\n    assert "setup.cfg"\n',
+    }
+
+    def test_a_root_file_is_read_only_from_the_repositorys_own_tree(self) -> None:
+        # Cursor-Governance#2410, run 52472315026: tests that write a pyproject.toml of
+        # their own took the places of those that read the repository's.
+        self.repo.write({**self.ROOT_FILE_TESTS, "setup.cfg": "[metadata]\n"})
+        self.repo.base = self.repo.commit("root file tests")
+        decision = self.bounded({"setup.cfg": "[metadata]\nname = x\n"}, limit=20)
+        self.assertEqual("scoped", decision["mode"], decision["reason"])
+        self.assertEqual(
+            ["tests/test_reads_root.py", "tests/test_reads_root_inline.py"],
+            decision["selected"],
+        )
+
     def test_an_unresolvable_change_keeps_every_changed_test(self) -> None:
         makefile = BASE_FILES["Makefile"] + "\nother:\n\ttrue\n"
         changed = {
