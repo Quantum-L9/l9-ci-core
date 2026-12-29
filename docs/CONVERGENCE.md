@@ -94,7 +94,22 @@ allowlist, no audit and no human step. Mechanical safeguards replace review:
   says: a direct commit runs no CI, and the decision was for updates whose tests
   passed (`model.PULL_REQUEST_REPOSITORIES`).
 
-A merged proposal is reported as `merged`.
+A merged proposal is reported as `merged`. One that is not merged is `proposed`,
+with what it waits on, or `unproven`.
+
+**`unproven` (2026-12-29).** The base requires no check and no workflow ever ran
+on the proposal's head, so nothing will prove it. Runs take a moment to appear, so
+such a head is waited on until it is 2,700 s old (`converge.NO_RUN_HEAD_AGE`, the
+longest settle wait): it has then had one whole wait, and only its first run spends
+it. The age counts from the later of the pull request's opening and the head's
+commit, so a reused branch and an updated one start afresh. After that every run
+says at once, in its summary and in the convergence report:
+`unproven: no workflow runs on this head and the default branch requires no check`.
+It is not merged, and it does not fail the run. The remedy is the consumer's:
+require a check on `main`, or run a workflow on the proposal. An age that cannot be
+read, or a mergeability GitHub has not worked out yet, keeps the wait. A proposal
+that conflicts is reported as the conflict, because GitHub starts no pull request
+workflow on one.
 
 A proposal whose own diff touches one of the consumer's append-only root files
 carries the consumer's protected-root stamp at the top of its body (MC-A552,
@@ -142,7 +157,12 @@ comment that says why (`converge._close_outdated`):
   own proposal. One that was opened after the run began stays: another run made
   it, possibly from a newer reading;
 - it conflicts with `main`. If `main` still lacks the pin, the next run proposes
-  it afresh on the same branch and replaces the old commit there.
+  it afresh on the same branch and replaces the old commit there;
+- `main` already carries its target, for example from another pull request
+  (2026-12-29). This run's own verdict says so (`converged` or `delivered` at the
+  proposal's version), for a grouped core-ref proposal for every member, read from
+  the files it changes. The comment names the `main` commit the run read. One that
+  was opened after the run began stays until the next run.
 
 Left open, it would conflict with the branches made from `main`, and
 Cursor-Governance's publish check refuses each of those that changes the same file
@@ -743,7 +763,7 @@ do not auto-merge are never waited on. `binding-converge.yml` passes its
 `settle-wait` input (default 1500, at most 2700, inside the one-hour App token)
 on every run that is not a dry run.
 
-**A proposal that cannot turn green is not waited on (2026-12-29).** Two
+**A proposal that cannot turn green is not waited on (2026-12-29).** Three
 refusals cannot change while the proposal's head stays where it is, so the wait
 drops the proposal as soon as the gate gives one, with the verdict it would get
 at the deadline (`proposed`, "left for the next run", and the seconds actually
@@ -754,10 +774,12 @@ waited):
   `blocked` and `unstable` do not tell failing from pending, so the gate reads
   the Actions runs on the head to tell them apart;
 - the proposal conflicts with its base: GitHub reports it `dirty`, or
-  `update-branch` answers HTTP 422 with a merge conflict.
+  `update-branch` answers HTTP 422 with a merge conflict;
+- the base requires no check and the head is 2,700 s old without one workflow run.
+  This one is `unproven`, not `proposed` (see [Auto-merge](#auto-merge-mc-a545)).
 
 Everything else is waited on as before: a run that is queued or in progress, no
-run yet (right after a push or an update-branch), a red run beside one still
+run yet on a younger head (right after a push or an update-branch), a red run beside one still
 running, runs that cannot be read, and any other unclean state. The gate itself
 is unchanged: nothing merges that did not merge before, and the wait closes
 nothing. Measured reason: over 2026-12-22 to 2026-12-29, 51 of the 803 converge
@@ -808,7 +830,7 @@ Core derives wrongly fails the run, it is never isolated.
 
 ## Exit codes
 
-`0` converged, proposed, merged, or (for `settle`) not a binding proposal,
+`0` converged, proposed, unproven, merged, or (for `settle`) not a binding proposal,
 `3` drift remains (for `settle`, a proposal still waiting on its gate), `2`
 blocked or remote failure, or a declared binding rejected by the schema while
 the rest converged, `1` invalid bindings file (or, for `validate`, any
