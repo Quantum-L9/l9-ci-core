@@ -63,12 +63,19 @@ cannot be written or uploaded, or that ends without its artifact, is red.
   - `phases.json`, `test-scope.json` and each `pytest-sessions-<phase>.jsonl`,
     when they exist: the raw report, also named in the receipt with their
     sha256;
+  - `l9-core-analyze-receipt-job.json` (`l9.core-analyze-receipt-job/v1`,
+    2026-12-29): the job that wrote the receipt, by the id GitHub's REST API
+    gives it (`check_run_id`), with the run and the receipt's sha256. A reader
+    binds a receipt to one job of a run with it. It is absent on older
+    receipts and when the runner names no check run; the receipt itself is
+    unchanged ([spec](specs/RECEIPT-JOB-IDENTITY-AND-RUNNERS.md));
   - `expected-tests.json` (`l9.analyze-expected-tests/v1`), when the
     expected set was derived: the revision, root, scope, collection rules,
     test files, every expected test id and every missing one.
 - **Schema:** `l9.core-analyze-receipt/v4` (CCVC L3; v3 until then)
   (`.l9/core-analyze-receipt.schema.json`). To validate a receipt:
-  `python3 tools/analyze_receipt.py validate <file>`.
+  `python3 tools/analyze_receipt.py validate <file>`, which also checks the
+  job identity beside it.
 - **Retention:** 90 days, the longest GitHub keeps an artifact. A repository
   or organization setting below 90 days shortens it. If D7 needs a run
   resolvable after 90 days, that is an operator item: copy the receipt to
