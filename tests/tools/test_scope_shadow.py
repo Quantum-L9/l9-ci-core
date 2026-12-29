@@ -27,6 +27,7 @@ import scope_shadow as shadow  # noqa: E402
 
 WORKFLOW = ROOT / ".github" / "workflows" / "nightly-full-suite.yml"
 HAS_PYTEST = importlib.util.find_spec("pytest") is not None
+REPORT_DIR = "l9-analyze-report"
 PLUGIN = ROOT / ".github/actions/run-repository-verification/pytest_report"
 FILES = {
     "pkg/__init__.py": "",
@@ -51,7 +52,7 @@ def git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-class RecordTests(unittest.TestCase):
+class RecordCase(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -76,6 +77,8 @@ class RecordTests(unittest.TestCase):
         history: Path | None = None,
         since: int = 0,
         seconds: float | None = 100.0,
+        timed: dict[str, float] | str | None = None,
+        extra: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         durations = self.dir / "durations.json"
         phases = [{"phase": "validate", "seconds": 9.0}]
@@ -84,8 +87,18 @@ class RecordTests(unittest.TestCase):
         durations.write_text(json.dumps({"phases": phases}), encoding="utf-8")
         receipt = self.dir / "receipt"
         receipt.mkdir(exist_ok=True)
+        report = self.dir / "report"
+        report.mkdir(exist_ok=True)
+        if timed is not None:
+            line = {"schema": shadow.FILE_SECONDS_SCHEMA, "pid": 41, "files": timed}
+            (report / "pytest-file-seconds-test.jsonl").write_text(
+                timed if isinstance(timed, str) else json.dumps(line) + "\n",
+                encoding="utf-8",
+            )
+            extra = ("--file-seconds", str(report), *extra)
         session = {
             "role": "session",
+            "pid": 41,
             "rootdir": str(self.consumer),
             "items": ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
             "collection_errors": 0,
@@ -108,13 +121,16 @@ class RecordTests(unittest.TestCase):
             "--repository", "Quantum-L9/x",
             "--revision", git(self.consumer, "rev-parse", "HEAD"),
             "--run-id", "7", "--attempt", "1", "--core-revision", "c" * 40,
-            "--output", str(output),
+            "--output", str(output), *extra,
         ]  # fmt: skip
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
             self.assertEqual(0, shadow.main(arguments))
+        self.printed = printed.getvalue()
         document: dict[str, Any] = json.loads(output.read_text(encoding="utf-8"))
         return document
 
+
+class RecordTests(RecordCase):
     def test_each_merge_is_replayed_as_a_pull_request_would_have_used_it(self) -> None:
         one = self.commit({"pkg/a.py": "A = 2\n"})
         docs = self.commit({"docs/guide.md": "# New\n"})
@@ -247,6 +263,280 @@ class RecordTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_PYTEST, "pytest is not installed in this interpreter")
+class OrderRecordTests(RecordCase):
+    """The test-order shadow inside the same record (docs/pr-test-scope.md, 2026-12-29)."""
+
+    TIMED = {"tests/test_a.py": 70.0, "tests/test_b.py": 60.0}
+
+    def both(self) -> str:
+        return self.commit({"pkg/a.py": "A = 2\n", "pkg/b.py": "B = 2\n"})
+
+    def order(self, **options: Any) -> dict[str, Any]:
+        order: dict[str, Any] = self.record(**options)["order"]
+        return order
+
+    def test_a_night_evaluates_each_merge_under_both_orders(self) -> None:
+        both = self.both()
+        docs = self.commit({"docs/guide.md": "# New\n"})
+        order = self.order(timed=self.TIMED)
+        self.assertTrue(order["evaluated"], order)
+        self.assertEqual(
+            (120, "ceiling", 0.0, shadow.ORDER_RULE),
+            (order["budget_seconds"], order["budget_source"],
+             order["startup_seconds"], order["rule"]),
+        )  # fmt: skip
+        self.assertIn("none measured", order["startup_assumption"])
+        self.assertEqual((2, True), (order["files_timed"], order["failing_known"]))
+        rows = {row["revision"]: row for row in order["merges"]}
+        self.assertEqual("no test is selected", rows[docs]["reason"])
+        row = rows[both]
+        self.assertEqual((2, 0, 1), (row["selected"], row["unknown_duration"],
+                                     row["failing_selected"]))  # fmt: skip
+        # By path test_a (70 s) runs first and test_b (60 s, failing) does not fit.
+        self.assertEqual(
+            {"finished_files": 1, "finished_tests": 1, "failing_reached": 0,
+             "seconds": 70.0, "left": ["tests/test_b.py"], "undetermined": []},
+            row["current"],
+        )  # fmt: skip
+        self.assertEqual(
+            (1, 1, ["tests/test_a.py"]),
+            (row["candidate"]["finished_files"], row["candidate"]["failing_reached"],
+             row["candidate"]["left"]),
+        )  # fmt: skip
+        self.assertIn("Test order, shadow (record only): 1 change(s)", self.printed)
+        files = json.loads(
+            (self.dir / "out" / shadow.FILE_SECONDS_FILE).read_text(encoding="utf-8")
+        )["files"]
+        self.assertEqual({"seconds": 60.0, "tests": 1}, files["tests/test_b.py"])
+
+    def test_the_record_it_joins_is_what_it_was(self) -> None:
+        self.both()
+        plain = self.record()
+        with_order = self.record(timed=self.TIMED)
+        self.assertEqual(
+            "no per-file seconds directory was named", plain.pop("order")["reason"]
+        )
+        with_order.pop("order")
+        self.assertEqual(plain, with_order)
+
+    def test_what_cannot_be_read_is_not_evaluated_and_says_why(self) -> None:
+        self.both()
+        for options, reason in (
+            ({"timed": ""}, "no per-file seconds"),
+            ({"timed": "{not json\n"}, "JSONDecodeError"),
+            ({"timed": json.dumps({"schema": "other", "pid": 41, "files": {}}) + "\n"},
+             "is not l9.analyze-pytest-file-seconds/v1"),
+            ({"timed": {"tests/test_a.py": -1.0}}, "not a number of seconds"),
+            ({"timed": self.TIMED, "extra": ("--startup-seconds", "120")},
+             "leaves no budget"),
+        ):  # fmt: skip
+            with self.subTest(reason):
+                order = self.order(**options)
+                self.assertFalse(order["evaluated"])
+                self.assertIn(reason, order["reason"])
+                self.assertEqual([], order["merges"])
+                self.assertIn("not evaluated", self.printed)
+                # The scoped-test record itself is whole.
+                self.assertIn("Scoped tests, shadow: 1 merge(s)", self.printed)
+
+    def test_a_file_without_recorded_seconds_is_unknown_not_free(self) -> None:
+        both = self.both()
+        order = self.order(timed={"tests/test_b.py": 60.0})
+        (row,) = [row for row in order["merges"] if row["revision"] == both]
+        self.assertEqual(1, row["unknown_duration"])
+        # By path the untimed file is first: nothing after it can be said.
+        self.assertEqual(
+            (0, ["tests/test_a.py", "tests/test_b.py"]),
+            (row["current"]["finished_files"], row["current"]["undetermined"]),
+        )
+        self.assertEqual(
+            (1, ["tests/test_a.py"], []),
+            (row["candidate"]["finished_files"], row["candidate"]["undetermined"],
+             row["candidate"]["left"]),
+        )  # fmt: skip
+
+    def test_a_declared_budget_and_a_start_up_allowance_are_used(self) -> None:
+        self.commit(
+            {".l9/repo-workflow.json": json.dumps({"pr_test_budget_seconds": 100})}
+        )
+        both = self.both()
+        order = self.order(timed=self.TIMED, extra=("--startup-seconds", "40"))
+        self.assertEqual(
+            (100, "declared", 40.0, "given on the command line"),
+            (order["budget_seconds"], order["budget_source"],
+             order["startup_seconds"], order["startup_assumption"]),
+        )  # fmt: skip
+        (row,) = [row for row in order["merges"] if row["revision"] == both]
+        # 60 s are left: test_b fits exactly, test_a (70 s) does not.
+        self.assertEqual(0, row["current"]["finished_files"])
+        self.assertEqual(1, row["candidate"]["finished_files"])
+
+    def test_merges_past_the_deadline_are_counted_not_guessed(self) -> None:
+        self.both()
+        with unittest.mock.patch.object(shadow, "ORDER_DEADLINE_SECONDS", -1):
+            order = self.order(timed=self.TIMED)
+        self.assertEqual((True, [], 1), (order["evaluated"], order["merges"],
+                                         order["not_reached"]))  # fmt: skip
+
+    def test_the_file_limit_is_the_pull_requests(self) -> None:
+        run = (PLUGIN.parent / "run.py").read_text(encoding="utf-8")
+        self.assertIn(f"\nPR_TEST_FILE_LIMIT = {shadow.ORDER_FILE_LIMIT}\n", run)
+        self.assertIn(f'\nANALYZE_REPORT_DIR = "{REPORT_DIR}"\n', run)
+        script = suite_steps()[
+            [step.get("id") for step in suite_steps()].index("scope_shadow")
+        ]["run"]
+        self.assertIn(f'--file-seconds "${{RUNNER_TEMP}}/{REPORT_DIR}"', script)
+
+
+COSTS = shadow.Costs(
+    seconds={"t/a.py": 50.0, "t/b.py": 10.0, "t/c.py": 10.0, "t/d.py": 70.0},
+    tests={"t/a.py": 5, "t/b.py": 1, "t/c.py": 2, "t/d.py": 7, "t/new.py": 3},
+    failing={"t/c.py": 1, "t/d.py": 2},
+)
+
+
+class OrderRuleTests(unittest.TestCase):
+    def test_proximity_is_the_first_key_and_cost_orders_inside_a_tier(self) -> None:
+        tiers = {"t/a.py": 1, "t/b.py": 1, "t/c.py": 1, "t/d.py": 0, "t/new.py": 1}
+        self.assertEqual(
+            # The slow changed test still runs first; equal costs fall back to the
+            # path; the file nobody timed is last in its tier.
+            ["t/d.py", "t/b.py", "t/c.py", "t/a.py", "t/new.py"],
+            shadow.cost_order(sorted(tiers), tiers, COSTS.seconds),
+        )
+        tiers["t/new.py"] = 0
+        self.assertEqual(
+            ["t/d.py", "t/new.py", "t/b.py", "t/c.py", "t/a.py"],
+            shadow.cost_order(sorted(tiers), tiers, COSTS.seconds),
+        )
+        tiers["t/b.py"] = 2
+        self.assertEqual("t/b.py", shadow.cost_order(tiers, tiers, COSTS.seconds)[-1])
+
+    def test_a_file_that_ends_at_the_budget_is_finished(self) -> None:
+        order = ["t/a.py", "t/d.py", "t/b.py"]
+        at = shadow.simulate(order, COSTS, 120.0)
+        self.assertEqual((2, 12, 2, 120.0, ["t/b.py"], []),
+                         (at["finished_files"], at["finished_tests"],
+                          at["failing_reached"], at["seconds"], at["left"],
+                          at["undetermined"]))  # fmt: skip
+        over = shadow.simulate(order, COSTS, 119.999)
+        # The stop is where pytest is: a later file that would fit is not run.
+        self.assertEqual((1, 5, 0, ["t/d.py", "t/b.py"]),
+                         (over["finished_files"], over["finished_tests"],
+                          over["failing_reached"], over["left"]))  # fmt: skip
+        self.assertEqual(0, shadow.simulate(order, COSTS, 0.0)["finished_files"])
+        self.assertEqual([], shadow.simulate(order, COSTS, 500.0)["left"])
+
+    def test_nothing_is_said_past_a_file_nobody_timed(self) -> None:
+        found = shadow.simulate(["t/b.py", "t/new.py", "t/c.py"], COSTS, 120.0)
+        self.assertEqual((1, [], ["t/new.py", "t/c.py"]),
+                         (found["finished_files"], found["left"],
+                          found["undetermined"]))  # fmt: skip
+
+    def test_failing_tests_are_unknown_when_the_night_is(self) -> None:
+        costs = COSTS._replace(failing=None)
+        self.assertIsNone(shadow.simulate(["t/b.py"], costs, 120.0)["failing_reached"])
+        tiers = dict.fromkeys(costs.tests, 1)
+        self.assertIsNone(
+            shadow.evaluate(sorted(tiers), tiers, costs, 120.0)["failing_selected"]
+        )
+
+    def test_both_orders_of_one_selection(self) -> None:
+        tiers = {"t/a.py": 1, "t/b.py": 1, "t/c.py": 1, "t/d.py": 1}
+        found = shadow.evaluate(sorted(tiers), tiers, COSTS, 120.0)
+        self.assertEqual({"0": 0, "1": 4, "2": 0}, found["tiers"])
+        self.assertEqual((3, 8, 1), (found["current"]["finished_files"],
+                                     found["current"]["finished_tests"],
+                                     found["current"]["failing_reached"]))  # fmt: skip
+        self.assertEqual(found["current"], found["candidate"] | {"left": ["t/d.py"]})
+        self.assertEqual(["t/d.py"], found["candidate"]["left"])
+
+    def test_a_selection_without_its_proximity_is_not_evaluated(self) -> None:
+        for tiers in ({}, {"t/a.py": 3}, {"t/a.py": "1"}):
+            with self.subTest(tiers), self.assertRaises(ValueError):
+                shadow.evaluate(["t/a.py"], tiers, COSTS, 120.0)  # type: ignore[arg-type]
+
+
+def order_row(
+    revision: str, current: tuple[int, int | None], candidate: tuple[int, int | None],
+    unknown: int = 0, undetermined: bool = False,
+) -> dict[str, Any]:  # fmt: skip
+    def side(found: tuple[int, int | None], hidden: bool) -> dict[str, Any]:
+        return {"finished_tests": found[0], "finished_files": 1,
+                "failing_reached": found[1], "left": [],
+                "undetermined": ["t/x.py"] if hidden else []}  # fmt: skip
+
+    return {"revision": revision, "evaluated": True, "selected": 4,
+            "unknown_duration": unknown, "current": side(current, undetermined),
+            "candidate": side(candidate, False)}  # fmt: skip
+
+
+def order_night(run: int, *rows: dict[str, Any], reason: str | None = None) -> str:
+    order = {"evaluated": reason is None, "reason": reason, "merges": list(rows)}
+    return json.dumps({"schema": shadow.SCHEMA, "repository": "Quantum-L9/x",
+                       "run_id": run, "run_attempt": 1, "order": order})  # fmt: skip
+
+
+class OrderReportTests(unittest.TestCase):
+    def summary(self, *nights: str) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory() as name:
+            for number, text in enumerate(nights):
+                target = Path(name, str(number), shadow.RECORD_FILE)
+                target.parent.mkdir()
+                target.write_text(text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(0, shadow.main(["order", name, "--json"]))
+            found: dict[str, Any] = json.loads(printed.getvalue())["Quantum-L9/x"]
+            with contextlib.redirect_stdout(io.StringIO()) as table:
+                self.assertEqual(0, shadow.main(["order", name]))
+            self.table = table.getvalue()
+        return found
+
+    def test_a_week_of_nights_reads_as_one_row(self) -> None:
+        skipped = {"revision": "c", "evaluated": False, "reason": "no test is selected"}
+        found = self.summary(
+            order_night(1, order_row("a", (10, 0), (30, 1)), skipped),
+            # Seen again the next night: counted once.
+            order_night(2, order_row("a", (10, 0), (30, 1)),
+                        order_row("b", (20, 2), (40, 1))),
+            order_night(3, order_row("d", (5, 0), (50, 3), unknown=2,
+                                     undetermined=True)),
+            order_night(4, reason="the night recorded no per-file seconds"),
+            json.dumps({"schema": shadow.SCHEMA, "repository": "Quantum-L9/x",
+                        "run_id": 5, "run_attempt": 1}),
+        )  # fmt: skip
+        self.assertEqual((5, 4, 3, 2), (found["nights"], found["changes"],
+                                        found["evaluated"], found["comparable"]))  # fmt: skip
+        self.assertEqual({"current": 15.0, "candidate": 35.0}, found["median_tests"])
+        # The change with a file nobody timed counts for neither order.
+        self.assertEqual({"current": 2, "candidate": 2}, found["failing_reached"])
+        self.assertEqual(["b"], found["candidate_reached_fewer"])
+        self.assertEqual(round(2 / 12, 3), found["unknown_duration_share"])
+        self.assertEqual(
+            {"the night recorded no per-file seconds": 1,
+             "the night has no order record": 1},
+            found["nights_not_evaluated"],
+        )  # fmt: skip
+        self.assertIn("| Quantum-L9/x | 5 | 3 of 4 | 2 | 15 / 35 |", self.table)
+        self.assertIn("2 / 2 (2) | 1 | 16.7% |", self.table)
+
+    def test_a_change_evaluated_later_replaces_its_unevaluated_row(self) -> None:
+        late = {"revision": "a", "evaluated": False, "reason": "TimeoutExpired"}
+        found = self.summary(
+            order_night(1, late), order_night(2, order_row("a", (1, None), (2, None)))
+        )
+        self.assertEqual((1, 1), (found["changes"], found["evaluated"]))
+        # No night said how its tests ended: no failing count, never zero.
+        self.assertEqual({"current": None, "candidate": None}, found["failing_reached"])
+        self.assertEqual(0, found["failing_judged"])
+
+    def test_nothing_evaluated_gives_no_number(self) -> None:
+        found = self.summary(order_night(1, reason="x"))
+        self.assertEqual({"current": None, "candidate": None}, found["median_tests"])
+        self.assertIsNone(found["unknown_duration_share"])
+        self.assertIn("– / –", self.table)
+
+
 class RealPytestTests(unittest.TestCase):
     """What pytest and Core's own report plugin write when a file cannot be imported."""
 
@@ -268,6 +558,46 @@ class RealPytestTests(unittest.TestCase):
                 )  # fmt: skip
                 self.assertTrue(report.is_file())
                 self.assertEqual(expected, shadow.failing_files(report.parent, root))
+
+    def test_per_file_seconds_are_written_only_when_asked_for(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            (root / "tests").mkdir()
+            (root / "tests/test_a.py").write_text(
+                "import time\n\ndef test_a():\n    time.sleep(0.05)\n\n"
+                "def test_b():\n    assert False\n"
+            )
+            (root / "tests/test_c.py").write_text("def test_c():\n    pass\n")
+            lines = []
+            for asked in (False, True):
+                receipt = root / f"receipt-{asked}"
+                receipt.mkdir()
+                report = receipt / "pytest-sessions-test.jsonl"
+                seconds = receipt / "pytest-file-seconds-test.jsonl"
+                env = {**os.environ, "PYTHONPATH": str(PLUGIN),
+                       "L9_ANALYZE_REPORT": str(report)}  # fmt: skip
+                env.pop("L9_ANALYZE_FILE_SECONDS", None)
+                if asked:
+                    env["L9_ANALYZE_FILE_SECONDS"] = str(seconds)
+                subprocess.run(
+                    [sys.executable, "-m", "pytest", "-q", "-p", "l9_analyze_report",
+                     "-p", "no:cacheprovider", "tests"],
+                    cwd=root, check=False, capture_output=True, env=env,
+                )  # fmt: skip
+                line = json.loads(report.read_text(encoding="utf-8"))
+                self.assertEqual(asked, seconds.is_file())
+                self.assertEqual(sorted(os.listdir(receipt)),
+                                 sorted(p.name for p in (report, seconds)[: 1 + asked]))  # fmt: skip
+                lines.append({k: v for k, v in line.items() if k != "pid"})
+            # The session line, which every receipt reader parses, is the same.
+            self.assertEqual(lines[0], lines[1])
+            costs = shadow.file_costs(receipt, receipt, root)
+            self.assertEqual({"tests/test_a.py": 2, "tests/test_c.py": 1}, costs.tests)
+            self.assertEqual({"tests/test_a.py": 1}, costs.failing)
+            self.assertGreaterEqual(costs.seconds["tests/test_a.py"], 0.05)
+            self.assertEqual(set(costs.tests), set(costs.seconds))
+            written = json.loads(seconds.read_text(encoding="utf-8"))
+            self.assertEqual(["files", "pid", "schema"], sorted(written))
 
 
 class HistoryTests(unittest.TestCase):

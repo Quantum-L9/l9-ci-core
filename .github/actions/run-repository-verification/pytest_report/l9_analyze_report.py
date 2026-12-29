@@ -27,6 +27,14 @@ Lines (schema ``l9.analyze-pytest-session/v2``; v1 lacked ``items`` and
     A pytest-xdist worker: ``selected`` and ``deselected`` only (the controller
     receives every test report and counts outcomes once).
 
+Per-file seconds (docs/pr-test-scope.md, 2026-12-29: record only). When
+``L9_ANALYZE_FILE_SECONDS`` names a file, which ``run.py`` sets on no judged
+event, a finished session appends one line there (schema
+``l9.analyze-pytest-file-seconds/v1``): its ``pid`` and ``files``, the summed
+setup, call and teardown seconds of each test file, keyed by the file part of
+the node id. It names no test and holds no path beside those. The session line
+above is the same with or without it.
+
 A pytest started from inside another one (a test that runs pytest in a
 subprocess) inherits the environment; it is recognised by
 ``L9_ANALYZE_REPORT_OWNER`` naming another process and records nothing, so a
@@ -69,6 +77,8 @@ OWNER_ENV = "L9_ANALYZE_REPORT_OWNER"
 PLUGINS_ENV = "PYTEST_PLUGINS"
 PLUGIN_NAME = "l9_analyze_report"
 COVERAGE_ENV = "L9_ANALYZE_COVERAGE"
+FILE_SECONDS_SCHEMA = "l9.analyze-pytest-file-seconds/v1"
+FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
 #: pytest-xdist sets this in every worker before the worker's pytest starts.
 XDIST_WORKER_ENV = "PYTEST_XDIST_WORKER"
 #: The name pytest-cov registers its plugin under when ``--cov`` is given.
@@ -113,6 +123,10 @@ class _Recorder:
         self.rootdir: str | None = None
         self.items: set[str] = set()
         self.results: dict[str, str] = {}
+        self.seconds_path = (
+            os.environ.get(FILE_SECONDS_ENV, "").strip() if role == "session" else ""
+        )
+        self.seconds: dict[str, float] = {}
         # Beside the report while the session runs. A session killed before it wrote
         # its line leaves it, so run.py never reads an absent line as no failure.
         self.marker = f"{path}.{os.getpid()}.open" if role == "session" else ""
@@ -140,6 +154,36 @@ class _Recorder:
         rank = {"errored": 3, "failed": 2, "skipped": 1, "passed": 0}
         if current is None or rank[state] > rank[current]:
             self.results[nodeid] = state
+
+    def timing(self, report: Any) -> None:
+        """Add one report's seconds to its test file; never raises."""
+
+        if not self.seconds_path:
+            return
+        try:
+            name = str(report.nodeid).split("::", 1)[0]
+            spent = float(report.duration)
+        except (AttributeError, TypeError, ValueError):
+            return
+        if name and spent >= 0:
+            self.seconds[name] = self.seconds.get(name, 0.0) + spent
+
+    def write_seconds(self) -> None:
+        if not self.seconds_path:
+            return
+        try:
+            line = {
+                "schema": FILE_SECONDS_SCHEMA,
+                "pid": os.getpid(),
+                "files": {
+                    name: round(spent, 3)
+                    for name, spent in sorted(self.seconds.items())
+                },
+            }
+            with open(self.seconds_path, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(line, sort_keys=True) + "\n")
+        except (OSError, TypeError, ValueError):
+            pass
 
     def line(self, exitstatus: Any) -> dict[str, Any]:
         counts = {"passed": 0, "failed": 0, "errored": 0, "skipped": 0}
@@ -332,6 +376,7 @@ def pytest_collectreport(report: Any) -> None:
 
 def pytest_runtest_logreport(report: Any) -> None:
     if _RECORDER is not None and _RECORDER.role == "session":
+        _RECORDER.timing(report)
         _RECORDER.outcome(report)
 
 
@@ -340,6 +385,7 @@ def pytest_sessionfinish(exitstatus: Any) -> None:
     global _COVERAGE
     if _RECORDER is not None:
         _RECORDER.write(exitstatus)
+        _RECORDER.write_seconds()
     if _COVERAGE is not None:
         export, _COVERAGE = _COVERAGE, None
         export.write()

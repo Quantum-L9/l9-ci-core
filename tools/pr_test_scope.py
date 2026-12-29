@@ -2269,6 +2269,44 @@ def bound(
     }
 
 
+def proximity(
+    workspace: Path,
+    base: str,
+    head: str,
+    selected: Sequence[str],
+    trace: _Trace,
+    *,
+    tree_diff: bool = False,
+) -> dict[str, int]:
+    """How near each selected test file is to the change, as :func:`bound` reads it:
+    0 the change touches the test itself, 1 one step from the change (it imports,
+    names or reads a changed file, or sits beside a changed ``conftest.py``), 2 further.
+
+    Record only (``--proximity``, docs/pr-test-scope.md 2026-12-29): no run passes the
+    flag, and it changes neither the selection nor the argsfile.
+    """
+
+    changed = changed_paths(workspace, base, head, tree_diff=tree_diff)
+    tracked = tracked_files(workspace)
+    tests = _candidates(workspace, tracked, head)[0]
+    graph = trace.graph
+    if graph is None:
+        graph = Graph(
+            workspace,
+            [p for p in tracked if p.endswith(".py") and (workspace / p).is_file()],
+        )
+        graph.link()
+    links = _links(changed, graph, tests)[0]
+    steps = _distances(changed, graph, trace.readers)
+    direct = set().union(*links.values()) | {
+        test for test in tests if steps.get(test, len(tests)) <= 1
+    }
+    touched = set(changed)
+    return {
+        test: 0 if test in touched else 1 if test in direct else 2 for test in selected
+    }
+
+
 def _ignored_roots(
     selected: Iterable[str], ignored: Iterable[str]
 ) -> tuple[list[str], list[str]]:
@@ -2332,12 +2370,14 @@ def run(
     relaxed: bool = False,
     follow_workflows: bool = False,
     max_files: int | None = None,
+    trace: _Trace | None = None,
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``.
 
     ``relaxed`` applies the relaxed selection (:func:`decide`). It is never
     combined with ``tree_diff``: RECEIPT-REUSE R2's delta stays strict.
     ``max_files`` bounds the result before anything runs (:func:`bound`).
+    A ``trace`` is filled with what the selection read; it changes no decision.
     """
 
     # The default call is unchanged; R2 and an activated relaxed selection each pass
@@ -2349,8 +2389,9 @@ def run(
         options = {"tree_diff": True}
     elif relaxed:
         options = {"relaxed": True}
-    trace = _Trace()
-    if max_files is not None:
+    kept = trace is not None
+    trace = trace or _Trace()
+    if max_files is not None or kept:
         options["trace"] = trace
     decision = _run(workspace, base, head, output_dir, options)
     selected = decision["selected"]
@@ -2439,6 +2480,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="run at most this many test files, the nearest the change",
     )
+    parser.add_argument(
+        "--proximity",
+        action="store_true",
+        help="record only: add each selected file's distance from the change",
+    )
     args = parser.parse_args(argv)
     if args.max_files is not None and args.max_files < 1:
         parser.error("--max-files must be at least 1")
@@ -2456,7 +2502,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         relaxed=args.relaxed,
         follow_workflows=args.follow_workflows,
         max_files=args.max_files,
+        trace=(trace := _Trace() if args.proximity else None),
     )
+    if trace is not None:
+        selected = decision["selected"]
+        assert isinstance(selected, list)
+        try:
+            decision["proximity"] = (
+                proximity(
+                    Path(args.workspace).resolve(), args.base, args.head,
+                    selected, trace, tree_diff=args.tree_diff,
+                )
+                if decision["mode"] == MODE_SCOPED
+                else None
+            )  # fmt: skip
+        except (OSError, ValueError, LookupError, TypeError, RuntimeError,
+                subprocess.SubprocessError):  # fmt: skip
+            # A record that cannot be made is unknown, never a guess.
+            decision["proximity"] = None
     json.dump(decision, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")
     return 0
