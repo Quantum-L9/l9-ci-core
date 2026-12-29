@@ -1893,6 +1893,32 @@ class DeclaredTestExclusionsConfigTests(unittest.TestCase):
             with self.subTest(entry=entry), self.assertRaises(pr_class.ClassError):
                 self.check(entry)
 
+    def test_cursor_governance_excludes_no_program_execution_test(self) -> None:
+        """Its suites run the whole program-execution tree every night, so a test
+        there that stops running must fail the leg, not read as declared."""
+        import expected_tests
+
+        entry = json.loads(CONFIG.read_text(encoding="utf-8"))["repositories"][
+            "Quantum-L9/Cursor-Governance"
+        ]
+        excluded = [p for item in entry["test_exclusions"] for p in item["paths"]]
+        tree = "environment/program-execution"
+        for path in (
+            "adapters/claude-code/tests/test_driver.py",
+            "campaigns/scripts/test_campaign.py",
+            "compiler/tests/test_compiler.py",
+            "conformance/test_failure_mapping.py",
+            "core/tests/test_manifest_inputs.py",
+            "integrations/memory/tests/test_bridge.py",
+            "mission/tests/test_mission.py",
+            "peer_execution/tests/test_errors.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(
+                    expected_tests.in_roots(f"{tree}/{path}", entry["test_roots"])
+                )
+                self.assertFalse(expected_tests.in_roots(f"{tree}/{path}", excluded))
+
     def test_a_known_runner_with_roots_is_accepted_and_others_refused(self) -> None:
         for runner in pr_class.TEST_RUNNERS:
             self.check({"test_roots": ["tests/**"], "test_runner": runner})
