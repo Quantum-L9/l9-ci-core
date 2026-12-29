@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import base64
 import dataclasses
+import datetime
 import json
 import os
 import pathlib
@@ -78,6 +79,10 @@ from .remote import (
 CONVERGED = "converged"
 DRIFTED = "drifted"
 PROPOSED = "proposed"
+#: An open proposal nothing will ever prove on its head: the default branch
+#: requires no check and no workflow ran there (``_Unproven``). Never merged,
+#: never waited on, and no failure of the run: the remedy is the consumer's.
+UNPROVEN = "unproven"
 #: The engine merged its own open proposal: the binding is converged on main.
 MERGED = "merged"
 BLOCKED = "blocked"
@@ -1321,15 +1326,51 @@ _DIRTY = "dirty"
 class _Final(str):
     """A refusal no wait can change while the proposal's head stays where it is.
 
-    Two things are final: every workflow run on the live head has completed and
-    at least one is not green, or the pull request conflicts with its base. A
-    bounded settle wait stops asking about such a proposal at once
+    Three things are final: every workflow run on the live head has completed and
+    at least one is not green, the pull request conflicts with its base, or no run
+    ever came where the base requires no check (``_Unproven``). A bounded settle wait stops asking about such a proposal at once
     (``_await_settle``); the gate's answer and the merge are unchanged. Anything
     still running, not started, ambiguous or unreadable is an ordinary ``str``,
     and is waited on.
     """
 
     __slots__ = ()
+
+
+class _Unproven(_Final):
+    """The final refusal of a head that no workflow ever ran on, where the base
+    requires no check: its proposal is reported ``unproven`` (``_runs_refusal``).
+    """
+
+    __slots__ = ()
+
+
+def _instant(text: object) -> float | None:
+    """A GitHub timestamp as seconds since the epoch; None when it is not one."""
+    try:
+        return datetime.datetime.fromisoformat(str(text)).timestamp()
+    except ValueError:
+        return None
+
+
+def _head_age(repository: str, token: str, head: str, opened: object) -> float | None:
+    """For how long workflows could have started on ``head``; None if unknown.
+
+    Counted from the later of the pull request's opening and the head's commit:
+    a branch the engine reuses is older than its pull request, and an
+    ``update-branch`` commit is younger. The commit is read only when the pull
+    request alone is old enough to matter.
+    """
+    began = _instant(opened)
+    if began is None or _now() - began < NO_RUN_HEAD_AGE:
+        return None if began is None else _now() - began
+    try:
+        _, commit = _request("GET", f"{API}/repos/{repository}/commits/{head}", token)
+    except writer.ApplyError:
+        return None
+    committer = (commit.get("commit") or {}).get("committer") or {}
+    committed = _instant(committer.get("date"))
+    return None if committed is None else _now() - max(began, committed)
 
 
 def _red_and_complete(repository: str, token: str, head: str) -> bool:
@@ -1418,7 +1459,9 @@ def _merge_ready(
             False, f"#{number} is behind {base}; it merges once current", head, True
         )
     state = pull.get("mergeable_state")
-    refusal = _checks_refusal(repository, token, base, head, number, state)
+    refusal = _checks_refusal(
+        repository, token, base, head, number, state, pull.get("created_at")
+    )
     if refusal is None:
         refusal = _proof_refusal(repository, token, head, members)
         if refusal is not None and _red_and_complete(repository, token, head):
@@ -1454,6 +1497,7 @@ def _checks_refusal(
     head: str,
     number: int,
     state: object,
+    opened: object,
 ) -> str | None:
     """Why the required checks do not prove ``head`` green; else None.
 
@@ -1466,7 +1510,7 @@ def _checks_refusal(
     """
     required = _required_contexts(repository, token, base)
     if not required:
-        return _runs_refusal(repository, token, base, head, number, state)
+        return _runs_refusal(repository, token, base, head, number, state, opened)
     if state != _CLEAN:
         why = _UNCLEAN.get(str(state), "its merge state is not clean")
         reason = (
@@ -1510,6 +1554,7 @@ def _runs_refusal(
     head: str,
     number: int,
     state: object,
+    opened: object,
 ) -> str | None:
     """Why the repository's own CI does not prove ``head`` green when ``base``
     names no required check; else None (CC-11, founder decision FO-11: the
@@ -1523,6 +1568,12 @@ def _runs_refusal(
     skipped by its own condition. GitHub must also report the pull request
     ``clean`` (no conflict, no failing status). A run that fails, is pending,
     is cancelled, or no run at all, refuses.
+
+    Runs take a moment to appear, so a head without any is waited on until it is
+    ``NO_RUN_HEAD_AGE`` old. After that none is coming, and the refusal is
+    ``_Unproven``. A proposal that conflicts, or whose mergeability is not known
+    yet, is never called that: GitHub starts no pull request workflow on a
+    conflict, so there the conflict is the reason.
     """
     _, listing = _request(
         "GET",
@@ -1533,6 +1584,15 @@ def _runs_refusal(
     if not isinstance(runs, list):
         return f"#{number}'s workflow runs at {head[:12]} are unreadable"
     newest = _newest_runs(runs)
+    if not runs and state not in (_DIRTY, "unknown", None):
+        age = _head_age(repository, token, head, opened)
+        if age is not None and age >= NO_RUN_HEAD_AGE:
+            return _Unproven(
+                "unproven: no workflow runs on this head and the default branch "
+                f"requires no check (#{number} at {head[:12]}, {age / 3600:.1f} h "
+                f"old). Not merged and not waited on: {repository} has to require "
+                f"a check on {base}, or run a workflow on the proposal"
+            )
     if not newest:
         return (
             f"{base} requires no status check and no workflow ran on "
@@ -1624,11 +1684,18 @@ def _settle(
                 # GitHub could not merge the base in: the proposal conflicts.
                 return False, _Final(refused) if _merge_conflict(error) else refused
             return False, f"updated #{number} with its base; {readiness.reason}"
+        if isinstance(readiness.reason, _Final):
+            return False, readiness.reason
         if readiness.final:
             return False, _Final(readiness.reason)
         return False, readiness.reason
     except writer.ApplyError as error:
         return False, f"#{number} not merged: {error}"
+
+
+def _waiting_state(why: str) -> str:
+    """The state of a proposal ``_settle`` did not merge, from its reason."""
+    return UNPROVEN if isinstance(why, _Unproven) else PROPOSED
 
 
 #: The prefix of every branch ``converge`` proposes on (see its ``branch``).
@@ -1760,7 +1827,7 @@ def settle(bindings: Bindings, token: str, number: int) -> Settlement:
     names = tuple(member.id for member in members)
     merged, detail = _settle(repository, token, number, members)
     return Settlement(
-        MERGED if merged else PROPOSED,
+        MERGED if merged else _waiting_state(detail),
         detail,
         names,
         final=not merged and isinstance(detail, _Final),
@@ -1925,6 +1992,10 @@ SETTLE_POLL_SECONDS = 30.0
 #: The longest settle wait accepted: inside the one-hour life of the App
 #: installation token the run minted before converging.
 MAX_SETTLE_WAIT = 2700.0
+#: How old (seconds) a head without one workflow run must be before the engine
+#: stops expecting any: the longest wait a run may give a proposal. A head that
+#: old has had it in full, so only its first run waits.
+NO_RUN_HEAD_AGE = MAX_SETTLE_WAIT
 
 
 def _settle_wait(text: str) -> float | None:
@@ -1941,6 +2012,8 @@ def _settle_wait(text: str) -> float | None:
 #: The clock and sleep a settle wait uses (module-level so tests drive them).
 _clock = time.monotonic
 _sleep = time.sleep
+#: The wall clock a head's age is measured on (``_head_age``).
+_now = time.time
 
 
 def _await_settle(
@@ -1965,6 +2038,8 @@ def _await_settle(
     the proposal conflicts with its base (``_Final``). It gets the deadline's
     verdict at once, with the seconds actually waited. Over 2026-12-22..29
     such proposals held 51 of 803 scheduled converge jobs for the whole 2700 s.
+    A head that no workflow ran on, where no check is required, is the third
+    such refusal once it is ``NO_RUN_HEAD_AGE`` old; it ends ``unproven``.
     """
     began = _clock()
     deadline = began + wait
@@ -1978,6 +2053,8 @@ def _await_settle(
                 _mirror(verdicts, positions, MERGED, outcome.detail)
             elif outcome.state == IGNORED:
                 _mirror(verdicts, positions, PROPOSED, outcome.detail)
+            elif outcome.state == UNPROVEN:
+                _mirror(verdicts, positions, UNPROVEN, outcome.detail)
             elif outcome.final:
                 _mirror(
                     verdicts,
@@ -2677,6 +2754,41 @@ def _conflicts(repository: str, token: str, number: int) -> bool:
     return pull.get("mergeable") is False
 
 
+def _on_main(
+    repository: str,
+    token: str,
+    number: int,
+    segment: str,
+    version: str,
+    verdicts: Sequence[Verdict],
+) -> str | None:
+    """How ``main`` already carries all that proposal ``number`` proposes; else None.
+
+    Read from this run's own verdicts: ``converged`` and ``delivered`` say the pin
+    is on ``main``. ``merged`` does not count here: that is this proposal itself,
+    which GitHub closed. A group's members are the core-ref bindings whose files it
+    changes, and each of them has to be there.
+    """
+    there = [
+        verdict
+        for verdict in verdicts
+        if verdict.state in (CONVERGED, DELIVERED)
+        and verdict.identity is not None
+        and verdict.identity.version == version
+    ]
+    if segment != _GROUP_SEGMENT:
+        return next((v.detail for v in there if v.binding.id == segment), None)
+    members = {
+        str(v.binding.file): v.detail
+        for v in there
+        if v.binding.klass == model.CORE_REF
+    }
+    files = _pull_files(repository, token, number) if members else []
+    if not files or not set(files) <= set(members):
+        return None
+    return "; ".join(members[file] for file in sorted(files))
+
+
 def _close_outdated(
     repository: str,
     token: str,
@@ -2694,11 +2806,13 @@ def _close_outdated(
     changes the same file (#2286 there, after the newer proposal #2295 was
     merged). The engine never rebuilds an open proposal, so a conflicting one
     would also keep its pin where it is: closed, the next run proposes it afresh.
+    One whose whole target ``main`` already carries (``_on_main``) has nothing left
+    to merge, conflict or not.
 
     Only the proposals of a binding whose target this run found on ``main`` or
     proposed are looked at. One is closed only if its branch is the engine's own
-    (``_engine_owned``): the next run could not replace any other. One for another
-    target that was opened after ``began``, this run's start, stays: another run
+    (``_engine_owned``): the next run could not replace any other. One that does not
+    conflict and was opened after ``began``, this run's start, stays: another run
     made it, possibly from a newer reading. This is housekeeping: a failure is
     printed, changes no verdict and does not keep the other proposals open.
     """
@@ -2707,7 +2821,7 @@ def _close_outdated(
         if (
             verdict.identity is None
             or verdict.binding.klass == model.CORE_SELF
-            or verdict.state not in (CONVERGED, PROPOSED, MERGED, DELIVERED)
+            or verdict.state not in (CONVERGED, PROPOSED, UNPROVEN, MERGED, DELIVERED)
         ):
             continue
         target = (verdict.identity.version, verdict.detail)
@@ -2725,8 +2839,9 @@ def _close_outdated(
         if segment not in targets:
             continue
         wanted, detail = targets[segment]
+        newer = str(pull.get("created_at") or "") > began
         if wanted != version:
-            if str(pull.get("created_at") or "") > began:
+            if newer:
                 continue
             said = f"is out of date, the target is {wanted}"
             why = f"Out of date: `{segment}` targets `{wanted}` now ({detail})."
@@ -2738,10 +2853,22 @@ def _close_outdated(
                 "it holds now."
             )
         try:
-            if wanted == version:
-                if not _conflicts(repository, token, number):
-                    continue
+            if wanted == version and _conflicts(repository, token, number):
                 said += f" but conflicts with {_BASE}"
+            elif wanted == version:
+                carried = (
+                    None
+                    if newer
+                    else _on_main(repository, token, number, segment, version, verdicts)
+                )
+                if carried is None:
+                    continue
+                said += f", which {_BASE} already carries"
+                why = (
+                    f"Already on `{_BASE}`: `{segment}` is at `{version}` there, so "
+                    f"nothing is left to merge ({carried}). This run read "
+                    f"`{_BASE}` at {(start or _start(workspace)).commit}."
+                )
             if (
                 _engine_owned(
                     workspace,
@@ -2992,9 +3119,12 @@ def converge(
                         merged, why = _settle(
                             bindings.consumer, token, pull["number"], merging
                         )
-                        state = MERGED if merged else PROPOSED
-                        detail = why if merged else f"{detail}; {why}"
-                        if not merged and armed_here:
+                        state = MERGED if merged else _waiting_state(why)
+                        if state == PROPOSED:
+                            detail = f"{detail}; {why}"
+                        else:
+                            detail = why
+                        if state == PROPOSED and armed_here:
                             waiting.append(([position, *riders], pull["number"]))
                     _mirror(verdicts, [position, *riders], state, detail)
                     continue
@@ -3532,7 +3662,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # drift that remains (3); one that is not ours needs nothing (0).
         if outcome.state == BLOCKED:
             return 2
-        if outcome.state == PROPOSED:
+        if outcome.state in (PROPOSED, UNPROVEN):
             return 3
         return 0
     event: events.DeployedEvent | None = None
