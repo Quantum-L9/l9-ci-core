@@ -6,7 +6,7 @@ at `413e261dff37e2abc633c3854c54bda443695b5e`. Contract: [`docs/analyze-receipt.
 | Slice | Subject | Status |
 |---|---|---|
 | 1 | The job that wrote a receipt | implemented |
-| 2 | One repository, several test runners (A2, #770) | not started |
+| 2 | One repository, several test runners (A2, #770) | investigated; not implemented, needs changes outside this lane |
 | 3 | Locked installs and the rpds-py incident (A3) | not started |
 
 ## Slice 1: job identity
@@ -82,9 +82,79 @@ Tests: `tests/tools/test_analyze_receipt.py` `JobIdentityTests`,
 
 ## Slice 2: one repository, several test runners
 
-Scope: a repository with a Python and a TypeScript suite gets one receipt in which both are
-represented, without running a test twice and without a consumer-specific parser. Issue #770.
-Status: not started.
+Status: investigated 2026-12-29, nothing changed. The complete fix needs files this lane does
+not own (below). Issue #770.
+
+### How the counts get there
+
+`run-repository-verification` gives each phase one report file and attaches a reporter per
+runner. pytest and `python -m unittest` are attached in every repository; node:test (through
+`NODE_OPTIONS`) and vitest (through `L9_ANALYZE_VITEST_REPORTER`) only where Core's
+`.l9/pr-classes.json` declares that `test_runner`. Every reporter appends the same session line
+to the same file, and `analyze_receipt.py` sums the lines. So the counts already hold several
+runners. Two things hold only one:
+
+- the declaration: `test_runner` is one value, so a Python repository's node:test run gets no
+  reporter;
+- the expected set: `_derive_for_root` derives it with that one runner's rules.
+
+### Why l9-ci-debt-lsp's receipt lacks its TypeScript suite
+
+At `5dcf68563c1360566d849091eb97091888870b8a`:
+
+1. **Core never runs it.** `Repo.mk` `repo-test` runs pytest only. `vscode/package.json` `test`
+   (`tsc -p ./ && node --test dist/telemetry.test.js`) runs in that repository's
+   `phase-1-boundary.yml`, on dispatch or a pull request into another base. No receipt can hold
+   a suite that no phase runs.
+2. **Core would not see it.** The repository declares `test_roots: ["tests/**"]` and no runner,
+   which means pytest.
+3. **Core would not miss it.** Nothing declares that the suite exists, so its absence is not a
+   shortfall.
+
+### Measured
+
+Receipts built by this revision's `analyze_receipt.py` for a repository declared as
+l9-ci-debt-lsp is, one Python test and one node:test session line:
+
+| Sessions of the test phase | Counts | `completeness.complete` | `tests_passed` | Verdict |
+|---|---|---|---|---|
+| both pass | 2 sessions, 2 passed | true | satisfied | `pass` |
+| the node:test run fails | 1 passed, 1 failed | true | unsatisfied | `fail` |
+| no node:test session | 1 session, 1 passed | **true** | satisfied | **`pass`** |
+
+The third row is the defect Core can fix: the missing suite is not noticed.
+
+The real suite, compiled in a scratch copy and run once with Core's reporter attached (Node
+22.24), writes 5 tests, 5 passed. Its ids name `dist/telemetry.test.js`, a build product no
+revision contains. With `--enable-source-maps` they name `src/telemetry.test.ts`, the committed
+file, because the repository's `tsconfig.json` writes source maps.
+
+### The smallest shared fix
+
+Several declared suites per repository, with the reporters and session lines that exist. The
+receipt keeps its schema: `declared_roots`, `uncovered_roots` and `missing` already say what is
+absent.
+
+| Change | File | In this lane |
+|---|---|---|
+| Admit an optional list of further suites, each a runner and its roots, for example `"test_suites": [{"runner": "node-test", "roots": ["vscode/src/*.test.ts"]}]` | `tools/pr_class.py` (refuses unknown keys today) and its tests | no |
+| Declare it for l9-ci-debt-lsp, then l9-graphiti-memory | `.l9/pr-classes.json` | no |
+| Attach the reporter of every declared runner, with `--enable-source-maps` for a compiled suite | `run-repository-verification/run.py` | yes |
+| Derive the expected set per suite, compare it with the sessions of that runner, and take the union, as `_measure` does per rootdir | `tools/analyze_receipt.py` | yes |
+| Activate: advance the action pin (AGENTS.md §16) | pins | no |
+| Run the suite in `make test`, once, after pytest, and install its Node dependencies in `make setup` | l9-ci-debt-lsp `Repo.mk` | no |
+
+The two in-lane rows alone would read a key that `pr_class.py` refuses, so they are not written
+here. Selective execution is unaffected: a pull request runs no test phase, and `test-fast`
+does not change. The last row is needed for qualification, so "qualified without changing that
+repository" cannot be met while no Core phase runs the suite.
+
+### Not checked
+
+- Whether l9-graphiti-memory's compiled tests (`node --test dist/tests/*.test.js`) carry source
+  maps.
+- Whether `--enable-source-maps` changes any other Node process of a consumer's phase beyond
+  its stack traces.
 
 ## Slice 3: locked installs
 
