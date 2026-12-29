@@ -190,7 +190,7 @@ carried both rules but did not target `l9-ci-core`.
 
 - It corrects both failing checks at once. 30479387 holds the `workflows` rule
   (repository id 1285564308, `refs/heads/main`, `.github/workflows/org-ci.yml`)
-  and the required check `Analyze (central Core)`.
+  and the required check (`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`).
 - Strict mode on 30479387 is off. The freshness check passes because 21895545
   also applies to Core and is strict. If 21895545 stops applying or loses strict
   mode, that check fails until 30479387 is strict.
@@ -201,7 +201,7 @@ carried both rules but did not target `l9-ci-core`.
 |---|---|
 | 19:33 | Core `main`: rules of 21895545 and 27801869 only. 30479387 `updated_at` 2026-12-25T05:05:57Z |
 | 19:34:05 | 30479387 `updated_at` moves to this time |
-| 19:35 | Core `main`: `org-ci.yml` and `Analyze (central Core)` required through 30479387 |
+| 19:35 | Core `main`: `org-ci.yml` and the required check named by the runtime contract, required through 30479387 |
 
 - **Checker, unchanged, against the live API at 19:35Z:** PASS on all four
   checks. This was a read from a session, not the attestation workflow. The
