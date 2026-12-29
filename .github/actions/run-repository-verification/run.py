@@ -17,7 +17,7 @@ reads two contract generations from ``.l9/repo-workflow.json``:
     against the Core-owned facade, and checks the ``Repo.mk`` ABI before any
     phase runs. Execution then runs ``make setup -> validate -> check -> test``
     sequentially from the supplied workspace, argv-only, and stops at the first
-    failing phase; on a judged event ``validate`` has a 60 s ceiling, and past it
+    failing phase; on a judged event ``validate`` has a 120 s ceiling, and past it
     is stopped and left to the nightly (docs/test-phase-nightly.md). A declared ``pr_test_budget_seconds`` bounds the required
     test phase (``test``; ``test-fast`` on a judged event under make-v2): it
     runs with the budget as its timeout, fails naming the phase, the budget
@@ -698,10 +698,12 @@ BUDGET_EXCEEDED_EXIT = 124
 #: session report. A consumer's declared budget has no such grace.
 BUDGET_STOP_GRACE_SECONDS = 15
 #: How long ``make validate`` may run on a judged event (FAST_TEST_EVENTS) before
-#: it is stopped and left to the nightly (operator decision 2026-12-29,
-#: docs/test-phase-nightly.md). It stands beside the tests' own ceiling,
-#: ``PR_TEST_BUDGET_CEILING_SECONDS``; every other event runs the phase in full.
-VALIDATE_CEILING_SECONDS = 60
+#: it is stopped and left to the nightly. One value for every repository: 60 s from
+#: 2026-12-29, then 120 s by the owner's decision the same day, for Quantum-L9/.github's
+#: phase, which 60 s stopped in 22 of 22 runs (docs/test-phase-nightly.md). It stands
+#: beside the tests' own ceiling, ``PR_TEST_BUDGET_CEILING_SECONDS``, a separate limit
+#: of the same length; every other event runs the phase in full.
+VALIDATE_CEILING_SECONDS = 120
 VALIDATE_PHASE = "validate"
 VALIDATE_CEILING_KEY = "validate_ceiling_seconds"
 #: pytest's exit statuses that report no failure: all passed, interrupted, no tests.

@@ -1186,7 +1186,11 @@ class ScopedBudgetTests(ScopeWiringCase):
     def test_on_a_scoped_pull_request_runs_under_the_budget(self) -> None:
         self.run_v2(budget=60)
         self.assertEqual([60], self._final_budgets())
-        self.assertEqual([None, 60, None], [b for _, b in self.budgets[:-1]])
+        # The declared budget binds the tests alone; `validate` has Core's ceiling.
+        self.assertEqual(
+            [None, runner.VALIDATE_CEILING_SECONDS, None],
+            [b for _, b in self.budgets[:-1]],
+        )
 
     def test_on_a_merge_group_runs_its_whole_suite_without_the_budget(self) -> None:
         # CI-TEST-SCOPE: a group is never scoped, so the budget (which bounds
