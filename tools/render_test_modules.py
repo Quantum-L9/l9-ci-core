@@ -30,12 +30,16 @@ Core's one selector (``tools/pr_test_scope.py``) says the change can affect, plu
 ``REPO_TEST_FAST_PATHS``. The change is ``HEAD^1..HEAD`` of
 GitHub's merge commit. Every other event and every doubt print the whole lane, never
 an empty one, and so does a scope policy (``.l9/pr-test-scope.json``) that does not have
-Core ``on`` or has its kill switch set.
+Core ``on`` or has its kill switch set. When ``TEST_SELECTION_RECORD`` names a
+file, the same selection is also written there as JSON (``l9.test-selection/v1``):
+the lane, the event, the tree at ``HEAD``, how many modules ran of how many, and
+the modules left out.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -48,6 +52,9 @@ MANIFEST = "tests/pr-modules.mk"
 REPO = "REPO_TEST_MODULES"
 UNIT = "UNIT_TEST_MODULES"
 LANES = (REPO, UNIT)
+#: ``--select`` also writes the selection as JSON to the file this variable names.
+SELECTION_RECORD_ENV = "TEST_SELECTION_RECORD"
+SELECTION_SCHEMA = "l9.test-selection/v1"
 ASSIGNMENT = re.compile(r"([A-Z_]+) :=(.*)")
 MODULE = re.compile(r"tests/(?:[^\s\\]+/)?test_[^\s\\/]*\.py")
 
@@ -250,12 +257,80 @@ def select(root: Path, lane: str, event: str) -> tuple[list[str], str]:
     return [module for module in modules if module in needed] or modules, reason
 
 
+def _tests_defined(root: Path, modules: list[str]) -> int | None:
+    """How many tests ``modules`` define, read statically; ``None`` when unreadable.
+
+    Core's one reader of what a test is (``tools/expected_tests.py``), loaded by path.
+    A parametrized test or one with subtests is one test."""
+
+    path = Path(__file__).resolve().parent / "expected_tests.py"
+    spec = importlib.util.spec_from_file_location("l9_selection_expected", path)
+    if spec is None or spec.loader is None:
+        return None
+    reader = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = reader
+    # A count is never worth a failed selection: every failure is "not counted".
+    try:
+        spec.loader.exec_module(reader)
+        rules, unreadable = reader.Rules(), reader.DerivationError
+    except (OSError, ImportError, AttributeError, SyntaxError):
+        return None
+    try:
+        return sum(
+            len(reader.tests_in((root / module).read_text("utf-8"), module, rules))
+            for module in modules
+        )
+    except (OSError, ValueError, unreadable):
+        return None
+
+
+def selection_record(
+    root: Path, lane: str, event: str, whole: list[str], modules: list[str], reason: str
+) -> dict[str, object]:
+    """The selection as data (``l9.test-selection/v1``): what ran of the lane, on
+    which tree, and what did not. ``full`` is true only for the whole lane."""
+
+    try:
+        tree: str | None = _git(root, "rev-parse", "HEAD^{tree}").strip() or None
+    except (OSError, subprocess.SubprocessError):
+        tree = None
+    chosen = set(modules)
+    left = [module for module in whole if module not in chosen]
+    ran, every = _tests_defined(root, modules), _tests_defined(root, whole)
+    counted = ran is not None and every is not None
+    return {
+        "schema": SELECTION_SCHEMA,
+        "lane": lane,
+        "event": event,
+        "tree": tree,
+        "selected": len(modules),
+        "total": len(whole),
+        "full": modules == whole,
+        "reason": reason,
+        "not_selected": left,
+        "tests_defined": {"selected": ran, "total": every} if counted else None,
+    }
+
+
 def report_selection(root: Path, lane: str) -> int:
     whole = parse((root / MANIFEST).read_text(encoding="utf-8"))[lane]
-    modules, reason = select(root, lane, os.environ.get("GITHUB_EVENT_NAME", ""))
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    modules, reason = select(root, lane, event)
     line = f"{lane}: {len(modules)} of {len(whole)} modules ({reason})"
     print(f"modules={' '.join(modules)}")
     print(f"test-modules: {line}", file=sys.stderr)
+    target = os.environ.get(SELECTION_RECORD_ENV, "")
+    if target:
+        # Kept for readers of the run; a record that cannot be written is said,
+        # and never changes what the lane runs.
+        try:
+            record = selection_record(root, lane, event, whole, modules, reason)
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            Path(target).write_text(
+                json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+        except OSError as error:
+            print(f"test-modules: selection not recorded: {error}", file=sys.stderr)
     summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
     if summary:
         with Path(summary).open("a", encoding="utf-8") as stream:
