@@ -39,7 +39,7 @@ AGREES, DIFFERS = "agrees", "differs"
 UNDETERMINED, OTHER_REVISION = "undetermined", "other_revision"
 NOT_OBSERVED = "not_observed"
 #: The engine's states in which it read a pin that is not at the target.
-BEHIND = ("drifted", "blocked", "proposed", "merged", "delivered")
+BEHIND = ("drifted", "blocked", "proposed", "unproven", "merged", "delivered")
 #: The states in which this run moved the pin: ``current`` is what it was before.
 MOVED = ("merged", "delivered")
 
