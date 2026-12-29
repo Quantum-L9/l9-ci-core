@@ -37,7 +37,7 @@ ENGINE_AUTHOR = "repo-birth[bot]"
 #: Manual advances are counted from the day the engine took over Core's tag
 #: and every eligible pin (AGENTS.md section 86).
 SINCE = "2026-12-22T00:00:00Z"
-DRIFTING = ("drifted", "blocked", "proposed")
+DRIFTING = ("drifted", "blocked", "proposed", "unproven")
 
 Reader = Callable[[str, str], tuple[int, Any]]
 

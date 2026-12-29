@@ -77,6 +77,8 @@ class Hub(GitHub):
             page = int(path.rpartition("page=")[2])
             return 200, list(self.open.values())[(page - 1) * 100 : page * 100]
         number = next((int(part) for part in path.split("/") if part.isdigit()), 0)
+        if f"/pulls/{number}/files?" in path:
+            return 200, [{"filename": f} for f in self.open[number]["files"]]
         if method == "GET" and path.endswith(f"/pulls/{number}"):
             answers = self.open.get(number, {}).get("mergeable")
             if answers or number != 7:  # the merge gate reads #7 from ``GitHub``
@@ -168,13 +170,82 @@ class OutdatedProposalTests(unittest.TestCase):
         self.assertEqual([("close", 6), ("comment", 6)], hub.done)
 
     def test_a_release_is_compared_by_its_version_not_its_commit(self) -> None:
-        for state in (converge.CONVERGED, converge.DELIVERED):
+        # The target's own proposal stays while ``main`` lacks it, and closes as
+        # already there, never as out of date, once ``main`` has it.
+        for state, left_open in (
+            (converge.DRIFTED, [6]),
+            (converge.CONVERGED, []),
+            (converge.DELIVERED, []),
+        ):
             with self.subTest(state):
                 hub = Hub(
                     pull(5, "l9/binding/sdk/1.3.3"), pull(6, "l9/binding/sdk/1.3.4")
                 )
                 self.run_engine(hub, LIBRARY, state=state, version="1.3.4")
-                self.assertEqual([6], list(hub.open))
+                self.assertEqual(left_open, list(hub.open))
+                self.assertTrue(hub.comments[0].startswith("Out of date: "))
+                for said in hub.comments[1:]:
+                    self.assertTrue(said.startswith("Already on `main`: "), said)
+
+    def test_one_that_main_already_carries_is_closed_and_told_where(self) -> None:
+        # Another pull request put version X on main; this one, for X, stayed.
+        hub = Hub(pull(6, "l9/binding/sdk/1.3.4", source=CONSUMER))
+        [reached] = self.run_engine(
+            hub,
+            LIBRARY,
+            state=converge.CONVERGED,
+            version="1.3.4",
+            consumer=CONSUMER,
+        )
+        self.assertEqual(converge.CONVERGED, reached.state)
+        self.assertEqual([("close", 6), ("comment", 6)], hub.done)
+        self.assertEqual(
+            "Already on `main`: `sdk` is at `1.3.4` there, so nothing is left to "
+            f"merge ({reached.detail}). This run read `main` at {START}.\n\n"
+            "Closed by the binding engine. To keep this pull request, push a "
+            "commit of your own to its branch, then reopen it.",
+            hub.comments[0],
+        )
+        self.assertEqual(
+            "sdk: #6 proposes the current target, which main already carries; closed\n",
+            self.said.getvalue(),
+        )
+        self.waited.assert_not_called()
+
+    def test_a_group_is_closed_only_once_main_carries_every_member(self) -> None:
+        group = pull(6, f"l9/binding/core-ref/{HEAD}")
+        both = [str(CORE_REF["file"]), SCAN]
+        members = parse(
+            CORE_REF, {**CORE_REF, "id": "scan", "file": SCAN}, consumer=HELD
+        ).bindings
+        for name, files, second, closes in (
+            ("every member is there", both, converge.CONVERGED, True),
+            ("one member is not", both, converge.BLOCKED, False),
+            ("one was merged elsewhere", both, converge.MERGED, False),
+            ("the one that is not is no member", both[:1], converge.BLOCKED, True),
+            ("a file no member owns", [*both, "x"], converge.CONVERGED, False),
+            ("no file is named", [], converge.CONVERGED, False),
+        ):
+            with self.subTest(name):
+                hub = Hub(group | {"files": files})
+                states = (converge.CONVERGED, second)
+                with (
+                    mock.patch.object(converge, "_request", hub),
+                    mock.patch.object(converge, "_engine_owned", hub.owned),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    converge._close_outdated(
+                        HELD,
+                        "token",
+                        [
+                            verdict(b, state, HEAD)
+                            for b, state in zip(members, states, strict=True)
+                        ],
+                        "2026-12-02T06:41:00Z",
+                        pathlib.Path("."),
+                        converge._Start(START, ""),
+                    )
+                self.assertEqual([] if closes else [6], list(hub.open))
 
     def test_one_that_conflicts_with_main_makes_way_for_a_new_one(self) -> None:
         # The engine never rebuilds an open proposal: this one would stay for good.
@@ -217,7 +288,11 @@ class OutdatedProposalTests(unittest.TestCase):
 
     def test_anything_else_stays_open(self) -> None:
         cases = {
-            "the current one": pull(6, NEW),
+            "on main, a person's": pull(6, NEW, user="User"),
+            "on main, a fork's": pull(6, NEW, source="somebody/.github"),
+            "on main, with somebody's work": pull(6, NEW) | {"somebody's": True},
+            "on main, opened after this run began": pull(6, NEW)
+            | {"created_at": "2026-12-02T06:42:00Z"},
             "another binding's": pull(6, f"l9/binding/memory/{OTHER}"),
             "a person's": pull(6, OLD, user="User"),
             "a fork's": pull(6, OLD, source="somebody/.github"),
@@ -235,6 +310,20 @@ class OutdatedProposalTests(unittest.TestCase):
                 hub = Hub(entry)
                 self.run_engine(hub, state=converge.CONVERGED)
                 self.assertEqual([], hub.done)
+
+    def test_the_current_one_stays_open_while_main_lacks_it(self) -> None:
+        hub = Hub(pull(6, NEW))
+        [reached] = self.run_engine(hub, state=converge.DRIFTED)
+        self.assertEqual(converge.PROPOSED, reached.state)
+        self.assertEqual([], hub.done)
+
+    def test_an_unproven_proposal_still_closes_its_predecessor(self) -> None:
+        hub = Hub(pull(6, OLD, source=CONSUMER), pull(7, NEW, source=CONSUMER))
+        why = converge._Unproven("unproven: no run")
+        with mock.patch.object(converge, "_settle", return_value=(False, why)):
+            [reached] = self.run_engine(hub, consumer=CONSUMER)
+        self.assertEqual(converge.UNPROVEN, reached.state)
+        self.assertEqual([("close", 6), ("comment", 6)], hub.done)
 
     def test_without_a_target_reached_nothing_is_asked(self) -> None:
         for name, options in {

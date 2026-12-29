@@ -12,9 +12,13 @@ or closed.
 
 from __future__ import annotations
 
+import contextlib
+import datetime
+import io
 import pathlib
 import sys
 import unittest
+import unittest.mock as mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT / "tools") not in sys.path:
@@ -22,7 +26,8 @@ if str(ROOT / "tools") not in sys.path:
 if str(ROOT / "tests" / "bindings") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests" / "bindings"))
 
-from l9_bindings import converge  # noqa: E402
+import test_settle_wait  # noqa: E402
+from l9_bindings import converge, impact, report  # noqa: E402
 from test_auto_merge import HEAD, LIBRARY, REQUIRED  # noqa: E402
 from test_settle import Proposal  # noqa: E402
 from test_settle import run as settle_once  # noqa: E402
@@ -270,6 +275,166 @@ class FinalRefusalTests(unittest.TestCase):
         merged = settle_once(Proposal(), LIBRARY)
         self.assertEqual(converge.MERGED, merged.state)
         self.assertFalse(merged.final)
+
+
+NOW = datetime.datetime(2026, 12, 29, 12, tzinfo=datetime.UTC)
+BOUND = converge.NO_RUN_HEAD_AGE
+
+
+def ago(seconds: float) -> str:
+    then = NOW - datetime.timedelta(seconds=seconds)
+    return then.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Aged(Runs):
+    """A proposal that says when it was opened and when its head was committed."""
+
+    def __init__(
+        self,
+        opened: float = BOUND,
+        committed: float | None = BOUND,
+        states: tuple[str | None, ...] = ("clean",),
+        **shape: object,
+    ) -> None:
+        shape.setdefault("required", ())
+        super().__init__(list(states), **shape)  # type: ignore[arg-type]
+        self.opened = opened
+        self.committed = committed
+
+    def __call__(
+        self, method: str, url: str, token: str, payload: dict | None = None
+    ) -> tuple[int, object]:
+        if method == "GET" and url.endswith(f"/commits/{HEAD}"):
+            self.calls.append((method, url, payload))
+            if self.committed is None:
+                raise converge.writer.ApplyError(f"GET {url} failed with HTTP 502")
+            return 200, {"commit": {"committer": {"date": ago(self.committed)}}}
+        status, body = super().__call__(method, url, token, payload)
+        if method == "GET" and url.endswith("/pulls/7"):
+            assert isinstance(body, dict)
+            body = {**body, "created_at": ago(self.opened)}
+        return status, body
+
+
+class UnprovenTests(unittest.TestCase):
+    """No check is required and no workflow ever ran on the head (2026-12-29).
+
+    Such a proposal held a job for the whole wait in every run. Once the head has
+    had the longest wait there is, it is reported ``unproven`` without another.
+    """
+
+    def run_aged(
+        self, github: Aged, wait: float = WAIT
+    ) -> tuple[converge.Verdict, test_settle_wait.Clock]:
+        clock = test_settle_wait.Clock()
+        with (
+            mock.patch.object(test_settle_wait, "Clock", return_value=clock),
+            mock.patch.object(converge, "_now", lambda: NOW.timestamp() + clock.now),
+        ):
+            [reached], _ = run(github, LIBRARY, wait=wait)
+        return reached, clock
+
+    def test_an_old_head_without_a_run_is_unproven_at_once(self) -> None:
+        for wait in (WAIT, 0):
+            for state in ("clean", "unstable", "blocked"):
+                with self.subTest(wait=wait, state=state):
+                    github = Aged(86400, 90000, (state,))
+                    reached, clock = self.run_aged(github, wait)
+                    self.assertEqual([], clock.sleeps)
+                    self.assertEqual(converge.UNPROVEN, reached.state)
+                    self.assertEqual(
+                        "unproven: no workflow runs on this head and the default "
+                        f"branch requires no check (#7 at {HEAD[:12]}, 24.0 h old). "
+                        "Not merged and not waited on: Quantum-L9/Constellation.Gate "
+                        "has to require a check on main, or run a workflow on the "
+                        "proposal",
+                        reached.detail,
+                    )
+                    self.assertEqual([], writes(github))
+
+    def test_a_fresh_head_without_a_run_is_waited_on(self) -> None:
+        for name, github in {
+            "just opened": Aged(0, 0),
+            "opened now, on a branch from an earlier run": Aged(0, 90000),
+            "opened long ago, updated with its base now": Aged(90000, 0),
+        }.items():
+            with self.subTest(name):
+                reached, clock = self.run_aged(github, wait=BOUND - 60)
+                self.assertEqual(BOUND - 60, sum(clock.sleeps))
+                self.assertEqual(converge.PROPOSED, reached.state)
+                self.assertIn("no workflow ran on", reached.detail)
+                self.assertEqual([], writes(github))
+
+    def test_the_wait_ends_when_the_head_reaches_the_bound(self) -> None:
+        reached, clock = self.run_aged(Aged(BOUND - 60, BOUND - 60))
+        self.assertEqual([converge.SETTLE_POLL_SECONDS] * 2, clock.sleeps)
+        self.assertEqual(converge.UNPROVEN, reached.state)
+
+    def test_an_age_or_mergeability_that_is_not_known_is_waited_on(self) -> None:
+        for name, github in {
+            "commit unreadable": Aged(90000, None),
+            "mergeability unknown": Aged(90000, 90000, ("unknown",)),
+            "mergeability absent": Aged(90000, 90000, (None,)),
+            "runs unreadable": Aged(90000, 90000, listings=[{"workflow_runs": None}]),
+        }.items():
+            with self.subTest(name):
+                reached, clock = self.run_aged(github)
+                self.assertEqual(WAIT, sum(clock.sleeps))
+                self.assertEqual(converge.PROPOSED, reached.state)
+                self.assertEqual([], writes(github))
+
+    def test_a_conflict_is_named_as_the_conflict(self) -> None:
+        # GitHub starts no pull request workflow on one, so no run follows from it.
+        reached, clock = self.run_aged(Aged(90000, 90000, ("dirty",)))
+        self.assertEqual([], clock.sleeps)
+        self.assertEqual(converge.PROPOSED, reached.state)
+        self.assertNotIn("unproven", reached.detail)
+
+    def test_an_old_head_with_a_run_is_judged_by_it(self) -> None:
+        merged = Aged(90000, 90000, workflow_runs=[GREEN])
+        reached, _ = self.run_aged(merged)
+        self.assertEqual(converge.MERGED, reached.state)
+        self.assertEqual(1, len(merges(merged)))
+        running, clock = self.run_aged(Aged(90000, 90000, workflow_runs=[RUNNING]))
+        self.assertEqual(converge.PROPOSED, running.state)
+        self.assertEqual(WAIT, sum(clock.sleeps))
+
+    def test_a_base_that_requires_a_check_is_judged_as_before(self) -> None:
+        github = Aged(90000, 90000, ("blocked",), required=(REQUIRED,))
+        reached, clock = self.run_aged(github)
+        self.assertEqual(WAIT, sum(clock.sleeps))
+        self.assertEqual(converge.PROPOSED, reached.state)
+        self.assertIn(f"(required: {REQUIRED})", reached.detail)
+        self.assertFalse([u for _, u, _ in github.calls if "/commits/" in u])
+
+    def test_it_is_no_failure_and_counts_as_not_at_its_target(self) -> None:
+        github = Aged(90000, 90000)
+        with mock.patch.object(converge, "_now", NOW.timestamp):
+            alone = settle_once(github, LIBRARY)
+        self.assertEqual((converge.UNPROVEN, True), (alone.state, alone.final))
+        self.assertIn(converge.UNPROVEN, report.DRIFTING)
+        self.assertIn(converge.UNPROVEN, impact.BEHIND)
+        bindings = test_settle_wait.model.parse(
+            {
+                "schema": test_settle_wait.model.SCHEMA,
+                "consumer": "Quantum-L9/Constellation.Gate",
+                "bindings": [LIBRARY],
+            }
+        )
+        reached, _ = self.run_aged(Aged(90000, 90000))
+        for command, code in (
+            (["converge"], 0),
+            (["settle", "--pr", "7"], 3),
+        ):
+            with (
+                self.subTest(command),
+                mock.patch.object(converge.defaults, "resolve", return_value=bindings),
+                mock.patch.object(converge, "converge", return_value=[reached]),
+                mock.patch.object(converge, "settle", return_value=alone),
+                contextlib.redirect_stdout(io.StringIO()) as printed,
+            ):
+                self.assertEqual(code, converge.main(["--token", "t", *command]))
+                self.assertIn(" unproven ", printed.getvalue())
 
 
 if __name__ == "__main__":
