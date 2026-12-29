@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 1de256994d5939976158d180382792934ebed7719493b7d1e05250c3643e7a58
+# and issues: write. Analyze steps digest: 4bed9a6272f19024f8de15ee100e7fdb5e35bf7d6385f55e2081b6168d66ec11
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1263,9 +1263,9 @@ jobs:
           [[rules]]
           id = "generic-api-key"
           [[rules.allowlists]]
-          description = "A SonarCloud issue key alone on a line under key, issue_key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
+          description = "A SonarCloud issue key alone on a line under issue_key, issue-key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
           regexTarget = "line"
-          regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey|key)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
+          regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys

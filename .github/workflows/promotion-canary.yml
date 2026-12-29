@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 1d2aeadc299313bb60ca3bdc7bc3d4fd50749438f01c630d4b388a3638365797
+# worse. Head steps digest: 56760d601064c6ad13cc2f427f51b4b134d65660c8daa1b3a610b80e7d511fd4
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -363,9 +363,9 @@ jobs:
           [[rules]]
           id = "generic-api-key"
           [[rules.allowlists]]
-          description = "A SonarCloud issue key alone on a line under key, issue_key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
+          description = "A SonarCloud issue key alone on a line under issue_key, issue-key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
           regexTarget = "line"
-          regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey|key)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
+          regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys
@@ -3075,7 +3075,7 @@ jobs:
         if: always()
         env:
           SIDE: head
-          DIGEST: 1d2aeadc299313bb60ca3bdc7bc3d4fd50749438f01c630d4b388a3638365797
+          DIGEST: 56760d601064c6ad13cc2f427f51b4b134d65660c8daa1b3a610b80e7d511fd4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4075,7 +4075,7 @@ jobs:
         if: always()
         env:
           SIDE: scan
-          DIGEST: 1d2aeadc299313bb60ca3bdc7bc3d4fd50749438f01c630d4b388a3638365797
+          DIGEST: 56760d601064c6ad13cc2f427f51b4b134d65660c8daa1b3a610b80e7d511fd4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4385,7 +4385,7 @@ jobs:
         if: always()
         env:
           SIDE: admitted
-          DIGEST: 1d2aeadc299313bb60ca3bdc7bc3d4fd50749438f01c630d4b388a3638365797
+          DIGEST: 56760d601064c6ad13cc2f427f51b4b134d65660c8daa1b3a610b80e7d511fd4
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""

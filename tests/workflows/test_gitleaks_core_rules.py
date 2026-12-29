@@ -852,15 +852,21 @@ def issue_key(label: str) -> str:
 #: Labels are chosen so that gitleaks' defaults flag every sample: a value that
 #: happens to hold one of that rule's stop words is not a finding to begin with.
 ISSUE_KEY_LINES = {
-    "list-item": "  - key: " + issue_key("a"),
-    "plain": "key: " + issue_key("b2"),
+    "list-item": "  - issue_key: " + issue_key("a"),
+    "plain": "issue_key: " + issue_key("b2"),
     "snake": "    issue_key: " + issue_key("c"),
     "camel": '    issueKey: "' + issue_key("d") + '"',
     "dash": "issue-key: '" + issue_key("e2") + "'",
-    "json": '    "key": "' + issue_key("f") + '",',
+    "json": '    "issueKey": "' + issue_key("f") + '",',
+    "json-snake": '    "issue_key": "' + issue_key("f2") + '"',
 }
 #: The same shape where it may be a credential, and other values: findings.
 ISSUE_KEY_NEAR_MISSES = {
+    # A bare `key` field is deliberately not covered: it is where a real
+    # 20-character credential could sit (docs/gitleaks-core-rules.md).
+    "bare-key": "key: " + issue_key("s2"),
+    "bare-key-list-item": "  - key: " + issue_key("t"),
+    "bare-key-json": '    "key": "' + issue_key("u") + '",',
     "token-name": "token: " + issue_key("g"),
     "secret-name": "secret: " + issue_key("h"),
     "api-key-name": "api_" + "key: " + issue_key("i"),
@@ -868,16 +874,18 @@ ISSUE_KEY_NEAR_MISSES = {
     "two-words": "private " + "key: " + issue_key("k"),
     "upper-case-name": "KEY: " + issue_key("l"),
     "assignment": "key = " + issue_key("m"),
-    "longer-value": "key: " + issue_key("n") + made_up("n-tail", 3),
-    "other-prefix": "key: " + "Bq" + made_up("o", 18, BASE64URL),
+    "assignment-issue-key": "issue_key = " + issue_key("m2"),
+    "longer-value": "issue_key: " + issue_key("n") + made_up("n-tail", 3),
+    "other-prefix": "issue_key: " + "Bq" + made_up("o", 18, BASE64URL),
     "random-api-key": "api_" + "key: " + made_up("p", 40),
     "random-under-key": "key: " + made_up("q", 40),
-    "something-after": "key: " + issue_key("r") + " " + made_up("r-tail", 12),
+    "random-under-issue-key": "issue_key: " + made_up("q2", 40),
+    "something-after": "issue_key: " + issue_key("r") + " " + made_up("r-tail", 12),
 }
 
 
 class SonarIssueKeyTests(unittest.TestCase):
-    """`generic-api-key` skips a SonarCloud issue key alone under its own field."""
+    """`generic-api-key` skips a SonarCloud issue key alone under an issue-key field."""
 
     def pattern(self) -> str:
         allow = narrowing("generic-api-key")

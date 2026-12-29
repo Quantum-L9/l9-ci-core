@@ -143,13 +143,20 @@ The Core block now ends with two entries whose ids are gitleaks default ids,
   alphabet, the sequence with two characters swapped or one changed, the
   sequence reversed, and the sequence with anything before or after it.
 - **`generic-api-key`: a SonarCloud issue key in a register.** Skipped when
-  the whole line is an optional list dash, the field name `key`, `issue_key`,
-  `issue-key`, `issuekey` or `issueKey` (optionally quoted), a colon, and a
-  value of exactly `AZ` plus 18 characters of `[A-Za-z0-9_-]` (optionally
-  quoted, optional trailing comma). Still reported: the same value under
-  `token`, `secret`, `api_key`, `client_key`, `private key`, `KEY` or after
-  `=`; a longer value; a value with another prefix; anything else on the
-  line; any 40-character value under `key` or `api_key`.
+  the whole line is an optional list dash, the field name `issue_key`,
+  `issue-key`, `issuekey` or `issueKey` (optionally quoted, as in JSON), a
+  colon, and a value of exactly `AZ` plus 18 characters of `[A-Za-z0-9_-]`
+  (optionally quoted, optional trailing comma). Still reported: the same
+  value under `key`, `token`, `secret`, `api_key`, `client_key`,
+  `private key`, `KEY` or after `=`; a longer value; a value with another
+  prefix; anything else on the line; any 40-character value under
+  `issue_key`, `key` or `api_key`.
+- **A bare `key` field is deliberately not covered.** The field name in the
+  registers concerned is not established from anything readable here, and a
+  field named only `key` is where a real 20-character credential could sit.
+  An unproven widening does not ship. If a register does use `key`, its
+  findings stay reported, which is the safe side; its owner records the
+  reviewed ones by fingerprint in `.gitleaksignore`.
 - **Where the key shape comes from.** SonarQube's public source
   (`sonar-core`, `UuidGeneratorImpl` and `UuidFactoryImpl`, read at tag
   `9.9.0.65466`): 15 bytes, the first 6 a millisecond timestamp, encoded
@@ -158,10 +165,10 @@ The Core block now ends with two entries whose ids are gitleaks default ids,
   keys its owners read have this shape. A key issued after 2026-08-14 by the
   same generator starts with `Aa` and is **not** skipped: no such key has
   been shown to be flagged, so the allowlist does not cover it.
-- **What is given up.** A real credential that is exactly 20 characters,
-  starts with `AZ`, and stands alone on a line under a field named exactly
-  `key` (or one of the issue-key spellings) is skipped by `generic-api-key`.
-  A provider-specific rule still judges it. Nothing is given up for
+- **What is given up.** A value that is exactly 20 characters, starts with
+  `AZ`, and stands alone on a line under a field whose name says it is an
+  issue key is skipped by `generic-api-key`. A provider-specific rule still
+  judges it. Nothing is given up for
   `github-pat`: the eight strings are not tokens.
 - **The line target.** The allowlist reads gitleaks' `line`, which begins at
   the newline before the line, hence the leading `\n?`. On the last line of a

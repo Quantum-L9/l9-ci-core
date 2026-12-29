@@ -256,9 +256,9 @@ jobs:
           [[rules]]
           id = "generic-api-key"
           [[rules.allowlists]]
-          description = "A SonarCloud issue key alone on a line under key, issue_key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
+          description = "A SonarCloud issue key alone on a line under issue_key, issue-key or issueKey is an identifier (docs/gitleaks-core-rules.md, 2026-12-29)"
           regexTarget = "line"
-          regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey|key)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
+          regexes = ['''^\n?[ \t]*(?:-[ \t]+)?["']?(?:issue[_-]?key|issueKey)["']?[ \t]*:[ \t]*["']?AZ[A-Za-z0-9_-]{18}["']?,?[ \t]*\r?$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys
