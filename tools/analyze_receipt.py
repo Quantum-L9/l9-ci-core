@@ -466,6 +466,28 @@ def session_files(report: Path) -> dict[str, Path]:
     return found
 
 
+#: How the counts reason of a phase Core stopped at its ceiling begins
+#: (run-repository-verification records ``stopped`` on the phase).
+STOPPED_AT_CEILING = "the phase ran and was stopped at its ceiling"
+
+
+def stopped_reason(stopped: Mapping[str, Any]) -> str:
+    """Why a stopped phase's counts are unknown, with what its record does know."""
+
+    ceiling = _int(stopped.get("ceiling_seconds"))
+    passed = _int(stopped.get("passed"))
+    limit = "" if ceiling is None else f" of {ceiling} s"
+    ran = (
+        "how many tests had passed is unknown"
+        if passed is None
+        else f"{passed} test(s) had passed"
+    )
+    return (
+        f"{STOPPED_AT_CEILING}{limit}; {ran}; the rest is left to the nightly "
+        "and nothing here is a pass"
+    )
+
+
 def counts_for_phase(
     sessions_file: Path | None,
     entry: dict[str, Any],
@@ -484,6 +506,11 @@ def counts_for_phase(
             # #575: an authoritative empty selection ran nothing and selected
             # nothing: zero is known. The phase stays `not_run`.
             return summarise([], "none")
+        stopped = entry.get("stopped")
+        if isinstance(stopped, dict):
+            # The phase ran and Core stopped it at its ceiling. It stays
+            # `not_run` and its counts stay unknown: a stop is never a pass.
+            return _unknown(stopped_reason(stopped))
         return _unknown(
             "the phase did not run (an earlier phase failed or the job stopped)"
         )

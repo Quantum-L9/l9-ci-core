@@ -1500,39 +1500,104 @@ def stopped_without_failure(phase: str) -> bool:
         return False
 
 
-def stopped_for_nightly() -> bool:
-    """Whether this run's scope record says its test phase was stopped and deferred."""
+def stopped_passed(phase: str) -> int | None:
+    """How many tests the stopped phase's own pytest sessions recorded as passed.
+
+    Read from the report plugin's session lines, as :func:`stopped_without_failure`
+    reads them. ``None`` when any of it cannot be read: the count is then unknown,
+    and it is never guessed.
+    """
 
     directory = analyze_report_dir()
     if directory is None:
-        return False
+        return None
+    try:
+        text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+        counts = [line["passed"] for line in lines if line["role"] == "session"]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return None
+    if not counts or not all(type(count) is int and count >= 0 for count in counts):
+        return None
+    return sum(counts)
+
+
+def stopped_sentence(ceiling: object, passed: object) -> str:
+    """What a pull request's stopped test phase is reported as, in plain words."""
+
+    limit = f"{ceiling} s" if type(ceiling) is int else "their ceiling"
+    if type(passed) is int:
+        return (
+            f"tests stopped at {limit} after {passed} passed; "
+            "the rest run in the nightly"
+        )
+    return (
+        f"tests stopped at {limit}; how many had run is unknown; "
+        "the rest run in the nightly"
+    )
+
+
+def _scope_record() -> dict[str, object] | None:
+    directory = analyze_report_dir()
+    if directory is None:
+        return None
     try:
         text = (directory / SCOPE_RECORD_FILE).read_text(encoding="utf-8")
         record = json.loads(text)
     except (OSError, UnicodeDecodeError, ValueError):
-        return False
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def stopped_for_nightly() -> bool:
+    """Whether this run's scope record says its test phase was stopped and deferred."""
+
+    record = _scope_record()
     return (
-        isinstance(record, dict)
+        record is not None
         and record.get("phase_status") == "not_run"
         and (record.get("action") == "nightly")
     )
 
 
+def stopped_report() -> str:
+    """The sentence for this run's stopped test phase, from its scope record.
+
+    A record written before the ``stopped`` entry existed names no ceiling and no
+    count; the sentence then says the count is unknown.
+    """
+
+    record = _scope_record() or {}
+    stopped = record.get("stopped")
+    detail = stopped if isinstance(stopped, dict) else {}
+    return stopped_sentence(detail.get("ceiling_seconds"), detail.get("passed"))
+
+
 def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> None:
     """Record a stopped phase as deferred: never a pass, never a selection."""
 
+    passed = stopped_passed(error.phase)
+    sentence = stopped_sentence(error.budget, passed)
     record.pop("selection", None)
     record.update(
         {
             "action": "nightly",
             "whole_suite": "nightly",
+            # The phase ran and was stopped: the receipt reads this entry, so it
+            # never reports the phase as one that did not run.
+            "stopped": {
+                "ceiling_seconds": error.budget,
+                "elapsed_seconds": round(error.elapsed, 1),
+                "passed": passed,
+            },
             "reason": (
-                f"stopped after {error.elapsed:.0f} s with no failure; the tests it "
-                "did not finish run in the nightly full suite"
+                f"{sentence} (stopped after {error.elapsed:.0f} s with no failure; "
+                "the tests it did not finish run in the nightly full suite)"
             ),
         }
     )
     _summary(f"pr-test-scope: deferred to the nightly ({record['reason']})")
+    print(f"::notice title=Repository verification::{sentence}", flush=True)
 
 
 def run_reported_test_phase(
@@ -3202,7 +3267,7 @@ def main() -> int:
                 v2_run_phases(facade, event, nightly=defers_test_phase(identity, event))
             )
             if stopped_for_nightly():
-                ran += ", stopped; the rest is left to the nightly"
+                ran += f"; {stopped_report()}"
         elif mode == REQUIRED_MODE:
             raise ContractError(
                 "a V1 contract is not admitted in required mode; declare the "

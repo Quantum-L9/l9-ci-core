@@ -606,3 +606,21 @@ keeps 9 files instead of 20 (run 52472315026, stopped at 120 s). In the replay a
 file now runs in 33 of the 42 heads instead of 31, and no head lost one: the two gained are
 changes to `pyproject.toml` and `uv.lock` whose failing files had all been crowded out.
 A root file no test opens that way is unresolvable as before and runs `test-fast` unscoped.
+
+**A stop is said in plain words (2026-12-29).** All nine pull-request runs of
+l9-semantic-compiler-engine from 2026-12-25 to 2026-12-29 stopped at 120 s after 76 to 975
+of about 7,300 tests. Each read "PASS (… test-fast, stopped; the rest is left to the
+nightly)", and the receipt said the phase "did not run (an earlier phase failed or the job
+stopped)". The verdict is unchanged; the words are not:
+
+- The verdict line, the job summary and a notice on the check say
+  `tests stopped at 120 s after N passed; the rest run in the nightly`. `N` is the passed
+  count of the phase's own pytest sessions (`stopped_passed`). When it cannot be read the
+  line says the count is unknown; it is never estimated.
+- The scope record carries `stopped` (`ceiling_seconds`, `elapsed_seconds`, `passed`). The
+  receipt keeps the phase `not_run` with unknown counts, and gives the reason "the phase
+  ran and was stopped at its ceiling" with that count (`tools/analyze_receipt.py`
+  `stopped_reason`). No schema value, obligation, verdict or reuse rule changes.
+
+`tests/actions/test_repository_verification_test_scope.py`, `tests/tools/test_analyze_receipt.py`
+(`PhaseTests`).

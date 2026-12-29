@@ -862,6 +862,59 @@ class PhaseTests(WriterCase):
         )  # fmt: skip
         self.assertIn("did not run", receipt["phases"][2]["counts"]["reason"])
 
+    def stopped_scope(self, **stopped: Any) -> dict[str, Any]:
+        return {"phase": "test", "action": "nightly", "whole_suite": "nightly",
+                "scope_mode": "on", "report": "plugin", "phase_status": "not_run",
+                "reason": "tests stopped at 120 s", "stopped": stopped}  # fmt: skip
+
+    def test_a_phase_stopped_at_its_ceiling_is_not_reported_as_never_run(self) -> None:
+        # l9-semantic-compiler-engine, 2026-12-25..29: the receipt said "the phase
+        # did not run (an earlier phase failed or the job stopped)" of a phase
+        # that ran 120 s.
+        self.write_report(
+            [session(selected=7300, passed=412, exitstatus=2)],
+            self.stopped_scope(ceiling_seconds=120, elapsed_seconds=121.0, passed=412),
+        )
+        receipt = self.build()
+        entry = receipt["phases"][-1]
+        self.assertEqual("not_run", entry["status"])
+        self.assertEqual("unknown", entry["counts"]["status"])
+        reason = entry["counts"]["reason"]
+        self.assertTrue(reason.startswith(receipt_tool.STOPPED_AT_CEILING), reason)
+        self.assertIn("of 120 s; 412 test(s) had passed", reason)
+        self.assertNotIn("did not run", reason)
+        self.assertIn(reason, receipt_tool._phase_summary(entry))
+        # Never a pass, and exactly the receipt a stop gave before.
+        rows = {row["id"]: row for row in receipt["obligations"]}
+        self.assertEqual("unknown", rows["tests_passed"]["status"])
+        self.assertEqual(receipt_tool.DEFERRED, rows["tests_passed"]["detail"])
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertEqual("nightly", receipt["selected_suite"]["action"])
+
+    def test_a_stop_with_no_count_says_the_count_is_unknown(self) -> None:
+        for stopped in ({}, {"ceiling_seconds": 120, "passed": None}, {"passed": "x"}):
+            with self.subTest(stopped=stopped):
+                self.write_report([], self.stopped_scope(**stopped))
+                reason = self.build()["phases"][-1]["counts"]["reason"]
+                self.assertIn("how many tests had passed is unknown", reason)
+                self.assertNotIn("did not run", reason)
+
+    def test_a_stop_changes_no_verdict_beside_its_wording(self) -> None:
+        with_stop = self.stopped_scope(ceiling_seconds=120, passed=412)
+        without = {k: v for k, v in with_stop.items() if k != "stopped"}
+        receipts = []
+        for scope in (with_stop, without):
+            self.write_report([session(selected=9, passed=4, exitstatus=2)], scope)
+            receipts.append(self.build())
+        new, old = receipts
+        self.assertIn("did not run", old["phases"][-1]["counts"]["reason"])
+        for field in ("obligations", "verdict", "selected_suite", "completeness"):
+            self.assertEqual(old[field], new[field], field)
+        self.assertEqual(
+            [(e["phase"], e["status"], e["counts"]["status"]) for e in old["phases"]],
+            [(e["phase"], e["status"], e["counts"]["status"]) for e in new["phases"]],
+        )
+
     def test_an_unfinished_phase_is_unknown(self) -> None:
         self.write_phases(
             [{"phase": "test", "phase_status": "running", "report": "plugin"}]
