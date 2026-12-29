@@ -266,4 +266,4 @@ stale head unmergeable until it is updated.
 
 The Cognitive.Engine.Graphs failure under "Red on day one" is repaired in the
 judge, not in that repository's workflow: `EXTERNAL_CHECKOUT` in
-`docs/repository-execution-runtime.md`, AGENTS.md §105.
+`docs/repository-execution-runtime.md`, AGENTS.md §106.

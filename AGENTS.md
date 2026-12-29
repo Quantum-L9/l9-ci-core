@@ -3864,7 +3864,25 @@ Record and evidence: `docs/pr-test-scope.md`, amendment 2026-12-29. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` and
 `tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
 
-## 105. The expense judge names a script of another repository's checkout (2026-12-29)
+## 105. The binding engine closes a proposal `main` already carries, and names one nothing can prove (2026-12-29) — amends MC-A545
+
+- **Already on `main`.** An open engine proposal whose target `main` already carries for every
+  member is closed, with a comment that names the `main` commit the run read. Before, only a
+  conflict closed it. The rest of the out-of-date pass is unchanged: only the engine's own
+  branch, never a person's or a fork's pull request, and nothing is deleted.
+- **`unproven`.** Where the default branch requires no check and no workflow ran on a head that
+  is 2,700 s old (`converge.NO_RUN_HEAD_AGE`, the longest settle wait), the proposal is reported
+  `unproven` at once. Before, every run waited its whole settle wait for it. A younger head is
+  still waited on. It is never merged and does not fail the run. The remedy is the consumer's:
+  a required check, or a workflow that runs on the proposal.
+- **The merge rule is unchanged.** No run is still never proof (CC-11, `_runs_refusal`).
+- **Known.** A head that is current with `main` but older than a newly required check is still
+  waited on in every run until `main` moves: the engine updates a branch only when it is behind.
+
+Record: `docs/CONVERGENCE.md` § Auto-merge and § Settle one proposal. Tests:
+`tests/bindings/test_outdated_proposals.py`, `tests/bindings/test_settle_final.py`.
+
+## 106. The expense judge names a script of another repository's checkout (2026-12-29)
 
 `tools/pr_expense_guard.py` refused every pull request of Cognitive.Engine.Graphs as
 `UNKNOWN_SCRIPT`: one of its pull-request workflows checks Constellation.Gate out and runs
