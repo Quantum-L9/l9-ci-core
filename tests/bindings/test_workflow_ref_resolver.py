@@ -222,6 +222,13 @@ class CoreCallerTests(unittest.TestCase):
         self.assertEqual(1, text.count(f"{RESOLVER}/{FEEDBACK}@"))
         self.assertEqual(2, text.count(pin.revision))
 
+    def test_the_nightly_caller_states_where_the_failure_was_seen(self) -> None:
+        """The opt-in is the literal true; the build-only caller does not send it."""
+        text = (ROOT / CORE_CALLER).read_text(encoding="utf-8")
+        self.assertEqual(1, text.count("      include-observed-stage: true\n"))
+        harvest = (ROOT / HARVEST_CALLER).read_text(encoding="utf-8")
+        self.assertNotIn("include-observed-stage", harvest)
+
     def test_the_committed_caller_plans_converged_at_its_seed(self) -> None:
         seed = workflow_ref.locate(ROOT, core_binding()).revision
         with (

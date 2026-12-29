@@ -422,6 +422,8 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
                 "run-id": "${{ github.event.workflow_run.id }}",
                 "attempt-number": "${{ github.event.workflow_run.run_attempt }}",
                 RESOLVER_INPUT: self.resolver_sha(),
+                # Says where the failure was seen (docs/pr-failure-harvest.md).
+                "include-observed-stage": True,
             },
             self.job["with"],
         )
