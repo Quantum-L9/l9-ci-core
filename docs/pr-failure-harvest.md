@@ -146,6 +146,22 @@ Forwarding is a separate, later change. Before it is proposed:
 5. the duplicate fingerprints are resolved;
 6. the operator decides.
 
+## Where a failure was seen (2026-12-29)
+
+The Resolver's event may carry `observed_stage` (`pull_request`,
+`merge_group`, `push`, `schedule`, `manual`), derived from the failed run
+itself (l9-ci-debt-resolver #142). The corpus counts by it: every figure it
+already reported is default-branch only, and pre-merge occurrences are
+reported beside it (l9-ci-debt-intelligence #231, ADR-INTEL-037; the corpus
+host runs that commit since 2026-12-29).
+
+`core-nightly-feedback.yml` sets `include-observed-stage: true`, so nightly
+failures arrive marked `schedule` or `manual`. The harvest does not set it:
+its built events are not kept or sent, and the Resolver's build-only record
+names the stage of every run either way. When forwarding is decided, the
+harvest caller must set it in the same change, or harvested events would count
+as default-branch occurrences.
+
 ## Unknown until the first run
 
 Whether `L9_GITHUB_READ_TOKEN` can read Actions runs and logs of the private
