@@ -30,8 +30,9 @@ answer, under the policy the binding declares:
   and one pull request, only those files changed; auto-merged by default
   through the MC-A545 gate.
 * ``workflow-ref`` — move one non-Core reusable-workflow ``uses:`` pin and its
-  same-revision input to the producer branch head observed at converge time
-  (``workflow_ref.py``): only edges Core's policy admits, both values in one
+  same-revision input, if it passes one, to the producer branch head observed
+  at converge time, or to the commit that last changed the called file
+  (``workflow_ref.py``): only edges Core's policy admits, all values in one
   commit, only that file changed.
 
 A blocked binding is never a silent pass: an unreachable producer, a channel
@@ -608,7 +609,10 @@ def _evaluate_workflow_ref(
     consumer: str | None,
     producer_token: str | None,
 ) -> Verdict:
-    """Compare a job's producer pin with the producer branch head observed now.
+    """Compare a job's producer pin with the revision its source names now.
+
+    That is the producer branch's head (``producer-head``), or the commit of
+    that branch that last changed the called file (``callee-last-change``).
 
     Admission and the pin pair are checked before the producer is read, so an
     edge Core does not admit, or a pair that disagrees, blocks offline.
@@ -623,10 +627,19 @@ def _evaluate_workflow_ref(
         return Verdict(binding, BLOCKED, "a workflow-ref binding needs its consumer")
     workflow_ref.admitted(consumer, binding)
     pin = workflow_ref.locate(workspace, binding)
-    observed = workflow_ref.observe(binding, producer_token)
     source = binding.version_source
     assert source is not None and binding.call is not None
     tag = f"refs/heads/{source.branch}"
+    follows_file = source.kind == model.CALLEE_LAST_CHANGE
+    if follows_file:
+        found = workflow_ref.last_change(binding, pin.revision, producer_token)
+        observed, held = found.target, found.held
+        seen = f"{binding.producer} {tag} last changed {binding.call.workflow} at "
+        seen += observed
+    else:
+        observed = workflow_ref.observe(binding, producer_token)
+        held = pin.revision == observed
+        seen = f"{binding.producer} {tag} observed at {observed}"
     head = ChannelHead(binding.channel, tag, observed, observed, None)
     identity = ReleaseIdentity(
         repository=binding.producer,
@@ -635,22 +648,28 @@ def _evaluate_workflow_ref(
         version=observed,
         commit=observed,
         files={},
-        source=model.PRODUCER_HEAD,
+        source=source.kind,
         release_url=None,
     )
     where = f"{binding.file}:{pin.line} jobs.{binding.call.job}"
-    seen = f"{binding.producer} {tag} observed at {observed}"
-    if pin.revision == observed:
+    if held:
+        pinned = (
+            f"{where} pins"
+            if binding.call.input is None
+            else f"{where} and with.{binding.call.input} pin"
+        )
+        same = "" if pin.revision == observed else ", where that file is the same"
         return Verdict(
             binding,
             CONVERGED,
-            f"{where} and with.{binding.call.input} pin {observed[:12]}; {seen}",
+            f"{pinned} {pin.revision[:12]}{same}; {seen}",
             current=pin.revision,
             target=observed,
             head=head,
             identity=identity,
         )
-    workflow_ref.forward(binding, pin.revision, observed, producer_token)
+    if not follows_file:
+        workflow_ref.forward(binding, pin.revision, observed, producer_token)
     return Verdict(
         binding,
         DRIFTED,
@@ -2473,15 +2492,18 @@ def _write_change(
         details.append(f"moved {moved_keys} env value(s) to {verdict.target}")
         _only_changed(workspace, binding, {target.file for target in binding.env})
     if binding.klass == model.WORKFLOW_REF:
-        # The call and its paired input move together, located and
-        # checked again on the tree this branch holds.
+        # The call and its paired input, if any, move together, located
+        # and checked again on the tree this branch holds.
         assert verdict.target is not None and binding.call is not None
         try:
             workflow_ref.rewrite(workspace, binding, verdict.target)
         except workflow_ref.WorkflowRefError as error:
             raise writer.ApplyError(str(error)) from error
         label_uses = f"{binding.file} jobs.{binding.call.job}"
-        for name in ("uses", f"with.{binding.call.input}"):
+        names = ["uses"]
+        if binding.call.input is not None:
+            names.append(f"with.{binding.call.input}")
+        for name in names:
             before[f"{label_uses}.{name}"] = verdict.current or ""
             after[f"{label_uses}.{name}"] = verdict.target
         details.append(
@@ -2900,12 +2922,15 @@ def _close_outdated(
 def _pull_only(binding: Binding, consumer: str) -> bool:
     """Whether ``binding`` must reach its consumer as a pull request.
 
-    Three kinds never take the direct path, whatever the delivery policy says:
+    Four kinds never take the direct path, whatever the delivery policy says:
 
     * a vendored binding: it changes the consumer's source code, so its CI must
       run, and a direct commit carries ``[skip ci]`` (AGENTS.md §94);
     * a core-self binding: Core's own pins define what the fleet runs, and the
       promotion canary qualifies them on a pull request (AGENTS.md §84);
+    * a workflow-ref binding that follows the called file
+      (``callee-last-change``): every target is a changed callee, and only a run
+      on the proposal's head shows it still loads and starts in this caller;
     * a core-ref binding on one of Core's own engine callers (the factory's
       binding, release and settings schedules, ``core_ref.engine_caller``).
       A direct commit carries ``[skip ci]``, and GitHub runs no ``push``
@@ -2918,6 +2943,9 @@ def _pull_only(binding: Binding, consumer: str) -> bool:
     """
     if binding.klass in (model.CORE_SELF, model.VENDORED):
         return True
+    if binding.klass == model.WORKFLOW_REF:
+        source = binding.version_source
+        return source is not None and source.kind == model.CALLEE_LAST_CHANGE
     if binding.klass != model.CORE_REF or binding.file is None:
         return False
     try:

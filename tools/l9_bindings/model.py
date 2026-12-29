@@ -132,6 +132,14 @@ CORE_QUALIFIED = "core-qualified"
 # such in the verdict and the pull request. It is the source of a workflow-ref
 # binding only; a qualified-release kind can sit beside it later.
 PRODUCER_HEAD = "producer-head"
+# ``callee-last-change`` is the newest commit of the producer's declared branch
+# (first parent) that changed the called workflow file
+# (workflow_ref.last_change), so a producer commit that leaves the file alone
+# moves no consumer. A workflow-ref source only, always delivered as a pull
+# request (converge._pull_only).
+CALLEE_LAST_CHANGE = "callee-last-change"
+#: The two sources of a workflow-ref binding; each names a producer branch.
+WORKFLOW_REF_SOURCES = (PRODUCER_HEAD, CALLEE_LAST_CHANGE)
 # ``core-candidate`` is the Core main commit whose runtime differs from the
 # revision Core's own pins name (core_ref.self_candidate): never the qualified
 # revision itself, which those pins define. The source of a core-self binding
@@ -141,6 +149,7 @@ VERSION_SOURCE_KINDS = (
     DEPLOYED_READINESS,
     CORE_QUALIFIED,
     PRODUCER_HEAD,
+    CALLEE_LAST_CHANGE,
     CORE_CANDIDATE,
 )
 _VERSION_SOURCE_KEYS = {"kind", "url", "field", "environment", "branch"}
@@ -254,17 +263,20 @@ class VersionSource:
     url: str = ""
     field: str = ""
     environment: str | None = None
-    #: producer-head only: the producer branch whose head is the target.
+    #: producer-head and callee-last-change only: the producer branch followed.
     branch: str = ""
 
 
 @dataclass(frozen=True)
 class Call:
-    """workflow-ref only: the job's ``uses:`` call and its same-revision input."""
+    """workflow-ref only: the job's ``uses:`` call and its same-revision input.
+
+    ``input`` is ``None`` when the call passes no revision: only ``uses:`` moves.
+    """
 
     job: str
     workflow: str
-    input: str
+    input: str | None = None
 
 
 @dataclass(frozen=True)
@@ -313,7 +325,7 @@ class Binding:
     env: tuple[EnvTarget, ...] = ()
     #: workflow-env only: ``commit`` or ``tag``.
     form: str | None = None
-    #: workflow-ref only: the reusable-workflow call and its paired input.
+    #: workflow-ref only: the reusable-workflow call and its paired input, if any.
     call: Call | None = None
     #: contract only: release evidence derived beside the pin (``evidence.py``).
     evidence: tuple[Evidence, ...] = ()
@@ -480,16 +492,18 @@ def _version_source(raw: object, where: str) -> VersionSource:
         if extra:
             raise _fail(where, f"a {kind} source takes no key {extra}")
         return VersionSource(kind=kind)
-    if kind == PRODUCER_HEAD:
+    if kind in WORKFLOW_REF_SOURCES:
         extra = sorted(set(raw) - {"kind", "branch"})
         if extra:
-            raise _fail(where, f"a {PRODUCER_HEAD} source takes no key {extra}")
+            raise _fail(where, f"a {kind} source takes no key {extra}")
         branch = _string(raw.get("branch"), f"{where}.branch")
         if not _BRANCH.match(branch) or ".." in branch:
             raise _fail(f"{where}.branch", f"{branch!r} is not a branch name")
         return VersionSource(kind=kind, branch=branch)
     if "branch" in raw:
-        raise _fail(where, f"branch is a key of a {PRODUCER_HEAD} source only")
+        raise _fail(
+            where, f"branch is a key of a {' or '.join(WORKFLOW_REF_SOURCES)} source"
+        )
     url = _string(raw.get("url"), f"{where}.url")
     if not url.startswith("https://") or "@" in url.split("/")[2]:
         raise _fail(f"{where}.url", "must be an https:// URL with no credentials")
@@ -696,7 +710,7 @@ def _check_workflow_env(binding: Binding, where: str) -> None:
 
 def _call(raw: object, where: str) -> Call:
     if not isinstance(raw, dict):
-        raise _fail(where, "must be a mapping with job, workflow and input")
+        raise _fail(where, "must be a mapping with job, workflow and, if any, input")
     unknown = sorted(set(raw) - _CALL_KEYS)
     if unknown:
         raise _fail(where, f"names unknown key(s) {unknown}")
@@ -708,7 +722,9 @@ def _call(raw: object, where: str) -> Call:
             f"{where}.workflow",
             "a producer workflow .github/workflows/<name>.yml",
         ),
-        input=_matching(raw.get("input"), _JOB_ID, f"{where}.input", "an input id"),
+        input=_matching(raw["input"], _JOB_ID, f"{where}.input", "an input id")
+        if "input" in raw
+        else None,
     )
 
 
@@ -716,8 +732,8 @@ def _check_workflow_ref(binding: Binding, where: str) -> None:
     """A workflow-ref binding: one non-Core reusable-workflow call and its pair.
 
     It names the consumer workflow (``file``), the call (``call``) and an
-    observed source (``producer-head``); nothing else moves. Core's own pins
-    belong to core-ref. Which edges may move is Core's policy, checked when the
+    observed source (``producer-head`` or ``callee-last-change``); nothing else
+    moves. Core's own pins belong to core-ref. Which edges may move is Core's policy, checked when the
     binding is evaluated (workflow_ref.admitted), not here.
     """
     if binding.producer == CORE_REPOSITORY:
@@ -746,10 +762,11 @@ def _check_workflow_ref(binding: Binding, where: str) -> None:
     if binding.fields:
         raise _fail(where, "a workflow-ref binding moves a uses: pin, not fields")
     source = binding.version_source
-    if source is None or source.kind != PRODUCER_HEAD:
+    if source is None or source.kind not in WORKFLOW_REF_SOURCES:
         raise _fail(
             f"{where}.version_source",
-            f"a workflow-ref binding requires version_source kind {PRODUCER_HEAD}",
+            "a workflow-ref binding requires version_source kind "
+            + " or ".join(WORKFLOW_REF_SOURCES),
         )
 
 
@@ -846,10 +863,10 @@ def _check_class(binding: Binding, where: str) -> None:
         return
     if binding.call is not None:
         raise _fail(where, "call is a key of a workflow-ref binding only")
-    if source is not None and source.kind == PRODUCER_HEAD:
+    if source is not None and source.kind in WORKFLOW_REF_SOURCES:
         raise _fail(
             f"{where}.version_source",
-            f"{PRODUCER_HEAD} is the version source of a workflow-ref binding only",
+            f"{source.kind} is the version source of a workflow-ref binding only",
         )
     if binding.klass == CORE_SELF:
         _check_core_self(binding, where)

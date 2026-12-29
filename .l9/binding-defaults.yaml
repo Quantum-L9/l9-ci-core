@@ -192,6 +192,19 @@ workflow_refs:
     job: harvest
     producer: Quantum-L9/l9-ci-debt-resolver
     workflow: .github/workflows/resolver-feedback.yml
+  # Governance caller, one pilot (2026-12-29, AGENTS.md section 107): the `pr`
+  # job's call of the organization's governance-pr.yml, which passes no revision
+  # input. version_source callee-last-change: it moves only when that file
+  # changes on .github main, not on every .github merge, and always as a pull
+  # request (converge._pull_only). An entry without version_source admits
+  # producer-head only. The issue job and every other consumer's caller are not
+  # admitted.
+  - consumer: Quantum-L9/l9-ci-debt-intelligence
+    file: .github/workflows/governance.yml
+    job: pr
+    producer: Quantum-L9/.github
+    workflow: .github/workflows/governance-pr.yml
+    version_source: callee-last-change
 
 # Private producers: the (consumer, producer) pairs whose releases the engine reads
 # with the read-only producer token (tools/l9_bindings/private_producer.py, AGENTS.md
