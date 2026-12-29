@@ -164,6 +164,14 @@ class SonarCoverageTests(unittest.TestCase):
                     for step in job["steps"]
                     if "upload-artifact" in str(step.get("uses", ""))
                 ]
+                # The job's other upload is its test selection, which is not a
+                # report: the Sonar job downloads `coverage-*` only.
+                self.assertEqual(2, len(uploads))
+                uploads = [
+                    step
+                    for step in uploads
+                    if not step["with"]["name"].startswith("l9-test-selection-")
+                ]
                 self.assertEqual(1, len(uploads))
                 self.assertEqual(artifact, uploads[0]["with"]["name"])
                 self.assertEqual(

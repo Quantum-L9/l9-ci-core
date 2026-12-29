@@ -291,6 +291,82 @@ class SelectionTests(unittest.TestCase):
         )
         self.assertIn("2 of 3 modules", summary.read_text("utf-8"))
 
+    def recorded(self, lane: str, event: str = "pull_request") -> dict[str, object]:
+        target = self.root / "out" / f"{lane}.json"
+        env = {"GITHUB_EVENT_NAME": event, tool.SELECTION_RECORD_ENV: str(target)}
+        with (
+            unittest.mock.patch.dict(os.environ, env),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(0, tool.main(["--select", lane], root=self.root))
+        loaded: dict[str, object] = json.loads(target.read_text("utf-8"))
+        return loaded
+
+    def tree(self) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.root), "rev-parse", "HEAD^{tree}"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+
+    def test_the_selection_is_also_recorded_as_data(self) -> None:
+        case = (
+            "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): ...\n"
+        )
+        self.write("tests/x/test_other.py", case + "    def test_b(self): ...\n")
+        self.write("tests/x/test_guard.py", case)
+        self.commit("tests to count")
+        self.pull_request("app.py", "VALUE = 2\n")
+        record = self.recorded(tool.UNIT)
+        self.assertEqual(
+            {
+                "schema": tool.SELECTION_SCHEMA,
+                "lane": tool.UNIT,
+                "event": "pull_request",
+                "tree": self.tree(),
+                "selected": 2,
+                "total": 3,
+                "full": False,
+                "reason": record["reason"],
+                "not_selected": ["tests/x/test_other.py"],
+                "tests_defined": {"selected": 1, "total": 3},
+            },
+            record,
+        )
+        self.assertIn("1 changed path", str(record["reason"]))
+
+    def test_a_whole_lane_is_recorded_full(self) -> None:
+        self.pull_request("app.py", "VALUE = 2\n")
+        record = self.recorded(tool.UNIT, "push")
+        self.assertEqual(
+            (3, 3, True), (record["selected"], record["total"], record["full"])
+        )
+        self.assertEqual([], record["not_selected"])
+        self.assertEqual("push", record["event"])
+
+    def test_an_uncountable_module_or_unwritable_record_never_fails_the_lane(
+        self,
+    ) -> None:
+        self.write("tests/x/test_other.py", "def broken(:\n")
+        self.commit("a module no parser reads")
+        self.pull_request("app.py", "VALUE = 2\n")
+        self.assertIsNone(self.recorded(tool.UNIT)["tests_defined"])
+        blocked = self.root / "blocked"
+        blocked.write_text("a file, not a folder", "utf-8")
+        env = {
+            "GITHUB_EVENT_NAME": "pull_request",
+            tool.SELECTION_RECORD_ENV: str(blocked / "x.json"),
+        }
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            unittest.mock.patch.dict(os.environ, env),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(0, tool.main(["--select", tool.UNIT], root=self.root))
+        self.assertTrue(out.getvalue().startswith("modules=tests/x/test_app.py"))
+        self.assertIn("selection not recorded", err.getvalue())
+
     def test_the_always_run_modules_are_cores_own(self) -> None:
         lanes = tool.parse((ROOT / tool.MANIFEST).read_text(encoding="utf-8"))
         known = set(lanes[tool.REPO]) | set(lanes[tool.UNIT])
