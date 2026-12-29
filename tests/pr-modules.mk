@@ -146,6 +146,7 @@ UNIT_TEST_MODULES := \
 	tests/bindings/test_release_evidence.py \
 	tests/bindings/test_report.py \
 	tests/bindings/test_settle.py \
+	tests/bindings/test_settle_final.py \
 	tests/bindings/test_settle_wait.py \
 	tests/bindings/test_standard_release.py \
 	tests/bindings/test_units.py \
