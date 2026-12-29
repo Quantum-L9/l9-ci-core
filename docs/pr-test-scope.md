@@ -595,3 +595,14 @@ the 11 unresolvable heads gave the same answer at 20 as at 40 (a failing file ru
 resolved ones lost 6 at 20, so those keep 40. On Cursor-Governance#2410 (run 52246740147) one line of
 `pyproject.toml` ran into the 120 s stop with 40 files; its 20 nearest finish locally
 in 60 s instead of 90.
+
+**A file at the repository's root (2026-12-29).** The direct link asked whether a test
+names the file "with its directory". A root file has none, and an empty name is found in every
+text, so any test containing the word `pyproject.toml` was a direct link: tests that write
+one of their own in a temporary folder filled the places of those that read the
+repository's. A root file is now named when a test joins it onto a path made from
+`__file__` (`ROOT / "pyproject.toml"`). On Cursor-Governance#2410 the same one-line change
+keeps 9 files instead of 20 (run 52472315026, stopped at 120 s). In the replay a failing
+file now runs in 33 of the 42 heads instead of 31, and no head lost one: the two gained are
+changes to `pyproject.toml` and `uv.lock` whose failing files had all been crowded out.
+A root file no test opens that way is unresolvable as before and runs `test-fast` unscoped.
