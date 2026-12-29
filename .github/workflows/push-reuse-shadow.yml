@@ -3,6 +3,11 @@
 # 2026-12-29). A shadow: it records, it skips nothing, and no check, ruleset, merge
 # gate or tool reads its record.
 #
+# It decides per workflow. self-ci.yml would be reused only when its pull-request
+# run ran every test lane in full on the pushed tree; a scoped lane would run, and
+# the record keeps what the pull request left out. self-analysis.yml would run
+# while its push and pull-request profiles differ.
+#
 # It is a workflow of its own, started after one of the two push runs has completed,
 # so it cannot fail, delay or cancel a job of the push it describes. It is not a
 # required check and it is never a source of reuse.
@@ -33,7 +38,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # The pull request's and the push's runs of the two workflows.
+      # The pull request's and the push's runs of the two workflows, and the
+      # selection artifacts self-ci.yml's test lanes upload (l9-test-selection-*).
       actions: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
