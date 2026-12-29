@@ -361,6 +361,37 @@ class ReportedPhaseTests(ReportedPhaseCase):
         for name in ("PYTEST_PLUGINS", runner.REPORT_ENV):
             self.assertNotIn(name, os.environ)
 
+    def test_per_file_seconds_are_asked_for_on_no_judged_event(self) -> None:
+        """The test-order shadow's input (docs/pr-test-scope.md, 2026-12-29): a pull
+        request, a merge group and a push run with exactly the environment they had."""
+
+        seen: dict[str, str | None] = {}
+        real = runner.run_phase
+
+        def run(phase, argv, workspace, budget=None):
+            seen[os.environ["GITHUB_EVENT_NAME"]] = os.environ.get(
+                runner.FILE_SECONDS_ENV
+            )
+            return real(phase, [sys.executable, "-c", "pass"], workspace, budget=budget)
+
+        events = (*sorted(runner.FAST_TEST_EVENTS), "schedule", "workflow_dispatch")
+        for event in events:
+            with (
+                unittest.mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}),
+                unittest.mock.patch.object(runner, "run_phase", run),
+            ):
+                self.run_phase(["make", "test"])
+                self.assertNotIn(runner.FILE_SECONDS_ENV, os.environ)
+        named = str(self.report / runner.file_seconds_file("test"))
+        self.assertEqual(
+            {
+                event: None if event in runner.FAST_TEST_EVENTS else named
+                for event in events
+            },
+            seen,
+        )
+        self.assertNotRegex(runner.file_seconds_file("test"), "^pytest-sessions-")
+
     def test_a_scoped_phase_keeps_its_argsfile_options(self) -> None:
         seen: list[str] = []
         real = runner.run_phase

@@ -1186,6 +1186,9 @@ REPORT_PLUGIN = "l9_analyze_report"
 REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
 REPORT_PLUGIN_PTH = "l9-analyze-report.pth"
 REPORT_ENV = "L9_ANALYZE_REPORT"
+#: Per-file test seconds, beside the session lines, on no judged event: record
+#: only, for the test-order shadow (docs/pr-test-scope.md, 2026-12-29).
+FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
 PLUGINS_ENV = "PYTEST_PLUGINS"
 # CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the final test
 # phase of a repository that uses pytest-cov writes Cobertura XML from that same
@@ -1199,6 +1202,12 @@ _REPORT_PLUGIN_UNLOADABLE = re.compile(
     rf"Error importing plugin \"{REPORT_PLUGIN}\"|No module named '{REPORT_PLUGIN}'"
 )
 _PHASE_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
+def file_seconds_file(phase: str) -> str:
+    """The phase's per-file seconds. Not ``pytest-sessions-*``: no receipt reads it."""
+
+    return f"pytest-file-seconds-{phase}.jsonl"
 
 
 def phase_report_file(phase: str) -> str:
@@ -1436,8 +1445,14 @@ def _report_environment(phase: str, workspace: Path | None = None) -> Iterator[b
     plugins = os.environ.get(PLUGINS_ENV, "").strip()
     # PYTEST_PLUGINS, not PYTEST_ADDOPTS: the scope owns PYTEST_ADDOPTS, and
     # the report must not change a single option the phase runs with.
+    judged = os.environ.get("GITHUB_EVENT_NAME", "").strip() in FAST_TEST_EVENTS
     with (
         _phase_environment(REPORT_ENV, str(directory / phase_report_file(phase))),
+        contextlib.nullcontext()
+        if judged
+        else _phase_environment(
+            FILE_SECONDS_ENV, str(directory / file_seconds_file(phase))
+        ),
         _phase_environment(
             "PYTHONPATH",
             os.pathsep.join(p for p in (str(REPORT_PLUGIN_DIR), pythonpath) if p),
@@ -1544,7 +1559,7 @@ def stopped_passed(phase: str) -> int | None:
         text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
         lines = [json.loads(line) for line in text.splitlines() if line.strip()]
         counts = [line["passed"] for line in lines if line["role"] == "session"]
-    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError):
         return None
     if not counts or not all(type(count) is int and count >= 0 for count in counts):
         return None
@@ -1694,7 +1709,7 @@ def stopped_phases() -> list[str]:
     try:
         text = (directory / PHASES_RECORD_FILE).read_text(encoding="utf-8")
         records = json.loads(text)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, ValueError):
         return []
     return [
         ceiling_sentence(str(record["phase"]), record["stopped"].get("ceiling_seconds"))
@@ -2842,6 +2857,8 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     os.environ.pop(CORE_TEST_SCOPE_ENV, None)
     # Core owns L9_ANALYZE_COVERAGE too: only the final test phase sets it.
     os.environ.pop(COVERAGE_ENV, None)
+    # And L9_ANALYZE_FILE_SECONDS: only _report_environment sets it.
+    os.environ.pop(FILE_SECONDS_ENV, None)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name, repository)
