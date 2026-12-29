@@ -1,0 +1,57 @@
+# What a push to Core main would save by reusing its merged pull request's runs of
+# self-ci.yml and self-analysis.yml (docs/receipt-reuse.md § Push reuse shadow,
+# 2026-12-29). A shadow: it records, it skips nothing, and no check, ruleset, merge
+# gate or tool reads its record.
+#
+# It is a workflow of its own, started after one of the two push runs has completed,
+# so it cannot fail, delay or cancel a job of the push it describes. It is not a
+# required check and it is never a source of reuse.
+#
+# It runs the default branch's code and holds a read-only token and no secret. The
+# only values taken from the event are the completed run's head revision and branch,
+# passed through the environment and checked by the tool before use.
+#
+# The names it listens for are the `name:` of self-ci.yml and self-analysis.yml;
+# tests/tools/test_push_reuse_shadow.py fails if they disagree.
+name: Push reuse shadow (Core)
+on:
+  workflow_run:
+    workflows:
+      - "Core Phase 1 self-validation"
+      - "Core self analysis"
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  record:
+    name: Push reuse (shadow, no verdict)
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The pull request's and the push's runs of the two workflows.
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Record what the push would have reused
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_SHA: ${{ github.event.workflow_run.head_sha }}
+          PUSH_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          timeout 300 python3 -I tools/push_reuse_shadow.py record \
+            || echo "push reuse shadow: not finished: the record stopped early"
+      - name: Keep the record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l9-push-reuse-shadow-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/l9-push-reuse-shadow/
+          if-no-files-found: ignore
+          retention-days: 14

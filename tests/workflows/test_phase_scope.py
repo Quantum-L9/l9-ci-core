@@ -119,6 +119,11 @@ EXPECTED_WORKFLOWS = {
     # promotion-canary.yml, records what a pull request's own earlier legs
     # would have saved. Read-only, Core-only, never a check.
     "canary-reuse-shadow.yml",
+    # The push reuse shadow (docs/receipt-reuse.md § Push reuse shadow):
+    # workflow_run on self-ci.yml and self-analysis.yml push runs, records
+    # whether the push equals its merged pull request's proven tree.
+    # Read-only, Core-only, never a check; it skips nothing.
+    "push-reuse-shadow.yml",
     # The nightly findings sink (X4): generated from org-ci.yml's analyze job
     # by tools/nightly_sink.py; scans each declared repository's main as a
     # nightly event and publishes to its code scanning and one rolling issue.
