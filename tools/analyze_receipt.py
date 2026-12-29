@@ -49,16 +49,19 @@ Subcommands (stdlib only; run with ``python3 -I``):
     ``DIR/l9-core-analyze-receipt.json`` with the report files beside it. It
     always writes a receipt: an unexpected error is recorded in ``errors`` and
     the phases' counts become unknown. It exits 1 (with ``::error``) only when nothing
-    could be written.
+    could be written. Beside the receipt it writes the identity of the job that
+    wrote it, ``DIR/l9-core-analyze-receipt-job.json`` (:func:`job_identity`).
 ``validate FILE``
-    Check a receipt against ``l9.core-analyze-receipt/v3``: exit 0 valid, 1
-    invalid (each problem printed), 2 unreadable.
+    Check a receipt against ``l9.core-analyze-receipt/v4``, and the job identity
+    beside it when there is one: exit 0 valid, 1 invalid (each problem
+    printed), 2 unreadable.
 
 Environment for ``write`` (set by the org-ci step): ``RECEIPT_REPOSITORY``,
 ``RECEIPT_REVISION``, ``RECEIPT_MATRIX_ID``, ``RECEIPT_WORKSPACE``,
 ``RECEIPT_CLASS``, ``RECEIPT_CLASS_MODE``, ``RECEIPT_JOB_STATUS``,
 ``RECEIPT_VERIFY_STATUS``, ``RECEIPT_VERIFY_OUTCOME``, ``RECEIPT_VERIFY_MODE``,
-``RECEIPT_VERIFY_FAILURE``, ``CORE_SHA``; and the runner's own
+``RECEIPT_VERIFY_FAILURE``, ``RECEIPT_CHECK_RUN_ID`` (``job.check_run_id``),
+``CORE_SHA``; and the runner's own ``GITHUB_REPOSITORY``,
 ``GITHUB_RUN_ID``, ``GITHUB_RUN_ATTEMPT``, ``GITHUB_JOB``, ``GITHUB_EVENT_NAME``,
 ``GITHUB_EVENT_PATH``, ``GITHUB_SHA``, ``GITHUB_WORKFLOW_REF``, ``RUNNER_TEMP``.
 """
@@ -105,6 +108,12 @@ OBLIGATIONS = (
 OBLIGATION_STATUSES = ("satisfied", "unsatisfied", "unknown")
 MISSING_SAMPLE = 50
 RECEIPT_FILE = "l9-core-analyze-receipt.json"
+#: The identity of the job that wrote the receipt, beside it in the artifact.
+#: Its own document, not a receipt field: deployed readers hold the v4 receipt
+#: to its closed schema and refuse any other key
+#: (docs/specs/RECEIPT-JOB-IDENTITY-AND-RUNNERS.md).
+JOB_FILE = "l9-core-analyze-receipt-job.json"
+JOB_SCHEMA = "l9.core-analyze-receipt-job/v1"
 #: Written by .github/actions/run-repository-verification/run.py.
 REPORT_DIR = "l9-analyze-report"
 PHASES_RECORD_FILE = "phases.json"
@@ -1989,6 +1998,80 @@ def validate(receipt: Any) -> list[str]:
     return problems
 
 
+# --- the job that wrote the receipt ---------------------------------------------
+
+
+JOB_RULES: dict[str, Rule] = {
+    "schema": (lambda value: value == JOB_SCHEMA, JOB_SCHEMA),
+    "run_repository": RECEIPT_RULES["repository"],
+    "run_id": POSITIVE,
+    "run_attempt": POSITIVE,
+    "check_run_id": POSITIVE,
+    "receipt_sha256": (
+        lambda value: (
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+        ),
+        "a lowercase sha256",
+    ),
+}
+
+
+def job_identity(env: Mapping[str, str], receipt: bytes) -> dict[str, Any] | None:
+    """The job that wrote ``receipt``, or ``None`` when the runner names none.
+
+    ``check_run_id`` is ``job.check_run_id``, the id GitHub's REST API gives the
+    same job (``/actions/jobs/<id>``). ``run_repository`` is the repository the
+    run belongs to: a nightly or canary leg's receipt names the repository it
+    tested instead. The digest binds the document to one receipt. Nothing is
+    guessed: an absent or malformed value gives no identity at all."""
+
+    try:
+        document = {
+            "schema": JOB_SCHEMA,
+            "run_repository": env.get("GITHUB_REPOSITORY", "").strip(),
+            "run_id": _positive(env.get("GITHUB_RUN_ID")),
+            "run_attempt": _positive(env.get("GITHUB_RUN_ATTEMPT")),
+            "check_run_id": _positive(env.get("RECEIPT_CHECK_RUN_ID")),
+            "receipt_sha256": hashlib.sha256(receipt).hexdigest(),
+        }
+    except ReceiptError:
+        return None
+    return None if validate_job_identity(document, receipt) else document
+
+
+def validate_job_identity(document: Any, receipt: bytes) -> list[str]:
+    """Every way ``document`` fails to name the job that wrote ``receipt``."""
+
+    problems: list[str] = []
+    _check(document, JOB_RULES, "job identity", problems)
+    if problems:
+        return problems
+    if document["receipt_sha256"] != hashlib.sha256(receipt).hexdigest():
+        return ["job identity.receipt_sha256 is another receipt's"]
+    named = json.loads(receipt)
+    return [
+        f"job identity.{name} is not the receipt's"
+        for name in ("run_id", "run_attempt")
+        if document[name] != named.get(name)
+    ]
+
+
+def _write_job_identity(env: Mapping[str, str], out: Path, receipt: bytes) -> str:
+    """Write the identity beside the receipt; the line that says what happened.
+    A receipt without one stays valid, so nothing here fails the job."""
+
+    document = job_identity(env, receipt)
+    if document is None:
+        return "job identity not recorded (the runner named no check run)"
+    try:
+        (out / JOB_FILE).write_text(
+            json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    except OSError as error:
+        return f"job identity not recorded ({error})"
+    return f"job identity: check run {document['check_run_id']}"
+
+
 # --- command line --------------------------------------------------------------
 
 
@@ -2004,11 +2087,10 @@ def _write(args: argparse.Namespace) -> int:
     if problems:
         print("::error title=Analyze receipt::" + "; ".join(problems))
         receipt = fallback(env, ReceiptError("; ".join(problems)))
+    data = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
     try:
         out.mkdir(parents=True, exist_ok=True)
-        (out / RECEIPT_FILE).write_text(
-            json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        (out / RECEIPT_FILE).write_bytes(data)
     except OSError as error:
         print(f"::error title=Analyze receipt::no receipt could be written: {error}")
         return 1
@@ -2020,6 +2102,7 @@ def _write(args: argparse.Namespace) -> int:
     ]
     lines += [_phase_summary(entry) for entry in receipt["phases"]]
     lines.append(_completeness_summary(receipt["completeness"]))
+    lines.append(_write_job_identity(env, out, data))
     print("\n".join(lines))
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
     if step_summary:
@@ -2240,12 +2323,22 @@ def _enforce(args: argparse.Namespace) -> int:
 
 
 def _validate(args: argparse.Namespace) -> int:
+    path = Path(args.file)
     try:
-        receipt = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        receipt = json.loads(data)
     except (OSError, ValueError) as error:
         print(f"::error::{args.file} unreadable: {error}")
         return 2
     problems = validate(receipt)
+    beside = path.with_name(JOB_FILE)
+    if not problems and beside.is_file():
+        try:
+            problems = validate_job_identity(
+                json.loads(beside.read_text(encoding="utf-8")), data
+            )
+        except (OSError, ValueError) as error:
+            problems = [f"job identity unreadable: {error}"]
     for problem in problems:
         print(f"::error::{args.file}: {problem}")
     if problems:

@@ -489,6 +489,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual("${{ matrix.revision }}", env["RECEIPT_REVISION"])
         self.assertEqual("${{ github.workspace }}/consumer", env["RECEIPT_WORKSPACE"])
         self.assertEqual("${{ job.status }}", env["RECEIPT_JOB_STATUS"])
+        self.assertEqual("${{ job.check_run_id }}", env["RECEIPT_CHECK_RUN_ID"])
         for key, output in (("RECEIPT_VERIFY_STATUS", "outputs.status"),
                             ("RECEIPT_VERIFY_OUTCOME", "outcome"),
                             ("RECEIPT_VERIFY_MODE", "outputs.contract-mode"),

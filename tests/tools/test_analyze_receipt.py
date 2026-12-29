@@ -521,7 +521,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class InProcessCommandLineTests(WriterCase):
+class InProcessCase(WriterCase):
     """The command line in this process, so its paths are measured as well."""
 
     def main(self, *argv: str, **env: str) -> tuple[int, str]:
@@ -541,6 +541,8 @@ class InProcessCommandLineTests(WriterCase):
     def receipt(self) -> dict[str, Any]:
         return json.loads((self.out / receipt_tool.RECEIPT_FILE).read_text())
 
+
+class InProcessCommandLineTests(InProcessCase):
     def test_write_a_known_receipt_and_its_summary(self) -> None:
         self.write_report([session(selected=4, deselected=1, passed=4)])
         summary = self.temp / "summary.md"
@@ -612,6 +614,100 @@ class InProcessCommandLineTests(WriterCase):
         self.assertEqual(1, code)
         self.assertIn("a receipt is a JSON object", out)
         self.assertEqual(2, self.main("validate", str(self.temp / "absent.json"))[0])
+
+
+class JobIdentityTests(InProcessCase):
+    """The job that wrote the receipt, in its own document beside it
+    (docs/specs/RECEIPT-JOB-IDENTITY-AND-RUNNERS.md, slice 1)."""
+
+    CHECK_RUN = "162416300907"
+
+    def write(self, **env: str) -> str:
+        self.write_report([session()])
+        code, out = self.main(
+            "write", "--out", str(self.out), "--core", str(self.core),
+            **{"GITHUB_REPOSITORY": "Quantum-L9/l9-ci-core",
+               "RECEIPT_CHECK_RUN_ID": self.CHECK_RUN, **env},
+        )  # fmt: skip
+        self.assertEqual(0, code, out)
+        return out
+
+    def path(self) -> Path:
+        return self.out / receipt_tool.JOB_FILE
+
+    def check(self) -> tuple[int, str]:
+        return self.main("validate", str(self.out / receipt_tool.RECEIPT_FILE))
+
+    def test_the_job_is_named_beside_the_receipt(self) -> None:
+        import hashlib
+
+        out = self.write()
+        raw = (self.out / receipt_tool.RECEIPT_FILE).read_bytes()
+        self.assertEqual(
+            {
+                "schema": "l9.core-analyze-receipt-job/v1",
+                # The run's repository, not the one a nightly leg tested.
+                "run_repository": "Quantum-L9/l9-ci-core",
+                "run_id": 47960870613,
+                "run_attempt": 2,
+                "check_run_id": 162416300907,
+                "receipt_sha256": hashlib.sha256(raw).hexdigest(),
+            },
+            json.loads(self.path().read_text()),
+        )
+        self.assertEqual("Quantum-L9/Consumer", self.receipt()["repository"])
+        self.assertIn(f"job identity: check run {self.CHECK_RUN}", out)
+        self.assertEqual(0, self.check()[0])
+
+    def test_the_receipt_itself_does_not_change(self) -> None:
+        """Byte for byte: a deployed v4 reader refuses any key it does not know."""
+        self.write()
+        named = (self.out / receipt_tool.RECEIPT_FILE).read_bytes()
+        self.path().unlink()
+        self.write(RECEIPT_CHECK_RUN_ID="")
+        self.assertFalse(self.path().exists())
+        self.assertEqual(named, (self.out / receipt_tool.RECEIPT_FILE).read_bytes())
+        VALIDATOR.validate(json.loads(named))
+        # An older receipt has no identity and is as valid as before.
+        self.assertEqual(0, self.check()[0])
+
+    def test_nothing_is_guessed_when_the_runner_names_no_job(self) -> None:
+        for env in (
+            {"RECEIPT_CHECK_RUN_ID": ""},
+            {"RECEIPT_CHECK_RUN_ID": "0"},
+            {"RECEIPT_CHECK_RUN_ID": "1.62416300907E+11"},
+            {"GITHUB_REPOSITORY": ""},
+            {"GITHUB_RUN_ID": "zero"},
+        ):
+            with self.subTest(env=env):
+                out = self.write(**env)
+                self.assertIn("job identity not recorded", out)
+                self.assertFalse(self.path().exists())
+
+    def test_an_identity_that_cannot_be_written_never_fails_the_job(self) -> None:
+        self.path().mkdir(parents=True)
+        self.assertIn("job identity not recorded (", self.write())
+
+    def test_validate_refuses_an_identity_of_another_receipt(self) -> None:
+        self.write()
+        good = json.loads(self.path().read_text())
+        for change, fragment in (
+            ({"receipt_sha256": "0" * 64}, "another receipt's"),
+            ({"run_id": 1}, "run_id is not the receipt's"),
+            ({"run_attempt": 1}, "run_attempt is not the receipt's"),
+            ({"check_run_id": "162416300907"}, "check_run_id must be"),
+            ({"schema": "l9.core-analyze-receipt-job/v2"}, "schema must be"),
+            ({"job": "analyze"}, "must hold exactly"),
+        ):
+            with self.subTest(change=change):
+                self.path().write_text(json.dumps({**good, **change}))
+                code, out = self.check()
+                self.assertEqual(1, code)
+                self.assertIn(fragment, out)
+        self.path().write_text("{")
+        code, out = self.check()
+        self.assertEqual(1, code)
+        self.assertIn("job identity unreadable", out)
 
 
 class ContextEdgeTests(WriterCase):

@@ -3844,3 +3844,22 @@ repository's own campaign enabling and improving the intelligence loop".
 Record: `docs/pr-failure-harvest.md`. Tests: `tests/tools/test_pr_failure_harvest.py`,
 `tests/bindings/test_workflow_ref_resolver.py`, `tests/bindings/test_workflow_ref_mesh.py`,
 `tests/bindings/test_core_nightly_bindings.py`, `tests/workflows/test_phase_scope.py`.
+
+## 104. Three more repositories run scoped tests on their pull requests (2026-12-29) — amends §95 — operator widened ruleset 30479387
+
+Operator, 2026-12-29, verbatim: "i added  repo's to ruleset 30479387". Core's check is now
+required on `main` of l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy, whose own
+workflows run no test on a pull request into `main`.
+
+- **Entry.** Each carries `mode: on`, `full_suite: nightly` and `test_phase: pull_request` in
+  `.l9/pr-test-scope.json`: affected tests, at most 40 files and 120 s, `test-fast` when the
+  change is unclear, the whole suite nightly (§95, §100).
+- **Not `relaxed`.** That needs the repository's own shadow records. Do not add it without them.
+- **Classes stay `off`** for the three in `.l9/pr-classes.json`; the selector does not read them.
+- **It operates after the binding engine advances Core's action pin** (§84).
+- **Known.** l9-ci-debt-resolver's `test-fast` takes about 126 s, so an unclear change there is
+  stopped at the ceiling and left to the nightly. The fix is in that repository's `Repo.mk`.
+
+Record and evidence: `docs/pr-test-scope.md`, amendment 2026-12-29. Tests:
+`tests/actions/test_repository_verification_test_phase_nightly.py` and
+`tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).

@@ -75,14 +75,28 @@ class ShippedPolicyTests(unittest.TestCase):
         self.assertTrue(runner.test_phase_nightly())
         self.assertTrue(guard.test_phase_nightly())
 
-    def test_only_the_activated_repositories_test_on_their_pull_requests(self) -> None:
-        # CI-SELECTIVE-ACTIVATION-01 (2026-12-24). Core's own lanes are scoped in
-        # self-ci.yml: its suite is unittest, which this action cannot scope.
-        activated = {
+    #: CI-SELECTIVE-ACTIVATION-01 (2026-12-24), on a replay of each one's failures.
+    QUALIFIED = frozenset(
+        {
             "Quantum-L9/Cursor-Governance",
             "Quantum-L9/l9-ci-sdk",
             "Quantum-L9/l9-semantic-compiler-engine",
         }
+    )
+    #: 2026-12-29 (AGENTS.md §104): Core's check became required on these three,
+    #: whose own workflows run no test on a pull request into ``main``.
+    WIDENED = frozenset(
+        {
+            "Quantum-L9/l9-ci-debt-intelligence",
+            "Quantum-L9/l9-ci-debt-resolver",
+            "Quantum-L9/l9-deploy",
+        }
+    )
+
+    def test_only_the_activated_repositories_test_on_their_pull_requests(self) -> None:
+        # Core's own lanes are scoped in self-ci.yml: its suite is unittest, which
+        # this action cannot scope.
+        activated = self.QUALIFIED | self.WIDENED
         listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
         for repository in {*listed, "Quantum-L9/unlisted"}:
             with self.subTest(repository=repository):
@@ -96,10 +110,48 @@ class ShippedPolicyTests(unittest.TestCase):
                 for event in ("push", "merge_group"):
                     self.assertTrue(runner.defers_test_phase(repository, event))
         for repository in activated:
-            self.assertTrue(runner.test_scope_relaxed(repository))
+            self.assertEqual(
+                repository in self.QUALIFIED, runner.test_scope_relaxed(repository)
+            )
             self.assertEqual(
                 120, runner.pull_request_test_budget(repository, "pull_request")
             )
+
+    def test_the_widened_repositories_declare_exactly_the_ceilinged_test_phase(
+        self,
+    ) -> None:
+        # No ``relaxed``: that selection is activated per repository on recorded
+        # shadow evidence (docs/pr-test-scope-docs-data.md), and these have none.
+        # ``full_suite: nightly`` is what puts the 120 s ceiling and the 40-file
+        # bound on their pull requests; without it an unclear change would run the
+        # whole suite there.
+        listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
+        for repository in sorted(self.WIDENED):
+            with self.subTest(repository=repository):
+                self.assertEqual(
+                    {
+                        "mode": "on",
+                        "full_suite": "nightly",
+                        "test_phase": "pull_request",
+                    },
+                    listed[repository],
+                )
+                self.assertTrue(runner.merge_group_scoped(repository))
+                self.assertIsNone(
+                    runner.pull_request_test_budget(repository, "merge_group")
+                )
+
+    def test_an_unlisted_repository_still_tests_nightly_only(self) -> None:
+        listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
+        for repository in ("Quantum-L9/unlisted", "Quantum-L9/Gate_SDK"):
+            with self.subTest(repository=repository):
+                self.assertNotIn(repository, listed)
+                for event in ("pull_request", "merge_group", "push"):
+                    self.assertTrue(runner.defers_test_phase(repository, event))
+                self.assertFalse(guard.tests_on_pull_request(repository))
+                self.assertIsNone(
+                    runner.pull_request_test_budget(repository, "pull_request")
+                )
 
 
 class PhaseSelectionTests(unittest.TestCase):
