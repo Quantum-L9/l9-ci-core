@@ -61,7 +61,8 @@ WITHHELD = (
     (GATE, "ceg-acceptance", CEG, ".github/workflows/accept-gate-seam.yml"),
 )
 # CI-MESH (campaign cg-drain-12-16): the two callers of the resolver's feedback
-# workflow, admitted beside the mesh (consumer, file, job, producer, workflow).
+# workflow, admitted beside the mesh (consumer, file, job, producer, workflow),
+# and Core's second, build-only caller (pull-request failure harvest, 2026-12-29).
 RESOLVER_EDGES = (
     (
         "Quantum-L9/l9-ci-debt-intelligence",
@@ -74,6 +75,13 @@ RESOLVER_EDGES = (
         "Quantum-L9/l9-ci-core",
         ".github/workflows/core-nightly-feedback.yml",
         "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
+    (
+        "Quantum-L9/l9-ci-core",
+        ".github/workflows/pr-failure-harvest.yml",
+        "harvest",
         "Quantum-L9/l9-ci-debt-resolver",
         ".github/workflows/resolver-feedback.yml",
     ),
@@ -163,12 +171,12 @@ def workspace(test: unittest.TestCase, text: str, file: str = RELEASE) -> pathli
 
 
 class MeshAdmissionTests(unittest.TestCase):
-    def test_cores_policy_lists_exactly_meta_the_four_mesh_and_two_resolver_edges(
+    def test_cores_policy_lists_exactly_meta_the_four_mesh_and_the_resolver_edges(
         self,
     ) -> None:
         """Meta's two Topology edges (acceptance and publication), the four admitted
-        mesh edges and CI-MESH's two resolver edges: eight, nothing else. Edges 1 and
-        6 stay withheld (WITHHELD).
+        mesh edges, CI-MESH's two resolver edges and Core's harvest edge onto the same
+        resolver workflow: nine, nothing else. Edges 1 and 6 stay withheld (WITHHELD).
 
         The resolver edges are held in detail by test_workflow_ref_resolver.py.
         """
@@ -185,7 +193,7 @@ class MeshAdmissionTests(unittest.TestCase):
             | set(RESOLVER_EDGES)
         )
         self.assertEqual(expected, listed)
-        self.assertEqual(8, len(policy["workflow_refs"]))
+        self.assertEqual(9, len(policy["workflow_refs"]))
         for consumer, job, producer, workflow in WITHHELD:
             self.assertNotIn((consumer, file_of(job), job, producer, workflow), listed)
 

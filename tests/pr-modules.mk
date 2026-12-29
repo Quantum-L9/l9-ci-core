@@ -189,6 +189,7 @@ UNIT_TEST_MODULES := \
 	tests/release_engine/test_runner.py \
 	tests/release_engine/test_units.py \
 	tests/settings_engine/test_engine.py \
+	tests/tools/test_pr_failure_harvest.py \
 	tests/tools/test_push_reuse_shadow.py \
 	tests/tools/test_remediation_items.py \
 	tests/tools/test_render_test_modules.py \

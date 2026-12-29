@@ -1,0 +1,5 @@
+{
+  "schema": "l9.pr-failure-harvest/v1",
+  "kill_switch": false,
+  "mode": "record"
+}

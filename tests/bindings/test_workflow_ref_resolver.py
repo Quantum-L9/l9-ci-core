@@ -11,9 +11,15 @@ engine, following resolver main:
 * Core itself, ``core-nightly-feedback.yml`` job ``feedback``, declared in
   Core's own ``.l9/bindings.yaml``.
 
+Since 2026-12-29 Core calls the same workflow a second time, build-only
+(``publish: false``), from ``pr-failure-harvest.yml`` job ``harvest`` (the
+pull-request failure harvest, AGENTS.md section 103). It is its own admitted
+edge and its own binding, ``resolver-feedback-harvest``, so the engine moves
+that pin too.
+
 These tests hold that:
 
-* Core's policy admits exactly these two resolver edges, and refuses every
+* Core's policy admits exactly these three resolver edges, and refuses every
   neighbour of them by name;
 * Core's own binding is the declared workflow-ref shape (call, input,
   producer-head on main, proof, auto-merge);
@@ -51,6 +57,8 @@ RESOLVER = "Quantum-L9/l9-ci-debt-resolver"
 FEEDBACK = ".github/workflows/resolver-feedback.yml"
 CORE_CALLER = ".github/workflows/core-nightly-feedback.yml"
 LISTENER = ".github/workflows/resolver-feedback-listener.yml"
+HARVEST_CALLER = ".github/workflows/pr-failure-harvest.yml"
+HARVEST_ID = "resolver-feedback-harvest"
 INPUT = "resolver_revision"
 OLD = "9a45cb6672b28034db46c21006995b523b52f660"
 # Letters included: an all-digit 40-character value is a YAML integer, not a SHA.
@@ -60,6 +68,7 @@ NEW = "5" * 39 + "e"
 EDGES = (
     (INTELLIGENCE, LISTENER, "feedback", RESOLVER, FEEDBACK),
     (CORE, CORE_CALLER, "feedback", RESOLVER, FEEDBACK),
+    (CORE, HARVEST_CALLER, "harvest", RESOLVER, FEEDBACK),
 )
 
 
@@ -91,10 +100,18 @@ def core_bindings() -> model.Bindings:
     return bindings
 
 
+def core_workflow_refs() -> dict[str, model.Binding]:
+    return {b.id: b for b in core_bindings().bindings if b.klass == model.WORKFLOW_REF}
+
+
 def core_binding() -> model.Binding:
-    found = [b for b in core_bindings().bindings if b.klass == model.WORKFLOW_REF]
-    assert len(found) == 1, [b.id for b in found]
-    return found[0]
+    found = core_workflow_refs()
+    assert sorted(found) == ["resolver-feedback", HARVEST_ID], sorted(found)
+    return found["resolver-feedback"]
+
+
+def harvest_binding() -> model.Binding:
+    return core_workflow_refs()[HARVEST_ID]
 
 
 def listener(revision: str) -> str:
@@ -131,7 +148,7 @@ def workspace(test: unittest.TestCase, files: dict[str, str]) -> pathlib.Path:
 
 
 class AdmissionTests(unittest.TestCase):
-    def test_cores_policy_lists_both_resolver_edges_once(self) -> None:
+    def test_cores_policy_lists_each_resolver_edge_once(self) -> None:
         policy = yaml.safe_load(
             (ROOT / ".l9" / "binding-defaults.yaml").read_text(encoding="utf-8")
         )
@@ -231,6 +248,56 @@ class CoreCallerTests(unittest.TestCase):
             original.replace(seed, NEW).encode(), (root / CORE_CALLER).read_bytes()
         )
         self.assertEqual(0, workflow_ref.rewrite(root, core_binding(), NEW))
+
+
+class HarvestCallerTests(unittest.TestCase):
+    """Core's second, build-only caller moves under the engine like the first."""
+
+    def test_core_declares_the_harvest_edge_like_the_nightly_one(self) -> None:
+        binding, nightly = harvest_binding(), core_binding()
+        self.assertEqual(RESOLVER, binding.producer)
+        self.assertEqual(HARVEST_CALLER, binding.file)
+        assert binding.call is not None and nightly.call is not None
+        self.assertEqual(
+            ("harvest", FEEDBACK, INPUT),
+            (binding.call.job, binding.call.workflow, binding.call.input),
+        )
+        self.assertEqual(nightly.version_source, binding.version_source)
+        self.assertEqual(nightly.policy, binding.policy)
+        self.assertEqual(nightly.proof, binding.proof)
+        workflow_ref.admitted(CORE, binding)
+
+    def test_the_committed_harvest_caller_is_one_agreeing_full_sha_pair(self) -> None:
+        pin = workflow_ref.locate(ROOT, harvest_binding())
+        self.assertRegex(pin.revision, r"^[0-9a-f]{40}$")
+        document = yaml.safe_load((ROOT / HARVEST_CALLER).read_text(encoding="utf-8"))
+        job = document["jobs"]["harvest"]
+        self.assertEqual(f"{RESOLVER}/{FEEDBACK}@{pin.revision}", job["uses"])
+        self.assertEqual(pin.revision, job["with"][INPUT])
+
+    def test_the_harvest_caller_plans_converged_at_its_seed(self) -> None:
+        seed = workflow_ref.locate(ROOT, harvest_binding()).revision
+        with (
+            mock.patch.object(workflow_ref, "observe", return_value=seed),
+            mock.patch.object(workflow_ref, "forward") as forward,
+        ):
+            verdict = converge.evaluate(harvest_binding(), ROOT, None, consumer=CORE)
+        self.assertEqual(converge.CONVERGED, verdict.state, verdict.detail)
+        forward.assert_not_called()
+
+    def test_an_advanced_head_moves_the_harvest_pair_and_nothing_else(self) -> None:
+        original = (ROOT / HARVEST_CALLER).read_text(encoding="utf-8")
+        nightly = (ROOT / CORE_CALLER).read_text(encoding="utf-8")
+        seed = workflow_ref.locate(ROOT, harvest_binding()).revision
+        root = workspace(self, {HARVEST_CALLER: original, CORE_CALLER: nightly})
+        self.assertEqual(2, workflow_ref.rewrite(root, harvest_binding(), NEW))
+        moved = (root / HARVEST_CALLER).read_text(encoding="utf-8")
+        # Only the uses: ref and the paired input: the header comment names no SHA.
+        self.assertEqual(2, original.count(seed))
+        self.assertEqual(original.replace(seed, NEW), moved)
+        # The build-only literal and the other caller are untouched.
+        self.assertIn("      publish: false\n", moved)
+        self.assertEqual(nightly.encode(), (root / CORE_CALLER).read_bytes())
 
 
 class IntelligenceCallerTests(unittest.TestCase):

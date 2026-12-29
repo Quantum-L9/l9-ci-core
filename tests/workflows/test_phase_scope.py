@@ -152,6 +152,11 @@ EXPECTED_WORKFLOWS = {
     # resolver-feedback.yml. Core-only; no workflow_call trigger, never a
     # required check.
     "core-nightly-feedback.yml",
+    # Pull-request failure harvest (docs/pr-failure-harvest.md, AGENTS.md §103):
+    # schedule and dispatch only; lists failed pull-request runs of the nightly
+    # set and calls the Resolver's feedback workflow build-only. Record only:
+    # nothing is forwarded, nothing listens for it, never a required check.
+    "pr-failure-harvest.yml",
 }
 
 
