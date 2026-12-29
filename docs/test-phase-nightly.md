@@ -219,3 +219,10 @@ The log line reads `validate_ceiling_seconds=120`, and the receipt `its ceiling 
 
 It reaches consumers when the binding engine advances Core's action pin. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ValidateCeilingTests`).
+
+## Amendment 2026-12-29: Sonar on a pull request with no test phase
+
+No test phase means no coverage artifact. `run-sonar` reads that from the Analyze receipt
+(`selected_suite.action`), scans the pull request with coverage left out, and says so in the job
+summary. An absence the receipt does not explain still fails. Record:
+`docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md`, amendment 2026-12-29 (AGENTS.md §109).

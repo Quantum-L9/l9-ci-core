@@ -10,8 +10,10 @@ arrived. The scanner pins are bound to Core's own ``self-sonar.yml``.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -20,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
@@ -30,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ACTION_DIR = ROOT / ".github" / "actions" / "run-sonar"
 ACTION = ACTION_DIR / "action.yml"
 CHECK = ACTION_DIR / "check_coverage.py"
+HANDOFF = ACTION_DIR / "coverage_handoff.py"
 SELF_SONAR = ROOT / ".github" / "workflows" / "self-sonar.yml"
 SCAN_ACTION = (
     "SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16"
@@ -38,11 +42,23 @@ SCANNER_VERSION = "8.4.0.16527"
 COBERTURA = '<?xml version="1.0" ?>\n<coverage version="7.6" line-rate="0.5"><packages/></coverage>\n'
 
 
-_spec = importlib.util.spec_from_file_location("run_sonar_check_coverage", CHECK)
-assert _spec is not None
-assert _spec.loader is not None
-check = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(check)
+CONSUMER = "Quantum-L9/Cognitive.Engine.Graphs"
+RUN = "52604462340"
+COVERAGE = f"l9-core-coverage-{RUN}-2-org-semgrep"
+RECEIPT = f"l9-core-analyze-receipt-{RUN}-2-org-semgrep"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check = _load("run_sonar_check_coverage", CHECK)
+handoff = _load("run_sonar_coverage_handoff", HANDOFF)
 
 
 @dataclass(frozen=True)
@@ -247,6 +263,225 @@ class CoverageAdmissionTests(unittest.TestCase):
                 self.assertEqual(2, self._run_dir(report_dir).returncode)
 
 
+class CoverageHandoffTests(unittest.TestCase):
+    """An absent artifact: Core's decision (scan, and say so) or a defect (fail)."""
+
+    def receipt(self, action: str | None, run_id: str = RUN, **changes: object) -> dict:
+        return {
+            "schema": "l9.core-analyze-receipt/v4",
+            "repository": CONSUMER,
+            "run_id": int(run_id),
+            "event": "pull_request",
+            "selected_suite": {"action": action},
+        } | changes
+
+    def add(self, name: str, receipt: object = None, key: object = None) -> str:
+        """Upload one artifact to the fake API; returns the receipt's digest."""
+        identifier = len(self.archives) + 1
+        raw = json.dumps(receipt).encode()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as bundle:
+            if receipt is not None:
+                bundle.writestr("l9-core-analyze-receipt.json", raw)
+            if key is not None:
+                bundle.writestr("l9-core-reuse-key.json", json.dumps(key))
+        self.archives[identifier] = buffer.getvalue()
+        run_id = name.split("-")[-4] if name.endswith("org-semgrep") else RUN
+        self.runs.setdefault(run_id, []).append(
+            {"id": identifier, "name": name, "expired": False}
+        )
+        return hashlib.sha256(raw).hexdigest()
+
+    def setUp(self) -> None:
+        self.archives: dict[int, bytes] = {}
+        self.runs: dict[str, list[dict]] = {}
+        self.calls: list[str] = []
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def fetch(self, path: str) -> bytes:
+        self.calls.append(path)
+        prefix = f"repos/{CONSUMER}/actions/"
+        self.assertTrue(path.startswith(prefix), path)
+        kind, identifier, _ = path.removeprefix(prefix).split("/", 2)
+        if kind == "artifacts":
+            return self.archives[int(identifier)]
+        listed = self.runs.get(identifier, [])
+        return json.dumps({"total_count": len(listed), "artifacts": listed}).encode()
+
+    def run_handoff(self, event: str = "pull_request", artifact: str = COVERAGE):
+        output, summary = self.tmp / "output", self.tmp / "summary"
+        for path in (output, summary):
+            path.write_text("", encoding="utf-8")
+        environ = {
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_REPOSITORY": CONSUMER,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "L9_SONAR_ARTIFACT": artifact,
+            "L9_SONAR_RUN_ID": RUN,
+        }
+        stderr = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, environ, clear=True),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = handoff.main(self.fetch)
+        written = output.read_text(encoding="utf-8")
+        return Result(code, written, stderr.getvalue()), summary.read_text(
+            encoding="utf-8"
+        )
+
+    def assert_refused(self, message: str) -> None:
+        result, summary = self.run_handoff()
+        self.assertEqual(1, result.returncode)
+        self.assertIn(message, result.stderr)
+        self.assertIn("no Sonar analysis ran", result.stderr)
+        self.assertEqual(("", ""), (result.stdout, summary))
+
+    def test_a_present_artifact_is_imported_as_before(self) -> None:
+        self.add(COVERAGE)
+        self.add(RECEIPT, self.receipt("full"))
+        result, summary = self.run_handoff()
+        self.assertEqual((0, "measured=true\n"), (result.returncode, result.stdout))
+        self.assertEqual("", summary)
+        self.assertEqual(1, len(self.calls))
+
+    def test_a_pull_request_core_did_not_measure_is_scanned_and_says_so(self) -> None:
+        for action, reason in handoff.NOT_MEASURED.items():
+            with self.subTest(action):
+                self.runs.clear()
+                self.add(RECEIPT, self.receipt(action))
+                result, summary = self.run_handoff()
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("measured=false\n", result.stdout)
+                self.assertIn("coverage not measured on this pull request", summary)
+                self.assertIn(reason, summary)
+                self.assertIn(f"Analyze run {RUN}", summary)
+
+    def test_an_absence_the_receipt_does_not_explain_fails(self) -> None:
+        for action in ("full", "not_run", "unknown", None):
+            with self.subTest(action):
+                self.runs.clear()
+                self.add(RECEIPT, self.receipt(action))
+                self.assert_refused("does not say coverage was left out")
+
+    def test_an_absence_with_no_receipt_fails(self) -> None:
+        self.assert_refused("holds neither")
+        # Attempt 1's receipt does not stand for attempt 2's.
+        self.add(RECEIPT.replace("-2-", "-1-"), self.receipt("nightly"))
+        self.assert_refused("holds neither")
+
+    def test_an_expired_artifact_is_not_an_unmeasured_one(self) -> None:
+        self.add(COVERAGE)
+        self.add(RECEIPT, self.receipt("full"))
+        self.runs[RUN][0]["expired"] = True
+        self.assert_refused("does not say coverage was left out")
+
+    def test_another_jobs_or_a_malformed_receipt_fails(self) -> None:
+        cases = {
+            "repository": self.receipt("nightly", repository="Quantum-L9/other"),
+            "run_id": self.receipt("nightly", run_id="1"),
+            "event": self.receipt("nightly", event="push"),
+            "unknown schema": self.receipt("nightly", schema="other/v1"),
+            "not an object": [],
+            "unreadable": None,
+        }
+        for message, receipt in cases.items():
+            with self.subTest(message):
+                self.runs.clear()
+                self.add(RECEIPT, receipt)
+                self.assert_refused(message)
+
+    def test_a_reusing_run_is_explained_by_the_run_it_reused(self) -> None:
+        source = "50000000001"
+        name = f"l9-core-analyze-receipt-{source}-1-org-semgrep"
+        for action, code in (("nightly", 0), ("full", 1)):
+            with self.subTest(action):
+                self.runs.clear()
+                digest = self.add(name, self.receipt(action, run_id=source))
+                key = {"reused_from": {"run_id": int(source), "receipt_sha256": digest}}
+                self.add(RECEIPT, self.receipt("not_run"), key)
+                self.assertEqual(code, self.run_handoff()[0].returncode)
+        self.runs.clear()
+        self.add(name, self.receipt("nightly", run_id=source))
+        key = {"reused_from": {"run_id": int(source), "receipt_sha256": "0" * 64}}
+        self.add(RECEIPT, self.receipt("not_run"), key)
+        self.assert_refused("was not found")
+
+    def test_any_other_event_leaves_the_absence_to_the_download(self) -> None:
+        # The absent artifact then fails actions/download-artifact, as before.
+        self.add(RECEIPT, self.receipt("nightly"))
+        for event in ("push", "schedule", "workflow_run", "workflow_dispatch", ""):
+            with self.subTest(event):
+                result, summary = self.run_handoff(event)
+                self.assertEqual("measured=true\n", result.stdout)
+                self.assertEqual("", summary)
+        self.assertEqual([], self.calls)
+
+    def test_an_artifact_that_is_not_cores_coverage_is_only_downloaded(self) -> None:
+        result, _ = self.run_handoff(artifact="my-coverage")
+        self.assertEqual("measured=true\n", result.stdout)
+        self.assertEqual([], self.calls)
+        result, _ = self.run_handoff(artifact="l9-core-coverage-7-1-org-semgrep")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual([], self.calls)
+
+    def test_an_unreadable_or_partial_listing_fails(self) -> None:
+        listings = {
+            "unreadable": b"{}",
+            "more artifacts": b'{"total_count": 101, "artifacts": []}',
+        }
+        for message, listing in listings.items():
+            with (
+                self.subTest(message),
+                mock.patch.object(self, "fetch", lambda _path, body=listing: body),
+            ):
+                self.assert_refused(message)
+
+    def test_the_step_runs_isolated_against_gh(self) -> None:
+        # The real step script, with a `gh` that knows only this run's list.
+        gh = self.tmp / "gh"
+        gh.write_text(
+            '#!/bin/bash\n[ -n "${GH_TOKEN}" ] || exit 4\n'
+            'case "$2" in\n'
+            f"  repos/{CONSUMER}/actions/runs/{RUN}/artifacts*) cat '{self.tmp}/list' ;;\n"
+            f"  repos/{CONSUMER}/actions/artifacts/1/zip) cat '{self.tmp}/zip' ;;\n"
+            "  *) echo 'HTTP 404' >&2; exit 1 ;;\nesac\n",
+            encoding="utf-8",
+        )
+        gh.chmod(0o755)
+        self.add(RECEIPT, self.receipt("nightly"))
+        (self.tmp / "list").write_bytes(self.fetch(
+            f"repos/{CONSUMER}/actions/runs/{RUN}/artifacts?per_page=100"))  # fmt: skip
+        (self.tmp / "zip").write_bytes(self.archives[1])
+        action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+        step = next(s for s in action["runs"]["steps"] if s.get("id") == "handoff")
+        for run_id, code, written in ((RUN, 0, "measured=false\n"), ("9", 1, "")):
+            output = self.tmp / f"output-{run_id}"
+            output.write_text("", encoding="utf-8")
+            completed = subprocess.run(
+                ["bash", "-c", step["run"]],
+                env={
+                    "PATH": f"{self.tmp}:{os.environ['PATH']}",
+                    "GITHUB_ACTION_PATH": str(ACTION_DIR),
+                    "GITHUB_OUTPUT": str(output),
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_REPOSITORY": CONSUMER,
+                    "GH_TOKEN": "token",
+                    "L9_SONAR_ARTIFACT": COVERAGE.replace(RUN, run_id),
+                    "L9_SONAR_RUN_ID": run_id,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(code, completed.returncode, completed.stderr)
+            self.assertEqual(written, output.read_text(encoding="utf-8"))
+        self.assertIn("HTTP 404", completed.stderr)
+
+
 class RunSonarActionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = ACTION.read_text(encoding="utf-8")
@@ -270,29 +505,36 @@ class RunSonarActionTests(unittest.TestCase):
         steps = self.action["runs"]["steps"]
         self.assertEqual("composite", self.action["runs"]["using"])
         self.assertEqual(
-            ["download", "coverage", None], [step.get("id") for step in steps]
+            ["handoff", "download", "coverage", None],
+            [step.get("id") for step in steps],
         )
-        self.assertIn("check_coverage.py", steps[1]["run"])
-        self.assertEqual(SCAN_ACTION, steps[2]["uses"])
+        self.assertIn("coverage_handoff.py", self.step("handoff")["run"])
+        self.assertIn("check_coverage.py", self.step("coverage")["run"])
+        self.assertEqual(SCAN_ACTION, steps[-1]["uses"])
+        # Every admitted report reaches the scanner; with none admitted (a pull
+        # request Core measured no coverage for) the property is not passed.
         self.assertIn(
-            "-Dsonar.python.coverage.reportPaths=${{ steps.coverage.outputs.reports }}",
-            steps[2]["with"]["args"],
+            "${{ steps.coverage.outputs.reports != '' && "
+            "format('-Dsonar.python.coverage.reportPaths={0}', "
+            "steps.coverage.outputs.reports) || '' }}",
+            steps[-1]["with"]["args"],
         )
 
     def test_token_is_an_input_reaching_only_the_check_and_the_scanner(self) -> None:
         self.assertTrue(self.action["inputs"]["sonar-token"]["required"])
         self.assertEqual(2, self.text.count("${{ inputs.sonar-token }}"))
         steps = self.action["runs"]["steps"]
-        for step in steps[1:]:
+        for step in (self.step("coverage"), steps[-1]):
             self.assertEqual("${{ inputs.sonar-token }}", step["env"]["SONAR_TOKEN"])
             self.assertNotIn("inputs.sonar-token", str(step.get("run", "")))
             self.assertNotIn("inputs.sonar-token", str(step.get("with", "")))
         # The artifact download never sees the Sonar token.
         self.assertNotIn("sonar-token", str(self.step("download")))
+        self.assertNotIn("sonar-token", str(self.step("handoff")))
 
     def test_inputs_reach_shell_through_env_only(self) -> None:
-        run = self.step("coverage")["run"]
-        self.assertNotIn("${{", run)
+        for step_id in ("handoff", "coverage"):
+            self.assertNotIn("${{", self.step(step_id)["run"])
 
     def test_the_analyze_coverage_artifact_is_downloaded_only_when_named(self) -> None:
         # CORE-COV: the artifact org-ci.yml's coverage_upload step writes.
@@ -302,7 +544,25 @@ class RunSonarActionTests(unittest.TestCase):
         self.assertIn("l9-core-coverage-<run_id>-<run_attempt>-<matrix_id>",
                       inputs["coverage-artifact"]["description"])  # fmt: skip
         download = self.step("download")
-        self.assertEqual("inputs.coverage-artifact != ''", download["if"])
+        # Skipped only on a proven "not measured"; an absent artifact with no
+        # such proof reaches this step, or the one before it, and fails.
+        self.assertEqual(
+            "inputs.coverage-artifact != '' && steps.handoff.outputs.measured != 'false'",
+            download["if"],
+        )
+        handoff = self.step("handoff")
+        self.assertEqual(
+            "inputs.coverage-artifact != '' && inputs.coverage-run-id != ''",
+            handoff["if"],
+        )
+        self.assertEqual(
+            {
+                "GH_TOKEN": "${{ inputs.github-token }}",
+                "L9_SONAR_ARTIFACT": "${{ inputs.coverage-artifact }}",
+                "L9_SONAR_RUN_ID": "${{ inputs.coverage-run-id }}",
+            },
+            handoff["env"],
+        )
         self.assertTrue(
             download["uses"].startswith(
                 "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
@@ -328,15 +588,17 @@ class RunSonarActionTests(unittest.TestCase):
 
     def _coverage_step(self, workspace: Path, **inputs: str) -> Result:
         """Run the real `coverage` step script, its inputs given as its env."""
-        (workspace / "coverage.xml").write_text(COBERTURA, encoding="utf-8")
+        if inputs.get("report", "yes") == "yes":
+            (workspace / "coverage.xml").write_text(COBERTURA, encoding="utf-8")
         output = workspace / "github-output"
         env = {
             "PATH": os.environ["PATH"],
             "GITHUB_ACTION_PATH": str(ACTION_DIR),
             "GITHUB_OUTPUT": str(output),
-            "SONAR_TOKEN": "token",
+            "SONAR_TOKEN": inputs.get("token", "token"),
             "L9_SONAR_REPORTS": "coverage.xml",
-            "L9_SONAR_ARTIFACT": "",
+            "L9_SONAR_ARTIFACT": inputs.get("artifact", ""),
+            "L9_SONAR_MEASURED": inputs.get("measured", ""),
             "L9_SONAR_BASE_DIR": ".",
             "L9_SONAR_QUALITY_GATE": "advisory",
             "L9_SONAR_SETTINGS": inputs.get("settings", ""),
@@ -390,6 +652,40 @@ class RunSonarActionTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("extra=\n", result.stdout)
 
+    def test_an_unmeasured_pull_request_is_scanned_without_coverage(self) -> None:
+        # No report is asked for, and the scan is told to compute no coverage:
+        # with neither, the quality gate would read 0% on new code.
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._coverage_step(
+                Path(directory),
+                report="no",
+                artifact=COVERAGE,
+                measured="false",
+                project_key="Quantum-L9_Cognitive.Engine.Graphs",
+            )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            "extra=-Dsonar.projectKey=Quantum-L9_Cognitive.Engine.Graphs"
+            " -Dsonar.coverage.exclusions=**/*\nreports=\nwait=false\n",
+            result.stdout,
+        )
+
+    def test_an_unmeasured_pull_request_still_needs_the_token(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._coverage_step(Path(directory), measured="false", token="")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("SONAR_TOKEN is blank", result.stderr)
+
+    def test_only_a_proven_false_leaves_coverage_out(self) -> None:
+        for measured in ("", "true", "no"):
+            with self.subTest(measured), tempfile.TemporaryDirectory() as directory:
+                result = self._coverage_step(
+                    Path(directory), artifact=COVERAGE, measured=measured
+                )
+                self.assertEqual(1, result.returncode)
+                self.assertIn("was not downloaded", result.stderr)
+                self.assertNotIn("coverage.exclusions", result.stdout)
+
     def test_malformed_core_settings_fail_before_the_scan(self) -> None:
         cases = {
             "relative settings": {"settings": "core-sonar.properties"},
@@ -407,7 +703,7 @@ class RunSonarActionTests(unittest.TestCase):
                 self.assertNotIn("extra=", result.stdout)
 
     def test_the_scan_receives_the_core_arguments(self) -> None:
-        scan = self.action["runs"]["steps"][2]
+        scan = self.action["runs"]["steps"][-1]
         self.assertIn("${{ steps.coverage.outputs.extra }}", scan["with"]["args"])
         for name in ("settings-file", "organization", "project-key", "host-url"):
             with self.subTest(name):
