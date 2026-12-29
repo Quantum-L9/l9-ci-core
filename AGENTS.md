@@ -3881,3 +3881,26 @@ Record and evidence: `docs/pr-test-scope.md`, amendment 2026-12-29. Tests:
 
 Record: `docs/CONVERGENCE.md` § Auto-merge and § Settle one proposal. Tests:
 `tests/bindings/test_outdated_proposals.py`, `tests/bindings/test_settle_final.py`.
+
+## 107. A workflow-ref binding may omit the input and follow only the called file; one Governance caller pilot (2026-12-29) — amends the delivery table for one source
+
+- **Optional input.** `call.input` may be absent: the call passes no revision, and only the
+  `uses:` SHA moves. A job that passes its pinned SHA in an undeclared `with:` value blocks.
+- **`version_source.kind: callee-last-change`** (with `branch`). The target is the newest
+  first-parent commit of the producer's branch that changed the called workflow file, not the
+  branch head. A pin at a commit of the branch where that file is the same git object is
+  `converged`. A callee the branch does not have is `blocked`, never a move.
+- **Always a pull request** for that source, whatever `delivery` says (`converge._pull_only`), so
+  the binding's `proof` runs on the proposal's head before the unchanged merge gate merges it.
+  `producer-head` bindings are delivered as before.
+- **Admission names the source.** A `workflow_refs` entry may carry `version_source`; without it
+  the edge is admitted for `producer-head` only.
+- **One edge admitted:** l9-ci-debt-intelligence `governance.yml` job `pr`, calling `.github`'s
+  `governance-pr.yml`. `.github` is held as a consumer (the engine never merges into it); that
+  does not stop it being a producer.
+- **Not covered:** other consumers, the `issue` job, callers pinned to a tag. While the pilot's
+  binding is active, `.github`'s hand-dispatched re-pin of that repository would move its pin
+  backward.
+
+Record: `docs/CONVERGENCE.md` § Following the called file only. Tests:
+`tests/bindings/test_workflow_ref_callee.py`, `tests/bindings/test_workflow_ref_mesh.py`.

@@ -86,6 +86,15 @@ RESOLVER_EDGES = (
         ".github/workflows/resolver-feedback.yml",
     ),
 )
+# The Governance caller pilot (2026-12-29): one consumer's `pr` job, admitted with
+# version_source callee-last-change (tests/bindings/test_workflow_ref_callee.py).
+GOVERNANCE_PILOT = (
+    "Quantum-L9/l9-ci-debt-intelligence",
+    ".github/workflows/governance.yml",
+    "pr",
+    "Quantum-L9/.github",
+    ".github/workflows/governance-pr.yml",
+)
 #: The same two calls attributed to EIE, which holds same-named workflows today.
 #: Edge 6 so attributed would be a second call of EIE accept-gate-seam.yml in Gate's
 #: release (blocking edge 5), and edge 1 would make EIE its own producer.
@@ -175,8 +184,9 @@ class MeshAdmissionTests(unittest.TestCase):
         self,
     ) -> None:
         """Meta's two Topology edges (acceptance and publication), the four admitted
-        mesh edges, CI-MESH's two resolver edges and Core's harvest edge onto the same
-        resolver workflow: nine, nothing else. Edges 1 and 6 stay withheld (WITHHELD).
+        mesh edges, CI-MESH's two resolver edges, Core's harvest edge onto the same
+        resolver workflow and the Governance caller pilot: ten, nothing else. Edges 1
+        and 6 stay withheld (WITHHELD).
 
         The resolver edges are held in detail by test_workflow_ref_resolver.py.
         """
@@ -188,12 +198,21 @@ class MeshAdmissionTests(unittest.TestCase):
             for e in policy["workflow_refs"]
         }
         expected = (
-            {META, META_PUBLICATION}
+            {META, META_PUBLICATION, GOVERNANCE_PILOT}
             | {(c, file_of(j), j, p, w) for c, j, p, w in MESH}
             | set(RESOLVER_EDGES)
         )
         self.assertEqual(expected, listed)
-        self.assertEqual(9, len(policy["workflow_refs"]))
+        self.assertEqual(10, len(policy["workflow_refs"]))
+        # Every other edge follows its producer's branch head.
+        self.assertEqual(
+            {GOVERNANCE_PILOT[0]: "callee-last-change"},
+            {
+                e["consumer"]: e["version_source"]
+                for e in policy["workflow_refs"]
+                if "version_source" in e
+            },
+        )
         for consumer, job, producer, workflow in WITHHELD:
             self.assertNotIn((consumer, file_of(job), job, producer, workflow), listed)
 

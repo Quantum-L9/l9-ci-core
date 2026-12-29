@@ -24,7 +24,7 @@ at all, which reads exactly like "everything converged".
 | `deployed` | nothing in the consumer: the engine dispatches `l9.release.requested.v2` to l9-deploy (`converge --dispatch`) | l9-deploy |
 | `core-ref` | every `Quantum-L9/l9-ci-core` `uses:` pin in one consumer workflow (`file`), to the revision Core main qualified ([Core pins](#core-pins-core-ref)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545), all of the consumer's core-ref pins together |
 | `workflow-env` | every declared workflow `env:` key (`env`), to the release commit or tag (`form`), all in one pull request ([Workflow env pins](#workflow-env-pins-workflow-env)) | the consumer's required checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
-| `workflow-ref` | one non-Core reusable-workflow `uses:` pin in one job (`file`, `call`) and the same-revision input it passes, to the producer branch head observed at converge time ([Non-Core workflow pins](#non-core-workflow-pins-workflow-ref)) | the consumer's required checks; auto-merges through the [MC-A545 gate](#auto-merge-mc-a545) only when the binding declares `auto_merge: true` |
+| `workflow-ref` | one non-Core reusable-workflow `uses:` pin in one job (`file`, `call`) and the same-revision input it passes, if any, to the producer branch head observed at converge time, or to the commit that last changed the called file ([Non-Core workflow pins](#non-core-workflow-pins-workflow-ref)) | the consumer's required checks; auto-merges through the [MC-A545 gate](#auto-merge-mc-a545) only when the binding declares `auto_merge: true` |
 | `vendored` | source files the consumer commits as a copy of the producer's, all paths in one pull request ([Copied source](#copied-source-vendored)); declared by Core's policy only | the consumer's checks; auto-merged by default through the [MC-A545 gate](#auto-merge-mc-a545) |
 
 A drifted `library`, `contract` or `core-ref` binding becomes one branch
@@ -518,12 +518,17 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
   `git merge-base --is-ancestor`), so a pin never moves backward or off its
   branch. A producer with no single commit at the branch blocks. `channel` is
   recorded only. A qualified-release source can be added as another kind.
+  The other kind, `callee-last-change`, is
+  [below](#following-the-called-file-only-callee-last-change).
 - **The pair moves together.** The job's `uses:` must be exactly
   `<producer>/<workflow>@<40-hex>` and `with.<input>` the same SHA. Both move
   in one write, byte-exactly; nothing else in the file changes, and a rewrite
   that changes another path blocks. A missing or doubled job, `uses:`, `with:`
   or input, a floating or short ref, a pair that disagrees, or another job
   calling the same producer workflow blocks, and nothing is written.
+- **The input is optional.** A call that passes no revision leaves `call.input`
+  out, and only the `uses:` SHA moves. If the job does pass its pinned SHA in
+  some `with:` value, the binding blocks: moving `uses:` alone would split them.
 - **Idempotent.** An unchanged head is `converged` and writes nothing; a replay
   finds the open proposal (`l9/binding/<id>/<sha>`) and writes nothing.
 - **Auto-merge only by declaration.** The class is not an auto-merge default;
@@ -554,7 +559,7 @@ at a full SHA was moved by hand. l9-meta-injector's `release.yml` job
 **Admission scope.** `workflow-ref` follows a producer's `main` head only for
 the entries `.l9/binding-defaults.yaml` `workflow_refs` lists. Each entry is a
 Core change reviewed on its own; no producer is admitted by generalization.
-Seven are admitted (as of 2026-12-19), and the exact set is pinned by
+Ten are admitted (as of 2026-12-29), and the exact set is pinned by
 `tests/bindings/test_workflow_ref_mesh.py`:
 
 | # | Consumer (file, job) | Producer workflow | Admitted by |
@@ -566,14 +571,17 @@ Seven are admitted (as of 2026-12-19), and the exact set is pinned by
 | 5 | Constellation.Gate (`l9-release.yml`, `eie-acceptance`) | Enrichment.Inference.Engine `accept-gate-seam.yml` | NODE-MESH |
 | 6 | l9-ci-debt-intelligence (`resolver-feedback-listener.yml`, `feedback`) | l9-ci-debt-resolver `resolver-feedback.yml` | CI-MESH, Founder 2026-12-17 |
 | 7 | l9-ci-core (`core-nightly-feedback.yml`, `feedback`) | l9-ci-debt-resolver `resolver-feedback.yml` | CI-MESH |
+| 8 | l9-meta-injector (`release.yml`, `topology-publication`) | l9-constellation-topology `compile.yml` | Founder, 2026-12-21 |
+| 9 | l9-ci-core (`pr-failure-harvest.yml`, `harvest`) | l9-ci-debt-resolver `resolver-feedback.yml` | `AGENTS.md` §103 |
+| 10 | l9-ci-debt-intelligence (`governance.yml`, `pr`) | .github `governance-pr.yml`, `callee-last-change` | `AGENTS.md` §107 |
 
 Two NODE-MESH edges are withheld (ruling of 2026-12-18): EIE -> CEG
 `accept-eie-ceg.yml` and Gate -> CEG `accept-gate-seam.yml`. CEG `main` holds
 neither producer workflow. They are re-added, naming CEG as producer, only
 when it does.
 
-**Producer authority.** Every admitted edge follows its producer's observed
-`main` head: none of these producers publishes a qualified release channel
+**Producer authority.** Every admitted edge but the tenth follows its producer's
+observed `main` head: none of these producers publishes a qualified release channel
 for the called workflow. The producer repository is the authority for what
 the workflow is; Core's policy is the authority for which consumer may follow
 it. An unqualified producer head is acceptable for exactly the listed
@@ -606,6 +614,78 @@ and its `topology-acceptance` job calls `accept-fed-packets.yml` at the pinned
 SHA. Until Meta's workflow does, no run on a proposal's head exists and the
 proposal waits; it is never merged on evidence for another revision. The class
 stays out of the auto-merge defaults.
+
+### Following the called file only: `callee-last-change`
+
+`Quantum-L9/.github` merges several times a day, and few of those merges touch the
+workflow a consumer calls. Under `producer-head` each one would move the
+consumer's pin. With `version_source.kind: callee-last-change` the target is the
+newest first-parent commit of the producer's `branch` that changed the called
+file (`call.workflow`), read from the branch's own history
+(`workflow_ref.last_change`; the same clone as `vendored`):
+
+```yaml
+- id: governance-pr
+  producer: Quantum-L9/.github
+  channel: v0
+  class: workflow-ref
+  file: .github/workflows/governance.yml
+  call:
+    job: pr
+    workflow: .github/workflows/governance-pr.yml
+  version_source:
+    kind: callee-last-change
+    branch: main
+  proof: .github/workflows/governance.yml
+  policy:
+    auto_merge: true
+    requires_proof: true
+```
+
+| The pin | Verdict |
+|---|---|
+| is the target, or a commit of the branch where the file is the same git object | `converged`: no proposal |
+| is an ancestor of the target and holds another version of the file | `drifted`: one pull request |
+| is not on the branch, or not an ancestor of the target and holds another version | `blocked`: never backward, never off the branch |
+| any, and the producer's branch has no such file (deleted, renamed or never there) | `blocked`: `<producer> <branch> has no <file>` |
+
+- **Core names the source.** The `workflow_refs` entry carries
+  `version_source: callee-last-change`, and the binding must declare exactly
+  that. An entry without the key admits `producer-head` only.
+- **Always a pull request.** Whatever `delivery` says (`converge._pull_only`):
+  every target is a changed callee, and a direct `[skip ci]` commit would be
+  tried by nothing. `producer-head` bindings are delivered as before, including
+  those that declare a proof.
+- **Only the called file counts.** A callee that calls other files of its own
+  repository (`uses: ./...`) can change behaviour without changing itself;
+  such a change is not a target. `governance-pr.yml` calls none.
+
+**The self-proof, and its limit.** The proposal edits `governance.yml`, and
+GitHub runs a `pull_request` workflow from the proposal's merge ref, so that
+run calls `governance-pr.yml` at the proposed SHA. The merge gate accepts only
+that workflow's newest run on the live head, completed with `success`; no run, a
+running, failed, cancelled or `skipped` one, or one GitHub could not start holds
+the merge. A green run shows that the callee loads at that SHA and that the
+caller's permissions, inputs and secrets satisfy it, and that job `pr` starts
+and finishes on this pull request. It does not show that:
+
+- the callee's checks are right: they are advisory by default, and the engine's
+  own pull request exercises one path through them;
+- job `issue` works: it runs on `issues` events only and is skipped here.
+
+**Deliberately not covered** (2026-12-29):
+
+- Every other consumer's Governance caller. Each needs its own entry here and
+  its own binding.
+- The `issue` job. Its `governance-issue.yml` pin stays where it is, so the two
+  pins of the pilot's file differ once the first proposal merges.
+- A caller pinned to a tag: only a full 40-hex SHA moves, a tag blocks.
+- The producer's own re-pin. `.github`'s hand-dispatched "Manual Update"
+  (`continuous-sync.yml`) writes the SHA in its `policies/governance-caller.yml`
+  into consumers. That SHA is older than the callee's last change whenever it
+  was not raised with it, so an Apply that includes the pilot repository while
+  this binding is active moves the pin backward; the next engine run proposes
+  the newer one again.
 
 Still open for Core's maintainers: which non-Core producers are admissible in
 general (per edge in Core policy, or a producer-side declaration), and whether
