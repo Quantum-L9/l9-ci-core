@@ -1444,8 +1444,9 @@ def _import_candidates(node: ast.AST, package: str) -> list[list[str]]:
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed(source: bytes, package: str) -> tuple[set[str], list[list[str]]]:
-    """The string literals and the import candidates of one Python source.
+def _parsed(source: bytes, package: str) -> tuple[set[str], list[list[str]], set[str]]:
+    """The string literals, the import candidates and the names opened from the source's
+    own tree (:func:`_rooted_names`) of one Python source.
 
     Keyed by content: the strict and the relaxed selection of one run read the same
     files, and parsing them is most of the run. Callers never change the result.
@@ -1453,9 +1454,20 @@ def _parsed(source: bytes, package: str) -> tuple[set[str], list[list[str]]]:
 
     literals: set[str] = set()
     groups: list[list[str]] = []
+    assigned: list[tuple[set[str], set[str]]] = []
+    joined: list[tuple[set[str], str]] = []
     pending: list[Any] = [ast.parse(source)]
     while pending:
         node = pending.pop()
+        if isinstance(node, ast.Assign):
+            targets = {one.id for one in node.targets if isinstance(one, ast.Name)}
+            assigned.append((targets, _names_in(node.value)))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            right = node.right
+            if isinstance(right, ast.Constant) and isinstance(right.value, str):
+                # ``ROOT / "a" / "b"`` opens "a" from the tree, and "b" from "a".
+                if not isinstance(node.left, ast.BinOp):
+                    joined.append((_names_in(node.left), right.value))
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str):
                 literals.add(node.value)
@@ -1469,7 +1481,29 @@ def _parsed(source: bytes, package: str) -> tuple[set[str], list[list[str]]]:
                 pending.extend(item for item in value if isinstance(item, ast.AST))
             elif isinstance(value, ast.AST):
                 pending.append(value)
-    return literals, groups
+    return literals, groups, _rooted_names(assigned, joined)
+
+
+def _names_in(node: ast.AST) -> set[str]:
+    return {one.id for one in ast.walk(node) if isinstance(one, ast.Name)}
+
+
+def _rooted_names(
+    assigned: Sequence[tuple[set[str], set[str]]],
+    joined: Sequence[tuple[set[str], str]],
+) -> set[str]:
+    """The literals joined straight onto a path made from ``__file__``.
+
+    ``ROOT / "pyproject.toml"`` reads the repository's file when ``ROOT`` comes from
+    ``__file__``; ``tmp_path / "pyproject.toml"`` writes a file of the test's own.
+    """
+
+    known = {"__file__"}
+    while True:
+        more = {name for names, uses in assigned if uses & known for name in names}
+        if more <= known:
+            return {literal for uses, literal in joined if uses & known}
+        known |= more
 
 
 def names_file(literal: str, path: str) -> bool:
@@ -1492,6 +1526,7 @@ class Graph:
         self.index = ModuleIndex(python_files, (workspace / "src").is_dir())
         self.imports: dict[str, set[str]] = {}
         self.literals: dict[str, set[str]] = {}
+        self.rooted: dict[str, set[str]] = {}
         self.unparsed: set[str] = set()
         self._pending: dict[str, list[list[str]]] = {}
         self._importers: dict[str, set[str]] | None = None
@@ -1510,11 +1545,12 @@ class Graph:
     def _read(self, path: str) -> None:
         try:
             source = (self.workspace / path).read_bytes()
-            literals, groups = _parsed(source, self.index.package.get(path, ""))
+            literals, groups, rooted = _parsed(source, self.index.package.get(path, ""))
         except (OSError, SyntaxError, ValueError):
             self.unparsed.add(path)
             return
         self.literals[path] = literals
+        self.rooted[path] = rooted
         self.imports[path] = set()
         self._pending[path] = groups
 
@@ -2059,8 +2095,9 @@ def _links(
     """The tests one step from each changed file, and those that only share its name.
 
     One step: the test is the file, imports it, names it with its directory, or sits
-    beside it when it is a ``conftest.py``. A bare name is weaker: many files are called
-    ``README.md``.
+    beside it when it is a ``conftest.py``. A file at the repository's root is named when
+    it is opened from there. A bare name is weaker: many files are called ``README.md``,
+    and many tests write a ``pyproject.toml`` of their own.
     """
 
     test_set = set(tests)
@@ -2077,8 +2114,11 @@ def _links(
             literals = graph.literals.get(test, set())
             named = [literal for literal in literals if names_file(literal, path)]
             # ``ROOT / "cto-mode" / "MODE.yaml"`` names the directory in its own literal.
+            # A file at the repository's root has no directory to name.
             if named and (
                 folder.name in literals or any(folder.name in text for text in named)
+                if folder.name
+                else path in graph.rooted.get(test, ())
             ):
                 links[path].add(test)
             elif named:
