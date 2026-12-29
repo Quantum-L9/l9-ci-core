@@ -91,4 +91,8 @@ keywords = ["neo4j_password", "neo4j-password", "neo4jpassword"]
 description = "The L9 redaction marker (***REDACTED-BY-L9-<TAG>***) is not a password (l9-ci-core#441)"
 regexTarget = "secret"
 regexes = ['''^\*\*\*REDACTED-BY-L9-[A-Z0-9-]+\*\*\*$''']
+[[rules.allowlists]]
+description = "A value that is only a shell variable reference ($NAME or ${NAME}) is not a literal (l9-graphiti-memory alert 180)"
+regexTarget = "secret"
+regexes = ['''^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$''']
 # --- Core rules (end) ---

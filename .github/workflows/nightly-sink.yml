@@ -23,7 +23,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: db8860f18c720e5294d5e42f9a9debbe92c39c1432e76a1d62b8094203f75f6a
+# and issues: write. Analyze steps digest: fab353fbcfddc2c54cf6388d6bb4c7142319973e4b355a9537781845464ffc2b
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1248,6 +1248,10 @@ jobs:
           description = "The L9 redaction marker (***REDACTED-BY-L9-<TAG>***) is not a password (l9-ci-core#441)"
           regexTarget = "secret"
           regexes = ['''^\*\*\*REDACTED-BY-L9-[A-Z0-9-]+\*\*\*$''']
+          [[rules.allowlists]]
+          description = "A value that is only a shell variable reference ($NAME or ${NAME}) is not a literal (l9-graphiti-memory alert 180)"
+          regexTarget = "secret"
+          regexes = ['''^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$''']
           TOML
           python3 -I - ".gitleaks.toml" "${defaults}" "${core_rules}" "${config}" <<'PY'
           import sys

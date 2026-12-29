@@ -474,3 +474,153 @@ class RedactionMarkerTests(unittest.TestCase):
                 for f in json.loads(report.read_text())
             }
             self.assertEqual({("settings.py", "l9-neo4j-password-assignment")}, found)
+
+
+#: The line gitleaks alert 180 of Quantum-L9/l9-graphiti-memory flagged
+#: (`.l9/deployment.yaml:493`): the value is another variable, not a literal.
+REFERENCE_NAME = "L9_MEMORY_GRAPH_" + "NEO4J_" + "PASSWORD"
+REFERENCE_SAMPLE = (
+    "NEO4J_" + "PASSWORD=$" + REFERENCE_NAME + "; unset " + REFERENCE_NAME + ";"
+)
+#: Values that begin like a reference and carry a literal: still findings.
+REFERENCE_LOOKALIKES = {
+    "concatenated": "NEO4J_" + "PASSWORD=$" + "VARliteral" + "!9",
+    "dollar-literal": "NEO4J_" + "PASSWORD='$" + "9Zq8w" + "Px2Lk'",
+    "dollar-symbols": "NEO4J_" + "PASSWORD=$" + "$!Zq8w" + "Px2Lk9",
+    "two-references": "NEO4J_" + "PASSWORD=$" + "FIRST" + "$" + "SECOND",
+}
+#: Secrets the allowlist must never match, whatever regex captured them.
+NOT_A_PURE_REFERENCE = (
+    "${" + "X:-" + "Zq8wPx2Lk9" + "}",
+    "${" + "X}" + "Zq8wPx2Lk9",
+    "$(" + "cat secret" + ")",
+    "$" + "9abcdefgh",
+    "$",
+    "${}",
+    "${" + "X",
+    "$" + "X}",
+    "Zq8wPx2Lk9$" + "X",
+    "$" + "X\n" + "Zq8wPx2Lk9",
+)
+
+
+class VariableReferenceTests(unittest.TestCase):
+    """A value that is only ``$NAME`` / ``${NAME}`` is not a literal (2026-12-29)."""
+
+    def rule(self) -> dict[str, Any]:
+        return {
+            rule["id"]: rule for rule in tomllib.loads(preset_core_rules())["rules"]
+        }[NEO4J_RULE]
+
+    def reference_patterns(self) -> list[str]:
+        [allow] = [
+            allow
+            for allow in self.rule()["allowlists"]
+            if "variable reference" in allow["description"]
+        ]
+        self.assertEqual("secret", allow["regexTarget"])
+        return allow["regexes"]
+
+    def secret(self, sample: str) -> str:
+        rule = self.rule()
+        match = go_regex(rule).search(sample)
+        self.assertIsNotNone(match, f"the rule's regex matches {sample!r}")
+        return match.group(rule["secretGroup"])
+
+    def allowlisted(self, secret: str) -> bool:
+        # Go's `$` (no multi-line flag) is the end of the text; Python's also
+        # accepts a final newline, so the comparison here is a full match.
+        return any(
+            re.fullmatch(pattern.removeprefix("^").removesuffix("$"), secret)
+            for allow in self.rule()["allowlists"]
+            for pattern in allow["regexes"]
+        )
+
+    def test_the_pattern_is_anchored_at_both_ends(self) -> None:
+        [pattern] = self.reference_patterns()
+        self.assertTrue(pattern.startswith("^") and pattern.endswith("$"))
+
+    def test_the_evidence_line_is_allowlisted(self) -> None:
+        secret = self.secret(REFERENCE_SAMPLE)
+        # The value class has no `;`, so the capture is the reference alone.
+        self.assertEqual("$" + REFERENCE_NAME, secret)
+        self.assertTrue(self.allowlisted(secret))
+
+    def test_the_braced_form_is_allowlisted(self) -> None:
+        self.assertTrue(self.allowlisted("${" + REFERENCE_NAME + "}"))
+        self.assertTrue(self.allowlisted("${" + "_x1" + "}"))
+        # The rule's value class has no brace, so today a braced value is not
+        # captured at all; the allowlist covers it should the class widen.
+        braced = "NEO4J_" + "PASSWORD=${" + REFERENCE_NAME + "}"
+        self.assertIsNone(go_regex(self.rule()).search(braced))
+
+    def test_a_literal_password_is_still_flagged(self) -> None:
+        self.assertFalse(self.allowlisted(self.secret(UNREDACTED_SAMPLE)))
+
+    def test_a_reference_carrying_a_literal_is_still_flagged(self) -> None:
+        for name, sample in REFERENCE_LOOKALIKES.items():
+            with self.subTest(sample=name):
+                self.assertFalse(self.allowlisted(self.secret(sample)))
+
+    def test_nothing_but_a_pure_reference_matches(self) -> None:
+        for secret in NOT_A_PURE_REFERENCE:
+            with self.subTest(secret=secret):
+                self.assertFalse(self.allowlisted(secret))
+
+    def test_every_embedded_copy_carries_the_reference_allowlist(self) -> None:
+        [pattern] = self.reference_patterns()
+        for workflow in (
+            "org-ci.yml",
+            "security.yml",
+            "nightly-sink.yml",
+            "promotion-canary.yml",
+        ):
+            with self.subTest(workflow=workflow):
+                text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+                self.assertIn(f"regexes = ['''{pattern}''']", text)
+
+    def test_gitleaks_skips_a_reference_and_flags_the_rest(self) -> None:
+        """Real gitleaks, where installed (same skip condition as above)."""
+        executable = shutil.which("gitleaks")
+        if executable is None:
+            self.skipTest("no gitleaks executable on PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "deployment.yaml").write_text(
+                REFERENCE_SAMPLE + "\n", encoding="utf-8"
+            )
+            (root / "src" / "settings.py").write_text(
+                UNREDACTED_SAMPLE + "\n", encoding="utf-8"
+            )
+            for name, sample in REFERENCE_LOOKALIKES.items():
+                (root / "src" / f"{name}.sh").write_text(
+                    sample + "\n", encoding="utf-8"
+                )
+            report = root / "report.json"
+            subprocess.run(
+                [
+                    executable,
+                    "dir",
+                    "--config",
+                    str(PRESET),
+                    "--no-banner",
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    str(report),
+                    str(root / "src"),
+                ],
+                capture_output=True,
+                check=False,
+                env={**os.environ, "HOME": tmp},
+            )
+            found = {
+                Path(f["File"]).name
+                for f in json.loads(report.read_text())
+                if f["RuleID"] == NEO4J_RULE
+            }
+            self.assertEqual(
+                {"settings.py"} | {f"{name}.sh" for name in REFERENCE_LOOKALIKES},
+                found,
+            )

@@ -86,11 +86,36 @@ Each custom rule, against gitleaks 8.24.3's defaults:
 `l9-api-key-assignment` takes EIE's quoted form: CEG's unquoted form matches
 identifiers and environment lookups (`api_key = settings_value_from_env`).
 
-`l9-neo4j-password-assignment` carries the one rule-level allowlist: a secret
+`l9-neo4j-password-assignment` carries the first rule-level allowlist: a secret
 that is exactly the L9 redaction marker, `***REDACTED-BY-L9-<TAG>***`, is not
 a password (l9-ci-core#441). Its value class accepts `*` and `-`, so redacted
 evidence files used to fail the scan. Any other value in that slot, a real
 password included, is still flagged.
+
+**2026-12-29: a pure shell variable reference is not a literal.** The rule
+carries a second allowlist on the secret:
+`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$`. A value that is
+entirely `$NAME` or `${NAME}` is skipped.
+
+- **Why.** Core's nightly sink leg for `Quantum-L9/l9-graphiti-memory` failed
+  its ratchet every night from 2026-12-26 on gitleaks alert 180:
+  `.l9/deployment.yaml:493`, the shell line
+  `NEO4J_PASSWORD=$L9_MEMORY_GRAPH_NEO4J_PASSWORD; unset L9_MEMORY_GRAPH_NEO4J_PASSWORD;`.
+  The value class accepts `$` and `_` and has no `;`, so the captured secret
+  was `$L9_MEMORY_GRAPH_NEO4J_PASSWORD`: the name of another variable.
+- **Not allowlisted, deliberately.** Anything that carries more than the one
+  name: a default (`${X:-literal}`), a concatenation (`$Xabc123!`, `$A$B`), a
+  command substitution (`$(…)`), a `$` followed by a digit or a symbol. A
+  reference followed only by letters, digits or `_` (`$VARliteral9`) is one
+  name to a shell too, so it is skipped.
+- **The braced form.** The value class has no `{`, so today `${NAME}` and
+  `${X:-literal}` are not captured by this rule at all. This allowlist does
+  not change that; the braced alternative is there so that widening the class
+  later does not start flagging `${NAME}`.
+
+The preset, `org-ci.yml`, `security.yml`, `nightly-sink.yml` and the rendered
+`promotion-canary.yml` carry the same text
+(`tests/workflows/test_gitleaks_core_rules.py` `VariableReferenceTests`).
 
 ### What the Core rules find today (current trees, with each repository's own allowlists)
 

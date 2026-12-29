@@ -194,6 +194,62 @@ merged pull request's last `pull_request` run tested; #672 is an example
 A push run is never a source: sources are `pull_request` runs only. Promotion
 canary legs never reuse.
 
+## Push reuse shadow: self-ci.yml and self-analysis.yml (2026-12-29)
+
+**It records. It skips nothing.** No job, step or test is skipped, shortened or
+judged by it, and no check, ruleset, merge gate or tool reads its record.
+
+A push to Core `main` runs `self-ci.yml` and `self-analysis.yml` again on a
+commit whose tree is usually the tree of its merged pull request's head. This
+shadow measures how often that holds and whether reuse would have been right.
+
+`.github/workflows/push-reuse-shadow.yml` starts when a push run of either
+workflow on the default branch has completed, and runs
+`tools/push_reuse_shadow.py record` from the default branch with `contents:
+read` and `actions: read`. It is a workflow of its own, so it cannot fail,
+delay or cancel a job of the push it describes, and it is not a required
+check. Each run uploads one `l9-push-reuse-shadow.json`
+(`l9.push-reuse-shadow/v1`) as the artifact
+`l9-push-reuse-shadow-<run id>-<attempt>`, kept 14 days, and writes one line to
+the step summary. A push yields up to two records, one per completed workflow;
+the later one has both of the push's results.
+
+`would_reuse` is true only when all of this is read and holds:
+
+- GitHub's `commits/{sha}/pulls` names exactly one merged pull request whose
+  merge commit is the pushed revision, into the default branch, from a head in
+  this repository (the rule of § Push above);
+- GitHub's git database gives the pushed revision and the pull request's head
+  the same tree;
+- for each of the two workflows, the newest `pull_request` run on that head is
+  `completed` with `success`, created in the last seven days.
+
+Anything else is `would_reuse: false` with every reason in `reasons`: no pull
+request or several, a fork, another tree, a missing, failed, cancelled, skipped
+or unfinished run, a run list that does not fit one page, a GitHub read that
+fails, or any unexpected error. The command always exits 0.
+
+The record also holds `actual`, the push's own newest run of each workflow,
+and `agrees`: `true` when a push that would have been reused passed both,
+`false` (`MISMATCH` in the summary) when one failed, `null` when no reuse was
+proposed or a push run has no verdict yet. `actual` never changes
+`would_reuse`.
+
+**Not compared**, and named in every record (`not_compared`), because the runs
+API does not expose them:
+
+- the runner image of the source runs (both workflows run on `ubuntu-latest`);
+- the tree of the merge ref the pull-request runs checked out. Those runs test
+  `refs/pull/N/merge`, not the head. The two trees are equal only when the head
+  already contained the base as it was when the run started.
+
+**What a later decision would need.** At least a week of records covering every
+push to `main` in that week, with zero `agrees: false`, and an answer for each
+item of `not_compared`. Turning this into a skip is a separate, approved
+change; nothing here prepares one.
+
+Tests: `tests/tools/test_push_reuse_shadow.py`.
+
 ## A canary leg as a consumer's delta base: not possible today (2026-12-17)
 
 A promotion-canary leg could seed a consumer's R2 delta only from a
