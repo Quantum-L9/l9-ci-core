@@ -168,3 +168,10 @@ advances Core's action pin. Undo: revert this change. Readers: `run.py` `v2_run_
 `validate_ceiling`, `run_ceilinged_phase`. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ValidateCeilingTests`,
 `PhaseSelectionTests`, and the receipt tests).
+
+## Amendment 2026-12-29: three more repositories test on their pull requests
+
+l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy carry `test_phase: pull_request`
+too, since Core's check became required there that day. Record and evidence:
+`docs/pr-test-scope.md`, amendment 2026-12-29 (AGENTS.md §104). Every other repository and
+event keeps the rule.

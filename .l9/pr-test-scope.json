@@ -19,6 +19,16 @@
 		"Quantum-L9/l9-ci-core": {
 			"mode": "on"
 		},
+		"Quantum-L9/l9-ci-debt-intelligence": {
+			"mode": "on",
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
+		},
+		"Quantum-L9/l9-ci-debt-resolver": {
+			"mode": "on",
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
+		},
 		"Quantum-L9/l9-ci-sdk": {
 			"mode": "on",
 			"relaxed": "on",
@@ -30,6 +40,11 @@
 		},
 		"Quantum-L9/l9-constellation-topology": {
 			"mode": "off"
+		},
+		"Quantum-L9/l9-deploy": {
+			"mode": "on",
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
 		},
 		"Quantum-L9/l9-node-template": {
 			"mode": "off"

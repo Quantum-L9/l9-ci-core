@@ -702,3 +702,67 @@ sorted by path today.
 Tests: `tests/tools/test_scope_shadow.py` (`OrderRuleTests`, `OrderRecordTests`,
 `OrderReportTests`), `tests/tools/test_pr_test_scope.py` (`BoundTests`),
 `tests/actions/test_repository_verification_receipt_report.py`.
+
+## Amendment 2026-12-29: three more repositories test on their pull requests (AGENTS.md §104)
+
+l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy carry `mode: on`,
+`full_suite: nightly` and `test_phase: pull_request`. No new mechanism: this is the entry of
+2026-12-24, without `relaxed`.
+
+**Why now.** Organization ruleset 30479387 was widened on 2026-12-29. Operator, verbatim:
+"i added  repo's to ruleset 30479387". Read from `rules/branches/main` of each of the three at
+2:42 PM EST: it requires `org-ci.yml` from Core `main` and Core's check
+(`.l9/org-runtime-contract.yaml` `entrypoint.required_check.name`).
+Their own workflows run no test on a pull request into `main` (each test job's `if:` admits a
+dispatch or another base only), and Core left the phase to the nightly. So a pull request there
+ran setup, validate, lint and types, and no test. l9-ci-debt-resolver #141 to #143 and
+l9-ci-debt-intelligence #230 and #231 merged that day with tests run by hand dispatch only.
+
+**Evidence, per repository.** All three declare `l9.repo-execution/v2` with facade `make-v2`,
+so the phase is `test-fast`, and the expense judge passes it (`BOUNDED_FAST`) with this policy,
+also while the pinned action still reads the previous one. Their `test_roots` (`tests/**`) were already declared. A search of
+their tests found none that starts a nested pytest or `make`, which would inherit `PYTEST_ADDOPTS`. Whole suite:
+nightly 52499109446, each leg `pass` and complete.
+
+| Repository | Whole suite (nightly) | `test-fast`, unscoped | Selector on its last 12 merges |
+|---|---|---|---|
+| l9-ci-debt-resolver | 846 tests, 86 files, 242.7 s | 126 s (dispatch 52584822444) | 12 scoped, 1 to 20 files |
+| l9-ci-debt-intelligence | 707 tests, 83 files, 111.1 s | 3 s (dispatch 52578742796) | 7 scoped (1 to 20), 3 none, 2 unclear |
+| l9-deploy | 1836 tests, 85 files, 172.8 s | not measured without coverage; 83 s with it on 2026-12-23 | 11 scoped (2 to 20), 1 unclear |
+
+No whole suite fits 120 s with room, so the selection and the ceiling both matter. "Unclear" runs
+the repository's `test-fast` (rule A).
+
+**Not `relaxed`.** That selection is activated per repository on its own records
+(`docs/pr-test-scope-docs-data.md`), and these three have none. They stay in its shadow, which
+records what it would have run. In the replay it differed twice, both in l9-deploy: once it
+would run no test where the strict selection runs `test-fast`.
+
+**Known cost.** l9-ci-debt-resolver's `test-fast` takes about 126 s. An unclear change there is
+stopped at 120 s and reported `tests stopped at 120 s after N passed; the rest run in the
+nightly`: green, never a pass. The fix is a shorter `repo-test-fast` in that repository's
+`Repo.mk`. l9-deploy's `test-fast` names every test layer and may meet the ceiling the same way.
+
+**What a pull request there shows**, once the binding engine has advanced Core's action pin past
+this change (the runner reads the policy at its own revision):
+
+- The job summary has a line `pr-test-scope: run N of M test file(s) (...)`, or `skip the test
+  phase (scope: no affected tests; ...)`, or `run the bounded catalog; the whole suite is nightly
+  (...)`.
+- The log has `+ make test-fast` and `phase test-fast took ... s`, and no longer
+  `TEST-NIGHTLY: no test phase on pull_request`.
+- The receipt's scope record has `scope_mode: on` and `action` `scoped`, `none`, `full` or
+  `nightly`; a bounded selection adds `bounded` and `whole_suite: nightly`.
+- A failing selected test fails Core's required check.
+
+A merge group, a push and the nightly are unchanged. Change classes stay `off` for the three
+(`.l9/pr-classes.json`): the selector does not read them, and `on` needs receipts
+`tools/pr_class_promotion.py` accepts.
+
+**Duplicate.** l9-ci-debt-intelligence's `phase-1-contracts.yml` and `phase-5-compilation.yml`
+still run their suites on binding pull requests (`l9/binding/resolver-feedback/*`,
+`l9/binding/ci-sdk/*`). Core now runs the affected tests there too.
+
+Undo: remove the three entries. Tests:
+`tests/actions/test_repository_verification_test_phase_nightly.py` (`ShippedPolicyTests`),
+`tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
