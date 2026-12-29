@@ -3882,6 +3882,33 @@ Record and evidence: `docs/pr-test-scope.md`, amendment 2026-12-29. Tests:
 Record: `docs/CONVERGENCE.md` § Auto-merge and § Settle one proposal. Tests:
 `tests/bindings/test_outdated_proposals.py`, `tests/bindings/test_settle_final.py`.
 
+## 106. The expense judge names a script of another repository's checkout (2026-12-29)
+
+`tools/pr_expense_guard.py` refused every pull request of Cognitive.Engine.Graphs as
+`UNKNOWN_SCRIPT`: one of its pull-request workflows checks Constellation.Gate out and runs
+Gate's own harness script, which is not a file of the judged revision.
+
+- **`EXTERNAL_CHECKOUT`.** A workflow step's script that lies under an `actions/checkout` of
+  another repository, made earlier in the same job, is reported with that repository's name.
+  It is not read and does not fail. It is never a test selection, so it cannot turn
+  `ZERO_TESTS` into a pass. A reusable workflow of another repository already stood this way.
+- **This repository's own checkout.** A script under a checkout of this repository, at the
+  revision under judgement, is judged as that file.
+- **Proof, or `UNKNOWN_SCRIPT`.** The checkout is unconditional and its `repository:` and
+  `path:` are literal; the innermost checkout holding the path decides; the step's
+  `working-directory` is literal and its script does not change directory. A missing file of
+  this repository's own checkout, a `..` path and a script no checkout explains are refused as
+  before. Do not widen the proof to an expression: the judge cannot say whose file it is.
+- **Not covered.** Work the other repository's script does on this repository's files is not
+  measured. `pytest`, `make`, pre-commit hooks and the required make phase see no checkouts.
+- **Unchanged.** The judge reads every workflow with a pull-request trigger and does not
+  evaluate `paths:`, so the verdict does not depend on what the pull request changes.
+- **Reach.** `org-ci.yml` runs the judge from its own workflow revision
+  (`github.workflow_sha`), so a merge to `main` is live for consumers with no pin to advance.
+
+Record: `docs/repository-execution-runtime.md`. Tests:
+`tests/workflows/test_pr_expense_guard.py` (`ExternalCheckoutTests`).
+
 ## 107. A workflow-ref binding may omit the input and follow only the called file; one Governance caller pilot (2026-12-29) — amends the delivery table for one source
 
 - **Optional input.** `call.input` may be absent: the call passes no revision, and only the

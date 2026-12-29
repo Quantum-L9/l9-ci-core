@@ -117,6 +117,71 @@ The preset, `org-ci.yml`, `security.yml`, `nightly-sink.yml` and the rendered
 `promotion-canary.yml` carry the same text
 (`tests/workflows/test_gitleaks_core_rules.py` `VariableReferenceTests`).
 
+**2026-12-29: two gitleaks default rules are narrowed, for every repository.**
+The Core block now ends with two entries whose ids are gitleaks default ids,
+`github-pat` and `generic-api-key`. They are not rules. Each is an id and one
+`[[rules.allowlists]]`, and nothing else.
+
+- **How it composes.** With `[extend] useDefault = true`, gitleaks 8.24.3
+  merges an entry that reuses a default id into the default rule: a field the
+  entry sets replaces the default's, and its allowlists are appended
+  (`config/config.go` `extend`; README, "You can extend a particular rule from
+  the default config"). An entry with no `regex`, `entropy`, `keywords`,
+  `path` or `description` therefore leaves the default rule as it is and only
+  adds a way out of it. `BindingTests` fails if either entry gains another
+  field, or if a third non-`l9-` id appears.
+- **Evidence.** Both shapes were read on the flagged lines by the owners of
+  the repositories concerned, after
+  [`specs/SINK-FINDINGS-TRIAGE-2026-12-29.md`](specs/SINK-FINDINGS-TRIAGE-2026-12-29.md)
+  routed them. Those repositories are not public, so no path, line or value is
+  recorded here.
+- **`github-pat`: a placeholder token.** Skipped when the secret is exactly
+  `ghp_` followed by one alphabet (`a`–`z` or `A`–`Z`) and the ten digits
+  (`0`–`9` or `1`–`0`), in order, letters first or digits first: eight
+  literal strings, no character class. Still reported: any other 36
+  characters, including a token that starts with `abc` or with the whole
+  alphabet, the sequence with two characters swapped or one changed, the
+  sequence reversed, and the sequence with anything before or after it.
+- **`generic-api-key`: a SonarCloud issue key in a register.** Skipped when
+  the whole line is an optional list dash, the field name `issue_key`,
+  `issue-key`, `issuekey` or `issueKey` (optionally quoted, as in JSON), a
+  colon, and a value of exactly `AZ` plus 18 characters of `[A-Za-z0-9_-]`
+  (optionally quoted, optional trailing comma). Still reported: the same
+  value under `key`, `token`, `secret`, `api_key`, `client_key`,
+  `private key`, `KEY` or after `=`; a longer value; a value with another
+  prefix; anything else on the line; any 40-character value under
+  `issue_key`, `key` or `api_key`.
+- **A bare `key` field is deliberately not covered.** The field name in the
+  registers concerned is not established from anything readable here, and a
+  field named only `key` is where a real 20-character credential could sit.
+  An unproven widening does not ship. If a register does use `key`, its
+  findings stay reported, which is the safe side; its owner records the
+  reviewed ones by fingerprint in `.gitleaksignore`.
+- **Where the key shape comes from.** SonarQube's public source
+  (`sonar-core`, `UuidGeneratorImpl` and `UuidFactoryImpl`, read at tag
+  `9.9.0.65466`): 15 bytes, the first 6 a millisecond timestamp, encoded
+  URL-safe base64, which is 20 characters. `AZ` is the first two characters
+  for 2024-06-10 to 2026-08-14. SonarCloud's own generator is not public; the
+  keys its owners read have this shape. A key issued after 2026-08-14 by the
+  same generator starts with `Aa` and is **not** skipped: no such key has
+  been shown to be flagged, so the allowlist does not cover it.
+- **What is given up.** A value that is exactly 20 characters, starts with
+  `AZ`, and stands alone on a line under a field whose name says it is an
+  issue key is skipped by `generic-api-key`. A provider-specific rule still
+  judges it. Nothing is given up for
+  `github-pat`: the eight strings are not tokens.
+- **The line target.** The allowlist reads gitleaks' `line`, which begins at
+  the newline before the line, hence the leading `\n?`. On the last line of a
+  text with no final newline, 8.24.3 takes the whole text as the line; the
+  pattern has no multi-line flag, so it then matches nothing and the finding
+  is reported. A register whose last line is an issue key with no final
+  newline keeps that one finding.
+- **Tests.** `PlaceholderTokenTests` and `SonarIssueKeyTests`, on the patterns
+  everywhere and, where a gitleaks executable is installed, on real scans:
+  the defaults alone report every sample; the preset reports exactly the
+  near-misses. The scan step's summary line counts the two entries among its
+  "Core rule(s)".
+
 ### What the Core rules find today (current trees, with each repository's own allowlists)
 
 `Cognitive.Engine.Graphs` 3, `Cursor-Governance` 5, `Enrichment.Inference.Engine`
