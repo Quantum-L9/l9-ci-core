@@ -462,6 +462,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(forbidden, text)
         # No other job depends on it, so it never reaches the sink's verdict.
         for name, job in self.jobs.items():
+            if name == "public_targets":
+                # Waits for it to read its names back too, whatever it concluded
+                # (AGENTS.md §111).
+                self.assertTrue(job["if"].startswith("always() && "))
+                continue
             needs = job.get("needs") or []
             self.assertNotIn(
                 "shadow", needs if isinstance(needs, list) else [needs], name

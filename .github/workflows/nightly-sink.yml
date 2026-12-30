@@ -3,6 +3,10 @@
 # tools/nightly_sink.py render`. tests/tools/test_nightly_sink.py fails while
 # this file and central-semgrep.yml disagree.
 #
+# Core is public, so only targets proven public run here (AGENTS.md §111,
+# tools/target_visibility.py): the plan leaves every other one out, each leg
+# refuses it first, and the last job reads the run back.
+#
 # The nightly findings sink (X4), and since the operator decision of 2026-11-21
 # the only place Semgrep runs (docs/semgrep-runs-nightly.md). Each
 # night every repository declared in .l9/promotion-canary.json (nightly not
@@ -23,7 +27,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 2a0ed2fcc48cfac5b36ec07dd53bbeaeec389e23737cad127f18b6b498ac4916
+# and issues: write. Analyze steps digest: 5162836152254fa2833d06e55754ed3a8da0ea4e92f4f0395338431680965b81
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -103,6 +107,70 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - id: target_visibility
+        name: Refuse a target that is not proven public
+        env:
+          HOST: ${{ github.repository }}
+          TARGET: ${{ matrix.repository }}
+          DECLARED_PRIVATE: ${{ matrix.private }}
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          API = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+
+
+          def visibility(repository):
+              request = urllib.request.Request(
+                  API + "/repos/" + repository,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + os.environ["READ_TOKEN"],
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              body = None
+              for attempt in range(3):
+                  if attempt:
+                      time.sleep(2)
+                  try:
+                      with urllib.request.urlopen(request, timeout=20) as response:
+                          body = json.load(response)
+                      break
+                  except urllib.error.HTTPError as error:
+                      if error.code < 500:
+                          return "unknown"
+                  except (OSError, ValueError):
+                      continue
+              if not isinstance(body, dict) or str(body.get("full_name", "")).lower() != repository.lower():
+                  return "unknown"
+              if body.get("private") is True:
+                  return "private"
+              if body.get("private") is False and body.get("visibility", "public") == "public":
+                  return "public"
+              return "unknown"
+
+
+          if visibility(os.environ["HOST"]) == "private":
+              print("This repository is private: any target may run here.")
+              sys.exit(0)
+          if os.environ["DECLARED_PRIVATE"] == "false" and visibility(os.environ["TARGET"]) == "public":
+              print("The target is public.")
+              sys.exit(0)
+          print("::error title=Target visibility::this repository is public and the target is not proven public: nothing runs")
+          sys.exit(1)
+          PY
+
       - id: runtime
         name: Resolve central runtime class
         env:
@@ -203,12 +271,12 @@ jobs:
       - id: consumer
         name: Resolve optional consumer metadata
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@b50812f199021a73f1df503977f06a61b31f2e9c
 
       - id: gov
         name: Resolve central governance
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -244,7 +312,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -257,7 +325,7 @@ jobs:
         name: Detect repository language (SDK)
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN — detect-language (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           repo-class: ${{ steps.consumer.outputs['repo-class'] }}
@@ -286,7 +354,7 @@ jobs:
         name: Plan required instances (Core)
         if: steps.inventory.outcome == 'success'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           inventory: ${{ steps.inventory.outputs.path }}
           repository: ${{ matrix.repository }}
@@ -313,7 +381,7 @@ jobs:
         name: Install Semgrep (hash-locked central pin)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN — verified executable is handed to the SDK provider run.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
 
@@ -321,7 +389,7 @@ jobs:
         name: Run + normalize Semgrep (SDK)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: semgrep-run
@@ -347,7 +415,7 @@ jobs:
         name: Validate canonical bundle
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
@@ -527,9 +595,9 @@ jobs:
 
       - id: aggregate
         name: Aggregate required instances (Core)
-        if: always() && steps.plan.outcome == 'success'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.plan.outcome == 'success'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           plan: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
           results-directory: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/results
@@ -538,7 +606,7 @@ jobs:
       - name: Project agent-review payload
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-agent-payload
@@ -549,7 +617,7 @@ jobs:
       - name: Project SARIF (SDK-owned)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-sarif
@@ -561,7 +629,7 @@ jobs:
         name: Route artifacts
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -583,7 +651,7 @@ jobs:
       - name: Build artifact manifest
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -618,7 +686,7 @@ jobs:
       # and its handoff are unchanged. .l9/runtime is untracked workspace
       # state written by this job only.
       - name: Upload instance bundles
-        if: always() && steps.plan.outcome == 'success'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.plan.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-instance-bundles-${{ steps.runtime.outputs['matrix-id'] }}-${{ github.run_attempt }}
@@ -632,7 +700,7 @@ jobs:
         name: Create artifact handoff descriptor
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           artifact-id: ${{ steps.upload.outputs.artifact-id }}
           artifact-name: ${{ steps.names.outputs['artifact-name'] }}
@@ -666,7 +734,7 @@ jobs:
       # digest. No Assurance profile change (D28), no consumer-forcing change (D19).
       - id: obs_findings
         name: Project mandatory-findings observation (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         env:
           L9_CI: ${{ steps.sdk.outputs.executable }}
           SDK_OUTCOME: ${{ steps.sdk.outcome }}
@@ -709,7 +777,7 @@ jobs:
 
       - id: obs_validation
         name: Project SDK-validation observation (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         env:
           L9_CI: ${{ steps.sdk.outputs.executable }}
           SDK_OUTCOME: ${{ steps.sdk.outcome }}
@@ -752,7 +820,7 @@ jobs:
 
       - id: obs_metadata
         name: Project repository-metadata observation (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         env:
           L9_CI: ${{ steps.sdk.outputs.executable }}
           SDK_OUTCOME: ${{ steps.sdk.outcome }}
@@ -803,7 +871,7 @@ jobs:
           fi
 
       - name: Upload assurance observations (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-assurance-observations-shadow-${{ steps.runtime.outputs['matrix-id'] }}-${{ github.run_attempt }}
@@ -814,7 +882,7 @@ jobs:
           retention-days: ${{ steps.runtime.outputs['artifact-retention-days'] }}
 
       - name: Write central Semgrep summary
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           EVENT_CLASS: ${{ steps.runtime.outputs['event-class'] }}
           PROFILE: ${{ steps.runtime.outputs.profile }}
@@ -969,7 +1037,7 @@ jobs:
           steps.biome_scope.outputs.applies == 'true'
           && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@b50812f199021a73f1df503977f06a61b31f2e9c
 
       - name: Run Biome check (advisory in the nightly sink)
         id: biome_check
@@ -1071,7 +1139,7 @@ jobs:
           PY
 
       - name: Project Biome's SARIF for code scanning
-        if: ${{ !cancelled() && steps.biome_check.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.biome_check.outcome == 'success' }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -1105,7 +1173,7 @@ jobs:
 
       # --- org-ci.yml's gitleaks check, whole tree, reported (generated) ---
       - name: Secret scan (gitleaks)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: gitleaks
         env:
           # Incoming code only: the commits the event adds (base..head for a
@@ -1473,7 +1541,7 @@ jobs:
 
       # --- org-ci.yml's no-bytecode check, every file (generated) ---
       - name: Check for tracked Python bytecode (blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: no_bytecode
         env:
           EVENT_NAME: nightly
@@ -1585,7 +1653,7 @@ jobs:
           PY
       # --- org-ci.yml's sha-pins check, every file (generated) ---
       - name: Check action pins (blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: sha_pins
         env:
           EVENT_NAME: nightly
@@ -1725,7 +1793,7 @@ jobs:
           PY
       # --- org-ci.yml's CodeQL check, whole tree (generated) ---
       - name: Resolve CodeQL's languages, base and changed lines
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: codeql_scope
         env:
           EVENT_NAME: nightly
@@ -1815,7 +1883,7 @@ jobs:
           echo "base=${base}" >> "$GITHUB_OUTPUT"
           echo "CodeQL languages: ${languages:-none}; base: ${base:-none (nothing is new)}"
       - name: Install CodeQL (checksum-pinned bundle)
-        if: ${{ !cancelled() && steps.codeql_scope.outputs.languages != '' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.codeql_scope.outputs.languages != '' }}
         id: codeql_install
         run: |
           set -euo pipefail
@@ -1835,7 +1903,7 @@ jobs:
           "${RUNNER_TEMP}/codeql/codeql" version --format=terse
           echo "executable=${RUNNER_TEMP}/codeql/codeql" >> "$GITHUB_OUTPUT"
       - name: Analyze with CodeQL (security-extended)
-        if: ${{ !cancelled() && steps.codeql_scope.outputs.languages != '' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.codeql_scope.outputs.languages != '' }}
         id: codeql_analyze
         env:
           CODEQL: ${{ steps.codeql_install.outputs.executable }}
@@ -1880,7 +1948,7 @@ jobs:
 
       # --- org-ci.yml's actionlint check, every workflow (generated) ---
       - name: Resolve actionlint's scope
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: actionlint_scope
         env:
           EVENT_NAME: nightly
@@ -1937,7 +2005,7 @@ jobs:
           echo "actionlint: $(wc -l < "${list}") workflow file(s): ${scope}"
       - name: Install actionlint (toolchain-locked)
         id: actionlint_install
-        if: ${{ !cancelled() && steps.actionlint_scope.outputs.applies == 'true' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.actionlint_scope.outputs.applies == 'true' }}
         run: |
           set -euo pipefail
           ACTIONLINT_VERSION="1.7.12"
@@ -1956,7 +2024,7 @@ jobs:
           echo "executable=${RUNNER_TEMP}/actionlint-bin/actionlint" >> "$GITHUB_OUTPUT"
       - name: Run actionlint (blocking)
         id: actionlint_check
-        if: ${{ !cancelled() && steps.actionlint_scope.outputs.applies == 'true' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.actionlint_scope.outputs.applies == 'true' }}
         env:
           ACTIONLINT: ${{ steps.actionlint_install.outputs.executable }}
           FILES: ${{ steps.actionlint_scope.outputs.files }}
@@ -2052,7 +2120,7 @@ jobs:
           PY
 
       - name: Project CodeQL's SARIF for code scanning
-        if: ${{ !cancelled() && steps.codeql_analyze.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.codeql_analyze.outcome == 'success' }}
         env:
           LANGUAGES: ${{ steps.codeql_scope.outputs.languages }}
           RESULTS: ${{ steps.codeql_analyze.outputs.directory }}
@@ -2074,7 +2142,7 @@ jobs:
       # it audits the whole lock at --audit-level=high.
       - name: Node dependency audit (npm audit)
         id: npm_audit
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         env:
           L9_NPM_AUDIT: "false"
         run: |
@@ -2351,7 +2419,7 @@ jobs:
       # judges that report: a known vulnerability fails the check, named.
 
       - name: Summarize the dependency audit
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         env:
           REPOSITORY: ${{ matrix.repository }}
           PYTHON_PROJECT: ${{ steps.detect.outputs.python }}
@@ -2374,7 +2442,7 @@ jobs:
       # a scan that did not complete and fails the step.
       - id: bandit
         name: Python static security scan (bandit, nightly, advisory)
-        if: ${{ !cancelled() && steps.detect.outputs.python == 'true' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.detect.outputs.python == 'true' }}
         run: |
           set -euo pipefail
           python -m pip install --only-binary :all: "bandit[sarif]==1.8.6"
@@ -2410,7 +2478,7 @@ jobs:
           PY
 
       - name: Keep bandit's full JSON report
-        if: ${{ !cancelled() && steps.bandit.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.bandit.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bandit-${{ matrix.slug }}
@@ -2427,7 +2495,7 @@ jobs:
         # bandit run that failed (not one with findings: here each reports
         # findings instead of failing) would drop its category and so close
         # its alerts: nothing publishes.
-        if: ${{ !cancelled() && steps.project_sarif.outcome == 'success' && steps.biome_check.outcome != 'failure' && steps.gitleaks.outcome != 'failure' && steps.no_bytecode.outcome != 'failure' && steps.sha_pins.outcome != 'failure' && steps.codeql_analyze.outcome != 'failure' && steps.actionlint_check.outcome != 'failure' && steps.bandit.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.project_sarif.outcome == 'success' && steps.biome_check.outcome != 'failure' && steps.gitleaks.outcome != 'failure' && steps.no_bytecode.outcome != 'failure' && steps.sha_pins.outcome != 'failure' && steps.codeql_analyze.outcome != 'failure' && steps.actionlint_check.outcome != 'failure' && steps.bandit.outcome != 'failure' }}
         env:
           REVISION: ${{ github.sha }}
           TOKEN: ${{ github.token }}
@@ -2451,7 +2519,7 @@ jobs:
       # it, and the key holds digests and counts, no finding.
       - id: scan_key
         name: Record the scan key (shadow)
-        if: ${{ !cancelled() && steps.sink_tool.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.sink_tool.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SCAN_REPOSITORY: ${{ matrix.repository }}
@@ -2463,7 +2531,7 @@ jobs:
             || echo "sink reuse shadow: the tool did not finish; a key it had written is still kept"
 
       - name: Keep the scan key (shadow)
-        if: ${{ !cancelled() && steps.scan_key.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.scan_key.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-sink-scan-key-${{ matrix.revision }}-${{ github.run_attempt }}-${{ matrix.slug }}
@@ -2475,7 +2543,7 @@ jobs:
       # permission or the repository, so a missing grant stops here.
       - id: sink_token
         name: Mint the sink token for this repository (GitHub App)
-        if: ${{ !cancelled() && steps.sink_tool.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.sink_tool.outcome == 'success' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
@@ -2488,7 +2556,7 @@ jobs:
 
       - id: upload_sarif
         name: Upload SARIF to code scanning
-        if: ${{ !cancelled() && steps.sink_token.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.sink_token.outcome == 'success' }}
         env:
           L9_NIGHTLY_SINK_TOKEN: ${{ steps.sink_token.outputs.token }}
           GITHUB_TOKEN: ""
@@ -2507,7 +2575,7 @@ jobs:
             --dropped-file "${RUNNER_TEMP}/nightly-dropped.json"
 
       - name: Update the nightly findings issue and apply the ratchet
-        if: ${{ !cancelled() && steps.upload_sarif.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && steps.upload_sarif.outcome == 'success' }}
         env:
           L9_NIGHTLY_SINK_TOKEN: ${{ steps.sink_token.outputs.token }}
           GITHUB_TOKEN: ""
@@ -2635,3 +2703,26 @@ jobs:
           path: ${{ runner.temp }}/l9-shadow/
           if-no-files-found: ignore
           retention-days: 30
+
+  # A public repository runs public targets only (AGENTS.md section 111). The
+  # plan and every leg refuse a private target; this job reads the run back
+  # and fails when a job or an artifact still names one. It prints counts only.
+  public_targets:
+    name: No private target in this run
+    needs: [plan, unresolved, sink, shadow]
+    if: always() && github.repository == 'Quantum-L9/l9-ci-core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Judge the run's job and artifact names
+        env:
+          L9_VISIBILITY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/target_visibility.py run --run-id "${GITHUB_RUN_ID}"

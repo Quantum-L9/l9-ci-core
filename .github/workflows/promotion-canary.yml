@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: efdedb527082c46562971719a503b393f6cb9d740d9573169fcdc48956e54b02
+# worse. Head steps digest: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -96,6 +96,70 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - &c0aea147a9969
+        id: target_visibility
+        name: Refuse a target that is not proven public
+        env:
+          HOST: ${{ github.repository }}
+          TARGET: ${{ matrix.repository }}
+          DECLARED_PRIVATE: ${{ matrix.private }}
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          API = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+
+
+          def visibility(repository):
+              request = urllib.request.Request(
+                  API + "/repos/" + repository,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + os.environ["READ_TOKEN"],
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              body = None
+              for attempt in range(3):
+                  if attempt:
+                      time.sleep(2)
+                  try:
+                      with urllib.request.urlopen(request, timeout=20) as response:
+                          body = json.load(response)
+                      break
+                  except urllib.error.HTTPError as error:
+                      if error.code < 500:
+                          return "unknown"
+                  except (OSError, ValueError):
+                      continue
+              if not isinstance(body, dict) or str(body.get("full_name", "")).lower() != repository.lower():
+                  return "unknown"
+              if body.get("private") is True:
+                  return "private"
+              if body.get("private") is False and body.get("visibility", "public") == "public":
+                  return "public"
+              return "unknown"
+
+
+          if visibility(os.environ["HOST"]) == "private":
+              print("This repository is private: any target may run here.")
+              sys.exit(0)
+          if os.environ["DECLARED_PRIVATE"] == "false" and visibility(os.environ["TARGET"]) == "public":
+              print("The target is public.")
+              sys.exit(0)
+          print("::error title=Target visibility::this repository is public and the target is not proven public: nothing runs")
+          sys.exit(1)
+          PY
       # --- inlined org-ci job scanners org-ci.yml: begin ---
       - &cc39e75f094d2
         name: Checkout (full history)
@@ -204,9 +268,9 @@ jobs:
       # (docs/security-checks.md); each is a step of this job, its verdict its
       # own (P0 C.3). npm audit and bandit are nightly only (nightly-sink.yml).
       # security.yml stays the v1 compatibility kernel for its own callers.
-      - &c86884991a094
+      - &c97857ff9ed24
         name: Secret scan (gitleaks)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: scanners__gitleaks
         env:
           # Incoming code only: the commits the event adds (base..head for a
@@ -572,9 +636,9 @@ jobs:
           fi
           exit "${status}"
       # --- scanner: pip-audit ---
-      - &c4d2c25f8464c
+      - &c04dacf6411f3
         name: Detect project languages
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: scanners__detect
         run: |
           set -euo pipefail
@@ -592,17 +656,17 @@ jobs:
           if [ "${python_project}" != "true" ]; then
             echo "- pip-audit (blocking): not applicable: no Python project (no pyproject.toml, requirements.txt or setup.py)" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - &cae126befa019
+      - &caa54a4c68307
         name: Set up Python
         id: scanners__s4
-        if: ${{ !cancelled() && (steps.scanners__detect.outputs.python == 'true') }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && (steps.scanners__detect.outputs.python == 'true') }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - &c8d9af4a244ca
+      - &c1d8954c2a124
         name: Python dependency audit (pip-audit)
         id: scanners__pip_audit
-        if: ${{ !cancelled() && (steps.scanners__detect.outputs.python == 'true') }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && (steps.scanners__detect.outputs.python == 'true') }}
         env:
           L9_CI_INSTALL_COMMAND: ""
           EVENT_NAME: push
@@ -823,10 +887,10 @@ jobs:
       # The audit step ends cleanly on "vulnerabilities found" because it
       # wrote a report (the nightly sink inlines it the same way); this step
       # judges that report: a known vulnerability fails the check, named.
-      - &cb8164d02ddee
+      - &cc72a129f6cad
         name: Judge the dependency audit
         id: scanners__pip_audit_verdict
-        if: ${{ !cancelled() && (steps.scanners__detect.outputs.python == 'true' && steps.scanners__pip_audit.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && (steps.scanners__detect.outputs.python == 'true' && steps.scanners__pip_audit.outcome == 'success') }}
         env:
           OUTCOME: ${{ steps.scanners__pip_audit.outputs.outcome }}
           REPORT: ${{ runner.temp }}/pip-audit.json
@@ -877,9 +941,9 @@ jobs:
       # base (a dispatch, the promotion canary) on every tracked file, reported,
       # never failing; the nightly sink on every file, to code scanning.
       # no-bytecode: no tracked *.pyc / *.pyo / *.pyd or __pycache__/ file.
-      - &c567500a1888d
+      - &ccd81f73acd8f
         name: Check for tracked Python bytecode (blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: scanners__no_bytecode
         env:
           EVENT_NAME: push
@@ -993,9 +1057,9 @@ jobs:
       # sha-pins: every `uses:` is a full 40-hex commit SHA (docker:// by @sha256:
       # digest), a frozen Core tag (l9-ci-core@v1, @v2, @v2.0.0), a local ./ action,
       # or a $/.github/actions/ self-reference, no @ref, outside action definitions (AGENTS.md §58).
-      - &c9a90dc783d83
+      - &c3a686c466058
         name: Check action pins (blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: scanners__sha_pins
         env:
           EVENT_NAME: push
@@ -1146,9 +1210,9 @@ jobs:
       # (toolchain-lock.json `actionlint`, locks/actionlint-<version>.json).
       # shellcheck and pyflakes are off: the runner image's copies are not
       # pinned, so findings would move with the image.
-      - &c4dda9c24daf9
+      - &c9b99a2fd8e6d
         name: Resolve actionlint's scope
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: scanners__actionlint_scope
         env:
           EVENT_NAME: push
@@ -1203,10 +1267,10 @@ jobs:
             echo "judge=${judge}"
           } >> "$GITHUB_OUTPUT"
           echo "actionlint: $(wc -l < "${list}") workflow file(s): ${scope}"
-      - &c6cd21138be64
+      - &c5b58386e573f
         name: Install actionlint (toolchain-locked)
         id: scanners__actionlint_install
-        if: ${{ !cancelled() && (steps.scanners__actionlint_scope.outputs.applies == 'true') }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && (steps.scanners__actionlint_scope.outputs.applies == 'true') }}
         run: |
           set -euo pipefail
           ACTIONLINT_VERSION="1.7.12"
@@ -1223,10 +1287,10 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/actionlint-bin"
           tar -xzf "${archive}" -C "${RUNNER_TEMP}/actionlint-bin" actionlint
           echo "executable=${RUNNER_TEMP}/actionlint-bin/actionlint" >> "$GITHUB_OUTPUT"
-      - &ce589a19cf872
+      - &c84e07053c1d9
         name: Run actionlint (blocking)
         id: scanners__actionlint_check
-        if: ${{ !cancelled() && (steps.scanners__actionlint_scope.outputs.applies == 'true') }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && (steps.scanners__actionlint_scope.outputs.applies == 'true') }}
         env:
           ACTIONLINT: ${{ steps.scanners__actionlint_install.outputs.executable }}
           FILES: ${{ steps.scanners__actionlint_scope.outputs.files }}
@@ -1338,9 +1402,9 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
-      - &c2492d8f49fc0
+      - &c21255756eb84
         name: Resolve Biome's scope
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' }}
         id: scanners__biome_scope
         env:
           REPOSITORY: ${{ matrix.repository }}
@@ -1407,20 +1471,20 @@ jobs:
           echo "scope=changed" >> "$GITHUB_OUTPUT"
           echo "changed=${count}" >> "$GITHUB_OUTPUT"
           echo "Biome scope: ${count} JS/TS/JSON file(s) the ${EVENT_NAME} changes since ${base}"
-      - &ccd89cb3e8c91
+      - &c37a28263b99b
         id: scanners__biome
         name: Install Biome (digest-locked central pin)
         if: >-
-          !cancelled() &&
+          !cancelled() && steps.target_visibility.outcome == 'success' &&
           steps.scanners__biome_scope.outputs.applies == 'true'
           && (steps.scanners__biome_scope.outputs.scope == 'full' || steps.scanners__biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@b50812f199021a73f1df503977f06a61b31f2e9c
 
-      - &c401d4758c08c
+      - &c90964bc8df5f
         name: Run Biome check (blocking)
         id: scanners__biome_check
-        if: ${{ !cancelled() && (steps.scanners__biome_scope.outputs.applies == 'true') }}
+        if: ${{ !cancelled() && steps.target_visibility.outcome == 'success' && (steps.scanners__biome_scope.outputs.applies == 'true') }}
         env:
           # Blocking here; the nightly sink renders this step advisory, so a
           # finding reaches code scanning instead of stopping the night.
@@ -1521,10 +1585,10 @@ jobs:
       # job's own result. applicable / not_applicable is the scanner's own
       # decision above; the outcome is its step's (success, failure, skipped,
       # cancelled). A scanner that did not run where it applied is incomplete.
-      - &c476a76e71d52
+      - &cfc7711e7680a
         name: Record the scanner verdicts (sidecar)
         id: scanners__scanner_verdicts
-        if: ${{ always() }}
+        if: ${{ always() && steps.target_visibility.outcome == 'success' }}
         env:
           GITLEAKS: ${{ steps.scanners__gitleaks.outcome }}
           PIP_AUDIT_PYTHON: ${{ steps.scanners__detect.outputs.python }}
@@ -1610,10 +1674,10 @@ jobs:
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("\n### Scanners (central Core)\n\n" + "\n".join(lines) + "\n")
           PY
-      - &ca179921ce8da
+      - &c0c82d5dc5b49
         name: Upload the scanner verdicts (sidecar)
         id: scanners__s16
-        if: ${{ always() }}
+        if: ${{ always() && steps.target_visibility.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # One per job, attempt and matrix entry, so the promotion canary's
@@ -1640,7 +1704,7 @@ jobs:
   # sends the SARIF to code scanning.
       # --- inlined org-ci job scanners org-ci.yml: end ---
       - name: Record the scanners job result
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           JOB_STATUS: ${{ job.status }}
         run: |
@@ -1648,7 +1712,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/canary-job"
           printf '%s\n' "${JOB_STATUS}" > "${RUNNER_TEMP}/canary-job/scanners.result"
       - name: Upload the scanners job result
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: canary-job-head-scanners-${{ matrix.slug }}
@@ -1668,6 +1732,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       # --- inlined org-ci job codeql org-ci.yml: begin ---
       - &c5656d5f83b22
         name: Checkout (full history)
@@ -2042,9 +2110,9 @@ jobs:
         env:
           CLASS: ${{ steps.codeql__pr_class.outputs.class }}
       # --- inlined org-ci job codeql org-ci.yml: end ---
-      - &c66fcaf9c4026
+      - &c0af0554e2084
         name: Record the codeql job result
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           JOB_STATUS: ${{ job.status }}
         run: |
@@ -2052,7 +2120,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/canary-job"
           printf '%s\n' "${JOB_STATUS}" > "${RUNNER_TEMP}/canary-job/codeql.result"
       - name: Upload the codeql job result
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: canary-job-head-codeql-${{ matrix.slug }}
@@ -2072,6 +2140,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       # --- the scanners job's result for this repository (not part of org-ci.yml) ---
       - name: Download the scanners job result
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -2287,11 +2359,11 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - &c03d66981fda2
+      - &c0e7fc845dfe4
         id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@b50812f199021a73f1df503977f06a61b31f2e9c
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -2472,17 +2544,17 @@ jobs:
           fi
           echo "Native push evaluation target: ${EVENT_REPOSITORY}@${EVENT_SHA}"
 
-      - &c9efa6b229e12
+      - &c53856752a33c
         id: consumer
         name: Resolve optional consumer metadata
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@b50812f199021a73f1df503977f06a61b31f2e9c
 
-      - &c99a486da13bb
+      - &cdcd0772cef3b
         id: gov
         name: Resolve central governance
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -2719,7 +2791,7 @@ jobs:
             ${{ steps.apt_archive_cache_dir.outputs.image }}
             ${{ steps.apt_archive_cache_dir.outputs.family }}
 
-      - &c4b4a30046d66
+      - &ccb145aa7a672
         id: repository_verify
         name: Run repository verification contract
         # CI-CLASS: a lean docs change does not run the consumer's make phases.
@@ -2727,7 +2799,7 @@ jobs:
         # run of this pull request already passed (step receipt_reuse).
         if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           workspace: .
           # AGENTS.md §27: held only by the registry snapshot and the composer
@@ -2751,10 +2823,10 @@ jobs:
       # the kept set: an unchanged set matches the restored entry and stores
       # nothing, and a repository whose setup installs no OS packages keeps
       # nothing and stores nothing.
-      - &c372a34720df4
+      - &ca19dc6541cda
         id: apt_archive_inventory
         name: Inventory apt package archives
-        if: always() && steps.apt_archive_cache_dir.outcome == 'success'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.apt_archive_cache_dir.outcome == 'success'
         shell: bash
         env:
           ARCHIVE_DIR: ${{ steps.apt_archive_cache_dir.outputs.path }}
@@ -2779,17 +2851,17 @@ jobs:
             echo "key=${IMAGE_PREFIX}${digest}"
           } >> "$GITHUB_OUTPUT"
 
-      - &cfa51aae60446
+      - &cf4c1415fc474
         name: Save apt package archives
-        if: always() && steps.apt_archive_inventory.outputs.count != '' && steps.apt_archive_inventory.outputs.count != '0' && steps.apt_archive_inventory.outputs.key != steps.apt_archive_cache.outputs.cache-matched-key
+        if: always() && steps.target_visibility.outcome == 'success' && steps.apt_archive_inventory.outputs.count != '' && steps.apt_archive_inventory.outputs.count != '0' && steps.apt_archive_inventory.outputs.key != steps.apt_archive_cache.outputs.cache-matched-key
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.apt_archive_cache_dir.outputs.path }}/*.deb
           key: ${{ steps.apt_archive_inventory.outputs.key }}
 
-      - &c13af7baab6b7
+      - &cc350a8190f79
         name: Write central CI summary
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           EVENT_CLASS: ${{ steps.runtime.outputs['event-class'] }}
           PROFILE: ${{ steps.runtime.outputs.profile }}
@@ -2817,7 +2889,7 @@ jobs:
         # Contract and infrastructure failures are fatal on every profile,
         # including advisory nightly, release, and supply_chain (AGENTS.md §9).
         # Finding mode stays on the technical-gate step below.
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           REPOSITORY_VERIFY_STATUS: ${{ steps.repository_verify.outputs.status }}
           REPOSITORY_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
@@ -2906,9 +2978,9 @@ jobs:
       # declaration of a Core-owned tool that differs from toolchain-lock.json
       # is a warning at file:line and a line in the summary; it never fails
       # the job. align.py decides what drift is (the report's own status).
-      - &c5473c62c8ea6
+      - &c0ddbe454d3eb
         name: Report toolchain alignment drift (advisory)
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           REPORT: .l9/runtime/toolchain-alignment.json
         run: |
@@ -2957,10 +3029,10 @@ jobs:
       # and never runs a second one. Named like the receipt, one per job and
       # attempt. Telemetry, not a gate: no file means no pytest-cov repository,
       # a phase that did not run, or a pinned action that predates the export.
-      - &c4884d63e737f
+      - &c9ad845fcd586
         id: coverage_upload
         name: Upload the test phase coverage
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-core-coverage-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.runtime.outputs.matrix-id }}
@@ -2968,10 +3040,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - &c7d49e7955147
+      - &caf5513e88fe9
         id: durations_upload
         name: Upload the phase durations
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-core-phase-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.runtime.outputs.matrix-id }}
@@ -2991,10 +3063,10 @@ jobs:
       # step fails (::error) when Core at the workflow's revision cannot be
       # fetched, and when an authoritative selection omitted a test (v4, CCVC
       # L3: exits 1 after writing). The job fails when no artifact uploads.
-      - &cf3703b427dca
+      - &c1c86ac4ee327
         id: receipt
         name: Write the Analyze receipt
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           CORE_SHA: ${{ github.workflow_sha }}
           RECEIPT_REPOSITORY: ${{ matrix.repository }}
@@ -3046,10 +3118,10 @@ jobs:
           python3 -I "${core}/tools/receipt_reuse.py" key \
             || echo "::warning title=Receipt reuse key::no reuse key was written; this run is never reused"
 
-      - &c10f121186c79
+      - &c90e9e264a02e
         id: receipt_upload
         name: Upload the Analyze receipt
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # Deterministic, one per job and attempt: l9-core-analyze-receipt-
@@ -3064,9 +3136,9 @@ jobs:
       # A run without its receipt artifact cannot be bound to what it tested,
       # so it never ends green: the upload's own output names the artifact,
       # and an empty one (the write or the upload did not happen) fails here.
-      - &c00b2d26f1c66
+      - &c973f570b5af8
         name: Confirm the Analyze receipt artifact
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           RECEIPT_ARTIFACT_ID: ${{ steps.receipt_upload.outputs.artifact-id }}
           RECEIPT_ARTIFACT_DIGEST: ${{ steps.receipt_upload.outputs.artifact-digest }}
@@ -3079,10 +3151,10 @@ jobs:
           echo "Analyze receipt artifact ${RECEIPT_ARTIFACT_ID} sha256:${RECEIPT_ARTIFACT_DIGEST}"
       # --- canary record (not part of org-ci.yml) ---
       - name: Record the canary leg
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: head
-          DIGEST: efdedb527082c46562971719a503b393f6cb9d740d9573169fcdc48956e54b02
+          DIGEST: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -3167,7 +3239,7 @@ jobs:
           PY
 
       - name: Upload the canary leg record
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promotion-canary-head-${{ matrix.slug }}
@@ -3189,6 +3261,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       - id: runtime
         name: Resolve central runtime class
         env:
@@ -3287,9 +3363,9 @@ jobs:
           git checkout --detach FETCH_HEAD
           git remote set-url origin "https://github.com/${REPOSITORY}.git"
 
-      - *c9efa6b229e12
+      - *c53856752a33c
 
-      - *c99a486da13bb
+      - *cdcd0772cef3b
 
       - &c72aaec1264f5
         name: Validate consumer waiver pointers
@@ -3320,7 +3396,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -3329,12 +3405,12 @@ jobs:
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
 
-      - &c8b2a786cf909
+      - &cd00c71ccc569
         id: language
         name: Detect repository language (SDK)
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN — detect-language (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/detect-language@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           repo-class: ${{ steps.consumer.outputs['repo-class'] }}
@@ -3360,12 +3436,12 @@ jobs:
             --consumer-rules --output "${directory}/inventory.json"
           echo "path=${directory}/inventory.json" >> "$GITHUB_OUTPUT"
 
-      - &c65b12d27e4e0
+      - &cb656e93fd540
         id: plan
         name: Plan required instances (Core)
         if: steps.inventory.outcome == 'success'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/plan-required-instances@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           inventory: ${{ steps.inventory.outputs.path }}
           repository: ${{ matrix.repository }}
@@ -3389,21 +3465,21 @@ jobs:
         with:
           python-version: "3.12.14"
 
-      - &ce23643a08d1f
+      - &c20f040ba454c
         id: semgrep
         name: Install Semgrep (hash-locked central pin)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN — verified executable is handed to the SDK provider run.
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-semgrep@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           semgrep-version: ${{ steps.runtime.outputs['semgrep-version'] }}
 
-      - &c8a0146d9969a
+      - &caf95c341875b
         id: bundle_run
         name: Run + normalize Semgrep (SDK)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: semgrep-run
@@ -3425,12 +3501,12 @@ jobs:
           # identities and `semgrep run --strict` refuses the run outright.
           identity-map: ${{ steps.gov.outputs['identity-map-directory'] }}/${{ steps.language.outputs.language }}.yaml
 
-      - &c672dc9522631
+      - &cafa644d4b5b4
         id: bundle_validate
         name: Validate canonical bundle
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/validate-bundle@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           bundle: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/finding-bundle.json
@@ -3610,22 +3686,22 @@ jobs:
           sys.exit(1 if errors else 0)
           PY
 
-      - &c2a49dfae61a3
+      - &c9ae9fc251c4e
         id: aggregate
         name: Aggregate required instances (Core)
-        if: always() && steps.plan.outcome == 'success'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.plan.outcome == 'success'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/aggregate-required-instances@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           plan: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/plan.json
           results-directory: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/results
           output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/required-instances/aggregate.json
 
-      - &cf837eb96f630
+      - &ce028df726821
         name: Project agent-review payload
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-agent-payload
@@ -3633,11 +3709,11 @@ jobs:
           output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/agent-review-payload.json
           strict: ${{ steps.gov.outputs.strict }}
 
-      - &c5c1e32ec7e89
+      - &cf0c4d36ebc08
         name: Project SARIF (SDK-owned)
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/invoke-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           executable: ${{ steps.sdk.outputs.executable }}
           operation: bundle-project-sarif
@@ -3645,12 +3721,12 @@ jobs:
           output: .l9/runtime/${{ steps.runtime.outputs['matrix-id'] }}/results.sarif
           strict: ${{ steps.gov.outputs.strict }}
 
-      - &c93fb977da9e5
+      - &c065befad9496
         id: route
         name: Route artifacts
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/route-artifacts@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -3670,11 +3746,11 @@ jobs:
           cp ".l9/runtime/${L9_MATRIX_ID}/gate-result.json" "artifacts/l9/${L9_MATRIX_ID}/gate-result.json"
           cp .l9/runtime/capabilities.json "artifacts/l9/${L9_MATRIX_ID}/repository-capabilities.json"
 
-      - &c3a03395db97c
+      - &ca1b680b66a60
         name: Build artifact manifest
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/build-artifact-manifest@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           provider: semgrep
           matrix-id: ${{ steps.runtime.outputs['matrix-id'] }}
@@ -3709,9 +3785,9 @@ jobs:
       # rules evaluated. A separate artifact, so the central set, its manifest
       # and its handoff are unchanged. .l9/runtime is untracked workspace
       # state written by this job only.
-      - &ca8b44e436b83
+      - &cd0d6a6ea743f
         name: Upload instance bundles
-        if: always() && steps.plan.outcome == 'success'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.plan.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-instance-bundles-${{ steps.runtime.outputs['matrix-id'] }}-${{ github.run_attempt }}
@@ -3721,12 +3797,12 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ steps.runtime.outputs['artifact-retention-days'] }}
 
-      - &c64555f7478da
+      - &cf51a1c3300c9
         id: handoff
         name: Create artifact handoff descriptor
         if: steps.gov.outputs.enabled == 'true' && steps.language.outputs.language != 'none'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/create-artifact-handoff@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           artifact-id: ${{ steps.upload.outputs.artifact-id }}
           artifact-name: ${{ steps.names.outputs['artifact-name'] }}
@@ -3758,10 +3834,10 @@ jobs:
       # bundle, so only the two bundle observations wait on the bundle steps.
       # All three bind the same revision, run id, attempt and configuration
       # digest. No Assurance profile change (D28), no consumer-forcing change (D19).
-      - &cfb644dd0cb9d
+      - &cff1b12949e4b
         id: obs_findings
         name: Project mandatory-findings observation (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         env:
           L9_CI: ${{ steps.sdk.outputs.executable }}
           SDK_OUTCOME: ${{ steps.sdk.outcome }}
@@ -3802,10 +3878,10 @@ jobs:
             absent "projector failed (exit ${status})"
           fi
 
-      - &cfd4a7cc176f8
+      - &cf7b1aa64e996
         id: obs_validation
         name: Project SDK-validation observation (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         env:
           L9_CI: ${{ steps.sdk.outputs.executable }}
           SDK_OUTCOME: ${{ steps.sdk.outcome }}
@@ -3846,10 +3922,10 @@ jobs:
             absent "projector failed (exit ${status})"
           fi
 
-      - &c5fa1474e9e22
+      - &c5ddd264af589
         id: obs_metadata
         name: Project repository-metadata observation (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         env:
           L9_CI: ${{ steps.sdk.outputs.executable }}
           SDK_OUTCOME: ${{ steps.sdk.outcome }}
@@ -3899,9 +3975,9 @@ jobs:
             absent "projector failed (exit ${status})"
           fi
 
-      - &c665486d208b1
+      - &c49cb598eca2d
         name: Upload assurance observations (shadow)
-        if: always() && steps.gov.outputs.enabled == 'true'
+        if: always() && steps.target_visibility.outcome == 'success' && steps.gov.outputs.enabled == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l9-assurance-observations-shadow-${{ steps.runtime.outputs['matrix-id'] }}-${{ github.run_attempt }}
@@ -3911,9 +3987,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: ${{ steps.runtime.outputs['artifact-retention-days'] }}
 
-      - &c032947a43a41
+      - &cc090b1fbba43
         name: Write central Semgrep summary
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           EVENT_CLASS: ${{ steps.runtime.outputs['event-class'] }}
           PROFILE: ${{ steps.runtime.outputs.profile }}
@@ -4079,10 +4155,10 @@ jobs:
           fi
       # --- canary record (not part of org-ci.yml) ---
       - name: Record the canary leg
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: scan
-          DIGEST: efdedb527082c46562971719a503b393f6cb9d740d9573169fcdc48956e54b02
+          DIGEST: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4167,7 +4243,7 @@ jobs:
           PY
 
       - name: Upload the canary leg record
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promotion-canary-scan-${{ matrix.slug }}
@@ -4189,6 +4265,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       - id: runtime
         name: Resolve central runtime class
         env:
@@ -4271,9 +4351,9 @@ jobs:
 
       - *c19792ce5e764
 
-      - *c9efa6b229e12
+      - *c53856752a33c
 
-      - *c99a486da13bb
+      - *cdcd0772cef3b
 
       - *c72aaec1264f5
 
@@ -4302,7 +4382,7 @@ jobs:
           INPUT_GITHUB_READ_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: python3 "${{ runner.temp }}/canary-admitted-core/.github/actions/provision-sdk/provision.py"
 
-      - *c8b2a786cf909
+      - *cd00c71ccc569
 
       # L9-CI-CORE-003: every applicable provider/language instance is planned,
       # run and accounted for, so a second language is never silently dropped
@@ -4311,7 +4391,7 @@ jobs:
       # can touch the tree); requiredness is Core's (plan-required-instances).
       - *c4db8cde690dc
 
-      - *c65b12d27e4e0
+      - *cb656e93fd540
 
       # The provider toolchain is a locked contract, not a resolution. Core
       # selects the setup-python action by full SHA, the interpreter by exact
@@ -4323,27 +4403,27 @@ jobs:
       # above is untouched; only the provider install rides this interpreter.
       - *c07926cec922d
 
-      - *ce23643a08d1f
+      - *c20f040ba454c
 
-      - *c8a0146d9969a
+      - *caf95c341875b
 
-      - *c672dc9522631
+      - *cafa644d4b5b4
 
       - *c7eb8bbf6422e
 
       - *c1899307544b5
 
-      - *c2a49dfae61a3
+      - *c9ae9fc251c4e
 
-      - *cf837eb96f630
+      - *ce028df726821
 
-      - *c5c1e32ec7e89
+      - *cf0c4d36ebc08
 
-      - *c93fb977da9e5
+      - *c065befad9496
 
       - *c0d84052253e6
 
-      - *c3a03395db97c
+      - *ca1b680b66a60
 
       - *cea4748ed645a
 
@@ -4353,9 +4433,9 @@ jobs:
       # rules evaluated. A separate artifact, so the central set, its manifest
       # and its handoff are unchanged. .l9/runtime is untracked workspace
       # state written by this job only.
-      - *ca8b44e436b83
+      - *cd0d6a6ea743f
 
-      - *c64555f7478da
+      - *cf51a1c3300c9
 
       # Assurance evidence producers in SHADOW (CORE-OBS-SHADOW; operator
       # decision D28:B; l9-ci-core#144 in part). The SDK's own projectors
@@ -4376,23 +4456,23 @@ jobs:
       # bundle, so only the two bundle observations wait on the bundle steps.
       # All three bind the same revision, run id, attempt and configuration
       # digest. No Assurance profile change (D28), no consumer-forcing change (D19).
-      - *cfb644dd0cb9d
+      - *cff1b12949e4b
 
-      - *cfd4a7cc176f8
+      - *cf7b1aa64e996
 
-      - *c5fa1474e9e22
+      - *c5ddd264af589
 
-      - *c665486d208b1
+      - *c49cb598eca2d
 
-      - *c032947a43a41
+      - *cc090b1fbba43
 
       - *c545f2b3c1e9e
       # --- canary record (not part of org-ci.yml) ---
       - name: Record the canary leg
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: admitted
-          DIGEST: efdedb527082c46562971719a503b393f6cb9d740d9573169fcdc48956e54b02
+          DIGEST: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4477,7 +4557,7 @@ jobs:
           PY
 
       - name: Upload the canary leg record
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promotion-canary-admitted-${{ matrix.slug }}
@@ -4500,6 +4580,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       # --- inlined org-ci job scanners org-ci.yml: begin ---
       - *cc39e75f094d2
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
@@ -4514,15 +4598,15 @@ jobs:
       # (docs/security-checks.md); each is a step of this job, its verdict its
       # own (P0 C.3). npm audit and bandit are nightly only (nightly-sink.yml).
       # security.yml stays the v1 compatibility kernel for its own callers.
-      - *c86884991a094
+      - *c97857ff9ed24
       # --- scanner: pip-audit ---
-      - *c4d2c25f8464c
-      - *cae126befa019
-      - *c8d9af4a244ca
+      - *c04dacf6411f3
+      - *caa54a4c68307
+      - *c1d8954c2a124
       # The audit step ends cleanly on "vulnerabilities found" because it
       # wrote a report (the nightly sink inlines it the same way); this step
       # judges that report: a known vulnerability fails the check, named.
-      - *cb8164d02ddee
+      - *cc72a129f6cad
       # --- scanner: no-bytecode ---
       # no-bytecode and sha-pins are org-wide checks (operator, 2026-11-21;
       # docs/hygiene-checks.md), blocking, always reporting: a pull request, merge
@@ -4530,12 +4614,12 @@ jobs:
       # base (a dispatch, the promotion canary) on every tracked file, reported,
       # never failing; the nightly sink on every file, to code scanning.
       # no-bytecode: no tracked *.pyc / *.pyo / *.pyd or __pycache__/ file.
-      - *c567500a1888d
+      - *ccd81f73acd8f
       # --- scanner: sha-pins ---
       # sha-pins: every `uses:` is a full 40-hex commit SHA (docker:// by @sha256:
       # digest), a frozen Core tag (l9-ci-core@v1, @v2, @v2.0.0), a local ./ action,
       # or a $/.github/actions/ self-reference, no @ref, outside action definitions (AGENTS.md §58).
-      - *c9a90dc783d83
+      - *c3a686c466058
       # --- scanner: actionlint ---
       # actionlint is one org-wide check (operator, 2026-11-21;
       # docs/actionlint-check.md), blocking, always reporting. A pull request,
@@ -4549,9 +4633,9 @@ jobs:
       # (toolchain-lock.json `actionlint`, locks/actionlint-<version>.json).
       # shellcheck and pyflakes are off: the runner image's copies are not
       # pinned, so findings would move with the image.
-      - *c4dda9c24daf9
-      - *c6cd21138be64
-      - *ce589a19cf872
+      - *c9b99a2fd8e6d
+      - *c5b58386e573f
+      - *c84e07053c1d9
       # --- scanner: biome ---
       # Biome (operator, 2026-11-21; docs/biome-check.md) is a scanner of this
       # job (P0 C.3), for every repository the organization ruleset governs,
@@ -4570,17 +4654,17 @@ jobs:
       # which a shallow CI checkout cannot promise; a diff of the two fetched
       # commits names the same files exactly, and the paths go to `biome ci`,
       # which still applies the repository's own files.includes.
-      - *c2492d8f49fc0
-      - *ccd89cb3e8c91
+      - *c21255756eb84
+      - *c37a28263b99b
 
-      - *c401d4758c08c
+      - *c90964bc8df5f
       # --- scanner verdicts ---
       # The sidecar: every scanner's verdict as one JSON document, beside the
       # job's own result. applicable / not_applicable is the scanner's own
       # decision above; the outcome is its step's (success, failure, skipped,
       # cancelled). A scanner that did not run where it applied is incomplete.
-      - *c476a76e71d52
-      - *ca179921ce8da
+      - *cfc7711e7680a
+      - *c0c82d5dc5b49
 
   # CodeQL is one org-wide check (operator, 2026-11-21; docs/codeql-check.md),
   # replacing per-repository CodeQL workflows and default setup. Read-only,
@@ -4599,7 +4683,7 @@ jobs:
   # sends the SARIF to code scanning.
       # --- inlined org-ci job scanners org-ci.yml: end ---
       - name: Record the scanners job result
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           JOB_STATUS: ${{ job.status }}
         run: |
@@ -4607,7 +4691,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/canary-job"
           printf '%s\n' "${JOB_STATUS}" > "${RUNNER_TEMP}/canary-job/scanners.result"
       - name: Upload the scanners job result
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: canary-job-base-scanners-${{ matrix.slug }}
@@ -4627,6 +4711,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       # --- inlined org-ci job codeql org-ci.yml: begin ---
       - *c5656d5f83b22
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
@@ -4642,9 +4730,9 @@ jobs:
       - *c4572a26f38fb
       - *ca4d46f459150
       # --- inlined org-ci job codeql org-ci.yml: end ---
-      - *c66fcaf9c4026
+      - *c0af0554e2084
       - name: Upload the codeql job result
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: canary-job-base-codeql-${{ matrix.slug }}
@@ -4664,6 +4752,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       # --- the scanners job's result for this repository (not part of org-ci.yml) ---
       - name: Download the scanners job result
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -4777,7 +4869,7 @@ jobs:
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
       # job (housekeeping, operator decision 2026-11-20). The lock ships inside
       # this pinned Core revision.
-      - *c03d66981fda2
+      - *c0e7fc845dfe4
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -4795,9 +4887,9 @@ jobs:
 
       - *c095a676e6a9b
 
-      - *c9efa6b229e12
+      - *c53856752a33c
 
-      - *c99a486da13bb
+      - *cdcd0772cef3b
 
       - *ca450ca0cdf96
 
@@ -4850,7 +4942,7 @@ jobs:
 
       - *cf713d51ca01d
 
-      - *c4b4a30046d66
+      - *ccb145aa7a672
 
       # Keep only archives of package versions installed in this evaluation, so
       # superseded versions and packages a repository stopped installing drop
@@ -4858,17 +4950,17 @@ jobs:
       # the kept set: an unchanged set matches the restored entry and stores
       # nothing, and a repository whose setup installs no OS packages keeps
       # nothing and stores nothing.
-      - *c372a34720df4
+      - *ca19dc6541cda
 
-      - *cfa51aae60446
+      - *cf4c1415fc474
 
-      - *c13af7baab6b7
+      - *cc350a8190f79
 
       - name: Enforce repository verification
         # Contract and infrastructure failures are fatal on every profile,
         # including advisory nightly, release, and supply_chain (AGENTS.md §9).
         # Finding mode stays on the technical-gate step below.
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           REPOSITORY_VERIFY_STATUS: ${{ steps.repository_verify.outputs.status }}
           REPOSITORY_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
@@ -4950,7 +5042,7 @@ jobs:
       # declaration of a Core-owned tool that differs from toolchain-lock.json
       # is a warning at file:line and a line in the summary; it never fails
       # the job. align.py decides what drift is (the report's own status).
-      - *c5473c62c8ea6
+      - *c0ddbe454d3eb
 
       # CICV-M62 A-1: the per-phase durations run-repository-verification
       # measured, as their own artifact beside the receipt (never inside it;
@@ -4965,9 +5057,9 @@ jobs:
       # and never runs a second one. Named like the receipt, one per job and
       # attempt. Telemetry, not a gate: no file means no pytest-cov repository,
       # a phase that did not run, or a pinned action that predates the export.
-      - *c4884d63e737f
+      - *c9ad845fcd586
 
-      - *c7d49e7955147
+      - *caf5513e88fe9
 
       # CORE-RECEIPT (l9-ci-core#447, docs/analyze-receipt.md): one immutable,
       # machine-readable receipt per Analyze job, so a run is bound to the
@@ -4981,20 +5073,20 @@ jobs:
       # step fails (::error) when Core at the workflow's revision cannot be
       # fetched, and when an authoritative selection omitted a test (v4, CCVC
       # L3: exits 1 after writing). The job fails when no artifact uploads.
-      - *cf3703b427dca
+      - *c1c86ac4ee327
 
-      - *c10f121186c79
+      - *c90e9e264a02e
 
       # A run without its receipt artifact cannot be bound to what it tested,
       # so it never ends green: the upload's own output names the artifact,
       # and an empty one (the write or the upload did not happen) fails here.
-      - *c00b2d26f1c66
+      - *c973f570b5af8
       # --- canary record (not part of org-ci.yml) ---
       - name: Record the canary leg
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: base
-          DIGEST: b91b92004096a5d0c9749bc3cd3c9560687c5609e8ac3af572514435a8bd37de
+          DIGEST: 7cf46d0fac0305d8810bf435e8451a5739f45a6ec45736785c3c3889796bfb9f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5079,7 +5171,7 @@ jobs:
           PY
 
       - name: Upload the canary leg record
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promotion-canary-base-${{ matrix.slug }}
@@ -5101,6 +5193,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # A public repository runs public targets only (AGENTS.md section 111).
+      # tools/target_visibility.py LEG_STEP, byte for byte: first in the leg, so
+      # no checkout and no secret comes before it.
+      - *c0aea147a9969
       - id: runtime
         name: Resolve central runtime class
         env:
@@ -5183,9 +5279,9 @@ jobs:
 
       - *c19792ce5e764
 
-      - *c9efa6b229e12
+      - *c53856752a33c
 
-      - *c99a486da13bb
+      - *cdcd0772cef3b
 
       - *c72aaec1264f5
 
@@ -5195,7 +5291,7 @@ jobs:
         name: Provision immutable SDK
         if: steps.gov.outputs.enabled == 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@ddc51fc1f942343395262e3ef883890976cbb401
+        uses: Quantum-L9/l9-ci-core/.github/actions/provision-sdk@b50812f199021a73f1df503977f06a61b31f2e9c
         with:
           sdk-source: git
           sdk-repository: https://github.com/Quantum-L9/l9-ci-sdk.git
@@ -5204,7 +5300,7 @@ jobs:
           # action passes it to git only as a per-command header.
           github-read-token: ${{ secrets.L9_GITHUB_READ_TOKEN }}
 
-      - *c8b2a786cf909
+      - *cd00c71ccc569
 
       # L9-CI-CORE-003: every applicable provider/language instance is planned,
       # run and accounted for, so a second language is never silently dropped
@@ -5213,7 +5309,7 @@ jobs:
       # can touch the tree); requiredness is Core's (plan-required-instances).
       - *c4db8cde690dc
 
-      - *c65b12d27e4e0
+      - *cb656e93fd540
 
       # The provider toolchain is a locked contract, not a resolution. Core
       # selects the setup-python action by full SHA, the interpreter by exact
@@ -5225,27 +5321,27 @@ jobs:
       # above is untouched; only the provider install rides this interpreter.
       - *c07926cec922d
 
-      - *ce23643a08d1f
+      - *c20f040ba454c
 
-      - *c8a0146d9969a
+      - *caf95c341875b
 
-      - *c672dc9522631
+      - *cafa644d4b5b4
 
       - *c7eb8bbf6422e
 
       - *c1899307544b5
 
-      - *c2a49dfae61a3
+      - *c9ae9fc251c4e
 
-      - *cf837eb96f630
+      - *ce028df726821
 
-      - *c5c1e32ec7e89
+      - *cf0c4d36ebc08
 
-      - *c93fb977da9e5
+      - *c065befad9496
 
       - *c0d84052253e6
 
-      - *c3a03395db97c
+      - *ca1b680b66a60
 
       - *cea4748ed645a
 
@@ -5255,9 +5351,9 @@ jobs:
       # rules evaluated. A separate artifact, so the central set, its manifest
       # and its handoff are unchanged. .l9/runtime is untracked workspace
       # state written by this job only.
-      - *ca8b44e436b83
+      - *cd0d6a6ea743f
 
-      - *c64555f7478da
+      - *cf51a1c3300c9
 
       # Assurance evidence producers in SHADOW (CORE-OBS-SHADOW; operator
       # decision D28:B; l9-ci-core#144 in part). The SDK's own projectors
@@ -5278,23 +5374,23 @@ jobs:
       # bundle, so only the two bundle observations wait on the bundle steps.
       # All three bind the same revision, run id, attempt and configuration
       # digest. No Assurance profile change (D28), no consumer-forcing change (D19).
-      - *cfb644dd0cb9d
+      - *cff1b12949e4b
 
-      - *cfd4a7cc176f8
+      - *cf7b1aa64e996
 
-      - *c5fa1474e9e22
+      - *c5ddd264af589
 
-      - *c665486d208b1
+      - *c49cb598eca2d
 
-      - *c032947a43a41
+      - *cc090b1fbba43
 
       - *c545f2b3c1e9e
       # --- canary record (not part of org-ci.yml) ---
       - name: Record the canary leg
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: scanbase
-          DIGEST: b91b92004096a5d0c9749bc3cd3c9560687c5609e8ac3af572514435a8bd37de
+          DIGEST: 7cf46d0fac0305d8810bf435e8451a5739f45a6ec45736785c3c3889796bfb9f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -5379,7 +5475,7 @@ jobs:
           PY
 
       - name: Upload the canary leg record
-        if: always()
+        if: always() && steps.target_visibility.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promotion-canary-scanbase-${{ matrix.slug }}

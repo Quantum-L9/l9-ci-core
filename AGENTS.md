@@ -4020,7 +4020,50 @@ refuses the unknown key, and the binding is then `invalid` and moves nothing.
 Record: `docs/CONVERGENCE.md` § Several calls of one file, together. Tests:
 `tests/bindings/test_workflow_ref_grouped.py`, `tests/bindings/test_direct_delivery.py`.
 
-## 111. A repository that holds only a generated site is validated as one (2026-12-30) — amends §13 — owner decision
+## 111. Core's public workflows run public targets only (2026-12-30) — amends §27, §40, §71, §80, §91 and §103 — owner decision
+
+Owner's rule, verbatim: "Do not publish private State information or client identities into public
+repositories without explicit authorization." Core is public, so the job names, logs, step
+summaries, annotations and artifacts of its runs are public. Its nightly legs ran for private
+repositories too, so their test ids, paths, findings and source excerpts were readable by anyone.
+
+- **The rule.** On a public host only a target proven public runs: GitHub's live
+  `GET /repos/{owner}/{repo}` answers 200 for that name with `private: false`. Private, unreadable,
+  renamed or a missing field all count as private. The `private` flag of
+  `.l9/promotion-canary.json` is never proof; an entry declared `private: true` is left out whatever
+  GitHub says. A private host runs every target. A host that cannot be read counts as public.
+- **One owner.** `tools/target_visibility.py`. The reads carry the job's own `github.token`.
+- **Four places.** (1) `nightly_sink.py plan`, `promotion_canary.py plan` and
+  `pr_failure_harvest.py plan` pass their targets through `select` before they resolve or name one.
+  (2) The first step of every leg refuses the target again, before any checkout or secret, and no
+  later step runs after a refusal; the harvest's legs call a reusable workflow, so a job ahead of
+  them refuses the matrix. (3) The last job of both nightlies reads the run back and fails when a
+  job or artifact names a repository not proven public. (4) `nightly-remediation-items.yml` and
+  `core-nightly-feedback.yml` read a run only after the same check.
+- **Counts, never names.** What is left out is printed as a number.
+- **No silent gap.** A target declared public that GitHub does not confirm fails the nightly through
+  its `unresolved` job, and refuses the canary's plan, so the verdict fails.
+- **The declaration.** `.l9/promotion-canary.json` declares no private repository: the file is
+  public. Eight entries left it, and two flags that called public repositories private were
+  corrected. It plans 20 nightly legs (28 before) and 6 canary legs (unchanged).
+- **Known, temporary loss.** The private repositories will run in a private host, which is not wired
+  yet. Until it is, their nightly full suite, findings sink, nightly remediation items and
+  pull-request failure harvest **do not run**: no nightly test, scanner or dependency-audit result
+  exists for them, their open nightly issues are neither updated nor closed, and no new nightly
+  receipt can be reused. Their pull-request required check is unaffected, but it runs no test phase
+  unless scoped tests are on for the repository (§85, §95, §104): for the others Core runs their
+  tests nowhere until then.
+- **Do not** add a private repository to that file, or its name to a workflow, test, fixture or
+  document here. A new workflow that reads targets with `L9_GITHUB_READ_TOKEN` or `matrix.private`
+  must plan through `select` and put `LEG_STEP` first; `tests/tools/test_target_visibility.py`
+  fails otherwise.
+- **Not changed.** Runs and artifacts published before this section, and tracked files that already
+  name private repositories.
+
+Tests: `tests/tools/test_target_visibility.py`, `tests/tools/test_nightly_sink.py`,
+`tests/workflows/test_promotion_canary.py`, `tests/tools/test_pr_failure_harvest.py`.
+
+## 112. A repository that holds only a generated site is validated as one (2026-12-30) — amends §13 — owner decision
 
 Owner, 2026-12-30, verbatim: "For website CI, adopt proportionate validation using existing Core
 machinery. No artificial tests merely to satisfy a gate."

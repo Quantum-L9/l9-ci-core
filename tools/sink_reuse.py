@@ -101,6 +101,8 @@ SCANNERS: dict[str, frozenset[str]] = {
 #: neither table is an error (:func:`step_blocks`), so a new step is always placed.
 OTHER_STEPS = frozenset(
     {
+        # Before any scan: whether this repository may run the target at all.
+        "target_visibility",
         # Judge, package or publish a Semgrep scan that is already complete.
         "Validate consumer waiver pointers",
         "names",

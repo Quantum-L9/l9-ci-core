@@ -33,22 +33,24 @@ TOOL = ROOT / "tools" / "promotion_canary.py"
 sys.path.insert(0, str(ROOT / "tools"))
 
 import canary_reuse  # noqa: E402
+import target_visibility  # noqa: E402
+
+from tests.tools.test_target_visibility import github as live_visibility  # noqa: E402
+
+#: ``always()``, but never after a refused target (AGENTS.md §111).
+ALWAYS = f"always() && {target_visibility.LEG_PASSED}"
 
 # CIA-NIGHTLY-CODEQL-ADMIT-10 (operator ruling 2026-12-12): the ten repositories
 # admitted to the nightly CodeQL population, in declaration order, with the
-# language the ruling names for each and whether the repository is private.
-# Nine remain: Quantum-Website-Cursor left on 2026-12-24, when the operator
-# retired that repository.
-CODEQL_ADMITTED: dict[str, tuple[str, bool]] = {
-    "Quantum-L9/SEO-Bot": ("typescript", False),
-    "Quantum-L9/Website-Bot": ("typescript", False),
-    "Quantum-L9/l9-cognitive-runtime": ("python", True),
-    "Quantum-L9/l9-constellation-ingest": ("python", True),
-    "Quantum-L9/l9-graphiti-memory": ("python", False),
-    "Quantum-L9/l9-observability-core": ("python", False),
-    "Quantum-L9/l9-pr-repair": ("python", False),
-    "Quantum-L9/Gate_SDK": ("python", False),
-    "Quantum-L9/Constellation.Gate": ("python", True),
+# language the ruling names for each. Six remain: one was retired on 2026-12-24,
+# and the private ones left this public declaration on 2026-12-30 (AGENTS.md §111).
+CODEQL_ADMITTED: dict[str, str] = {
+    "Quantum-L9/SEO-Bot": "typescript",
+    "Quantum-L9/Website-Bot": "typescript",
+    "Quantum-L9/l9-graphiti-memory": "python",
+    "Quantum-L9/l9-observability-core": "python",
+    "Quantum-L9/l9-pr-repair": "python",
+    "Quantum-L9/Gate_SDK": "python",
 }
 
 
@@ -181,7 +183,9 @@ class RenderTests(unittest.TestCase):
         steps = pc.undeclared_defaults(steps)
         # Verbatim in the workflow a runner reads: the committed file is
         # compact (§62) and its repeated steps are aliases of the first.
-        self.assertIn(steps, pc.expand(self.canary))
+        # A step with a status function also waits for the leg's first step
+        # (AGENTS.md §111).
+        self.assertIn(target_visibility.gate(steps), pc.expand(self.canary))
         org = yaml.safe_load(self.org_ci)["jobs"]["analyze"]["steps"]
         head = leg_steps(self.canary, "head")
         # Inlined sibling jobs' results come first; analyze's own steps follow.
@@ -195,6 +199,8 @@ class RenderTests(unittest.TestCase):
                 or str(s.get("name", "")).startswith("Clear the workspace")
             )
             head = head[last + 1 :]
+        else:
+            head = head[1:]
         self.assertEqual(
             [s.get("uses") or s.get("name") for s in org],
             [s.get("uses") or s.get("name") for s in head[: len(org)]],
@@ -225,7 +231,10 @@ class RenderTests(unittest.TestCase):
 
     def test_no_target_reference_survives(self) -> None:
         for job in ("head", "base"):
-            text = yaml.safe_dump(leg_steps(self.canary, job))
+            refusal, *steps = leg_steps(self.canary, job)
+            # The first step alone reads the host, to compare it with the target.
+            self.assertEqual("target_visibility", refusal["id"])
+            text = yaml.safe_dump(steps)
             self.assertNotRegex(text, r"github\.(repository|sha|ref)\b")
             self.assertIn("matrix.repository", text)
             self.assertIn("matrix.revision", text)
@@ -553,7 +562,7 @@ class ReusableJobTests(unittest.TestCase):
                 self.assertEqual({"contents": "read"}, sibling["permissions"])
                 self.assertIs(False, sibling["strategy"]["fail-fast"])
                 upload = sibling["steps"][-1]
-                self.assertEqual("always()", upload["if"])
+                self.assertEqual(ALWAYS, upload["if"])
                 self.assertEqual(
                     f"canary-job-{side}-security-${{{{ matrix.slug }}}}",
                     upload["with"]["name"],
@@ -577,7 +586,8 @@ class ReusableJobTests(unittest.TestCase):
                 steps = leg["steps"]
                 ids = [s.get("id") for s in steps]
                 names = [s.get("name") for s in steps]
-                download = steps[0]
+                self.assertEqual("target_visibility", ids[0])
+                download = steps[1]
                 self.assertEqual(
                     f"canary-job-{side}-security-${{{{ matrix.slug }}}}",
                     download["with"]["pattern"],
@@ -729,14 +739,7 @@ class DeclarationTests(unittest.TestCase):
         # Nightly-only (CIA-NIGHTLY-CODEQL, 2026-12-11): CodeQL default setup
         # is off org-wide, so Core's nightly sink is their full-branch CodeQL
         # source; they are not legs of the canary on every Core PR.
-        nightly_only_private = [
-            "Quantum-L9/l9-deploy",
-            "Quantum-L9/l9-repo-template",
-            "Quantum-L9/l9-meta-injector",
-            "Quantum-L9/l9-constellation-topology",
-            "Quantum-L9/l9-state",
-        ]
-        nightly_only_public = [
+        nightly_only = [
             "Quantum-L9/l9-ci-debt-intelligence",
             "Quantum-L9/l9-ci-debt-lsp",
             "Quantum-L9/l9-assurance",
@@ -747,48 +750,33 @@ class DeclarationTests(unittest.TestCase):
             "Quantum-L9/l9-semantic-compiler-engine",
         ]
         self.assertEqual(
-            canary + nightly_only_private + nightly_only_public + list(CODEQL_ADMITTED),
+            canary + nightly_only + list(CODEQL_ADMITTED),
             [e["repository"] for e in entries],
         )
-        private = {e["repository"] for e in entries if e["private"]}
-        self.assertEqual(
-            {"Quantum-L9/Cursor-Governance", "Quantum-L9/l9-ci-sdk"}
-            | set(nightly_only_private)
-            | {name for name, (_, is_private) in CODEQL_ADMITTED.items() if is_private},
-            private,
-        )
+        # This file is public, so it declares no private repository.
+        self.assertEqual([], [e["repository"] for e in entries if e["private"]])
         self.assertEqual(canary, [e["repository"] for e in entries if e["canary"]])
         # .github exposed the dirty-tree break (#278) and is judged by the
         # canary; since 2026-12-11 it is also scanned nightly (CodeQL).
         self.assertEqual([], [e["repository"] for e in entries if not e["nightly"]])
         self.assertEqual(6, len(pc.canary_entries(entries)))
-        self.assertEqual(28, len([e for e in entries if e["nightly"]]))
+        # Twenty-eight until the eight private repositories left (AGENTS.md §111).
+        self.assertEqual(20, len([e for e in entries if e["nightly"]]))
 
     def test_the_operator_admitted_codeql_population(self) -> None:
         # CIA-NIGHTLY-CODEQL-ADMIT-10 (master M-ASN-CI-240), operator ruling
         # 2026-12-12: of the repositories left without full-branch CodeQL when
-        # default setup went off, exactly these ten join the nightly sink.
-        # Their CodeQL languages are detected from tracked files by
-        # org-ci.yml's codeql_scope step; the ruling names the language each
-        # must be analysed in. Quantum-Website-Cursor was retired on 2026-12-24
-        # and is no longer declared.
+        # default setup went off, ten joined the nightly sink. These are the ones
+        # still scanned from here. Their CodeQL languages are detected from
+        # tracked files by org-ci.yml's codeql_scope step; the ruling names the
+        # language each must be analysed in.
         entries = {e["repository"]: e for e in pc.load_declaration(ROOT)}
-        self.assertNotIn("Quantum-L9/Quantum-Website-Cursor", entries)
-        self.assertEqual(9, len(CODEQL_ADMITTED))
-        self.assertEqual(
-            {"typescript": 2, "python": 7},
-            {
-                language: sum(
-                    1 for lang, _ in CODEQL_ADMITTED.values() if lang == language
-                )
-                for language in ("typescript", "python")
-            },
-        )
-        for name, (_, is_private) in CODEQL_ADMITTED.items():
+        self.assertEqual(6, len(CODEQL_ADMITTED))
+        for name in CODEQL_ADMITTED:
             with self.subTest(repository=name):
                 entry = entries[name]
                 self.assertEqual("main", entry["branch"])
-                self.assertIs(is_private, entry["private"])
+                self.assertIs(False, entry["private"])
                 # Nightly-only: no leg in the canary run on every Core PR.
                 self.assertIs(False, entry["canary"])
                 self.assertIs(True, entry["nightly"])
@@ -798,33 +786,12 @@ class DeclarationTests(unittest.TestCase):
             )
         )
 
-    # Repositories observed private (REST ``.private == true``), with the date
-    # and evidence of the observation. A private repository declared
-    # ``private: false`` is resolved and checked out with the job's own
-    # ``github.token``, which reads no other private repository: git answers
-    # "Repository not found" and the nightly sink's plan fails
-    # (docs/campaigns/cic-convergence-12-10/NIGHTLY-SINK-PRIVATE.md, run
-    # 48748686132). The reverse (``private: true`` on a public repository)
-    # still resolves, so only this direction is pinned. When a declared
-    # repository becomes private, add it here and flip its declaration.
-    KNOWN_PRIVATE = {
-        # 2026-12-11: REST .private == true; the 12-10 08:53Z plan still
-        # resolved it with github.token, the 12-11 08:51Z plan could not.
-        "Quantum-L9/Cursor-Governance",
-        # AGENTS.md §27: l9-ci-sdk is private.
-        "Quantum-L9/l9-ci-sdk",
-    }
-
-    def test_a_known_private_repository_is_declared_private(self) -> None:
-        entries = {e["repository"]: e for e in pc.load_declaration(ROOT)}
-        for repository in sorted(self.KNOWN_PRIVATE):
-            with self.subTest(repository=repository):
-                self.assertIn(repository, entries)
-                self.assertTrue(
-                    entries[repository]["private"],
-                    f"{repository} is private but declared private: false, so "
-                    "it would be read with github.token",
-                )
+    # A private repository declared ``private: false`` was once resolved with the
+    # job's own ``github.token``, which cannot read it, and one bad flag stopped the
+    # whole nightly plan (2026-12-11, run 48748686132). The flag is no longer trusted:
+    # the plan asks GitHub (tools/target_visibility.py), so a wrong flag leaves that
+    # repository out and fails the run by count
+    # (tests/tools/test_target_visibility.py PlannerTests).
 
     def test_nightly_defaults_to_true(self) -> None:
         good = {"repository": "Quantum-L9/a", "branch": "main", "private": False}
@@ -978,6 +945,7 @@ class PlanTests(unittest.TestCase):
             redirect_stdout(out),
             mock.patch.dict("os.environ", {"GITHUB_OUTPUT": ""}),
             mock.patch.object(pc, "ls_remote", return_value="a" * 40),
+            live_visibility(),
             # The temporary history has no commit at org-ci.yml's security.yml
             # pin; the provider is an IO boundary, like ls_remote.
             mock.patch.object(pc, "git_provider", return_value=security_provider),
@@ -1199,12 +1167,83 @@ class PlanTests(unittest.TestCase):
 
         env = {"L9_CANARY_TOKEN": "public", "L9_CANARY_PRIVATE_TOKEN": "private"}
         with mock.patch.object(pc, "ls_remote", fake):
-            for entry in pc.load_declaration(ROOT):
-                pc.resolve(entry, env)
-        tokens = dict(seen)
-        self.assertEqual("private", tokens["Quantum-L9/l9-ci-sdk"])
-        self.assertEqual("private", tokens["Quantum-L9/Cursor-Governance"])
-        self.assertEqual("public", tokens["Quantum-L9/l9-ci-core"])
+            for name, private in (("open-repo", False), ("private-repo", True)):
+                pc.resolve(
+                    {
+                        "repository": f"Quantum-L9/{name}",
+                        "branch": "main",
+                        "private": private,
+                    },
+                    env,
+                )
+        self.assertEqual(
+            [
+                ("Quantum-L9/open-repo", "public"),
+                ("Quantum-L9/private-repo", "private"),
+            ],
+            seen,
+        )
+
+    def test_a_canary_target_not_proven_public_refuses_the_plan_unnamed(self) -> None:
+        # Leaving it out quietly would let the verdict pass without judging it.
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, self.changed, self.org_ci)
+            with (
+                redirect_stdout(out),
+                redirect_stderr(out),
+                mock.patch.dict("os.environ", {"GITHUB_OUTPUT": ""}),
+                mock.patch.object(pc, "ls_remote", return_value="a" * 40),
+                mock.patch.object(pc, "git_provider", return_value=security_provider),
+                live_visibility(answers={"Quantum-L9/l9-ci-sdk": (404, None)}),
+            ):
+                self.assertEqual(2, pc.main(["--root", tmp, "plan"]))
+        self.assertIn("1 target(s) declared public could not be proven", out.getvalue())
+        self.assertNotIn("l9-ci-sdk", out.getvalue().split("Canary paths changed")[1])
+
+    def test_a_canary_target_declared_private_runs_on_a_private_host_only(
+        self,
+    ) -> None:
+        declared = [
+            {"repository": "Quantum-L9/open-repo", "branch": "main", "private": False},
+            {"repository": "Quantum-L9/closed-one", "branch": "main", "private": True},
+        ]
+        for host_private, expected in (
+            (False, ["Quantum-L9/open-repo"]),
+            (True, ["Quantum-L9/open-repo", "Quantum-L9/closed-one"]),
+        ):
+            out = io.StringIO()
+            with (
+                self.subTest(host_private=host_private),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                self.repo(tmp, self.changed, self.org_ci)
+                (Path(tmp) / pc.DECLARATION).write_text(
+                    json.dumps({"schema": pc.SCHEMA, "repositories": declared})
+                )
+                with (
+                    redirect_stdout(out),
+                    mock.patch.dict("os.environ", {"GITHUB_OUTPUT": ""}),
+                    mock.patch.object(pc, "ls_remote", return_value="a" * 40),
+                    mock.patch.object(
+                        pc, "git_provider", return_value=security_provider
+                    ),
+                    live_visibility(host_private=host_private),
+                ):
+                    self.assertEqual(0, pc.main(["--root", tmp, "plan"]))
+                values = dict(
+                    line.split("=", 1)
+                    for line in out.getvalue().splitlines()
+                    if "=" in line
+                )
+                self.assertEqual(
+                    expected,
+                    [
+                        leg["repository"]
+                        for leg in json.loads(values["matrix"])["include"]
+                    ],
+                )
+                self.assertEqual(host_private, "closed-one" in out.getvalue())
 
     def test_an_unreadable_change_set_is_invalid_not_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1513,7 +1552,7 @@ class VerdictTests(unittest.TestCase):
                 for s in yaml.safe_load(canary)["jobs"][side]["steps"]
                 if s.get("name") == "Upload the canary leg record"
             )
-            self.assertEqual("always()", upload["if"])
+            self.assertEqual(ALWAYS, upload["if"])
             self.assertEqual("error", upload["with"]["if-no-files-found"])
         self.both("pass", "pass")
         (self.records / "head-x.json").unlink()
@@ -2250,7 +2289,8 @@ class StepJobTests(ScanLegTests):
     def test_a_step_job_reads_a_private_repository_with_the_leg_token(self) -> None:
         token = "${{ matrix.private && secrets.L9_GITHUB_READ_TOKEN || github.token }}"
         steps = self.jobs["head__scanners"]["steps"]
-        self.assertEqual(token, steps[0]["with"]["token"])
+        self.assertEqual("target_visibility", steps[0]["id"])
+        self.assertEqual(token, steps[1]["with"]["token"])
         [scope] = [s for s in steps if s.get("id") == "scanners__biome_scope"]
         self.assertEqual(token, scope["env"]["TOKEN"])
 

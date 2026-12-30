@@ -197,6 +197,7 @@ UNIT_TEST_MODULES := \
 	tests/tools/test_remediation_items.py \
 	tests/tools/test_render_test_modules.py \
 	tests/tools/test_scope_shadow.py \
+	tests/tools/test_target_visibility.py \
 	tests/workflows/test_analyze_semgrep_event_class.py \
 	tests/workflows/test_artifact_handoff_producers.py \
 	tests/workflows/test_binding_converge_core_first.py \

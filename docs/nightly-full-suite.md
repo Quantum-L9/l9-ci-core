@@ -13,6 +13,10 @@ change.
 
 **Decision owner:** `Quantum-L9/l9-ci-core`.
 
+> **2026-12-30 (AGENTS.md §111).** Core is public, so only repositories proven public
+> run here. The nightly full suite of the private ones does not run until a private
+> repository hosts it. "Every declared repository" below means every public one.
+
 ## Decision
 
 `.github/workflows/nightly-full-suite.yml` runs at 10:13 UTC and on dispatch
@@ -54,9 +58,13 @@ Core decides only that it runs every night.
   `pass`. Artifact: `l9-core-analyze-receipt-<run_id>-<run_attempt>-nightly-full-suite-<owner>-<name>`.
   The write, upload and confirmation steps are org-ci.yml's; a receipt that
   cannot be written or uploaded fails the leg.
-- **Read-only.** Every job holds `contents: read`; `suite` and `shadow` also hold
-  `actions: read`, to read other runs' artifacts. The organization read token
-  reaches private checkouts and the action's registry and composer steps,
+- **Public targets only.** The plan leaves out every repository not proven public,
+  each leg refuses one before its first checkout, and the last job
+  (`public_targets`) reads the run's job and artifact names back
+  (`tools/target_visibility.py`).
+- **Read-only.** Every job holds `contents: read`; `suite`, `shadow` and
+  `public_targets` also hold `actions: read`, to read runs, jobs and artifacts. The organization read token
+  reaches the checkout of a private target (on a private host only) and the action's registry and composer steps,
   which run before and apart from the consumer's make (AGENTS.md §27).
 
 ### Shadow join (CICV-A2, advisory)

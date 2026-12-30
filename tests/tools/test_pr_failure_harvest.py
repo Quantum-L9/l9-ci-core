@@ -27,6 +27,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import nightly_sink  # noqa: E402
 import pr_failure_harvest as harvest  # noqa: E402
+import target_visibility  # noqa: E402
+
+from tests.tools.test_target_visibility import reader  # noqa: E402
 
 NOW = datetime.datetime(2026, 12, 29, 13, 23, tzinfo=datetime.timezone.utc)
 PUBLIC = "Quantum-L9/public-one"
@@ -129,7 +132,11 @@ class Api:
 def planned(
     test: unittest.TestCase, runs: dict[str, Any], **options: Any
 ) -> tuple[dict[str, Any], dict[str, Any], Api]:
+    """Plan as a private host, which may read every target, unless told otherwise."""
     api = Api(runs)
+    read = reader(
+        options.pop("answers", None), host_private=options.pop("host_private", True)
+    )
     root = options.pop("root", None) or root_with(test)
     matrix, record = harvest.plan(
         root,
@@ -137,6 +144,7 @@ def planned(
         options.pop("hours", 24),
         NOW,
         api.transport_for,
+        target_visibility.Visibility("example/host", read),
     )
     return matrix, record, api
 
@@ -364,6 +372,29 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(
                     [PUBLIC], [row["repository"] for row in matrix["include"]]
                 )
+
+    def test_a_public_host_reads_plans_and_names_public_repositories_only(
+        self,
+    ) -> None:
+        for declared, answers in (
+            (True, {}),
+            (False, {PRIVATE: (404, None)}),
+        ):
+            with self.subTest(declared_private=declared):
+                matrix, record, api = planned(
+                    self,
+                    {PUBLIC: [api_run(1)], PRIVATE: [api_run(2)]},
+                    root=root_with(self, None, ((PUBLIC, False), (PRIVATE, declared))),
+                    host_private=False,
+                    answers=answers,
+                )
+                self.assertEqual({PUBLIC}, {name for name, _, _ in api.calls})
+                self.assertNotIn("private-one", json.dumps([matrix, record]))
+                self.assertEqual(1, record["targets_omitted"])
+                # The nightly record says it covers less than the declared set.
+                night = harvest.record(record, [], [])
+                self.assertEqual(1, night["targets_omitted"])
+                self.assertIs(False, night["complete"])
 
     def test_an_unexpected_listing_is_not_harvested(self) -> None:
         def transport(method: str, path: str, body: Any) -> tuple[int, Any]:
@@ -1053,7 +1084,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotRegex(self.text, r"(?m)^\s+[a-z-]+:\s+write\s*$")
 
     def test_every_job_that_can_carry_a_timeout_has_one(self) -> None:
-        self.assertEqual(["plan", "harvest", "record"], list(self.jobs))
+        self.assertEqual(
+            ["plan", "public_targets", "harvest", "record"], list(self.jobs)
+        )
         for name, job in self.jobs.items():
             with self.subTest(job=name):
                 if "uses" in job:

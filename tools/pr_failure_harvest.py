@@ -12,7 +12,8 @@ this tool once a day, outside every verdict:
 
 ``plan``
     For each repository of the nightly set (``tools/nightly_sink.py``
-    ``nightly_entries``, the one reading of ``.l9/promotion-canary.json``),
+    ``nightly_entries``, the one reading of ``.l9/promotion-canary.json``) that
+    is proven public (``tools/target_visibility.py``),
     lists the runs of event ``pull_request`` or ``merge_group`` created in the
     look-back window that completed with ``failure``. The runs API reports a
     run at its latest attempt, so a run is planned once, at that attempt.
@@ -65,6 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nightly_apply  # noqa: E402
 import nightly_sink  # noqa: E402
+import target_visibility  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = Path(".l9/pr-failure-harvest.json")
@@ -312,8 +314,13 @@ def plan(
     hours: int,
     now: datetime.datetime,
     transport_for: TransportFor,
+    visibility: target_visibility.Visibility,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The matrix and the plan record."""
+    """The matrix and the plan record.
+
+    On a public host only repositories proven public are read, planned or named
+    (AGENTS.md §111); ``targets_omitted`` counts the rest.
+    """
     if isinstance(hours, bool) or not 1 <= hours <= MAX_HOURS:
         raise HarvestError(f"hours must be 1 to {MAX_HOURS}")
     mode = load_mode(root)
@@ -324,16 +331,20 @@ def plan(
         "forwarded": False,
         "window": {"since": since, "until": _stamp(now), "hours": hours},
         "caps": {"per_repository": PER_REPOSITORY_CAP, "total": TOTAL_CAP},
+        "targets_omitted": 0,
         "repositories": [],
     }
     if mode == MODE_OFF:
         return {"include": []}, record
     try:
-        entries = nightly_sink.nightly_entries(root, only)
+        chosen = target_visibility.select(
+            nightly_sink.nightly_entries(root, only), visibility
+        )
     except nightly_sink.SinkError as error:
         raise HarvestError(str(error)) from error
+    record["targets_omitted"] = chosen.omitted
     kept: list[tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]] = []
-    for entry in entries:
+    for entry in chosen.kept:
         repository, private = str(entry["repository"]), bool(entry["private"])
         row: dict[str, Any] = {"repository": repository, "private": private}
         record["repositories"].append(row)
@@ -501,6 +512,9 @@ def record(
     """The nightly record."""
     if plan_record.get("schema") != PLAN_SCHEMA:
         raise HarvestError(f"the plan record must declare schema {PLAN_SCHEMA}")
+    omitted = plan_record.get("targets_omitted", 0)
+    if not _count(omitted):
+        raise HarvestError("the plan record's targets_omitted is not a count")
     by_target = {
         (str(b["repository"]).lower(), b["run_id"], b["attempt"]): b for b in built
     }
@@ -584,7 +598,11 @@ def record(
         "source_run": source_run,
         "window": plan_record["window"],
         # False: the totals cover the harvested repositories only.
-        "complete": totals["repositories_not_harvested"] == 0 and jobs is not None,
+        "complete": totals["repositories_not_harvested"] == 0
+        and omitted == 0
+        and jobs is not None,
+        # Repositories this public repository may not name (AGENTS.md §111).
+        "targets_omitted": omitted,
         "legs_read": jobs is not None,
         "reduced_records_refused": refused_files,
         "totals": {key: totals[key] for key in keys},
@@ -783,9 +801,20 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         raise HarvestError("repository must be owner/name")
     now = datetime.datetime.now(datetime.timezone.utc)
     matrix, plan_record = plan(
-        ROOT, only, _hours(args.hours), now, env_transports(os.environ)
+        ROOT,
+        only,
+        _hours(args.hours),
+        now,
+        env_transports(os.environ),
+        target_visibility.from_env(os.environ, PUBLIC_TOKEN_ENV),
     )
     _write_json(args.output, plan_record)
+    if plan_record.get("targets_omitted"):
+        print(
+            "::warning title=Pull-request failure harvest::"
+            f"{plan_record['targets_omitted']} declared target(s) left out: not "
+            "proven public"
+        )
     for row in plan_record["repositories"]:
         if row["state"] == "harvested":
             print(

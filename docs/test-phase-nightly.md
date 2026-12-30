@@ -22,7 +22,8 @@ verifies. No consumer edit is needed and none can opt out.
 
 Every other event keeps its phases. The nightly full suite
 (`.github/workflows/nightly-full-suite.yml`, a `schedule` event, every
-repository declared in `.l9/promotion-canary.json`) runs
+public repository declared in `.l9/promotion-canary.json`; the private ones have no nightly
+until a private repository hosts it, AGENTS.md §111) runs
 `setup validate check test`: the whole suite, with each repository's coverage
 floor. A failure there is routed by `core-nightly-feedback.yml`, and
 opens an issue in the failing repository (`remediation-items.md`).

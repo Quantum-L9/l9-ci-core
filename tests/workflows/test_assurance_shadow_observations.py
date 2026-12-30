@@ -33,6 +33,10 @@ import jsonschema
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import target_visibility  # noqa: E402
+
 WORKFLOWS = ROOT / ".github" / "workflows"
 SCAN = WORKFLOWS / "central-semgrep.yml"
 RENDERS = {
@@ -229,8 +233,14 @@ class ProjectorStepsTests(unittest.TestCase):
                     self.assertEqual(
                         scan[step_id]["run"], rendered[step_id]["run"], step_id
                     )
+                    # The same condition, behind the leg's own refusal of a
+                    # target that may not run here (AGENTS.md §111).
                     self.assertEqual(
-                        scan[step_id]["if"], rendered[step_id]["if"], step_id
+                        scan[step_id]["if"],
+                        rendered[step_id]["if"].replace(
+                            f" && {target_visibility.LEG_PASSED}", "", 1
+                        ),
+                        step_id,
                     )
 
     def test_each_step_calls_its_sdk_projector_and_asserts_no_status(self) -> None:
