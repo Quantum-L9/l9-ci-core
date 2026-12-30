@@ -53,8 +53,8 @@ public. A private repository keeps its nightly and is named on none of them
 - **Report.** The apply result has a `private_rows` entry with the repository id,
   verdict and reason. It carries no commit, key or contract.
 - **A named entry whose repository is not proven public** is still dispatched the
-  same way, unnamed, and its row says `by_name_not_proven_public`. A lasting read
-  failure looks the same.
+  same way, unnamed, and fails the apply run until its entry is moved to
+  `private_entrypoints`. A lasting read failure looks the same.
 - **Plan.** Rows for members proven public; the rest are `withheld_count`. The
   plan cannot tell which member a private entry is, so it gives only
   `private_entrypoint_count`.
@@ -196,33 +196,6 @@ retired before CURSOR_CANARY_PASS.**
   the organization's required-workflow ruleset covers them is an
   organization-admin question, not a repository one, and nothing here asserts
   an answer to it.
-
-### Quantum-L9/Constellation.Gate (admitted 2026-12-01, `dispatch`, `gate-deep/v1`)
-
-- Entry point `.github/workflows/deep-plan.yml`, owned and shipped by the Gate
-  CTO in one Gate pull request: dispatch only, the five string inputs in
-  contract order, the contract `run-name`, SHA and key admission before any
-  heavy step, `mode=plan` running nothing, `mode=apply` running Gate's deep
-  suite once. Concurrency is one group per slot and contract with
-  `cancel-in-progress: false`; permissions are `contents: read` plus only what
-  the suite needs, with no `checks: write` and no `security-events: write`.
-- Contract: `gate-deep/v1` (operator decision M2 = A, 2026-12-01).
-- Suite: Gate's choice, recorded by its pull request. SARIF analysis stays in
-  Gate's pull-request and main analysis, not in the nightly.
-- Replaces `.github/workflows/l9-nightly.yml`, the call to the dead
-  `nightly.yml@0d3d8d3` pin. Every run since 2026-09-06 ended in a startup
-  failure (87 runs), so Gate had no nightly at all. The same Gate pull request
-  deletes it and carries no `uses: Quantum-L9/l9-ci-core/...` reference.
-- Merge order: Gate's pull request first, then this admission.
-  [`tools/nightly_apply.py`](../tools/nightly_apply.py) `_read_permission`
-  reads a missing entry point (404) as `permission=denied`, which is
-  UNKNOWN_PERMISSION: it dispatches nothing and fails the apply run for every
-  consumer. `L7GateAdmissionTests` in
-  [`tests/workflows/test_org_nightly_dispatch.py`](../tests/workflows/test_org_nightly_dispatch.py)
-  pins that behaviour.
-- Projected: Gate is a member of Core's registry projection.
-- Proof stays NOT_RUN until observed: a scheduled apply that lists Gate as
-  DISPATCHED, followed by a Gate `deep apply` run concluding `success`.
 
 ### Quantum-L9/l9-pr-repair (admitted 2026-12-05, `dispatch`, `pr-repair-deep/v1`)
 

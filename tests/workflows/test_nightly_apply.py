@@ -958,7 +958,9 @@ class PrivateDispatchTests(unittest.TestCase):
         self.assertEqual("SKIPPED_ALREADY_TESTED", self.only(result)["verdict"])
         self.assertEqual([], fleet.dispatched)
 
-    def test_a_named_entry_that_is_not_public_is_dispatched_unnamed(self) -> None:
+    def test_a_named_entry_that_is_not_public_runs_unnamed_and_fails_the_run(
+        self,
+    ) -> None:
         for visible in (
             (404, None),
             (200, {"full_name": _Fleet.CLOSED_REPO, "private": True}),
@@ -969,7 +971,7 @@ class PrivateDispatchTests(unittest.TestCase):
                 code, result, _ = self.command(
                     fleet, entries=(*ENTRIES, self.BY_NAME), private=()
                 )
-                self.assertEqual(0, code)
+                self.assertEqual(1, code)
                 row = self.only(result)
                 self.assertEqual("DISPATCHED", row["verdict"])
                 self.assertEqual(_Fleet.CLOSED_ID, row["repository_id"])

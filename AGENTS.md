@@ -4097,7 +4097,7 @@ declarations, summaries, logs and artifacts." "Preserve existing qualified night
 §111 left out `org-nightly-dispatch.yml`. It ran no private repository here, but its admission file,
 its plan, its token step's log and its apply result named them.
 
-- **Admission by id.** `.github/nightly/deep-entrypoints.json` can list a private repository under
+- **Admitted by id.** `.github/nightly/deep-entrypoints.json` lists a private repository under
   `private_entrypoints` as GitHub's numeric `repository_id` and its `workflow` file. The loader refuses
   a name or a contract there. The id is also the key its result row carries. It is not derived from
   the name, so unlike a digest it cannot be tested against a list of guesses.
@@ -4105,7 +4105,7 @@ its plan, its token step's log and its apply result named them.
   mints a token for that one id with the App key, because `create-github-app-token` logs every name it
   is given. That action now gets only names proven public (`nightly_apply.py scope`).
 - **Live rule, §111's.** `tools/target_visibility.py` decides. An entry declared by name that is not
-  proven public is dispatched the same way and reported by id.
+  proven public is dispatched unnamed and fails the run, so the name leaves the file.
 - **The contract comes from the entry point,** which must state exactly one: the contract's name would
   say which repository it is.
 - **Counts for the rest.** The plan names members proven public and counts the others.

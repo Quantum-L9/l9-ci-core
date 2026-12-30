@@ -630,7 +630,9 @@ def _private_row(
                     "DELETE", "/installation/token", None
                 )
     if admitted_id is None:
-        # The public file names a repository that is not proven public.
+        # The public file names a repository that is not proven public. Its
+        # nightly ran; the run fails so the name leaves the file.
+        row["alert"] = True
         row["declared"] = "by_name_not_proven_public"
     return row
 
