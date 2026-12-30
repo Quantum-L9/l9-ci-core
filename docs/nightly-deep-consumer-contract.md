@@ -15,7 +15,7 @@ night.
 
 | Step | Owner | What happens |
 |---|---|---|
-| 07:17 UTC plan | Core [`org-nightly-dispatch.yml`](../.github/workflows/org-nightly-dispatch.yml) | Reads Core's registry projection and the admitted entry points, writes a plan. It reads no network and holds no credential. |
+| 07:17 UTC plan | Core [`org-nightly-dispatch.yml`](../.github/workflows/org-nightly-dispatch.yml) | Reads Core's registry projection and the admitted entry points, writes a plan. It reads only each repository's visibility, with the job's own token. |
 | Apply | Core [`tools/nightly_apply.py`](../tools/nightly_apply.py) | **Open since 2026-11-20** (see "Opening apply" below). It dispatches each ELIGIBLE entry point through `workflow_dispatch`. The tool itself stays closed unless `L9_NIGHTLY_APPLY=open`. |
 | Deep run | Consumer entry point | Admits the dispatch, then runs the heavy suite once. |
 | Core itself | Core [`nightly-deep.yml`](../.github/workflows/nightly-deep.yml) | Self-scheduled at 07:17. Skips, and records why, when main's HEAD already has a successful scheduled run. |
@@ -32,6 +32,34 @@ A repository is ELIGIBLE only when all of these hold:
 An unchanged repository is SKIPPED_ALREADY_TESTED or SKIPPED_INACTIVE. A
 repeat run on the same day is SKIPPED_DUPLICATE. A permission or history read
 that fails is UNKNOWN_*, dispatches nothing and fails the apply run.
+
+## Private repositories (2026-12-30)
+
+Core is public, so its admission file, logs, step summaries and artifacts are
+public. A private repository keeps its nightly and is named on none of them
+(AGENTS.md §114).
+
+- **Admission.** An entry of `private_entrypoints` holds `repository_id` (GitHub's
+  numeric id) and `workflow`, and nothing else. GitHub answers 404 for that id to
+  anyone who cannot read the repository. Someone who can resolves it with
+  `gh api repositories/<id>`. The loader refuses a name or a contract there.
+- **Contract.** Apply reads it from the entry point on the default branch, so the
+  file must state exactly one `<name>-deep/v<number>`, comments included. None, or
+  two different ones, dispatches nothing and fails the apply run.
+- **Dispatch.** The same evidence, change gate, dispatch key and request as a
+  named entry. The token is minted by `tools/nightly_apply.py` for that one
+  repository id, with `actions: write` and `contents: read`, and revoked after
+  use. The workflow's token action is not used, because it logs repository names.
+- **Report.** The apply result has a `private_rows` entry with the repository id,
+  verdict and reason. It carries no commit, key or contract.
+- **A named entry whose repository is not proven public** is still dispatched the
+  same way, unnamed, and its row says `by_name_not_proven_public`. A lasting read
+  failure looks the same.
+- **Plan.** Rows for members proven public; the rest are `withheld_count`. The
+  plan cannot tell which member a private entry is, so it gives only
+  `private_entrypoint_count`.
+- **To admit one:** merge the entry point there first, then add its id here. An
+  id that is not a member of Core's registry projection fails the apply run.
 
 ## What each consumer must expose
 
@@ -73,7 +101,6 @@ Inventory read on 2026-11-20 at each default-branch head:
 | Cognitive.Engine.Graphs (CEG) | `e1ccd1b` |
 | Enrichment.Inference.Engine (EIE) | `4324e0d` |
 | `.github` | `e872212` |
-| IB-Odoo_19 | `Staging@341e45f` |
 
 "Replaces" means the schedule becomes redundant once the entry point is
 admitted, apply is open and a deep run has been observed. **No schedule is
@@ -233,10 +260,10 @@ runs tests or a change-gated scan, so none is replaced:
 | `stale.yml` | weekly, Mon 08:17 |
 | `sync-labels-all.yml` | weekly, Mon 09:30 |
 
-### cryptoxdog/IB-Odoo_19 (outside the organization)
+### Repositories outside the organization
 
-The planner skips it as `outside_organization`. Its own
-`nightly-full-python.yml` (daily 07:17, `Staging` only) is unaffected.
+The planner skips them as `outside_organization`. Their own nightlies are
+unaffected.
 
 ## Opening apply (operator decision, taken 2026-11-20)
 
@@ -248,11 +275,12 @@ The operator opened apply on 2026-11-20 (relayed by the CTO, App confirmed):
    `L9_NIGHTLY_APP_PRIVATE_KEY` in `Quantum-L9/l9-ci-core`. No PAT is used.
 2. `org-nightly-dispatch.yml` job `apply` (on the schedule, or a dispatch with
    `mode: apply`) mints an installation token scoped to the admitted
-   `dispatch` repositories alone with `actions: write` and `contents: read`,
+   `dispatch` repositories proven public alone with `actions: write` and `contents: read`,
    and runs `python3 tools/nightly_apply.py apply` with
    `L9_NIGHTLY_APPLY=open` and the token in `L9_NIGHTLY_DISPATCH_TOKEN`.
    `tests/workflows/test_nightly_apply.py` fails if any other workflow does
-   either, or if the token is not App-minted.
+   either, or if the token is not App-minted. Since 2026-12-30 the same step
+   also holds the App key, for "Private repositories" above.
 3. Keep Core's registry projection current
    (`tools/project_required_repositories.py --ref main --check`), so every
    admitted consumer is a member.

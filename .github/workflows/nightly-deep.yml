@@ -276,3 +276,26 @@ jobs:
               finish("STALE_SHA", 1, "0")
           finish("APPLY_ADMITTED", 0, "1")
           PY
+
+  # A public repository runs public targets only (AGENTS.md section 111). The
+  # plan and every leg refuse a private target; this job reads the run back
+  # and fails when a job or an artifact still names one. It prints counts only.
+  public_targets:
+    name: No private target in this run
+    needs: [test-deep, dispatch-plan]
+    if: always() && github.repository == 'Quantum-L9/l9-ci-core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Judge the run's job and artifact names
+        env:
+          L9_VISIBILITY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/target_visibility.py run --run-id "${GITHUB_RUN_ID}"

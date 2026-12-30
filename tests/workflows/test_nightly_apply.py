@@ -8,15 +8,18 @@ is deduped, and an unknown permission or history dispatches nothing.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 import urllib.error
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import unittest.mock as mock
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -201,6 +204,17 @@ class SwitchTests(unittest.TestCase):
         )
         self.assertEqual("", run["env"]["GITHUB_TOKEN"])
         self.assertEqual("", run["env"]["GH_TOKEN"])
+        # The dispatch step mints the tokens of repositories no log may name.
+        self.assertEqual("${{ vars.L9_NIGHTLY_APP_ID }}", run["env"][apply.APP_ID_ENV])
+        self.assertEqual(
+            "${{ secrets.L9_NIGHTLY_APP_PRIVATE_KEY }}", run["env"][apply.APP_KEY_ENV]
+        )
+        [scope] = [s for s in steps if s.get("id") == "scope"]
+        self.assertIn("tools/nightly_apply.py scope", scope["run"])
+        self.assertEqual(
+            {"L9_VISIBILITY_TOKEN": "${{ github.token }}"},
+            scope["env"],
+        )
         [token] = [s for s in steps if s.get("id") == "token"]
         self.assertRegex(
             token["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}$"
@@ -699,6 +713,457 @@ class EntrypointLoaderTests(unittest.TestCase):
                 self.load(entries)
         with self.assertRaises(nightly.FixtureError):
             self.load([good], schema="other")
+
+
+class _Fleet:
+    """GitHub as every credential of one apply sees it: a public and a private one.
+
+    ``connect`` stands in for ``nightly_apply.http_transport``, which the
+    visibility rule, the App and both dispatch paths share.
+    """
+
+    OPEN_REPO = REPO
+    CLOSED_REPO = "Quantum-L9/private-repo"
+    CLOSED_ID = 4242
+    CLOSED_CONTRACT = "hidden-deep/v1"
+
+    def __init__(self, **options: object) -> None:
+        self.visible = options.pop("visible", (404, {"message": "Not Found"}))
+        self.mint = options.pop("mint", 201)
+        self.reached = options.pop("reached", self.CLOSED_ID)
+        self.entrypoint = options.pop(
+            "entrypoint", f"# {self.CLOSED_CONTRACT}\nx:-{self.CLOSED_CONTRACT}\n"
+        )
+        self.raises = options.pop("raises", None)
+        self.head = str(options.pop("head", HEAD))
+        self.runs = options.pop("runs", [])
+        self.workflow_status = options.pop("workflow_status", 200)
+        self.dispatch_status = options.pop("dispatch_status", 204)
+        assert not options, options
+        self.public = FakeGitHub(runs=[success(OLD)])
+        self.minted: list[object] = []
+        self.dispatched: list[Mapping[str, object]] = []
+        self.revoked: list[str] = []
+
+    def connect(self, token: str, prefix: str) -> apply.Transport:
+        def call(
+            method: str, path: str, body: Mapping[str, object] | None
+        ) -> tuple[int, object]:
+            if not path.startswith(prefix):
+                raise AssertionError((prefix, path))
+            if token == "job":
+                return self.visibility(path)
+            if token == "app-token":
+                return self.public(method, path, body)
+            if token == "private-token":
+                return self.private(method, path, body)
+            return self.app(token, method, path, body)
+
+        return call
+
+    def visibility(self, path: str) -> tuple[int, object]:
+        name = path.removeprefix("/repos/")
+        if name == self.CLOSED_REPO:
+            return self.visible  # type: ignore[return-value]
+        return 200, {"full_name": name, "private": False, "visibility": "public"}
+
+    def app(
+        self, jwt: str, method: str, path: str, body: Mapping[str, object] | None
+    ) -> tuple[int, object]:
+        if jwt != "signed-jwt":
+            raise AssertionError(jwt)
+        if (method, path) == ("GET", "/orgs/Quantum-L9/installation"):
+            return 200, {"id": 9}
+        if (method, path) != ("POST", "/app/installations/9/access_tokens"):
+            raise AssertionError((method, path))
+        self.minted.append(body)
+        return int(str(self.mint)), {"token": "private-token"}
+
+    def private(
+        self, method: str, path: str, body: Mapping[str, object] | None
+    ) -> tuple[int, object]:
+        base = f"/repos/{self.CLOSED_REPO}"
+        workflow = f"{base}/actions/workflows/deep-plan.yml"
+        if (method, path) == ("DELETE", "/installation/token"):
+            self.revoked.append("private-token")
+            return 204, None
+        if path == "/installation/repositories":
+            return 200, {
+                "repositories": [{"id": self.reached, "full_name": self.CLOSED_REPO}]
+            }
+        if self.raises is not None:
+            raise self.raises  # type: ignore[misc]
+        if path == f"{base}/contents/{WORKFLOW}":
+            encoded = base64.b64encode(str(self.entrypoint).encode()).decode()
+            return 200, {"content": encoded}
+        if method == "POST":
+            if path != f"{workflow}/dispatches":
+                raise AssertionError(path)
+            assert body is not None
+            self.dispatched.append(body)
+            return int(str(self.dispatch_status)), None
+        if path == base:
+            return 200, {"id": self.CLOSED_ID, "default_branch": "main"}
+        if path == f"{base}/commits/main":
+            date = {"committer": {"date": "2026-11-20T03:00:00Z"}}
+            return 200, {"sha": self.head, "commit": date}
+        if path == workflow:
+            return int(str(self.workflow_status)), {"state": "active"}
+        if path.startswith(f"{workflow}/runs?"):
+            return 200, {"workflow_runs": self.runs}
+        raise AssertionError(path)
+
+
+class PrivateDispatchTests(unittest.TestCase):
+    """AGENTS.md section 114: dispatched as before, named on no output."""
+
+    PROJECTION = nightly.RegistryProjection(
+        ("Quantum-L9/l9-ci-core", REPO, _Fleet.CLOSED_REPO), "e" * 40
+    )
+    BY_ID = (nightly.PrivateEntrypoint(_Fleet.CLOSED_ID, WORKFLOW),)
+    BY_NAME = nightly.DeepEntrypoint(
+        _Fleet.CLOSED_REPO, WORKFLOW, _Fleet.CLOSED_CONTRACT, "dispatch"
+    )
+
+    def command(
+        self,
+        fleet: _Fleet,
+        *,
+        argv: tuple[str, ...] = ("apply", "--evaluated-at", "2026-11-20T07:17:00Z"),
+        entries: tuple[nightly.DeepEntrypoint, ...] = ENTRIES,
+        private: tuple[nightly.PrivateEntrypoint, ...] = BY_ID,
+        **env: str,
+    ) -> tuple[int, dict[str, object], str]:
+        """(exit code, result, everything any public surface received)."""
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {
+                "RUNNER_TEMP": tmp,
+                "GITHUB_OUTPUT": f"{tmp}/output",
+                "GITHUB_STEP_SUMMARY": f"{tmp}/summary",
+            }
+            settings = {
+                **files,
+                "GITHUB_REPOSITORY": "Quantum-L9/l9-ci-core",
+                "L9_VISIBILITY_TOKEN": "job",
+                apply.SWITCH_ENV: "open",
+                apply.DISPATCH_TOKEN_ENV: "app-token",
+                apply.APP_ID_ENV: "1",
+                apply.APP_KEY_ENV: "key",
+                **env,
+            }
+            planner = apply.planner
+            with (
+                mock.patch.dict(os.environ, settings, clear=True),
+                mock.patch.object(apply, "http_transport", fleet.connect),
+                mock.patch.object(apply, "app_jwt", return_value="signed-jwt"),
+                mock.patch.object(apply.time, "sleep"),
+                mock.patch.object(
+                    planner, "load_registry_projection", return_value=self.PROJECTION
+                ),
+                mock.patch.object(planner, "load_entrypoints", return_value=entries),
+                mock.patch.object(
+                    planner, "load_private_entrypoints", return_value=private
+                ),
+                redirect_stdout(printed),
+                redirect_stderr(printed),
+            ):
+                code = apply.main(list(argv))
+            written = {
+                path.name: path.read_text(encoding="utf-8")
+                for path in Path(tmp).iterdir()
+            }
+        result = json.loads(written.get(apply.APPLY_RESULT_NAME, "{}"))
+        surfaces = printed.getvalue() + "".join(written.values())
+        for secret in (
+            "private-repo",
+            _Fleet.CLOSED_CONTRACT,
+            "private-token",
+            "signed-jwt",
+        ):
+            self.assertNotIn(secret, surfaces)
+        return code, result, surfaces
+
+    def only(self, result: Mapping[str, object]) -> Mapping[str, object]:
+        rows = result["private_rows"]
+        assert isinstance(rows, list)
+        [row] = rows
+        assert isinstance(row, dict)
+        return row
+
+    def test_a_private_entry_is_dispatched_and_never_named(self) -> None:
+        # A changed head: the last success was on another commit.
+        stale = {
+            **success(OLD),
+            "display_title": f"deep apply 2026-11-19 {_Fleet.CLOSED_CONTRACT} k0",
+        }
+        fleet = _Fleet(runs=[stale])
+        code, result, _ = self.command(fleet)
+        self.assertEqual(0, code)
+        self.assertEqual(
+            {
+                "repository_id": _Fleet.CLOSED_ID,
+                "verdict": "DISPATCHED",
+                "reason": "code_push",
+                "dispatched": True,
+                "alert": False,
+            },
+            self.only(result),
+        )
+        # Exactly the request a named entry gets (test_changed_repository_...).
+        self.assertEqual(
+            [
+                {
+                    "ref": "main",
+                    "inputs": {
+                        "expected_sha": HEAD,
+                        "utc_slot": SLOT,
+                        "deep_contract": _Fleet.CLOSED_CONTRACT,
+                        "dispatch_key": nightly.dispatch_key(
+                            repository_id=_Fleet.CLOSED_ID,
+                            slot=SLOT,
+                            workflow=WORKFLOW,
+                            contract=_Fleet.CLOSED_CONTRACT,
+                        ),
+                        "mode": "apply",
+                    },
+                }
+            ],
+            fleet.dispatched,
+        )
+        # The public repository still goes through the workflow's own token.
+        self.assertEqual("DISPATCHED", only_row(result)["verdict"])
+        self.assertEqual(REPO, only_row(result)["repository"])
+        self.assertEqual(2, result["dispatch_count"])
+        # One repository, by id, with what the workflow's token step asks for.
+        self.assertEqual(
+            [
+                {
+                    "repository_ids": [_Fleet.CLOSED_ID],
+                    "permissions": {"actions": "write", "contents": "read"},
+                }
+            ],
+            fleet.minted,
+        )
+        self.assertEqual(["private-token"], fleet.revoked)
+
+    def test_a_tested_private_head_is_not_dispatched_again(self) -> None:
+        tested = {
+            **success(HEAD),
+            "display_title": f"deep apply 2026-11-19 {_Fleet.CLOSED_CONTRACT} k0",
+        }
+        fleet = _Fleet(runs=[tested])
+        code, result, _ = self.command(fleet)
+        self.assertEqual(0, code)
+        self.assertEqual("SKIPPED_ALREADY_TESTED", self.only(result)["verdict"])
+        self.assertEqual([], fleet.dispatched)
+
+    def test_a_named_entry_that_is_not_public_is_dispatched_unnamed(self) -> None:
+        for visible in (
+            (404, None),
+            (200, {"full_name": _Fleet.CLOSED_REPO, "private": True}),
+            (0, None),
+        ):
+            with self.subTest(visible=visible):
+                fleet = _Fleet(visible=visible)
+                code, result, _ = self.command(
+                    fleet, entries=(*ENTRIES, self.BY_NAME), private=()
+                )
+                self.assertEqual(0, code)
+                row = self.only(result)
+                self.assertEqual("DISPATCHED", row["verdict"])
+                self.assertEqual(_Fleet.CLOSED_ID, row["repository_id"])
+                self.assertEqual("by_name_not_proven_public", row["declared"])
+                self.assertEqual(1, len(fleet.dispatched))
+                self.assertEqual(["private-repo"], fleet.minted[0]["repositories"])  # type: ignore[index]
+
+    def test_every_failure_is_an_alert_without_a_name(self) -> None:
+        named = RuntimeError(f"cannot read {_Fleet.CLOSED_REPO}")
+        cases: dict[str, tuple[dict[str, object], str, str]] = {
+            "mint": ({"mint": 422}, "UNKNOWN_PERMISSION", "token_mint:422"),
+            "other id": ({"reached": 7}, "UNKNOWN_PERMISSION", "another_repository"),
+            "no contract": (
+                {"entrypoint": "name: x\n"},
+                "UNKNOWN_PERMISSION",
+                "entrypoint_states_0_contracts",
+            ),
+            "two contracts": (
+                {"entrypoint": "a-deep/v1 b-deep/v1"},
+                "UNKNOWN_PERMISSION",
+                "entrypoint_states_2_contracts",
+            ),
+            "missing workflow": (
+                {"workflow_status": 404},
+                "UNKNOWN_PERMISSION",
+                "permission_denied",
+            ),
+            "refused": (
+                {"dispatch_status": 403},
+                "DISPATCH_REFUSED",
+                "dispatch_status:403",
+            ),
+            "raised": ({"raises": named}, "UNKNOWN_PERMISSION", "failed:RuntimeError"),
+        }
+        for name, (options, verdict, reason) in cases.items():
+            with self.subTest(case=name):
+                fleet = _Fleet(**options)
+                code, result, _ = self.command(fleet)
+                row = self.only(result)
+                self.assertEqual((verdict, reason), (row["verdict"], row["reason"]))
+                self.assertIs(False, row["dispatched"])
+                self.assertIs(True, row["alert"])
+                self.assertEqual(1, code)
+                # The rest of the fleet is unaffected.
+                self.assertEqual(1, result["dispatch_count"])
+                self.assertEqual(0 if name == "mint" else 1, len(fleet.revoked))
+
+    def test_a_private_entry_outside_the_projection_is_an_alert(self) -> None:
+        fleet = _Fleet()
+        with mock.patch.object(self, "PROJECTION", PROJECTION):
+            code, result, _ = self.command(fleet)
+        row = self.only(result)
+        self.assertEqual("SKIPPED_NOT_PROJECTED", row["verdict"])
+        self.assertEqual((True, 1), (row["alert"], code))
+        self.assertEqual([], fleet.dispatched)
+
+    def test_no_app_credential_dispatches_no_private_entry(self) -> None:
+        fleet = _Fleet()
+        code, result, _ = self.command(fleet, **{apply.APP_KEY_ENV: ""})
+        self.assertEqual(1, code)
+        self.assertEqual("dispatch_credential_absent", self.only(result)["reason"])
+        self.assertEqual([], fleet.minted)
+
+    def test_a_closed_switch_reads_nothing(self) -> None:
+        fleet = _Fleet()
+        code, result, _ = self.command(fleet, **{apply.SWITCH_ENV: "closed"})
+        self.assertEqual(1, code)
+        self.assertNotIn("private_rows", result)
+        self.assertEqual(([], []), (fleet.minted, fleet.public.calls))
+
+    def test_the_token_action_is_given_only_proven_public_names(self) -> None:
+        code, _, surfaces = self.command(
+            _Fleet(), argv=("scope",), entries=(*ENTRIES, self.BY_NAME)
+        )
+        self.assertEqual(0, code)
+        self.assertIn("repositories=alpha\n", surfaces)
+        self.assertIn("1 of 2 named entry points are proven public", surfaces)
+        # An empty list would mint a token for the App's whole installation.
+        code, _, surfaces = self.command(
+            _Fleet(), argv=("scope",), entries=(self.BY_NAME,)
+        )
+        self.assertEqual(1, code)
+        self.assertNotIn("repositories=", surfaces)
+
+    def test_the_plan_names_only_proven_public_members(self) -> None:
+        """A private member seeded in the registry receipt reaches no output."""
+        members = list(self.PROJECTION.members)
+        digest = hashlib.sha256(("\n".join(members) + "\n").encode()).hexdigest()
+        receipt = json.loads(nightly.REGISTRY_PROJECTION.read_text(encoding="utf-8"))
+        receipt.update(members=members, members_sha256=digest)
+        entries = (*ENTRIES, self.BY_NAME)
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "receipt.json"
+            fixture.write_text(json.dumps(receipt), encoding="utf-8")
+            projection = nightly.load_registry_projection(fixture)
+            self.assertIn(_Fleet.CLOSED_REPO, projection.members)
+            output, summary = Path(tmp) / "plan.json", Path(tmp) / "summary"
+            settings = {
+                "GITHUB_REPOSITORY": "Quantum-L9/l9-ci-core",
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "L9_VISIBILITY_TOKEN": "job",
+            }
+            with (
+                mock.patch.dict(os.environ, settings, clear=True),
+                mock.patch.object(apply, "http_transport", _Fleet().connect),
+                mock.patch.object(
+                    nightly, "load_registry_projection", return_value=projection
+                ),
+                mock.patch.object(nightly, "load_entrypoints", return_value=entries),
+                redirect_stdout(printed),
+                redirect_stderr(printed),
+            ):
+                argv = ["plan", "--mode", "plan", "--live", "--evaluated-at"]
+                argv += ["2026-11-20T07:17:00Z", "--output"]
+                self.assertEqual(0, nightly.main([*argv, str(output)]))
+            plan = json.loads(output.read_text(encoding="utf-8"))
+            surfaces = printed.getvalue() + summary.read_text(encoding="utf-8")
+        for name in ("private-repo", _Fleet.CLOSED_CONTRACT):
+            self.assertNotIn(name, surfaces + json.dumps(plan))
+        # What the plan decides for everyone else is unchanged.
+        whole = nightly.plan_from_projection(
+            projection, entries, evaluated_at=EVALUATED, event="schedule", mode="plan"
+        )
+        rows = whole["rows"]
+        assert isinstance(rows, list)
+        kept = [row for row in rows if row["repository"] != _Fleet.CLOSED_REPO]
+        self.assertEqual(kept, plan["rows"])
+        self.assertEqual(
+            ["SKIPPED_SELF_SCHEDULED", "SKIPPED_APPLY_CLOSED"],
+            [row["verdict"] for row in kept],
+        )
+        self.assertEqual(
+            {"SKIPPED_APPLY_CLOSED": 1, "SKIPPED_SELF_SCHEDULED": 1}, plan["counts"]
+        )
+        self.assertEqual(1, plan["withheld_count"])
+
+    def test_the_jwt_verifies_under_the_apps_public_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            key, public, signature = (Path(tmp) / name for name in ("k", "p", "s"))
+            for command in (
+                ["openssl", "genrsa", "-out", str(key), "2048"],
+                ["openssl", "rsa", "-in", str(key), "-pubout", "-out", str(public)],
+            ):
+                subprocess.run(command, check=True, capture_output=True)
+            pem = key.read_text(encoding="utf-8")
+            for text in (pem, pem.replace("\n", "\\n")):
+                jwt = apply.app_jwt("12", text, 1000)
+                signed, _, tail = jwt.rpartition(".")
+                claims = signed.split(".")[1]
+                self.assertEqual(
+                    {"iat": 940, "exp": 1540, "iss": "12"},
+                    json.loads(base64.urlsafe_b64decode(claims + "==")),
+                )
+                signature.write_bytes(base64.urlsafe_b64decode(tail + "=="))
+                subprocess.run(
+                    ["openssl", "dgst", "-sha256", "-verify", str(public)]
+                    + ["-signature", str(signature)],
+                    input=signed.encode(),
+                    check=True,
+                    capture_output=True,
+                )
+        with self.assertRaisesRegex(apply.PrivateReadError, "^app_key_unusable$"):
+            apply.app_jwt("12", "not a key", 1000)
+
+    def test_malformed_private_entries_are_refused(self) -> None:
+        good = {"repository_id": 5, "workflow": WORKFLOW}
+        cases: dict[str, object] = {
+            "not a list": {"a": 1},
+            "not an object": ["x"],
+            "a name": [dict(good, repository="Quantum-L9/private-repo")],
+            "a contract": [dict(good, contract=_Fleet.CLOSED_CONTRACT)],
+            "no workflow": [{"repository_id": 5}],
+            "bad workflow": [dict(good, workflow="ci/deep.yml")],
+            "text id": [dict(good, repository_id="5")],
+            "boolean id": [dict(good, repository_id=True)],
+            "zero id": [dict(good, repository_id=0)],
+            "duplicate": [good, good],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "e.json"
+            for name, entries in cases.items():
+                body = {
+                    "schema": nightly.ENTRYPOINTS_SCHEMA,
+                    "entrypoints": [],
+                    "private_entrypoints": entries,
+                }
+                path.write_text(json.dumps(body), encoding="utf-8")
+                with (
+                    self.subTest(name=name),
+                    self.assertRaises(nightly.FixtureError) as caught,
+                ):
+                    nightly.load_private_entrypoints(path)
+                self.assertNotIn("private-repo", str(caught.exception))
 
 
 class PlannerCommandTests(unittest.TestCase):

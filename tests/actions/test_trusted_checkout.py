@@ -25,7 +25,9 @@ SCRIPT = ACTION_DIR / "trusted_checkout.py"
 ACTION = ACTION_DIR / "action.yml"
 FIXTURE = ROOT / ".github" / "workflows" / "trusted-checkout-consumer-fixture.yml"
 
-REPO = "Quantum-L9/Constellation.Gate"
+# The tests print it, and Core's runs are public: a placeholder, never a real
+# private repository (AGENTS.md section 114).
+REPO = "example/private-repo"
 SHA = "3d7212355cfa7db838807c2f39181cf95473ca76"
 OTHER = "0123456789abcdef0123456789abcdef01234567"
 TAG_OBJECT = "fedcba9876543210fedcba9876543210fedcba98"
@@ -175,7 +177,7 @@ class RefusedRevisionTests(unittest.TestCase):
             )
 
     def test_a_bad_repository_path_or_depth_is_refused(self) -> None:
-        for repository in ("Constellation.Gate", "a/b/c", "a b/c", "../x"):
+        for repository in ("private-repo", "a/b/c", "a b/c", "../x"):
             with self.subTest(repository=repository):
                 with self.assertRaises(tc.TrustError):
                     tc.validate_repository(repository)

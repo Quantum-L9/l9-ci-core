@@ -16,6 +16,9 @@ apply closed, a dispatch entrypoint is recorded as SKIPPED_APPLY_CLOSED: its
 evidence is deliberately not read, which is not an unknown. The credentialed
 apply path is ``tools/nightly_apply.py``, behind a switch that defaults closed.
 
+Core is public, so the live plan that is written names only repositories
+GitHub proves public (AGENTS.md section 114); the others are a count.
+
 This module is Core runtime code. It does not admit organization policy.
 """
 
@@ -29,7 +32,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -759,6 +762,14 @@ class DeepEntrypoint:
     scheduling: str
 
 
+@dataclass(frozen=True)
+class PrivateEntrypoint:
+    """A deep entry point of a repository this public file does not name."""
+
+    repository_id: int
+    workflow: str
+
+
 def _repository_coordinate(value: object, label: str) -> str:
     if not isinstance(value, str) or value.count("/") != 1:
         raise FixtureError(f"{label} must be owner/name")
@@ -802,7 +813,7 @@ def _read_json(path: Path, label: str) -> object:
         raise FixtureError(f"{label} unreadable: {error}") from error
 
 
-def _workflow_file(value: object, repository: str) -> str:
+def _workflow_file(value: object, label: str) -> str:
     workflow = _plain(value, "workflow")
     prefix = ".github/workflows/"
     name = workflow[len(prefix) :]
@@ -811,32 +822,65 @@ def _workflow_file(value: object, repository: str) -> str:
         or not name.endswith((".yml", ".yaml"))
         or "/" in name
     ):
-        raise FixtureError(f"{repository} workflow is not a workflow file")
+        raise FixtureError(f"{label} workflow is not a workflow file")
     return workflow
 
 
 def _entrypoint(item: object, index: int) -> DeepEntrypoint:
     if not isinstance(item, dict):
         raise FixtureError(f"entrypoints[{index}] must be an object")
+    # Errors reach a public log, so they give the position, never the name.
+    label = f"entrypoints[{index}]"
     repository = _repository_coordinate(item.get("repository"), "repository")
-    workflow = _workflow_file(item.get("workflow"), repository)
+    workflow = _workflow_file(item.get("workflow"), label)
     contract = _plain(item.get("contract"), "contract")
     if re.fullmatch(r"[A-Za-z0-9._:/-]{1,200}", contract) is None:
-        raise FixtureError(f"{repository} contract is not a bounded name")
+        raise FixtureError(f"{label} contract is not a bounded name")
     scheduling = item.get("scheduling")
     if scheduling not in SCHEDULING:
-        raise FixtureError(f"{repository} scheduling must be self or dispatch")
+        raise FixtureError(f"{label} scheduling must be self or dispatch")
     if (scheduling == "self") != (repository == CORE_REPOSITORY):
         raise FixtureError("only Core schedules its own deep suite")
     return DeepEntrypoint(repository, workflow, contract, str(scheduling))
 
 
-def load_entrypoints(path: Path = ENTRYPOINTS) -> tuple[DeepEntrypoint, ...]:
-    """Read the admitted deep entrypoints (docs/nightly-deep-consumer-contract.md)."""
+def _entrypoints_document(path: Path) -> dict[str, object]:
     data = _read_json(path, "deep entrypoints")
     if not isinstance(data, dict) or data.get("schema") != ENTRYPOINTS_SCHEMA:
         raise FixtureError("deep entrypoints have the wrong schema")
-    raw = data.get("entrypoints")
+    return data
+
+
+def load_private_entrypoints(
+    path: Path = ENTRYPOINTS,
+) -> tuple[PrivateEntrypoint, ...]:
+    """Read the entry points admitted by GitHub repository id alone.
+
+    An entry holds the id and the workflow file, nothing else: a contract name
+    would give the repository away, so apply reads it from the entry point.
+    """
+    raw = _entrypoints_document(path).get("private_entrypoints", [])
+    if not isinstance(raw, list):
+        raise FixtureError("private deep entrypoints must be a list")
+    entries = []
+    for index, item in enumerate(raw):
+        label = f"private_entrypoints[{index}]"
+        if not isinstance(item, dict) or set(item) != {"repository_id", "workflow"}:
+            raise FixtureError(f"{label} must hold repository_id and workflow only")
+        repository_id = item["repository_id"]
+        if type(repository_id) is not int or repository_id <= 0:
+            raise FixtureError(f"{label} repository_id must be a positive integer")
+        entries.append(
+            PrivateEntrypoint(repository_id, _workflow_file(item["workflow"], label))
+        )
+    if len({entry.repository_id for entry in entries}) != len(entries):
+        raise FixtureError("a private repository has two deep entrypoints")
+    return tuple(entries)
+
+
+def load_entrypoints(path: Path = ENTRYPOINTS) -> tuple[DeepEntrypoint, ...]:
+    """Read the admitted deep entrypoints (docs/nightly-deep-consumer-contract.md)."""
+    raw = _entrypoints_document(path).get("entrypoints")
     if not isinstance(raw, list):
         raise FixtureError("deep entrypoints must be a list")
     entries = tuple(_entrypoint(item, index) for index, item in enumerate(raw))
@@ -961,6 +1005,7 @@ def live_plan(
         entrypoints: tuple[DeepEntrypoint, ...] | None = load_entrypoints(
             entrypoints_path
         )
+        private = load_private_entrypoints(entrypoints_path)
     except FixtureError as error:
         return plan_from_projection(
             projection,
@@ -970,13 +1015,53 @@ def live_plan(
             mode=mode,
             unreadable=str(error),
         )
-    return plan_from_projection(
+    plan = plan_from_projection(
         projection,
         entrypoints,
         evaluated_at=evaluated_at,
         event=event,
         mode=mode,
     )
+    # The plan holds no credential, so it cannot say which member an id is.
+    plan["private_entrypoint_count"] = len(private)
+    return plan
+
+
+def proven_public(env: Mapping[str, str]) -> Callable[[str], bool]:
+    """Whether a repository may be named here (``tools/target_visibility.py``).
+
+    A private host may name every repository. With no token to read GitHub
+    with, nothing is proven and nothing is named.
+    """
+    import target_visibility  # imports nightly_apply, which imports this module
+
+    if not env.get(target_visibility.TOKEN_ENV):
+        return lambda _repository: False
+    visibility = target_visibility.from_env(env)
+    return lambda name: visibility.host_private() or visibility.public(name)
+
+
+def published(
+    plan: Mapping[str, object], public: Callable[[str], bool]
+) -> dict[str, object]:
+    """``plan`` as a public surface may carry it: other rows are only counted."""
+    rows = plan["rows"]
+    if not isinstance(rows, list):
+        raise RuntimeError("rows")
+    named = [
+        row
+        for row in rows
+        if row["repository"] == f"{ORGANIZATION}/*" or public(row["repository"])
+    ]
+    counts: dict[str, int] = {}
+    for row in named:
+        counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+    return {
+        **plan,
+        "rows": named,
+        "counts": dict(sorted(counts.items())),
+        "withheld_count": len(rows) - len(named),
+    }
 
 
 def plan_exit_code(plan: Mapping[str, object]) -> int:
@@ -1049,7 +1134,10 @@ def _cmd_plan(args: argparse.Namespace) -> int:
                 if args.evaluated_at
                 else datetime.now(timezone.utc)
             )
-            plan = live_plan(evaluated_at=evaluated, event=args.event, mode=args.mode)
+            plan = published(
+                live_plan(evaluated_at=evaluated, event=args.event, mode=args.mode),
+                proven_public(os.environ),
+            )
     except FixtureError as error:
         print(str(error), file=sys.stderr)
         return 2

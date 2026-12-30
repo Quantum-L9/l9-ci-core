@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import nightly_apply as apply  # noqa: E402
 import nightly_dispatch as nightly  # noqa: E402
+import target_visibility as visibility  # noqa: E402
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 ORG_CI = WORKFLOWS / "org-ci.yml"
@@ -228,7 +229,7 @@ class PlanTests(unittest.TestCase):
     def test_admission_skips_and_already_tested(self) -> None:
         cases = {
             "outside": (
-                repo(owner="cryptoxdog", name="IB-Odoo_19"),
+                repo(owner="example", name="outside"),
                 "SKIPPED_NO_ADMISSION",
             ),
             "archived": (repo(archived=True), "SKIPPED_NO_ADMISSION"),
@@ -415,15 +416,27 @@ class PlanTests(unittest.TestCase):
         self.assertEqual("projection", plan["registry_status"])
         self.assertEqual("not_read", plan["metadata_status"])
         self.assertIs(False, plan["alert"])
-        self.assertFalse(
-            [row for row in plan["rows"] if row["verdict"].startswith("UNKNOWN")]
-        )
-        verdicts = {row["repository"]: row["verdict"] for row in plan["rows"]}
-        self.assertEqual("SKIPPED_SELF_SCHEDULED", verdicts["Quantum-L9/l9-ci-core"])
+        # No token to read visibility with: every member is counted, none named.
         projection = nightly.load_registry_projection()
+        self.assertEqual([], plan["rows"])
+        self.assertEqual(len(projection.members), plan["withheld_count"])
+        for member in projection.members:
+            self.assertNotIn(member, json.dumps(plan) + completed.stdout)
+        assert_closed(self, plan)
+        # The plan behind it still judges every member.
+        judged = nightly.live_plan(
+            evaluated_at=datetime(2026, 11, 20, 16, 7, 59, tzinfo=timezone.utc),
+            event="schedule",
+            mode="plan",
+        )
+        self.assertFalse(
+            [row for row in judged["rows"] if row["verdict"].startswith("UNKNOWN")]
+        )
+        verdicts = {row["repository"]: row["verdict"] for row in judged["rows"]}
+        self.assertEqual("SKIPPED_SELF_SCHEDULED", verdicts["Quantum-L9/l9-ci-core"])
         for member in projection.members:
             self.assertIn(member, verdicts)
-        assert_closed(self, plan)
+        assert_closed(self, judged)
 
     def test_dispatch_entrypoint_is_closed_not_unknown(self) -> None:
         projection = nightly.RegistryProjection(
@@ -720,6 +733,14 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("nightly-plan.json", str(publish["env"]["PLAN"]))
         self.assertIn("GITHUB_STEP_SUMMARY", str(publish["run"]))
         self.assertNotIn("upload-artifact", text)
+        self.assertEqual(
+            "${{ github.token }}",
+            next(
+                step["env"]["L9_VISIBILITY_TOKEN"]
+                for step in scheduler["jobs"]["plan"]["steps"]
+                if step.get("name") == "Write the plan"
+            ),
+        )
         guard = next(
             step
             for job in load(ORG_CI)["jobs"].values()
@@ -734,6 +755,31 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("make test-deep", deep)
         self.assertNotIn("pull_request:", deep)
         self.assertNotIn("pull_request:", text)
+
+    def test_no_step_publishes_a_name_and_both_runs_are_read_back(self) -> None:
+        """AGENTS.md section 114: the summary is judged first, then the run."""
+        for job, result in (("plan", "PLAN"), ("apply", "RESULT")):
+            [publish] = [
+                step
+                for step in load(SCHEDULER)["jobs"][job]["steps"]
+                if str(step.get("name", "")).startswith("Publish the ")
+            ]
+            script = str(publish["run"])
+            check = f'python3 -I tools/target_visibility.py text "${{{result}}}"\n'
+            with self.subTest(job=job):
+                self.assertTrue(script.startswith("set -euo pipefail\n"))
+                self.assertIn(check, script)
+                self.assertLess(script.index(check), script.index("cat "))
+                self.assertEqual(1, script.count("cat "))
+        for path in (SCHEDULER, NIGHTLY):
+            jobs = load(path)["jobs"]
+            others = [name for name in jobs if name != "public_targets"]
+            with self.subTest(workflow=path.name):
+                self.assertTrue(
+                    path.read_text(encoding="utf-8").endswith(
+                        visibility.run_audit_job(others)
+                    )
+                )
 
     def test_deep_dispatch_contract_gates_heavy_steps(self) -> None:
         workflow = load(NIGHTLY)
