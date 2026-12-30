@@ -52,10 +52,12 @@ def suite_step(name: str) -> dict[str, Any]:
 
 
 class WiringTests(unittest.TestCase):
-    def test_it_runs_nightly_and_on_dispatch_only(self) -> None:
+    def test_it_runs_nightly_on_dispatch_and_on_a_self_nights_call_only(self) -> None:
         # PyYAML parses the bare key `on` as True.
         triggers = workflow()[True]
-        self.assertEqual({"schedule", "workflow_dispatch"}, set(triggers))
+        self.assertEqual(
+            {"schedule", "workflow_dispatch", "workflow_call"}, set(triggers)
+        )
         self.assertEqual(1, len(triggers["schedule"]))
 
     def test_every_job_is_read_only(self) -> None:
@@ -78,7 +80,7 @@ class WiringTests(unittest.TestCase):
     def test_the_matrix_is_the_nightly_plan_of_declared_repositories(self) -> None:
         jobs = workflow()["jobs"]
         plan = jobs["plan"]
-        self.assertEqual("github.repository == 'Quantum-L9/l9-ci-core'", plan["if"])
+        self.assertEqual("github.repository_owner == 'Quantum-L9'", plan["if"])
         [step] = [s for s in plan["steps"] if s.get("id") == "plan"]
         self.assertIn("tools/nightly_sink.py plan", step["run"])
         suite = jobs["suite"]
@@ -495,7 +497,9 @@ class ReceiptTests(unittest.TestCase):
 
     def test_the_subject_is_the_planned_consumer_revision(self) -> None:
         env = self.steps[_suite_index("receipt")]["env"]
-        self.assertEqual("${{ github.workflow_sha }}", env["CORE_SHA"])
+        # The commit and ref of this workflow file, whichever repository runs it.
+        self.assertEqual("${{ job.workflow_sha }}", env["CORE_SHA"])
+        self.assertEqual("${{ job.workflow_ref }}", env["RECEIPT_WORKFLOW_REF"])
         self.assertEqual("${{ matrix.repository }}", env["RECEIPT_REPOSITORY"])
         self.assertEqual("${{ matrix.revision }}", env["RECEIPT_REVISION"])
         self.assertEqual("${{ github.workspace }}/consumer", env["RECEIPT_WORKSPACE"])

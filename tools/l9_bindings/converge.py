@@ -1955,17 +1955,20 @@ def _uses_a_default_library(
 
 def _has_standard_release(
     repository: str,
-    rule: standard_release.StandardRelease | None,
+    rules: tuple[standard_release.StandardRelease, ...],
     exceptions: tuple[defaults.Exception_, ...],
     token: str,
 ) -> bool:
-    """Whether ``repository`` carries the standard release workflow, unlisted."""
-    if rule is None or not rule.covers(repository, rule.workflow, exceptions):
-        return False
-    text = _lock_names(repository, rule.workflow, token)
-    # "": present but not served inline. The converge job reads the real file
-    # and derives nothing when it does not fit.
-    return text is not None and (text == "" or rule.fits(text))
+    """Whether ``repository`` carries a workflow a standing rule admits, unlisted."""
+    for rule in rules:
+        if not rule.covers(repository, rule.workflow, exceptions):
+            continue
+        text = _lock_names(repository, rule.workflow, token)
+        # "": present but not served inline. The converge job reads the real file
+        # and derives nothing when it does not fit.
+        if text is not None and (text == "" or rule.fits(text)):
+            return True
+    return False
 
 
 def discover(org: str, token: str) -> list[str]:
@@ -1992,7 +1995,7 @@ def discover(org: str, token: str) -> list[str]:
         # A vendored edge names its consumer, so there is nothing to look for.
         planned |= {consumer for consumer, _ in policy.vendored}
         exceptions = defaults.exceptions()
-        rule = standard_release.load()
+        rules = standard_release.load_all()
     except (model.BindingsInvalid, core_ref.CoreRefError) as error:
         raise writer.ApplyError(f"organization defaults unreadable: {error}") from error
     repositories: list[str] = []
@@ -2011,7 +2014,7 @@ def discover(org: str, token: str) -> list[str]:
         if (
             status == 200
             or repository in planned
-            or _has_standard_release(repository, rule, exceptions, token)
+            or _has_standard_release(repository, rules, exceptions, token)
             or _uses_a_default_library(repository, policy, token)
         ):
             found.append(repository)

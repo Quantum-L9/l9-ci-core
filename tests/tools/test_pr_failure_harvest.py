@@ -145,6 +145,7 @@ def planned(
         NOW,
         api.transport_for,
         target_visibility.Visibility("example/host", read),
+        options.pop("own", None),
     )
     return matrix, record, api
 
@@ -212,6 +213,23 @@ class ModeTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
+    def test_a_repositorys_own_night_harvests_itself_with_its_own_token(self) -> None:
+        # AGENTS.md §113: Core's list, beside it, is not read.
+        own = {"repository": "example/host", "branch": "main", "private": False}
+        for host_private in (True, False):
+            with self.subTest(host_private=host_private):
+                matrix, record, api = planned(
+                    self,
+                    {"example/host": [api_run(1)], PUBLIC: [api_run(2)]},
+                    own=own,
+                    host_private=host_private,
+                )
+                self.assertEqual(["1"], [leg["run_id"] for leg in matrix["include"]])
+                self.assertEqual(["example/host"], list(by_repository(record)))
+                self.assertEqual(
+                    {("example/host", False)}, {call[:2] for call in api.calls}
+                )
+
     def test_only_completed_failed_pull_request_and_merge_queue_runs(self) -> None:
         matrix, record, _ = planned(
             self,
@@ -764,6 +782,10 @@ class RecordTests(unittest.TestCase):
         ]
         self.assertEqual("failure", harvest.leg_conclusion(jobs, name))
         self.assertEqual("success", harvest.leg_conclusion(jobs[:1], name))
+        # In a repository's own night the calling jobs' names come first (§113).
+        hosted = [{**job, "name": f"night / harvest / {job['name']}"} for job in jobs]
+        self.assertEqual("failure", harvest.leg_conclusion(hosted, name))
+        self.assertEqual("not_run", harvest.leg_conclusion(hosted, name + "9"))
         self.assertEqual("not_run", harvest.leg_conclusion([], name))
         self.assertEqual("unknown", harvest.leg_conclusion(None, name))
 
@@ -1076,8 +1098,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_permissions_are_read_only_and_minimal(self) -> None:
         self.assertEqual({"contents": "read"}, self.workflow["permissions"])
-        self.assertEqual({"contents": "read"}, self.jobs["plan"]["permissions"])
-        for name in ("harvest", "record"):
+        # The plan lists a private repository's own runs with its token (§113).
+        for name in ("plan", "harvest", "record"):
             self.assertEqual(
                 {"contents": "read", "actions": "read"}, self.jobs[name]["permissions"]
             )
@@ -1098,9 +1120,9 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIsInstance(job["timeout-minutes"], int)
                     self.assertLessEqual(job["timeout-minutes"], 15)
 
-    def test_it_runs_on_schedule_and_dispatch_only(self) -> None:
+    def test_it_runs_on_schedule_dispatch_and_a_self_nights_call_only(self) -> None:
         found = triggers(self.workflow)
-        self.assertEqual({"schedule", "workflow_dispatch"}, set(found))
+        self.assertEqual({"schedule", "workflow_dispatch", "workflow_call"}, set(found))
         (cron,) = found["schedule"]
         minute, hour, *rest = cron["cron"].split()
         self.assertEqual(["*", "*", "*"], rest)
@@ -1125,7 +1147,6 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 self.assertNotIn(name, listened.get("workflows", []))
         self.assertNotIn("workflow_run", triggers(self.workflow))
-        self.assertNotIn("workflow_call", triggers(self.workflow))
 
     def test_two_harvests_never_overlap_and_one_leg_never_stops_another(self) -> None:
         self.assertEqual(

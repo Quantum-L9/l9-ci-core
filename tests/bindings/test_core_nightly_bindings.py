@@ -124,6 +124,7 @@ def git(cwd: pathlib.Path, *arguments: str) -> str:
 
 CORE_CALLER = ".github/workflows/core-nightly-feedback.yml"
 HARVEST_CALLER = ".github/workflows/pr-failure-harvest.yml"
+SELF_CALLER = ".github/workflows/self-nightly.yml"
 
 
 def shadow(bindings: model.Bindings) -> list[model.Binding]:
@@ -143,6 +144,7 @@ class DeclarationTests(unittest.TestCase):
                 "shadow-sdk",
                 "resolver-feedback",
                 "resolver-feedback-harvest",
+                "resolver-feedback-self",
                 "core-self",
             ],
             [binding.id for binding in bindings.bindings],
@@ -218,7 +220,14 @@ class AdvanceTests(unittest.TestCase):
             self.base, "git", "init", "--quiet", "--initial-branch=main", str(self.work)
         )
         git(self.work, "remote", "add", "origin", str(self.origin))
-        for path in (".l9/bindings.yaml", FULL, SINK, CORE_CALLER, HARVEST_CALLER):
+        for path in (
+            ".l9/bindings.yaml",
+            FULL,
+            SINK,
+            CORE_CALLER,
+            HARVEST_CALLER,
+            SELF_CALLER,
+        ):
             (self.work / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, self.work / path)
         git(self.work, "add", "--all")
@@ -235,8 +244,8 @@ class AdvanceTests(unittest.TestCase):
         pull = mock.Mock(return_value={"number": 700, "node_id": "PR_NODE"})
         merge = mock.Mock(return_value=(False, "required check(s) not green"))
 
-        # The two resolver edges ride along, each at its own seed: resolver main
-        # is unchanged for each, so both stay converged and add nothing to the
+        # The three resolver edges ride along, each at its own seed: resolver main
+        # is unchanged for each, so all stay converged and add nothing to the
         # shadow proposal.
         def seed(binding: model.Binding, token: str | None) -> str:
             del token
@@ -259,6 +268,7 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(
             [
                 converge.PROPOSED,
+                converge.CONVERGED,
                 converge.CONVERGED,
                 converge.CONVERGED,
                 converge.CONVERGED,

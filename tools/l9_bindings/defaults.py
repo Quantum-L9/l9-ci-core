@@ -426,28 +426,31 @@ def release_plane_repositories(plane: pathlib.Path | None = None) -> tuple[str, 
 
 def _standard_release(
     consumer: str, workspace: pathlib.Path, plane: pathlib.Path | None
-) -> str | None:
-    """The standard release workflow of an unlisted ``consumer``, if it fits.
+) -> tuple[str, ...]:
+    """The workflows of ``consumer`` a standing rule admits and that fit it.
 
     A listed pair is derived from its entry, so it is never derived twice.
     """
     from . import core_ref, standard_release
 
     try:
-        rule = standard_release.load(plane)
-        if (
-            rule is None
-            or rule.workflow in release_plane_workflows(consumer, plane)
-            or not rule.covers(consumer, rule.workflow, exceptions())
-        ):
-            return None
-        path = workspace / rule.workflow
-        if path.is_symlink() or not path.is_file():
-            return None
-        return rule.workflow if rule.fits(path.read_text(encoding="utf-8")) else None
+        listed = release_plane_workflows(consumer, plane)
+        excepted = exceptions()
+        found = []
+        for rule in standard_release.load_all(plane):
+            path = workspace / rule.workflow
+            if (
+                rule.workflow not in listed
+                and rule.covers(consumer, rule.workflow, excepted)
+                and not path.is_symlink()
+                and path.is_file()
+                and rule.fits(path.read_text(encoding="utf-8"))
+            ):
+                found.append(rule.workflow)
+        return tuple(found)
     except (core_ref.CoreRefError, OSError, UnicodeDecodeError) as error:
         raise DefaultsInvalid(
-            f"{consumer}: the standard release workflow cannot be judged: {error}"
+            f"{consumer}: the standing admission cannot be judged: {error}"
         ) from error
 
 
@@ -463,9 +466,8 @@ def derive(
     for workflow in release_plane_workflows(consumer, plane):
         if (workspace / workflow).is_file():
             raw.append(_core_ref_raw(policy, workflow))
-    standard = _standard_release(consumer, workspace, plane)
-    if standard is not None:
-        raw.append(_core_ref_raw(policy, standard))
+    for workflow in _standard_release(consumer, workspace, plane):
+        raw.append(_core_ref_raw(policy, workflow))
     for library in policy.libraries:
         if library.producer == consumer:
             continue

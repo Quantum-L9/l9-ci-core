@@ -77,6 +77,13 @@ TRUSTED_EVENTS = frozenset({"schedule", "workflow_dispatch", "repository_dispatc
 #: A job that says in its own name that it does not block is not actionable.
 ADVISORY = "(advisory)"
 WHOLE_RUN = "(workflow run)"
+CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
+SUITE_LEG = "Full suite "
+#: A nightly leg's name and the Core workflow whose job it is.
+CORE_LEGS = {
+    SUITE_LEG: ".github/workflows/nightly-full-suite.yml",
+    "Nightly ": ".github/workflows/nightly-sink.yml",
+}
 #: Labels applied when the target repository already has them. None is
 #: created: whether the publishing identity may create labels is not assumed.
 LABELS = {"run": ("ci", "bug"), "security": ("security",)}
@@ -149,14 +156,15 @@ def _reason(status: int, response: Any) -> str:
 
 
 def existing_items(
-    transport: Transport, repository: str, creator: str
+    transport: Transport, repository: str, creator: str, inherited: str = ""
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Every item this creator opened in the repository, open or closed.
 
     Keyed by (kind, key). Two issues with one key should never exist; if they
-    do, the newest wins, as the rolling tracker's lookup decides.
+    do, the newest wins, as the rolling tracker's lookup decides. ``inherited`` is
+    the identity that opened them before the repository ran its own nightly.
     """
-    found: dict[tuple[str, str], dict[str, Any]] = {}
+    found = existing_items(transport, repository, inherited) if inherited else {}
     page = 1
     while True:
         status, response = transport(
@@ -235,6 +243,7 @@ def reconcile(
     authoritative: Sequence[str] = (),
     close_evidence: str = "",
     max_new: int = MAX_NEW,
+    inherited: str = "",
 ) -> dict[str, Any]:
     """Make the repository's items match the plan; report what changed.
 
@@ -244,7 +253,7 @@ def reconcile(
     """
     if not REPOSITORY.fullmatch(repository):
         raise ItemError(f"invalid repository {repository!r}")
-    held = existing_items(transport, repository, creator)
+    held = existing_items(transport, repository, creator, inherited)
     desired = {(item.kind, item.key): item for item in plan.desired}
     result: dict[str, Any] = {
         "repository": repository,
@@ -341,9 +350,15 @@ def reconcile(
 # --- feed: a completed workflow run -------------------------------------------
 
 
-def eligible(run: Mapping[str, Any], default_branch: str) -> tuple[bool, str]:
-    """Whether a run may open or close items, and why not."""
-    if run.get("status") != "completed":
+def eligible(
+    run: Mapping[str, Any], default_branch: str, current: str = ""
+) -> tuple[bool, str]:
+    """Whether a run may open or close items, and why not.
+
+    ``current`` is the run this tool runs in, as its last job: that one is still
+    going, and its finished jobs are read (AGENTS.md §113).
+    """
+    if run.get("status") != "completed" and str(run.get("id")) != current:
         return False, "the run is not completed"
     if run.get("event") not in TRUSTED_EVENTS:
         return False, f"event {run.get('event')!r} can be caused from a fork"
@@ -354,6 +369,20 @@ def eligible(run: Mapping[str, Any], default_branch: str) -> tuple[bool, str]:
     if run.get("head_branch") != default_branch:
         return False, f"the run is not on {default_branch}"
     return True, ""
+
+
+def run_key(source: str, path: str, name: str) -> str:
+    """The identity of one job's item.
+
+    A leg of a Core nightly keeps the key it has in Core's own run wherever it runs:
+    GitHub puts the calling job's name before it, and the run is another
+    repository's, but it is the same failure.
+    """
+    leaf = name.rsplit(" / ", 1)[-1]
+    for start, workflow in CORE_LEGS.items():
+        if leaf.startswith(start) and LEG.search(leaf):
+            return item_key("run", CORE_REPOSITORY.lower(), workflow, leaf)
+    return item_key("run", source.lower(), path, name)
 
 
 def _leg_repository(job_name: str, owner: str) -> str | None:
@@ -522,7 +551,7 @@ def _job_item(
     ]
     return Item(
         kind="run",
-        key=item_key("run", source.lower(), str(run.get("path")), name),
+        key=run_key(source, str(run.get("path")), name),
         title=f"CI run failure: {workflow} / {name}"[:240],
         body="\n".join(lines),
         evidence=f"Run: {job.get('html_url') or run.get('html_url')}",
@@ -556,11 +585,14 @@ def run_plans(
             continue
         routed = _leg_repository(name, owner) if route_legs else None
         target = routed or source
-        directory = _receipt_directory(receipts, routed) if routed else None
+        # Only the full suite's legs write receipts; a repository that runs both
+        # nightlies in one run has other legs beside them.
+        judged = routed if SUITE_LEG in name else None
+        directory = _receipt_directory(receipts, judged) if judged else None
         facts = _receipt_facts(directory) if directory is not None else None
-        leg = routed is not None and receipts is not None
+        leg = judged is not None and receipts is not None
         plan = plans.setdefault(target, Plan())
-        identity = ("run", item_key("run", source.lower(), str(run.get("path")), name))
+        identity = ("run", run_key(source, str(run.get("path")), name))
         if conclusion in FAILED:
             failed_any = True
             plan.desired.append(_job_item(run, job, source, facts, leg))
@@ -746,7 +778,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     )
     run = _get(reader, f"/repos/{args.repository}/actions/runs/{int(args.run_id)}")
     home = _get(reader, f"/repos/{args.repository}")
-    accepted, why = eligible(run, str(home.get("default_branch") or ""))
+    accepted, why = eligible(
+        run,
+        str(home.get("default_branch") or ""),
+        os.environ.get("GITHUB_RUN_ID", "") if args.current else "",
+    )
     if not accepted:
         print(f"::notice title=Remediation items::run {args.run_id} is not read: {why}")
         return 0
@@ -754,7 +790,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     # leg is an ordinary job.
     receipts = (
         Path(args.receipts)
-        if args.receipts and run.get("path") == args.receipt_workflow
+        if args.receipts and (args.current or run.get("path") == args.receipt_workflow)
         else None
     )
     plans = run_plans(
@@ -782,7 +818,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
             )
             continue
         try:
-            result = reconcile(transport, repository, args.creator, plan)
+            result = reconcile(
+                transport, repository, args.creator, plan, inherited=args.inherited
+            )
         except ItemError as error:
             # One repository that refuses does not stop the others; the run
             # still fails, so the refusal is itself a visible failure.
@@ -800,6 +838,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--repository", required=True, help="the run's repository")
     run.add_argument("--run-id", required=True)
     run.add_argument("--creator", required=True, help="login that owns the items")
+    run.add_argument(
+        "--inherited-creator",
+        dest="inherited",
+        default="",
+        help="login that opened the items before the repository ran its own nightly",
+    )
+    run.add_argument(
+        "--current",
+        action="store_true",
+        help="the run is this job's own: read its finished jobs",
+    )
     run.add_argument("--receipts", default="", help="downloaded receipt artifacts")
     run.add_argument(
         "--receipt-workflow",

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from urllib.parse import unquote
 from collections.abc import Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, datetime, timezone
@@ -1064,6 +1065,112 @@ class DependencyAuditTests(unittest.TestCase):
         self.assertEqual(1, len(github.rolling_opened()), "still one rolling issue")
 
 
+class OwnNightTests(unittest.TestCase):
+    """A repository that runs the sink on itself (AGENTS.md section 113) writes with
+    its own token, and goes on with the issue Core's App opened: the ratchet's
+    state is in that issue."""
+
+    OWN = "github-actions[bot]"
+
+    class GitHub(FakeGitHub):
+        """GitHub's ``creator`` filter, and who opened each issue."""
+
+        writer = CREATOR
+
+        def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+            status, answer = super().__call__(method, path, body)
+            if method == "POST" and path.endswith("/issues"):
+                answer["by"] = self.writer
+            if method == "GET" and "/issues?" in path:
+                creator = unquote(path.split("creator=")[1].split("&")[0])
+                answer = [i for i in answer if i["by"] == creator]
+            return status, answer
+
+    def night(self, github: FakeGitHub, *, own: bool) -> dict[str, Any]:
+        return sink.report(
+            github,
+            REPO,
+            SHA,
+            "refs/heads/main",
+            self.OWN if own else CREATOR,
+            [],
+            {},
+            "2026-12-31",
+            "",
+            inherited=CREATOR if own else "",
+        )
+
+    def test_the_apps_issue_and_its_baseline_are_continued(self) -> None:
+        github = self.GitHub()
+        github.alerts = [alert(1)]
+        self.assertEqual("pass", self.night(github, own=False)["ratchet"])
+        github.writer = self.OWN
+        kept = self.night(github, own=True)
+        self.assertEqual((7, "pass"), (kept["issue"], kept["ratchet"]))
+        self.assertEqual(1, len(github.rolling_opened()), "no second rolling issue")
+        # The remediation item the App opened is the same item, not a second one.
+        self.assertEqual(
+            (0, 0),
+            (
+                kept["remediation_items"]["opened"],
+                kept["remediation_items"]["closed"],
+            ),
+        )
+        # A rise is judged against the App's last night, not taken as a first night.
+        github.alerts = [alert(1), alert(2)]
+        self.assertEqual("fail", self.night(github, own=True)["ratchet"])
+
+    def test_the_apps_remediation_item_is_closed_by_the_own_night(self) -> None:
+        github = self.GitHub()
+        github.alerts = [alert(1)]
+        self.assertEqual(
+            1, self.night(github, own=False)["remediation_items"]["opened"]
+        )
+        github.writer, github.alerts = self.OWN, []
+        self.assertEqual(1, self.night(github, own=True)["remediation_items"]["closed"])
+
+    def test_a_token_without_the_write_permission_fails_the_night_by_name(self) -> None:
+        def refused(method: str, path: str, body: Any) -> tuple[int, Any]:
+            if method == "GET":
+                return FakeGitHub()(method, path, body)
+            return 403, {"message": "Resource not accessible by integration"}
+
+        with self.assertRaisesRegex(
+            sink.SinkError, "HTTP 403.*Resource not accessible by integration"
+        ):
+            self.night(refused, own=True)  # type: ignore[arg-type]
+
+    def test_a_project_below_the_root_is_audited_where_it_is(self) -> None:
+        import yaml  # noqa: PLC0415
+
+        text = (ROOT / sink.WORKFLOW).read_text(encoding="utf-8")
+        steps = {s.get("id"): s for s in yaml.safe_load(text)["jobs"]["sink"]["steps"]}
+        for name in ("detect", "pip_audit"):
+            self.assertEqual(
+                "${{ inputs.project-dir || '.' }}", steps[name]["working-directory"]
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp, "service")
+            project.mkdir()
+            (project / "pyproject.toml").touch()
+            for directory, found in ((Path(tmp), "false"), (project, "true")):
+                output = Path(tmp, "out")
+                output.write_text("")
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "GITHUB_OUTPUT": str(output),
+                    "GITHUB_STEP_SUMMARY": os.devnull,
+                }
+                subprocess.run(
+                    ["bash", "-c", steps["detect"]["run"]],
+                    cwd=directory,
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                )
+                self.assertIn(f"python={found}\n", output.read_text())
+
+
 class CommandLineTests(unittest.TestCase):
     def test_exit_codes(self) -> None:
         args = [
@@ -1231,8 +1338,13 @@ class WorkflowTests(unittest.TestCase):
                 " && steps.codeql_analyze.outcome != 'failure'"
                 " && steps.actionlint_check.outcome != 'failure'"
                 " && steps.bandit.outcome != 'failure' }}",
-                "${{ !cancelled() && steps.sink_tool.outcome == 'success' }}",
-                "${{ !cancelled() && steps.sink_token.outcome == 'success' }}",
+                # The App token is minted in Core's run only; without it the steps
+                # below still wait for the tool (AGENTS.md section 113).
+                "${{ !cancelled() && github.repository == 'Quantum-L9/l9-ci-core'"
+                " && steps.sink_tool.outcome == 'success' }}",
+                "${{ !cancelled() && steps.sink_tool.outcome == 'success'"
+                " && (steps.sink_token.outcome == 'success'"
+                " || github.repository != 'Quantum-L9/l9-ci-core') }}",
                 "${{ !cancelled() && steps.upload_sarif.outcome == 'success' }}",
             ],
             [s.get("if") for s in steps[start:] if s.get("name") not in SHADOW_STEPS],
@@ -1315,7 +1427,17 @@ class WorkflowTests(unittest.TestCase):
         workflow = yaml.safe_load(self.committed)
         self.assertEqual({"contents": "read"}, workflow["permissions"])
         job = workflow["jobs"]["sink"]
-        self.assertEqual({"contents": "read", "actions": "read"}, job["permissions"])
+        # The two writes are a repository's own night's (AGENTS.md section 113):
+        # what publishes in Core's run is the App token below, never github.token.
+        self.assertEqual(
+            {
+                "contents": "read",
+                "actions": "read",
+                "security-events": "write",
+                "issues": "write",
+            },
+            job["permissions"],
+        )
         mint = next(s for s in job["steps"] if s.get("id") == "sink_token")
         self.assertEqual(
             {
@@ -1333,7 +1455,7 @@ class WorkflowTests(unittest.TestCase):
             set(re.findall(r"secrets\.([A-Z0-9_]+)", self.committed)),
         )
         self.assertEqual(
-            "github.repository == 'Quantum-L9/l9-ci-core'",
+            "github.repository_owner == 'Quantum-L9'",
             workflow["jobs"]["plan"]["if"],
         )
 
@@ -3618,6 +3740,7 @@ class SinkReuseShadowTests(unittest.TestCase):
             "SCAN_REVISION": SHA,
             "SCAN_SLUG": self.SLUG,
             "GITHUB_RUN_ID": "9",
+            "GITHUB_REPOSITORY": sink_reuse.CORE,
         }
         self.runs: list[dict[str, Any]] = []
         self.run_: dict[str, Any] = {
@@ -3941,6 +4064,24 @@ class SinkReuseShadowTests(unittest.TestCase):
         target = self.temp / "l9-sink-scan-key" / sink_reuse.KEY_FILE
         shadow = json.loads(target.read_text(encoding="utf-8"))["shadow"]
         self.assertEqual("the comparison did not finish", shadow["reason"])
+
+    def test_a_repositorys_own_night_is_compared_with_its_own_nights(self) -> None:
+        """AGENTS.md section 113: its keys are in its runs of the calling workflow."""
+        repository = "Quantum-L9/a-service"
+        self.env["GITHUB_REPOSITORY"] = repository
+        self.env["GITHUB_WORKFLOW_REF"] = (
+            f"{repository}/.github/workflows/l9-nightly.yml@refs/heads/main"
+        )
+        api = mock.Mock()
+        api.json.side_effect = [{"default_branch": "main"}, {"workflow_runs": []}]
+        self.recorded(api)
+        paths = [call.args[0] for call in api.json.call_args_list]
+        self.assertEqual(f"repos/{repository}", paths[0])
+        self.assertTrue(
+            paths[1].startswith(
+                f"repos/{repository}/actions/workflows/l9-nightly.yml/runs?"
+            )
+        )
 
     def test_a_compared_night_is_recorded_with_what_it_read(self) -> None:
         self.runs = [

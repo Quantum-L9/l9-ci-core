@@ -27,6 +27,11 @@ A receipt qualifies only when all of these hold:
 * it is accepted by :func:`accepts`, and every raw report file it names
   matches its recorded sha256.
 
+A repository that runs Core's nightly on itself (AGENTS.md section 113) holds its own
+receipts. With a token that reads its runs, :func:`qualify` looks there after Core:
+in runs of its :data:`OWN_WORKFLOW` at the release commit itself, where GitHub records a
+call of Core's nightly at the Core revision the receipt names. The rest is the same.
+
 The receipt's bytes are hashed and recorded, so the release evidence names
 the exact document it relied on.
 """
@@ -49,6 +54,8 @@ from typing import Any
 SCHEMA = "l9.release-test-receipt/v1"
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
+#: The one file through which a repository runs Core's nightly on itself.
+OWN_WORKFLOW = "l9-nightly.yml"
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 MAX_AGE_DAYS = 7
 RUNS_PAGE = 100
@@ -208,7 +215,10 @@ def _timestamp(value: Any) -> datetime.datetime | None:
 
 
 def candidates(
-    runs: Any, default_branch: str, now: datetime.datetime
+    runs: Any,
+    default_branch: str,
+    now: datetime.datetime,
+    workflow: str = NIGHTLY_WORKFLOW,
 ) -> list[Mapping[str, Any]]:
     """Nightly runs that may hold the evidence, newest first."""
 
@@ -223,8 +233,8 @@ def candidates(
             and stamp >= oldest
             and run.get("status") == "completed"
             and run.get("event") in NIGHTLY_EVENTS
-            and run.get("path") == f".github/workflows/{NIGHTLY_WORKFLOW}"
-            # Only a run GitHub records on Core's default branch: a dispatch on
+            and run.get("path") == f".github/workflows/{workflow}"
+            # Only a run GitHub records on the host's default branch: a dispatch on
             # any other branch runs the same path with other code.
             and run.get("head_branch") == default_branch
         ):
@@ -275,6 +285,8 @@ def _leg(
         "tested_revision": commit,
     }
     accepts(reuse, receipt, expected, archive, validate)
+    if core.lower() != CORE_REPOSITORY.lower():
+        _check_own_run(reuse, run, core, commit, receipt)
     check_key(key, repository, commit, tree)
     if scope != "full":
         raise Refused("the leg's test phase ran a scope, not the full suite")
@@ -293,6 +305,25 @@ def _leg(
     }
 
 
+def _check_own_run(
+    reuse: ModuleType,
+    run: Mapping[str, Any],
+    host: str,
+    commit: str,
+    receipt: Mapping[str, Any],
+) -> None:
+    """Raise unless GitHub's record of the target's own run proves Core ran it here."""
+
+    if run.get("head_sha") != commit:
+        raise Refused("the repository's own run is not at the release commit")
+    recorded = reuse.recorded_core(run, host)
+    if recorded is None or receipt.get("core_sha") != recorded:
+        raise Refused(
+            "the run does not record a call of Core's nightly at the Core revision "
+            "the receipt names"
+        )
+
+
 def _input_refusal(repository: str, commit: str) -> str | None:
     """Why the inputs name nothing to qualify, or None."""
 
@@ -303,15 +334,15 @@ def _input_refusal(repository: str, commit: str) -> str | None:
     return None
 
 
-def _nightly_runs(api: Any, core: str) -> tuple[str, Any]:
-    """Core's default branch and its completed nightly runs, or raise."""
+def _nightly_runs(api: Any, core: str, workflow: str) -> tuple[str, Any]:
+    """The host's default branch and its completed nightly runs, or raise."""
 
     described = api.json(f"repos/{core}")
     branch = described.get("default_branch") if isinstance(described, dict) else None
     if not isinstance(branch, str) or not branch:
-        raise Refused("Core's default branch could not be read")
+        raise Refused(f"{core}'s default branch could not be read")
     listing = api.json(
-        f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
+        f"repos/{core}/actions/workflows/{workflow}/runs"
         f"?status=completed&per_page={RUNS_PAGE}"
     )
     return branch, listing.get("workflow_runs") if isinstance(listing, dict) else None
@@ -326,12 +357,14 @@ def qualify(
     validate: Callable[[Any], list[str]] | None = None,
     core: str = CORE_REPOSITORY,
     now: datetime.datetime | None = None,
+    own_api: Any = None,
 ) -> dict[str, Any]:
     """The qualification record for ``commit``; never raises.
 
     ``qualified`` is true only when one nightly leg receipt proves the test
     phase; ``receipt`` then names it. Every run examined and refused is listed
-    with its reason."""
+    with its reason. ``own_api`` reads the repository's own runs; without it only
+    Core's are read."""
 
     record: dict[str, Any] = {
         "schema": SCHEMA,
@@ -355,28 +388,42 @@ def qualify(
     try:
         reuse = reuse or reuse_module()
         validate = validate or reuse.load_validator(_CORE_TOOLS.parent)
-        branch, runs = _nightly_runs(api, core)
-    except Exception as error:  # noqa: BLE001 - any read failure is no reuse
-        record["reason"] = f"Core's nightly runs could not be read: {error}"
+    except Exception as error:  # noqa: BLE001 - any load failure is no reuse
+        record["reason"] = f"Core's receipt reader could not be loaded: {error}"
         return record
     moment = now or datetime.datetime.now(datetime.timezone.utc)
-    for run in candidates(runs, branch, moment):
+    sources = [(api, core, NIGHTLY_WORKFLOW)]
+    if own_api is not None:
+        sources.append((own_api, repository, OWN_WORKFLOW))
+    unread = []
+    for reader, host, workflow in sources:
         try:
-            record["receipt"] = _leg(
-                reuse, api, core, run, repository, commit, tree, validate
-            )
-        except Exception as error:  # noqa: BLE001 - any doubt refuses this run
-            record["refused"].append({"run_id": run.get("id"), "reason": str(error)})
+            branch, runs = _nightly_runs(reader, host, workflow)
+        except Exception as error:  # noqa: BLE001 - any read failure is no reuse
+            unread.append(f"{host}'s nightly runs could not be read: {error}")
             continue
-        record["qualified"] = True
-        record["reason"] = (
-            f"nightly run {run.get('id')} attempt {run.get('run_attempt')} "
-            f"passed the full suite at {commit}"
-        )
-        return record
-    record["reason"] = (
-        f"no nightly run of the last {MAX_AGE_DAYS} days proves the full suite "
-        f"at {commit}"
+        for run in candidates(runs, branch, moment, workflow):
+            try:
+                record["receipt"] = _leg(
+                    reuse, reader, host, run, repository, commit, tree, validate
+                )
+            except Exception as error:  # noqa: BLE001 - any doubt refuses this run
+                record["refused"].append(
+                    {"run_id": run.get("id"), "reason": str(error)}
+                )
+                continue
+            record["qualified"] = True
+            record["reason"] = (
+                f"nightly run {run.get('id')} attempt {run.get('run_attempt')} "
+                f"passed the full suite at {commit}"
+            )
+            return record
+    record["reason"] = "; ".join(
+        [
+            f"no nightly run of the last {MAX_AGE_DAYS} days proves the full suite "
+            f"at {commit}",
+            *unread,
+        ]
     )
     return record
 

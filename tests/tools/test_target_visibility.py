@@ -267,6 +267,84 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual([self.KEPT, self.LEFT_OUT], self.legs(outputs))
         self.assertEqual("", outputs["unresolved"])
 
+    def own(self, *, host_private: bool = True, **env: str) -> tuple[int, str, str]:
+        """(exit code, outputs, printed) of the plan of a repository's own night
+        (AGENTS.md §113). No declaration exists there, so none can be read."""
+        read = reader(host=HOST, host_private=host_private)
+
+        def answered(repository: str) -> tuple[int, object]:
+            status, answer = read(repository)
+            assert isinstance(answer, dict)
+            return status, {**answer, "default_branch": "trunk"}
+
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "out"
+            output.touch()
+            values = {
+                tv.HOST_ENV: HOST,
+                tv.SELF_ENV: "true",
+                "GITHUB_SHA": "b" * 40,
+                "GITHUB_REF": "refs/heads/trunk",
+                "GITHUB_OUTPUT": str(output),
+                **env,
+            }
+            with (
+                mock.patch.object(tv, "github_read", lambda token: answered),
+                mock.patch.dict("os.environ", values),
+                mock.patch.object(nightly_sink, "ROOT", Path(tmp)),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(out),
+            ):
+                code = nightly_sink.main(["plan"])
+            return code, output.read_text(), out.getvalue()
+
+    def test_a_repositorys_own_night_plans_itself_at_the_runs_commit(self) -> None:
+        for host_private in (True, False):
+            with self.subTest(host_private=host_private):
+                code, outputs, _ = self.own(host_private=host_private)
+                self.assertEqual(0, code)
+                values = dict(line.split("=", 1) for line in outputs.splitlines())
+                self.assertEqual("", values["unresolved"])
+                self.assertEqual(
+                    [
+                        {
+                            "repository": HOST,
+                            "branch": "trunk",
+                            # Read with the job's own token, whatever it is.
+                            "private": False,
+                            "revision": "b" * 40,
+                            "slug": "example-host",
+                            "name": "host",
+                        }
+                    ],
+                    json.loads(values["matrix"])["include"],
+                )
+
+    def test_an_own_night_off_the_default_branch_or_unreadable_is_refused(self) -> None:
+        for env, reason in (
+            ({"GITHUB_REF": "refs/heads/other"}, "default branch, trunk, only"),
+            ({"GITHUB_REF": "refs/pull/1/merge"}, "default branch, trunk, only"),
+            ({"GITHUB_SHA": ""}, "names no repository and commit"),
+        ):
+            with self.subTest(env=env):
+                code, outputs, printed = self.own(**env)
+                self.assertEqual((2, ""), (code, outputs))
+                self.assertIn(reason, printed)
+        with (
+            mock.patch.object(
+                tv, "github_read", lambda token: lambda name: (404, None)
+            ),
+            self.assertRaisesRegex(tv.VisibilityError, "grant contents: read"),
+        ):
+            tv.own_target(
+                {tv.HOST_ENV: HOST, tv.SELF_ENV: "true", "GITHUB_SHA": "b" * 40}
+            )
+
+    def test_cores_own_run_has_no_own_target(self) -> None:
+        for value in ("", "false"):
+            self.assertIsNone(tv.own_target({tv.HOST_ENV: HOST, tv.SELF_ENV: value}))
+
     def test_a_refused_dispatch_does_not_repeat_the_name_it_was_given(self) -> None:
         for repository in (self.LEFT_OUT, "Quantum-L9/unscanned-repo"):
             out = io.StringIO()

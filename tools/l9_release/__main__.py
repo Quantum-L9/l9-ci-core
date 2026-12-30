@@ -12,7 +12,8 @@
     verify  [--dist DIR]                      re-download and check everything
 
 ``qualify-tests`` reads Core's nightly receipts with the token in
-``L9_RELEASE_RECEIPT_TOKEN`` and always prints its record to stdout and exits ``0``: a
+``L9_RELEASE_RECEIPT_TOKEN``, and the target's own with ``L9_RELEASE_OWN_RECEIPT_TOKEN``
+when it is set, and always prints its record to stdout and exits ``0``: a
 refused qualification means the build runs every phase. ``plan`` writes its decision to ``$GITHUB_OUTPUT`` when set (``configured``
 is ``false`` for a repository without ``.l9/release.json``, which is not an
 error). Exit codes: ``0`` done, ``1`` refused by a precondition, ``2`` tool,
@@ -132,6 +133,9 @@ def run(
             commit,
             suite_receipt.api_from_token(
                 os.environ.get("L9_RELEASE_RECEIPT_TOKEN", "")
+            ),
+            own_api=suite_receipt.api_from_token(
+                os.environ.get("L9_RELEASE_OWN_RECEIPT_TOKEN", "")
             ),
         )
         # The record goes to stdout only: the engine writes no file at a path

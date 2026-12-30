@@ -156,14 +156,62 @@ class AdmissionTests(Case):
             core_ref.narrowing(consumer, binding)
 
 
+class SelfNightlyTests(Case):
+    """The one file through which a repository runs Core's nightlies on itself (§113)."""
+
+    FILE = ".github/workflows/l9-nightly.yml"
+    CALLED = ".github/workflows/self-nightly.yml"
+
+    def test_the_rule_names_one_file_and_cores_one_entry_point(self) -> None:
+        self.assertEqual(
+            (
+                standard_release.load(),
+                standard_release.StandardRelease(self.FILE, (self.CALLED,)),
+            ),
+            standard_release.load_all(),
+        )
+        called = yaml.safe_load((ROOT / self.CALLED).read_text(encoding="utf-8"))
+        self.assertEqual(["workflow_call"], list(called[True]))
+
+    def test_any_repositorys_file_is_derived_permitted_managed_and_moved(self) -> None:
+        text = workflow((self.CALLED, PIN))
+        self.write(text, self.FILE)
+        [binding] = defaults.derive(NEW, self.work)
+        self.assertEqual(self.FILE, binding.file)
+        self.assertEqual((self.CALLED,), core_ref.narrowing(NEW, binding))
+        self.assertEqual(1, core_ref.rewrite(self.work, binding, TARGET))
+        self.assertEqual({census.MANAGED}, self.classes(NEW, text, self.FILE))
+
+    def test_another_core_surface_or_an_excepted_repository_is_not_admitted(
+        self,
+    ) -> None:
+        text = workflow((self.CALLED, PIN), (ANALYZE, PIN))
+        self.write(text, self.FILE)
+        self.assertEqual([], self.derived(NEW))
+        self.assertEqual({census.UNEXPLAINED}, self.classes(NEW, text, self.FILE))
+        self.write(workflow((self.CALLED, PIN)), self.FILE)
+        self.assertEqual([], self.derived(EXCEPTED))
+
+    def test_a_malformed_rule_fails(self) -> None:
+        for raw in ({}, [], {"workflow": self.FILE}):
+            channel = {"enabled": True, "self_nightly_workflow": raw}
+            plane = {"core_release": {"optional_integration_channel": channel}}
+            with self.subTest(raw=raw), self.assertRaises(core_ref.CoreRefError):
+                standard_release.parse_all(plane, "p")
+
+
 class DiscoveryTests(Case):
     def discover(
-        self, text: str | None, consumer: str = NEW, **entry: Any
+        self,
+        text: str | None,
+        consumer: str = NEW,
+        file: str = WORKFLOW,
+        **entry: Any,
     ) -> list[str]:
         def optional(url: str, token: str) -> tuple[int, Any]:
             if "/orgs/" in url:
                 return 200, [{"full_name": consumer, **entry}]
-            if url.endswith(f"/contents/{WORKFLOW}") and text is not None:
+            if url.endswith(f"/contents/{file}") and text is not None:
                 content = base64.b64encode(text.encode()).decode()
                 return 200, {"encoding": "base64", "content": content}
             return 404, {}
@@ -173,6 +221,13 @@ class DiscoveryTests(Case):
 
     def test_a_new_service_enters_the_run_without_an_entry(self) -> None:
         self.assertEqual([NEW], self.discover(STANDARD))
+
+    def test_a_repository_with_its_own_night_enters_the_run_without_an_entry(
+        self,
+    ) -> None:
+        file, called = SelfNightlyTests.FILE, SelfNightlyTests.CALLED
+        self.assertEqual([NEW], self.discover(workflow((called, PIN)), file=file))
+        self.assertEqual([], self.discover(STANDARD, file=file))
 
     def test_what_the_rule_refuses_does_not_enter(self) -> None:
         self.assertEqual([], self.discover(None))

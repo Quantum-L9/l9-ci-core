@@ -16,6 +16,8 @@ change.
 > **2026-12-30 (AGENTS.md §111).** Core is public, so only repositories proven public
 > run here. The nightly full suite of the private ones does not run until a private
 > repository hosts it. "Every declared repository" below means every public one.
+> Since AGENTS.md §113 a private repository runs this workflow on itself
+> ([self-nightly.md](self-nightly.md)).
 
 ## Decision
 

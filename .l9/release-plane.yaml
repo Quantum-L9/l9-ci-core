@@ -89,6 +89,13 @@ core_release:
       permitted_surfaces:
         - .github/workflows/analyze-semgrep.yml
         - .github/actions/container-release
+    # The same standing admission for the one file through which a repository runs
+    # Core's nightlies on itself (AGENTS.md section 113). It may pin only Core's
+    # entry point. No repository is named, because this file is public.
+    self_nightly_workflow:
+      workflow: .github/workflows/l9-nightly.yml
+      permitted_surfaces:
+        - .github/workflows/self-nightly.yml
     consumers:
       - repository: Quantum-L9/l9-cognitive-runtime
         workflow: .github/workflows/release-staging.yml

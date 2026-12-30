@@ -149,7 +149,7 @@ PIN1_REQUIRED_MIRRORS = frozenset(
         (".github/workflows/sdk-contract-check.yml", 49),
         (".l9/architecture.yaml", 45),
         (".github/workflows/central-semgrep.yml", 251),
-        (".github/workflows/nightly-sink.yml", 319),
+        (".github/workflows/nightly-sink.yml", 339),
         (".github/workflows/analyze-semgrep.yml", 244),
     }
 )

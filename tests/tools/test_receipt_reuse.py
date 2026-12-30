@@ -1553,6 +1553,57 @@ class NightlyTests(NightlyCase):
                     f"repos/{CORE_REPO}/actions/artifacts/79/zip", api.paths
                 )
 
+    def own_night(
+        self, called: list[dict[str, str]] | None, **env: str
+    ) -> dict[str, Any]:
+        """The decision in a repository's own night (AGENTS.md §113): its runs of the
+        calling workflow hold the receipts, Core holds Core's trees."""
+        own = ".github/workflows/l9-nightly.yml"
+        api = self.napi(
+            run={"head_sha": "e" * 40, "path": own, "referenced_workflows": called}
+        )
+        api.answers = {
+            path.replace(
+                f"repos/{CORE_REPO}/actions/", f"repos/{REPO}/actions/"
+            ).replace("nightly-full-suite.yml/runs", "l9-nightly.yml/runs"): body
+            for path, body in api.answers.items()
+        }
+        api.answers[f"repos/{REPO}"] = {"default_branch": "main"}
+        env = {"GITHUB_WORKFLOW_REF": f"{REPO}/{own}@refs/heads/main", **env}
+        return self.decide_nightly(api, GITHUB_REPOSITORY=REPO, **env)
+
+    CALLED = f"{CORE_REPO}/.github/workflows/self-nightly.yml@{CORE}"
+
+    def test_a_repositorys_own_night_reuses_its_own_pass(self) -> None:
+        nested = self.CALLED.replace("self-nightly", "nightly-full-suite")
+        decision = self.own_night(
+            [{"path": self.CALLED, "sha": CORE}, {"path": nested, "sha": CORE}]
+        )
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(NIGHTLY_RUN, decision["source_run_id"])
+
+    def test_an_own_run_proves_nothing_unless_it_called_that_core(self) -> None:
+        other = {"path": self.CALLED, "sha": "e" * 40}
+        for called in (
+            None,
+            [],
+            [other],
+            [{"path": self.CALLED.replace(CORE_REPO, "x/l9-ci-core"), "sha": CORE}],
+            [{"path": self.CALLED.replace("self-nightly", "org-ci"), "sha": CORE}],
+            [{"path": self.CALLED, "sha": CORE}, other],
+        ):
+            with self.subTest(called=called):
+                decision = self.own_night(called)
+                self.assertFalse(decision["reused"])
+                self.assertIn("recorded head", decision["refused"][0]["reason"])
+
+    def test_an_own_run_whose_workflow_is_unknown_is_not_reused(self) -> None:
+        for ref in ("", "x/y/.github/workflows/l9-nightly.yml@refs/heads/main"):
+            with self.subTest(ref=ref):
+                decision = self.own_night(None, GITHUB_WORKFLOW_REF=ref)
+                self.assertFalse(decision["reused"])
+                self.assertIn("own workflow is unknown", decision["reason"])
+
     def test_the_receipts_core_revision_must_be_the_runs_recorded_head(self) -> None:
         # The receipt names CORE; GitHub says the run ran another revision.
         decision = self.decide_nightly(self.napi(run={"head_sha": "e" * 40}))
@@ -2129,6 +2180,8 @@ class NightlyInputsShadowTests(NightlyInputsCase):
     NAMED_NOT_READ = {
         # receipt_reuse compares it with the path GitHub reports for a run.
         ".github/workflows/org-ci.yml",
+        # The same, for a repository's own night (NIGHTLY_CALLED).
+        ".github/workflows/self-nightly.yml",
         # pr_test_scope compares it with a changed path (WHOLE_SUITE_WORKFLOWS);
         # it never opens it.
         ".github/workflows/self-ci.yml",

@@ -160,16 +160,15 @@ def _standard_release(
     """The surfaces the standing admission permits this binding, if it reaches it."""
     from . import defaults, standard_release
 
-    rule = standard_release.parse(document, plane)
-    if rule is None:
-        return None
+    rules = standard_release.parse_all(document, plane)
     try:
         exceptions = defaults.exceptions()
     except defaults.DefaultsInvalid as error:
         raise CoreRefError(str(error)) from error
-    if not rule.covers(consumer, binding.file, exceptions):
-        return None
-    return rule.surfaces
+    for rule in rules:
+        if rule.covers(consumer, binding.file, exceptions):
+            return rule.surfaces
+    return None
 
 
 def _engine_callers(document: Any) -> list[Any]:

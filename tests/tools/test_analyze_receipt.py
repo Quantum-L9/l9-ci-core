@@ -753,6 +753,18 @@ class ContextEdgeTests(WriterCase):
                     receipt["errors"],
                 )
 
+    def test_a_called_workflow_is_named_by_its_own_ref(self) -> None:
+        # A repository's own night (AGENTS.md section 113): GITHUB_WORKFLOW_REF is
+        # the calling file's, and the job states the called one.
+        own = self.build()
+        called = self.build(
+            GITHUB_WORKFLOW_REF="Quantum-L9/x/.github/workflows/l9-nightly.yml@main",
+            RECEIPT_WORKFLOW_REF=self.env()["GITHUB_WORKFLOW_REF"],
+        )
+        self.assertIsNotNone(called["workflow_blob"])
+        for field in ("workflow_path", "workflow_blob", "errors"):
+            self.assertEqual(own[field], called[field])
+
     def test_a_bad_core_sha_is_recorded_as_null(self) -> None:
         receipt = self.build(CORE_SHA="not-a-sha")
         self.assertIsNone(receipt["core_sha"])

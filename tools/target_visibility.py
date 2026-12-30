@@ -16,6 +16,9 @@ This module is the one place that decides whether a target may run:
   is left out whatever GitHub says; ``private: false`` in a declaration is
   never proof of anything.
 
+A repository that calls Core's nightlies (AGENTS.md section 113) runs exactly one
+target, itself: :func:`own_target`. It names no list and reads nobody else's.
+
 Nothing here prints the name of a target that is not proven public: only counts.
 
 The reads carry the job's own ``github.token``, which sees no other private
@@ -69,6 +72,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DECLARATION = Path(".l9/promotion-canary.json")
 HOST_ENV = "GITHUB_REPOSITORY"
 TOKEN_ENV = "L9_VISIBILITY_TOKEN"
+#: ``true`` in a run of another repository that called Core's workflow.
+SELF_ENV = "L9_NIGHTLY_SELF"
 MATRIX_ENV = "L9_MATRIX"
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 RUN_ID = re.compile(r"[0-9]{1,20}")
@@ -147,6 +152,41 @@ class Visibility:
 
 def from_env(env: Mapping[str, str], token_env: str = TOKEN_ENV) -> Visibility:
     return Visibility(env.get(HOST_ENV, ""), github_read(env.get(token_env, "")))
+
+
+def own_target(
+    env: Mapping[str, str], token_env: str = TOKEN_ENV
+) -> dict[str, Any] | None:
+    """The calling repository as its own and only target; ``None`` in Core's run.
+
+    At the run's own commit, on its default branch: every job of one night then
+    judges one revision, and GitHub's record of the run names it. ``private`` says
+    which token reads a target, not its visibility: this one is read with the job's
+    own ``github.token``, never with the organization's.
+    """
+    if env.get(SELF_ENV, "").strip().lower() != "true":
+        return None
+    visibility = from_env(env, token_env)
+    host, revision = visibility.host, env.get("GITHUB_SHA", "").strip()
+    if not REPOSITORY.fullmatch(host) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise VisibilityError("the run names no repository and commit")
+    status, body = visibility.read(host)
+    branch = body.get("default_branch") if isinstance(body, Mapping) else None
+    if status != 200 or not isinstance(branch, str) or not branch:
+        raise VisibilityError(
+            f"the calling repository cannot be read (HTTP {status}): the calling job "
+            "must grant contents: read"
+        )
+    if env.get("GITHUB_REF", "") != f"refs/heads/{branch}":
+        raise VisibilityError(f"a nightly runs on the default branch, {branch}, only")
+    return {
+        "repository": host,
+        "branch": branch,
+        "private": False,
+        "revision": revision,
+        "nightly": True,
+        "canary": False,
+    }
 
 
 @dataclass(frozen=True)

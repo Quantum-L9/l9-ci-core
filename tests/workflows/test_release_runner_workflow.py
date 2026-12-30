@@ -144,7 +144,7 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         )
         self.assertEqual({"vars.BIRTH_APP_ID"}, set(re.findall(r"vars\.[A-Z_]+", text)))
         self.assertNotIn("release-runner", yaml.safe_dump(self.jobs))
-        for name, count in (("discover", 2), ("release", 2)):
+        for name, count in (("discover", 2), ("release", 3)):
             steps = app_steps(self.jobs[name])
             self.assertEqual(count, len(steps), name)
             for step in steps:
@@ -209,8 +209,18 @@ class ReleaseRunnerWorkflowTests(unittest.TestCase):
         )
 
     def test_release_token_is_one_repository_contents_write(self) -> None:
-        steps = app_steps(self.jobs["release"])
-        self.assertEqual(["app", "publish_app"], [step["id"] for step in steps])
+        minted = app_steps(self.jobs["release"])
+        self.assertEqual(
+            ["app", "receipts_app", "publish_app"], [step["id"] for step in minted]
+        )
+        # The one that is not a write token reads the target's own nightly runs.
+        reader = minted.pop(1)
+        self.assertEqual("${{ matrix.name }}", reader["with"]["repositories"])
+        self.assertEqual(
+            {"permission-actions": "read", "permission-contents": "read"},
+            {k: v for k, v in reader["with"].items() if k.startswith("permission-")},
+        )
+        steps = minted
         for step in steps:
             with self.subTest(step=step["id"]):
                 self.assertEqual("${{ matrix.name }}", step["with"]["repositories"])

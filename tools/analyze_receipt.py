@@ -267,7 +267,12 @@ def resolve_workflow(
 ) -> tuple[str | None, str | None, str | None]:
     """``(path, blob, reason)`` of the workflow file that ran."""
 
-    ref = env.get("GITHUB_WORKFLOW_REF", "").strip()
+    # A called workflow states its own ref (job.workflow_ref): GitHub's variable is
+    # the calling repository's (AGENTS.md section 113).
+    ref = (
+        env.get("RECEIPT_WORKFLOW_REF", "").strip()
+        or env.get("GITHUB_WORKFLOW_REF", "").strip()
+    )
     location, _at, version = ref.rpartition("@")
     owner, _slash, rest = location.partition("/")
     name, _slash, path = rest.partition("/")

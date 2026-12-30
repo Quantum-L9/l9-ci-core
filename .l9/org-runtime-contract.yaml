@@ -183,6 +183,10 @@ ownership:
     - source code
     - native project configuration
     - optional bounded ownership and repo-class pointers
+    # AGENTS.md section 113. Not enforcement: no required check reads it. The file
+    # holds a schedule and one call of self-nightly.yml, no copied step, and Core's
+    # binding engine moves its pin (.l9/release-plane.yaml self_nightly_workflow).
+    - the schedule of its own night, one call of Core's self-nightly.yml
   prohibited:
     - CI distribution from Quantum-L9/.github
     - copied L9 workflows in consumer repositories as an enforcement mechanism

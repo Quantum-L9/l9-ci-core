@@ -35,6 +35,16 @@ on:
         required: false
         default: false
         type: boolean
+  # A repository runs this on itself through self-nightly.yml (AGENTS.md §113): the
+  # plan then names one target, the calling repository, and the run is its own.
+  workflow_call:
+    secrets:
+      L9_GITHUB_READ_TOKEN:
+        description: Organization read token; reads the target's private dependencies
+        required: false
+      L9_EXTERNAL_READ_TOKEN:
+        description: Organization read token for packages outside the organization
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -43,7 +53,7 @@ concurrency:
 jobs:
   plan:
     name: Plan the nightly full suite
-    if: github.repository == 'Quantum-L9/l9-ci-core'
+    if: github.repository_owner == 'Quantum-L9'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -54,11 +64,14 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - id: plan
         name: Resolve each repository's main head
         env:
           L9_NIGHTLY_REPOSITORY: ${{ inputs.repository || '' }}
+          L9_NIGHTLY_SELF: ${{ github.repository != 'Quantum-L9/l9-ci-core' }}
           L9_CANARY_TOKEN: ${{ github.token }}
           L9_CANARY_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |
@@ -188,6 +201,8 @@ jobs:
       # this commit ships, not a pin of an earlier one.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
 
       - name: Check out the repository's main head
@@ -218,7 +233,7 @@ jobs:
         name: Reuse a passing nightly leg
         env:
           GH_TOKEN: ${{ github.token }}
-          CORE_SHA: ${{ github.workflow_sha }}
+          CORE_SHA: ${{ job.workflow_sha }}
           RECEIPT_REPOSITORY: ${{ matrix.repository }}
           RECEIPT_REVISION: ${{ matrix.revision }}
           RECEIPT_WORKSPACE: ${{ github.workspace }}/consumer
@@ -479,7 +494,9 @@ jobs:
         name: Write the Analyze receipt
         if: always() && steps.target_visibility.outcome == 'success'
         env:
-          CORE_SHA: ${{ github.workflow_sha }}
+          CORE_SHA: ${{ job.workflow_sha }}
+          # This file at its own commit, also when another repository calls it.
+          RECEIPT_WORKFLOW_REF: ${{ job.workflow_ref }}
           RECEIPT_REPOSITORY: ${{ matrix.repository }}
           RECEIPT_REVISION: ${{ matrix.revision }}
           RECEIPT_WORKSPACE: ${{ github.workspace }}/consumer
@@ -637,7 +654,7 @@ jobs:
           REPOSITORY: ${{ matrix.repository }}
           REVISION: ${{ matrix.revision }}
           SINCE: ${{ steps.scope_history.outputs.since }}
-          CORE_SHA: ${{ github.workflow_sha }}
+          CORE_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
           timeout 420 python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/scope_shadow.py" record \
@@ -697,6 +714,8 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Check out the released evaluator
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
@@ -816,8 +835,14 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
+          L9_NIGHTLY_SELF: ${{ github.repository != 'Quantum-L9/l9-ci-core' }}
         run: |
           set -euo pipefail
+          # A repository's own night is one run: its findings are in this one.
+          if [ "${L9_NIGHTLY_SELF:-}" = "true" ]; then
+            printf 'run-id=%s\nlookup=found\n' "${GITHUB_RUN_ID}" | tee -a "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           runs="${RUNNER_TEMP}/l9-findings-runs.json"
           # A failed request leaves no workflow_runs, which reads as lookup=failed.
           gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly-sink.yml/runs?branch=main&event=schedule&status=completed&per_page=10" > "${runs}" \

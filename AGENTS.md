@@ -4089,6 +4089,45 @@ machinery. No artificial tests merely to satisfy a gate."
 
 Record: `docs/generated-site.md`. Tests: `tests/tools/test_generated_site.py`.
 
+## 113. A repository runs Core's nightlies on itself (2026-12-30) — amends §40, §80, §91, §93, §103 and §111 — owner decision
+
+Owner's decision, verbatim: "Centralized CI ownership, distributed private execution, consolidated
+privacy-safe intelligence." §111 stopped Core's public nightlies for private repositories. Each one
+now runs them on itself, in its own run, and Core still holds every step. There is no host for others.
+
+- **One call.** `self-nightly.yml` (`workflow_call` only) runs the findings sink, the full suite and
+  the failure harvest on the calling repository, then publishes its remediation items and feedback.
+  The repository adds one file, `.github/workflows/l9-nightly.yml`: a schedule and that call
+  (`docs/self-nightly.md`). `suite`, `findings` and `harvest` turn a part off; a repository whose own
+  qualified nightly runs its whole suite passes `suite: false` and keeps it.
+- **One target.** The caller at the run's own commit, on its default branch only
+  (`target_visibility.own_target`). It passes no list and reads no other repository's data. Core's own
+  nightlies, their list and §111's rule are unchanged.
+- **Its own token writes.** `github.token`, with what the caller grants: `issues: write` and
+  `security-events: write` for the sink, `issues: write` for the items, nothing for the job that runs
+  the repository's code. The nightly App's key is not a secret of the call and must never be copied to
+  a consumer. A caller that grants less does not start.
+- **Nothing starts over.** The own night goes on with the rolling issue and the items Core's App
+  opened (`--inherited-creator`), and a leg's item keeps its key (`remediation_items.run_key`).
+- **Core's commit is `job.workflow_sha`,** and its ref `job.workflow_ref`. In a called workflow
+  `github.sha`, `github.workflow_sha` and `github.workflow_ref` are the caller's: do not use them for
+  Core's code in these files, and give every `actions/checkout` a `repository`.
+- **Receipts are revision-bound.** An own run is evidence for `receipt_reuse.py` and the release's
+  `suite_receipt.py` only when GitHub's `referenced_workflows` names Core's nightly at the receipt's
+  Core revision. `release-runner.yml` mints a read-only token for the target's own runs.
+- **The pin moves by itself.** `.l9/release-plane.yaml` `self_nightly_workflow` admits that one file
+  for that one Core surface in every organization repository, as §93 does for releases. Never name the
+  repository here.
+- **Not enforcement.** `.l9/org-runtime-contract.yaml` `consumer_owns` now lists the schedule of a
+  repository's own night. Its `prohibited` list is unchanged: no copied step, no required check, and
+  no revision the consumer chooses.
+- **Side effect.** A `workflow_call` file is fleet runtime (`core_ref.self_candidate`), so a change to
+  one of these files, a moved shadow pin included, now starts a core-self advance through the canary.
+- **Below the root.** `project-dir` tells the dependency audit where a Python project is when it is
+  not the root. Unset, as in Core's own run, only the root is looked at.
+
+Record: `docs/self-nightly.md`. Tests: `tests/workflows/test_self_nightly.py` and the modules the record lists.
+
 ## 114. The fleet nightly dispatches private repositories without naming them (2026-12-30) — amends §111 and the admission file — owner decision
 
 Owner's rules, verbatim: "Close private repository disclosure through Core's public dispatcher,

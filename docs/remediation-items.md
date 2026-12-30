@@ -70,6 +70,10 @@ its own token (`issues: write`, `actions: read`). Issues then open only in
 that repository. A `workflow-env` binding on Core lets the binding engine move
 the pin. l9-deploy is the first consumer (`failure-items.yml`).
 
+A repository that runs Core's nightlies on itself needs no listener: `self-nightly.yml`
+runs the tool as the last job of the night, with `--current`
+([self-nightly.md](self-nightly.md)).
+
 ## Replay
 
 `workflow_dispatch` with `run-id` publishes a completed run again. Publishing

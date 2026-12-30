@@ -127,6 +127,7 @@ SOURCE_WORKFLOW_PATH = ".github/workflows/org-ci.yml"
 SOURCE_EVENT = "pull_request"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 #: Bounds on what one decision reads.
 RUNS_PAGE = 100
 MAX_SOURCES = 5
@@ -1470,6 +1471,11 @@ NIGHTLY_RULE = "nightly_same_tree"
 #: The same leg on the same executed inputs (P2 L-F): recorded, not acted on.
 NIGHTLY_INPUTS_RULE = "nightly_same_inputs"
 NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
+#: What a repository that runs the nightly on itself calls (AGENTS.md §113).
+NIGHTLY_CALLED = frozenset({NIGHTLY_WORKFLOW, "self-nightly.yml"})
+CALLER_REF = re.compile(
+    r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)@"
+)
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 NIGHTLY_MAX_AGE_DAYS = MAX_SOURCE_AGE_DAYS
 
@@ -1754,7 +1760,9 @@ def decide_nightly(
         # P2 L-F: what the executed-inputs rule would have decided (a record).
         "shadow": None,
     }
-    core = env.get("GITHUB_REPOSITORY", "").strip()
+    # The repository this run belongs to, whose nightly runs hold the receipts:
+    # Core, or the one that calls Core's workflow (AGENTS.md §113).
+    host = env.get("GITHUB_REPOSITORY", "").strip()
     consumer = env.get("RECEIPT_REPOSITORY", "").strip()
     revision = env.get("RECEIPT_REVISION", "").strip()
     core_sha = env.get("CORE_SHA", "").strip()
@@ -1767,7 +1775,7 @@ def decide_nightly(
         return decision
     for value, why in (
         (
-            REPOSITORY.match(core) and REPOSITORY.match(consumer),
+            REPOSITORY.match(host) and REPOSITORY.match(consumer),
             "a repository is not owner/name",
         ),
         (
@@ -1815,15 +1823,16 @@ def decide_nightly(
     oldest = now - datetime.timedelta(days=NIGHTLY_MAX_AGE_DAYS)
     try:
         current = int(env.get("GITHUB_RUN_ID", "").strip())
-        core_tree = _commit_tree(api, core, core_sha)
-        described = api.json(f"repos/{core}")
+        core_tree = _commit_tree(api, CORE_REPOSITORY, core_sha)
+        workflow = run_workflow(env, host, NIGHTLY_WORKFLOW)
+        described = api.json(f"repos/{host}")
         default_branch = (
             described.get("default_branch") if isinstance(described, dict) else None
         )
         if not isinstance(default_branch, str) or not default_branch:
-            raise ReuseRefused("Core's default branch could not be read")
+            raise ReuseRefused("the host's default branch could not be read")
         listing = api.json(
-            f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
+            f"repos/{host}/actions/workflows/{workflow}/runs"
             f"?status=completed&per_page={RUNS_PAGE}"
         )
         validate = validate_loader()
@@ -1839,8 +1848,8 @@ def decide_nightly(
             and stamp >= oldest
             and run.get("id") != current
             and run.get("event") in NIGHTLY_EVENTS
-            and run.get("path") == f".github/workflows/{NIGHTLY_WORKFLOW}"
-            # F-685-2: only a run GitHub records on Core's default branch is
+            and run.get("path") == f".github/workflows/{workflow}"
+            # F-685-2: only a run GitHub records on the host's default branch is
             # a source. A workflow_dispatch on any other branch runs the same
             # path and could write a receipt naming main's revision.
             and run.get("head_branch") == default_branch
@@ -1851,7 +1860,7 @@ def decide_nightly(
     for run in candidates:
         try:
             digest = _nightly_source(
-                api, run, core, core_tree, decision["key"], validate
+                api, run, host, core_tree, decision["key"], validate
             )
         except (ReuseRefused, ValueError) as error:
             decision["refused"].append({"run_id": run.get("id"), "reason": str(error)})
@@ -1873,7 +1882,7 @@ def decide_nightly(
     )
     if core_checkout is not None:
         decision["shadow"] = _shadow_inputs(
-            api, core_checkout, core, decision["key"], candidates, validate, workspace
+            api, core_checkout, host, decision["key"], candidates, validate, workspace
         )
     return decision
 
@@ -2078,7 +2087,7 @@ def _reason(error: Exception) -> str:
 def _shadow_inputs(
     api: Api,
     core_checkout: Path,
-    core: str,
+    host: str,
     key: Mapping[str, Any],
     candidates: Sequence[Mapping[str, Any]],
     validate: Validator,
@@ -2106,7 +2115,7 @@ def _shadow_inputs(
         return shadow
     for run in candidates:
         try:
-            digest = _nightly_source(api, run, core, "", key, validate, shadow)
+            digest = _nightly_source(api, run, host, "", key, validate, shadow)
         except Exception as error:  # noqa: BLE001 - one bad source, not the leg
             shadow["refused"].append(
                 {"run_id": run.get("id"), "reason": _reason(error)}
@@ -2121,10 +2130,46 @@ def _shadow_inputs(
     return shadow
 
 
+def run_workflow(env: Mapping[str, str], host: str, core_file: str) -> str:
+    """The file of the workflow this run is of: Core's own, or the caller's."""
+
+    if host.lower() == CORE_REPOSITORY.lower():
+        return core_file
+    ref = env.get("GITHUB_WORKFLOW_REF", "").strip()
+    found = CALLER_REF.match(ref)
+    if found is None or found.group(1).lower() != host.lower():
+        raise ReuseRefused(f"the run's own workflow is unknown ({ref!r})")
+    return found.group(2)
+
+
+def recorded_core(run: Mapping[str, Any], host: str) -> str | None:
+    """The Core revision GitHub recorded for one nightly full suite run.
+
+    In Core the workflow ran at the run's own head. Another repository calls it
+    (AGENTS.md §113), and GitHub records each called workflow, the nested ones too,
+    with its commit (``referenced_workflows``). A run that called no Core nightly, or
+    Core at two commits, has none.
+    """
+    if host.lower() == CORE_REPOSITORY.lower():
+        head = run.get("head_sha")
+        return head if isinstance(head, str) else None
+    prefix = f"{CORE_REPOSITORY}/.github/workflows/".lower()
+    called = {
+        (path[len(prefix) :].partition("@")[0], str(entry.get("sha")))
+        for entry in run.get("referenced_workflows") or []
+        if isinstance(entry, dict)
+        and (path := str(entry.get("path", "")).lower()).startswith(prefix)
+    }
+    revisions = {sha for _file, sha in called}
+    if len(revisions) != 1 or not {file for file, _sha in called} & NIGHTLY_CALLED:
+        return None
+    return revisions.pop()
+
+
 def _nightly_source(
     api: Api,
     run: Mapping[str, Any],
-    core: str,
+    host: str,
     core_tree: str,
     key: Mapping[str, Any],
     validate: Validator,
@@ -2138,7 +2183,7 @@ def _nightly_source(
     if not isinstance(key.get("drift"), dict):
         raise ReuseRefused("this leg's external drift is unknown")
     archive, receipt_bytes, receipt = _receipt_archive(
-        api, core, run, str(key["matrix_id"])
+        api, host, run, str(key["matrix_id"])
     )
     expected = {
         "repository": key["repository"],
@@ -2181,7 +2226,7 @@ def _nightly_source(
     source_core = receipt.get("core_sha")
     if not isinstance(source_core, str) or not SHA.match(source_core):
         raise ReuseRefused("the source receipt names no full Core revision")
-    if source_core != run.get("head_sha"):
+    if source_core != recorded_core(run, host):
         # F-685-2: the Core revision whose tree is compared is the one GitHub
         # recorded for the run, never only the receipt's own word.
         raise ReuseRefused(
@@ -2189,9 +2234,10 @@ def _nightly_source(
         )
     if source_core != key["core_sha"]:
         if inputs is not None:
-            if _recorded_inputs_digest(api, core, source_core) != inputs["core_inputs"]:
+            recorded = _recorded_inputs_digest(api, CORE_REPOSITORY, source_core)
+            if recorded != inputs["core_inputs"]:
                 raise ReuseRefused(f"Core {source_core} has other executed inputs")
-        elif _commit_tree(api, core, source_core) != core_tree:
+        elif _commit_tree(api, CORE_REPOSITORY, source_core) != core_tree:
             raise ReuseRefused(f"Core {source_core} has another tree")
     return _sha256(receipt_bytes)
 

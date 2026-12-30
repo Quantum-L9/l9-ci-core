@@ -290,11 +290,27 @@ jobs:
       # 0), and the build then runs every phase. A genuine engine failure
       # (no checkout, an unwritable record) still fails the job: nothing here
       # is fail-open.
+      # A repository that runs Core's nightly on itself (AGENTS.md section 113) keeps
+      # the receipt in its own runs, which the job token cannot read when it is
+      # private. Read only, this repository only; the binding engine mints the same
+      # App's actions: read for every consumer.
+      - id: receipts_app
+        if: steps.plan.outputs.work_pending == 'true'
+        name: Mint a read-only token for this repository's own nightly receipts
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BIRTH_APP_ID }}
+          private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.name }}
+          permission-actions: read
+          permission-contents: read
       - name: Qualify main's test receipt for this commit
         if: steps.plan.outputs.work_pending == 'true'
         working-directory: core
         env:
           L9_RELEASE_RECEIPT_TOKEN: ${{ github.token }}
+          L9_RELEASE_OWN_RECEIPT_TOKEN: ${{ steps.receipts_app.outputs.token }}
           REPOSITORY: ${{ matrix.repository }}
           COMMIT: ${{ steps.plan.outputs.commit }}
         # The record goes to the file the build reads and is printed to this

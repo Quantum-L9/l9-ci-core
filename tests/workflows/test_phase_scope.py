@@ -66,6 +66,9 @@ EXPECTED_WORKFLOWS = {
     # with pip-audit: on pull requests and merge groups that change it (a
     # finding blocks), nightly and by dispatch regardless.
     "self-toolchain-audit.yml",
+    # A repository's own night: Core's nightlies on the repository that calls it
+    # (AGENTS.md section 113). workflow_call only.
+    "self-nightly.yml",
     # Core-only SonarQube Cloud analysis. Not an organization gate and not a
     # required status check.
     "self-sonar.yml",
@@ -341,8 +344,11 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
 
     def test_the_full_suite_itself_runs_only_on_schedule_or_dispatch(self) -> None:
         # The gate admits only those two events; the full suite must not be
-        # startable any other way, or its failures would never be fed back.
-        self.assertEqual(set(SINK_EVENTS), set(triggers(load(FULL_SUITE))))
+        # startable any other way, or its failures would never be fed back. A
+        # repository's own night (section 113) feeds its failures back itself.
+        self.assertEqual(
+            {*SINK_EVENTS, "workflow_call"}, set(triggers(load(FULL_SUITE)))
+        )
 
     def test_feedback_fires_only_for_a_failed_scheduled_or_dispatched_run(
         self,
