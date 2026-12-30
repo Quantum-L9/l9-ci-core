@@ -57,6 +57,10 @@ key. The tool reads a run only when its event is `schedule`,
 `workflow_dispatch` or `repository_dispatch`, on the default branch, with the
 repository as its own head. Anything else is skipped with a notice.
 
+The listener's own log is public, so before it reads a run it checks the run's job and
+artifact names (`tools/target_visibility.py run`). A run that names a repository not proven
+public is refused whole, and the listener fails (AGENTS.md §111).
+
 ## Other repositories
 
 A repository publishes its own failed runs with the same tool. It adds a
