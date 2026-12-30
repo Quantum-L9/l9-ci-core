@@ -9,6 +9,7 @@ the caller passes by name, and nothing may still ask for Core's repository.
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,10 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import remediation_items  # noqa: E402
+
 WORKFLOWS = ROOT / ".github" / "workflows"
 CORE = "Quantum-L9/l9-ci-core"
 #: Each callable workflow: the inputs and the secrets a caller may pass.
@@ -114,6 +119,20 @@ class CallTests(unittest.TestCase):
                     plan["env"]["L9_TARGETS_FILE"],
                 )
                 self.assertEqual(".l9-host", step["with"]["path"])
+
+
+class HostedJobNameTests(unittest.TestCase):
+    def test_a_hosted_legs_item_still_lands_in_the_repository_it_ran_for(self) -> None:
+        # GitHub puts the calling job's name before the called one.
+        for name, routed in (
+            ("suite / Full suite Quantum-L9/open-repo", "Quantum-L9/open-repo"),
+            ("sink / Nightly Quantum-L9/.dotted", "Quantum-L9/.dotted"),
+            ("suite / Plan the nightly full suite", None),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    routed, remediation_items._leg_repository(name, "Quantum-L9")
+                )
 
 
 class RevisionTests(unittest.TestCase):
