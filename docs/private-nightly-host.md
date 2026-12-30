@@ -93,6 +93,13 @@ then a release of a private target runs its own test phase, as it does today.
 - An open remediation item from a run in Core has another key than the item of the
   same leg in a host (the key holds the run's repository). It is never closed by
   the host's runs.
+- GitHub joins the caller's job name to the called one (`sink / Nightly
+  <owner>/<name>`). Core's readers accept that. The Resolver's `resolver-feedback.yml`
+  looks for a job named exactly `Nightly <owner>/<name>` before it reads the sink's
+  finding bundle, so a hosted sink failure becomes an event without that bundle until
+  the Resolver accepts the prefix.
+- A reader in another repository that names Core as the nightly's repository sees no
+  private target.
 
 Tests: `tests/workflows/test_private_nightly_host.py`,
 `tests/bindings/test_standard_release.py`, `tests/tools/test_target_visibility.py`,
