@@ -4063,9 +4063,35 @@ repositories too, so their test ids, paths, findings and source excerpts were re
 Tests: `tests/tools/test_target_visibility.py`, `tests/tools/test_nightly_sink.py`,
 `tests/workflows/test_promotion_canary.py`, `tests/tools/test_pr_failure_harvest.py`.
 
+## 112. A repository that holds only a generated site is validated as one (2026-12-30) — amends §13 — owner decision
+
+Owner, 2026-12-30, verbatim: "For website CI, adopt proportionate validation using existing Core
+machinery. No artificial tests merely to satisfy a gate."
+
+- **What.** A repository with the site generator's `.l9/generated-manifest.json` and no execution
+  contract is judged as a generated site. The judge says `GENERATED_SITE` where it said
+  `ZERO_TESTS`. `run-repository-verification` runs `npm ci --ignore-scripts`, `npm run check` and
+  `npm run build`, and records `generated_site`, never `pass`.
+- **Proven, not declared.** `tools/generated_site.py` reads the committed tree: the published files
+  match `sourceDigest`, nothing unlisted can change the build, all code is generator output, and
+  `package.json` is a private Astro site. A claim the tree does not support fails the check.
+- **Tests end the class.** A site with a test file or a runner is judged as any repository.
+- **§13 amended.** The manifest selects no mode and lowers none. A generated site has no contract to
+  give, so a verified one satisfies `required` with its own named status. A contract that exists is
+  always judged, and a change that deletes one fails. Do not add an input, a field or a list that
+  admits a repository to the class.
+- **Never widen the evidence for one repository.** A site the rules refuse is republished by its
+  generator, or declares a contract.
+- **Reach.** The judge and the enforcement step are live at merge. The action follows its pin (§84).
+  Between the two, a site in `migration` mode reads `not_applicable` and one in `required` mode
+  still fails.
+- **Private names.** Core is public. No client or site repository is named in code, tests or docs.
+
+Record: `docs/generated-site.md`. Tests: `tests/tools/test_generated_site.py`.
+
 ## 113. A private repository may run Core's nightlies for targets Core may not name (2026-12-30) — amends §40, §80, §91, §93, §103 and §111
 
-(§112 is taken by an open pull request.) §111 left the private repositories without a nightly
+§111 left the private repositories without a nightly
 suite, findings sink, remediation items and failure harvest. The same workflows now run for them in a
 private repository of the organization, the **host**. No code is copied and Core names no target.
 

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.quantum-l9.dev/ci/site-qualification/v1",
+  "title": "L9 generated-site qualification receipt",
+  "description": "Optional .l9/site-qualification.json of a generated site (docs/generated-site.md). The site's generator writes it; Core compares dist_digest with the dist it builds and reports the result without blocking.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "source_digest",
+    "dist_digest",
+    "artifact_manifest_sha256",
+    "compiler_version",
+    "authority_revision",
+    "node_version"
+  ],
+  "properties": {
+    "schema": {
+      "const": "l9.site-qualification/v1"
+    },
+    "source_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "sourceDigest of the .l9/generated-manifest.json this receipt qualifies, as that file writes it."
+    },
+    "dist_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Tree digest of every file in dist/, paths relative to dist/, nothing excluded."
+    },
+    "artifact_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "sha256 of the artifact manifest the qualification judged."
+    },
+    "compiler_version": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._+-]{1,64}$"
+    },
+    "authority_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Commit of the semantic authority the compiler used."
+    },
+    "node_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Node.js that built the qualified dist."
+    }
+  }
+}

@@ -184,6 +184,7 @@ STATIC_PATHS = (
 # (`LegSourcesTests`) fails when a leg reads a file that is not here.
 LEG_SOURCES = (
     "tools/pr_expense_guard.py",
+    "tools/generated_site.py",
     "tools/pr_class.py",
     "tools/analyze_receipt.py",
     "tools/receipt_reuse.py",

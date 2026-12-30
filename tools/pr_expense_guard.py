@@ -54,11 +54,21 @@ a test selection for it, as a reusable workflow of another repository already
 is. A script under a checkout of *this* repository is judged as the file it is.
 ``_Checkouts`` states what counts as proof; without it the script stays
 ``UNKNOWN_SCRIPT``.
+
+Generated site (``docs/generated-site.md``). A repository that holds only
+compiled website output has no test to select. Where the generator's manifest
+claims that and ``generated_site.py`` (read beside this module) proves it on the
+committed tree, the judgement that would be ``ZERO_TESTS`` is ``GENERATED_SITE``.
+It replaces that status alone: every finding against a workflow or a script
+keeps its verdict. A claim the tree does not support is
+``GENERATED_SITE_REFUSED``. A repository without that manifest, with an
+execution contract, or with tests is judged as if the class did not exist.
 """
 
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import os
 import posixpath
@@ -68,6 +78,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import ModuleType
 
 JUDGED_EVENTS = frozenset(
     {"pull_request", "pull_request_target", "merge_group", "merge", "push"}
@@ -83,7 +94,13 @@ _BUDGET_KEY = "pr_test_budget_seconds"
 SCOPE_POLICY = Path(__file__).resolve().parents[1] / ".l9" / "pr-test-scope.json"
 _SCOPE_SCHEMA = "l9.pr-test-scope/v1"
 _SCOPE_MODES = frozenset({"off", "shadow", "on"})
-_PASSING = frozenset({"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL"})
+#: The generated-site class (``generated_site.py`` states the same two names).
+_GENERATED_SITE = "GENERATED_SITE"
+_GENERATED_SITE_REFUSED = "GENERATED_SITE_REFUSED"
+_SITE_MANIFEST = Path(".l9/generated-manifest.json")
+_PASSING = frozenset(
+    {"BOUNDED_FAST", "NOT_APPLICABLE", "BUDGETED_FULL", _GENERATED_SITE}
+)
 #: The finding of a make test phase the required workflow does not run on the
 #: event (TEST-NIGHTLY); never a failing status.
 _NIGHTLY = "TEST_PHASE_NIGHTLY"
@@ -271,7 +288,7 @@ def judge(
             (_Hit("UNKNOWN_SCRIPT", str(error)),),
             changed=changed,
         )
-    decision = _verdict(hits, changed)
+    decision = _site_verdict(root, _verdict(hits, changed))
     declarations = tuple(
         declare_selection(root, hit.declared, changed)
         for hit in hits
@@ -508,6 +525,62 @@ def _verdict(hits: Sequence[_Hit], changed: Sequence[str]) -> GuardDecision:
         (_Hit("ZERO_TESTS", "no bounded nonempty fast selection"),),
         changed=changed,
     )
+
+
+def _generated_site() -> ModuleType:
+    """``tools/generated_site.py`` of this module's own Core checkout, by path:
+    the judge runs standalone and takes nothing from ``sys.path``."""
+
+    path = Path(__file__).resolve().with_name("generated_site.py")
+    spec = importlib.util.spec_from_file_location("l9_generated_site", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - a broken checkout
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _site_verdict(root: Path, decision: GuardDecision) -> GuardDecision:
+    """``decision``, unless the repository claims to be a generated site.
+
+    Only a repository that carries the generator's manifest is looked at. The
+    class admits exactly one status, ``ZERO_TESTS``; a claim the committed tree
+    does not support fails whatever the rest of the judgement was.
+    """
+
+    manifest = root / _SITE_MANIFEST
+    if not manifest.exists() and not manifest.is_symlink():
+        return decision
+    site = _generated_site()
+    outcome = site.inspect(root)
+    if outcome.state == site.REFUSED:
+        return _decide(
+            _GENERATED_SITE_REFUSED,
+            [_Hit(_GENERATED_SITE_REFUSED, reason) for reason in outcome.reasons],
+            changed=decision.changed_files,
+        )
+    if decision.status != "ZERO_TESTS":
+        return decision
+    if outcome.state == site.VERIFIED:
+        return _decide(
+            _GENERATED_SITE,
+            (
+                _Hit(
+                    _GENERATED_SITE,
+                    f"only generated output, {outcome.files} files as published, "
+                    "and no test (docs/generated-site.md)",
+                ),
+            ),
+            changed=decision.changed_files,
+        )
+    if outcome.state == site.HAS_TESTS:
+        notes = tuple(
+            f"not a generated site, so judged as any repository: {reason}"
+            for reason in outcome.reasons
+        )
+        return replace(decision, findings=(*decision.findings, *notes))
+    return decision
 
 
 def _collect(root: Path, event: str) -> list[_Hit]:

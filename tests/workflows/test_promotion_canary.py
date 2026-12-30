@@ -1290,15 +1290,20 @@ class LegSourcesTests(unittest.TestCase):
                     self.assertIn(f"tools/{name}", pc.LEG_SOURCES)
 
     def test_the_core_policies_those_tools_read_are_listed(self) -> None:
-        # `.l9/repo-workflow.json` is the judged repository's contract, not Core's.
+        # These are files of the judged repository, not of Core: its contract, and
+        # a generated site's manifest and qualification receipt.
+        judged = {
+            ".l9/repo-workflow.json",
+            ".l9/generated-manifest.json",
+            ".l9/site-qualification.json",
+        }
         for source in pc.LEG_SOURCES:
             if not source.startswith("tools/"):
                 continue
             text = (ROOT / source).read_text(encoding="utf-8")
             named = set(re.findall(r"\"(\.l9/[\w.-]+\.json)\"", text))
-            named.discard(".l9/repo-workflow.json")
             with self.subTest(source=source):
-                self.assertEqual(set(), named - set(pc.LEG_SOURCES))
+                self.assertEqual(set(), named - judged - set(pc.LEG_SOURCES))
 
     def test_every_listed_file_exists(self) -> None:
         for source in pc.LEG_SOURCES:

@@ -47,6 +47,16 @@ the record is the repository's own claim that those files are Core's, so the
 claim is held to. A repository without a record is not stamp-checked at all,
 so an unstamped fleet repository is unaffected (``AGENTS.md`` §25).
 
+A repository without a contract that holds only compiled website output is
+verified as what it is (``docs/generated-site.md``). Its generator's manifest is
+the claim and ``tools/generated_site.py`` proves it on the committed tree, in
+both modes. A proven one runs ``npm ci --ignore-scripts``, ``npm run check`` and
+``npm run build`` and records the status ``generated_site``, never ``pass``: no
+test ran, because it holds none. A claim the tree does not support is a
+``contract`` failure. One that holds tests is an ordinary repository without a
+contract. The claim selects no mode and never stands in for a contract a change
+deletes.
+
 Before any contract decision, every tracked text file is checked for an
 unresolved merge conflict: git's complete marker block (``<<<<<<<``, an
 optional diff3 ``|||||||`` base, ``=======``, ``>>>>>>>``, each at column 0).
@@ -68,7 +78,7 @@ and any error run the phase exactly as before. Every consumer phase runs with
 ``PYTHONDONTWRITEBYTECODE=1``.
 
 Every run records typed outputs: ``present``, ``status`` (``pass``,
-``not_applicable``, or ``fail``), ``contract-mode``, ``contract-version``
+``generated_site``, ``not_applicable``, or ``fail``), ``contract-mode``, ``contract-version``
 (``absent``, ``v1``, ``v2``, or ``invalid``), and ``failure-kind`` (``none``,
 ``contract``, ``command``, or ``infrastructure``). Contract classification and
 every execution decision are made by this immutable Core checkout, never by
@@ -99,6 +109,7 @@ CORE_TOOLS = CORE_ROOT / "tools"
 if str(CORE_TOOLS) not in sys.path:
     sys.path.insert(0, str(CORE_TOOLS))
 
+import generated_site  # noqa: E402
 from l9_repo.__main__ import RepositoryWorkflow, WorkflowError  # noqa: E402
 from l9_repo.contract import (  # noqa: E402
     CONTRACT_PATH,
@@ -2954,6 +2965,67 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
         )
 
 
+#: The status of a verified generated site (``docs/generated-site.md``).
+STATUS_GENERATED_SITE = "generated_site"
+#: astro reports usage unless this is set; a check sends nothing.
+ASTRO_TELEMETRY_ENV = "ASTRO_TELEMETRY_DISABLED"
+
+
+def run_generated_site(workspace: Path) -> tuple[str, str]:
+    """Judge a claimed generated site and run its phases.
+
+    Returns the ``status`` and, for a failure, why. A repository that holds
+    tests is ``not_applicable`` here: the class says nothing about it and the
+    caller treats it as any repository without a contract. A phase that fails
+    raises :class:`PhaseError`, as any repository's phase does.
+    """
+
+    outcome = generated_site.inspect(workspace)
+    if outcome.state in (generated_site.HAS_TESTS, generated_site.NOT_CLAIMED):
+        return "not_applicable", "; ".join(outcome.reasons)
+    apply_consumer_environment(os.environ)
+    ledger = PhaseLedger(generated_site.PHASES)
+    integrity = ledger.record(generated_site.INTEGRITY_PHASE)
+    refused = outcome.state == generated_site.REFUSED
+    integrity["phase_status"] = "fail" if refused else "pass"
+    ledger.write()
+    scope: dict[str, object] = {"action": STATUS_GENERATED_SITE, "phase": None}
+    ran = [generated_site.INTEGRITY_PHASE]
+    note = "not built"
+    try:
+        if refused:
+            return "fail", "; ".join(outcome.reasons)
+        print(
+            f"generated site: {outcome.files} files as published (sourceDigest "
+            f"{outcome.source_digest[:12]}); no test suite exists",
+            flush=True,
+        )
+        with _phase_environment(ASTRO_TELEMETRY_ENV, "1"):
+            for phase, command in generated_site.COMMANDS.items():
+                argv = list(command)
+                print("+", " ".join(argv), flush=True)
+                ran.append(phase)
+                run_reported_phase(
+                    phase,
+                    functools.partial(run_phase, phase, argv, workspace),
+                    ledger.record(phase),
+                    workspace,
+                )
+                ledger.write()
+        note, warn = generated_site.qualification(workspace, outcome.source_digest)
+        if warn:
+            print(f"::warning title=Generated site::{note}")
+    finally:
+        ledger.write()
+        scope["reason"] = (
+            "a generated site holds no test suite (docs/generated-site.md); "
+            f"validations run: {', '.join(ran)}; {note}"
+        )
+        write_scope_record(scope)
+        _summary(str(scope["reason"]))
+    return STATUS_GENERATED_SITE, ""
+
+
 COMPOSER_WORKFLOW = Path(".github/workflows/governance-pr.yml")
 COMPOSER_REPOSITORY = "https://github.com/Quantum-L9/Cursor-Governance.git"
 COMPOSER_FILES = (
@@ -3234,6 +3306,47 @@ def contained_destination(raw: str) -> Path | None:
     return None
 
 
+def verify_generated_site(workspace: Path, repository: str, mode: str) -> bool:
+    """Verify a claimed generated site and record the typed outcome. ``False``
+    when it holds tests: the caller then treats it as any other repository."""
+
+    clear_failure_sidecar()
+    detail: object
+    try:
+        apply_event_context(workspace, repository, os.environ)
+        status, detail = run_generated_site(workspace)
+        failure = FAILURE_CONTRACT if status == "fail" else FAILURE_NONE
+    except subprocess.CalledProcessError as exc:
+        status, failure, detail = "fail", FAILURE_COMMAND, exc
+        report_phase_failure(exc, workspace)
+    except (EventContextError, OSError) as exc:
+        status, failure, detail = "fail", FAILURE_INFRASTRUCTURE, exc
+    if status == "not_applicable":
+        print(f"generated site: not applied, the repository holds tests ({detail})")
+        return False
+    _record(
+        present=False,
+        status=status,
+        mode=mode,
+        version=CONTRACT_ABSENT,
+        failure=failure,
+    )
+    if status == "fail":
+        print(
+            f"repository verification: FAIL ({failure}; {mode}; generated site; "
+            f"{detail})",
+            file=sys.stderr,
+        )
+        if failure == FAILURE_CONTRACT:
+            print(f"::error title=Generated site refused::{detail}")
+        return True
+    print(
+        f"repository verification: GENERATED_SITE ({mode}; "
+        f"{' + '.join(generated_site.PHASES)}; no test suite exists)"
+    )
+    return True
+
+
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--snapshot-registry":
         snapshot = contained_destination(sys.argv[2])
@@ -3315,9 +3428,13 @@ def main() -> int:
     if not contract.is_file():
         # P0 C.1 G1: migration mode admits a repository that has no contract,
         # never a change that deletes the one its base declared.
+        # A generated site has none in either mode, so the same holds for it.
         failure, reason = FAILURE_NONE, ""
+        site = generated_site.claims(workspace)
         try:
-            if mode == MIGRATION_MODE and contract_removed(workspace, os.environ):
+            if (mode == MIGRATION_MODE or site) and contract_removed(
+                workspace, os.environ
+            ):
                 failure = FAILURE_CONTRACT
                 reason = (
                     "contract removed; the base declares .l9/repo-workflow.json "
@@ -3335,6 +3452,8 @@ def main() -> int:
                 failure=failure,
             )
             print(f"repository verification: FAIL ({reason})", file=sys.stderr)
+            return 0
+        if site and verify_generated_site(workspace, repository, mode):
             return 0
         if mode == MIGRATION_MODE:
             _record(
