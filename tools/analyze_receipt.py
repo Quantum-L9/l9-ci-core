@@ -133,7 +133,19 @@ COUNT_FIELDS = (
 )
 OUTCOMES = ("passed", "failed", "errored", "skipped")
 #: ``nightly`` (AGENTS.md §85): the event ran no test phase on purpose.
-ACTIONS = ("full", "scoped", "none", "nightly", "not_run", "unknown")
+#: ``generated_site`` (docs/generated-site.md): the repository holds no test suite.
+ACTIONS = (
+    "full",
+    "scoped",
+    "none",
+    "nightly",
+    "generated_site",
+    "not_run",
+    "unknown",
+)
+NO_TEST_SUITE = "a generated site holds no test suite: no test ran and none is claimed"
+#: The actions whose receipt proves no test, so it is never ``pass``.
+UNTESTED_ACTIONS = ("nightly", "generated_site")
 DEFERRED = "the test phase did not run: this event leaves it to the nightly full suite"
 RESULTS = ("pass", "fail", "cancelled", "incomplete", "unknown")
 GIT_TIMEOUT_SECONDS = 30
@@ -433,7 +445,7 @@ def selected_suite(scope: dict[str, Any] | None, verify_outcome: str) -> dict[st
         # "nightly" (TEST-NIGHTLY): the event ran no test phase on purpose; the
         # nightly full suite runs it. Recorded as such, never as a missing scope.
         "action": recorded
-        if recorded in ("full", "scoped", "none", "nightly")
+        if recorded in ("full", "scoped", "none", "nightly", "generated_site")
         else "unknown",
         "phase": scope.get("phase") if isinstance(scope.get("phase"), str) else None,
         "scope_mode": scope.get("scope_mode")
@@ -1275,6 +1287,7 @@ def _tests_passed(
     empty_selection: bool = False,
     deferred: bool = False,
     stopped: Sequence[str] = (),
+    untested: str = "",
 ) -> tuple[str, str]:
     """``empty_selection``: the scope tool authoritatively selected no test
     (#575). Its final phase is truthfully ``not_run``; on a successful job
@@ -1286,7 +1299,9 @@ def _tests_passed(
     without a failure proves nothing about it.
 
     ``stopped``: the phases Core stopped at a ceiling (:func:`stopped_early`).
-    A run that left one unfinished is never a pass, whatever its tests did."""
+    A run that left one unfinished is never a pass, whatever its tests did.
+
+    ``untested``: why the repository has no test to pass (a generated site)."""
 
     final = phases[-1] if phases else None
     measured = measured_phase(phases, declared) if declared else final
@@ -1298,6 +1313,8 @@ def _tests_passed(
     failed = any(p and p["status"] == "fail" for p in (final, measured))
     if job_status == "failure" or failed or failures:
         return "unsatisfied", "the job or its test phase failed"
+    if untested:
+        return "unknown", untested
     if stopped:
         left = (
             f"phase {', '.join(stopped)} was stopped at its ceiling and left to the "
@@ -1355,6 +1372,7 @@ def obligations_for(
         and suite.get("selection") == SELECTION_AUTHORITATIVE,
         deferred=suite.get("action") == "nightly",
         stopped=stopped_early(phases, suite),
+        untested=NO_TEST_SUITE if suite.get("action") == "generated_site" else "",
     )
     if not tested:
         bound, bound_detail = "unsatisfied", "no tested revision"
@@ -1368,7 +1386,8 @@ def obligations_for(
     rows = [
         ("revision_bound", bound, bound_detail),
         ("scope_recorded",
-         "satisfied" if suite["action"] in ("full", "scoped", "none", "nightly")
+         "satisfied"
+         if suite["action"] in ("full", "scoped", "none", "nightly", "generated_site")
          else "unknown",
          f"selected suite {suite['action']}"),
         ("expected_derived",
@@ -1928,21 +1947,27 @@ def _check_result(receipt: dict[str, Any], problems: list[str]) -> None:
 
 
 def _check_deferred(receipt: dict[str, Any], problems: list[str]) -> None:
-    """A receipt whose test phase was left to the nightly proves no test."""
+    """A receipt whose test phase was left to the nightly, or whose repository
+    holds no test suite, proves no test."""
 
     suite, obligations = receipt["selected_suite"], receipt["obligations"]
-    if not isinstance(suite, dict) or suite.get("action") != "nightly":
+    if not isinstance(suite, dict) or suite.get("action") not in UNTESTED_ACTIONS:
         return
+    why = (
+        "the tests were deferred"
+        if suite["action"] == "nightly"
+        else "the repository holds no test suite"
+    )
     verdict = receipt["verdict"]
     if isinstance(verdict, dict) and verdict.get("result") == "pass":
-        problems.append("verdict.result is never pass when the tests were deferred")
+        problems.append(f"verdict.result is never pass when {why}")
     if isinstance(obligations, list) and any(
         isinstance(row, dict)
         and row.get("id") == "tests_passed"
         and row.get("status") == "satisfied"
         for row in obligations
     ):
-        problems.append("tests_passed is never satisfied when the tests were deferred")
+        problems.append(f"tests_passed is never satisfied when {why}")
 
 
 def _check_gate(receipt: dict[str, Any], problems: list[str]) -> None:

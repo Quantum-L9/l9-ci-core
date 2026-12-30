@@ -130,6 +130,7 @@
             "scoped",
             "none",
             "nightly",
+            "generated_site",
             "not_run",
             "unknown"
           ]
@@ -591,6 +592,7 @@
             "scoped",
             "none",
             "nightly",
+            "generated_site",
             "not_run",
             "unknown"
           ]
@@ -909,7 +911,10 @@
           "selected_suite": {
             "properties": {
               "action": {
-                "const": "nightly"
+                "enum": [
+                  "nightly",
+                  "generated_site"
+                ]
               }
             }
           }

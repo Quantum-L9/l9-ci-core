@@ -2864,6 +2864,13 @@ jobs:
           # resolved migration mode; required mode accepts pass only.
           case "${REPOSITORY_VERIFY_MODE}:${REPOSITORY_VERIFY_STATUS}" in
             migration:pass|migration:not_applicable|required:pass) ;;
+            migration:generated_site|required:generated_site)
+              # Not a pass: the repository holds only a site its generator
+              # published, proven on the committed tree, and it installed,
+              # checked and built. It has no test, and nothing says one ran
+              # (docs/generated-site.md).
+              echo "Repository verification: generated_site (no test suite exists; integrity, setup, check and build ran)"
+              ;;
             *)
               # Signal law (L9-SIGNAL-001): name the phase, the command, its
               # exit code and the tail of its output, not only a status.

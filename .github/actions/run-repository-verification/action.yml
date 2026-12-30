@@ -60,7 +60,10 @@ outputs:
   present:
     value: ${{ steps.verify.outputs.present }}
   status:
-    description: pass, not_applicable (migration mode, contract absent), or fail
+    description: >
+      pass, generated_site (no contract and no tests: a verified generated site,
+      docs/generated-site.md), not_applicable (migration mode, contract absent),
+      or fail
     value: ${{ steps.verify.outputs.status }}
   contract-mode:
     description: migration or required, resolved from Core's bundled policy
