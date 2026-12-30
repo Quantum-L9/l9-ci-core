@@ -28,7 +28,15 @@ from tests.tools.test_receipt_completeness import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import target_visibility  # noqa: E402
+
 WORKFLOW = ROOT / ".github" / "workflows" / "nightly-full-suite.yml"
+
+
+#: ``always()``, but never after a refused target (AGENTS.md §111).
+ALWAYS = f"always() && {target_visibility.LEG_PASSED}"
 
 
 def workflow() -> dict[str, Any]:
@@ -61,6 +69,9 @@ class WiringTests(unittest.TestCase):
                     # (docs/revision-decision.md).
                     # RECEIPT-REUSE nightly (AGENTS.md §80): earlier nightly
                     # runs and their leg receipts, read by the reuse step only.
+                    expected["actions"] = "read"
+                if name == "public_targets":
+                    # Lists this run's own jobs and artifacts (AGENTS.md §111).
                     expected["actions"] = "read"
                 self.assertEqual(expected, job["permissions"])
 
@@ -167,7 +178,7 @@ class EnforceTests(unittest.TestCase):
         self, status: str, *, sidecar: dict[str, Any] | None = None, tail: str = ""
     ) -> tuple[subprocess.CompletedProcess[str], str]:
         step = suite_step("Enforce the full suite")
-        self.assertEqual("always()", step["if"])
+        self.assertEqual(ALWAYS, step["if"])
         with tempfile.TemporaryDirectory() as tmp:
             temp = Path(tmp)
             summary = temp / "summary"
@@ -405,7 +416,7 @@ class ReceiptTests(unittest.TestCase):
         )
         for step in self.steps[enforce + 1 : enforce + 7]:
             with self.subTest(step=step.get("name")):
-                self.assertEqual("always()", step["if"])
+                self.assertEqual(ALWAYS, step["if"])
 
     def test_the_evidence_steps_never_run_a_test_or_reach_the_verdict(self) -> None:
         record, upload, shadow, shadow_upload = self.steps[-4:]
@@ -729,6 +740,10 @@ esac
             self.step("provision-sdk")["with"]["github-read-token"],
         )
         for name, job in self.jobs.items():
+            if name == "public_targets":
+                # Waits for it to read its names back too, whatever it concluded.
+                self.assertTrue(job["if"].startswith("always() && "))
+                continue
             needs = job.get("needs") or []
             self.assertNotIn(
                 "shadow", needs if isinstance(needs, list) else [needs], name
@@ -1124,7 +1139,7 @@ class ReceiptEnforcementWiringTests(unittest.TestCase):
         self.assertGreater(enforce, names.index("Confirm the Analyze receipt artifact"))
         self.assertGreater(enforce, _suite_index("receipt_upload"))
         step = steps[enforce]
-        self.assertEqual("always()", step["if"])
+        self.assertEqual(ALWAYS, step["if"])
         self.assertIn(
             'python3 -I "${RUNNER_TEMP}/l9-ci-core-receipt/tools/analyze_receipt.py"',
             step["run"],

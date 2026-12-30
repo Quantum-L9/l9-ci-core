@@ -31,6 +31,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import nightly_sink as sink  # noqa: E402
 import sink_reuse  # noqa: E402
+import target_visibility  # noqa: E402
+
+from tests.tools.test_target_visibility import github as live_visibility  # noqa: E402
 
 REPO = "Quantum-L9/Example"
 SHA = "a" * 40
@@ -105,6 +108,13 @@ def ledger_file(directory: str, *entries: dict[str, Any]) -> Path:
         json.dumps({"schema": sink.LEDGER_SCHEMA, "waivers": list(entries)})
     )
     return path
+
+
+def own_if(step: Mapping[str, Any]) -> str:
+    """A leg step's condition without the refusal it shares with every other one:
+    nothing runs after a refused target (AGENTS.md §111). That each step carries
+    the refusal is tests/tools/test_target_visibility.py's."""
+    return str(step["if"]).replace(f" && {target_visibility.LEG_PASSED}", "")
 
 
 class FakeGitHub:
@@ -1155,9 +1165,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.committed, sink.render_workflow(self.scan, self.org_ci))
 
     def sink_job_steps(self) -> list[dict[str, Any]]:
+        """The leg's steps, each with its own condition only (:func:`own_if`)."""
         import yaml  # noqa: PLC0415
 
-        return yaml.safe_load(self.committed)["jobs"]["sink"]["steps"]
+        steps = yaml.safe_load(self.committed)["jobs"]["sink"]["steps"]
+        return [{**s, "if": own_if(s)} if "if" in s else s for s in steps]
 
     def test_the_dependency_audit_is_the_pip_audit_checks_own_step(self) -> None:
         """Reused, not copied: the nightly runs the `pip-audit` check's script."""
@@ -1664,7 +1676,16 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(0, sink.main(["render", "--check"]))
 
 
+#: The environment of a run hosted where ``live_visibility`` answers for the host.
+HOST = {target_visibility.HOST_ENV: "example/host"}
+
+
 class PlanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # The host is private, so an entry declared private is planned as well.
+        # What a public host leaves out is tests/tools/test_target_visibility.py's.
+        self.enterContext(live_visibility(host_private=True))
+
     def resolved(self, entry: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         del env
         return {
@@ -1702,10 +1723,10 @@ class PlanTests(unittest.TestCase):
                 ],
             )
             with mock.patch.object(sink._canary(), "resolve", self.resolved):
-                matrix = sink.plan_matrix(root, "", {})
+                matrix = sink.plan_matrix(root, "", HOST)
             self.assertEqual(["a"], [leg["name"] for leg in matrix["include"]])
             with self.assertRaises(sink.SinkError):
-                sink.plan_matrix(root, "Quantum-L9/b", {})
+                sink.plan_matrix(root, "Quantum-L9/b", HOST)
 
     def test_a_nightly_only_repository_is_scanned_nightly(self) -> None:
         # "canary": false leaves an entry out of the promotion canary only.
@@ -1717,34 +1738,37 @@ class PlanTests(unittest.TestCase):
             with mock.patch.object(sink._canary(), "resolve", self.resolved):
                 self.assertEqual(
                     ["a"],
-                    [leg["name"] for leg in sink.plan_matrix(root, "", {})["include"]],
+                    [
+                        leg["name"]
+                        for leg in sink.plan_matrix(root, "", HOST)["include"]
+                    ],
                 )
-                narrowed = sink.plan_matrix(root, "quantum-l9/a", {})
+                narrowed = sink.plan_matrix(root, "quantum-l9/a", HOST)
             self.assertEqual(["a"], [leg["name"] for leg in narrowed["include"]])
 
-    def test_the_shipped_declaration_plans_twenty_eight_nightly_legs(self) -> None:
-        with mock.patch.object(sink._canary(), "resolve", self.resolved):
+    def test_the_shipped_declaration_plans_twenty_nightly_legs(self) -> None:
+        # Twenty-eight until 2026-12-30: the eight private repositories left the
+        # declaration, because this public repository published their names,
+        # logs and findings (AGENTS.md §111). Planned as Core is: a public host.
+        with (
+            live_visibility(),
+            mock.patch.object(sink._canary(), "resolve", self.resolved),
+        ):
             matrix = sink.plan_matrix(ROOT, "", {})
         names = [leg["name"] for leg in matrix["include"]]
-        self.assertEqual(28, len(names))
+        self.assertEqual(20, len(names))
         # .github keeps its canary leg and is now scanned nightly as well.
         self.assertIn(".github", names)
-        for name in ("l9-deploy", "l9-state", "l9-semantic-compiler-engine"):
-            self.assertIn(name, names)
-        # CIA-NIGHTLY-CODEQL-ADMIT-10: the operator's ten, each a nightly leg,
-        # less Quantum-Website-Cursor, retired by the operator on 2026-12-24.
+        self.assertIn("l9-semantic-compiler-engine", names)
+        # CIA-NIGHTLY-CODEQL-ADMIT-10: the public ones of the operator's ten.
         planned = {leg["repository"] for leg in matrix["include"]}
-        self.assertNotIn("Quantum-L9/Quantum-Website-Cursor", planned)
         for repository in (
             "Quantum-L9/SEO-Bot",
             "Quantum-L9/Website-Bot",
-            "Quantum-L9/l9-cognitive-runtime",
-            "Quantum-L9/l9-constellation-ingest",
             "Quantum-L9/l9-graphiti-memory",
             "Quantum-L9/l9-observability-core",
             "Quantum-L9/l9-pr-repair",
             "Quantum-L9/Gate_SDK",
-            "Quantum-L9/Constellation.Gate",
         ):
             self.assertIn(repository, planned)
 
@@ -1845,7 +1869,7 @@ class PlanTests(unittest.TestCase):
                 mock.patch.object(pc, "resolve", resolve),
                 self.assertRaisesRegex(sink.SinkError, "Quantum-L9/a"),
             ):
-                sink.plan_matrix(root, "", {})
+                sink.plan_matrix(root, "", HOST)
 
     def test_every_repository_unresolvable_plans_no_leg_and_names_each(self) -> None:
         code, outputs, err = self._plan_two({"Quantum-L9/a", "Quantum-L9/b"})
@@ -1885,7 +1909,7 @@ class PlanTests(unittest.TestCase):
                 [step] = job["steps"]
                 misses = [
                     {"repository": "Quantum-L9/Cursor-Governance", "error": "gone"},
-                    {"repository": "Quantum-L9/l9-state", "error": "gone"},
+                    {"repository": "Quantum-L9/Example", "error": "gone"},
                 ]
                 completed = subprocess.run(
                     ["bash", "-c", step["run"]],
@@ -3285,7 +3309,7 @@ class ScannerSegmentTests(unittest.TestCase):
             (ROOT / ".github/workflows/nightly-sink.yml").read_text("utf-8")
         )["jobs"]["sink"]["steps"]
         [audit] = [s for s in sink_steps if s.get("id") == "npm_audit"]
-        self.assertEqual("${{ !cancelled() }}", audit["if"])
+        self.assertEqual("${{ !cancelled() }}", own_if(audit))
         self.assertEqual("false", audit["env"]["L9_NPM_AUDIT"])
         self.assertIn("npm audit --audit-level=high", audit["run"])
 

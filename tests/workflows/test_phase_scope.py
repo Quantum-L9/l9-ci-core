@@ -312,7 +312,9 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
         self.workflow = load(LISTENER)
         jobs = self.workflow["jobs"]
         assert isinstance(jobs, dict)
-        self.assertEqual(["feedback"], list(jobs))
+        # The first job refuses a run that names a target not proven public
+        # (AGENTS.md §111); tests/tools/test_target_visibility.py holds it.
+        self.assertEqual(["public_targets", "feedback"], list(jobs))
         self.job = jobs["feedback"]
         assert isinstance(self.job, dict)
 

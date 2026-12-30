@@ -5,7 +5,8 @@
 # (core-nightly-feedback.yml). A pull-request or merge-queue run of Core's check
 # executes in the consumer repository, so a `workflow_run` listener here never
 # sees it. Once a day this workflow lists those failed runs in each repository
-# of the nightly set (.l9/promotion-canary.json), hands each to the Resolver's
+# of the nightly set (.l9/promotion-canary.json) that is proven public
+# (AGENTS.md §111, tools/target_visibility.py), hands each to the Resolver's
 # reusable feedback workflow in build-only mode (`publish: false`), and keeps
 # one record of what was built.
 #
@@ -90,9 +91,33 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # Core is public: a leg names and reads its target here, so only targets proven
+  # public may have one (AGENTS.md §111). The plan already leaves the others out;
+  # a job that calls a reusable workflow holds no step of its own, so this job
+  # refuses a matrix that says otherwise before any leg starts.
+  public_targets:
+    name: Refuse targets that are not proven public
+    needs: plan
+    if: needs.plan.outputs.matrix != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          persist-credentials: false
+      - name: Judge the planned repositories
+        env:
+          L9_MATRIX: ${{ needs.plan.outputs.matrix }}
+          L9_VISIBILITY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/target_visibility.py matrix
+
   harvest:
     name: Harvest ${{ matrix.slug }} ${{ matrix.run_id }}
-    needs: plan
+    needs: [plan, public_targets]
     # An empty plan writes an empty string, never an empty matrix.
     if: needs.plan.outputs.matrix != ''
     permissions:

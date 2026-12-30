@@ -29,7 +29,8 @@ Once a day at 13:23 UTC, and by dispatch (`repository`, `hours`):
 
 | Job | What it does |
 |---|---|
-| `plan` | For each repository of the nightly set (`.l9/promotion-canary.json`, read through `nightly_sink.nightly_entries`), lists the runs of event `pull_request` or `merge_group` created in the last 24 hours that completed with `failure`. Writes the matrix and a plan record. |
+| `plan` | For each repository of the nightly set (`.l9/promotion-canary.json`, read through `nightly_sink.nightly_entries`) that is proven public (`target_visibility.select`, AGENTS.md §111), lists the runs of event `pull_request` or `merge_group` created in the last 24 hours that completed with `failure`. Writes the matrix and a plan record. |
+| `public_targets` | Refuses the matrix unless every repository in it is proven public. The legs call a reusable workflow, so they hold no step of their own to refuse with. |
 | `harvest` | One leg per run. Calls `Quantum-L9/l9-ci-debt-resolver` `resolver-feedback.yml` with `publish: false`: the Resolver acquires the run, builds its events and uploads a reduced record. It drains nothing, publishes nothing and keeps no outbox. |
 | `record` | Joins the plan record, each leg's conclusion and the reduced records into one nightly record, kept 30 days as the artifact `pr-failure-harvest-record-<run id>-<attempt>`, and writes a summary table. |
 
@@ -76,7 +77,9 @@ Once a day at 13:23 UTC, and by dispatch (`repository`, `hours`):
 ## Privacy
 
 Core is a public repository, so its run logs, job names and artifacts are
-public. The harvested repositories are mostly private.
+public. Only repositories proven public are harvested (AGENTS.md §111, 2026-12-30). The plan
+record counts the others in `targets_omitted`, never names them, and a record with one is not
+`complete`.
 
 - The Resolver's reduced record holds, per event, the event id, the failure
   fingerprint, five closed-vocabulary names and five counts; per run, the
@@ -86,10 +89,8 @@ public. The harvested repositories are mostly private.
 - `record` checks every value against its contract shape before copying it and
   refuses the whole reduced record otherwise. Only the fields above reach the
   nightly record.
-- A repository is named as `owner/name`: the nightly set is already public in
-  Core's nightly leg names. Nothing else about a private repository is added.
-  The plan reads a run's branch and workflow file name from the API and writes
-  neither; a private repository's workflow file name is blank in the matrix.
+- A repository is named as `owner/name`. The plan reads a run's branch and
+  workflow file name from the API and writes neither to its record.
 - Run ids and head commits of harvested runs appear in the leg names and in the
   called job's log.
 
@@ -162,12 +163,12 @@ names the stage of every run either way. When forwarding is decided, the
 harvest caller must set it in the same change, or harvested events would count
 as default-branch occurrences.
 
-## Unknown until the first run
+## Unknown until a private host runs it
 
 Whether `L9_GITHUB_READ_TOKEN` can read Actions runs and logs of the private
-repositories. The plan reads them with it and the legs pass it as
-`L9_ACQUIRE_TOKEN`. If it cannot list runs, the private repositories are
-`not_harvested: http_403` or `http_404` in the first record. If it can list
+repositories. On a private host the plan reads them with it and the legs pass
+it as `L9_ACQUIRE_TOKEN`. If it cannot list runs, they are
+`not_harvested: http_403` or `http_404` in the record. If it can list
 runs and cannot read logs, their legs are
 `acquisition_remote_operation_failed` or `leg_failure_without_record`.
 

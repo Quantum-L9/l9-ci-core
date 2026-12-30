@@ -67,6 +67,15 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
           persist-credentials: false
+      # This log is public, and the steps below print the run's artifact names
+      # and each item's repository. A run that names a target not proven public
+      # (a leg that ran before AGENTS.md §111, replayed) is refused whole.
+      - name: Refuse a run that names a target not proven public
+        env:
+          L9_VISIBILITY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/target_visibility.py run --run-id "${RUN_ID}"
       - id: subject
         name: Name the run and count its Analyze receipts
         env:
