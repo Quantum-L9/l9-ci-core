@@ -2087,6 +2087,31 @@ on:
         required: false
         default: ""
         type: string
+  # Another Quantum-L9 repository runs this for targets Core may not name
+  # (AGENTS.md §113, docs/private-nightly-host.md). The run, its logs and its
+  # artifacts are then the calling repository's; the code is this file's commit.
+  workflow_call:
+    inputs:
+      targets-file:
+        description: >-
+          Path, in the calling repository, of its own list of targets
+          (the shape of Core's .l9/promotion-canary.json)
+        required: true
+        type: string
+      repository:
+        description: One repository of that list (owner/name); empty runs every one
+        required: false
+        default: ""
+        type: string
+    secrets:
+      L9_GITHUB_READ_TOKEN:
+        description: Reads the private targets and Core's private producers
+        required: false
+      L9_NIGHTLY_APP_PRIVATE_KEY:
+        description: >-
+          Key of the App whose id is the calling repository's variable
+          L9_NIGHTLY_APP_ID; writes code scanning and issues in each target
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -2095,7 +2120,7 @@ concurrency:
 jobs:
   plan:
     name: Plan the nightly sink
-    if: github.repository == 'Quantum-L9/l9-ci-core'
+    if: github.repository_owner == 'Quantum-L9'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -2106,11 +2131,23 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      # Another repository's run brings its own list of targets (AGENTS.md §113).
+      - name: Check out the calling repository's list of targets
+        if: inputs.targets-file != ''
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          path: .l9-host
+          sparse-checkout: ${{ inputs.targets-file }}
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - id: plan
         name: Resolve each repository's main head
         env:
           L9_NIGHTLY_REPOSITORY: ${{ inputs.repository || '' }}
+          L9_TARGETS_FILE: ${{ inputs.targets-file && format('.l9-host/{0}', inputs.targets-file) || '' }}
           L9_CANARY_TOKEN: ${{ github.token }}
           L9_CANARY_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |
@@ -2384,7 +2421,9 @@ SINK = """\
         # its alerts: nothing publishes.
         if: ${{ !cancelled() && steps.project_sarif.outcome == 'success' && steps.biome_check.outcome != 'failure' && steps.gitleaks.outcome != 'failure' && steps.no_bytecode.outcome != 'failure' && steps.sha_pins.outcome != 'failure' && steps.codeql_analyze.outcome != 'failure' && steps.actionlint_check.outcome != 'failure' && steps.bandit.outcome != 'failure' }}
         env:
-          REVISION: ${{ github.sha }}
+          # This file's own commit: github.sha is the calling repository's when
+          # another one runs this.
+          REVISION: ${{ job.workflow_sha }}
           TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -3037,6 +3076,8 @@ SHADOW = """
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Check out the released evaluator
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
@@ -3164,16 +3205,20 @@ def plan_matrix(root: Path, only: str, env: Mapping[str, str]) -> dict[str, Any]
     return matrix
 
 
-def nightly_entries(root: Path, only: str) -> list[dict[str, Any]]:
+def nightly_entries(
+    root: Path, only: str, declaration: Path = target_visibility.DECLARATION
+) -> list[dict[str, Any]]:
     """The declared repositories that run nightly; ``only`` narrows it to one.
 
     The one reading of the nightly set: the sink's plan and
     ``tools/pr_failure_harvest.py`` both take it from here, and both pass it
     through ``target_visibility.select`` before they read or name a repository.
+    ``declaration`` is the calling repository's own list when another repository
+    calls the workflow (``target_visibility.declaration``).
     """
     pc = _canary()
     try:
-        entries: list[dict[str, Any]] = pc.load_declaration(root)
+        entries: list[dict[str, Any]] = pc.load_declaration(root, declaration)
     except pc.CanaryError as error:
         raise SinkError(str(error)) from error
     # A canary-only entry ("nightly": false) is judged on Core pull requests
@@ -3185,18 +3230,21 @@ def nightly_entries(root: Path, only: str) -> list[dict[str, Any]]:
         if not entries:
             # Not named: the log is public and the name may be a private one.
             raise SinkError(
-                f"the requested repository is not declared in {pc.DECLARATION}"
+                f"the requested repository is not declared in {declaration}"
             )
         if not entries[0]["nightly"]:
             raise SinkError(
                 "the requested repository is canary-only (nightly: false) in "
-                f"{pc.DECLARATION}"
+                f"{declaration}"
             )
     return [e for e in entries if e["nightly"]]
 
 
 def plan_nightly(
-    root: Path, only: str, env: Mapping[str, str]
+    root: Path,
+    only: str,
+    env: Mapping[str, str],
+    declaration: Path = target_visibility.DECLARATION,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """The matrix of every resolvable leg, and each leg that did not resolve.
 
@@ -3211,7 +3259,7 @@ def plan_nightly(
     """
     pc = _canary()
     chosen = target_visibility.select(
-        nightly_entries(root, only),
+        nightly_entries(root, only, declaration),
         target_visibility.from_env(env, "L9_CANARY_TOKEN"),
     )
     include = []
@@ -3395,8 +3443,15 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     the workflow's ``unresolved`` job fails the run naming each repository.
     """
     del args
+    try:
+        declaration = target_visibility.declaration(os.environ)
+    except target_visibility.VisibilityError as error:
+        raise SinkError(str(error)) from error
     matrix, unresolved = plan_nightly(
-        ROOT, os.environ.get("L9_NIGHTLY_REPOSITORY", "").strip(), os.environ
+        ROOT,
+        os.environ.get("L9_NIGHTLY_REPOSITORY", "").strip(),
+        os.environ,
+        declaration,
     )
     for leg in matrix["include"]:
         print(f"{leg['repository']}@{leg['revision']}")

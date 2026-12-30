@@ -6,7 +6,9 @@ scanner: the scanned revision, the runner image and a digest of the steps that
 decide what the scanner reports. When a sink run of the last 7 days on Core's
 default branch has an equal key, it also compares what the two scans found. Equal
 findings on every night are the evidence a later change needs before it may skip a
-scan. A sink step nobody has placed is an error, never a silent omission.
+scan. A sink step nobody has placed is an error, never a silent omission. The runs
+compared are those of the repository this run belongs to: Core, or the one that
+calls Core's workflow (AGENTS.md §113).
 
 Only scanners whose rules are pinned are listed. pip-audit and gitleaks are not:
 an advisory database moves without the revision, and the secret scan stays live
@@ -283,10 +285,12 @@ def _rows(api: Any, path: str, field: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _source_key(api: Any, artifact: Mapping[str, Any]) -> dict[str, Any]:
+def _source_key(
+    api: Any, artifact: Mapping[str, Any], host: str = CORE
+) -> dict[str, Any]:
     if artifact.get("expired"):
         raise ReuseRefused("the artifact has expired")
-    data = api.read(f"repos/{CORE}/actions/artifacts/{artifact.get('id')}/zip")
+    data = api.read(f"repos/{host}/actions/artifacts/{artifact.get('id')}/zip")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as error:
@@ -306,19 +310,19 @@ def _source_key(api: Any, artifact: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _sources(
-    api: Any, current: int, now: datetime.datetime
+    api: Any, current: int, now: datetime.datetime, host: str = CORE
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Sink runs of the last 7 days that GitHub records on Core's default branch,
+    """Sink runs of the last 7 days that GitHub records on ``host``'s default branch,
     newest first (F-685-2: a dispatch on another branch is never a source), and
     whether the listing reached the start of those 7 days."""
 
-    described = api.json(f"repos/{CORE}")
+    described = api.json(f"repos/{host}")
     branch = described.get("default_branch") if isinstance(described, dict) else None
     if not isinstance(branch, str) or not branch:
-        raise ReuseRefused("GitHub names no default branch for Core")
+        raise ReuseRefused("GitHub names no default branch for the host")
     listed = _rows(
         api,
-        f"repos/{CORE}/actions/workflows/nightly-sink.yml/runs"
+        f"repos/{host}/actions/workflows/nightly-sink.yml/runs"
         f"?status=completed&per_page={receipt_reuse.RUNS_PAGE}",
         "workflow_runs",
     )
@@ -346,7 +350,11 @@ def _sources(
 
 
 def _candidates(
-    api: Any, runs: Sequence[Mapping[str, Any]], revision: str, slug: str
+    api: Any,
+    runs: Sequence[Mapping[str, Any]],
+    revision: str,
+    slug: str,
+    host: str = CORE,
 ) -> tuple[list[tuple[int, dict[str, Any]]], bool]:
     """Each of ``runs`` with this leg's newest key of ``revision``, in order, and
     whether GitHub listed every such key.
@@ -360,7 +368,7 @@ def _candidates(
         name = artifact_name(revision, attempt, slug)
         rows = _rows(
             api,
-            f"repos/{CORE}/actions/artifacts?per_page={receipt_reuse.RUNS_PAGE}"
+            f"repos/{host}/actions/artifacts?per_page={receipt_reuse.RUNS_PAGE}"
             f"&name={name}",
             "artifacts",
         )
@@ -373,7 +381,12 @@ def _candidates(
 
 
 def compare(
-    key: Mapping[str, Any], api: Any, current: int, slug: str, now: datetime.datetime
+    key: Mapping[str, Any],
+    api: Any,
+    current: int,
+    slug: str,
+    now: datetime.datetime,
+    host: str = CORE,
 ) -> dict[str, Any]:
     """The comparison with earlier runs, and what it was based on.
 
@@ -382,8 +395,8 @@ def compare(
     many keys of this revision were read, and ``unread`` why anything in scope was
     not. Reading stops once every scanner has its answer."""
 
-    runs, whole_runs = _sources(api, current, now)
-    candidates, whole_keys = _candidates(api, runs, str(key["revision"]), slug)
+    runs, whole_runs = _sources(api, current, now, host)
+    candidates, whole_keys = _candidates(api, runs, str(key["revision"]), slug, host)
     unread = []
     if not whole_runs:
         unread.append(f"runs older than the newest {receipt_reuse.RUNS_PAGE}")
@@ -395,7 +408,7 @@ def compare(
         if set(out) == set(key["scanners"]):
             break
         try:
-            source = _source_key(api, artifact)
+            source = _source_key(api, artifact, host)
         except ReuseRefused as error:
             unread.append(f"the key of run {run_id}: {error}")
             continue
@@ -469,8 +482,9 @@ def record(
     # depend on whether an older one can be read.
     write()
     current = int(env.get("GITHUB_RUN_ID", "0") or 0)
+    host = env.get("GITHUB_REPOSITORY", "").strip() or CORE
     try:
-        shadow = compare(key, api, current, env.get("SCAN_SLUG", ""), now())
+        shadow = compare(key, api, current, env.get("SCAN_SLUG", ""), now(), host)
     except ReuseRefused as error:
         shadow = {"rule": RULE, "compared": False, "reason": str(error)}
         print(f"sink reuse shadow: key recorded; not compared: {error}")

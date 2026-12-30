@@ -244,6 +244,34 @@ class ReuseTests(QualifyCase):
         api = self.api(runs=[self.run_entry(event="workflow_dispatch")])
         self.assertIs(True, self.qualify(api)["qualified"])
 
+    def hosted(self, called: list[dict[str, str]]) -> dict[str, Any]:
+        """The record when the receipts are another repository's (section 113)."""
+        host, core_sha = "Quantum-L9/nightly-host", "c" * 40
+        api = self.api(
+            self.archive(self.receipt(core_sha=core_sha)),
+            runs=[self.run_entry(referenced_workflows=called)],
+        )
+        api.answers = {
+            path.replace(f"repos/{CORE}", f"repos/{host}"): body
+            for path, body in api.answers.items()
+        }
+        named = suite_receipt.nightly_host({suite_receipt.HOST_ENV: host})
+        record = self.qualify(api, core=named)
+        self.assertFalse([path for path in api.paths if CORE in path])
+        return record
+
+    def test_a_named_host_that_called_cores_nightly_qualifies(self) -> None:
+        path = f"{CORE}/.github/workflows/{suite_receipt.NIGHTLY_WORKFLOW}@main"
+        record = self.hosted([{"path": path, "sha": "c" * 40}])
+        self.assertIs(True, record["qualified"], record)
+        for called in ([], [{"path": path, "sha": "d" * 40}]):
+            with self.subTest(called=called):
+                self.refused(self.hosted(called), "does not record a call of Core's")
+
+    def test_the_host_is_core_unless_one_is_named(self) -> None:
+        self.assertEqual(CORE, suite_receipt.nightly_host({}))
+        self.assertEqual(CORE, suite_receipt.nightly_host({suite_receipt.HOST_ENV: ""}))
+
 
 #: The expected-tests record of a nightly leg whose shortfall is wholly declared.
 DECLARED = json.dumps(

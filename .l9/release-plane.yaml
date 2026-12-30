@@ -89,6 +89,26 @@ core_release:
       permitted_surfaces:
         - .github/workflows/analyze-semgrep.yml
         - .github/actions/container-release
+    # The same standing admission for a repository that runs Core's nightlies for
+    # targets Core may not name (AGENTS.md section 113): each file, under exactly
+    # this name, may pin exactly the one Core workflow it calls. No repository is
+    # named here on purpose: this file is public.
+    nightly_host_workflows:
+      - workflow: .github/workflows/nightly-full-suite.yml
+        permitted_surfaces:
+          - .github/workflows/nightly-full-suite.yml
+      - workflow: .github/workflows/nightly-sink.yml
+        permitted_surfaces:
+          - .github/workflows/nightly-sink.yml
+      - workflow: .github/workflows/pr-failure-harvest.yml
+        permitted_surfaces:
+          - .github/workflows/pr-failure-harvest.yml
+      - workflow: .github/workflows/core-nightly-feedback.yml
+        permitted_surfaces:
+          - .github/workflows/core-nightly-feedback.yml
+      - workflow: .github/workflows/nightly-remediation-items.yml
+        permitted_surfaces:
+          - .github/workflows/nightly-remediation-items.yml
     consumers:
       - repository: Quantum-L9/l9-cognitive-runtime
         workflow: .github/workflows/release-staging.yml

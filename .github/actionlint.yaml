@@ -19,3 +19,28 @@ paths:
       # syntax reference, jobs.<job_id>.steps[*].uses; AGENTS.md §58);
       # actionlint 1.7.12 does not know it. Only this action, only this file.
       - 'specifying action "\$/\.github/actions/run-python-lint" in invalid format'
+  .github/workflows/nightly-full-suite.yml:
+    ignore:
+      # The same job-context property (AGENTS.md section 113): another
+      # repository may call this workflow, and Core's own checkouts and its receipts name it.
+      - 'property "workflow_sha" is not defined in object type'
+  .github/workflows/nightly-sink.yml:
+    ignore:
+      # The same job-context property (AGENTS.md section 113): another
+      # repository may call this workflow, and Core's own checkouts and the sink tool name it.
+      - 'property "workflow_sha" is not defined in object type'
+  .github/workflows/pr-failure-harvest.yml:
+    ignore:
+      # The same job-context property (AGENTS.md section 113): another
+      # repository may call this workflow, and Core's own checkouts name it.
+      - 'property "workflow_sha" is not defined in object type'
+  .github/workflows/core-nightly-feedback.yml:
+    ignore:
+      # The same job-context property (AGENTS.md section 113): another
+      # repository may call this workflow, and Core's own checkout names it.
+      - 'property "workflow_sha" is not defined in object type'
+  .github/workflows/nightly-remediation-items.yml:
+    ignore:
+      # The same job-context property (AGENTS.md section 113): another
+      # repository may call this workflow, and Core's own checkout names it.
+      - 'property "workflow_sha" is not defined in object type'

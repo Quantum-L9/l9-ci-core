@@ -334,6 +334,9 @@ bindings:
   other Core pin or a floating one, is still `unexplained` and turns the report
   red. An `exceptions` entry in `.l9/binding-defaults.yaml` wins over the rule,
   and so does a listed entry for the same file. Archived repositories get no leg.
+  `nightly_host_workflows` beside it states the same rule for the five files
+  through which another repository runs Core's nightlies, each for the one Core
+  workflow of its own name (AGENTS.md §113). It names no repository.
 - **Core selects the revision.** `core-qualified` is the one full SHA that
   every Core pin in Core main's `.github/workflows/org-ci.yml` names. That is
   the revision Core main already runs the fleet on, and it is proven an

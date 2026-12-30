@@ -275,7 +275,9 @@ to running the phase, including a read failure, a stale or skipped leg, an
 undeclared shortfall and another commit or tree. `qualify-tests` records any
 refusal and exits 0, so the step needs no `continue-on-error` (which workflow
 integrity forbids). Core is public, so the job token reads the receipts and no credential
-is added.
+is added. Targets Core may not name have no receipt there; `L9_NIGHTLY_HOST` can name
+the repository that ran their nightly, which no workflow does yet
+([private-nightly-host.md](private-nightly-host.md)).
 
 ### Credential resolution (recorded evidence)
 

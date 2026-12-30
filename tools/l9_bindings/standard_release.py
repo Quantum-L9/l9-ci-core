@@ -20,6 +20,11 @@ A listed entry for the same (repository, workflow) pair always wins: the list
 stays the place for anything narrower or wider. The rule chooses no revision;
 the engine still moves pins forward only, to the revision Core qualified.
 
+``nightly_host_workflows`` in the same channel states the same kind of rule for the
+files through which another repository runs Core's nightlies (AGENTS.md section
+113): one entry per file, each with the one Core workflow it may call. It names no
+repository, because the ones that need it are private and Core is public.
+
 One definition, read by everything that must agree: discovery and ``derive``
 (is there a binding), ``core_ref.narrowing`` (what may it move) and the census
 (is the pin explained). A pin reported as managed but never moved would hide.
@@ -38,6 +43,7 @@ from . import core_ref, defaults
 from .model import CORE_REPOSITORY
 
 KEY = "standard_release_workflow"
+HOST_KEY = "nightly_host_workflows"
 _KEYS = {"workflow", "permitted_surfaces"}
 
 
@@ -74,17 +80,40 @@ class StandardRelease:
 
 
 def parse(document: Any, where: object) -> StandardRelease | None:
-    """The rule in a loaded release plane; ``None`` when it states none."""
+    """The release rule in a loaded release plane; ``None`` when it states none."""
+    raw = _stated(document, where, KEY)
+    return None if raw is None else _rule(raw, where, KEY)
+
+
+def parse_all(document: Any, where: object) -> tuple[StandardRelease, ...]:
+    """Every standing rule of a loaded release plane: the release's, the hosts'."""
+    release = parse(document, where)
+    raw = _stated(document, where, HOST_KEY)
+    if raw is not None and (not isinstance(raw, list) or not raw):
+        raise core_ref.CoreRefError(f"{where} {HOST_KEY} must be a list of rules")
+    rules = [_rule(entry, where, HOST_KEY) for entry in raw or ()]
+    if release is not None:
+        rules.insert(0, release)
+    files = [rule.workflow for rule in rules]
+    if len(set(files)) != len(files):
+        raise core_ref.CoreRefError(f"{where} states two standing rules for one file")
+    return tuple(rules)
+
+
+def _stated(document: Any, where: object, key: str) -> Any:
+    """What the channel states under ``key``; ``None`` when nothing, or when off."""
     try:
         channel = document["core_release"]["optional_integration_channel"]
-        raw = channel.get(KEY)
+        raw = channel.get(key)
         enabled = channel["enabled"]
     except (KeyError, TypeError, AttributeError) as error:
         raise core_ref.CoreRefError(
             f"{where} names no readable optional_integration_channel: {error}"
         ) from error
-    if raw is None or enabled is not True:
-        return None
+    return raw if enabled is True else None
+
+
+def _rule(raw: Any, where: object, key: str) -> StandardRelease:
     surfaces = raw.get("permitted_surfaces") if isinstance(raw, dict) else None
     if (
         not isinstance(raw, dict)
@@ -96,16 +125,25 @@ def parse(document: Any, where: object) -> StandardRelease | None:
         or not all(isinstance(surface, str) and surface for surface in surfaces)
     ):
         raise core_ref.CoreRefError(
-            f"{where} {KEY} must name exactly a workflow and its permitted_surfaces"
+            f"{where} {key} must name exactly a workflow and its permitted_surfaces"
         )
     return StandardRelease(raw["workflow"], tuple(surfaces))
 
 
 def load(plane: pathlib.Path | None = None) -> StandardRelease | None:
-    """The rule of Core's release plane; raises ``CoreRefError`` if unreadable."""
+    """The release rule of Core's release plane; ``CoreRefError`` if unreadable."""
     path = plane or core_ref.RELEASE_PLANE
+    return parse(_document(path), path)
+
+
+def load_all(plane: pathlib.Path | None = None) -> tuple[StandardRelease, ...]:
+    """Every standing rule of Core's release plane, as :func:`load`."""
+    path = plane or core_ref.RELEASE_PLANE
+    return parse_all(_document(path), path)
+
+
+def _document(path: pathlib.Path) -> Any:
     try:
-        document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
         raise core_ref.CoreRefError(f"{path} is not readable: {error}") from error
-    return parse(document, path)

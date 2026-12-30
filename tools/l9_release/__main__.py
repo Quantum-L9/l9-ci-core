@@ -133,6 +133,7 @@ def run(
             suite_receipt.api_from_token(
                 os.environ.get("L9_RELEASE_RECEIPT_TOKEN", "")
             ),
+            core=suite_receipt.nightly_host(os.environ),
         )
         # The record goes to stdout only: the engine writes no file at a path
         # it was handed, and the caller redirects it where it wants it.

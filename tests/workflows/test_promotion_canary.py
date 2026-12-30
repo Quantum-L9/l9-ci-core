@@ -2020,12 +2020,13 @@ class UndeclaredDefaultTests(unittest.TestCase):
         for path in (pc.CANARY, ".github/workflows/nightly-sink.yml"):
             with self.subTest(workflow=path):
                 text = (ROOT / path).read_text(encoding="utf-8")
-                declared = set(
-                    (yaml.safe_load(text)[True].get("workflow_dispatch") or {}).get(
-                        "inputs", {}
-                    )
-                    or {}
-                )
+                on = yaml.safe_load(text)[True]
+                # An input of the call alone is empty in Core's own runs.
+                declared = {
+                    name
+                    for trigger in ("workflow_dispatch", "workflow_call")
+                    for name in (on.get(trigger) or {}).get("inputs") or {}
+                }
                 read = set(re.findall(r"\$\{\{[^}]*\binputs\.([a-z0-9-]+)", text))
                 self.assertEqual(set(), read - declared)
 

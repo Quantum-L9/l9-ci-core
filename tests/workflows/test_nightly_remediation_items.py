@@ -65,7 +65,7 @@ class NightlyRemediationItemsTests(unittest.TestCase):
     def test_cores_job_writes_only_through_an_issues_only_app_token(self) -> None:
         job = self.jobs["core"]
         self.assertEqual({"contents": "read", "actions": "read"}, job["permissions"])
-        self.assertIn("github.repository == 'Quantum-L9/l9-ci-core'", job["if"])
+        self.assertIn("github.repository_owner == 'Quantum-L9'", job["if"])
         mint = next(step for step in job["steps"] if step.get("id") == "token")
         grants = {
             key: value
@@ -78,10 +78,16 @@ class NightlyRemediationItemsTests(unittest.TestCase):
         self.assertIn("--route-legs", publish["run"])
         self.assertIn("--receipts", publish["run"])
 
-    def test_it_is_core_only(self) -> None:
-        # No workflow_call: a consumer runs the tool from a pinned Core commit
-        # with its own token, and can never borrow Core's App key.
-        self.assertEqual({"workflow_run", "workflow_dispatch"}, set(self.on))
+    def test_a_caller_brings_its_own_app_key(self) -> None:
+        # workflow_call (AGENTS.md §113): a called workflow holds only what its
+        # caller passes, so a caller can never borrow Core's App key. The key is
+        # required, and never inherited from Core.
+        self.assertEqual(
+            {"workflow_run", "workflow_dispatch", "workflow_call"}, set(self.on)
+        )
+        secrets = self.on["workflow_call"]["secrets"]
+        self.assertEqual({"L9_NIGHTLY_APP_PRIVATE_KEY"}, set(secrets))
+        self.assertIs(True, secrets["L9_NIGHTLY_APP_PRIVATE_KEY"]["required"])
         self.assertEqual(["core"], list(self.jobs))
 
     def test_no_untrusted_value_is_interpolated_into_a_script(self) -> None:

@@ -764,6 +764,10 @@ class RecordTests(unittest.TestCase):
         ]
         self.assertEqual("failure", harvest.leg_conclusion(jobs, name))
         self.assertEqual("success", harvest.leg_conclusion(jobs[:1], name))
+        # Another repository's run puts its calling job's name first (§113).
+        hosted = [{**job, "name": f"harvest / {job['name']}"} for job in jobs]
+        self.assertEqual("failure", harvest.leg_conclusion(hosted, name))
+        self.assertEqual("not_run", harvest.leg_conclusion(hosted, name + "9"))
         self.assertEqual("not_run", harvest.leg_conclusion([], name))
         self.assertEqual("unknown", harvest.leg_conclusion(None, name))
 
@@ -1098,9 +1102,11 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIsInstance(job["timeout-minutes"], int)
                     self.assertLessEqual(job["timeout-minutes"], 15)
 
-    def test_it_runs_on_schedule_and_dispatch_only(self) -> None:
+    def test_it_runs_on_schedule_dispatch_and_a_hosts_call_only(self) -> None:
+        # workflow_call: another repository's own schedule (AGENTS.md §113,
+        # tests/workflows/test_private_nightly_host.py). Never workflow_run.
         found = triggers(self.workflow)
-        self.assertEqual({"schedule", "workflow_dispatch"}, set(found))
+        self.assertEqual({"schedule", "workflow_dispatch", "workflow_call"}, set(found))
         (cron,) = found["schedule"]
         minute, hour, *rest = cron["cron"].split()
         self.assertEqual(["*", "*", "*"], rest)
@@ -1124,8 +1130,11 @@ class WorkflowTests(unittest.TestCase):
             )
             with self.subTest(workflow=path.name):
                 self.assertNotIn(name, listened.get("workflows", []))
+            self.assertNotIn(
+                f"uses: ./.github/workflows/{WORKFLOW.name}",
+                path.read_text(encoding="utf-8"),
+            )
         self.assertNotIn("workflow_run", triggers(self.workflow))
-        self.assertNotIn("workflow_call", triggers(self.workflow))
 
     def test_two_harvests_never_overlap_and_one_leg_never_stops_another(self) -> None:
         self.assertEqual(

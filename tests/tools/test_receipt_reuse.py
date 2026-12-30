@@ -1553,6 +1553,36 @@ class NightlyTests(NightlyCase):
                     f"repos/{CORE_REPO}/actions/artifacts/79/zip", api.paths
                 )
 
+    def hosted(self, called: list[dict[str, str]] | None) -> dict[str, Any]:
+        """The decision when another repository's run called Core's workflow
+        (AGENTS.md §113): its runs hold the receipts, Core holds the trees."""
+        host = "Quantum-L9/nightly-host"
+        api = self.napi(run={"head_sha": "e" * 40, "referenced_workflows": called})
+        api.answers = {
+            path.replace(f"repos/{CORE_REPO}/actions/", f"repos/{host}/actions/"): body
+            for path, body in api.answers.items()
+        }
+        api.answers[f"repos/{host}"] = {"default_branch": "main"}
+        return self.decide_nightly(api, GITHUB_REPOSITORY=host)
+
+    def test_a_calling_repository_reuses_its_own_nightly_pass(self) -> None:
+        call = f"{CORE_REPO}/.github/workflows/nightly-full-suite.yml@{CORE}"
+        decision = self.hosted([{"path": call, "sha": CORE}])
+        self.assertTrue(decision["reused"], decision)
+        self.assertEqual(NIGHTLY_RUN, decision["source_run_id"])
+
+    def test_a_hosts_run_proves_nothing_unless_it_called_that_core(self) -> None:
+        call = f"{CORE_REPO}/.github/workflows/nightly-full-suite.yml@v2"
+        for called in (
+            None,
+            [],
+            [{"path": call, "sha": "e" * 40}],
+            [{"path": call.replace(CORE_REPO, "attacker/l9-ci-core"), "sha": CORE}],
+            [{"path": call, "sha": CORE}, {"path": call, "sha": "e" * 40}],
+        ):
+            with self.subTest(called=called):
+                self.assertFalse(self.hosted(called)["reused"])
+
     def test_the_receipts_core_revision_must_be_the_runs_recorded_head(self) -> None:
         # The receipt names CORE; GitHub says the run ran another revision.
         decision = self.decide_nightly(self.napi(run={"head_sha": "e" * 40}))

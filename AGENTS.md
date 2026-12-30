@@ -4062,3 +4062,37 @@ repositories too, so their test ids, paths, findings and source excerpts were re
 
 Tests: `tests/tools/test_target_visibility.py`, `tests/tools/test_nightly_sink.py`,
 `tests/workflows/test_promotion_canary.py`, `tests/tools/test_pr_failure_harvest.py`.
+
+## 113. A private repository may run Core's nightlies for targets Core may not name (2026-12-30) — amends §40, §80, §91, §93, §103 and §111
+
+(§112 is taken by an open pull request.) §111 left the private repositories without a nightly
+suite, findings sink, remediation items and failure harvest. The same workflows now run for them in a
+private repository of the organization, the **host**. No code is copied and Core names no target.
+
+- **Callable.** `nightly-full-suite.yml`, `nightly-sink.yml` (rendered by `tools/nightly_sink.py`),
+  `pr-failure-harvest.yml`, `core-nightly-feedback.yml` and `nightly-remediation-items.yml` have
+  `on: workflow_call`. Core's own schedules, dispatches and listeners are unchanged. The logs,
+  summaries, annotations, artifacts and billed minutes are the caller's.
+- **The list is the host's.** The first three require `targets-file`, a path in the calling
+  repository. Core's `.l9/promotion-canary.json` still declares no private repository (§111).
+- **Core's own commit is `job.workflow_sha`.** In a called workflow `github.sha` and
+  `github.workflow_sha` are the caller's. Do not use either for Core's code in these files, and give
+  every `actions/checkout` a `repository`.
+- **Secrets by name.** A called workflow holds only what its caller passes, so Core's App key and
+  tokens never reach a caller. `L9_NIGHTLY_APP_ID` is read from the caller's variables.
+- **Visibility is unchanged.** §111's rule reads the host from `GITHUB_REPOSITORY`, which is the
+  caller: a private host runs its whole list, a public one still omits and only counts.
+- **Evidence stays where it ran.** Receipt reuse and the scan-key shadow read the run's own
+  repository. `suite_receipt.py` reads Core unless `L9_NIGHTLY_HOST` names another; no workflow sets
+  it yet. A host's run proves nothing unless GitHub's `referenced_workflows` names Core's workflow at
+  the revision the receipt states.
+- **The pins move without an entry.** `.l9/release-plane.yaml` `nightly_host_workflows` is a standing
+  admission like §93's: each of the five files may pin exactly the Core workflow of its own name.
+  Never name the host in this repository.
+- **Side effect.** A `workflow_call` file is fleet runtime (`core_ref.self_candidate`), so a change to
+  one of these files, a moved shadow pin included, now starts a core-self advance through the canary.
+- **Do not** add a `concurrency` group to a caller that equals the called file's.
+
+Record: `docs/private-nightly-host.md`. Tests: `tests/workflows/test_private_nightly_host.py`,
+`tests/bindings/test_standard_release.py`, `tests/tools/test_target_visibility.py`,
+`tests/tools/test_receipt_reuse.py`, `tests/release_engine/test_release_test_receipt.py`.

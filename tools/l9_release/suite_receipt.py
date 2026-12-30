@@ -27,6 +27,11 @@ A receipt qualifies only when all of these hold:
 * it is accepted by :func:`accepts`, and every raw report file it names
   matches its recorded sha256.
 
+The nightly host is Core, unless the caller names another repository that runs
+Core's nightly workflow for targets Core may not name (AGENTS.md section 113,
+:data:`HOST_ENV`). There a receipt also counts only when GitHub's own record of the
+run says it called Core's workflow at the Core revision the receipt names.
+
 The receipt's bytes are hashed and recorded, so the release evidence names
 the exact document it relied on.
 """
@@ -48,6 +53,8 @@ from typing import Any
 
 SCHEMA = "l9.release-test-receipt/v1"
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
+#: The repository whose nightly runs hold the receipts; empty is Core.
+HOST_ENV = "L9_NIGHTLY_HOST"
 NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 MAX_AGE_DAYS = 7
@@ -76,6 +83,12 @@ def _load(name: str, path: pathlib.Path) -> ModuleType:
     except Exception as error:  # noqa: BLE001 - any load failure is no reuse
         raise Refused(f"{path.name} failed to load: {error}") from error
     return module
+
+
+def nightly_host(env: Mapping[str, str]) -> str:
+    """The repository that ran the nightly: ``L9_NIGHTLY_HOST``, or Core."""
+
+    return env.get(HOST_ENV, "").strip() or CORE_REPOSITORY
 
 
 def reuse_module(core_tools: pathlib.Path = _CORE_TOOLS) -> ModuleType:
@@ -275,6 +288,13 @@ def _leg(
         "tested_revision": commit,
     }
     accepts(reuse, receipt, expected, archive, validate)
+    if core.lower() != CORE_REPOSITORY.lower():
+        recorded = reuse.recorded_core(run, core)
+        if recorded is None or receipt.get("core_sha") != recorded:
+            raise Refused(
+                "the run does not record a call of Core's nightly full suite at "
+                "the Core revision the receipt names"
+            )
     check_key(key, repository, commit, tree)
     if scope != "full":
         raise Refused("the leg's test phase ran a scope, not the full suite")
@@ -304,12 +324,12 @@ def _input_refusal(repository: str, commit: str) -> str | None:
 
 
 def _nightly_runs(api: Any, core: str) -> tuple[str, Any]:
-    """Core's default branch and its completed nightly runs, or raise."""
+    """The host's default branch and its completed nightly runs, or raise."""
 
     described = api.json(f"repos/{core}")
     branch = described.get("default_branch") if isinstance(described, dict) else None
     if not isinstance(branch, str) or not branch:
-        raise Refused("Core's default branch could not be read")
+        raise Refused(f"{core}'s default branch could not be read")
     listing = api.json(
         f"repos/{core}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
         f"?status=completed&per_page={RUNS_PAGE}"
@@ -331,7 +351,7 @@ def qualify(
 
     ``qualified`` is true only when one nightly leg receipt proves the test
     phase; ``receipt`` then names it. Every run examined and refused is listed
-    with its reason."""
+    with its reason. ``core`` is the repository that ran the nightly."""
 
     record: dict[str, Any] = {
         "schema": SCHEMA,
@@ -350,14 +370,14 @@ def qualify(
         return record
     record["tree"] = tree
     if api is None:
-        record["reason"] = "no GitHub token to read Core's nightly receipts"
+        record["reason"] = "no GitHub token to read the nightly receipts"
         return record
     try:
         reuse = reuse or reuse_module()
         validate = validate or reuse.load_validator(_CORE_TOOLS.parent)
         branch, runs = _nightly_runs(api, core)
     except Exception as error:  # noqa: BLE001 - any read failure is no reuse
-        record["reason"] = f"Core's nightly runs could not be read: {error}"
+        record["reason"] = f"{core}'s nightly runs could not be read: {error}"
         return record
     moment = now or datetime.datetime.now(datetime.timezone.utc)
     for run in candidates(runs, branch, moment):

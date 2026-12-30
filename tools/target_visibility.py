@@ -16,6 +16,10 @@ This module is the one place that decides whether a target may run:
   is left out whatever GitHub says; ``private: false`` in a declaration is
   never proof of anything.
 
+The targets themselves come from the host's own list (:func:`declaration`,
+AGENTS.md section 113): Core's ``.l9/promotion-canary.json`` in Core, and in any
+other repository that calls Core's nightly workflows the file it passed.
+
 Nothing here prints the name of a target that is not proven public: only counts.
 
 The reads carry the job's own ``github.token``, which sees no other private
@@ -63,6 +67,9 @@ import nightly_apply  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 DECLARATION = Path(".l9/promotion-canary.json")
 HOST_ENV = "GITHUB_REPOSITORY"
+#: The calling repository's own list of targets, as a path under this checkout.
+DECLARATION_ENV = "L9_TARGETS_FILE"
+DECLARATION_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 TOKEN_ENV = "L9_VISIBILITY_TOKEN"
 MATRIX_ENV = "L9_MATRIX"
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
@@ -142,6 +149,20 @@ class Visibility:
 
 def from_env(env: Mapping[str, str], token_env: str = TOKEN_ENV) -> Visibility:
     return Visibility(env.get(HOST_ENV, ""), github_read(env.get(token_env, "")))
+
+
+def declaration(env: Mapping[str, str]) -> Path:
+    """The list of targets this host runs, relative to the checkout's root.
+
+    Core's own file, unless the workflow was called: the call requires the calling
+    repository's own list (``inputs.targets-file``).
+    """
+    named = env.get(DECLARATION_ENV, "").strip()
+    if not named:
+        return DECLARATION
+    if not DECLARATION_PATH.fullmatch(named) or ".." in named.split("/"):
+        raise VisibilityError(f"{DECLARATION_ENV} is not a path in this checkout")
+    return Path(named)
 
 
 @dataclass(frozen=True)
@@ -289,7 +310,7 @@ RUN_AUDIT_JOB = """\
   public_targets:
     name: No private target in this run
     needs: [@@NEEDS@@]
-    if: always() && github.repository == 'Quantum-L9/l9-ci-core'
+    if: always() && github.repository_owner == 'Quantum-L9'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -298,6 +319,8 @@ RUN_AUDIT_JOB = """\
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
         with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Judge the run's job and artifact names
         env:

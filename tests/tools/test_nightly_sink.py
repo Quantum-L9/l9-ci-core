@@ -1333,7 +1333,7 @@ class WorkflowTests(unittest.TestCase):
             set(re.findall(r"secrets\.([A-Z0-9_]+)", self.committed)),
         )
         self.assertEqual(
-            "github.repository == 'Quantum-L9/l9-ci-core'",
+            "github.repository_owner == 'Quantum-L9'",
             workflow["jobs"]["plan"]["if"],
         )
 
@@ -3618,6 +3618,7 @@ class SinkReuseShadowTests(unittest.TestCase):
             "SCAN_REVISION": SHA,
             "SCAN_SLUG": self.SLUG,
             "GITHUB_RUN_ID": "9",
+            "GITHUB_REPOSITORY": sink_reuse.CORE,
         }
         self.runs: list[dict[str, Any]] = []
         self.run_: dict[str, Any] = {
@@ -3941,6 +3942,15 @@ class SinkReuseShadowTests(unittest.TestCase):
         target = self.temp / "l9-sink-scan-key" / sink_reuse.KEY_FILE
         shadow = json.loads(target.read_text(encoding="utf-8"))["shadow"]
         self.assertEqual("the comparison did not finish", shadow["reason"])
+
+    def test_a_called_run_is_compared_with_its_own_repositorys_nights(self) -> None:
+        """AGENTS.md §113: the keys are where the run is, never in Core."""
+        self.env["GITHUB_REPOSITORY"] = "Quantum-L9/nightly-host"
+        api = mock.Mock()
+        api.json.side_effect = sink_reuse.ReuseRefused("403")
+        self.recorded(api)
+        [(path,)] = [call.args for call in api.json.call_args_list]
+        self.assertEqual("repos/Quantum-L9/nightly-host", path)
 
     def test_a_compared_night_is_recorded_with_what_it_read(self) -> None:
         self.runs = [

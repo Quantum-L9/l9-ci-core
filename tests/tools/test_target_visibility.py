@@ -267,6 +267,62 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual([self.KEPT, self.LEFT_OUT], self.legs(outputs))
         self.assertEqual("", outputs["unresolved"])
 
+    def hosted(self, *, host_private: bool) -> tuple[dict[str, str], str]:
+        """The plan of a run in another repository, with that repository's own list
+        (AGENTS.md §113). Core's file, beside it, must not be read."""
+        pc = nightly_sink._canary()
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            for path, repository, private in (
+                (pc.DECLARATION, "Quantum-L9/cores-own", False),
+                (".l9-host/.l9/targets.json", self.LEFT_OUT, True),
+            ):
+                target = Path(tmp) / path
+                target.parent.mkdir(parents=True)
+                target.write_text(
+                    json.dumps(
+                        {
+                            "schema": pc.SCHEMA,
+                            "repositories": [entry(repository, private)],
+                        }
+                    )
+                )
+            output = Path(tmp) / "out"
+            env = {
+                "GITHUB_OUTPUT": str(output),
+                tv.DECLARATION_ENV: ".l9-host/.l9/targets.json",
+            }
+            with (
+                github(host_private=host_private),
+                mock.patch.dict("os.environ", env),
+                mock.patch.object(nightly_sink, "ROOT", Path(tmp)),
+                mock.patch.object(pc, "ls_remote", return_value="a" * 40),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(out),
+            ):
+                self.assertEqual(0, nightly_sink.main(["plan"]))
+            outputs = dict(
+                line.split("=", 1) for line in output.read_text().splitlines()
+            )
+        return outputs, out.getvalue() + json.dumps(outputs)
+
+    def test_a_private_calling_host_runs_the_private_targets_of_its_list(self) -> None:
+        outputs, _ = self.hosted(host_private=True)
+        self.assertEqual([self.LEFT_OUT], self.legs(outputs))
+        self.assertEqual("", outputs["unresolved"])
+
+    def test_a_public_calling_host_still_omits_them_and_names_none(self) -> None:
+        outputs, printed = self.hosted(host_private=False)
+        self.assertEqual([], self.legs(outputs))
+        self.assertNotIn("private-repo", printed)
+        self.assertIn("1 declared target(s) left out", printed)
+
+    def test_the_callers_list_is_a_path_inside_the_checkout(self) -> None:
+        self.assertEqual(tv.DECLARATION, tv.declaration({}))
+        for path in ("/etc/passwd", "../x.json", "a/../b.json", "a b", "a//b"):
+            with self.subTest(path=path), self.assertRaises(tv.VisibilityError):
+                tv.declaration({tv.DECLARATION_ENV: path})
+
     def test_a_refused_dispatch_does_not_repeat_the_name_it_was_given(self) -> None:
         for repository in (self.LEFT_OUT, "Quantum-L9/unscanned-repo"):
             out = io.StringIO()

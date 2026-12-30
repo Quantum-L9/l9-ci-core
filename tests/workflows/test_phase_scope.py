@@ -324,13 +324,8 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
         # CICV-M78 2A.3 widened this from the sink alone: a failed nightly
         # full suite reaches the Resolver through the same listener and gate.
         self.assertEqual(
-            {
-                "workflow_run": {
-                    "workflows": [SINK_NAME, FULL_SUITE_NAME],
-                    "types": ["completed"],
-                }
-            },
-            triggers(self.workflow),
+            {"workflows": [SINK_NAME, FULL_SUITE_NAME], "types": ["completed"]},
+            triggers(self.workflow)["workflow_run"],
         )
 
     def test_trigger_name_matches_the_nightly_sink_workflow_name(self) -> None:
@@ -341,8 +336,11 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
 
     def test_the_full_suite_itself_runs_only_on_schedule_or_dispatch(self) -> None:
         # The gate admits only those two events; the full suite must not be
-        # startable any other way, or its failures would never be fed back.
-        self.assertEqual(set(SINK_EVENTS), set(triggers(load(FULL_SUITE))))
+        # startable any other way, or its failures would never be fed back. A
+        # call is a run of the calling repository, under its own event.
+        self.assertEqual(
+            {*SINK_EVENTS, "workflow_call"}, set(triggers(load(FULL_SUITE)))
+        )
 
     def test_feedback_fires_only_for_a_failed_scheduled_or_dispatched_run(
         self,
@@ -436,9 +434,14 @@ class CoreNightlyFeedbackTests(unittest.TestCase):
             self.job["secrets"],
         )
 
-    def test_listener_is_not_callable_by_consumers(self) -> None:
-        self.assertNotIn("workflow_call", triggers(self.workflow))
-        self.assertNotIn("workflow_dispatch", triggers(self.workflow))
+    def test_a_caller_brings_its_own_secrets_and_nothing_else_starts_it(self) -> None:
+        # AGENTS.md §113: a called workflow holds only what its caller passes.
+        found = triggers(self.workflow)
+        self.assertEqual({"workflow_run", "workflow_call"}, set(found))
+        self.assertEqual(
+            {"secrets": {"L9_FEEDBACK_TOKEN", "L9_FEEDBACK_PSEUDONYM_KEY"}},
+            {key: set(value) for key, value in found["workflow_call"].items()},
+        )
 
 
 # Independent audit of PR #477 at d9cb8d21c3ecc519a0fb801dc67b29161a7b3c9a

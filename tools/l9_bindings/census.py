@@ -136,7 +136,7 @@ class Admissions:
     core_ref: dict[tuple[str, str], frozenset[str]]
     workflow_refs: frozenset[tuple[str, str, str, str]]
     exceptions: tuple[defaults.Exception_, ...]
-    standard: standard_release.StandardRelease | None = None
+    standard: tuple[standard_release.StandardRelease, ...] = ()
 
     @classmethod
     def load(
@@ -173,16 +173,14 @@ class Admissions:
             admitted,
             edges,
             defaults.exceptions(policy),
-            standard_release.parse(document, plane),
+            standard_release.parse_all(document, plane),
         )
 
     def standard_file(self, repository: str, file: str, text: str) -> bool:
-        """Whether this whole file is an unlisted standard release workflow."""
-        return (
-            self.standard is not None
-            and (repository.lower(), file) not in self.core_ref
-            and self.standard.covers(repository, file, self.exceptions)
-            and self.standard.fits(text)
+        """Whether this whole file is unlisted and fits a standing rule."""
+        return (repository.lower(), file) not in self.core_ref and any(
+            rule.covers(repository, file, self.exceptions) and rule.fits(text)
+            for rule in self.standard
         )
 
 
