@@ -4088,3 +4088,40 @@ machinery. No artificial tests merely to satisfy a gate."
 - **Private names.** Core is public. No client or site repository is named in code, tests or docs.
 
 Record: `docs/generated-site.md`. Tests: `tests/tools/test_generated_site.py`.
+
+## 114. The fleet nightly dispatches private repositories without naming them (2026-12-30) — amends §111 and the admission file — owner decision
+
+Owner's rules, verbatim: "Close private repository disclosure through Core's public dispatcher,
+declarations, summaries, logs and artifacts." "Preserve existing qualified nightly execution."
+
+§111 left out `org-nightly-dispatch.yml`. It ran no private repository here, but its admission file,
+its plan, its token step's log and its apply result named them.
+
+- **Admitted by id.** `.github/nightly/deep-entrypoints.json` lists a private repository under
+  `private_entrypoints` as GitHub's numeric `repository_id` and its `workflow` file. The loader refuses
+  a name or a contract there. The id is also the key its result row carries. It is not derived from
+  the name, so unlike a digest it cannot be tested against a list of guesses.
+- **Dispatched as before.** Same evidence, change gate, key and request. `tools/nightly_apply.py`
+  mints a token for that one id with the App key, because `create-github-app-token` logs every name it
+  is given. That action now gets only names proven public (`nightly_apply.py scope`).
+- **Live rule, §111's.** `tools/target_visibility.py` decides. An entry declared by name that is not
+  proven public is dispatched unnamed and fails the run, so the name leaves the file.
+- **The contract comes from the entry point,** which must state exactly one: the contract's name would
+  say which repository it is.
+- **Counts for the rest.** The plan names members proven public and counts the others.
+- **Checked before and after.** Both summary steps run `target_visibility.py text` on the file before
+  they publish it. The last job of `org-nightly-dispatch.yml` and `nightly-deep.yml` is §111's
+  `public_targets`, which reads the run's job and artifact names back. No job reads the logs back:
+  they are kept clean at the source, and the tests assert on everything the tools print.
+- **Tests print too.** `nightly-deep.yml` and the pull-request jobs publish what a test prints.
+  `tests/actions/test_trusted_checkout.py` printed a private repository's name every night; it uses a
+  placeholder now. A fixture that reaches a log uses one too.
+- **Do not** pass a private name through a step's `env`, `with`, output or summary, masked or not. The
+  runner prints the first two, a configuration variable is printed unmasked, and GitHub does not
+  guarantee redaction.
+- **Not changed.** Git history, runs already published, the registry projection, `contract-policy.json`
+  and other tracked files that name private repositories.
+
+Record: `docs/nightly-deep-consumer-contract.md`, "Private repositories". Tests:
+`tests/workflows/test_nightly_apply.py`, `tests/workflows/test_org_nightly_dispatch.py`,
+`tests/tools/test_target_visibility.py`.

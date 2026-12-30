@@ -40,6 +40,11 @@ Subcommands (standard library only; run with ``python3 -I``):
     Layer 2 for a leg that calls a reusable workflow and so can hold no step:
     refuses the matrix in ``L9_MATRIX`` unless every entry may run.
 
+``text FILE``
+    Refuses a file about to be published (a step summary) that names a
+    repository not proven public: the organization's ``owner/name`` form, or the
+    bare name of any repository Core's own files know.
+
 Exit codes: 0 every target may run, 1 refused, 2 invalid input or unreadable run.
 """
 
@@ -361,6 +366,22 @@ def judge_names(
     return len(total), len(refused)
 
 
+def judge_text(
+    text: str, known: Iterable[str], visibility: Visibility
+) -> tuple[int, int]:
+    """(repositories ``text`` names, how many of them are not proven public)."""
+    owner = re.escape(visibility.host.split("/", 1)[0])
+    named = {
+        found.rstrip(".").lower(): found.rstrip(".")
+        for found in re.findall(rf"(?i)\b{owner}/[a-z0-9._-]+", text)
+    }
+    for repository in known:
+        bare = re.escape(repository.split("/", 1)[1])
+        if re.search(rf"(?i)(?<![\w.-]){bare}(?![\w-]|\.\w)", text):
+            named.setdefault(repository.lower(), repository)
+    return len(named), sum(not visibility.public(name) for name in named.values())
+
+
 def _listed(call: nightly_apply.Transport, path: str, key: str) -> list[str]:
     """Every ``name`` of one paginated listing of the run."""
     names: list[str] = []
@@ -417,6 +438,28 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if clean else 1
 
 
+def _cmd_text(args: argparse.Namespace) -> int:
+    visibility = from_env(os.environ)
+    if not REPOSITORY.fullmatch(visibility.host):
+        raise VisibilityError(f"{HOST_ENV} is not owner/name")
+    if visibility.host_private():
+        print("This repository is private: nothing it publishes is public.")
+        return 0
+    planner = nightly_apply.planner
+    try:
+        text = planner.confined(args.file).read_text(encoding="utf-8")
+        members = planner.load_registry_projection().members
+    except (OSError, ValueError) as error:
+        raise VisibilityError(
+            f"the text cannot be judged ({type(error).__name__})"
+        ) from error
+    known = {*members, *declared_repositories(ROOT)}
+    total, refused = judge_text(text, known, visibility)
+    line = f"the text names {total} repositories; {refused} not proven public"
+    print(f"::error title=Target visibility::{line}" if refused else line)
+    return 1 if refused else 0
+
+
 def _cmd_matrix(_args: argparse.Namespace) -> int:
     try:
         include = json.loads(os.environ.get(MATRIX_ENV, ""))["include"]
@@ -448,6 +491,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.set_defaults(handler=_cmd_run)
     matrix = commands.add_parser("matrix", help="refuse a matrix that may not run")
     matrix.set_defaults(handler=_cmd_matrix)
+    text = commands.add_parser("text", help="judge a file about to be published")
+    text.add_argument("file")
+    text.set_defaults(handler=_cmd_text)
     args = parser.parse_args(argv)
     try:
         return int(args.handler(args))
