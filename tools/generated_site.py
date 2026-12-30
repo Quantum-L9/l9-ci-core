@@ -551,10 +551,31 @@ def qualification(root: Path, source_digest: str) -> tuple[str, bool]:
     return "dist is the qualified one, byte for byte", False
 
 
+def _checkout(argument: str) -> Path:
+    """The checkout a command-line argument names: an existing directory that
+    holds a git repository, as an absolute resolved path. Anything else is
+    refused before it reaches git or the filesystem reads."""
+
+    if not argument or argument.startswith("-") or "\0" in argument:
+        raise SiteError("the checkout argument is not a directory path")
+    try:
+        root = Path(argument).resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise SiteError(f"the checkout does not exist: {error}") from error
+    if not root.is_dir() or not (root / ".git").exists():
+        raise SiteError("the checkout is not a git repository directory")
+    return root
+
+
 def main(argv: Sequence[str]) -> int:
     """``generated_site.py [<checkout>]``: the class of a local checkout."""
 
-    outcome = inspect(Path(argv[0] if argv else "."))
+    try:
+        root = _checkout(argv[0] if argv else ".")
+    except SiteError as error:
+        print(f"refused: {error}")
+        return 2
+    outcome = inspect(root)
     print(outcome.state)
     for reason in outcome.reasons:
         print(f"- {reason}")

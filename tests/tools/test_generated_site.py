@@ -699,5 +699,41 @@ class EnforcementTests(unittest.TestCase):
                 self.assertNotEqual(0, self.enforce(mode, status).returncode)
 
 
+class CheckoutArgumentTests(unittest.TestCase):
+    """The command line takes a directory that holds a git repository and
+    nothing else: an option-shaped, missing or non-repository argument never
+    reaches git or the manifest read."""
+
+    def refused(self, argument: str) -> None:
+        out = io.StringIO()
+        with unittest.mock.patch.object(site, "inspect") as inspect:
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(2, site.main([argument]))
+        inspect.assert_not_called()
+        self.assertIn("refused", out.getvalue())
+
+    def test_an_option_shaped_argument_is_refused(self) -> None:
+        self.refused("--upload-pack=touch /tmp/x")
+
+    def test_a_missing_directory_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.refused(str(Path(tmp) / "absent"))
+
+    def test_a_directory_without_a_repository_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.refused(tmp)
+
+    def test_a_file_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "file"
+            target.write_text("x", encoding="utf-8")
+            self.refused(str(target))
+
+    def test_a_repository_is_resolved_to_an_absolute_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            self.assertEqual(Path(tmp).resolve(), site._checkout(tmp))
+
+
 if __name__ == "__main__":
     unittest.main()
