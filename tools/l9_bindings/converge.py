@@ -33,7 +33,8 @@ answer, under the policy the binding declares:
   same-revision input, if it passes one, to the producer branch head observed
   at converge time, or to the commit that last changed the called file
   (``workflow_ref.py``): only edges Core's policy admits, all values in one
-  commit, only that file changed.
+  commit, only that file changed. ``also`` adds further calls of that file,
+  moved in the same commit.
 
 A blocked binding is never a silent pass: an unreachable producer, a channel
 with no release, a release whose identity disagrees with its tag, or a lock
@@ -611,6 +612,9 @@ def _evaluate_workflow_ref(
 ) -> Verdict:
     """Compare a job's producer pin with the revision its source names now.
 
+    A binding with ``also`` compares the pin of each of its jobs, and is converged
+    only when every one is there.
+
     That is the producer branch's head (``producer-head``), or the commit of
     that branch that last changed the called file (``callee-last-change``).
 
@@ -638,7 +642,7 @@ def _evaluate_workflow_ref(
         seen += observed
     else:
         observed = workflow_ref.observe(binding, producer_token)
-        held = pin.revision == observed
+        held = all(each.revision == observed for each in pin.calls)
         seen = f"{binding.producer} {tag} observed at {observed}"
     head = ChannelHead(binding.channel, tag, observed, observed, None)
     identity = ReleaseIdentity(
@@ -651,30 +655,38 @@ def _evaluate_workflow_ref(
         source=source.kind,
         release_url=None,
     )
-    where = f"{binding.file}:{pin.line} jobs.{binding.call.job}"
+    calls = [
+        (f"{binding.file}:{each.line} jobs.{call.job}", call, each.revision)
+        for call, each in zip(binding.calls, pin.calls, strict=True)
+    ]
     if held:
-        pinned = (
-            f"{where} pins"
-            if binding.call.input is None
-            else f"{where} and with.{binding.call.input} pin"
+        pinned = ", ".join(
+            f"{where} pins {revision[:12]}"
+            if call.input is None
+            else f"{where} and with.{call.input} pin {revision[:12]}"
+            for where, call, revision in calls
         )
         same = "" if pin.revision == observed else ", where that file is the same"
         return Verdict(
             binding,
             CONVERGED,
-            f"{pinned} {pin.revision[:12]}{same}; {seen}",
+            f"{pinned}{same}; {seen}",
             current=pin.revision,
             target=observed,
             head=head,
             identity=identity,
         )
     if not follows_file:
-        workflow_ref.forward(binding, pin.revision, observed, producer_token)
+        workflow_ref.all_forward(binding, pin, observed, producer_token)
+    pinned = ", ".join(f"{where} pins {revision[:12]}" for where, _, revision in calls)
     return Verdict(
         binding,
         DRIFTED,
-        f"{where} pins {pin.revision[:12]}; {seen}",
-        current=pin.revision,
+        f"{pinned}; {seen}",
+        # With several calls, the first one behind: another may be there already.
+        current=next(
+            (revision for *_, revision in calls if revision != observed), pin.revision
+        ),
         target=observed,
         head=head,
         identity=identity,
@@ -2492,23 +2504,31 @@ def _write_change(
         details.append(f"moved {moved_keys} env value(s) to {verdict.target}")
         _only_changed(workspace, binding, {target.file for target in binding.env})
     if binding.klass == model.WORKFLOW_REF:
-        # The call and its paired input, if any, move together, located
+        # Every call and its paired input, if any, move together, located
         # and checked again on the tree this branch holds.
-        assert verdict.target is not None and binding.call is not None
+        assert verdict.target is not None
         try:
+            pin = workflow_ref.locate(workspace, binding)
             workflow_ref.rewrite(workspace, binding, verdict.target)
         except workflow_ref.WorkflowRefError as error:
             raise writer.ApplyError(str(error)) from error
-        label_uses = f"{binding.file} jobs.{binding.call.job}"
-        names = ["uses"]
-        if binding.call.input is not None:
-            names.append(f"with.{binding.call.input}")
-        for name in names:
-            before[f"{label_uses}.{name}"] = verdict.current or ""
-            after[f"{label_uses}.{name}"] = verdict.target
+        moved_jobs: list[str] = []
+        there: list[str] = []
+        for call, each in zip(binding.calls, pin.calls, strict=True):
+            label_uses = f"{binding.file} jobs.{call.job}"
+            names = ["uses"]
+            if call.input is not None:
+                names.append(f"with.{call.input}")
+            for name in names:
+                before[f"{label_uses}.{name}"] = each.revision
+                after[f"{label_uses}.{name}"] = verdict.target
+            (there if each.revision == verdict.target else moved_jobs).append(
+                label_uses
+            )
         details.append(
-            f"moved {label_uses} to {binding.producer} "
+            f"moved {', '.join(moved_jobs)} to {binding.producer} "
             f"{verdict.identity.tag} {verdict.target}"
+            + (f" ({', '.join(there)} already there)" if there else "")
         )
         _only_changed(workspace, binding, {str(binding.file)})
     if not _git(workspace, "status", "--porcelain"):

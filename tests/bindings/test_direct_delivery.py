@@ -299,6 +299,39 @@ class DirectDeliveryTests(Fixture):
         self.assertFalse([call for call in self.api.calls if "/pulls" in call[1]])
         self.assertEqual(1, self.api.patches)
 
+    def test_a_grouped_binding_lands_both_jobs_in_one_commit(self) -> None:
+        # Meta's two Topology calls (AGENTS.md section 110).
+        compiled = ".github/workflows/compile.yml"
+
+        def both(revision: str) -> str:
+            job = (
+                f"  topology-publication:\n    uses: {TOPOLOGY}/{compiled}@{revision}\n"
+            )
+            return release(revision) + job
+
+        self.write(RELEASE, both(OLD))
+        second = {"job": "topology-publication", "workflow": compiled}
+        grouped = {**BINDING, "also": [second]}
+        document = {"schema": "l9.bindings/v1", "consumer": self.consumer}
+        self.write(
+            ".l9/bindings.yaml", yaml.safe_dump({**document, "bindings": [grouped]})
+        )
+        before = self.commit("chore: group the calls")
+        loaded = model.load(self.work)
+        assert loaded is not None
+        self.bindings = loaded
+        [verdict] = self.converge()
+        self.assertEqual(converge.DELIVERED, verdict.state, verdict.detail)
+        landed = self.origin_main()
+        self.assertEqual(before, git(self.origin, "rev-parse", f"{landed}^"))
+        self.assertEqual(both(NEW), self.origin_file() + "\n")
+        self.assertEqual(
+            f"chore(binding): topology-acceptance -> {NEW} {converge.SKIP_CI}",
+            git(self.origin, "log", "-1", "--format=%s", landed),
+        )
+        self.assertEqual({"refs/heads/main"}, self.origin_branches())
+        self.assertEqual(1, self.api.patches)
+
     def test_a_moved_main_is_reread_replanned_and_retried(self) -> None:
         self.api.before_patch = lambda attempt: (
             self.move_main(attempt) if attempt == 1 else None

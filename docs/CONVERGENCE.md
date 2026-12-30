@@ -615,6 +615,51 @@ SHA. Until Meta's workflow does, no run on a proposal's head exists and the
 proposal waits; it is never merged on evidence for another revision. The class
 stays out of the auto-merge defaults.
 
+### Several calls of one file, together: `also`
+
+Meta's `release.yml` calls two Topology workflows, and Meta can publish only when
+both are pinned to one commit. Two bindings moved them in two pull requests, and
+between the two merges nothing could be published. One binding can own both
+(`AGENTS.md` §110): `call` stays the first call, `also` lists the others.
+
+```yaml
+- id: topology-acceptance
+  producer: Quantum-L9/l9-constellation-topology
+  channel: v0
+  class: workflow-ref
+  file: .github/workflows/release.yml
+  call:
+    job: topology-acceptance
+    workflow: .github/workflows/accept-fed-packets.yml
+    input: topology_revision
+  also:
+    - job: topology-publication
+      workflow: .github/workflows/compile.yml
+      input: topology_revision
+  version_source:
+    kind: producer-head
+    branch: main
+  proof: .github/workflows/release.yml
+  policy:
+    auto_merge: true
+    requires_proof: true
+```
+
+- **One write.** Every call and its input move in one commit, on one branch, in one
+  pull request. The verdict and the pull request name every job.
+- **Each call is its own edge.** Core's `workflow_refs` must admit every one; one
+  that is not admitted blocks the binding before the producer is read.
+- **The calls may differ today.** A call moved alone earlier is repaired: the
+  binding is `converged` only when every call is at the observed head. Every pin
+  behind it must be its ancestor, or the binding blocks and nothing is written.
+  One call's own `uses:` and input must still agree. `current` in the verdict is
+  the first revision that is behind; the detail gives each job's own.
+- **`producer-head` only.** `callee-last-change` names one revision per called
+  file, so such calls share none; the binding blocks.
+- **One binding per job.** A job named twice in one binding is refused. A job named
+  by two bindings makes both `invalid`: the engine does not choose between them.
+  An undeclared job calling one of the same producer workflows still blocks.
+
 ### Following the called file only: `callee-last-change`
 
 `Quantum-L9/.github` merges several times a day, and few of those merges touch the

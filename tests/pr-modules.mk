@@ -154,6 +154,7 @@ UNIT_TEST_MODULES := \
 	tests/bindings/test_workflow_env.py \
 	tests/bindings/test_workflow_ref.py \
 	tests/bindings/test_workflow_ref_callee.py \
+	tests/bindings/test_workflow_ref_grouped.py \
 	tests/bindings/test_workflow_ref_mesh.py \
 	tests/bindings/test_workflow_ref_resolver.py \
 	tests/governance/test_constellation_scope.py \

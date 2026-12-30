@@ -16,6 +16,12 @@ this sibling class does, under these narrowings:
   ref, a pair that disagrees, a key set twice, a value shared through an anchor,
   a second copy of the SHA the binding does not name, or another job calling the
   same producer workflow blocks: the engine never guesses which pin is meant.
+* **Or several declared calls of one file, together.** ``also`` lists further
+  calls of the same ``file`` (AGENTS.md section 110). Each is admitted and
+  located like the first, and one write moves them all to one revision. They may
+  differ from each other today (one was moved alone before): each pin behind the
+  target must be its ancestor. ``producer-head`` only: ``callee-last-change``
+  names one revision per called file.
 * **The revision is observed, and recorded.** ``producer-head`` is the full
   SHA the producer's declared branch names at converge time (``git ls-remote``)
   and is reported as such; the current pin must be an ancestor of it, so a pin
@@ -36,7 +42,7 @@ import pathlib
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import yaml
@@ -49,6 +55,7 @@ from .model import (
     WORKFLOW_REF_SOURCES,
     Binding,
     Bindings,
+    Call,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -68,13 +75,27 @@ class WorkflowRefError(Exception):
 
 @dataclass(frozen=True)
 class Pin:
-    """The call's current revision and the spans of its one or two copies."""
+    """A call's current revision and the spans of its one or two copies.
+
+    The pin of the binding's first call carries those of the others in ``also``,
+    in declared order, each with its own revision: they may differ.
+    """
 
     revision: str
     uses: tuple[int, int]
     #: ``None`` when the binding names no input.
     paired: tuple[int, int] | None
     line: int
+    also: tuple[Pin, ...] = ()
+
+    @property
+    def calls(self) -> tuple[Pin, ...]:
+        """One pin per ``Binding.calls`` entry, in the same order."""
+        return (self, *self.also)
+
+    @property
+    def spans(self) -> list[tuple[int, int]]:
+        return [self.uses] if self.paired is None else [self.uses, self.paired]
 
 
 @dataclass(frozen=True)
@@ -88,8 +109,16 @@ class Callee:
 
 
 def admitted(consumer: str, binding: Binding, policy: pathlib.Path = POLICY) -> None:
-    """Raise unless Core's policy lists exactly this edge."""
+    """Raise unless Core's policy lists exactly this edge, for every call."""
     assert binding.call is not None
+    source = binding.version_source
+    if binding.also and (source is None or source.kind != PRODUCER_HEAD):
+        jobs = ", ".join(call.job for call in binding.calls)
+        raise WorkflowRefError(
+            f"binding {binding.id} moves jobs {jobs} together, which needs "
+            f"{SOURCE_KEY} {PRODUCER_HEAD}: {source.kind if source else None} names "
+            "one revision per called file; nothing is proposed"
+        )
     try:
         document: Any = yaml.safe_load(policy.read_text(encoding="utf-8"))
         entries = document.get(POLICY_KEY, [])
@@ -106,12 +135,23 @@ def admitted(consumer: str, binding: Binding, policy: pathlib.Path = POLICY) -> 
             f"{policy} {POLICY_KEY} must be a list of {list(ADMISSION_KEYS)}, "
             f"each with an optional {SOURCE_KEY} of {list(WORKFLOW_REF_SOURCES)}"
         )
+    for call in binding.calls:
+        _admitted_call(consumer, binding, call, entries, policy)
+
+
+def _admitted_call(
+    consumer: str,
+    binding: Binding,
+    call: Call,
+    entries: list[dict[str, str]],
+    policy: pathlib.Path,
+) -> None:
     want = {
         "consumer": consumer,
         "file": binding.file,
-        "job": binding.call.job,
+        "job": call.job,
         "producer": binding.producer,
-        "workflow": binding.call.workflow,
+        "workflow": call.workflow,
     }
     sources = [
         entry.get(SOURCE_KEY, PRODUCER_HEAD)
@@ -119,8 +159,8 @@ def admitted(consumer: str, binding: Binding, policy: pathlib.Path = POLICY) -> 
         if {key: entry[key] for key in ADMISSION_KEYS} == want
     ]
     edge = (
-        f"{consumer} {binding.file} jobs.{binding.call.job} -> "
-        f"{binding.producer} {binding.call.workflow}"
+        f"{consumer} {binding.file} jobs.{call.job} -> "
+        f"{binding.producer} {call.workflow}"
     )
     if binding.producer == CORE_REPOSITORY or not sources:
         raise WorkflowRefError(
@@ -156,16 +196,27 @@ def _only(node: yaml.Node | None, key: str, label: str) -> yaml.Node:
 
 
 def locate(workspace: pathlib.Path, binding: Binding) -> Pin:
-    """The declared call and its paired input, if any; raises on ambiguity."""
+    """Every declared call and its paired input, if any; raises on ambiguity."""
     assert binding.file is not None and binding.call is not None
-    call = binding.call
     try:
         text = workflow_env._read(workspace, binding.file)
         root = yaml.compose(text, Loader=yaml.SafeLoader)
     except (workflow_env.WorkflowEnvError, yaml.YAMLError) as error:
         raise WorkflowRefError(f"{binding.file} is not readable: {error}") from error
-    where = f"{binding.file} jobs.{call.job}"
     jobs = _only(root, "jobs", f"{binding.file} jobs")
+    first, *others = [_locate_call(text, jobs, binding, call) for call in binding.calls]
+    spans = [span for pin in (first, *others) for span in pin.spans]
+    if len(set(spans)) != len(spans):
+        raise WorkflowRefError(
+            f"{binding.file}: two calls of binding {binding.id} share one value "
+            "through a YAML anchor or alias; only a literal value per call moves"
+        )
+    return replace(first, also=tuple(others))
+
+
+def _locate_call(text: str, jobs: yaml.Node, binding: Binding, call: Call) -> Pin:
+    where = f"{binding.file} jobs.{call.job}"
+    declared = {entry.job for entry in binding.calls}
     job = _only(jobs, call.job, where)
     prefix = f"{binding.producer}/{call.workflow}@"
     value, start, end = _scalar(text, _only(job, "uses", f"{where}.uses"), where)
@@ -183,6 +234,8 @@ def locate(workspace: pathlib.Path, binding: Binding) -> Pin:
     for name, other in jobs.value:
         if other is job or not isinstance(name, yaml.ScalarNode):
             continue
+        if name.value in declared:
+            continue  # it moves in the same write
         for uses in workflow_env._entries(other, "uses"):
             if isinstance(uses, yaml.ScalarNode) and uses.value.startswith(prefix):
                 raise WorkflowRefError(
@@ -295,6 +348,23 @@ def forward(binding: Binding, current: str, observed: str, token: str | None) ->
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def all_forward(binding: Binding, pin: Pin, observed: str, token: str | None) -> None:
+    """``forward`` for every call that is not at ``observed`` already."""
+    behind: dict[str, list[str]] = {}
+    for call, held in zip(binding.calls, pin.calls, strict=True):
+        if held.revision != observed:
+            behind.setdefault(held.revision, []).append(f"jobs.{call.job}")
+    for revision, jobs in behind.items():
+        try:
+            forward(binding, revision, observed, token)
+        except WorkflowRefError as error:
+            if not binding.also:
+                raise
+            raise WorkflowRefError(
+                f"{binding.file} {', '.join(jobs)}: {error}"
+            ) from error
+
+
 def _backward(binding: Binding, current: str, observed: str) -> WorkflowRefError:
     source = binding.version_source
     assert source is not None
@@ -351,15 +421,16 @@ def last_change(binding: Binding, current: str, token: str | None) -> Callee:
 
 
 def rewrite(workspace: pathlib.Path, binding: Binding, revision: str) -> int:
-    """Move the call and its paired input, if any; return the values moved."""
+    """Move every call and its paired input, if any, in one write; return the
+    values moved. A call already at ``revision`` is left as it is."""
     if not COMMIT.match(revision):
         raise WorkflowRefError(f"{revision!r} is not a full 40-hex SHA")
     assert binding.file is not None
-    pin = locate(workspace, binding)
-    if pin.revision == revision:
+    pins = locate(workspace, binding).calls
+    spans = [span for pin in pins if pin.revision != revision for span in pin.spans]
+    if not spans:
         return 0
     text = workflow_env._read(workspace, binding.file)
-    spans = [pin.uses] if pin.paired is None else [pin.uses, pin.paired]
     for start, end in sorted(spans, reverse=True):
         text = text[:start] + revision + text[end:]
     path = workflow_env._path(workspace, binding.file)
