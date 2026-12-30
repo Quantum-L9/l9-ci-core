@@ -68,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nightly_apply  # noqa: E402
 import remediation_items  # noqa: E402
+import target_visibility  # noqa: E402
 
 TOKEN_ENV = "L9_NIGHTLY_SINK_TOKEN"
 CATEGORY_PREFIX = "l9-central/"
@@ -2050,6 +2051,10 @@ HEADER = """\
 # tools/nightly_sink.py render`. tests/tools/test_nightly_sink.py fails while
 # this file and central-semgrep.yml disagree.
 #
+# Core is public, so only targets proven public run here (AGENTS.md §111,
+# tools/target_visibility.py): the plan leaves every other one out, each leg
+# refuses it first, and the last job reads the run back.
+#
 # The nightly findings sink (X4), and since the operator decision of 2026-11-21
 # the only place Semgrep runs (docs/semgrep-runs-nightly.md). Each
 # night every repository declared in .l9/promotion-canary.json (nightly not
@@ -3135,7 +3140,15 @@ def render_workflow(scan: str, org_ci: str, pins: tuple[str, str] | None = None)
         .replace("@@AUDIT@@\n", audit + "\n")
     )
     shadow = SHADOW.replace("@@ASSURANCE@@", assurance).replace("@@HARNESS@@", harness)
-    return header + steps + "\n" + sink + shadow
+    leg = target_visibility.LEG_STEP + target_visibility.gate(steps + "\n" + sink)
+    audit_job = target_visibility.run_audit_job(
+        ["plan", "unresolved", "sink", "shadow"]
+    )
+    return header + leg + shadow + audit_job
+
+
+#: Stands for a repository whose name must not reach a public log.
+NOT_NAMED = "a repository that is not named here"
 
 
 def plan_matrix(root: Path, only: str, env: Mapping[str, str]) -> dict[str, Any]:
@@ -3155,7 +3168,8 @@ def nightly_entries(root: Path, only: str) -> list[dict[str, Any]]:
     """The declared repositories that run nightly; ``only`` narrows it to one.
 
     The one reading of the nightly set: the sink's plan and
-    ``tools/pr_failure_harvest.py`` both take it from here.
+    ``tools/pr_failure_harvest.py`` both take it from here, and both pass it
+    through ``target_visibility.select`` before they read or name a repository.
     """
     pc = _canary()
     try:
@@ -3169,10 +3183,14 @@ def nightly_entries(root: Path, only: str) -> list[dict[str, Any]]:
     if only:
         entries = [e for e in entries if e["repository"].lower() == only.lower()]
         if not entries:
-            raise SinkError(f"{only} is not declared in {pc.DECLARATION}")
+            # Not named: the log is public and the name may be a private one.
+            raise SinkError(
+                f"the requested repository is not declared in {pc.DECLARATION}"
+            )
         if not entries[0]["nightly"]:
             raise SinkError(
-                f"{only} is canary-only (nightly: false) in {pc.DECLARATION}"
+                "the requested repository is canary-only (nightly: false) in "
+                f"{pc.DECLARATION}"
             )
     return [e for e in entries if e["nightly"]]
 
@@ -3186,12 +3204,23 @@ def plan_nightly(
     state, 2026-12-11) must not take every other repository's nightly scan and
     suite with it. It is never dropped silently either: each one is returned
     by name with its error, and the workflow fails the run on it.
+
+    On a public host only targets proven public are planned (AGENTS.md §111).
+    The rest are counted, never named; one that is declared public and could
+    not be proven so is a miss like any other, so the run fails on it.
     """
     pc = _canary()
-    entries = nightly_entries(root, only)
+    chosen = target_visibility.select(
+        nightly_entries(root, only),
+        target_visibility.from_env(env, "L9_CANARY_TOKEN"),
+    )
     include = []
     unresolved = []
-    for entry in entries:
+    if chosen.omitted:
+        print(f"nightly plan: {chosen.notice()}")
+    if chosen.unproven:
+        unresolved.append({"repository": NOT_NAMED, "error": chosen.problem()})
+    for entry in chosen.kept:
         try:
             leg = pc.resolve(entry, dict(env))
         except pc.CanaryError as error:

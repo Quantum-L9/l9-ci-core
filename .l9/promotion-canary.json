@@ -4,7 +4,7 @@
     {
       "repository": "Quantum-L9/Cursor-Governance",
       "branch": "main",
-      "private": true
+      "private": false
     },
     {
       "repository": "Quantum-L9/Cognitive.Engine.Graphs",
@@ -19,7 +19,7 @@
     {
       "repository": "Quantum-L9/l9-ci-sdk",
       "branch": "main",
-      "private": true
+      "private": false
     },
     {
       "repository": "Quantum-L9/l9-ci-core",
@@ -30,36 +30,6 @@
       "repository": "Quantum-L9/.github",
       "branch": "main",
       "private": false
-    },
-    {
-      "repository": "Quantum-L9/l9-deploy",
-      "branch": "main",
-      "private": true,
-      "canary": false
-    },
-    {
-      "repository": "Quantum-L9/l9-repo-template",
-      "branch": "main",
-      "private": true,
-      "canary": false
-    },
-    {
-      "repository": "Quantum-L9/l9-meta-injector",
-      "branch": "main",
-      "private": true,
-      "canary": false
-    },
-    {
-      "repository": "Quantum-L9/l9-constellation-topology",
-      "branch": "main",
-      "private": true,
-      "canary": false
-    },
-    {
-      "repository": "Quantum-L9/l9-state",
-      "branch": "main",
-      "private": true,
-      "canary": false
     },
     {
       "repository": "Quantum-L9/l9-ci-debt-intelligence",
@@ -122,18 +92,6 @@
       "canary": false
     },
     {
-      "repository": "Quantum-L9/l9-cognitive-runtime",
-      "branch": "main",
-      "private": true,
-      "canary": false
-    },
-    {
-      "repository": "Quantum-L9/l9-constellation-ingest",
-      "branch": "main",
-      "private": true,
-      "canary": false
-    },
-    {
       "repository": "Quantum-L9/l9-graphiti-memory",
       "branch": "main",
       "private": false,
@@ -155,12 +113,6 @@
       "repository": "Quantum-L9/Gate_SDK",
       "branch": "main",
       "private": false,
-      "canary": false
-    },
-    {
-      "repository": "Quantum-L9/Constellation.Gate",
-      "branch": "main",
-      "private": true,
       "canary": false
     }
   ]

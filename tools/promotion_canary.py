@@ -104,6 +104,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import target_visibility  # noqa: E402
+
 ORG_CI = Path(".github/workflows/org-ci.yml")
 # The Semgrep chain, off the pull-request path since the operator decision of
 # 2026-11-21 (docs/semgrep-runs-nightly.md). The nightly sink runs it;
@@ -171,6 +175,7 @@ STATIC_PATHS = (
     str(DECLARATION),
     str(CANARY),
     "tools/promotion_canary.py",
+    "tools/target_visibility.py",
 )
 
 # The Core files a leg reads from the pull request's own commit
@@ -371,6 +376,7 @@ LEG = """\
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+@@REFUSE@@
 @@STEPS@@
       # --- canary record (not part of org-ci.yml) ---
       - name: Record the canary leg
@@ -508,6 +514,7 @@ SIBLING = """\
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+@@REFUSE@@
 @@STEPS@@
       - name: Record the @@NAME@@ job result
         if: always()
@@ -1276,7 +1283,8 @@ def leg_job(
 ) -> str:
     """One leg: a sibling job per reusable job of the source workflow (org-ci.yml
     or the scan), then its ``analyze`` (which reads each sibling's result for its
-    repository), plus the record. ``digest`` is what the leg records as the steps
+    repository), plus the record. Each job refuses a target that is not proven
+    public before anything else (tools/target_visibility.py). ``digest`` is what the leg records as the steps
     it ran: both families' digest, so one plan judges them together."""
     titles = {
         "base": " (base pins)",
@@ -1310,6 +1318,7 @@ def leg_job(
             TITLE=title,
             IF=condition,
             TIMEOUT=str(SIBLING_TIMEOUT),
+            REFUSE=target_visibility.LEG_STEP.rstrip("\n"),
             STEPS=(
                 INLINE_BEGIN.format(key=key) + block + INLINE_END.format(key=key)
             ).rstrip("\n"),
@@ -1334,6 +1343,7 @@ def leg_job(
             TITLE=title,
             IF=condition,
             TIMEOUT=str(SIBLING_TIMEOUT),
+            REFUSE=target_visibility.LEG_STEP.rstrip("\n"),
             STEPS=(
                 INLINE_BEGIN.format(key=key) + block + INLINE_END.format(key=key)
             ).rstrip("\n"),
@@ -1362,6 +1372,7 @@ def leg_job(
         NEEDS=needs_text,
         IF=condition,
         TIMEOUT=str(LEG_TIMEOUT),
+        REFUSE=target_visibility.LEG_STEP.rstrip("\n"),
         STEPS=(results + analyze).rstrip("\n"),
         DIGEST=digest or steps_digest(org_ci),
         INDEPENDENT=",".join(independent),
@@ -1386,7 +1397,7 @@ def leg_job(
             raise CanaryError(f"the leg record no longer reads {step} once")
         if step not in ids:
             record = record.replace(line, line.split(":", 1)[0] + ': ""\n')
-    return siblings + head + marker + record
+    return target_visibility.gate(siblings + head + marker + record)
 
 
 def base_block(base_org_ci: str, provider: Provider, base_scan: str = "") -> str:
@@ -1915,7 +1926,18 @@ def _cmd_plan(args: argparse.Namespace) -> None:
         )
     # A nightly-only entry ("canary": false) is scanned by the nightly sink
     # but not judged here.
-    include = [resolve(entry, dict(os.environ)) for entry in canary_entries(entries)]
+    # Core is public: only a target proven public runs, and one that is declared
+    # public but cannot be proven so refuses the plan, so the verdict fails
+    # rather than pass without judging it (AGENTS.md §111).
+    chosen = target_visibility.select(
+        canary_entries(entries),
+        target_visibility.from_env(os.environ, "L9_CANARY_TOKEN"),
+    )
+    if chosen.omitted:
+        print(f"canary plan: {chosen.notice()}")
+    if chosen.unproven:
+        raise CanaryError(chosen.problem())
+    include = [resolve(entry, dict(os.environ)) for entry in chosen.kept]
     for leg in include:
         print(f"{leg['repository']}@{leg['revision']}")
     outputs["admitted"] = admitted
