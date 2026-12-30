@@ -1,0 +1,152 @@
+# A repository's own night: Core's nightly workflows on the repository that calls this
+# file (AGENTS.md §113, docs/self-nightly.md). Core runs only public targets in its own
+# nightlies (§111); a private repository runs the same files here, in its own run, so
+# its logs, summaries, annotations and artifacts stay in it.
+#
+# One target, the calling repository at the run's own commit on its default branch, and
+# only its own `github.token` writes: no App key, no list of repositories, no other
+# repository's data. The jobs below hold what each needs and the caller must grant the
+# union (contents: read, actions: read, issues: write, security-events: write). GitHub
+# refuses to start a run whose caller grants less, naming the job and the permission.
+#
+# Everything is a job of the one caller run, so no `workflow_run` listener is needed:
+# the suite finds the night's findings in its own run, and remediation items and
+# feedback read the finished jobs of the run they are in.
+name: Self nightly
+on:
+  workflow_call:
+    inputs:
+      suite:
+        description: >-
+          Run the whole test suite. false when a qualified nightly of the repository
+          already runs it.
+        required: false
+        default: true
+        type: boolean
+      findings:
+        description: Run the scanners and the dependency audit, with the ratchet
+        required: false
+        default: true
+        type: boolean
+      harvest:
+        description: Record the last day's failed pull-request runs; nothing is sent
+        required: false
+        default: true
+        type: boolean
+      project-dir:
+        description: Directory of the Python project, when it is not the root
+        required: false
+        default: "."
+        type: string
+    secrets:
+      L9_GITHUB_READ_TOKEN:
+        description: Organization read token, as the organization's required check uses it
+        required: false
+      L9_EXTERNAL_READ_TOKEN:
+        description: Organization read token for packages outside the organization
+        required: false
+      L9_FEEDBACK_TOKEN:
+        description: Bearer of the Intelligence ingress
+        required: true
+      L9_FEEDBACK_PSEUDONYM_KEY:
+        description: Pseudonym key, the same in every repository
+        required: true
+permissions:
+  contents: read
+jobs:
+  sink:
+    if: inputs.findings
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+      issues: write
+    uses: ./.github/workflows/nightly-sink.yml
+    with:
+      project-dir: ${{ inputs.project-dir }}
+    secrets:
+      L9_GITHUB_READ_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
+
+  # After the sink, red or green: one decision per revision reads both.
+  # The repository's own code runs here, so this job holds no write permission.
+  suite:
+    needs: sink
+    if: ${{ !cancelled() && inputs.suite }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-full-suite.yml
+    secrets:
+      L9_GITHUB_READ_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
+      L9_EXTERNAL_READ_TOKEN: ${{ secrets.L9_EXTERNAL_READ_TOKEN }}
+
+  harvest:
+    if: inputs.harvest
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/pr-failure-harvest.yml
+    secrets:
+      L9_FEEDBACK_TOKEN: ${{ secrets.L9_FEEDBACK_TOKEN }}
+      L9_FEEDBACK_PSEUDONYM_KEY: ${{ secrets.L9_FEEDBACK_PSEUDONYM_KEY }}
+
+  # nightly-remediation-items.yml's tool, as a job of the run it reads: one issue per
+  # failed leg, closed by a later green one.
+  items:
+    name: Publish remediation items
+    needs: [sink, suite]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+        with:
+          repository: Quantum-L9/l9-ci-core
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Download this run's Analyze receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: l9-core-analyze-receipt-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/remediation-receipts
+      - name: Publish
+        env:
+          L9_REMEDIATION_ITEMS_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/remediation-receipts"
+          # Core's App opened these issues until the repository ran its own night.
+          python3 -I tools/remediation_items.py run \
+            --repository "${GITHUB_REPOSITORY}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --current \
+            --creator "github-actions[bot]" \
+            --inherited-creator "l9-nightly-dispatch[bot]" \
+            --receipts "${RUNNER_TEMP}/remediation-receipts" \
+            --route-legs
+
+  # core-nightly-feedback.yml's call, for the same two nightlies. The pin and
+  # `resolver_revision` move together (.l9/bindings.yaml `resolver-feedback-self`).
+  # Do not edit them by hand.
+  feedback:
+    needs: [sink, suite]
+    if: ${{ !cancelled() && (needs.sink.result == 'failure' || needs.suite.result == 'failure') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@e32569607b86d54cfbff8dcd691ef163cc6279d2
+    with:
+      run-id: ${{ github.run_id }}
+      # The input is a number and the context a string.
+      attempt-number: ${{ fromJSON(github.run_attempt) }}
+      resolver_revision: e32569607b86d54cfbff8dcd691ef163cc6279d2
+      include-observed-stage: true
+    secrets:
+      L9_FEEDBACK_TOKEN: ${{ secrets.L9_FEEDBACK_TOKEN }}
+      L9_FEEDBACK_PSEUDONYM_KEY: ${{ secrets.L9_FEEDBACK_PSEUDONYM_KEY }}

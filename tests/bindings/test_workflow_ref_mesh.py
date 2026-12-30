@@ -85,6 +85,13 @@ RESOLVER_EDGES = (
         "Quantum-L9/l9-ci-debt-resolver",
         ".github/workflows/resolver-feedback.yml",
     ),
+    (
+        "Quantum-L9/l9-ci-core",
+        ".github/workflows/self-nightly.yml",
+        "feedback",
+        "Quantum-L9/l9-ci-debt-resolver",
+        ".github/workflows/resolver-feedback.yml",
+    ),
 )
 # The Governance caller pilot (2026-12-29): one consumer's `pr` job, admitted with
 # version_source callee-last-change (tests/bindings/test_workflow_ref_callee.py).
@@ -203,7 +210,7 @@ class MeshAdmissionTests(unittest.TestCase):
             | set(RESOLVER_EDGES)
         )
         self.assertEqual(expected, listed)
-        self.assertEqual(10, len(policy["workflow_refs"]))
+        self.assertEqual(11, len(policy["workflow_refs"]))
         # Every other edge follows its producer's branch head.
         self.assertEqual(
             {GOVERNANCE_PILOT[0]: "callee-last-change"},

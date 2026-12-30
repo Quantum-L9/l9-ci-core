@@ -221,7 +221,6 @@ UNIT_TEST_MODULES := \
 	tests/workflows/test_phase_3_workflows.py \
 	tests/workflows/test_phase_4_workflows.py \
 	tests/workflows/test_phase_scope.py \
-	tests/workflows/test_private_nightly_host.py \
 	tests/workflows/test_private_sdk_read_token.py \
 	tests/workflows/test_promotion_canary.py \
 	tests/workflows/test_registry_required_mode.py \
@@ -234,6 +233,7 @@ UNIT_TEST_MODULES := \
 	tests/workflows/test_sdk_contract_check_revision.py \
 	tests/workflows/test_sdk_contract_smoke_verdict.py \
 	tests/workflows/test_self_ci_gating.py \
+	tests/workflows/test_self_nightly.py \
 	tests/workflows/test_self_sonar.py \
 	tests/workflows/test_self_toolchain_audit.py \
 	tests/workflows/test_settings_runner_workflow.py \

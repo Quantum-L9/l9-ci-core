@@ -453,6 +453,102 @@ class RunPlanTests(Enforced):
         self.assertEqual(first[CORE].desired[0].key, second[CORE].desired[0].key)
 
 
+class OwnNightTests(Enforced):
+    """A repository's own night (AGENTS.md section 113): one run holds both nightlies,
+    under its callers' names, and is still going when its items are published."""
+
+    HOME = "Quantum-L9/SEO-Bot"
+    LEG = "Full suite Quantum-L9/SEO-Bot"
+    SCAN = "Nightly Quantum-L9/SEO-Bot"
+
+    def own_run(self, **changes: Any) -> dict[str, Any]:
+        home = {"full_name": self.HOME}
+        return run(
+            path=".github/workflows/l9-nightly.yml",
+            status="in_progress",
+            conclusion=None,
+            repository=home,
+            head_repository=home,
+            **changes,
+        )
+
+    def plan(self, *jobs: dict[str, Any]) -> Any:
+        plans = items.run_plans(
+            self.own_run(), list(jobs), route_legs=True, receipts=self.receipts
+        )
+        self.assertEqual([self.HOME], list(plans))
+        return plans[self.HOME]
+
+    def test_a_legs_key_is_the_one_cores_run_gave_it(self) -> None:
+        for name, path in (
+            (self.LEG, SUITE),
+            (self.SCAN, ".github/workflows/nightly-sink.yml"),
+        ):
+            with self.subTest(name):
+                (old,) = items.run_plans(
+                    run(path=path), [job(name, "failure", "x")], route_legs=True
+                )[self.HOME].desired
+                nested = f"night / {'sink' if name == self.SCAN else 'suite'} / {name}"
+                (new,) = self.plan(job(nested, "failure", "x")).desired
+                self.assertEqual(old.key, new.key)
+        # Any other job of the caller's is an item of the caller's own.
+        (plan_job,) = self.plan(job("night / sink / Plan", "failure")).desired
+        self.assertEqual(
+            items.item_key(
+                "run",
+                self.HOME.lower(),
+                ".github/workflows/l9-nightly.yml",
+                "night / sink / Plan",
+            ),
+            plan_job.key,
+        )
+
+    def test_only_the_suites_leg_is_judged_by_its_receipt(self) -> None:
+        receipt(self.receipts, self.HOME, "fail")
+        self.verdicts["seo-bot"] = (False, ["receipt fail"])
+        plan = self.plan(
+            job(f"night / suite / {self.LEG}", "failure", "Verify"),
+            job(f"night / sink / {self.SCAN}", "success"),
+        )
+        self.assertEqual([f"night / suite / {self.LEG}"], [self.name(plan)])
+        self.assertEqual(1, len(plan.resolved), "the scan's leg closes on its own")
+
+    def name(self, plan: Any) -> str:
+        (item,) = plan.desired
+        return str(item.title.split(" / ", 1)[1])
+
+    def test_the_apps_open_item_is_updated_then_closed(self) -> None:
+        github = FakeGitHub()
+        old = items.run_plans(run(), [job(self.LEG, "failure")], route_legs=True)
+        items.reconcile(github, self.HOME, BOT, old[self.HOME])
+        receipt(self.receipts, self.HOME, "pass")
+        self.verdicts["seo-bot"] = (True, ["receipt pass"])
+        asked: list[str] = []
+
+        def by_creator(method: str, path: str, body: Any) -> tuple[int, Any]:
+            if method == "GET" and "/issues?" in path:
+                asked.append(path.split("creator=")[1].split("&")[0])
+                if "github-actions" in asked[-1]:
+                    return 200, []
+            return github(method, path, body)
+
+        result = items.reconcile(
+            by_creator,
+            self.HOME,
+            "github-actions[bot]",
+            self.plan(job(f"night / suite / {self.LEG}", "success")),
+            inherited=BOT,
+        )
+        self.assertEqual(([1], []), (result["closed"], result["opened"]))
+        self.assertEqual(2, len(asked))
+
+    def test_only_the_run_the_tool_is_in_may_still_be_going(self) -> None:
+        document = self.own_run()
+        self.assertEqual((True, ""), items.eligible(document, "main", "7"))
+        for current in ("", "8"):
+            self.assertFalse(items.eligible(document, "main", current)[0])
+
+
 class SecurityPlanTests(unittest.TestCase):
     def plan(
         self, alerts: dict[int, dict[str, str]], excluded: set[int] = set(), **kw: Any
@@ -594,6 +690,16 @@ class CommandTests(Enforced):
         self.invoke("--route-legs", "--receipts", str(self.receipts))
         (issue,) = self.github.issues["Quantum-L9/SEO-Bot"]
         self.assertIn("`step-failure`", issue["body"])
+
+    def test_the_run_the_tool_is_in_is_read_only_when_it_says_so(self) -> None:
+        # The last job of a repository's own night (AGENTS.md section 113).
+        self.run_document = run(status="in_progress", conclusion=None)
+        with unittest.mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "7"}):
+            _, out = self.invoke("--route-legs")
+            self.assertIn("the run is not completed", out)
+            code, _ = self.invoke("--route-legs", "--current")
+        self.assertEqual(0, code)
+        self.assertEqual(1, len(self.github.issues["Quantum-L9/SEO-Bot"]))
 
     def test_a_dry_run_reads_and_writes_no_issue(self) -> None:
         code, out = self.invoke("--route-legs", "--dry-run")

@@ -195,6 +195,13 @@ workflow_refs:
     job: harvest
     producer: Quantum-L9/l9-ci-debt-resolver
     workflow: .github/workflows/resolver-feedback.yml
+  # A repository's own night (2026-12-30, AGENTS.md section 113): Core's third call of
+  # the same workflow. Declared in Core's bindings.yaml as resolver-feedback-self.
+  - consumer: Quantum-L9/l9-ci-core
+    file: .github/workflows/self-nightly.yml
+    job: feedback
+    producer: Quantum-L9/l9-ci-debt-resolver
+    workflow: .github/workflows/resolver-feedback.yml
   # Governance caller, one pilot (2026-12-29, AGENTS.md section 107): the `pr`
   # job's call of the organization's governance-pr.yml, which passes no revision
   # input. version_source callee-last-change: it moves only when that file

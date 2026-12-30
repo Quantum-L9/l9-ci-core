@@ -19,7 +19,7 @@ that pin too.
 
 These tests hold that:
 
-* Core's policy admits exactly these three resolver edges, and refuses every
+* Core's policy admits exactly these four resolver edges, and refuses every
   neighbour of them by name;
 * Core's own binding is the declared workflow-ref shape (call, input,
   producer-head on main, proof, auto-merge);
@@ -59,6 +59,9 @@ CORE_CALLER = ".github/workflows/core-nightly-feedback.yml"
 LISTENER = ".github/workflows/resolver-feedback-listener.yml"
 HARVEST_CALLER = ".github/workflows/pr-failure-harvest.yml"
 HARVEST_ID = "resolver-feedback-harvest"
+#: A repository's own night (AGENTS.md section 113).
+SELF_CALLER = ".github/workflows/self-nightly.yml"
+SELF_ID = "resolver-feedback-self"
 INPUT = "resolver_revision"
 OLD = "9a45cb6672b28034db46c21006995b523b52f660"
 # Letters included: an all-digit 40-character value is a YAML integer, not a SHA.
@@ -69,6 +72,7 @@ EDGES = (
     (INTELLIGENCE, LISTENER, "feedback", RESOLVER, FEEDBACK),
     (CORE, CORE_CALLER, "feedback", RESOLVER, FEEDBACK),
     (CORE, HARVEST_CALLER, "harvest", RESOLVER, FEEDBACK),
+    (CORE, SELF_CALLER, "feedback", RESOLVER, FEEDBACK),
 )
 
 
@@ -106,7 +110,7 @@ def core_workflow_refs() -> dict[str, model.Binding]:
 
 def core_binding() -> model.Binding:
     found = core_workflow_refs()
-    assert sorted(found) == ["resolver-feedback", HARVEST_ID], sorted(found)
+    assert sorted(found) == ["resolver-feedback", HARVEST_ID, SELF_ID], sorted(found)
     return found["resolver-feedback"]
 
 
@@ -175,7 +179,11 @@ class AdmissionTests(unittest.TestCase):
                 (consumer, file, "other"),
                 ("Quantum-L9/l9-ci-debt-lsp", file, job),
             ]
+            admitted = {edge[:3] for edge in EDGES}
             for edge in neighbours:
+                if edge in admitted:
+                    # Core's two `feedback` jobs are each other's neighbour.
+                    continue
                 with self.subTest(edge=edge):
                     with self.assertRaisesRegex(
                         workflow_ref.WorkflowRefError, "not admitted"
@@ -190,6 +198,21 @@ class AdmissionTests(unittest.TestCase):
 
 
 class CoreDeclarationTests(unittest.TestCase):
+    def test_the_self_nights_call_is_bound_and_pinned_as_the_others_are(self) -> None:
+        binding = core_workflow_refs()[SELF_ID]
+        self.assertEqual((RESOLVER, SELF_CALLER), (binding.producer, binding.file))
+        assert binding.call is not None
+        self.assertEqual(
+            ("feedback", FEEDBACK, INPUT),
+            (binding.call.job, binding.call.workflow, binding.call.input),
+        )
+        workflow_ref.admitted(CORE, binding)
+        pins = {
+            workflow_ref.locate(ROOT, bound).revision
+            for bound in core_workflow_refs().values()
+        }
+        self.assertEqual(1, len(pins))
+
     def test_core_declares_the_resolver_edge_auto_merged_with_its_proof(self) -> None:
         self.assertEqual(CORE, core_bindings().consumer)
         binding = core_binding()

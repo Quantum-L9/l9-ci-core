@@ -1471,6 +1471,11 @@ NIGHTLY_RULE = "nightly_same_tree"
 #: The same leg on the same executed inputs (P2 L-F): recorded, not acted on.
 NIGHTLY_INPUTS_RULE = "nightly_same_inputs"
 NIGHTLY_WORKFLOW = "nightly-full-suite.yml"
+#: What a repository that runs the nightly on itself calls (AGENTS.md §113).
+NIGHTLY_CALLED = frozenset({NIGHTLY_WORKFLOW, "self-nightly.yml"})
+CALLER_REF = re.compile(
+    r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)@"
+)
 NIGHTLY_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 NIGHTLY_MAX_AGE_DAYS = MAX_SOURCE_AGE_DAYS
 
@@ -1819,6 +1824,7 @@ def decide_nightly(
     try:
         current = int(env.get("GITHUB_RUN_ID", "").strip())
         core_tree = _commit_tree(api, CORE_REPOSITORY, core_sha)
+        workflow = run_workflow(env, host, NIGHTLY_WORKFLOW)
         described = api.json(f"repos/{host}")
         default_branch = (
             described.get("default_branch") if isinstance(described, dict) else None
@@ -1826,7 +1832,7 @@ def decide_nightly(
         if not isinstance(default_branch, str) or not default_branch:
             raise ReuseRefused("the host's default branch could not be read")
         listing = api.json(
-            f"repos/{host}/actions/workflows/{NIGHTLY_WORKFLOW}/runs"
+            f"repos/{host}/actions/workflows/{workflow}/runs"
             f"?status=completed&per_page={RUNS_PAGE}"
         )
         validate = validate_loader()
@@ -1842,7 +1848,7 @@ def decide_nightly(
             and stamp >= oldest
             and run.get("id") != current
             and run.get("event") in NIGHTLY_EVENTS
-            and run.get("path") == f".github/workflows/{NIGHTLY_WORKFLOW}"
+            and run.get("path") == f".github/workflows/{workflow}"
             # F-685-2: only a run GitHub records on the host's default branch is
             # a source. A workflow_dispatch on any other branch runs the same
             # path and could write a receipt naming main's revision.
@@ -2124,24 +2130,40 @@ def _shadow_inputs(
     return shadow
 
 
+def run_workflow(env: Mapping[str, str], host: str, core_file: str) -> str:
+    """The file of the workflow this run is of: Core's own, or the caller's."""
+
+    if host.lower() == CORE_REPOSITORY.lower():
+        return core_file
+    ref = env.get("GITHUB_WORKFLOW_REF", "").strip()
+    found = CALLER_REF.match(ref)
+    if found is None or found.group(1).lower() != host.lower():
+        raise ReuseRefused(f"the run's own workflow is unknown ({ref!r})")
+    return found.group(2)
+
+
 def recorded_core(run: Mapping[str, Any], host: str) -> str | None:
     """The Core revision GitHub recorded for one nightly full suite run.
 
-    In Core the workflow ran at the run's own head. Another repository calls it,
-    and GitHub records each called workflow with its commit
-    (``referenced_workflows``); a run that called no Core nightly, or two, has none.
+    In Core the workflow ran at the run's own head. Another repository calls it
+    (AGENTS.md §113), and GitHub records each called workflow, the nested ones too,
+    with its commit (``referenced_workflows``). A run that called no Core nightly, or
+    Core at two commits, has none.
     """
     if host.lower() == CORE_REPOSITORY.lower():
         head = run.get("head_sha")
         return head if isinstance(head, str) else None
-    called = f"{CORE_REPOSITORY}/.github/workflows/{NIGHTLY_WORKFLOW}@".lower()
-    found = {
-        str(entry.get("sha"))
+    prefix = f"{CORE_REPOSITORY}/.github/workflows/".lower()
+    called = {
+        (path[len(prefix) :].partition("@")[0], str(entry.get("sha")))
         for entry in run.get("referenced_workflows") or []
         if isinstance(entry, dict)
-        and str(entry.get("path", "")).lower().startswith(called)
+        and (path := str(entry.get("path", "")).lower()).startswith(prefix)
     }
-    return found.pop() if len(found) == 1 else None
+    revisions = {sha for _file, sha in called}
+    if len(revisions) != 1 or not {file for file, _sha in called} & NIGHTLY_CALLED:
+        return None
+    return revisions.pop()
 
 
 def _nightly_source(

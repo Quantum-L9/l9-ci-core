@@ -20,10 +20,9 @@ A listed entry for the same (repository, workflow) pair always wins: the list
 stays the place for anything narrower or wider. The rule chooses no revision;
 the engine still moves pins forward only, to the revision Core qualified.
 
-``nightly_host_workflows`` in the same channel states the same kind of rule for the
-files through which another repository runs Core's nightlies (AGENTS.md section
-113): one entry per file, each with the one Core workflow it may call. It names no
-repository, because the ones that need it are private and Core is public.
+``self_nightly_workflow`` in the same channel is the same kind of rule for the one file
+through which a repository runs Core's nightlies on itself (AGENTS.md section 113).
+Neither names a repository: Core is public, and the ones that need it are private.
 
 One definition, read by everything that must agree: discovery and ``derive``
 (is there a binding), ``core_ref.narrowing`` (what may it move) and the census
@@ -43,7 +42,8 @@ from . import core_ref, defaults
 from .model import CORE_REPOSITORY
 
 KEY = "standard_release_workflow"
-HOST_KEY = "nightly_host_workflows"
+#: Every standing rule of the channel; each has the same two fields.
+KEYS = (KEY, "self_nightly_workflow")
 _KEYS = {"workflow", "permitted_surfaces"}
 
 
@@ -86,18 +86,9 @@ def parse(document: Any, where: object) -> StandardRelease | None:
 
 
 def parse_all(document: Any, where: object) -> tuple[StandardRelease, ...]:
-    """Every standing rule of a loaded release plane: the release's, the hosts'."""
-    release = parse(document, where)
-    raw = _stated(document, where, HOST_KEY)
-    if raw is not None and (not isinstance(raw, list) or not raw):
-        raise core_ref.CoreRefError(f"{where} {HOST_KEY} must be a list of rules")
-    rules = [_rule(entry, where, HOST_KEY) for entry in raw or ()]
-    if release is not None:
-        rules.insert(0, release)
-    files = [rule.workflow for rule in rules]
-    if len(set(files)) != len(files):
-        raise core_ref.CoreRefError(f"{where} states two standing rules for one file")
-    return tuple(rules)
+    """Every standing rule of a loaded release plane, in the order of ``KEYS``."""
+    stated = ((key, _stated(document, where, key)) for key in KEYS)
+    return tuple(_rule(raw, where, key) for key, raw in stated if raw is not None)
 
 
 def _stated(document: Any, where: object, key: str) -> Any:

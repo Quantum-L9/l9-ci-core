@@ -28,6 +28,14 @@ class WorkflowPermissionTests(unittest.TestCase):
     #                           in the job that dispatches its attestation.
     #                           Manual dispatch on main only (AGENTS.md §92).
     #
+    #   nightly-sink.yml        security-events:write and issues:write in the scan
+    #                           leg, for a repository that runs it on itself
+    #                           (AGENTS.md §113). Core's own run writes with the App
+    #                           token, and no consumer code runs in the leg.
+    #   self-nightly.yml        the same two for its call of the sink, and
+    #                           issues:write for the remediation items. workflow_call
+    #                           only; the suite's job has no write.
+    #
     # `org-ci.yml` is intentionally absent. The organization required workflow
     # runs on untrusted pull_request events and must remain contents:read only.
     WRITE_EXCEPTIONS = {
@@ -35,6 +43,8 @@ class WorkflowPermissionTests(unittest.TestCase):
         "publish-sarif.yml": ["security-events"],
         "self-analysis.yml": ["checks"],
         "release-tag.yml": ["contents", "actions"],
+        "nightly-sink.yml": ["security-events", "issues"],
+        "self-nightly.yml": ["security-events", "issues", "issues"],
     }
 
     def test_only_authorized_workflows_request_write(self) -> None:

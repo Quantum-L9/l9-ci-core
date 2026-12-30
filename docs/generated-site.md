@@ -87,8 +87,8 @@ is required and no other is admitted:
 | `node_version` | `x.y.z` |
 
 Core compares `dist_digest` with the `dist/` it built. The result is in the receipt's `reason`: equal,
-different, not compared and why, or `qualification receipt absent`. It never blocks. That a hosted
-runner rebuilds `dist/` byte for byte is not proven yet.
+different, not compared and why, or `qualification receipt absent`. It never blocks. A hosted
+runner rebuilt `dist/` byte for byte on two generated sites, one run each (2026-12-30).
 
 ## Consequences
 

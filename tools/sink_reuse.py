@@ -310,7 +310,11 @@ def _source_key(
 
 
 def _sources(
-    api: Any, current: int, now: datetime.datetime, host: str = CORE
+    api: Any,
+    current: int,
+    now: datetime.datetime,
+    host: str = CORE,
+    workflow: str = WORKFLOW,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Sink runs of the last 7 days that GitHub records on ``host``'s default branch,
     newest first (F-685-2: a dispatch on another branch is never a source), and
@@ -322,7 +326,7 @@ def _sources(
         raise ReuseRefused("GitHub names no default branch for the host")
     listed = _rows(
         api,
-        f"repos/{host}/actions/workflows/nightly-sink.yml/runs"
+        f"repos/{host}/actions/workflows/{workflow.rsplit('/', 1)[1]}/runs"
         f"?status=completed&per_page={receipt_reuse.RUNS_PAGE}",
         "workflow_runs",
     )
@@ -341,7 +345,7 @@ def _sources(
             and isinstance(run.get("run_attempt"), int)
             and run["id"] != current
             and run.get("event") in EVENTS
-            and run.get("path") == WORKFLOW
+            and run.get("path") == workflow
             and run.get("head_branch") == branch
         ):
             kept.append(run)
@@ -387,6 +391,7 @@ def compare(
     slug: str,
     now: datetime.datetime,
     host: str = CORE,
+    workflow: str = WORKFLOW,
 ) -> dict[str, Any]:
     """The comparison with earlier runs, and what it was based on.
 
@@ -395,7 +400,7 @@ def compare(
     many keys of this revision were read, and ``unread`` why anything in scope was
     not. Reading stops once every scanner has its answer."""
 
-    runs, whole_runs = _sources(api, current, now, host)
+    runs, whole_runs = _sources(api, current, now, host, workflow)
     candidates, whole_keys = _candidates(api, runs, str(key["revision"]), slug, host)
     unread = []
     if not whole_runs:
@@ -484,7 +489,10 @@ def record(
     current = int(env.get("GITHUB_RUN_ID", "0") or 0)
     host = env.get("GITHUB_REPOSITORY", "").strip() or CORE
     try:
-        shadow = compare(key, api, current, env.get("SCAN_SLUG", ""), now(), host)
+        file = receipt_reuse.run_workflow(env, host, WORKFLOW.rsplit("/", 1)[1])
+        workflow = f".github/workflows/{file}"
+        slug = env.get("SCAN_SLUG", "")
+        shadow = compare(key, api, current, slug, now(), host, workflow)
     except ReuseRefused as error:
         shadow = {"rule": RULE, "compared": False, "reason": str(error)}
         print(f"sink reuse shadow: key recorded; not compared: {error}")

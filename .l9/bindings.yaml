@@ -96,6 +96,29 @@ bindings:
     policy:
       auto_merge: true
       requires_proof: true
+  - id: resolver-feedback-self
+    description: >-
+      The third caller of the l9-ci-debt-resolver feedback workflow:
+      self-nightly.yml job feedback, for a repository that runs Core's nightlies on
+      itself (AGENTS.md section 113). Declared 2026-12-30 at the revision the two
+      callers above pin. The uses: ref and the resolver_revision input move together,
+      following resolver main's observed head; Core's binding-defaults.yaml
+      workflow_refs admits the edge.
+    producer: Quantum-L9/l9-ci-debt-resolver
+    channel: v0
+    class: workflow-ref
+    file: .github/workflows/self-nightly.yml
+    call:
+      job: feedback
+      workflow: .github/workflows/resolver-feedback.yml
+      input: resolver_revision
+    version_source:
+      kind: producer-head
+      branch: main
+    proof: .github/workflows/org-ci.yml
+    policy:
+      auto_merge: true
+      requires_proof: true
   - id: core-self
     description: >-
       Core's own self-pins (AGENTS.md section 84). Every

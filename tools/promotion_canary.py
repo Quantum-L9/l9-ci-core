@@ -1544,18 +1544,16 @@ def admitted_revision(source: str, compatibility: str) -> str:
 # --- plan -----------------------------------------------------------------
 
 
-def load_declaration(root: Path, path: Path = DECLARATION) -> list[dict[str, Any]]:
-    """The declared repositories. ``path`` is another repository's own list when
-    it calls Core's nightly workflows (``target_visibility.declaration``)."""
+def load_declaration(root: Path) -> list[dict[str, Any]]:
     try:
-        data = json.loads((root / path).read_text(encoding="utf-8"))
+        data = json.loads((root / DECLARATION).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise CanaryError(f"{path} unreadable: {error}") from error
+        raise CanaryError(f"{DECLARATION} unreadable: {error}") from error
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
-        raise CanaryError(f"{path} must declare schema {SCHEMA}")
+        raise CanaryError(f"{DECLARATION} must declare schema {SCHEMA}")
     entries = data.get("repositories")
     if not isinstance(entries, list) or not entries:
-        raise CanaryError(f"{path} must list repositories")
+        raise CanaryError(f"{DECLARATION} must list repositories")
     seen: set[str] = set()
     out = []
     for entry in entries:
@@ -1573,10 +1571,10 @@ def load_declaration(root: Path, path: Path = DECLARATION) -> list[dict[str, Any
             or not isinstance(entry.get("nightly", True), bool)
             or not isinstance(entry.get("canary", True), bool)
         ):
-            raise CanaryError(f"{path} has an invalid entry: {entry!r}")
+            raise CanaryError(f"{DECLARATION} has an invalid entry: {entry!r}")
         key = entry["repository"].lower()
         if key in seen:
-            raise CanaryError(f"{path} lists {entry['repository']} twice")
+            raise CanaryError(f"{DECLARATION} lists {entry['repository']} twice")
         seen.add(key)
         # ``nightly`` (default true): whether tools/nightly_sink.py also scans
         # the repository each night. ``canary`` (default true): whether the
@@ -1586,7 +1584,7 @@ def load_declaration(root: Path, path: Path = DECLARATION) -> list[dict[str, Any
         canary = entry.get("canary", True)
         if not nightly and not canary:
             raise CanaryError(
-                f"{path}: {entry['repository']} declares canary: false and "
+                f"{DECLARATION}: {entry['repository']} declares canary: false and "
                 "nightly: false, so nothing would run it; remove the entry instead"
             )
         out.append({**entry, "nightly": nightly, "canary": canary})

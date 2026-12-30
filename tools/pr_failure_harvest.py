@@ -315,12 +315,13 @@ def plan(
     now: datetime.datetime,
     transport_for: TransportFor,
     visibility: target_visibility.Visibility,
-    declaration: Path = target_visibility.DECLARATION,
+    own: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The matrix and the plan record.
 
     On a public host only repositories proven public are read, planned or named
-    (AGENTS.md §111); ``targets_omitted`` counts the rest.
+    (AGENTS.md §111); ``targets_omitted`` counts the rest. ``own`` is the calling
+    repository, harvested alone when it runs this on itself (§113).
     """
     if isinstance(hours, bool) or not 1 <= hours <= MAX_HOURS:
         raise HarvestError(f"hours must be 1 to {MAX_HOURS}")
@@ -339,7 +340,7 @@ def plan(
         return {"include": []}, record
     try:
         chosen = target_visibility.select(
-            nightly_sink.nightly_entries(root, only, declaration), visibility
+            [own] if own else nightly_sink.nightly_entries(root, only), visibility
         )
     except nightly_sink.SinkError as error:
         raise HarvestError(str(error)) from error
@@ -472,9 +473,8 @@ def read_built_directory(directory: Path) -> tuple[list[dict[str, Any]], int]:
 def leg_conclusion(jobs: Sequence[Mapping[str, Any]] | None, name: str) -> str:
     """A leg's conclusion from the run's jobs; ``unknown`` when they were not read.
 
-    GitHub joins a called workflow's job to its caller's with `` / ``, on both
-    sides here: the leg calls the Resolver, and another repository may call this
-    workflow (AGENTS.md §113).
+    GitHub joins a called workflow's job to its caller's with `` / ``, on both sides
+    here: the leg calls the Resolver, and a repository may call this workflow.
     """
     if jobs is None:
         return "unknown"
@@ -805,7 +805,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     if only and not REPOSITORY.fullmatch(only):
         raise HarvestError("repository must be owner/name")
     try:
-        declaration = target_visibility.declaration(os.environ)
+        own = target_visibility.own_target(os.environ, PUBLIC_TOKEN_ENV)
     except target_visibility.VisibilityError as error:
         raise HarvestError(str(error)) from error
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -816,7 +816,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         now,
         env_transports(os.environ),
         target_visibility.from_env(os.environ, PUBLIC_TOKEN_ENV),
-        declaration,
+        own,
     )
     _write_json(args.output, plan_record)
     if plan_record.get("targets_omitted"):

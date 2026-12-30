@@ -267,61 +267,83 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual([self.KEPT, self.LEFT_OUT], self.legs(outputs))
         self.assertEqual("", outputs["unresolved"])
 
-    def hosted(self, *, host_private: bool) -> tuple[dict[str, str], str]:
-        """The plan of a run in another repository, with that repository's own list
-        (AGENTS.md §113). Core's file, beside it, must not be read."""
-        pc = nightly_sink._canary()
+    def own(self, *, host_private: bool = True, **env: str) -> tuple[int, str, str]:
+        """(exit code, outputs, printed) of the plan of a repository's own night
+        (AGENTS.md §113). No declaration exists there, so none can be read."""
+        read = reader(host=HOST, host_private=host_private)
+
+        def answered(repository: str) -> tuple[int, object]:
+            status, answer = read(repository)
+            assert isinstance(answer, dict)
+            return status, {**answer, "default_branch": "trunk"}
+
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
-            for path, repository, private in (
-                (pc.DECLARATION, "Quantum-L9/cores-own", False),
-                (".l9-host/.l9/targets.json", self.LEFT_OUT, True),
-            ):
-                target = Path(tmp) / path
-                target.parent.mkdir(parents=True)
-                target.write_text(
-                    json.dumps(
-                        {
-                            "schema": pc.SCHEMA,
-                            "repositories": [entry(repository, private)],
-                        }
-                    )
-                )
             output = Path(tmp) / "out"
-            env = {
+            output.touch()
+            values = {
+                tv.HOST_ENV: HOST,
+                tv.SELF_ENV: "true",
+                "GITHUB_SHA": "b" * 40,
+                "GITHUB_REF": "refs/heads/trunk",
                 "GITHUB_OUTPUT": str(output),
-                tv.DECLARATION_ENV: ".l9-host/.l9/targets.json",
+                **env,
             }
             with (
-                github(host_private=host_private),
-                mock.patch.dict("os.environ", env),
+                mock.patch.object(tv, "github_read", lambda token: answered),
+                mock.patch.dict("os.environ", values),
                 mock.patch.object(nightly_sink, "ROOT", Path(tmp)),
-                mock.patch.object(pc, "ls_remote", return_value="a" * 40),
                 contextlib.redirect_stdout(out),
                 contextlib.redirect_stderr(out),
             ):
-                self.assertEqual(0, nightly_sink.main(["plan"]))
-            outputs = dict(
-                line.split("=", 1) for line in output.read_text().splitlines()
+                code = nightly_sink.main(["plan"])
+            return code, output.read_text(), out.getvalue()
+
+    def test_a_repositorys_own_night_plans_itself_at_the_runs_commit(self) -> None:
+        for host_private in (True, False):
+            with self.subTest(host_private=host_private):
+                code, outputs, _ = self.own(host_private=host_private)
+                self.assertEqual(0, code)
+                values = dict(line.split("=", 1) for line in outputs.splitlines())
+                self.assertEqual("", values["unresolved"])
+                self.assertEqual(
+                    [
+                        {
+                            "repository": HOST,
+                            "branch": "trunk",
+                            # Read with the job's own token, whatever it is.
+                            "private": False,
+                            "revision": "b" * 40,
+                            "slug": "example-host",
+                            "name": "host",
+                        }
+                    ],
+                    json.loads(values["matrix"])["include"],
+                )
+
+    def test_an_own_night_off_the_default_branch_or_unreadable_is_refused(self) -> None:
+        for env, reason in (
+            ({"GITHUB_REF": "refs/heads/other"}, "default branch, trunk, only"),
+            ({"GITHUB_REF": "refs/pull/1/merge"}, "default branch, trunk, only"),
+            ({"GITHUB_SHA": ""}, "names no repository and commit"),
+        ):
+            with self.subTest(env=env):
+                code, outputs, printed = self.own(**env)
+                self.assertEqual((2, ""), (code, outputs))
+                self.assertIn(reason, printed)
+        with (
+            mock.patch.object(
+                tv, "github_read", lambda token: lambda name: (404, None)
+            ),
+            self.assertRaisesRegex(tv.VisibilityError, "grant contents: read"),
+        ):
+            tv.own_target(
+                {tv.HOST_ENV: HOST, tv.SELF_ENV: "true", "GITHUB_SHA": "b" * 40}
             )
-        return outputs, out.getvalue() + json.dumps(outputs)
 
-    def test_a_private_calling_host_runs_the_private_targets_of_its_list(self) -> None:
-        outputs, _ = self.hosted(host_private=True)
-        self.assertEqual([self.LEFT_OUT], self.legs(outputs))
-        self.assertEqual("", outputs["unresolved"])
-
-    def test_a_public_calling_host_still_omits_them_and_names_none(self) -> None:
-        outputs, printed = self.hosted(host_private=False)
-        self.assertEqual([], self.legs(outputs))
-        self.assertNotIn("private-repo", printed)
-        self.assertIn("1 declared target(s) left out", printed)
-
-    def test_the_callers_list_is_a_path_inside_the_checkout(self) -> None:
-        self.assertEqual(tv.DECLARATION, tv.declaration({}))
-        for path in ("/etc/passwd", "../x.json", "a/../b.json", "a b", "a//b"):
-            with self.subTest(path=path), self.assertRaises(tv.VisibilityError):
-                tv.declaration({tv.DECLARATION_ENV: path})
+    def test_cores_own_run_has_no_own_target(self) -> None:
+        for value in ("", "false"):
+            self.assertIsNone(tv.own_target({tv.HOST_ENV: HOST, tv.SELF_ENV: value}))
 
     def test_a_refused_dispatch_does_not_repeat_the_name_it_was_given(self) -> None:
         for repository in (self.LEFT_OUT, "Quantum-L9/unscanned-repo"):

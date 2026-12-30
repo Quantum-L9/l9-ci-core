@@ -2026,7 +2026,7 @@ class UndeclaredDefaultTests(unittest.TestCase):
             with self.subTest(workflow=path):
                 text = (ROOT / path).read_text(encoding="utf-8")
                 on = yaml.safe_load(text)[True]
-                # An input of the call alone is empty in Core's own runs.
+                # An input of the call alone is unset, so its default, in Core's run.
                 declared = {
                     name
                     for trigger in ("workflow_dispatch", "workflow_call")

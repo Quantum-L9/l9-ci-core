@@ -16,9 +16,9 @@
 # `.l9/pr-failure-harvest.json` holds the mode (`off` or `record`) and a kill
 # switch; the tool refuses any other mode.
 #
-# Outside every verdict: `schedule`, `workflow_dispatch` and a call from another
-# repository's own schedule (AGENTS.md §113), never `workflow_run` or a
-# pull-request event; no other workflow
+# Outside every verdict: `schedule`, `workflow_dispatch` and the call of a
+# repository's own night (self-nightly.yml, AGENTS.md §113), never `workflow_run` or
+# a pull-request event; no other workflow
 # listens for it (nightly-remediation-items.yml does not name it), and it is
 # never a required check. A leg fails when a run's logs are incomplete or
 # expired. A job that calls a reusable workflow takes neither
@@ -52,36 +52,18 @@ on:
         required: false
         default: "24"
         type: string
-  # Another Quantum-L9 repository runs this for targets Core may not name
-  # (AGENTS.md §113, docs/private-nightly-host.md). The run, its logs and its
-  # artifacts are then the calling repository's; the code is this file's commit.
+  # A repository runs this on itself through self-nightly.yml (AGENTS.md §113): the
+  # plan then names one target, the calling repository, and the run is its own.
   workflow_call:
-    inputs:
-      targets-file:
-        description: >-
-          Path, in the calling repository, of its own list of targets
-          (the shape of Core's .l9/promotion-canary.json)
-        required: true
-        type: string
-      repository:
-        description: One repository of that list (owner/name); empty runs every one
-        required: false
-        default: ""
-        type: string
-      hours:
-        description: Look-back window in hours (1 to 168)
-        required: false
-        default: "24"
-        type: string
     secrets:
       L9_GITHUB_READ_TOKEN:
-        description: Reads the private targets and Core's private producers
+        description: Core's own run only; a repository's own night reads with its token
         required: false
       L9_FEEDBACK_TOKEN:
-        description: Required by the Resolver's workflow; nothing is sent with it
+        description: Required by the Resolver's workflow; nothing is sent with it here
         required: true
       L9_FEEDBACK_PSEUDONYM_KEY:
-        description: Shapes the events that are built; nothing is sent
+        description: Shapes the events that are built; one key for every repository
         required: true
 permissions:
   contents: read
@@ -96,6 +78,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      # A private repository lists its own runs with this (AGENTS.md §113). In Core's
+      # run each target is public or read with the organization's token.
+      actions: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -104,21 +89,12 @@ jobs:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
-      # Another repository's run brings its own list of targets (AGENTS.md §113).
-      - name: Check out the calling repository's list of targets
-        if: inputs.targets-file != ''
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          path: .l9-host
-          sparse-checkout: ${{ inputs.targets-file }}
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
       - id: plan
         name: List each repository's failed pull-request runs
         env:
-          L9_TARGETS_FILE: ${{ inputs.targets-file && format('.l9-host/{0}', inputs.targets-file) || '' }}
           INPUT_REPOSITORY: ${{ inputs.repository || '' }}
           INPUT_HOURS: ${{ inputs.hours || '24' }}
+          L9_NIGHTLY_SELF: ${{ github.repository != 'Quantum-L9/l9-ci-core' }}
           L9_HARVEST_TOKEN: ${{ github.token }}
           L9_HARVEST_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |

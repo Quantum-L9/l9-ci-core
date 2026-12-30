@@ -274,10 +274,11 @@ leg, commit, tree, verdict and the receipt's sha256. Every doubt fails closed
 to running the phase, including a read failure, a stale or skipped leg, an
 undeclared shortfall and another commit or tree. `qualify-tests` records any
 refusal and exits 0, so the step needs no `continue-on-error` (which workflow
-integrity forbids). Core is public, so the job token reads the receipts and no credential
-is added. Targets Core may not name have no receipt there; `L9_NIGHTLY_HOST` can name
-the repository that ran their nightly, which no workflow does yet
-([private-nightly-host.md](private-nightly-host.md)).
+integrity forbids). Core is public, so the job token reads its receipts. A repository that
+runs Core's nightly on itself keeps the receipt in its own `l9-nightly.yml` runs
+([self-nightly.md](self-nightly.md)); the stage looks there after Core, with a read-only
+token of the same App for that one repository. That run must be at the release commit, and
+GitHub's record of it must name Core's nightly at the receipt's Core revision.
 
 ### Credential resolution (recorded evidence)
 

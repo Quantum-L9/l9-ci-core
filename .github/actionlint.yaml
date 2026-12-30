@@ -21,26 +21,26 @@ paths:
       - 'specifying action "\$/\.github/actions/run-python-lint" in invalid format'
   .github/workflows/nightly-full-suite.yml:
     ignore:
-      # The same job-context property (AGENTS.md section 113): another
-      # repository may call this workflow, and Core's own checkouts and its receipts name it.
+      # The same job-context property: a repository calls this workflow
+      # (AGENTS.md section 113) and Core's code is this file's commit.
       - 'property "workflow_sha" is not defined in object type'
+      # Its companion, "The full ref of the workflow file that defines the current job".
+      - 'property "workflow_ref" is not defined in object type'
   .github/workflows/nightly-sink.yml:
     ignore:
-      # The same job-context property (AGENTS.md section 113): another
-      # repository may call this workflow, and Core's own checkouts and the sink tool name it.
+      # Not a secret of the call, on purpose: only Core's own run writes to other repositories with the App.
+      # In a called run it is empty.
+      - 'property "l9_nightly_app_private_key" is not defined in object type'
+      # The same job-context property: a repository calls this workflow
+      # (AGENTS.md section 113) and Core's code is this file's commit.
       - 'property "workflow_sha" is not defined in object type'
   .github/workflows/pr-failure-harvest.yml:
     ignore:
-      # The same job-context property (AGENTS.md section 113): another
-      # repository may call this workflow, and Core's own checkouts name it.
+      # The same job-context property: a repository calls this workflow
+      # (AGENTS.md section 113) and Core's code is this file's commit.
       - 'property "workflow_sha" is not defined in object type'
-  .github/workflows/core-nightly-feedback.yml:
+  .github/workflows/self-nightly.yml:
     ignore:
-      # The same job-context property (AGENTS.md section 113): another
-      # repository may call this workflow, and Core's own checkout names it.
-      - 'property "workflow_sha" is not defined in object type'
-  .github/workflows/nightly-remediation-items.yml:
-    ignore:
-      # The same job-context property (AGENTS.md section 113): another
-      # repository may call this workflow, and Core's own checkout names it.
+      # The same job-context property: a repository calls this workflow
+      # (AGENTS.md section 113) and Core's code is this file's commit.
       - 'property "workflow_sha" is not defined in object type'

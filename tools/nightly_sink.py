@@ -1684,11 +1684,15 @@ def _is_rolling(issue: Mapping[str, Any]) -> bool:
 
 
 def find_issue(
-    transport: Transport, repository: str, creator: str
+    transport: Transport, repository: str, creator: str, inherited: str = ""
 ) -> dict[str, Any] | None:
-    """The rolling issue this App opened, open or closed; the newest wins."""
+    """The rolling issue this identity opened, open or closed; the newest wins.
+
+    ``inherited`` is the identity that wrote it before: the ratchet's state is in
+    that issue, so a repository that takes its nightly over goes on with it.
+    """
     page = 1
-    found: dict[str, Any] | None = None
+    found = find_issue(transport, repository, inherited) if inherited else None
     while True:
         status, response = transport(
             "GET",
@@ -1721,6 +1725,7 @@ def report(
     audit: Mapping[str, Any] = NOT_AUDITED,
     dropped: Mapping[str, int] | None = None,
     source_root: Path | None = None,
+    inherited: str = "",
 ) -> dict[str, Any]:
     """Judge tonight's alerts and update the rolling issue.
 
@@ -1738,7 +1743,7 @@ def report(
         if instance_key(alert_key(alert)) in by_key
     }
     owners = codeowners(transport, repository, ref)
-    issue = find_issue(transport, repository, creator)
+    issue = find_issue(transport, repository, creator, inherited)
     previous = snapshot_of(str(issue.get("body") or "")) if issue else None
     advisory = advisory_alerts(alerts, bundles)
     identities = None
@@ -1808,6 +1813,7 @@ def report(
         audit,
         ledger,
         run_url,
+        inherited,
     )
     return {"issue": number, "remediation_items": items, **verdict}
 
@@ -1821,6 +1827,7 @@ def remediation(
     audit: Mapping[str, Any],
     ledger: Sequence[Mapping[str, Any]],
     run_url: str,
+    inherited: str = "",
 ) -> dict[str, Any]:
     """One remediation item per scanner and rule (tools/remediation_items.py).
 
@@ -1854,6 +1861,7 @@ def remediation(
                 f"tonight's scan found no counted occurrence left ({run_url or 'n/a'})."
             ),
             max_new=SECURITY_ITEMS_PER_NIGHT,
+            inherited=inherited,
         )
     except remediation_items.ItemError as error:
         raise SinkError(f"cannot publish the remediation items: {error}") from None
@@ -2043,6 +2051,7 @@ AUDIT_STEPS = (
 )
 AUDIT_REPORT = "${{ runner.temp }}/pip-audit.json"
 AUDIT_ID = "        id: pip_audit\n"
+PROJECT_DIR = "        working-directory: ${{ inputs.project-dir || '.' }}\n"
 AUDIT_LEFT_OVER = re.compile(r"\b(inputs|needs)\.|github\.(event|sha|repository)\b")
 
 HEADER = """\
@@ -2087,31 +2096,19 @@ on:
         required: false
         default: ""
         type: string
-  # Another Quantum-L9 repository runs this for targets Core may not name
-  # (AGENTS.md §113, docs/private-nightly-host.md). The run, its logs and its
-  # artifacts are then the calling repository's; the code is this file's commit.
+  # A repository runs this on itself through self-nightly.yml (AGENTS.md §113): the
+  # plan then names one target, the calling repository, and the run is its own.
   workflow_call:
     inputs:
-      targets-file:
-        description: >-
-          Path, in the calling repository, of its own list of targets
-          (the shape of Core's .l9/promotion-canary.json)
-        required: true
-        type: string
-      repository:
-        description: One repository of that list (owner/name); empty runs every one
+      project-dir:
+        description: Directory of the Python project the dependency audit reads
         required: false
-        default: ""
+        default: "."
         type: string
     secrets:
       L9_GITHUB_READ_TOKEN:
-        description: Reads the private targets and Core's private producers
+        description: Organization read token; reads the scan's private Core dependencies
         required: false
-      L9_NIGHTLY_APP_PRIVATE_KEY:
-        description: >-
-          Key of the App whose id is the calling repository's variable
-          L9_NIGHTLY_APP_ID; writes code scanning and issues in each target
-        required: true
 permissions:
   contents: read
 concurrency:
@@ -2134,20 +2131,11 @@ jobs:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
-      # Another repository's run brings its own list of targets (AGENTS.md §113).
-      - name: Check out the calling repository's list of targets
-        if: inputs.targets-file != ''
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
-        with:
-          path: .l9-host
-          sparse-checkout: ${{ inputs.targets-file }}
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
       - id: plan
         name: Resolve each repository's main head
         env:
           L9_NIGHTLY_REPOSITORY: ${{ inputs.repository || '' }}
-          L9_TARGETS_FILE: ${{ inputs.targets-file && format('.l9-host/{0}', inputs.targets-file) || '' }}
+          L9_NIGHTLY_SELF: ${{ github.repository != 'Quantum-L9/l9-ci-core' }}
           L9_CANARY_TOKEN: ${{ github.token }}
           L9_CANARY_PRIVATE_TOKEN: ${{ secrets.L9_GITHUB_READ_TOKEN }}
         run: |
@@ -2188,6 +2176,10 @@ jobs:
       contents: read
       # The scan-key shadow reads earlier sink runs' own keys; nothing else does.
       actions: read
+      # Used only by a repository that runs this on itself, for its own code scanning
+      # and issues (AGENTS.md section 113). Core's run writes with the App token.
+      security-events: write
+      issues: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -2421,8 +2413,7 @@ SINK = """\
         # its alerts: nothing publishes.
         if: ${{ !cancelled() && steps.project_sarif.outcome == 'success' && steps.biome_check.outcome != 'failure' && steps.gitleaks.outcome != 'failure' && steps.no_bytecode.outcome != 'failure' && steps.sha_pins.outcome != 'failure' && steps.codeql_analyze.outcome != 'failure' && steps.actionlint_check.outcome != 'failure' && steps.bandit.outcome != 'failure' }}
         env:
-          # This file's own commit: github.sha is the calling repository's when
-          # another one runs this.
+          # This file's commit: github.sha is the calling repository's when it is called.
           REVISION: ${{ job.workflow_sha }}
           TOKEN: ${{ github.token }}
         run: |
@@ -2465,11 +2456,13 @@ SINK = """\
           if-no-files-found: ignore
           retention-days: 14
 
+      # Core's own run only: it writes to other repositories. A repository that runs
+      # this on itself writes with its own github.token, and no App key exists there.
       # Minting fails when the App's installation lacks a requested
       # permission or the repository, so a missing grant stops here.
       - id: sink_token
         name: Mint the sink token for this repository (GitHub App)
-        if: ${{ !cancelled() && steps.sink_tool.outcome == 'success' }}
+        if: ${{ !cancelled() && github.repository == 'Quantum-L9/l9-ci-core' && steps.sink_tool.outcome == 'success' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
@@ -2482,9 +2475,9 @@ SINK = """\
 
       - id: upload_sarif
         name: Upload SARIF to code scanning
-        if: ${{ !cancelled() && steps.sink_token.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.sink_tool.outcome == 'success' && (steps.sink_token.outcome == 'success' || github.repository != 'Quantum-L9/l9-ci-core') }}
         env:
-          L9_NIGHTLY_SINK_TOKEN: ${{ steps.sink_token.outputs.token }}
+          L9_NIGHTLY_SINK_TOKEN: ${{ steps.sink_token.outputs.token || github.token }}
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
           REPOSITORY: ${{ matrix.repository }}
@@ -2503,16 +2496,20 @@ SINK = """\
       - name: Update the nightly findings issue and apply the ratchet
         if: ${{ !cancelled() && steps.upload_sarif.outcome == 'success' }}
         env:
-          L9_NIGHTLY_SINK_TOKEN: ${{ steps.sink_token.outputs.token }}
+          L9_NIGHTLY_SINK_TOKEN: ${{ steps.sink_token.outputs.token || github.token }}
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
           REPOSITORY: ${{ matrix.repository }}
           REVISION: ${{ matrix.revision }}
           BRANCH: ${{ matrix.branch }}
-          CREATOR: ${{ steps.sink_token.outputs.app-slug }}[bot]
+          CREATOR: ${{ steps.sink_token.outputs.app-slug || 'github-actions' }}[bot]
+          # Whose rolling issue, and so whose ratchet state, a repository goes on
+          # with when it runs this on itself: Core's App wrote it until then.
+          INHERITED_CREATOR: ${{ github.repository != 'Quantum-L9/l9-ci-core' && 'l9-nightly-dispatch[bot]' || '' }}
           # The central ledger the scan above was given (resolve-governance).
           L9_FINDING_WAIVERS: ${{ steps.gov.outputs['finding-waivers'] }}
           PYTHON_PROJECT: ${{ steps.detect.outputs.python }}
+          PROJECT_DIR: ${{ inputs.project-dir || '.' }}
           PIP_AUDIT_OUTCOME: ${{ steps.pip_audit.outputs.outcome }}
           PIP_AUDIT_PACKAGES: ${{ steps.pip_audit.outputs.packages }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -2524,6 +2521,7 @@ SINK = """\
             --commit "${REVISION}" \\
             --ref "refs/heads/${BRANCH}" \\
             --creator "${CREATOR}" \\
+            --inherited-creator "${INHERITED_CREATOR}" \\
             --ledger "${L9_FINDING_WAIVERS}" \\
             --bundle-dir "${RUNNER_TEMP}/nightly-bundles" \\
             --python-project "${PYTHON_PROJECT}" \\
@@ -2531,6 +2529,7 @@ SINK = """\
             --pip-audit-packages "${PIP_AUDIT_PACKAGES}" \\
             --pip-audit-report "${RUNNER_TEMP}/pip-audit.json" \\
             --lock-dir "${GITHUB_WORKSPACE}" \\
+            --project-dir "${PROJECT_DIR}" \\
             --dropped-file "${RUNNER_TEMP}/nightly-dropped.json" \\
             --run-url "${RUN_URL}"
 """
@@ -2706,6 +2705,11 @@ def audit_steps(security: str) -> str:
             "the pip-audit check references what the sink cannot satisfy: "
             + "; ".join(left)
         )
+    # A project below the root is audited where it is; unset in Core's own run.
+    for step in ("        id: detect\n", AUDIT_ID):
+        if text.count(step) != 1:
+            raise SinkError(f"the pip-audit check no longer has one {step.strip()!r}")
+        text = text.replace(step, step + PROJECT_DIR)
     return (
         "      # --- org-ci.yml's pip-audit check, full lock (generated, not copied) ---\n"
         + text
@@ -3205,20 +3209,16 @@ def plan_matrix(root: Path, only: str, env: Mapping[str, str]) -> dict[str, Any]
     return matrix
 
 
-def nightly_entries(
-    root: Path, only: str, declaration: Path = target_visibility.DECLARATION
-) -> list[dict[str, Any]]:
+def nightly_entries(root: Path, only: str) -> list[dict[str, Any]]:
     """The declared repositories that run nightly; ``only`` narrows it to one.
 
     The one reading of the nightly set: the sink's plan and
     ``tools/pr_failure_harvest.py`` both take it from here, and both pass it
     through ``target_visibility.select`` before they read or name a repository.
-    ``declaration`` is the calling repository's own list when another repository
-    calls the workflow (``target_visibility.declaration``).
     """
     pc = _canary()
     try:
-        entries: list[dict[str, Any]] = pc.load_declaration(root, declaration)
+        entries: list[dict[str, Any]] = pc.load_declaration(root)
     except pc.CanaryError as error:
         raise SinkError(str(error)) from error
     # A canary-only entry ("nightly": false) is judged on Core pull requests
@@ -3230,21 +3230,18 @@ def nightly_entries(
         if not entries:
             # Not named: the log is public and the name may be a private one.
             raise SinkError(
-                f"the requested repository is not declared in {declaration}"
+                f"the requested repository is not declared in {pc.DECLARATION}"
             )
         if not entries[0]["nightly"]:
             raise SinkError(
                 "the requested repository is canary-only (nightly: false) in "
-                f"{declaration}"
+                f"{pc.DECLARATION}"
             )
     return [e for e in entries if e["nightly"]]
 
 
 def plan_nightly(
-    root: Path,
-    only: str,
-    env: Mapping[str, str],
-    declaration: Path = target_visibility.DECLARATION,
+    root: Path, only: str, env: Mapping[str, str]
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """The matrix of every resolvable leg, and each leg that did not resolve.
 
@@ -3259,7 +3256,7 @@ def plan_nightly(
     """
     pc = _canary()
     chosen = target_visibility.select(
-        nightly_entries(root, only, declaration),
+        nightly_entries(root, only),
         target_visibility.from_env(env, "L9_CANARY_TOKEN"),
     )
     include = []
@@ -3367,7 +3364,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         args.pip_audit_outcome,
         args.pip_audit_packages,
         Path(args.pip_audit_report),
-        Path(args.lock_dir),
+        Path(args.lock_dir, args.project_dir),
     )
     print(
         f"pip-audit: {audit['status']}, {audit['packages']} packages, "
@@ -3388,6 +3385,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         # --lock-dir is the scanned checkout (the workflow passes
         # GITHUB_WORKSPACE): the spans the ratchet identities read.
         source_root=Path(args.lock_dir),
+        inherited=args.inherited_creator,
     )
     print(json.dumps({"repository": args.repository, **result}))
     if result["ratchet"] == "fail":
@@ -3435,6 +3433,15 @@ def _cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def own_matrix(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """The one leg of a repository that runs this on itself (AGENTS.md §113)."""
+    repository = str(entry["repository"])
+    slug = re.sub(r"[^a-z0-9]+", "-", repository.lower()).strip("-")
+    keys = ("repository", "branch", "private", "revision")
+    leg = {key: entry[key] for key in keys}
+    return {"include": [{**leg, "slug": slug, "name": repository.split("/", 1)[1]}]}
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     """Write ``matrix`` (empty when no leg resolved) and ``unresolved``.
 
@@ -3444,15 +3451,16 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     """
     del args
     try:
-        declaration = target_visibility.declaration(os.environ)
+        own = target_visibility.own_target(os.environ, "L9_CANARY_TOKEN")
     except target_visibility.VisibilityError as error:
         raise SinkError(str(error)) from error
-    matrix, unresolved = plan_nightly(
-        ROOT,
-        os.environ.get("L9_NIGHTLY_REPOSITORY", "").strip(),
-        os.environ,
-        declaration,
-    )
+    unresolved: list[dict[str, str]] = []
+    if own is not None:
+        matrix = own_matrix(own)
+    else:
+        matrix, unresolved = plan_nightly(
+            ROOT, os.environ.get("L9_NIGHTLY_REPOSITORY", "").strip(), os.environ
+        )
     for leg in matrix["include"]:
         print(f"{leg['repository']}@{leg['revision']}")
     for miss in unresolved:
@@ -3489,6 +3497,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name in ("publish", "report"):
         sub.choices[name].add_argument("--dropped-file", default="")
     sub.choices["report"].add_argument("--creator", required=True)
+    sub.choices["report"].add_argument("--inherited-creator", default="")
+    sub.choices["report"].add_argument("--project-dir", default=".")
     sub.choices["report"].add_argument("--ledger", required=True)
     sub.choices["report"].add_argument("--bundle-dir", required=True)
     for flag in (

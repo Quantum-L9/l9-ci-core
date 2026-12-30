@@ -156,55 +156,45 @@ class AdmissionTests(Case):
             core_ref.narrowing(consumer, binding)
 
 
-class NightlyHostTests(Case):
-    """The files through which another repository runs Core's nightlies (§113)."""
+class SelfNightlyTests(Case):
+    """The one file through which a repository runs Core's nightlies on itself (§113)."""
 
-    HOSTED = tuple(rule.workflow for rule in standard_release.load_all()[1:])
+    FILE = ".github/workflows/l9-nightly.yml"
+    CALLED = ".github/workflows/self-nightly.yml"
 
-    def test_the_release_plane_admits_each_file_for_the_workflow_of_its_name(
+    def test_the_rule_names_one_file_and_cores_one_entry_point(self) -> None:
+        self.assertEqual(
+            (
+                standard_release.load(),
+                standard_release.StandardRelease(self.FILE, (self.CALLED,)),
+            ),
+            standard_release.load_all(),
+        )
+        called = yaml.safe_load((ROOT / self.CALLED).read_text(encoding="utf-8"))
+        self.assertEqual(["workflow_call"], list(called[True]))
+
+    def test_any_repositorys_file_is_derived_permitted_managed_and_moved(self) -> None:
+        text = workflow((self.CALLED, PIN))
+        self.write(text, self.FILE)
+        [binding] = defaults.derive(NEW, self.work)
+        self.assertEqual(self.FILE, binding.file)
+        self.assertEqual((self.CALLED,), core_ref.narrowing(NEW, binding))
+        self.assertEqual(1, core_ref.rewrite(self.work, binding, TARGET))
+        self.assertEqual({census.MANAGED}, self.classes(NEW, text, self.FILE))
+
+    def test_another_core_surface_or_an_excepted_repository_is_not_admitted(
         self,
     ) -> None:
-        callable_ = []
-        for name in (
-            "nightly-full-suite",
-            "nightly-sink",
-            "pr-failure-harvest",
-            "core-nightly-feedback",
-            "nightly-remediation-items",
-        ):
-            callable_.append(f".github/workflows/{name}.yml")
-        self.assertEqual(tuple(callable_), self.HOSTED)
-        for rule in standard_release.load_all()[1:]:
-            with self.subTest(rule.workflow):
-                self.assertEqual((rule.workflow,), rule.surfaces)
-                text = (ROOT / rule.workflow).read_text(encoding="utf-8")
-                self.assertIn("workflow_call", yaml.safe_load(text)[True])
-
-    def test_each_file_is_derived_permitted_managed_and_moved(self) -> None:
-        for file in self.HOSTED:
-            with self.subTest(file):
-                text = workflow((file, PIN))
-                self.write(text, file)
-                [binding] = [
-                    b for b in defaults.derive(NEW, self.work) if b.file == file
-                ]
-                surfaces = core_ref.narrowing(NEW, binding)
-                self.assertEqual((file,), surfaces)
-                self.assertEqual(1, core_ref.rewrite(self.work, binding, TARGET))
-                self.assertEqual({census.MANAGED}, self.classes(NEW, text, file))
-        self.assertEqual(len(self.HOSTED), len(self.derived(NEW)))
-
-    def test_another_surface_or_an_excepted_repository_is_not_admitted(self) -> None:
-        file = self.HOSTED[0]
-        self.write(workflow((self.HOSTED[1], PIN)), file)
+        text = workflow((self.CALLED, PIN), (ANALYZE, PIN))
+        self.write(text, self.FILE)
         self.assertEqual([], self.derived(NEW))
-        self.write(workflow((file, PIN)), file)
+        self.assertEqual({census.UNEXPLAINED}, self.classes(NEW, text, self.FILE))
+        self.write(workflow((self.CALLED, PIN)), self.FILE)
         self.assertEqual([], self.derived(EXCEPTED))
 
-    def test_a_malformed_or_doubled_rule_fails(self) -> None:
-        rule = {"workflow": self.HOSTED[0], "permitted_surfaces": [self.HOSTED[0]]}
-        for raw in ({}, [], [{"workflow": self.HOSTED[0]}], [rule, rule]):
-            channel = {"enabled": True, standard_release.HOST_KEY: raw}
+    def test_a_malformed_rule_fails(self) -> None:
+        for raw in ({}, [], {"workflow": self.FILE}):
+            channel = {"enabled": True, "self_nightly_workflow": raw}
             plane = {"core_release": {"optional_integration_channel": channel}}
             with self.subTest(raw=raw), self.assertRaises(core_ref.CoreRefError):
                 standard_release.parse_all(plane, "p")
@@ -232,9 +222,11 @@ class DiscoveryTests(Case):
     def test_a_new_service_enters_the_run_without_an_entry(self) -> None:
         self.assertEqual([NEW], self.discover(STANDARD))
 
-    def test_a_nightly_host_enters_the_run_without_an_entry(self) -> None:
-        file = NightlyHostTests.HOSTED[1]
-        self.assertEqual([NEW], self.discover(workflow((file, PIN)), file=file))
+    def test_a_repository_with_its_own_night_enters_the_run_without_an_entry(
+        self,
+    ) -> None:
+        file, called = SelfNightlyTests.FILE, SelfNightlyTests.CALLED
+        self.assertEqual([NEW], self.discover(workflow((called, PIN)), file=file))
         self.assertEqual([], self.discover(STANDARD, file=file))
 
     def test_what_the_rule_refuses_does_not_enter(self) -> None:

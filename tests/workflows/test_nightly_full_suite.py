@@ -52,10 +52,9 @@ def suite_step(name: str) -> dict[str, Any]:
 
 
 class WiringTests(unittest.TestCase):
-    def test_it_runs_nightly_on_dispatch_and_on_a_hosts_call_only(self) -> None:
+    def test_it_runs_nightly_on_dispatch_and_on_a_self_nights_call_only(self) -> None:
         # PyYAML parses the bare key `on` as True.
         triggers = workflow()[True]
-        # workflow_call: AGENTS.md §113, tests/workflows/test_private_nightly_host.py.
         self.assertEqual(
             {"schedule", "workflow_dispatch", "workflow_call"}, set(triggers)
         )
@@ -498,8 +497,9 @@ class ReceiptTests(unittest.TestCase):
 
     def test_the_subject_is_the_planned_consumer_revision(self) -> None:
         env = self.steps[_suite_index("receipt")]["env"]
-        # The commit of this workflow file, whichever repository runs it.
+        # The commit and ref of this workflow file, whichever repository runs it.
         self.assertEqual("${{ job.workflow_sha }}", env["CORE_SHA"])
+        self.assertEqual("${{ job.workflow_ref }}", env["RECEIPT_WORKFLOW_REF"])
         self.assertEqual("${{ matrix.repository }}", env["RECEIPT_REPOSITORY"])
         self.assertEqual("${{ matrix.revision }}", env["RECEIPT_REVISION"])
         self.assertEqual("${{ github.workspace }}/consumer", env["RECEIPT_WORKSPACE"])
