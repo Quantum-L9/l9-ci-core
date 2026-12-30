@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,8 +20,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import nightly_apply as apply  # noqa: E402
 import nightly_dispatch as nightly  # noqa: E402
+import target_visibility as visibility  # noqa: E402
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 ORG_CI = WORKFLOWS / "org-ci.yml"
@@ -228,7 +227,7 @@ class PlanTests(unittest.TestCase):
     def test_admission_skips_and_already_tested(self) -> None:
         cases = {
             "outside": (
-                repo(owner="cryptoxdog", name="IB-Odoo_19"),
+                repo(owner="example", name="outside"),
                 "SKIPPED_NO_ADMISSION",
             ),
             "archived": (repo(archived=True), "SKIPPED_NO_ADMISSION"),
@@ -415,15 +414,27 @@ class PlanTests(unittest.TestCase):
         self.assertEqual("projection", plan["registry_status"])
         self.assertEqual("not_read", plan["metadata_status"])
         self.assertIs(False, plan["alert"])
-        self.assertFalse(
-            [row for row in plan["rows"] if row["verdict"].startswith("UNKNOWN")]
-        )
-        verdicts = {row["repository"]: row["verdict"] for row in plan["rows"]}
-        self.assertEqual("SKIPPED_SELF_SCHEDULED", verdicts["Quantum-L9/l9-ci-core"])
+        # No token to read visibility with: every member is counted, none named.
         projection = nightly.load_registry_projection()
+        self.assertEqual([], plan["rows"])
+        self.assertEqual(len(projection.members), plan["withheld_count"])
+        for member in projection.members:
+            self.assertNotIn(member, json.dumps(plan) + completed.stdout)
+        assert_closed(self, plan)
+        # The plan behind it still judges every member.
+        judged = nightly.live_plan(
+            evaluated_at=datetime(2026, 11, 20, 16, 7, 59, tzinfo=timezone.utc),
+            event="schedule",
+            mode="plan",
+        )
+        self.assertFalse(
+            [row for row in judged["rows"] if row["verdict"].startswith("UNKNOWN")]
+        )
+        verdicts = {row["repository"]: row["verdict"] for row in judged["rows"]}
+        self.assertEqual("SKIPPED_SELF_SCHEDULED", verdicts["Quantum-L9/l9-ci-core"])
         for member in projection.members:
             self.assertIn(member, verdicts)
-        assert_closed(self, plan)
+        assert_closed(self, judged)
 
     def test_dispatch_entrypoint_is_closed_not_unknown(self) -> None:
         projection = nightly.RegistryProjection(
@@ -720,6 +731,14 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("nightly-plan.json", str(publish["env"]["PLAN"]))
         self.assertIn("GITHUB_STEP_SUMMARY", str(publish["run"]))
         self.assertNotIn("upload-artifact", text)
+        self.assertEqual(
+            "${{ github.token }}",
+            next(
+                step["env"]["L9_VISIBILITY_TOKEN"]
+                for step in scheduler["jobs"]["plan"]["steps"]
+                if step.get("name") == "Write the plan"
+            ),
+        )
         guard = next(
             step
             for job in load(ORG_CI)["jobs"].values()
@@ -734,6 +753,31 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("make test-deep", deep)
         self.assertNotIn("pull_request:", deep)
         self.assertNotIn("pull_request:", text)
+
+    def test_no_step_publishes_a_name_and_both_runs_are_read_back(self) -> None:
+        """AGENTS.md section 114: the summary is judged first, then the run."""
+        for job, result in (("plan", "PLAN"), ("apply", "RESULT")):
+            [publish] = [
+                step
+                for step in load(SCHEDULER)["jobs"][job]["steps"]
+                if str(step.get("name", "")).startswith("Publish the ")
+            ]
+            script = str(publish["run"])
+            check = f'python3 -I tools/target_visibility.py text "${{{result}}}"\n'
+            with self.subTest(job=job):
+                self.assertTrue(script.startswith("set -euo pipefail\n"))
+                self.assertIn(check, script)
+                self.assertLess(script.index(check), script.index("cat "))
+                self.assertEqual(1, script.count("cat "))
+        for path in (SCHEDULER, NIGHTLY):
+            jobs = load(path)["jobs"]
+            others = [name for name in jobs if name != "public_targets"]
+            with self.subTest(workflow=path.name):
+                self.assertTrue(
+                    path.read_text(encoding="utf-8").endswith(
+                        visibility.run_audit_job(others)
+                    )
+                )
 
     def test_deep_dispatch_contract_gates_heavy_steps(self) -> None:
         workflow = load(NIGHTLY)
@@ -824,86 +868,6 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("secrets.", source)
 
 
-# --- ci-core-analyze-01 lane L7 (F6, D8, M2): Constellation.Gate as a deep
-# entry point. Spec: docs/campaigns/ci-core-analyze-01/lanes/
-# L7-gate-deep-entrypoint.md, acceptance criteria 1-5. Written failing first by
-# the auditor; they read Core's committed admission file and registry
-# projection, so they go green only when Gate is really admitted. Criterion 4
-# pins the merge-order reason (Gate PR first).
-
-GATE = "Quantum-L9/Constellation.Gate"
-GATE_ENTRY = {
-    "repository": GATE,
-    "workflow": ".github/workflows/deep-plan.yml",
-    "contract": "gate-deep/v1",
-    "scheduling": "dispatch",
-}
-L7_BASE = f"/repos/{GATE}"
-L7_WORKFLOW_PATH = f"{L7_BASE}/actions/workflows/deep-plan.yml"
-L7_EVALUATED = datetime(2026, 12, 2, 7, 17, tzinfo=timezone.utc)
-L7_HEAD = "c" * 40
-L7_OLD = "d" * 40
-L7_OPEN = {apply.SWITCH_ENV: "open"}
-
-
-class GateGitHub:
-    """In-memory REST surface for Constellation.Gate only. Records every call."""
-
-    def __init__(
-        self,
-        *,
-        head: str = L7_HEAD,
-        runs: list[dict[str, object]] | None = None,
-        workflow_status: int = 200,
-    ) -> None:
-        self.head = head
-        self.runs = runs if runs is not None else []
-        self.workflow_status = workflow_status
-        self.calls: list[tuple[str, str]] = []
-        self.dispatched: list[Mapping[str, object]] = []
-
-    def __call__(
-        self, method: str, path: str, body: Mapping[str, object] | None
-    ) -> tuple[int, object]:
-        self.calls.append((method, path))
-        if method == "POST":
-            if path != f"{L7_WORKFLOW_PATH}/dispatches":
-                raise AssertionError(path)
-            assert body is not None
-            self.dispatched.append(body)
-            return 204, None
-        if path == L7_BASE:
-            return 200, {
-                "id": 77,
-                "default_branch": "main",
-                "archived": False,
-                "disabled": False,
-                "fork": False,
-            }
-        if path == f"{L7_BASE}/commits/main":
-            return 200, {
-                "sha": self.head,
-                "commit": {"committer": {"date": "2026-12-02T03:00:00Z"}},
-            }
-        if path == L7_WORKFLOW_PATH:
-            if self.workflow_status == 404:
-                return 404, {"message": "Not Found"}
-            return self.workflow_status, {"state": "active"}
-        if path.startswith(f"{L7_WORKFLOW_PATH}/runs?"):
-            return 200, {"workflow_runs": list(self.runs)}
-        raise AssertionError(path)
-
-
-def successful_apply(sha: str) -> dict[str, object]:
-    return {
-        "id": 7,
-        "display_title": f"deep apply 2026-12-01 gate-deep/v1 nd1-{'0' * 40}",
-        "head_sha": sha,
-        "conclusion": "success",
-        "status": "completed",
-    }
-
-
 def committed_raw_entries() -> list[dict[str, object]]:
     data = json.loads(nightly.ENTRYPOINTS.read_text(encoding="utf-8"))
     entries = data["entrypoints"]
@@ -911,112 +875,33 @@ def committed_raw_entries() -> list[dict[str, object]]:
     return entries
 
 
-def committed_gate_entry(test: unittest.TestCase) -> nightly.DeepEntrypoint:
-    gate = [entry for entry in nightly.load_entrypoints() if entry.repository == GATE]
-    test.assertEqual(
-        1, len(gate), f"{GATE} is not admitted in .github/nightly/deep-entrypoints.json"
-    )
-    return gate[0]
+class CommittedAdmissionTests(unittest.TestCase):
+    """The committed admission file. How a private entry is dispatched, and its
+    refusal when the entry point is missing (the consumer merges first), is in
+    tests/workflows/test_nightly_apply.py PrivateDispatchTests.
+    """
 
-
-def gate_row(result: Mapping[str, object]) -> Mapping[str, object]:
-    rows = result["rows"]
-    assert isinstance(rows, list)
-    [row] = [row for row in rows if row["repository"] == GATE]
-    return row
-
-
-class L7GateAdmissionTests(unittest.TestCase):
-    # 1. The admission file validates and names Gate exactly.
-
-    def test_l7_c1_admission_file_names_gate_exactly(self) -> None:
-        nightly.load_entrypoints()  # validates l9.nightly-deep-entrypoints/v1
-        gate = [
-            entry
-            for entry in committed_raw_entries()
-            if entry.get("repository") == GATE
-        ]
-        self.assertEqual([GATE_ENTRY], gate)
-
-    def test_l7_c1_no_duplicate_repository_or_contract(self) -> None:
+    def test_no_duplicate_repository_or_contract(self) -> None:
         entries = committed_raw_entries()
         repositories = [entry["repository"] for entry in entries]
         contracts = [entry["contract"] for entry in entries]
         self.assertEqual(len(set(repositories)), len(repositories))
         self.assertEqual(len(set(contracts)), len(contracts))
 
-    # 2. Gate is a member of the registry projection; not skipped if absent.
-
-    def test_l7_c2_gate_is_in_the_registry_projection(self) -> None:
-        self.assertIn(GATE, nightly.load_registry_projection().members)
-
-    # 3. Plan: a changed head is ELIGIBLE, the tested head is skipped.
-
-    def run_gate(self, github: GateGitHub) -> dict[str, object]:
-        entry = committed_gate_entry(self)
-        return apply.apply_plan(
-            nightly.load_registry_projection(),
-            (entry,),
-            env=L7_OPEN,
-            transport=github,
-            evaluated_at=L7_EVALUATED,
-        )
-
-    def test_l7_c3_changed_gate_head_is_eligible_and_dispatched(self) -> None:
-        github = GateGitHub(head=L7_HEAD, runs=[successful_apply(L7_OLD)])
-        result = self.run_gate(github)
-        row = gate_row(result)
-        self.assertEqual("DISPATCHED", row["verdict"])
-        self.assertEqual(L7_HEAD, row["expected_sha"])
-        [dispatch] = github.dispatched
-        inputs = dispatch["inputs"]
-        assert isinstance(inputs, dict)
+    def test_the_private_repository_stays_admitted_by_id_alone(self) -> None:
+        # Admitted 2026-12-01; dropping it would silently end its nightly.
+        data = json.loads(nightly.ENTRYPOINTS.read_text(encoding="utf-8"))
         self.assertEqual(
-            (L7_HEAD, "gate-deep/v1", "apply"),
-            (inputs["expected_sha"], inputs["deep_contract"], inputs["mode"]),
+            [
+                {
+                    "repository_id": 1207542165,
+                    "workflow": ".github/workflows/deep-plan.yml",
+                }
+            ],
+            data["private_entrypoints"],
         )
-        self.assertEqual(0, apply.apply_exit_code(result))
-
-    def test_l7_c3_changed_gate_head_plans_eligible(self) -> None:
-        entry = committed_gate_entry(self)
-        github = GateGitHub(head=L7_HEAD, runs=[successful_apply(L7_OLD)])
-        window_start = L7_EVALUATED.replace(day=1)
-        raw = apply.read_evidence(entry, github, window_start=window_start)
-        row = nightly._classify(
-            raw,
-            window_start=window_start,
-            window_end=L7_EVALUATED,
-            slot="2026-12-02",
-            seen=set(),
-        )
-        self.assertEqual("ELIGIBLE", row["verdict"])
-
-    def test_l7_c3_tested_gate_head_is_skipped_already_tested(self) -> None:
-        github = GateGitHub(head=L7_HEAD, runs=[successful_apply(L7_HEAD)])
-        result = self.run_gate(github)
-        self.assertEqual("SKIPPED_ALREADY_TESTED", gate_row(result)["verdict"])
-        self.assertEqual([], github.dispatched)
-
-    # 4. Merge order: a 404 entry point is UNKNOWN_PERMISSION and fails apply.
-
-    def test_l7_c4_missing_gate_entrypoint_is_unknown_permission_and_fails(
-        self,
-    ) -> None:
-        entry = nightly.DeepEntrypoint(**GATE_ENTRY)
-        github = GateGitHub(workflow_status=404)
-        result = apply.apply_plan(
-            nightly.load_registry_projection(),
-            (entry,),
-            env=L7_OPEN,
-            transport=github,
-            evaluated_at=L7_EVALUATED,
-        )
-        row = gate_row(result)
-        self.assertEqual("UNKNOWN_PERMISSION", row["verdict"])
-        self.assertIs(False, row["dispatched"])
-        self.assertEqual([], github.dispatched)
-        self.assertIs(True, result["alert"])
-        self.assertEqual(1, apply.apply_exit_code(result))
+        [entry] = nightly.load_private_entrypoints()
+        self.assertEqual(1207542165, entry.repository_id)
 
 
 CURSOR_GOVERNANCE = "Quantum-L9/Cursor-Governance"

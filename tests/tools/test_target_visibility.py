@@ -707,6 +707,54 @@ class MatrixTests(unittest.TestCase):
                 self.assertNotIn("private-repo", output)
 
 
+class TextTests(unittest.TestCase):
+    """The last look at a step summary before it is published."""
+
+    KNOWN = (OPEN, CLOSED, "example/.dotted")
+
+    def judge(self, text: str, **options: Any) -> tuple[int, int]:
+        return tv.judge_text(text, self.KNOWN, tv.Visibility(HOST, reader(**options)))
+
+    def test_a_private_name_is_found_in_either_form(self) -> None:
+        closed = {CLOSED: (404, None), "example/unknown-repo": (404, None)}
+        for text in (
+            f'"repository": "{CLOSED}",',
+            f"see {CLOSED.upper()}.",
+            "tested private-repo today",
+            "example/unknown-repo",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual((1, 1), self.judge(text, answers=closed))
+
+    def test_what_names_nothing_private_passes(self) -> None:
+        closed = {CLOSED: (404, None)}
+        for text, named in (
+            (f"{OPEN} open-repo", 1),
+            ("my-private-repo private-repo-tools private-repo.x", 0),
+            (".github/workflows/deep-plan.yml example/*", 0),
+            ('"repository_id": 4242', 0),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual((named, 0), self.judge(text, answers=closed))
+
+    def test_the_command_refuses_a_file_and_prints_counts(self) -> None:
+        member = "Quantum-L9/l9-ci-sdk"
+        for answers, code in (({}, 0), ({member: (404, None)}, 1)):
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "summary"
+                path.write_text("| l9-ci-sdk | DISPATCHED |", encoding="utf-8")
+                with (
+                    self.subTest(code=code),
+                    github("Quantum-L9/l9-ci-core", answers=answers),
+                    contextlib.redirect_stdout(out),
+                ):
+                    self.assertEqual(code, tv.main(["text", str(path)]))
+                    self.assertEqual(2, tv.main(["text", str(Path(tmp) / "none")]))
+            self.assertNotIn("l9-ci-sdk", out.getvalue())
+            self.assertEqual(1 + code, out.getvalue().count("::error"))
+
+
 # --- every workflow -----------------------------------------------------------------
 
 
