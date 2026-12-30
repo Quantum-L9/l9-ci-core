@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: 7cf46d0fac0305d8810bf435e8451a5739f45a6ec45736785c3c3889796bfb9f
+# worse. Head steps digest: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -2885,8 +2885,7 @@ jobs:
             echo "- Semgrep: not run on pull requests; central-semgrep.yml runs it nightly (docs/semgrep-runs-nightly.md)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - &c70f740f22281
-        name: Enforce repository verification
+      - name: Enforce repository verification
         # Contract and infrastructure failures are fatal on every profile,
         # including advisory nightly, release, and supply_chain (AGENTS.md §9).
         # Finding mode stays on the technical-gate step below.
@@ -2926,6 +2925,13 @@ jobs:
           # resolved migration mode; required mode accepts pass only.
           case "${REPOSITORY_VERIFY_MODE}:${REPOSITORY_VERIFY_STATUS}" in
             migration:pass|migration:not_applicable|required:pass) ;;
+            migration:generated_site|required:generated_site)
+              # Not a pass: the repository holds only a site its generator
+              # published, proven on the committed tree, and it installed,
+              # checked and built. It has no test, and nothing says one ran
+              # (docs/generated-site.md).
+              echo "Repository verification: generated_site (no test suite exists; integrity, setup, check and build ran)"
+              ;;
             *)
               # Signal law (L9-SIGNAL-001): name the phase, the command, its
               # exit code and the tail of its output, not only a status.
@@ -3148,7 +3154,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: head
-          DIGEST: 7cf46d0fac0305d8810bf435e8451a5739f45a6ec45736785c3c3889796bfb9f
+          DIGEST: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4152,7 +4158,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: scan
-          DIGEST: 7cf46d0fac0305d8810bf435e8451a5739f45a6ec45736785c3c3889796bfb9f
+          DIGEST: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4466,7 +4472,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: admitted
-          DIGEST: 7cf46d0fac0305d8810bf435e8451a5739f45a6ec45736785c3c3889796bfb9f
+          DIGEST: 03687486278b989cce43dcef2c5cd6d466e2b9a9048286d4a249fde51dada8ac
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4950,7 +4956,82 @@ jobs:
 
       - *cc350a8190f79
 
-      - *c70f740f22281
+      - name: Enforce repository verification
+        # Contract and infrastructure failures are fatal on every profile,
+        # including advisory nightly, release, and supply_chain (AGENTS.md §9).
+        # Finding mode stays on the technical-gate step below.
+        if: always() && steps.target_visibility.outcome == 'success'
+        env:
+          REPOSITORY_VERIFY_STATUS: ${{ steps.repository_verify.outputs.status }}
+          REPOSITORY_VERIFY_MODE: ${{ steps.repository_verify.outputs.contract-mode }}
+          REPOSITORY_VERIFY_FAILURE: ${{ steps.repository_verify.outputs.failure-kind }}
+          REPOSITORY_VERIFY_OUTCOME: ${{ steps.repository_verify.outcome }}
+          PR_CLASS: ${{ steps.pr_class.outputs.class }}
+          PR_CLASS_LEAN: ${{ steps.pr_class.outputs.lean }}
+          RECEIPT_REUSED: ${{ steps.receipt_reuse.outputs.reused }}
+          RECEIPT_REUSE_SOURCE: ${{ steps.receipt_reuse.outputs.source-run-id }}
+          RECEIPT_REUSE_DIGEST: ${{ steps.receipt_reuse.outputs.source-receipt-sha256 }}
+        run: |
+          set -euo pipefail
+          # RECEIPT-REUSE (AGENTS.md §76): accepted only when the reuse step
+          # proved a source run and verification was therefore skipped, never
+          # ran; a run that verified is judged below as before.
+          if [ "${RECEIPT_REUSED:-}" = "true" ] && [ -n "${RECEIPT_REUSE_SOURCE:-}" ] \
+            && [ "${REPOSITORY_VERIFY_OUTCOME:-}" = "skipped" ] && [ -z "${REPOSITORY_VERIFY_STATUS:-}" ]; then
+            echo "Repository verification: reused (run ${RECEIPT_REUSE_SOURCE} passed this exact tree; receipt sha256:${RECEIPT_REUSE_DIGEST})"
+            echo "- Repository verification: \`reused\` from run ${RECEIPT_REUSE_SOURCE} (receipt sha256:${RECEIPT_REUSE_DIGEST}; RECEIPT-REUSE)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          fi
+          # CI-CLASS (AGENTS.md §59): the one status a lean docs run carries.
+          # Accepted only when the classifier said lean for a `docs` change and
+          # verification was skipped for it, never ran: a run that verified is
+          # judged below as before, and no other class can reach this branch.
+          if [ "${PR_CLASS_LEAN:-}" = "true" ] && [ "${PR_CLASS:-}" = "docs" ] \
+            && [ "${REPOSITORY_VERIFY_OUTCOME:-}" = "skipped" ] && [ -z "${REPOSITORY_VERIFY_STATUS:-}" ]; then
+            echo "Repository verification: class:not_applicable (CI-CLASS docs change)"
+            echo "- Repository verification: \`class:not_applicable\` (a \`docs\` change; CI-CLASS)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          fi
+          # An absent contract is tolerated only where Core's bundled policy
+          # resolved migration mode; required mode accepts pass only.
+          case "${REPOSITORY_VERIFY_MODE}:${REPOSITORY_VERIFY_STATUS}" in
+            migration:pass|migration:not_applicable|required:pass) ;;
+            *)
+              # Signal law (L9-SIGNAL-001): name the phase, the command, its
+              # exit code and the tail of its output, not only a status.
+              # The verification step writes the failed command to a sidecar
+              # in RUNNER_TEMP (its typed outputs are frozen).
+              sidecar="${RUNNER_TEMP}/l9-repository-verification-failure.json"
+              tail_file="${RUNNER_TEMP}/l9-repository-verification-tail.txt"
+              subject="mode ${REPOSITORY_VERIFY_MODE:-unavailable}; status ${REPOSITORY_VERIFY_STATUS:-unavailable}; failure ${REPOSITORY_VERIFY_FAILURE:-unavailable}"
+              # The sidecar names this workspace's own failure, never one a
+              # test wrote while running the verifier on a temporary tree.
+              named=""
+              if [ -s "${sidecar}" ]; then
+                named="$(python3 -I -c 'import json,os,sys; d=json.load(open(sys.argv[1])); ok=os.path.realpath(d.get("workspace","")) == os.path.realpath(sys.argv[2]); print("phase %s: `%s` exited %s" % (d["phase"] or "unknown", d["command"], d["exit"]) if ok else "")' "${sidecar}" "${GITHUB_WORKSPACE:-${PWD}}")"
+              fi
+              if [ -n "${named}" ]; then
+                subject="${named} (${subject})"
+              else
+                subject="${subject}; the cause is named in the 'Run repository verification contract' step log"
+              fi
+              if [ -n "${named}" ] && [ -s "${tail_file}" ]; then
+                echo "Last lines of the failed command:"
+                cat -- "${tail_file}"
+                {
+                  echo "### Repository verification failed"
+                  echo
+                  echo "${subject}"
+                  echo
+                  echo "~~~~"
+                  cat -- "${tail_file}"
+                  echo "~~~~"
+                } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+              fi
+              echo "::error title=Repository verification::${subject}"
+              exit 1
+              ;;
+          esac
 
       # The verdict is the aggregate over every planned instance, the primary
       # language's gate among them. A required instance that is missing,
