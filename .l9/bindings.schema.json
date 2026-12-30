@@ -64,18 +64,15 @@
           "description": "library: a lock file moves and the consumer's checks gate it. deployed: l9-deploy owns the environment; no pull request exists. contract: named fields in a document plus a proof workflow; auto-merged only when the binding declares auto_merge true, and only once its proof is green. core-ref: every Quantum-L9/l9-ci-core uses: pin in one consumer workflow moves to the revision Core main qualified (version_source core-qualified), only for consumers and surfaces Core's release plane lists; auto-merged by default (MC-A545), all of a consumer's core-ref pins together at one revision. workflow-env: every declared workflow env: key (workflow- or job-level) moves to the release commit or tag (form), all keys in one pull request; auto-merged by default (MC-A545). workflow-ref: one non-Core reusable-workflow uses: pin in one job of file, and the same-revision input it passes, if any (call), move together to the producer branch head observed at converge time (version_source producer-head) or to the commit of that branch that last changed the called file (version_source callee-last-change, always a pull request), only for edges Core's .l9/binding-defaults.yaml workflow_refs admits; auto-merges only when the binding declares auto_merge true. core-self: Quantum-L9/l9-ci-core's own self-pins in every Core workflow move to the Core main commit checked out (version_source core-candidate) when its runtime differs from the revision those pins name, with the generated workflows re-rendered; declared by Core only, always a pull request, auto-merged only after its proof, the promotion canary, passes on the proposal head (AGENTS.md section 84)."
         },
         "call": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["job", "workflow"],
-          "description": "workflow-ref class: the consumer job whose uses: calls <producer>/<workflow>@<40-hex>, and the with: input that must hold the same SHA. input absent: the call passes no revision and only uses: moves. A missing or doubled job, call or input, a floating ref, a pair that disagrees, or another job calling the same producer workflow blocks.",
-          "properties": {
-            "job": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
-            "workflow": {
-              "type": "string",
-              "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$"
-            },
-            "input": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" }
-          }
+          "$ref": "#/$defs/call",
+          "description": "workflow-ref class: the consumer job whose uses: calls <producer>/<workflow>@<40-hex>, and the with: input that must hold the same SHA. input absent: the call passes no revision and only uses: moves. A missing or doubled job, call or input, a floating ref, a pair that disagrees, or another job calling the same producer workflow blocks."
+        },
+        "also": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/call" },
+          "description": "workflow-ref class with version_source producer-head: further calls of the same producer in the same file, moved with call to one revision in one write and one pull request. Each names another job (model.py refuses a job named twice, in one binding or in two), and each is its own Core workflow_refs edge. AGENTS.md section 110."
         },
         "env": {
           "type": "array",
@@ -242,7 +239,8 @@
               { "not": { "required": ["artifact"] } },
               { "not": { "required": ["env"] } },
               { "not": { "required": ["form"] } },
-              { "not": { "required": ["call"] } }
+              { "not": { "required": ["call"] } },
+              { "not": { "required": ["also"] } }
             ]
           },
           "else": {
@@ -373,7 +371,7 @@
             ]
           },
           "else": {
-            "not": { "required": ["call"] },
+            "not": { "anyOf": [{ "required": ["call"] }, { "required": ["also"] }] },
             "properties": {
               "version_source": {
                 "properties": { "kind": { "not": { "enum": ["producer-head", "callee-last-change"] } } }
@@ -403,6 +401,19 @@
           "then": { "required": ["artifact"] }
         }
       ]
+    },
+    "call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job", "workflow"],
+      "properties": {
+        "job": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+        "workflow": {
+          "type": "string",
+          "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$"
+        },
+        "input": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" }
+      }
     },
     "dotted": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$" },
     "dotted_paths": {

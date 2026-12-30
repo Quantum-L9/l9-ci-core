@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import yaml
@@ -109,6 +109,7 @@ _BINDING_KEYS = {
     "env",
     "form",
     "call",
+    "also",
     "evidence",
 }
 _POLICY_KEYS = {"auto_pr", "auto_merge", "requires_proof"}
@@ -327,6 +328,8 @@ class Binding:
     form: str | None = None
     #: workflow-ref only: the reusable-workflow call and its paired input, if any.
     call: Call | None = None
+    #: workflow-ref only: further calls of ``file`` that move with ``call``.
+    also: tuple[Call, ...] = ()
     #: contract only: release evidence derived beside the pin (``evidence.py``).
     evidence: tuple[Evidence, ...] = ()
     #: vendored only: the paths the consumer copies from the producer, together.
@@ -335,6 +338,11 @@ class Binding:
     @property
     def producer_url(self) -> str:
         return f"https://github.com/{self.producer}.git"
+
+    @property
+    def calls(self) -> tuple[Call, ...]:
+        """workflow-ref: every call the binding moves, ``call`` first."""
+        return () if self.call is None else (self.call, *self.also)
 
 
 @dataclass(frozen=True)
@@ -604,6 +612,7 @@ def _binding(raw: object, position: int) -> Binding:
         env=_env_targets(raw["env"], f"{where}.env") if "env" in raw else (),
         form=_form(raw["form"], f"{where}.form") if "form" in raw else None,
         call=_call(raw["call"], f"{where}.call") if "call" in raw else None,
+        also=_also(raw["also"], f"{where}.also") if "also" in raw else (),
         evidence=_evidence(raw["evidence"], f"{where}.evidence")
         if "evidence" in raw
         else (),
@@ -728,10 +737,17 @@ def _call(raw: object, where: str) -> Call:
     )
 
 
-def _check_workflow_ref(binding: Binding, where: str) -> None:
-    """A workflow-ref binding: one non-Core reusable-workflow call and its pair.
+def _also(raw: object, where: str) -> tuple[Call, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise _fail(where, "must be a non-empty list of {job, workflow, input?}")
+    return tuple(_call(entry, f"{where}[{index}]") for index, entry in enumerate(raw))
 
-    It names the consumer workflow (``file``), the call (``call``) and an
+
+def _check_workflow_ref(binding: Binding, where: str) -> None:
+    """A workflow-ref binding: non-Core reusable-workflow calls and their pairs.
+
+    It names the consumer workflow (``file``), the call (``call``), any further
+    calls of that file that move with it (``also``, each its own job) and an
     observed source (``producer-head`` or ``callee-last-change``); nothing else
     moves. Core's own pins belong to core-ref. Which edges may move is Core's policy, checked when the
     binding is evaluated (workflow_ref.admitted), not here.
@@ -744,6 +760,10 @@ def _check_workflow_ref(binding: Binding, where: str) -> None:
         raise _fail(where, "a workflow-ref binding requires file, a workflow file")
     if binding.call is None:
         raise _fail(where, "a workflow-ref binding requires call")
+    jobs = [call.job for call in binding.calls]
+    twice = sorted({job for job in jobs if jobs.count(job) > 1})
+    if twice:
+        raise _fail(f"{where}.also", f"names job(s) {twice} twice; a job has one call")
     for name in ("lock", "package", "refresh", "environment", "artifact"):
         if getattr(binding, name) is not None:
             raise _fail(where, f"a workflow-ref binding names a call, not {name}")
@@ -863,6 +883,8 @@ def _check_class(binding: Binding, where: str) -> None:
         return
     if binding.call is not None:
         raise _fail(where, "call is a key of a workflow-ref binding only")
+    if binding.also:
+        raise _fail(where, "also is a key of a workflow-ref binding only")
     if source is not None and source.kind in WORKFLOW_REF_SOURCES:
         raise _fail(
             f"{where}.version_source",
@@ -1028,6 +1050,43 @@ def parse(
     )
 
 
+def _one_owner_per_job(declared: Bindings, source: str) -> Bindings:
+    """Reject every workflow-ref binding whose job another one also names.
+
+    Nothing says which of them owns the pin, so none is acted on.
+    """
+    owners: dict[tuple[str | None, str], list[str]] = {}
+    for binding in declared.bindings:
+        for call in binding.calls:
+            owners.setdefault((binding.file, call.job), []).append(binding.id)
+    refused: dict[str, str] = {}
+    for (file, job), identifiers in owners.items():
+        if len(identifiers) > 1:
+            for identifier in identifiers:
+                refused.setdefault(
+                    identifier,
+                    f"{file} jobs.{job} is named by bindings {identifiers}; one "
+                    "binding owns a job's pin, so none of them moves",
+                )
+    if not refused:
+        return declared
+    return replace(
+        declared,
+        bindings=tuple(b for b in declared.bindings if b.id not in refused),
+        rejected=declared.rejected
+        + tuple(
+            Rejected(
+                label=f"bindings[{b.id}]",
+                reason=f"{source}: bindings[{b.id}]: {refused[b.id]}",
+                id=b.id,
+                producer=b.producer,
+            )
+            for b in declared.bindings
+            if b.id in refused
+        ),
+    )
+
+
 def _declared(raw: object, key: str) -> str | None:
     """A string value an entry declares under ``key``, stripped; else ``None``."""
     if not isinstance(raw, dict):
@@ -1062,7 +1121,8 @@ def load(workspace: pathlib.Path) -> Bindings | None:
     """Read ``.l9/bindings.yaml``; ``None`` when the consumer declares none.
 
     One invalid binding rejects that binding only (``parse(isolate=True)``);
-    a file-level error still raises.
+    a file-level error still raises. Two workflow-ref bindings that name one job
+    of one file are both rejected (``_one_owner_per_job``).
     """
     path = workspace / PATH
     if not path.is_file():
@@ -1071,4 +1131,4 @@ def load(workspace: pathlib.Path) -> Bindings | None:
         document: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
         raise BindingsInvalid(f"{path} is not readable YAML: {error}") from error
-    return parse(document, str(path), isolate=True)
+    return _one_owner_per_job(parse(document, str(path), isolate=True), str(path))

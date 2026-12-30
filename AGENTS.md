@@ -3972,3 +3972,50 @@ Record: `docs/test-phase-nightly.md`, last amendment. Tests:
 
 Record: `docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md`, amendment 2026-12-29. Tests:
 `tests/actions/test_run_sonar.py` (`CoverageHandoffTests`).
+
+## 110. One workflow-ref binding may move several jobs of one file (2026-12-29) — amends §107 and the one-call rule of `workflow-ref`
+
+- **Defect.** Meta's `release.yml` pins two jobs to the same Topology commit. They were two
+  bindings, so the engine moved them in two pull requests, and between the two merges the pins
+  differed and Meta could not publish.
+- **`also`.** An optional list of further calls, each `{job, workflow, input?}` with the rules of
+  `call`. All calls are of the binding's one `file` and one `producer`, and move to one revision
+  in one write, one commit and one pull request. The verdict and the pull request name every job.
+- **The calls may differ when it runs.** That is the half-moved state, and the binding repairs it.
+  It is `converged` only when every call is at the observed head. A pin that is behind and is not
+  an ancestor of that head blocks the whole binding; no pin moves backward. Within one call,
+  `uses:` and its input must still agree.
+- **Admission.** Every call needs its own `workflow_refs` entry in `.l9/binding-defaults.yaml`; one
+  that is missing blocks the binding before the producer is read. Only `producer-head` is
+  accepted: `callee-last-change` names one revision per called file.
+- **One owner per job.** The same job twice in one binding is refused. The same job in two bindings
+  makes both `invalid`, and neither moves. An undeclared job that calls one of the same producer
+  workflows still blocks.
+- **Unchanged.** A binding without `also`, its messages, and the branch name (by binding id).
+
+What a consumer writes (Meta):
+
+```yaml
+  - id: topology-acceptance
+    ...
+    class: workflow-ref
+    file: .github/workflows/release.yml
+    call:
+      job: topology-acceptance
+      workflow: .github/workflows/accept-fed-packets.yml
+      input: topology_revision
+    also:
+      - job: topology-publication
+        workflow: .github/workflows/compile.yml
+        input: topology_revision
+```
+
+Meta's second job passes its pinned SHA as `topology_revision` too, so its entry names the input;
+without it the binding blocks (§107).
+
+The consumer removes its separate binding for the second job in the same change. It may declare
+`also` only once the engine runs at a Core commit that contains this section: an older engine
+refuses the unknown key, and the binding is then `invalid` and moves nothing.
+
+Record: `docs/CONVERGENCE.md` § Several calls of one file, together. Tests:
+`tests/bindings/test_workflow_ref_grouped.py`, `tests/bindings/test_direct_delivery.py`.

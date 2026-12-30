@@ -137,6 +137,9 @@ workflow_refs:
   # Like every edge, it blocks until the producer workflow and the consumer's
   # pinned call both exist; at Core b10ed38 Meta main has no topology-publication
   # job yet, so the binding waits for it.
+  # 2026-12-29 (AGENTS.md section 110): "moves in its own pull request" above no
+  # longer has to hold. Each call still needs its own entry, but one binding may
+  # name both jobs (`call` and `also`) and then moves them in one pull request.
   - consumer: Quantum-L9/l9-meta-injector
     file: .github/workflows/release.yml
     job: topology-publication
