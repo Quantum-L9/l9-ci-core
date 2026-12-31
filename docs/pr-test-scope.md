@@ -112,6 +112,7 @@ Every approximation selects more tests, never fewer.
 does not remove a file named on the command line, and consumer Makefiles name
 files explicitly (Cursor-Governance's `REPO_TEST_FAST_PATHS`).
 `--deselect=<file path>` removes those (a prefix match on the node id).
+Since 2026-12-31 Core's report plugin also keeps pytest from importing them (amendment below).
 `PYTEST_ADDOPTS` is read after the config file's `addopts` and before the
 command line, and `@argsfile` (pytest 8.2+, one argument per line) works
 inside it, so the list never meets an environment-size limit.
@@ -766,3 +767,51 @@ still run their suites on binding pull requests (`l9/binding/resolver-feedback/*
 Undo: remove the three entries. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ShippedPolicyTests`),
 `tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
+
+## Amendment 2026-12-31: a deselected file the command names is not imported (CORE-DESELECT)
+
+pytest applies `--ignore` to what it finds in a folder, never to a file its command names.
+A `test-fast` that names its files therefore imported every one of them, and `--deselect`
+then dropped their tests. l9-semantic-compiler-engine names 159 files: a scoped run spent
+about 20 s there before its first test.
+
+**What changes.** The report plugin (`pytest_report/l9_analyze_report.py`), which already runs
+in every phase, takes those files out of pytest's arguments before collection. An argument
+goes only when all of this holds:
+
+- `PYTEST_ADDOPTS` names Core's argsfile, and pytest took its `--deselect`;
+- the argument's file exists, and its node id is exactly a deselected path;
+- it is the phase's own pytest or one of its xdist workers, not one a test starts.
+
+`file.py::test` counts as naming `file.py`. A folder is never taken out: `--ignore` already
+works there. When no argument would be left, all of them stay.
+
+**What does not change.** The selection, the tests that run and their order. Without a scope,
+the nightly included, the plugin leaves the arguments alone.
+
+**What a pull request no longer reports.** Both now show in the nightly whole suite only, as
+they already did for a file found through a folder:
+
+- an import error in a deselected file, which failed the scoped run;
+- a named test that does not exist in a deselected file.
+
+An import error in a selected file fails the run as before.
+
+**Measured**, `main`'s plugin against this one on the same selection. The collected ids were
+identical in every row.
+
+| Selection | Before | After |
+|---|---|---|
+| l9-semantic-compiler-engine `4828e6a` (194 tests), collection | 19.8 s | 2.2 s |
+| `8805bf1` (1,124 tests), collection | 19.6 s | 6.5 s |
+| `c3bf715` (986 tests), collection | 19.5 s | 4.3 s |
+| `4828e6a`, whole call | 97.6 s | 81.0 s |
+| Cursor-Governance run 53018118403 (666 tests), collection | 10.4 s | 8.8 s |
+| Cursor-Governance run 53015921756 (1,226 tests), collection | 12.4 s | 9.6 s |
+| Cursor-Governance run 53018118403, whole call with 4 workers | 36.6 s | 36.7 s |
+
+Method: one local machine with 4 cores; collection is the faster of two runs, a whole call is
+one run. Cursor-Governance names 27 files, and its whole call shows no gain.
+
+Undo: remove `_drop_deselected_files` from the plugin. Tests:
+`tests/actions/test_report_plugin_deselected_files.py`.
