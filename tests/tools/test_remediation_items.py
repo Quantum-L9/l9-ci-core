@@ -708,6 +708,26 @@ class HarvestLegTests(unittest.TestCase):
         self.assertEqual(before, json.dumps(self.github.issues))
         self.assertEqual([], self.github.comments)
 
+    def test_text_after_the_run_id_is_not_a_leg(self) -> None:
+        for name in (f"{self.LEG} again / Publish failure feedback", f"{self.LEG}x"):
+            with self.subTest(name):
+                (item,) = self.plan(self.night(), job(name, "failure", "x")).desired
+                self.assertIn(name, item.title)
+
+    def test_an_issue_of_the_inherited_creator_stays_open(self) -> None:
+        # Core's App opened no harvest item, so one that carries its name is not ours.
+        issue = self.held(self.CALLED, creator=BOT)
+        result = items.reconcile(
+            self.github,
+            self.HOME,
+            self.CREATOR,
+            self.plan(self.night(), job(self.CALLED, "failure", "x")),
+            inherited=BOT,
+        )
+        self.assertEqual([], result["closed"])
+        self.assertEqual("open", issue["state"])
+        self.assertEqual([], self.github.comments)
+
     def test_a_run_without_cores_harvest_closes_none(self) -> None:
         self.held(self.CALLED)
         document = self.night(harvest=False)
