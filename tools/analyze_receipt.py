@@ -373,7 +373,42 @@ def _session_counts(
     }
 
 
-def summarise(lines: Sequence[dict[str, Any]], action: str) -> dict[str, Any]:
+#: A session line's ``stopped`` (pytest_report/l9_analyze_report.py ``STOPPED``).
+STOPPED_BY = {
+    "interrupt": "an interrupt",
+    "exit": "pytest.exit",
+    "collection": "collection errors",
+    "limit": "its own stop condition (such as --maxfail)",
+}
+
+
+@dataclass(frozen=True)
+class Unended:
+    """How many of a phase's pytest sessions began and did not end, from the files the
+    plugin leaves beside the report: killed before their line, or after it."""
+
+    lost: int = 0
+    died: int = 0
+
+
+def session_stop(session: Mapping[str, Any]) -> str | None:
+    """How a session ended before its end, in words, or ``None`` when it did not."""
+
+    listed = _get(session, "outcomes", "unreported")
+    never = len(listed) if isinstance(listed, list) else 0
+    by = STOPPED_BY.get(str(session.get("stopped")))
+    parts = []
+    # A stop condition met by the last test stopped nothing.
+    if by is not None and (never or session["stopped"] != "limit"):
+        parts.append(f"stopped by {by}")
+    if never:
+        parts.append(f"{never} selected test(s) never ran")
+    return "; ".join(parts) or None
+
+
+def summarise(
+    lines: Sequence[dict[str, Any]], action: str, unended: Unended = Unended()
+) -> dict[str, Any]:
     """Counts over every recorded pytest session of the test phase."""
 
     sessions = [line for line in lines if line["role"] == "session"]
@@ -381,6 +416,12 @@ def summarise(lines: Sequence[dict[str, Any]], action: str) -> dict[str, Any]:
     for line in lines:
         if line["role"] == "worker":
             workers.setdefault(str(line.get("testrunuid") or ""), []).append(line)
+    if unended.lost:
+        return _unknown(
+            f"{unended.lost} pytest session(s) started and never recorded an end (the "
+            "process was killed or died), so what ran is unknown",
+            len(sessions),
+        )
     if not sessions and action == "none":
         return {
             "status": "known",
@@ -396,23 +437,33 @@ def summarise(lines: Sequence[dict[str, Any]], action: str) -> dict[str, Any]:
             0,
         )
     totals = dict.fromkeys(COUNT_FIELDS, 0)
+    stops = []
     for index, session in enumerate(sessions, 1):
         counts = _session_counts(session, workers)
+        stop = session_stop(session)
+        name = f"pytest session {index} of {len(sessions)}"
+        if stop is not None:
+            stops.append(f"{name} did not run to its end: {stop}")
         if isinstance(counts, list):
+            reason = f"{name} recorded no {', '.join(counts)}"
             return _unknown(
-                f"pytest session {index} of {len(sessions)} recorded no {', '.join(counts)}",
-                len(sessions),
+                "; ".join([*stops[-1:], reason]) if stop else reason, len(sessions)
             )
         for name in COUNT_FIELDS:
             totals[name] += counts[name]
+    if unended.died:
+        stops.append(
+            f"{unended.died} pytest session(s) died after the last test, before the end"
+        )
     partial = (
         action in ("scoped", "none")
         or totals["deselected"] > 0
         or totals["executed"] + totals["skipped"] < totals["collected"]
+        or bool(stops)
     )
     return {
         "status": "known",
-        "reason": None,
+        "reason": "; ".join(stops) or None,
         "sessions": len(sessions),
         "partial": partial,
         **totals,
@@ -543,6 +594,16 @@ def stopped_early(
     ]
 
 
+def unended_sessions(report: Path, phase: str) -> Unended:
+    """The phase's pytest sessions that began and did not end."""
+
+    name = phase_report_file(phase)
+    lost, died = (
+        len(list(report.glob(f"{name}.*.{state}"))) for state in ("open", "ending")
+    )
+    return Unended(lost, died)
+
+
 def counts_for_phase(
     sessions_file: Path | None,
     entry: dict[str, Any],
@@ -550,6 +611,7 @@ def counts_for_phase(
     errors: list[str],
     *,
     empty_selection: bool = False,
+    unended: Unended = Unended(),
 ) -> dict[str, Any]:
     """One phase's counts, from its own session file and nothing else.
     ``empty_selection``: this is the final phase of an authoritative empty
@@ -574,6 +636,8 @@ def counts_for_phase(
     recorded = entry.get("report")
     if isinstance(recorded, str) and recorded.startswith("unavailable"):
         return _unknown(f"no structured report: {recorded}")
+    if sessions_file is None and unended.lost:
+        return summarise([], action, unended)
     if sessions_file is None:
         if action == "none":
             return summarise([], action)
@@ -587,7 +651,7 @@ def counts_for_phase(
     except (OSError, UnicodeDecodeError, ReceiptError) as error:
         errors.append(str(error))
         return _unknown(f"the structured report is unreadable: {error}")
-    return summarise(lines, action)
+    return summarise(lines, action, unended)
 
 
 def read_phases(
@@ -627,6 +691,7 @@ def read_phases(
             out,
             errors,
             empty_selection=empty and entry["phase"] == final,
+            unended=unended_sessions(report, entry["phase"]),
         )
         for entry in entries
     ]
@@ -653,6 +718,7 @@ def _phase_entry(
     errors: list[str],
     *,
     empty_selection: bool = False,
+    unended: Unended = Unended(),
 ) -> dict[str, Any]:
     """One phase of the receipt, from its record entry and its session file."""
 
@@ -663,7 +729,12 @@ def _phase_entry(
         "status": status if status in PHASE_STATUSES else "unknown",
         "report": report_state if isinstance(report_state, str) else None,
         "counts": counts_for_phase(
-            sessions_file, entry, action, errors, empty_selection=empty_selection
+            sessions_file,
+            entry,
+            action,
+            errors,
+            empty_selection=empty_selection,
+            unended=unended,
         ),
         "raw_report": None if sessions_file is None else _attach(sessions_file, out),
     }
@@ -1017,7 +1088,10 @@ def _root_coverage(
 
 
 def _unscoped_reasons(
-    partial: bool, missing: Sequence[str], uncovered: Sequence[str]
+    partial: bool,
+    missing: Sequence[str],
+    uncovered: Sequence[str],
+    stop: str | None = None,
 ) -> list[str]:
     """Why an unscoped (full) run is not whole; empty when it is."""
 
@@ -1030,13 +1104,19 @@ def _unscoped_reasons(
         )
     if partial:
         reasons.append(
-            "the run was partial (tests deselected or the run stopped early)"
+            f"the run was partial ({stop})"
+            if stop
+            else "the run was partial (tests deselected or the run stopped early)"
         )
     return reasons
 
 
 def _state(
-    action: str, partial: bool, missing: Sequence[str], uncovered: Sequence[str]
+    action: str,
+    partial: bool,
+    missing: Sequence[str],
+    uncovered: Sequence[str],
+    stop: str | None = None,
 ) -> tuple[str, bool, str | None]:
     """``(status, complete, reason)`` (CCVC L3).
 
@@ -1050,7 +1130,7 @@ def _state(
         if missing:
             return "omitted", False, f"{len(missing)} selected test(s) not collected"
         return "complete_scoped", True, None
-    reasons = _unscoped_reasons(partial, missing, uncovered)
+    reasons = _unscoped_reasons(partial, missing, uncovered, stop)
     return "unscoped", not reasons, "; ".join(reasons) or None
 
 
@@ -1245,7 +1325,9 @@ def completeness_for(
         # A declared root the selection does not reach is not a gap of the run.
         uncovered = []
     partial = bool(counts["partial"])
-    status, complete, state_reason = _state(action, partial, missing, uncovered)
+    status, complete, state_reason = _state(
+        action, partial, missing, uncovered, counts.get("reason")
+    )
     exclusions, undeclared = account_exclusions(missing, given.exclusions, root)
     state_reason = _with_exclusions(
         state_reason, given, exclusions, len(undeclared), bool(missing)
@@ -1323,7 +1405,11 @@ def _tests_passed(
     failures = (counts.get("failed") or 0) + (counts.get("errored") or 0)
     failed = any(p and p["status"] == "fail" for p in (final, measured))
     if job_status == "failure" or failed or failures:
-        return "unsatisfied", "the job or its test phase failed"
+        stop = counts.get("reason") if counts.get("status") == "known" else None
+        if not stop:
+            return "unsatisfied", "the job or its test phase failed"
+        said = f"{failures} failed or errored" if failures else "no test had failed"
+        return "unsatisfied", f"the test phase was stopped ({stop}); {said}"
     if untested:
         return "unknown", untested
     if stopped:
@@ -2190,7 +2276,8 @@ def _phase_summary(entry: dict[str, Any]) -> str:
         f"{head} (collected {counts['collected']}, executed {counts['executed']}, "
         f"passed {counts['passed']}, failed {counts['failed']}, errored "
         f"{counts['errored']}, skipped {counts['skipped']}, deselected "
-        f"{counts['deselected']}{', partial' if counts['partial'] else ''})"
+        f"{counts['deselected']}{', partial' if counts['partial'] else ''}"
+        f"{'; ' + counts['reason'] if counts['reason'] else ''})"
     )
 
 
@@ -2234,6 +2321,8 @@ def _counts_problem(receipt: dict[str, Any]) -> str | None:
     counts = (phase or {}).get("counts") or {}
     if counts.get("status") != "known":
         return "the measured phase's counts are unknown"
+    if counts.get("reason"):
+        return str(counts["reason"])
     ran = counts["executed"] + counts["skipped"]
     if ran < counts["collected"] - counts["deselected"]:
         return "the test phase stopped before running every collected test"

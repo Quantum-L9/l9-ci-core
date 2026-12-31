@@ -1303,7 +1303,7 @@ def reset_analyze_report() -> None:
                 in (PHASES_RECORD_FILE, SCOPE_RECORD_FILE, EXTERNAL_RECORD_FILE)
                 or (
                     entry.name.startswith("pytest-sessions-")
-                    and entry.name.endswith((".jsonl", ".open"))
+                    and entry.name.endswith((".jsonl", ".open", ".ending"))
                 )
             ):
                 entry.unlink()
@@ -1584,14 +1584,16 @@ def stopped_passed(phase: str) -> int | None:
     """How many tests the stopped phase's own pytest sessions recorded as passed.
 
     Read from the report plugin's session lines, as :func:`stopped_without_failure`
-    reads them. ``None`` when any of it cannot be read: the count is then unknown,
-    and it is never guessed.
+    reads them. ``None`` when any of it cannot be read, or a session was killed
+    before its line: the count is then unknown, and it is never guessed.
     """
 
     directory = analyze_report_dir()
     if directory is None:
         return None
     try:
+        if any(directory.glob(f"{phase_report_file(phase)}.*.open")):
+            return None
         text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
         lines = [json.loads(line) for line in text.splitlines() if line.strip()]
         counts = [line["passed"] for line in lines if line["role"] == "session"]

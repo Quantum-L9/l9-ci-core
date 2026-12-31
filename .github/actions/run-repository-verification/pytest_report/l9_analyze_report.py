@@ -20,12 +20,20 @@ Lines (schema ``l9.analyze-pytest-session/v2``; v1 lacked ``items`` and
     that did not pass, as ``failed``, ``errored``, ``skipped`` and
     ``unreported``, a selected item no report named; every other selected item
     passed. CI-SELECTIVE-REUSE L2: the per-test record a later run can reuse
-    evidence from. A line written before it has no ``outcomes``). Under pytest-xdist ``selected`` comes from the workers'
+    evidence from. A line written before it has no ``outcomes``), ``stopped`` (what
+    ended the run before its end, one of ``STOPPED``, else ``null``). Under pytest-xdist ``selected`` comes from the workers'
     collection and ``deselected`` is ``null``: the workers deselect, and each
     writes its own ``worker`` line under the same ``testrunuid``.
 ``role: worker``
     A pytest-xdist worker: ``selected`` and ``deselected`` only (the controller
     receives every test report and counts outcomes once).
+
+Under pytest-xdist the line is written before the workers are torn down: a process that
+dies there has already said what its tests did.
+A session also keeps an empty file beside the report from its start to its end:
+``<report>.<pid>.open`` until its line is written, then ``<report>.<pid>.ending``. One
+that is left names a session that never ended: with ``.open`` what ran is unknown, with
+``.ending`` the process died after its last test.
 
 Per-file seconds (docs/pr-test-scope.md, 2026-12-29: record only). When
 ``L9_ANALYZE_FILE_SECONDS`` names a file, which ``run.py`` sets on no judged
@@ -81,8 +89,21 @@ FILE_SECONDS_SCHEMA = "l9.analyze-pytest-file-seconds/v1"
 FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
 #: pytest-xdist sets this in every worker before the worker's pytest starts.
 XDIST_WORKER_ENV = "PYTEST_XDIST_WORKER"
+#: ``stopped``: an interrupt (Ctrl-C, or Core at a phase's ceiling); ``pytest.exit``;
+#: collection errors; or the run's own stop condition (``--maxfail``, ``-x``).
+STOPPED = ("interrupt", "exit", "collection", "limit")
 #: The name pytest-cov registers its plugin under when ``--cov`` is given.
 PYTEST_COV_PLUGIN = "_cov"
+
+
+def _first(function: Any) -> Any:
+    """``function`` as a hook that runs before every other plugin's."""
+
+    try:
+        pluggy = importlib.import_module("pluggy")
+    except ImportError:  # imported outside pytest, by Core's own tests
+        return function
+    return pluggy.HookimplMarker("pytest")(tryfirst=True)(function)
 
 
 def _forget_plugin(config: Any) -> None:
@@ -123,12 +144,16 @@ class _Recorder:
         self.rootdir: str | None = None
         self.items: set[str] = set()
         self.results: dict[str, str] = {}
+        self.run: Any = None
+        self.interrupt: str | None = None
+        self.stopped: str | None = None
+        self.written = False
         self.seconds_path = (
             os.environ.get(FILE_SECONDS_ENV, "").strip() if role == "session" else ""
         )
         self.seconds: dict[str, float] = {}
-        # Beside the report while the session runs. A session killed before it wrote
-        # its line leaves it, so run.py never reads an absent line as no failure.
+        # Beside the report until the session ends. A session killed before that
+        # leaves it, so nobody reads an absent line as no session or no failure.
         self.marker = f"{path}.{os.getpid()}.open" if role == "session" else ""
         if self.marker:
             try:
@@ -207,6 +232,7 @@ class _Recorder:
             record["items"] = sorted(self.items)
             record["rootdir"] = self.rootdir
             record["outcomes"] = self.outcomes()
+            record["stopped"] = self.stopped
         return record
 
     def outcomes(self) -> dict[str, list[str]]:
@@ -229,15 +255,45 @@ class _Recorder:
                 listed[state].append(nodeid)
         return listed
 
+    def stop(self) -> None:
+        """Name what ended the run early, from pytest's own state, never its text."""
+
+        if self.interrupt == "Interrupted":
+            # pytest's own: collection errors, or under xdist a stop condition.
+            self.stopped = (
+                "collection" if self.collection_errors and not self.results else "limit"
+            )
+        elif self.interrupt is not None:
+            self.stopped = "exit" if self.interrupt == "Exit" else "interrupt"
+        elif getattr(self.run, "shouldfail", False) or getattr(
+            self.run, "shouldstop", False
+        ):
+            self.stopped = "limit"
+
     def write(self, exitstatus: Any) -> None:
+        if self.written:
+            return
+        self.stop()
         try:
             text = json.dumps(self.line(exitstatus), sort_keys=True) + "\n"
             with open(self.path, "a", encoding="utf-8") as stream:
                 stream.write(text)
+            self.written = True
             if self.marker:
-                os.unlink(self.marker)
+                ending = self.marker.removesuffix(".open") + ".ending"
+                os.replace(self.marker, ending)
+                self.marker = ending
         except (OSError, TypeError, ValueError):
             pass
+
+    def close(self) -> None:
+        """The session ended. Without its line the marker stays: nothing says how."""
+
+        if self.marker and self.written:
+            try:
+                os.unlink(self.marker)
+            except OSError:
+                pass
 
 
 _RECORDER: _Recorder | None = None
@@ -357,6 +413,11 @@ def pytest_configure(config: Any) -> None:
         manager.register(_XdistHooks(), "l9_analyze_report_xdist")
 
 
+def pytest_sessionstart(session: Any) -> None:
+    if _RECORDER is not None:
+        _RECORDER.run = session
+
+
 def pytest_deselected(items: Any) -> None:
     if _RECORDER is not None:
         _RECORDER.deselected += len(items)
@@ -380,11 +441,18 @@ def pytest_runtest_logreport(report: Any) -> None:
         _RECORDER.outcome(report)
 
 
+def pytest_keyboard_interrupt(excinfo: Any) -> None:
+    # KeyboardInterrupt, pytest's Exit, or its own Session.Interrupted.
+    if _RECORDER is not None:
+        _RECORDER.interrupt = type(excinfo.value).__name__
+
+
 def pytest_sessionfinish(exitstatus: Any) -> None:
     # pluggy passes a hook only the arguments it names.
     global _COVERAGE
     if _RECORDER is not None:
         _RECORDER.write(exitstatus)
+        _RECORDER.close()
         _RECORDER.write_seconds()
     if _COVERAGE is not None:
         export, _COVERAGE = _COVERAGE, None
@@ -392,11 +460,19 @@ def pytest_sessionfinish(exitstatus: Any) -> None:
 
 
 class _XdistHooks:
-    """pytest-xdist's controller hook, registered only when xdist is loaded.
+    """The hooks a session needs beside pytest-xdist, registered only when it is loaded.
 
-    The hook exists only with xdist installed, so it cannot be a plain module
-    hook; registering it in ``pytest_configure`` needs no import of pytest.
+    ``pytest_xdist_node_collection_finished`` exists only with xdist installed, so it
+    cannot be a plain module hook; registering it in ``pytest_configure`` needs no
+    import of pytest.
     """
+
+    @_first
+    def pytest_sessionfinish(self, exitstatus: Any) -> None:
+        # xdist waits for its workers in this hook, and a phase stopped at its
+        # ceiling can be killed while it does: say first what the tests did.
+        if _RECORDER is not None:
+            _RECORDER.write(exitstatus)
 
     def pytest_xdist_node_collection_finished(self, node: Any, ids: Any) -> None:
         if _RECORDER is None or _RECORDER.role != "session":

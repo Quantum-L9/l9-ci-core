@@ -148,7 +148,7 @@ class _Manager:
         self.registered.append((plugin_object, name))
 
 
-class PluginHookTests(unittest.TestCase):
+class PluginCase(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -180,6 +180,8 @@ class PluginHookTests(unittest.TestCase):
         plugin.pytest_configure(config)
         return manager
 
+
+class PluginHookTests(PluginCase):
     def test_the_plugin_leaves_no_trace_for_processes_the_tests_start(self) -> None:
         # A test that starts its own pytest with its own PYTHONPATH inherits
         # PYTEST_PLUGINS; it must not name a plugin that process cannot import.
@@ -286,6 +288,131 @@ class PluginHookTests(unittest.TestCase):
         os.environ[plugin.REPORT_ENV] = str(self.path.parent / "missing" / "x.jsonl")
         self.configure()
         plugin.pytest_sessionfinish(exitstatus=0)  # no exception
+
+
+class SessionEndTests(PluginCase):
+    """How a session ended, and that it says so before xdist waits for its workers."""
+
+    def start(self, *present: str, **state: Any) -> _Manager:
+        manager = self.configure(*present)
+        plugin.pytest_sessionstart(session=types.SimpleNamespace(**state))
+        plugin.pytest_collection_finish(
+            session=types.SimpleNamespace(items=[item(name) for name in "abc"])
+        )
+        plugin.pytest_runtest_logreport(report=report("a", "call", "passed"))
+        return manager
+
+    def open_sessions(self) -> list[str]:
+        return sorted(p.suffix for p in self.path.parent.glob("sessions.jsonl.*"))
+
+    def test_the_line_is_written_before_xdist_ends_the_session(self) -> None:
+        # Real pluggy, and a plugin registered after ours, which it calls first: xdist's
+        # own place. What it sees is what a process killed there leaves behind.
+        try:
+            import pluggy
+        except ImportError:
+            self.skipTest("pluggy is not installed in this interpreter")
+        [(hooks, _name)] = self.start("xdist").registered
+        seen: list[tuple[int, list[str]]] = []
+
+        class Dsession:
+            @pluggy.HookimplMarker("pytest")
+            def pytest_sessionfinish(inner) -> None:  # noqa: N805
+                seen.append((len(self.lines()), self.open_sessions()))
+
+        class Spec:
+            @pluggy.HookspecMarker("pytest")
+            def pytest_sessionfinish(self, exitstatus: int) -> None: ...
+
+        manager = pluggy.PluginManager("pytest")
+        manager.add_hookspecs(Spec)
+        manager.register(hooks)
+        manager.register(Dsession())
+        manager.hook.pytest_sessionfinish(exitstatus=2)
+        self.assertEqual([(1, [".ending"])], seen, "its line, and not yet its end")
+        plugin.pytest_sessionfinish(exitstatus=2)
+        self.assertEqual((1, []), (len(self.lines()), self.open_sessions()))
+
+    def test_a_session_says_it_is_open_until_it_ends(self) -> None:
+        for _ in range(2):  # and again for a second session of the same process
+            self.start()
+            self.assertEqual([".open"], self.open_sessions())
+            plugin.pytest_sessionfinish(exitstatus=0)
+            self.assertEqual([], self.open_sessions())
+
+    def test_what_stopped_a_run_is_recorded(self) -> None:
+        class Exit(Exception): ...
+
+        class Interrupted(KeyboardInterrupt): ...
+
+        for expected, state, raised, errors in (
+            (None, {}, None, 0),
+            ("limit", {"shouldfail": "stopping after 1 failures"}, None, 0),
+            ("limit", {"shouldstop": "x"}, None, 0),
+            ("interrupt", {}, KeyboardInterrupt(), 0),
+            ("exit", {}, Exit("a reason nobody should copy"), 0),
+            ("limit", {}, Interrupted("stopping after 1 failures"), 0),
+        ):
+            with self.subTest(expected=expected, state=state, raised=raised):
+                self.path.unlink(missing_ok=True)
+                self.start(**state)
+                if raised is not None:
+                    plugin.pytest_keyboard_interrupt(
+                        types.SimpleNamespace(value=raised)
+                    )
+                plugin.pytest_sessionfinish(exitstatus=2)
+                [line] = self.lines()
+                self.assertEqual(expected, line["stopped"])
+                self.assertNotIn("nobody should copy", json.dumps(line))
+
+    def test_a_run_that_collection_errors_stopped_says_so(self) -> None:
+        class Interrupted(KeyboardInterrupt): ...
+
+        self.configure()
+        plugin.pytest_collectreport(report=report("t", "collect", "failed"))
+        plugin.pytest_keyboard_interrupt(types.SimpleNamespace(value=Interrupted()))
+        plugin.pytest_sessionfinish(exitstatus=2)
+        self.assertEqual("collection", self.lines()[0]["stopped"])
+
+    def test_every_stop_has_words_in_the_receipt(self) -> None:
+        self.assertEqual(set(plugin.STOPPED), set(writer.STOPPED_BY))
+
+
+class StoppedPhaseEvidenceTests(unittest.TestCase):
+    """What run.py may conclude from the sessions of a phase it stopped."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.report = Path(temp.name) / runner.ANALYZE_REPORT_DIR
+        self.report.mkdir()
+        patcher = unittest.mock.patch.dict(os.environ, {"RUNNER_TEMP": temp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.name = runner.phase_report_file("test")
+
+    def evidence(self, *left: str, **fields: Any) -> tuple[bool, int | None]:
+        line = {
+            "role": "session", "exitstatus": 2, "passed": 6,
+            "failed": 0, "errored": 0, "collection_errors": 0, **fields,
+        }  # fmt: skip
+        (self.report / self.name).write_text(json.dumps(line) + "\n")
+        for state in left:
+            (self.report / f"{self.name}.1.{state}").touch()
+        return runner.stopped_without_failure("test"), runner.stopped_passed("test")
+
+    def test_a_session_killed_after_its_line_still_testifies(self) -> None:
+        self.assertEqual((True, 6), self.evidence())
+        self.assertEqual((True, 6), self.evidence("ending"))
+        self.assertEqual((False, 6), self.evidence("ending", failed=1))
+
+    def test_a_session_killed_before_its_line_leaves_nothing_known(self) -> None:
+        self.assertEqual((False, None), self.evidence("open"))
+
+    def test_each_verification_starts_without_a_previous_sessions_files(self) -> None:
+        self.evidence("open", "ending")
+        runner.reset_analyze_report()
+        self.assertEqual([], list(self.report.iterdir()))
 
 
 def recorded_sessions(report: Path, phase: str = "test") -> list[dict[str, object]]:
@@ -643,6 +770,41 @@ class RealPytestTests(ReportedPhaseCase):
         )
         for key in ("failed", "errored", "skipped"):
             self.assertLessEqual(set(outcomes[key]), set(line["items"]), key)
+
+    def counts(self, *options: str) -> dict[str, Any]:
+        argv = [sys.executable, "-m", "pytest", "-q", "test_suite.py", *options]
+        _record, error = self.run_phase(argv)
+        self.assertIsInstance(error, runner.PhaseError)
+        name = runner.phase_report_file("test")
+        path = self.report / name
+        return writer.counts_for_phase(
+            path if path.is_file() else None,
+            {"phase": "test", "phase_status": "fail", "report": "plugin"},
+            "full",
+            [],
+            unended=writer.unended_sessions(self.report, "test"),
+        )
+
+    THREE = "def test_a():\n    assert {first}\n\ndef test_b():\n    {second}\n\ndef test_c():\n    pass\n"
+
+    def test_a_real_maxfail_run_reads_as_stopped(self) -> None:
+        (self.workspace / "test_suite.py").write_text(
+            self.THREE.format(first="False", second="pass")
+        )
+        counts = self.counts("--maxfail=1")
+        self.assertEqual((1, True), (counts["failed"], counts["partial"]))
+        self.assertIn("stopped by its own stop condition", counts["reason"])
+        self.assertIn("2 selected test(s) never ran", counts["reason"])
+
+    def test_a_real_session_killed_midway_is_never_a_phase_without_pytest(self) -> None:
+        kill = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+        (self.workspace / "test_suite.py").write_text(
+            self.THREE.format(first="True", second=kill)
+        )
+        counts = self.counts()
+        self.assertEqual("unknown", counts["status"])
+        self.assertIn("started and never recorded an end", counts["reason"])
+        self.assertNotIn("ran no pytest", counts["reason"])
 
 
 if __name__ == "__main__":
