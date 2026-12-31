@@ -1300,7 +1300,8 @@ class WorkflowTests(unittest.TestCase):
         env = audit["env"]
         self.assertEqual("nightly", env["EVENT_NAME"], "not a PR/merge/push: full lock")
         self.assertEqual(sink.AUDIT_REPORT, env["PIP_AUDIT_REPORT"])
-        self.assertEqual("", env["L9_CI_INSTALL_COMMAND"])
+        self.assertNotIn("L9_CI_INSTALL_COMMAND", env)
+        self.assertNotIn("L9_CI_INSTALL_COMMAND", audit["run"])
         self.assertEqual("${{ matrix.revision }}", env["EVENT_SHA"])
         self.assertNotIn("continue-on-error", audit, "fail-closed: never fail-open")
         # CORE-432: the evidence roots key on the audited (matrix) repository.

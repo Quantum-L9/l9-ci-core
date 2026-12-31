@@ -128,7 +128,14 @@ class ToolchainActivationTests(unittest.TestCase):
         )
         self.assertIn("TOOLCHAIN_ALIGNMENT", summary["env"])
         self.assertNotIn("BIOME_STATUS", summary["env"])
-        self.assertIn("its own check, \\`Biome\\`", summary["run"])
+        # Biome is a step of the scanners job (P0 C.3), and the summary names it.
+        jobs = yaml.safe_load(ORG_CI.read_text(encoding="utf-8"))["jobs"]
+        [job] = [
+            body
+            for body in jobs.values()
+            if any(step.get("id") == "biome_check" for step in body["steps"])
+        ]
+        self.assertIn(f"a step of the \\`{job['name']}\\` check", summary["run"])
 
     def test_no_sdk_biome_workflow_is_referenced(self) -> None:
         self.assertNotIn("l9-biome-scan", ORG_CI.read_text(encoding="utf-8"))

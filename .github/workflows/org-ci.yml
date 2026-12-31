@@ -693,7 +693,6 @@ jobs:
         id: pip_audit
         if: ${{ !cancelled() && (steps.detect.outputs.python == 'true') }}
         env:
-          L9_CI_INSTALL_COMMAND: ""
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -791,9 +790,6 @@ jobs:
           fi
           python -m pip install --upgrade --only-binary :all: "pip==26.2.1"
           pip install --only-binary :all: "pip-audit==2.9.0"
-          if [ -n "$L9_CI_INSTALL_COMMAND" ]; then
-            bash -c "$L9_CI_INSTALL_COMMAND" || echo "::notice::l9-ci install command failed; continuing"
-          fi
           # The full resolved lock, not the runner's environment: uv.lock
           # exported with every dependency group, extra and workspace package
           # (the project's own workspace members are local code, not
@@ -2228,6 +2224,10 @@ jobs:
       # override is refused. Nothing here selects the deep suite, and a failed
       # scope does not fall through to one. This runs before checkout so the
       # apt cache still wraps repository verification directly.
+      # A guard, not a check of the change: it fires only when a repository or
+      # organization variable is set, L9_CI_FULL_SUITE to anything but 0, false or
+      # no, or L9_PR_SCOPE_STATUS to unknown, failed, unresolved or
+      # pr_scope_unknown. With both unset it always passes.
       - name: Refuse a pull-request full-suite fallback
         if: >-
           github.event_name == 'pull_request'
@@ -2305,8 +2305,10 @@ jobs:
       # Reports consumer declarations of Core-owned tools that drift from
       # Core's toolchain-lock.json, with file:line annotations, into
       # .l9/runtime/toolchain-alignment.json. Advisory: drift never fails the
-      # job (housekeeping, operator decision 2026-11-20). The lock ships inside
-      # this pinned Core revision.
+      # job (housekeeping, operator decision 2026-11-20: only checks that protect
+      # working or secure code block a merge). The one drift report of the job:
+      # each declaration is annotated once, here. The lock ships inside this
+      # pinned Core revision.
       - id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
@@ -2820,7 +2822,7 @@ jobs:
             echo "- Repository verification: \`${REPOSITORY_VERIFY:-unavailable}\`"
             echo "- Toolchain alignment (advisory): \`${TOOLCHAIN_ALIGNMENT:-unavailable}\`"
             echo "- Change class (CI-CLASS): \`${PR_CLASS}\` (pr_classes \`${PR_CLASS_MODE}\`; ${PR_CLASS_REASON:-no reason})"
-            echo "- Biome: its own check, \`Biome\` (docs/biome-check.md)"
+            echo "- Biome: a step of the \`Scanners (central Core)\` check (docs/blocking-check-classification.md)"
             echo "- Semgrep: not run on pull requests; central-semgrep.yml runs it nightly (docs/semgrep-runs-nightly.md)"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -2907,52 +2909,6 @@ jobs:
               exit 1
               ;;
           esac
-
-      # The verdict is the aggregate over every planned instance, the primary
-      # language's gate among them. A required instance that is missing,
-      # skipped or unfinished makes the aggregate incomplete (exit 6), never
-      # pass; no aggregate at all is incomplete too.
-      # Toolchain drift is housekeeping (operator decision 2026-11-20: only
-      # checks that protect working or secure code block a merge). Each
-      # declaration of a Core-owned tool that differs from toolchain-lock.json
-      # is a warning at file:line and a line in the summary; it never fails
-      # the job. align.py decides what drift is (the report's own status).
-      - name: Report toolchain alignment drift (advisory)
-        if: always()
-        env:
-          REPORT: .l9/runtime/toolchain-alignment.json
-        run: |
-          set -euo pipefail
-          python3 -I - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          try:
-              report = json.loads(Path(os.environ["REPORT"]).read_text(encoding="utf-8"))
-              status = report["status"]
-              findings = report["findings"]
-          except (OSError, ValueError, KeyError, TypeError) as error:
-              print(f"::warning::toolchain alignment report unavailable ({error}); drift not reported")
-          else:
-              drift = [
-                  item
-                  for item in findings
-                  if item.get("class") not in ("exact_match", "range_admits_lock")
-              ]
-              for item in drift:
-                  print(
-                      f"::warning file={item.get('path')},line={item.get('line')}::"
-                      f"{item.get('tool')} {item.get('declared') or '(no version)'} "
-                      f"is not Core's locked {item.get('lock')} ({item.get('class')})"
-                  )
-              line = f"- Toolchain drift (advisory): `{status}`, {len(drift)} declaration(s)"
-              summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
-              if summary:
-                  with open(summary, "a", encoding="utf-8") as stream:
-                      stream.write(line + "\n")
-              print(line)
-          PY
 
       # CICV-M62 A-1: the per-phase durations run-repository-verification
       # measured, as their own artifact beside the receipt (never inside it;

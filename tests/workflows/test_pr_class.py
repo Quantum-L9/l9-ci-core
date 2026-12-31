@@ -1110,7 +1110,6 @@ class WorkflowTests(unittest.TestCase):
                 "Validate consumer waiver pointers",
                 "Write central CI summary",
                 "Enforce repository verification",
-                "Report toolchain alignment drift (advisory)",
             }:
                 with self.subTest(step=step.get("name") or step.get("id")):
                     self.assertNotIn("pr_class", str(step.get("if", "")))

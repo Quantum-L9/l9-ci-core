@@ -92,7 +92,6 @@ REPO_TEST_MODULES := \
 	tests/workflows/test_org_ci_hygiene_checks.py \
 	tests/workflows/test_org_ci_receipt_reuse.py \
 	tests/workflows/test_org_ci_security_checks.py \
-	tests/workflows/test_org_ci_toolchain_drift_report.py \
 	tests/workflows/test_org_ci_verification_venv.py \
 	tests/workflows/test_org_nightly_dispatch.py \
 	tests/workflows/test_pip_audit_specimen_verdict.py \
@@ -213,6 +212,7 @@ UNIT_TEST_MODULES := \
 	tests/workflows/test_org_ci_base_retarget.py \
 	tests/workflows/test_org_ci_event_resolution.py \
 	tests/workflows/test_org_ci_runtime_environment.py \
+	tests/workflows/test_org_ci_toolchain_one_report.py \
 	tests/workflows/test_org_ci_toolchain_steps.py \
 	tests/workflows/test_org_policy_pin.py \
 	tests/workflows/test_org_repository_verification.py \
