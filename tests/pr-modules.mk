@@ -143,6 +143,7 @@ UNIT_TEST_MODULES := \
 	tests/bindings/test_impact.py \
 	tests/bindings/test_outdated_proposals.py \
 	tests/bindings/test_private_producer.py \
+	tests/bindings/test_read_retry.py \
 	tests/bindings/test_release_evidence.py \
 	tests/bindings/test_report.py \
 	tests/bindings/test_settle.py \

@@ -866,9 +866,8 @@ def _request(
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read()
-            return response.status, json.loads(body) if body else {}
+        status, body = remote.send(request)
+        return status, json.loads(body) if body else {}
     except urllib.error.HTTPError as error:
         raise writer.ApplyError(
             f"{method} {url} failed with HTTP {error.code}: "
@@ -1871,9 +1870,8 @@ def _optional(url: str, token: str) -> tuple[int, dict | list]:
     request.add_header("Accept", "application/vnd.github+json")
     request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read()
-            return response.status, json.loads(body) if body else {}
+        status, body = remote.send(request)
+        return status, json.loads(body) if body else {}
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return 404, {}

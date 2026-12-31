@@ -26,7 +26,7 @@ if str(ROOT / "tools") not in sys.path:
 if str(ROOT / "tests" / "bindings") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests" / "bindings"))
 
-from l9_bindings import converge, model  # noqa: E402
+from l9_bindings import converge, model, remote  # noqa: E402
 from test_auto_merge import CORE_REF, HEAD, LIBRARY, verdict  # noqa: E402
 from test_settle import Proposal  # noqa: E402
 
@@ -117,8 +117,10 @@ class SettleWaitTests(unittest.TestCase):
         reads = itertools.count(1)
 
         def urlopen(request, timeout=None):  # noqa: ANN001 - transport signature
-            # Read 1 is the run's first look; 2 and 3 open the wait's two rounds.
-            if request.full_url.endswith("/pulls/7") and next(reads) in (2, 3):
+            # Request 1 is the run's first look. The next reads open the wait's
+            # two rounds, and each loses every one of its tries.
+            lost = range(2, 2 + 2 * (1 + len(remote.PAUSES)))
+            if request.full_url.endswith("/pulls/7") and next(reads) in lost:
                 raise http.client.RemoteDisconnected("closed without response")
             sent = json.loads(request.data) if request.data else None
             status, body = github(request.method, request.full_url, "token", sent)

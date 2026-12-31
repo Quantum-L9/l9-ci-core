@@ -956,6 +956,22 @@ count, so a refused entry cannot hide a duplicate), and an id both declared
 and opted out. Core's own organization defaults are parsed strictly: a default
 Core derives wrongly fails the run, it is never isolated.
 
+## A short GitHub failure
+
+A GitHub REST read is asked at most three times (`remote.send`). It is repeated
+after a lost connection, a timeout or a 5xx (2 s, then 4 s), and after a rate
+limit (403 or 429) once the time GitHub names has passed, or 60 s when it names
+none. A limit that lasts longer than 60 s fails the read at once, so one read
+never waits more than 120 s between its tries. Each repeat is one line in the log.
+
+- Any other answer is final: 401, a 403 that is no rate limit, 404 and 422.
+- A write (POST, PATCH, PUT, DELETE) is sent once. A lost answer does not prove
+  that the write did not happen.
+- When no try succeeds, the read fails as before: the binding is blocked or the
+  run ends with exit `2`, and discovery reports no list rather than a shorter one.
+
+`git` reads (`ls-remote`, `clone`, `fetch`) are not repeated.
+
 ## Exit codes
 
 `0` converged, proposed, unproven, merged, or (for `settle`) not a binding proposal,
