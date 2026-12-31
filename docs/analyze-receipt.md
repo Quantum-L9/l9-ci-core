@@ -28,6 +28,9 @@ env block, so a log is not a single unambiguous record.
        test that starts pytest with its own `PYTHONPATH` is unaffected. Only
        a controller distributing to pytest-xdist workers keeps it until
        they start; each worker drops it in turn.
+     - A named file the pull-request scope deselects whole is not collected, so its
+       tests count neither as `collected` nor as `deselected`
+       (`docs/pr-test-scope.md`, 2026-12-31).
      - Under pytest-xdist each worker records its deselection. The session line is
        written before xdist ends its workers (2026-12-31), so a process killed while it
        waits for them has already said what its tests did.

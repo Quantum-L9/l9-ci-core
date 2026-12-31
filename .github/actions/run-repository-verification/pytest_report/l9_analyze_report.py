@@ -4,9 +4,9 @@
 (``run_reported_phase``: ``l9_analyze_report`` in ``PYTEST_PLUGINS``, this
 directory on ``PYTHONPATH``) and names a JSON Lines file in ``L9_ANALYZE_REPORT``. Each pytest
 session appends one line when it finishes; ``tools/analyze_receipt.py`` reads
-them. Nothing here reads log text, changes a test's outcome or the session's
-exit status, or fails a run: every error writing the report is swallowed, and
-a missing report is recorded by the receipt as ``counts: unknown``.
+them. The report reads no log text, changes no test's outcome and no exit
+status, and fails no run: every error writing it is swallowed, and a missing
+report is recorded by the receipt as ``counts: unknown``.
 
 Lines (schema ``l9.analyze-pytest-session/v2``; v1 lacked ``items`` and
 ``rootdir``):
@@ -69,6 +69,14 @@ exit status or a coverage threshold, and any error writing it is swallowed.
   writes the one report. Without pytest-cov, a distributing session is not
   measured (its tests run in the workers), so nothing is written rather than a
   report that reads as almost nothing covered.
+
+Named files the scope deselects (docs/pr-test-scope.md, 2026-12-31). This is the one
+thing here that changes what pytest does. A consumer's command can name test files that
+Core's pull-request scope deselects whole. pytest never applies ``--ignore`` to a file its
+command names, so it imported each of them only to drop its tests. In the phase's own
+session and its xdist workers, those files leave the argument list before collection. The
+tests that run are the same. Without Core's argsfile in ``PYTEST_ADDOPTS``, or below
+pytest 9, nothing changes.
 """
 
 from __future__ import annotations
@@ -76,7 +84,9 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shlex
 import uuid
+from pathlib import Path
 from typing import Any
 
 SCHEMA = "l9.analyze-pytest-session/v2"
@@ -87,6 +97,15 @@ PLUGIN_NAME = "l9_analyze_report"
 COVERAGE_ENV = "L9_ANALYZE_COVERAGE"
 FILE_SECONDS_SCHEMA = "l9.analyze-pytest-file-seconds/v1"
 FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
+#: How the pull-request scope reaches pytest: an ``@argsfile`` of this name
+#: (tools/pr_test_scope.py ``ARGSFILE_NAME``) in this variable (run.py ``TEST_SCOPE_ENV``).
+SCOPE_ENV = "PYTEST_ADDOPTS"
+SCOPE_ARGSFILE = "l9-pr-test-scope.args"
+DESELECT = "--deselect="
+#: The first pytest whose collection does not depend on what stands between two arguments.
+#: Before it, ``FILE`` directly followed by ``FILE::test`` collects that one test only, so
+#: taking a deselected file out from between them would lose selected tests.
+ORDER_FREE_PYTEST = 9
 #: pytest-xdist sets this in every worker before the worker's pytest starts.
 XDIST_WORKER_ENV = "PYTEST_XDIST_WORKER"
 #: ``stopped``: an interrupt (Ctrl-C, or Core at a phase's ceiling); ``pytest.exit``;
@@ -130,6 +149,50 @@ def _forget_plugin(config: Any) -> None:
         os.environ[PLUGINS_ENV] = ",".join(names)
     else:
         os.environ.pop(PLUGINS_ENV, None)
+
+
+def _scope_deselected() -> set[str]:
+    """The test files Core's pull-request scope deselects whole; empty without a scope."""
+
+    files: set[str] = set()
+    for word in shlex.split(os.environ.get(SCOPE_ENV, "")):
+        if word.startswith("@") and os.path.basename(word) == SCOPE_ARGSFILE:
+            lines = Path(word[1:]).read_text(encoding="utf-8").splitlines()
+            files.update(x[len(DESELECT) :] for x in lines if x.startswith(DESELECT))
+    return files
+
+
+def _drop_deselected_files(config: Any) -> None:
+    """Take the named files the scope deselects whole out of pytest's arguments.
+
+    ``--deselect`` compares node ids, whose file part is relative to pytest's root, so an
+    argument goes only when its file has exactly that id. A folder, a file that does not
+    exist and anything unexpected stay: pytest then does what it did before. So does a
+    pytest older than ``ORDER_FREE_PYTEST``, or one that does not say its version.
+    """
+
+    try:
+        if importlib.import_module("pytest").version_tuple[0] < ORDER_FREE_PYTEST:
+            return
+        dropped = _scope_deselected() & set(config.option.deselect or ())
+        if not dropped or config.option.pyargs:
+            return
+        start = str(config.invocation_params.dir)
+        kept = []
+        for argument in config.args:
+            named = argument.partition("[")[0].partition("::")[0]
+            file = Path(os.path.abspath(os.path.join(start, named)))
+            inside = file.is_relative_to(config.rootpath) and file.is_file()
+            if (
+                not inside
+                or file.relative_to(config.rootpath).as_posix() not in dropped
+            ):
+                kept.append(argument)
+    except (AttributeError, ImportError, LookupError, OSError, TypeError, ValueError):
+        return
+    # With no argument left pytest would collect its whole ``testpaths`` instead.
+    if kept:
+        config.args = kept
 
 
 class _Recorder:
@@ -400,12 +463,14 @@ def pytest_configure(config: Any) -> None:
     workerinput = getattr(config, "workerinput", None)
     if workerinput is not None:
         _RECORDER = _Recorder(path, "worker", str(workerinput.get("testrunuid") or ""))
+        _drop_deselected_files(config)  # a worker parses the command line itself
         return
     owner = os.environ.get(OWNER_ENV, "").strip()
     if owner and owner != str(os.getpid()):
         return  # a pytest run by a test, not the phase's own session
     os.environ[OWNER_ENV] = str(os.getpid())
     _RECORDER = _Recorder(path, "session", None)
+    _drop_deselected_files(config)
     root = getattr(config, "rootpath", None) or getattr(config, "rootdir", None)
     _RECORDER.rootdir = None if root is None else str(root)
     manager = config.pluginmanager
