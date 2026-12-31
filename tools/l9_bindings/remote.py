@@ -23,10 +23,13 @@ that reads the environment, and the REST calls carry it in a header.
 from __future__ import annotations
 
 import enum
+import io
 import json
 import os
 import re
 import subprocess
+import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -218,6 +221,91 @@ def error_text(error: urllib.error.HTTPError) -> str:
         return f"(its text was lost: {lost!r})"
 
 
+#: How long a read waits before each repeat after a lost connection or a 5xx, in
+#: seconds. Their number bounds every read: one try, and one more per pause.
+PAUSES = (2.0, 4.0)
+#: GitHub: a limit that names no time is over after a minute at the earliest.
+LIMIT_PAUSE = 60.0
+#: The longest single wait. A limit that lasts longer fails the read at once:
+#: asking before GitHub allows it extends the limit.
+LONGEST_PAUSE = 60.0
+#: Module-level so tests drive them.
+_sleep = time.sleep
+_now = time.time
+
+
+def _seconds(value: str | None) -> float | None:
+    return float(value) if value is not None and value.isdecimal() else None
+
+
+def _limit_pause(error: urllib.error.HTTPError, text: str) -> float | None:
+    """How long GitHub asks to wait when ``error`` is its rate limit, else ``None``.
+
+    A 403 is also how GitHub refuses for good, so it is a limit only when a
+    header or its text says so.
+    """
+    headers = error.headers
+    after = _seconds(headers.get("Retry-After"))
+    if after is not None:
+        return after
+    if headers.get("X-RateLimit-Remaining") == "0":
+        reset = _seconds(headers.get("X-RateLimit-Reset"))
+        return LIMIT_PAUSE if reset is None else max(reset - _now(), 0.0) + 1.0
+    if error.code == 429 or "rate limit" in text.lower():
+        return LIMIT_PAUSE
+    return None
+
+
+def _repeat_after(error: Exception, pause: float) -> tuple[float | None, Exception]:
+    """The wait before asking again, or ``None``, and the error to report.
+
+    ``pause`` is the wait for a failure that names none.
+    """
+    if not isinstance(error, urllib.error.HTTPError) or error.code >= 500:
+        return pause, error
+    if error.code not in (403, 429):
+        return None, error
+    try:
+        body = error.read()
+    except LOST:
+        body = b""
+    else:
+        # An error's text can be read once, and the caller still reports it.
+        error = urllib.error.HTTPError(
+            error.url, error.code, error.msg, error.headers, io.BytesIO(body)
+        )
+    wait = _limit_pause(error, body.decode("utf-8", "replace"))
+    return (None if wait is None or wait > LONGEST_PAUSE else wait), error
+
+
+def send(request: urllib.request.Request) -> tuple[int, bytes]:
+    """The answer to ``request``. A GET is asked again after a failure that passes.
+
+    What passes is a connection that is lost or times out, a 5xx, and a rate
+    limit that ends soon. Any other answer is final. When no try succeeds, the last
+    error is raised as ``urllib`` raised it, so a caller still fails closed in its own
+    words. Any other method is sent exactly once: an answer that is lost does
+    not prove that the write did not happen.
+    """
+    pauses = list(PAUSES) if request.get_method() == "GET" else []
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, response.read()
+        except LOST as error:  # HTTPError and URLError are OSErrors
+            if not pauses:
+                raise
+            wait, failure = _repeat_after(error, pauses.pop(0))
+            if wait is None:
+                raise failure from None
+        print(
+            f"bindings: GET {request.full_url} failed ({failure!r}); "
+            f"asking again in {wait:g}s",
+            file=sys.stderr,
+        )
+        _sleep(wait)
+
+
 def _request(
     url: str, token: str | None, accept: str = "application/vnd.github+json"
 ) -> tuple[int, bytes]:
@@ -227,8 +315,7 @@ def _request(
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status, response.read()
+        return send(request)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return 404, b""
