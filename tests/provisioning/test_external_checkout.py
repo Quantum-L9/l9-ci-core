@@ -136,9 +136,7 @@ class ExternalCheckoutTests(unittest.TestCase):
             with (
                 unittest.mock.patch.dict(os.environ, env),
                 unittest.mock.patch.object(self.module, "fetch_revision", fake_fetch),
-                unittest.mock.patch.object(
-                    self.module, "may_fetch", lambda *_args: True
-                ),
+                unittest.mock.patch.object(self.module, "may_fetch", return_value=True),
             ):
                 self.assertEqual(0, self.module.main())
         self.assertEqual(["placeholder-external"], fetched)
@@ -360,7 +358,8 @@ class VerificationResultTests(unittest.TestCase):
 
     def verify(self, state: str) -> tuple[str, str, Path]:
         spec = importlib.util.spec_from_file_location("l9_verify_external", RUNNER)
-        assert spec is not None and spec.loader is not None
+        assert spec is not None
+        assert spec.loader is not None
         runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runner)
         temp = tempfile.TemporaryDirectory()

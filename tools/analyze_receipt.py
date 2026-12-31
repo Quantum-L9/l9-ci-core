@@ -1355,6 +1355,16 @@ def _tests_passed(
     return "unknown", f"job {job_status or 'unknown'}"
 
 
+def _without_external(status: str, detail: str) -> tuple[str, str]:
+    """``tests_passed`` of a run whose declared external checkout was withheld: a
+    failure stays one, and anything else is unknown."""
+
+    if status == "unsatisfied":
+        return status, detail
+    rest = "" if status == "satisfied" else f"; {detail}"
+    return "unknown", EXTERNAL_WITHHELD + rest
+
+
 def obligations_for(
     tested: str | None,
     suite: dict[str, Any],
@@ -1388,9 +1398,8 @@ def obligations_for(
         stopped=stopped_early(phases, suite),
         untested=NO_TEST_SUITE if suite.get("action") == "generated_site" else "",
     )
-    if withheld and passed != "unsatisfied":
-        rest = "" if passed == "satisfied" else f"; {passed_detail}"
-        passed, passed_detail = "unknown", EXTERNAL_WITHHELD + rest
+    if withheld:
+        passed, passed_detail = _without_external(passed, passed_detail)
     if not tested:
         bound, bound_detail = "unsatisfied", "no tested revision"
     elif requested and requested != tested:

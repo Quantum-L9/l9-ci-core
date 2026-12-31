@@ -1186,7 +1186,7 @@ ANALYZE_REPORT_DIR = "l9-analyze-report"
 PHASES_RECORD_FILE = "phases.json"
 SCOPE_RECORD_FILE = "test-scope.json"
 #: Written only when the declared external checkout was withheld (AGENTS.md section
-#: 115, checkout-external/checkout.py). tools/analyze_receipt.py reads it, and such a
+#: 111, checkout-external/checkout.py). tools/analyze_receipt.py reads it, and such a
 #: receipt never reads ``pass``.
 EXTERNAL_RECORD_FILE = "external-checkout.json"
 EXTERNAL_STATE_ENV = "L9_EXTERNAL_CHECKOUT_STATE"
