@@ -963,6 +963,71 @@ class NightlyLegReceiptTests(NightlyLegCase):
         self.assertEqual("fail", receipt["verdict"]["result"])
         self.assertEqual("unsatisfied", self.obligation(receipt, "tests_passed"))
 
+    def whole(self, **fields: Any) -> dict[str, Any]:
+        return session(selected=2, passed=2, items=ITEMS,
+                       rootdir=str(self.workspace), **fields)  # fmt: skip
+
+    def leave(self, state: str) -> None:
+        report = receipt_tool.phase_report_file("test")
+        (self.report / f"{report}.1.{state}").touch()
+
+    def test_a_session_that_never_ended_keeps_the_receipt_from_pass(self) -> None:
+        # Another session of the phase passed every expected test: the one that was
+        # killed left only its open file, and make ignored how it ended.
+        self.leave("open")
+        receipt = self.leg([self.whole()])
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        counts = receipt["phases"][-1]["counts"]
+        self.assertEqual("unknown", counts["status"])
+        self.assertIn(
+            "1 pytest session(s) started and never recorded", counts["reason"]
+        )
+
+    def test_a_process_that_died_after_its_last_test_is_not_complete(self) -> None:
+        self.leave("ending")
+        receipt = self.leg([self.whole()])
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertIs(False, receipt["completeness"]["complete"])
+        self.assertIn("died after the last test", receipt["completeness"]["reason"])
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, receipt_tool.RECEIPT_FILE).write_text(json.dumps(receipt))
+            green, lines = receipt_tool.enforce(Path(tmp))
+        self.assertFalse(green)
+        self.assertTrue(any("died after the last test" in line for line in lines))
+
+    def test_a_stopped_run_is_called_stopped_not_failed_tests(self) -> None:
+        def stopped(kind: str, passed: int, failed: int, never: list[str]) -> Any:
+            return self.leg(
+                [
+                    session(
+                        selected=2, passed=passed, failed=failed, items=ITEMS,
+                        stopped=kind, exitstatus=2,
+                        outcomes={"unreported": never}, rootdir=str(self.workspace),
+                    )
+                ],
+                RECEIPT_JOB_STATUS="failure",
+                RECEIPT_VERIFY_STATUS="fail",
+                RECEIPT_VERIFY_FAILURE="command",
+            )  # fmt: skip
+
+        receipt = stopped("interrupt", 1, 0, ITEMS[1:])
+        self.assertEqual("fail", receipt["verdict"]["result"])
+        [detail] = [
+            row["detail"]
+            for row in receipt["obligations"]
+            if row["id"] == "tests_passed"
+        ]
+        self.assertIn("stopped by an interrupt; 1 selected test(s) never ran", detail)
+        self.assertIn("no test had failed", detail)
+        self.assertNotIn("test phase failed", detail)
+
+    def test_a_stop_condition_met_by_the_last_test_stopped_nothing(self) -> None:
+        line = {**self.whole(), "stopped": "limit", "outcomes": {"unreported": []}}
+        self.assertIsNone(receipt_tool.session_stop(line))
+        self.assertIsNotNone(
+            receipt_tool.session_stop({**line, "stopped": "interrupt"})
+        )
+
     def test_a_failing_test_fails_the_receipt(self) -> None:
         receipt = self.leg(
             [

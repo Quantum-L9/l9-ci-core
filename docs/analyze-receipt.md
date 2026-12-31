@@ -28,7 +28,15 @@ env block, so a log is not a single unambiguous record.
        test that starts pytest with its own `PYTHONPATH` is unaffected. Only
        a controller distributing to pytest-xdist workers keeps it until
        they start; each worker drops it in turn.
-     - Under pytest-xdist each worker records its deselection.
+     - Under pytest-xdist each worker records its deselection. The session line is
+       written before xdist ends its workers (2026-12-31), so a process killed while it
+       waits for them has already said what its tests did.
+     - `stopped` says what ended a run early: `interrupt`, `exit` (`pytest.exit`),
+       `collection` (collection errors) or `limit` (`--maxfail`, `-x`). pytest's own
+       message is never copied.
+     - From its start to its end a session keeps an empty file beside its line:
+       `pytest-sessions-<phase>.jsonl.<pid>.open`, renamed to `.ending` once the line is
+       written. One that is left belongs to a session that did not end.
      - A phase whose pytest cannot import the plugin runs again without it.
        That run decides the verdict, and that phase's counts are `unknown`.
    - **`test-scope.json`**: the phase, the scope mode, the action (`full`,
@@ -126,7 +134,14 @@ A phase's `counts.partial` is `true` in any of these cases:
 - the suite was scoped or skipped;
 - tests were deselected;
 - fewer tests executed and skipped than were collected, for example a `-x`
-  stop.
+  stop;
+- a session was stopped, or its process died after its last test and before the
+  session ended. `counts.reason` then says which, and how many selected tests never
+  ran, and so do the completeness reason and `tests_passed`.
+
+A session that started and left no line was killed or died. That phase's counts are
+`unknown` and say so, whatever its other sessions recorded: it is never read as a phase
+that ran no pytest.
 
 A session file that is unreadable gives that phase `counts.status: unknown`,
 with every count `null` and a reason. Counts are never read from log text, and an
