@@ -92,8 +92,8 @@ HARVEST_WORKFLOW = f"{CORE_REPOSITORY}/.github/workflows/pr-failure-harvest.yml@
 HARVEST_JOB = "harvest"
 #: The leg's own name, ``pr-failure-harvest.yml`` ``jobs.harvest.name``.
 HARVEST_LEG = re.compile(r"Harvest (?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*) [1-9][0-9]{0,19}")
-#: The first line of a run item's body (:func:`_job_item`).
-ITEM_JOB = re.compile(r"\*\*[^\n]*?\*\* / \*\*(?P<name>[^\n]+)\*\* did not succeed\.\n")
+#: The end of the first line of a run item's body (:func:`_job_item`).
+ITEM_JOB_END = "** did not succeed."
 #: Labels applied when the target repository already has them. None is
 #: created: whether the publishing identity may create labels is not assumed.
 LABELS = {"run": ("ci", "bug"), "security": ("security",)}
@@ -458,6 +458,14 @@ def harvest_legs(
     return [job for job in jobs if _is_harvest_leg(source, str(job.get("name") or ""))]
 
 
+def _item_job(body: str) -> str:
+    """The job a run item's first line names (:func:`_job_item`), or ``""``."""
+    first = body.split("\n", 1)[0]
+    if not first.startswith("**") or not first.endswith(ITEM_JOB_END):
+        return ""
+    return first.removesuffix(ITEM_JOB_END).partition("** / **")[2]
+
+
 def _retired_leg(source: str, path: str) -> Callable[[Mapping[str, Any]], str]:
     """Recognizes an item opened for a harvest leg of the workflow at ``path``.
 
@@ -467,15 +475,11 @@ def _retired_leg(source: str, path: str) -> Callable[[Mapping[str, Any]], str]:
 
     def why(issue: Mapping[str, Any]) -> str:
         body = str(issue.get("body") or "")
-        named = ITEM_JOB.match(body)
+        name = _item_job(body)
         marked = MARKER.search(body)
-        if (
-            named is None
-            or marked is None
-            or not _is_harvest_leg(source, named["name"])
-        ):
+        if marked is None or not _is_harvest_leg(source, name):
             return ""
-        if marked.groups() != ("run", run_key(source, path, named["name"])):
+        if marked.groups() != ("run", run_key(source, path, name)):
             return ""
         return (
             "this job is a harvest leg, and a harvest leg opens no remediation item. "
