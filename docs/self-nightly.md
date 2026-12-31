@@ -86,6 +86,9 @@ The repository itself is read with `github.token`.
 - **Ratchet.** Its state is the snapshot in the rolling issue "Nightly findings (Core central
   scan)". Core's App opened that issue; the own night finds it, reads its baseline and goes on
   with it. No second issue, no new first night.
+- **Core's code.** `job.workflow_sha`, the commit GitHub resolved the caller's pin to. The
+  `items` job runs it with a token that writes issues, so it fetches it with
+  `trusted-checkout`, which refuses a commit that is not on Core's default branch.
 - **Remediation items.** Security items are keyed by repository. A leg's item keeps the key
   Core's run gave it (`remediation_items.run_key`), so an item the App opened is updated, and
   closed on green.

@@ -26,6 +26,7 @@ SELF = "self-nightly.yml"
 CALLED = ("nightly-sink.yml", "nightly-full-suite.yml", "pr-failure-harvest.yml")
 ONLY_IN_CORE = f"github.repository == '{CORE}'"
 RANK = {"none": 0, "read": 1, "write": 2}
+TRUSTED_CHECKOUT = f"{CORE}/.github/actions/trusted-checkout@"
 
 
 def load(name: str) -> dict[Any, Any]:
@@ -160,7 +161,9 @@ class RevisionTests(unittest.TestCase):
                 if body.get("if", "").endswith(ONLY_IN_CORE):
                     continue
                 for step in body.get("steps") or []:
-                    if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                    if not str(step.get("uses", "")).startswith(
+                        ("actions/checkout@", TRUSTED_CHECKOUT)
+                    ):
                         continue
                     with self.subTest(workflow=name, job=job):
                         self.assertIn("repository", step["with"])
@@ -170,6 +173,27 @@ class RevisionTests(unittest.TestCase):
                                 "${{ job.workflow_sha }}", step["with"]["ref"]
                             )
         self.assertEqual(1 + 2 + 3 + 3, found)
+
+    def test_the_file_nothing_in_core_calls_proves_what_it_fetches(self) -> None:
+        # CodeQL finds no caller of this file, so no event, and then takes every
+        # expression in it for untrusted (alert #1032, untrusted-checkout).
+        called = f"/{SELF}"
+        for path in WORKFLOWS.glob("*.yml"):
+            for job in (load(path.name).get("jobs") or {}).values():
+                self.assertNotIn(called, str(job.get("uses", "")), path.name)
+        steps = [
+            step
+            for body in load(SELF)["jobs"].values()
+            for step in body.get("steps") or []
+        ]
+        [fetch] = [s for s in steps if "checkout@" in str(s.get("uses", ""))]
+        self.assertRegex(fetch["uses"], re.escape(TRUSTED_CHECKOUT) + "[0-9a-f]{40}$")
+        # Exactly these: no admitted tag, no other token, no path.
+        self.assertEqual(
+            {"repository": CORE, "ref": "${{ job.workflow_sha }}"}, fetch["with"]
+        )
+        # The proof comes before Core's code runs with the token that writes.
+        self.assertEqual(load(SELF)["jobs"]["items"]["steps"][0], fetch)
 
     def test_nothing_reads_the_callers_commit_as_cores(self) -> None:
         for name in (SELF, *CALLED):

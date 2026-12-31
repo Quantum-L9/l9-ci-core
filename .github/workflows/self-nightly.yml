@@ -103,11 +103,15 @@ jobs:
       actions: read
       issues: write
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.0
+      # The commit GitHub resolved the caller's `uses:` pin to. This job writes
+      # issues, so the commit is proven to be on Core's default branch before
+      # git fetches a byte. Nothing in Core calls this file, so CodeQL cannot
+      # know its event and takes every expression in it for untrusted: an
+      # actions/checkout here whose ref or repository is one is an alert (#1032).
+      - uses: Quantum-L9/l9-ci-core/.github/actions/trusted-checkout@a86b0154cb17e94ee6b2d146ad65b56363e80636
         with:
           repository: Quantum-L9/l9-ci-core
           ref: ${{ job.workflow_sha }}
-          persist-credentials: false
       - name: Download this run's Analyze receipts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
