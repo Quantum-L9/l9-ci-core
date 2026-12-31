@@ -779,12 +779,18 @@ about 20 s there before its first test.
 in every phase, takes those files out of pytest's arguments before collection. An argument
 goes only when all of this holds:
 
+- pytest is version 9 or later, and says so;
 - `PYTEST_ADDOPTS` names Core's argsfile, and pytest took its `--deselect`;
 - the argument's file exists, and its node id is exactly a deselected path;
 - it is the phase's own pytest or one of its xdist workers, not one a test starts.
 
 `file.py::test` counts as naming `file.py`. A folder is never taken out: `--ignore` already
 works there. When no argument would be left, all of them stay.
+
+**Why pytest 9.** Before it, what stands between two arguments matters: `FILE` directly
+followed by `FILE::test` collects that one test only. With the deselected file between them
+gone, 8.2.2, 8.3.5 and 8.4.2 lost selected tests, and a run with a failing one exited 0. On
+those versions the plugin leaves the arguments alone: nothing is saved and nothing is lost.
 
 **What does not change.** The selection, the tests that run and their order. Without a scope,
 the nightly included, the plugin leaves the arguments alone.
@@ -794,6 +800,14 @@ they already did for a file found through a folder:
 
 - an import error in a deselected file, which failed the scoped run;
 - a named test that does not exist in a deselected file.
+
+**The change itself can cause that import error.** The scope can leave out a test file the
+change breaks: one beyond the limit of 40 files, or one whose dependency the change removes
+from `pyproject.toml`. Only the nightly reports it then, after the merge.
+
+**A selected test can now fail that passed before.** With pytest's default import mode,
+importing a file puts its folder on `sys.path`. A selected test that relied on a deselected
+file doing that fails visibly, as it does when run alone. Give the test its own import path.
 
 An import error in a selected file fails the run as before.
 

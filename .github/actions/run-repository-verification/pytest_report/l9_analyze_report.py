@@ -75,7 +75,8 @@ thing here that changes what pytest does. A consumer's command can name test fil
 Core's pull-request scope deselects whole. pytest never applies ``--ignore`` to a file its
 command names, so it imported each of them only to drop its tests. In the phase's own
 session and its xdist workers, those files leave the argument list before collection. The
-tests that run are the same. Without Core's argsfile in ``PYTEST_ADDOPTS`` nothing changes.
+tests that run are the same. Without Core's argsfile in ``PYTEST_ADDOPTS``, or below
+pytest 9, nothing changes.
 """
 
 from __future__ import annotations
@@ -101,6 +102,10 @@ FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
 SCOPE_ENV = "PYTEST_ADDOPTS"
 SCOPE_ARGSFILE = "l9-pr-test-scope.args"
 DESELECT = "--deselect="
+#: The first pytest whose collection does not depend on what stands between two arguments.
+#: Before it, ``FILE`` directly followed by ``FILE::test`` collects that one test only, so
+#: taking a deselected file out from between them would lose selected tests.
+ORDER_FREE_PYTEST = 9
 #: pytest-xdist sets this in every worker before the worker's pytest starts.
 XDIST_WORKER_ENV = "PYTEST_XDIST_WORKER"
 #: ``stopped``: an interrupt (Ctrl-C, or Core at a phase's ceiling); ``pytest.exit``;
@@ -162,10 +167,13 @@ def _drop_deselected_files(config: Any) -> None:
 
     ``--deselect`` compares node ids, whose file part is relative to pytest's root, so an
     argument goes only when its file has exactly that id. A folder, a file that does not
-    exist and anything unexpected stay: pytest then does what it did before.
+    exist and anything unexpected stay: pytest then does what it did before. So does a
+    pytest older than ``ORDER_FREE_PYTEST``, or one that does not say its version.
     """
 
     try:
+        if importlib.import_module("pytest").version_tuple[0] < ORDER_FREE_PYTEST:
+            return
         dropped = _scope_deselected() & set(config.option.deselect or ())
         if not dropped or config.option.pyargs:
             return
@@ -180,7 +188,7 @@ def _drop_deselected_files(config: Any) -> None:
                 or file.relative_to(config.rootpath).as_posix() not in dropped
             ):
                 kept.append(argument)
-    except (AttributeError, OSError, TypeError, ValueError):
+    except (AttributeError, ImportError, LookupError, OSError, TypeError, ValueError):
         return
     # With no argument left pytest would collect its whole ``testpaths`` instead.
     if kept:
