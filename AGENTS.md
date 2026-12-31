@@ -4063,6 +4063,35 @@ repositories too, so their test ids, paths, findings and source excerpts were re
 Tests: `tests/tools/test_target_visibility.py`, `tests/tools/test_nightly_sink.py`,
 `tests/workflows/test_promotion_canary.py`, `tests/tools/test_pr_failure_harvest.py`.
 
+### The declared external checkout (2026-12-31) — amends §27 and this section
+
+The rule above judges the target. A target can also declare one more repository in `.l9/external-checkout.json`,
+and Core fetched that one with an organization token whoever could read the run. A public target
+declared a private repository, so a failing test in Core's public nightly could have printed its source.
+
+- **The rule.** In a public repository, or one that cannot be read, `checkout-external/checkout.py`
+  fetches the declared repository only when `tools/target_visibility.py` proves it public. The check
+  comes before the first git command and reads with the job's own `github.token`. A private repository
+  fetches what it declares, as before. There is no second rule and no list of exceptions.
+- **Every caller.** Repository verification (`org-ci.yml`, the promotion canary, the nightly full suite,
+  a repository's own night) and the `checkout-external` action. A new step that runs `checkout.py` passes
+  `L9_VISIBILITY_TOKEN`.
+- **Never named.** The run says that the declared checkout was withheld, not which one it was.
+- **Never a full pass.** Repository verification still runs its phases and its outputs are the same, but
+  it prints INCOMPLETE, a warning and a summary line, and records `external-checkout.json` for the
+  Analyze receipt. The receipt keeps `tests_passed` unknown, so it never reads `pass`, and it is no
+  source for reuse.
+- **Which check turns red.** The required check does not: on its events the phases are the verdict. The
+  nightly full suite leg does ("Enforce the Analyze receipt"), and so does a workflow that calls the
+  action and requires the checkout. The target repairs that: it moves the tests that need the private
+  source to a private repository, or drops the declaration. Do not add an exclusion here to hide it.
+- **When it applies.** Core's nightly runs the action from its own commit, so at the merge.
+  `org-ci.yml`, the canary and consumers run it at a pinned revision, so once the binding engine
+  moves the pin (§84, §86). Do not move it by hand.
+
+Tests: `tests/provisioning/test_external_checkout.py`, `tests/workflows/test_nightly_full_suite.py`,
+`tests/tools/test_receipt_reuse.py`.
+
 ## 112. A repository that holds only a generated site is validated as one (2026-12-30) — amends §13 — owner decision
 
 Owner, 2026-12-30, verbatim: "For website CI, adopt proportionate validation using existing Core

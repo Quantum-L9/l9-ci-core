@@ -2,7 +2,9 @@ name: Checkout external repository
 description: >
   Check out the repository declared in .l9/external-checkout.json. The read
   token reaches git only as an https://github.com extraheader. Later steps
-  receive the declared environment variable and not the token.
+  receive the declared environment variable and not the token. In a public
+  repository only a repository proven public is fetched (AGENTS.md section 111);
+  otherwise nothing is, the output state is withheld, and a required checkout fails.
 inputs:
   token:
     description: Read-only GitHub token. Empty fetches anonymously.
@@ -16,12 +18,18 @@ inputs:
     description: Fail when the consumer did not declare a checkout.
     required: false
     default: "true"
+outputs:
+  state:
+    description: fetched, withheld, or empty when nothing is declared
+    value: ${{ steps.checkout.outputs.state }}
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: checkout
+      shell: bash
       env:
         L9_GITHUB_READ_TOKEN: ${{ inputs.token }}
+        L9_VISIBILITY_TOKEN: ${{ github.token }}
         L9_REPOSITORY_WORKSPACE: ${{ inputs.workspace }}
         L9_EXTERNAL_CHECKOUT_REQUIRED: ${{ inputs.required }}
       run: python3 "${GITHUB_ACTION_PATH}/checkout.py"

@@ -428,6 +428,13 @@ jobs:
             exit 0
           fi
           subject="${REPOSITORY}@${REVISION:0:12}: status ${STATUS:-unavailable}; mode ${MODE:-unavailable}; failure ${FAILURE:-unavailable}"
+          if [ "${STATUS}" = "pass" ] && [ -e "${RUNNER_TEMP}/l9-analyze-report/external-checkout.json" ]; then
+            # AGENTS.md section 111. The receipt says the same and is the
+            # leg's verdict: "Enforce the Analyze receipt" fails the leg.
+            echo "::warning title=Nightly full suite::${subject}; not a full pass: the declared external checkout was withheld"
+            echo "- Full suite incomplete: ${subject}; the declared external checkout was withheld, so what needs it was not verified" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
           case "${STATUS}" in
             pass)
               echo "- Full suite ${subject}" >> "${GITHUB_STEP_SUMMARY}"

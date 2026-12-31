@@ -177,7 +177,12 @@ class ScopeAndIdentityTests(unittest.TestCase):
 
 class EnforceTests(unittest.TestCase):
     def enforce(
-        self, status: str, *, sidecar: dict[str, Any] | None = None, tail: str = ""
+        self,
+        status: str,
+        *,
+        sidecar: dict[str, Any] | None = None,
+        tail: str = "",
+        withheld: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], str]:
         step = suite_step("Enforce the full suite")
         self.assertEqual(ALWAYS, step["if"])
@@ -185,6 +190,10 @@ class EnforceTests(unittest.TestCase):
             temp = Path(tmp)
             summary = temp / "summary"
             summary.touch()
+            if withheld:
+                report = temp / receipt_tool.REPORT_DIR
+                report.mkdir()
+                (report / receipt_tool.EXTERNAL_RECORD_FILE).write_text("{}")
             if sidecar is not None:
                 (temp / "l9-repository-verification-failure.json").write_text(
                     json.dumps(sidecar), encoding="utf-8"
@@ -256,6 +265,15 @@ class EnforceTests(unittest.TestCase):
         self.assertIn(
             "Full suite Quantum-L9/Example@aaaaaaaaaaaa: status pass", summary
         )
+
+    def test_a_withheld_external_checkout_is_not_a_full_pass(self) -> None:
+        completed, summary = self.enforce("pass", withheld=True)
+        self.assertEqual(0, completed.returncode, completed.stdout)
+        self.assertIn("not a full pass", completed.stdout)
+        self.assertIn("Full suite incomplete: Quantum-L9/Example", summary)
+        self.assertNotIn("- Full suite Quantum-L9/Example", summary)
+        # A failure stays a failure.
+        self.assertEqual(1, self.enforce("fail", withheld=True)[0].returncode)
 
     def test_no_contract_is_a_warning_not_a_failure(self) -> None:
         completed, summary = self.enforce("not_applicable")
@@ -901,6 +919,49 @@ class NightlyLegReceiptTests(NightlyLegCase):
         self.assertIsNone(receipt["class"])
         self.assertEqual(("unscoped", True), (receipt["completeness"]["status"],
                                               receipt["completeness"]["complete"]))  # fmt: skip
+
+    def withhold(self) -> None:
+        path = self.runner_temp / receipt_tool.REPORT_DIR
+        path.mkdir(parents=True, exist_ok=True)
+        (path / receipt_tool.EXTERNAL_RECORD_FILE).write_text(
+            json.dumps({"state": "withheld"}), encoding="utf-8"
+        )
+
+    def test_a_withheld_checkout_keeps_a_passing_suite_from_pass(self) -> None:
+        # AGENTS.md section 111: every test that ran passed, and that is not a pass.
+        self.withhold()
+        receipt = self.leg(
+            [session(selected=2, passed=2, items=ITEMS, rootdir=str(self.workspace))]
+        )
+        self.assertEqual("incomplete", receipt["verdict"]["result"])
+        self.assertEqual([], receipt_tool.validate(receipt))
+        self.assertEqual("unknown", self.obligation(receipt, "tests_passed"))
+        self.assertIs(True, receipt["completeness"]["complete"])
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, receipt_tool.RECEIPT_FILE).write_text(json.dumps(receipt))
+            green, lines = receipt_tool.enforce(Path(tmp))
+        self.assertFalse(green, "the leg must not stand green")
+        self.assertIn("the declared external checkout was withheld", lines[0])
+
+    def test_a_failed_test_is_still_a_failure_without_the_checkout(self) -> None:
+        self.withhold()
+        receipt = self.leg(
+            [
+                session(
+                    selected=2,
+                    passed=1,
+                    failed=1,
+                    exitstatus=1,
+                    items=ITEMS,
+                    rootdir=str(self.workspace),
+                )
+            ],
+            RECEIPT_JOB_STATUS="failure",
+            RECEIPT_VERIFY_STATUS="fail",
+            RECEIPT_VERIFY_FAILURE="command",
+        )
+        self.assertEqual("fail", receipt["verdict"]["result"])
+        self.assertEqual("unsatisfied", self.obligation(receipt, "tests_passed"))
 
     def test_a_failing_test_fails_the_receipt(self) -> None:
         receipt = self.leg(
