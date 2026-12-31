@@ -15,7 +15,9 @@ Three feeds use the one engine (:func:`reconcile`):
     a failed job. A later run in which the same job succeeds closes the item.
     For a nightly full suite leg the Analyze receipt is the authority
     (``analyze_receipt.enforce``): it classifies the failure, and a leg whose
-    receipt proves no suite ran never closes an item.
+    receipt proves no suite ran never closes an item. A failure-harvest leg in
+    a repository's own night is no item (AGENTS.md section 103): it is counted in
+    the run's summary, and an item an earlier version opened for one is closed.
 
 ``security``
     The counted code scanning alerts and known vulnerabilities of one
@@ -43,7 +45,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -84,6 +86,14 @@ CORE_LEGS = {
     SUITE_LEG: ".github/workflows/nightly-full-suite.yml",
     "Nightly ": ".github/workflows/nightly-sink.yml",
 }
+#: The harvest as a run of a repository's own night names it (REST
+#: ``referenced_workflows``), and the job of ``self-nightly.yml`` that calls it.
+HARVEST_WORKFLOW = f"{CORE_REPOSITORY}/.github/workflows/pr-failure-harvest.yml@"
+HARVEST_JOB = "harvest"
+#: The leg's own name, ``pr-failure-harvest.yml`` ``jobs.harvest.name``.
+HARVEST_LEG = re.compile(r"Harvest (?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*) [1-9][0-9]{0,19}")
+#: The end of the first line of a run item's body (:func:`_job_item`).
+ITEM_JOB_END = "** did not succeed."
 #: Labels applied when the target repository already has them. None is
 #: created: whether the publishing identity may create labels is not assumed.
 LABELS = {"run": ("ci", "bug"), "security": ("security",)}
@@ -122,6 +132,8 @@ class Plan:
     desired: list[Item] = field(default_factory=list)
     #: (kind, key) -> the evidence that the failure is gone.
     resolved: dict[tuple[str, str], str] = field(default_factory=dict)
+    #: Why an item the creator opened should never have been one, or ``""``.
+    retired: Callable[[Mapping[str, Any]], str] | None = None
 
 
 def item_key(kind: str, *parts: str) -> str:
@@ -249,7 +261,8 @@ def reconcile(
 
     ``authoritative`` names kinds whose desired set is complete: an open item
     of such a kind that the plan no longer desires is closed with
-    ``close_evidence``. For every other kind only ``plan.resolved`` closes.
+    ``close_evidence``. For every other kind only ``plan.resolved`` closes, and
+    ``plan.retired`` closes an item of ``creator`` that should not exist.
     """
     if not REPOSITORY.fullmatch(repository):
         raise ItemError(f"invalid repository {repository!r}")
@@ -320,6 +333,26 @@ def reconcile(
         )
         result["closed"].append(number)
 
+    for identity, issue in sorted(held.items()) if plan.retired else ():
+        if (
+            identity in desired
+            or issue.get("state") != "open"
+            or (issue.get("user") or {}).get("login") != creator
+        ):
+            continue
+        why = plan.retired(issue) if plan.retired else ""
+        if not why:
+            continue
+        number = int(issue["number"])
+        _comment(transport, repository, number, "Closed: " + why)
+        _patch(
+            transport,
+            repository,
+            number,
+            {"state": "closed", "state_reason": "not_planned"},
+        )
+        result["closed"].append(number)
+
     to_open.sort(key=lambda item: (-item.weight, item.kind, item.key))
     labels: set[str] | None = None
     for index, item in enumerate(to_open):
@@ -383,6 +416,79 @@ def run_key(source: str, path: str, name: str) -> str:
         if leaf.startswith(start) and LEG.search(leaf):
             return item_key("run", CORE_REPOSITORY.lower(), workflow, leaf)
     return item_key("run", source.lower(), path, name)
+
+
+def _calls_harvest(run: Mapping[str, Any]) -> bool:
+    """Whether the run is a repository's own night that calls Core's harvest."""
+    called = run.get("referenced_workflows")
+    return isinstance(called, list) and any(
+        isinstance(entry, Mapping)
+        and str(entry.get("path") or "").startswith(HARVEST_WORKFLOW)
+        for entry in called
+    )
+
+
+def _is_harvest_leg(source: str, name: str) -> bool:
+    """Whether ``name`` is a harvest leg's job in ``source``'s own night.
+
+    GitHub joins the names of the calling jobs and the job with `` / ``:
+    ``<caller> / harvest / Harvest <slug> <run id>``, then the Resolver's one job
+    when the leg started. The leg reads only the repository it runs in, so any other
+    slug is another job.
+    """
+    parts = name.split(" / ")
+    for at in (len(parts) - 2, len(parts) - 1):
+        if at < 2 or parts[at - 1] != HARVEST_JOB:
+            continue
+        found = HARVEST_LEG.fullmatch(parts[at])
+        if found and found["slug"] == re.sub(r"[^a-z0-9]+", "-", source.lower()).strip(
+            "-"
+        ):
+            return True
+    return False
+
+
+def harvest_legs(
+    run: Mapping[str, Any], jobs: Sequence[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The harvest legs among a run's jobs; none unless the run calls the harvest."""
+    if not _calls_harvest(run):
+        return []
+    source = str((run.get("repository") or {}).get("full_name") or "")
+    return [job for job in jobs if _is_harvest_leg(source, str(job.get("name") or ""))]
+
+
+def _item_job(body: str) -> str:
+    """The job a run item's first line names (:func:`_job_item`), or ``""``."""
+    first = body.split("\n", 1)[0]
+    if not first.startswith("**") or not first.endswith(ITEM_JOB_END):
+        return ""
+    return first.removesuffix(ITEM_JOB_END).partition("** / **")[2]
+
+
+def _retired_leg(source: str, path: str) -> Callable[[Mapping[str, Any]], str]:
+    """Recognizes an item opened for a harvest leg of the workflow at ``path``.
+
+    The body names the job, and the marker's key proves that name: it is the key
+    this tool gives to exactly that job.
+    """
+
+    def why(issue: Mapping[str, Any]) -> str:
+        body = str(issue.get("body") or "")
+        name = _item_job(body)
+        marked = MARKER.search(body)
+        if marked is None or not _is_harvest_leg(source, name):
+            return ""
+        if marked.groups() != ("run", run_key(source, path, name)):
+            return ""
+        return (
+            "this job is a harvest leg, and a harvest leg opens no remediation item. "
+            "Its name carries the id of the run it read, so no later job could close "
+            "this issue. The nightly record (artifact `pr-failure-harvest-record-*` "
+            "of the night's run) says why a leg built nothing."
+        )
+
+    return why
 
 
 def _leg_repository(job_name: str, owner: str) -> str | None:
@@ -578,10 +684,14 @@ def run_plans(
     owner = source.split("/")[0]
     plans: dict[str, Plan] = {}
     failed_any = False
+    calls_harvest = _calls_harvest(run)
     for job in sorted(jobs, key=lambda entry: str(entry.get("name") or "")):
         name = str(job.get("name") or "")
         conclusion = str(job.get("conclusion") or "")
         if not name or ADVISORY in name:
+            continue
+        if calls_harvest and _is_harvest_leg(source, name):
+            failed_any = failed_any or conclusion in FAILED
             continue
         routed = _leg_repository(name, owner) if route_legs else None
         target = routed or source
@@ -615,6 +725,8 @@ def run_plans(
             # ran, proves nothing: the item stays as it is.
     whole = ("run", item_key("run", source.lower(), str(run.get("path")), WHOLE_RUN))
     plan = plans.setdefault(source, Plan())
+    if calls_harvest:
+        plan.retired = _retired_leg(source, str(run.get("path")))
     if run.get("conclusion") == "success":
         plan.resolved[whole] = f"the run succeeded: {run.get('html_url')}"
     elif run.get("conclusion") in FAILED and not failed_any:
@@ -765,6 +877,25 @@ def _jobs(transport: Transport, repository: str, run_id: int) -> list[dict[str, 
         page += 1
 
 
+def _report_harvest(run: Mapping[str, Any], jobs: Sequence[Mapping[str, Any]]) -> None:
+    """Say how many harvest legs failed: they open no item, and the run stays red."""
+    legs = harvest_legs(run, jobs)
+    if not legs:
+        return
+    failed = sum(1 for leg in legs if leg.get("conclusion") in FAILED)
+    text = (
+        f"{failed} of {len(legs)} harvest legs failed. A harvest leg opens no "
+        "remediation item; the nightly record says why a leg built nothing "
+        f"(artifact `pr-failure-harvest-record-{run.get('id')}-"
+        f"{run.get('run_attempt') or 1}`)."
+    )
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(f"### Remediation items\n\n{text}\n")
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if not REPOSITORY.fullmatch(args.repository):
         raise ItemError(f"invalid repository {args.repository!r}")
@@ -793,15 +924,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if args.receipts and (args.current or run.get("path") == args.receipt_workflow)
         else None
     )
+    jobs = _jobs(reader, args.repository, int(args.run_id))
+    _report_harvest(run, jobs)
     plans = run_plans(
         run,
-        _jobs(reader, args.repository, int(args.run_id)),
+        jobs,
         route_legs=args.route_legs,
         receipts=receipts,
     )
     failed = False
     for repository, plan in sorted(plans.items()):
-        if not plan.desired and not plan.resolved:
+        if not plan.desired and not plan.resolved and plan.retired is None:
             continue
         if args.dry_run:
             # What would be asked of the repository; nothing is read from or
