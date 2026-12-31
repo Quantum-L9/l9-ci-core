@@ -4164,3 +4164,20 @@ its plan, its token step's log and its apply result named them.
 Record: `docs/nightly-deep-consumer-contract.md`, "Private repositories". Tests:
 `tests/workflows/test_nightly_apply.py`, `tests/workflows/test_org_nightly_dispatch.py`,
 `tests/tools/test_target_visibility.py`.
+
+## 115. `self-nightly.yml` proves the Core commit it runs (2026-12-31) — amends §113
+
+CodeQL alert #1032 (`actions/untrusted-checkout/medium`) failed Core's ratchet the night after §113
+landed. The checkout it named was `Quantum-L9/l9-ci-core` at `job.workflow_sha`: a literal and the
+commit GitHub resolved the caller's own pin to. No pull request, input or event chooses it.
+
+- **Why only that file.** Nothing in Core calls `self-nightly.yml`, so CodeQL finds no event for it and
+  then takes every expression in the file for untrusted. The nightlies it calls have a schedule of
+  their own, and the same `ref` there is no alert.
+- **Rule.** In a workflow that is only called, and by nothing in Core, fetch a revision that an
+  expression names with `trusted-checkout`, never with `actions/checkout`. It proves the commit is on
+  the default branch before git fetches it. Do not dismiss the alert or raise the baseline.
+- **Effect.** The `items` job, which writes issues, now refuses a Core commit that never reached
+  `main`. The pin is a self-pin like the others: the binding engine moves it (§84).
+
+Tests: `tests/workflows/test_self_nightly.py`.
