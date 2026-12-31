@@ -252,28 +252,35 @@ only. They now also say what was left:
 - The scope record's `stopped` entry carries it as `not_run`, and the receipt's reason repeats it.
 
 **A stop after the last test.** When the limit came while pytest was shutting down, no session line
-existed and the phase failed, although every test had passed (Cursor-Governance job 164273375737:
-1,267 tests done, stopped in pytest-xdist's teardown). A stop in the middle of the same tests was
-deferred. The session line written before the xdist teardown (l9-ci-core#860) answers that job.
-It does not answer a session without workers, or another plugin that hangs first.
+existed and the phase failed, although every test had passed. A stop in the middle of the same
+tests was deferred. The line is now written first of all in `pytest_sessionfinish`, in every
+session. Until now that held only where pytest-xdist is installed (l9-ci-core#860).
 
-Now the session writes the same evidence once the last selected test has reported, before any
-shutdown starts. It goes into the session's `.open` file, with no exit status. Core defers such a
-stop only when that file shows every selected test reported, and no failure, error or collection
-error. These still fail the phase:
+- **What this adds** is the session without pytest-xdist. The job that raised the question
+  (Cursor-Governance 164273375737: 1,267 tests done) was stopped inside xdist's own
+  `pytest_sessionfinish`. #860 answers that case, not this change; it needs only the pin move.
+- **The line holds the exit status pytest had decided.** A session that failed after its last test
+  still fails the phase: coverage below its threshold, a gate at the end of the test loop, or
+  `pytest.exit` with a code.
+- **A session killed before `pytest_sessionfinish` has no exit status.** Its `.open` file proves
+  nothing, whatever its tests did, and the phase fails.
+- **Stricter than before:** a session that its own stop condition or `pytest.exit` ended is not
+  deferred, because Core's stop is not what ended it. That includes a stop condition set after the
+  last test with several workers, which was deferred.
 
-- an empty or unreadable file, or a selected test without a report;
-- any failure, also one reported after the last test;
-- a run in which a test runs more than once (`--dist=each`, one test named twice).
+**Open.** A plugin can change the exit status inside its own `pytest_sessionfinish` and then hang.
+The line is written before that, so such a session is deferred. With pytest-xdist installed that was
+already so; without it the phase failed before this change. pytest-cov decides its threshold earlier,
+at the end of the test loop, so it is not such a case. The nightly runs the whole suite and shows it.
 
 A stop is never a pass: the phase stays `not_run`, its counts in the receipt stay unknown, and the
-nightly runs the whole suite. No reuse rule changes. For a process that dies without Core stopping
-it, the receipt reads an `.open` file as before: what ran is unknown.
+nightly runs the whole suite. No reuse rule changes.
 
 The verification action reads its own revision, so this reaches the other repositories only when the
 binding engine advances Core's action pin. Until then their stops read as before.
 
 Readers: `run.py` `_stopped_sessions`, `stopped_counts`, `stopped_sentence`;
-`l9_analyze_report.py` `testify`. Tests:
+`l9_analyze_report.py` `_LineFirst`. Tests:
 `tests/actions/test_repository_verification_receipt_report.py` (`StoppedPhaseEvidenceTests`,
-`SessionEndTests`, and `RealPytestTests`, which stops a real pytest that hangs in its shutdown).
+`SessionEndTests`, and `RealPytestTests`, which stops real pytest runs in their shutdown, with and
+without pytest-xdist where it is installed).

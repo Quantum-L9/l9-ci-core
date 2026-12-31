@@ -1556,11 +1556,9 @@ def run_reported_phase(
 def _stopped_sessions(phase: str) -> list[dict[str, object]] | None:
     """What the stopped phase's own pytest sessions say, or ``None`` for unknown.
 
-    One entry per session, from the report plugin's files and never from log text.
-    A session that never wrote its line speaks only when every selected test had
-    reported before it hung: the plugin then left the line in the session's
-    ``.open`` file, with no exit status. An empty or unreadable file, or a selected
-    test without a report, makes the whole answer unknown.
+    One entry per session, from the report plugin's lines and never from log text. A
+    session that never wrote its line (its ``.open`` file is left) makes the whole
+    answer unknown: whatever its tests did, pytest had not said how it ends.
     """
 
     directory = analyze_report_dir()
@@ -1568,18 +1566,13 @@ def _stopped_sessions(phase: str) -> list[dict[str, object]] | None:
         return None
     name = phase_report_file(phase)
     try:
-        path = directory / name
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if any(directory.glob(f"{name}.*.open")):
+            return None
+        text = (directory / name).read_text(encoding="utf-8")
         lines = [json.loads(line) for line in text.splitlines() if line.strip()]
-        sessions = [line for line in lines if line["role"] == "session"]
-        for left in sorted(directory.glob(f"{name}.*.open")):
-            line = json.loads(left.read_text(encoding="utf-8"))
-            if line["exitstatus"] is not None or _not_run(line) != 0:
-                return None
-            sessions.append({**line, "exitstatus": 0})
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return [line for line in lines if line["role"] == "session"]
+    except (OSError, ValueError, KeyError, TypeError):
         return None
-    return sessions
 
 
 def _not_run(session: dict[str, object]) -> int | None:
@@ -1603,15 +1596,16 @@ def stopped_without_failure(phase: str) -> bool:
     """Whether the stopped phase's own pytest sessions say no test had failed.
 
     Read from :func:`_stopped_sessions`. No session, an unknown one, one that ended
-    in anything but success, an interrupt or no tests, or any failure or error is
-    ``False``: a stop proves nothing, so only positive evidence may turn it into a
-    deferral.
+    in anything but success, an interrupt or no tests, one that its own stop condition
+    or ``pytest.exit`` ended, or any failure or error is ``False``: a stop proves
+    nothing, so only positive evidence may turn it into a deferral.
     """
 
     sessions = _stopped_sessions(phase)
     try:
         return bool(sessions) and all(
             line["exitstatus"] in STOPPED_CLEANLY
+            and line.get("stopped") in (None, "interrupt")
             and line["failed"] == line["errored"] == line["collection_errors"] == 0
             for line in sessions or []
         )
