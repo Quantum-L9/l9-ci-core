@@ -811,7 +811,7 @@ identical in every row.
 | Cursor-Governance run 53018118403, whole call with 4 workers | 36.6 s | 36.7 s |
 
 Method: one local machine with 4 cores; collection is the faster of two runs, a whole call is
-one run. Cursor-Governance names 27 files, and its whole call shows no gain.
+one run. Cursor-Governance names 26 files, and its whole call shows no gain.
 
 Undo: remove `_drop_deselected_files` from the plugin. Tests:
 `tests/actions/test_report_plugin_deselected_files.py`.
