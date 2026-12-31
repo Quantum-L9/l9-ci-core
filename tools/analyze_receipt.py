@@ -406,6 +406,21 @@ def session_stop(session: Mapping[str, Any]) -> str | None:
     return "; ".join(parts) or None
 
 
+def _stops(sessions: Sequence[dict[str, Any]], unended: Unended) -> list[str]:
+    """One sentence for each way the phase's sessions did not run to their end."""
+
+    stops = [
+        f"pytest session {index} of {len(sessions)} did not run to its end: {stop}"
+        for index, session in enumerate(sessions, 1)
+        if (stop := session_stop(session)) is not None
+    ]
+    if unended.died:
+        stops.append(
+            f"{unended.died} pytest session(s) died after the last test, before the end"
+        )
+    return stops
+
+
 def summarise(
     lines: Sequence[dict[str, Any]], action: str, unended: Unended = Unended()
 ) -> dict[str, Any]:
@@ -437,24 +452,14 @@ def summarise(
             0,
         )
     totals = dict.fromkeys(COUNT_FIELDS, 0)
-    stops = []
+    stops = _stops(sessions, unended)
     for index, session in enumerate(sessions, 1):
         counts = _session_counts(session, workers)
-        stop = session_stop(session)
-        name = f"pytest session {index} of {len(sessions)}"
-        if stop is not None:
-            stops.append(f"{name} did not run to its end: {stop}")
         if isinstance(counts, list):
-            reason = f"{name} recorded no {', '.join(counts)}"
-            return _unknown(
-                "; ".join([*stops[-1:], reason]) if stop else reason, len(sessions)
-            )
+            reason = f"pytest session {index} of {len(sessions)} recorded no {', '.join(counts)}"
+            return _unknown("; ".join([*stops, reason]), len(sessions))
         for name in COUNT_FIELDS:
             totals[name] += counts[name]
-    if unended.died:
-        stops.append(
-            f"{unended.died} pytest session(s) died after the last test, before the end"
-        )
     partial = (
         action in ("scoped", "none")
         or totals["deselected"] > 0

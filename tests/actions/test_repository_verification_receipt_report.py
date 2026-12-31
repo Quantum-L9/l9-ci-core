@@ -148,7 +148,9 @@ class _Manager:
         self.registered.append((plugin_object, name))
 
 
-class PluginCase(unittest.TestCase):
+class PluginCase:
+    """What the tests of the plugin's hooks share; each is also a ``TestCase``."""
+
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -181,7 +183,7 @@ class PluginCase(unittest.TestCase):
         return manager
 
 
-class PluginHookTests(PluginCase):
+class PluginHookTests(PluginCase, unittest.TestCase):
     def test_the_plugin_leaves_no_trace_for_processes_the_tests_start(self) -> None:
         # A test that starts its own pytest with its own PYTHONPATH inherits
         # PYTEST_PLUGINS; it must not name a plugin that process cannot import.
@@ -290,7 +292,7 @@ class PluginHookTests(PluginCase):
         plugin.pytest_sessionfinish(exitstatus=0)  # no exception
 
 
-class SessionEndTests(PluginCase):
+class SessionEndTests(PluginCase, unittest.TestCase):
     """How a session ended, and that it says so before xdist waits for its workers."""
 
     def start(self, *present: str, **state: Any) -> _Manager:
