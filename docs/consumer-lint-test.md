@@ -62,9 +62,9 @@ copy-first preset and starter callers were retired on 2026-10-22
 declaration of a lock-owned tool as `exact_match`, `exact_drift`,
 `range_admits_lock`, `range_excludes_lock`, `range_admits_older`, `unpinned`, or
 `unparseable`. Drift (`exact_drift`, `range_excludes_lock`,
-`range_admits_older`) is a warning at `file:line` and a summary line from
-org-ci.yml's "Report toolchain alignment drift (advisory)" step; it never fails
-the required check. Toolchain drift is housekeeping (operator decision
+`range_admits_older`) is one warning at `file:line` and a row in the summary, from
+org-ci.yml's "Report toolchain alignment (advisory)" step; `unpinned` and
+`unparseable` are notices. It never fails the required check. Toolchain drift is housekeeping (operator decision
 2026-11-20: only checks that protect working or secure code block a merge), so
 it is fixed as debt. The report is `l9.toolchain-alignment/v1` JSON at
 `.l9/runtime/toolchain-alignment.json`. Surfaces read:

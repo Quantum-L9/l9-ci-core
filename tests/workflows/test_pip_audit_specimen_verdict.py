@@ -133,7 +133,6 @@ def audit(change: dict[str, str], *, event: str = "pull_request") -> Verdict:
                 "GITHUB_OUTPUT": str(output),
                 "GITHUB_STEP_SUMMARY": str(root / ".summary"),
                 "RUNNER_TEMP": str(root / ".tmp"),
-                "L9_CI_INSTALL_COMMAND": "",
                 "EVENT_NAME": event,
                 "PR_BASE": base,
                 "PR_HEAD": head,
