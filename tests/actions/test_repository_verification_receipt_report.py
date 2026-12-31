@@ -376,6 +376,45 @@ class SessionEndTests(PluginCase, unittest.TestCase):
         plugin.pytest_sessionfinish(exitstatus=2)
         self.assertEqual("collection", self.lines()[0]["stopped"])
 
+    def marker(self) -> dict[str, Any] | None:
+        [left] = self.path.parent.glob("sessions.jsonl.*.open")
+        text = left.read_text(encoding="utf-8")
+        return json.loads(text) if text else None
+
+    def end(self, *names: str) -> None:
+        for name in names:
+            plugin.pytest_runtest_logreport(report=report(name, "call", "passed"))
+            plugin.pytest_runtest_logreport(report=report(name, "teardown", "passed"))
+
+    def test_the_marker_testifies_only_when_every_selected_test_has_ended(self) -> None:
+        self.start()  # a, b and c are selected; a has passed its call
+        self.end("a", "b")
+        plugin.pytest_runtest_logreport(report=report("c", "call", "passed"))
+        self.assertIsNone(self.marker(), "the teardown of c is still to come")
+        plugin.pytest_runtest_logreport(report=report("c", "teardown", "passed"))
+        line = self.marker()
+        assert line is not None
+        self.assertEqual((3, 3, 0), (line["selected"], line["passed"], line["failed"]))
+        self.assertIsNone(line["exitstatus"], "the session has not ended")
+        # A failure that comes late is in it.
+        plugin.pytest_runtest_logreport(report=report("b", "teardown", "failed"))
+        line = self.marker()
+        assert line is not None
+        self.assertEqual((2, 1), (line["passed"], line["errored"]))
+        plugin.pytest_sessionfinish(exitstatus=1)
+        self.assertEqual((1, []), (len(self.lines()), self.open_sessions()))
+
+    def test_tests_that_run_more_than_once_never_testify(self) -> None:
+        self.start()
+        assert plugin._RECORDER is not None
+        plugin._RECORDER.repeats = True  # --dist=each
+        self.end("a", "b", "c")
+        self.assertIsNone(self.marker())
+        plugin._RECORDER.repeats = False
+        plugin._RECORDER.selected = 4  # one node id selected twice
+        self.end("c")
+        self.assertIsNone(self.marker())
+
     def test_every_stop_has_words_in_the_receipt(self) -> None:
         self.assertEqual(set(plugin.STOPPED), set(writer.STOPPED_BY))
 
@@ -393,6 +432,71 @@ class StoppedPhaseEvidenceTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.name = runner.phase_report_file("test")
 
+    def left_open(self, line: str | dict[str, Any], pid: int = 1) -> None:
+        text = line if isinstance(line, str) else json.dumps(line) + "\n"
+        (self.report / f"{self.name}.{pid}.open").write_text(text)
+
+    def ended(self, **fields: Any) -> dict[str, Any]:
+        """The line of a session whose two selected tests have both reported."""
+
+        return {
+            "role": "session", "exitstatus": None, "selected": 2, "items": ["a", "b"],
+            "passed": 2, "failed": 0, "errored": 0, "skipped": 0,
+            "collection_errors": 0, "outcomes": {"unreported": []}, **fields,
+        }  # fmt: skip
+
+    def verdict(self) -> tuple[bool, int | None, int | None]:
+        return runner.stopped_without_failure("test"), *runner.stopped_counts("test")
+
+    def test_a_session_that_hung_after_its_last_test_testifies(self) -> None:
+        self.left_open(self.ended())
+        self.assertEqual((True, 2, 0), self.verdict())
+        # Beside an earlier session of the same phase.
+        self.evidence()
+        self.left_open(self.ended())
+        self.assertEqual((True, 8, None), self.verdict())
+
+    def test_a_marker_that_shows_less_than_that_proves_nothing(self) -> None:
+        for line in (
+            "",
+            "{",
+            "[]",
+            "null",
+            self.ended(outcomes={"unreported": ["b"]}),
+            self.ended(outcomes={}),
+            self.ended(selected=None),
+            self.ended(selected=3),
+            self.ended(items=None),
+            self.ended(exitstatus=0),
+        ):
+            with self.subTest(line=line):
+                self.left_open(line)
+                self.assertEqual((False, None, None), self.verdict())
+        # One good session does not speak for one that says nothing.
+        self.left_open(self.ended())
+        self.left_open("", pid=2)
+        self.assertEqual((False, None, None), self.verdict())
+
+    def test_a_marker_that_shows_a_failure_fails(self) -> None:
+        for field in ("failed", "errored", "collection_errors"):
+            with self.subTest(field=field):
+                self.left_open(self.ended(**{field: 1}))
+                self.assertFalse(self.verdict()[0])
+
+    def test_what_did_not_run_is_counted_or_unknown(self) -> None:
+        known = {"selected": 3, "items": ["a", "b", "c"]}
+        for expected, fields in (
+            (2, {**known, "outcomes": {"unreported": ["b", "c"]}}),
+            (0, {**known, "outcomes": {"unreported": []}}),
+            (None, {**known, "selected": None, "outcomes": {"unreported": []}}),
+            (None, {**known, "selected": 4, "outcomes": {"unreported": ["b"]}}),
+            (None, known),
+            (None, {}),
+        ):
+            with self.subTest(fields=fields):
+                self.assertEqual((True, 6), self.evidence(**fields))
+                self.assertEqual(expected, runner.stopped_counts("test")[1])
+
     def evidence(self, *left: str, **fields: Any) -> tuple[bool, int | None]:
         line = {
             "role": "session", "exitstatus": 2, "passed": 6,
@@ -401,7 +505,7 @@ class StoppedPhaseEvidenceTests(unittest.TestCase):
         (self.report / self.name).write_text(json.dumps(line) + "\n")
         for state in left:
             (self.report / f"{self.name}.1.{state}").touch()
-        return runner.stopped_without_failure("test"), runner.stopped_passed("test")
+        return self.verdict()[:2]
 
     def test_a_session_killed_after_its_line_still_testifies(self) -> None:
         self.assertEqual((True, 6), self.evidence())
@@ -797,6 +901,78 @@ class RealPytestTests(ReportedPhaseCase):
         self.assertEqual((1, True), (counts["failed"], counts["partial"]))
         self.assertIn("stopped by its own stop condition", counts["reason"])
         self.assertIn("2 selected test(s) never ran", counts["reason"])
+
+    def stop(self, conftest: str, suite: str, *options: str) -> dict[str, Any]:
+        """The scope record of a real pytest stopped at a ceiling of a few seconds."""
+
+        (self.workspace / "conftest.py").write_text(conftest)
+        (self.workspace / "test_suite.py").write_text(suite)
+        record: dict[str, Any] = {"action": "full", "scope_mode": "on"}
+        argv = [sys.executable, "-m", "pytest", "-q", *options]
+        with unittest.mock.patch.object(runner, "BUDGET_STOP_GRACE_SECONDS", 2):
+            try:
+                runner.run_reported_test_phase(
+                    "test", argv, self.workspace, 8, ("full", ""), record,
+                    nightly_past_budget=True,
+                )  # fmt: skip
+            except runner.PhaseBudgetExceeded:
+                self.assertEqual("fail", record["phase_status"])
+        return record
+
+    #: A shutdown that neither ends nor lets the interrupt through.
+    HANG = textwrap.dedent(
+        """
+        import time
+
+        def pytest_sessionfinish(session):
+            if hasattr(session.config, "workerinput"):
+                return
+            end = time.time() + 60
+            while time.time() < end:
+                try:
+                    time.sleep(1)
+                except KeyboardInterrupt:
+                    pass
+        """
+    )
+
+    def test_a_real_stop_in_the_shutdown_is_deferred_only_without_a_failure(
+        self,
+    ) -> None:
+        # Cursor-Governance job 164273375737: every test had passed, and the phase
+        # failed because its pytest was stopped while it shut down.
+        for failing in (False, True):
+            with self.subTest(failing=failing):
+                runner.reset_analyze_report()
+                record = self.stop(
+                    self.HANG, self.THREE.format(first=not failing, second="pass")
+                )
+                if failing:
+                    self.assertNotIn("stopped", record)
+                    continue
+                self.assertEqual("not_run", record["phase_status"])
+                self.assertEqual(
+                    (3, 0), (record["stopped"]["passed"], record["stopped"]["not_run"])
+                )
+
+    def test_a_real_stop_in_the_middle_counts_what_did_not_run(self) -> None:
+        workers = [[]]
+        if importlib.util.find_spec("xdist") is not None:
+            workers.append(["-n", "1"])
+        for options in workers:
+            with self.subTest(options=options):
+                runner.reset_analyze_report()
+                record = self.stop(
+                    "",
+                    self.THREE.format(
+                        first="True", second="import time; time.sleep(60)"
+                    ),
+                    *options,
+                )
+                self.assertEqual("not_run", record["phase_status"])
+                self.assertEqual(
+                    (1, 2), (record["stopped"]["passed"], record["stopped"]["not_run"])
+                )
 
     def test_a_real_session_killed_midway_is_never_a_phase_without_pytest(self) -> None:
         kill = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"

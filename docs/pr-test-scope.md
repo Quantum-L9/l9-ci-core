@@ -616,8 +616,9 @@ stopped)". The verdict is unchanged; the words are not:
 
 - The verdict line, the job summary and a notice on the check say
   `tests stopped at 120 s after N passed; the rest run in the nightly`. `N` is the passed
-  count of the phase's own pytest sessions (`stopped_passed`). When it cannot be read the
-  line says the count is unknown; it is never estimated.
+  count of the phase's own pytest sessions (`stopped_counts`). When it cannot be read the
+  line says the count is unknown; it is never estimated. Since 2026-12-31 the sentence also
+  says how many selected tests did not run (`docs/test-phase-nightly.md`).
 - The scope record carries `stopped` (`ceiling_seconds`, `elapsed_seconds`, `passed`). The
   receipt keeps the phase `not_run` with unknown counts, and gives the reason "the phase
   ran and was stopped at its ceiling" with that count (`tools/analyze_receipt.py`

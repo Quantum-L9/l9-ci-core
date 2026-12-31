@@ -39,7 +39,10 @@ env block, so a log is not a single unambiguous record.
        message is never copied.
      - From its start to its end a session keeps an empty file beside its line:
        `pytest-sessions-<phase>.jsonl.<pid>.open`, renamed to `.ending` once the line is
-       written. One that is left belongs to a session that did not end.
+       written. One that is left belongs to a session that did not end. Once every
+       selected test has reported, the `.open` file holds the line with
+       `exitstatus: null`; `run.py` reads it for a phase Core stopped at its ceiling
+       (`docs/test-phase-nightly.md`, 2026-12-31).
      - A phase whose pytest cannot import the plugin runs again without it.
        That run decides the verdict, and that phase's counts are `unknown`.
    - **`test-scope.json`**: the phase, the scope mode, the action (`full`,

@@ -34,6 +34,10 @@ A session also keeps an empty file beside the report from its start to its end:
 ``<report>.<pid>.open`` until its line is written, then ``<report>.<pid>.ending``. One
 that is left names a session that never ended: with ``.open`` what ran is unknown, with
 ``.ending`` the process died after its last test.
+Once every selected test has reported, the session puts the line it would write now into
+its ``.open`` file, with ``exitstatus: null``. A process that then hangs in its shutdown and
+is killed there, in any plugin and in any order, has said what its tests did; ``run.py``
+reads that for a phase it stopped itself. An empty ``.open`` file proves nothing.
 
 Per-file seconds (docs/pr-test-scope.md, 2026-12-29: record only). When
 ``L9_ANALYZE_FILE_SECONDS`` names a file, which ``run.py`` sets on no judged
@@ -207,6 +211,10 @@ class _Recorder:
         self.rootdir: str | None = None
         self.items: set[str] = set()
         self.results: dict[str, str] = {}
+        #: Node ids whose teardown reported: nothing of the test is still to come.
+        self.ended: set[str] = set()
+        #: ``--dist=each`` runs every test once per worker: one report is not the last.
+        self.repeats = False
         self.run: Any = None
         self.interrupt: str | None = None
         self.stopped: str | None = None
@@ -217,6 +225,7 @@ class _Recorder:
         self.seconds: dict[str, float] = {}
         # Beside the report until the session ends. A session killed before that
         # leaves it, so nobody reads an absent line as no session or no failure.
+        # Empty until every selected test has reported (``testify``).
         self.marker = f"{path}.{os.getpid()}.open" if role == "session" else ""
         if self.marker:
             try:
@@ -242,6 +251,30 @@ class _Recorder:
         rank = {"errored": 3, "failed": 2, "skipped": 1, "passed": 0}
         if current is None or rank[state] > rank[current]:
             self.results[nodeid] = state
+
+    def testify(self, report: Any) -> None:
+        """Once every selected test has reported, say so in the marker; never raises.
+
+        A later report writes it again, so a failure that comes late is in it. A
+        node id selected twice, or run by several workers, leaves it empty.
+        """
+
+        if report.when == "teardown":
+            self.ended.add(str(report.nodeid))
+        if (
+            not self.marker
+            or self.repeats
+            or not self.items
+            or self.selected != len(self.items)
+            or not self.items <= self.ended
+        ):
+            return
+        try:
+            text = json.dumps(self.line(None), sort_keys=True) + "\n"
+            with open(self.marker, "w", encoding="utf-8") as stream:
+                stream.write(text)
+        except (OSError, TypeError, ValueError):
+            pass
 
     def timing(self, report: Any) -> None:
         """Add one report's seconds to its test file; never raises."""
@@ -291,7 +324,7 @@ class _Recorder:
         if self.role == "session":
             record.update(counts)
             record["collection_errors"] = self.collection_errors
-            record["exitstatus"] = int(exitstatus)
+            record["exitstatus"] = None if exitstatus is None else int(exitstatus)
             record["items"] = sorted(self.items)
             record["rootdir"] = self.rootdir
             record["outcomes"] = self.outcomes()
@@ -473,6 +506,7 @@ def pytest_configure(config: Any) -> None:
     _drop_deselected_files(config)
     root = getattr(config, "rootpath", None) or getattr(config, "rootdir", None)
     _RECORDER.rootdir = None if root is None else str(root)
+    _RECORDER.repeats = getattr(getattr(config, "option", None), "dist", "") == "each"
     manager = config.pluginmanager
     if manager.hasplugin("xdist") and not manager.hasplugin("l9_analyze_report_xdist"):
         manager.register(_XdistHooks(), "l9_analyze_report_xdist")
@@ -504,6 +538,7 @@ def pytest_runtest_logreport(report: Any) -> None:
     if _RECORDER is not None and _RECORDER.role == "session":
         _RECORDER.timing(report)
         _RECORDER.outcome(report)
+        _RECORDER.testify(report)
 
 
 def pytest_keyboard_interrupt(excinfo: Any) -> None:
