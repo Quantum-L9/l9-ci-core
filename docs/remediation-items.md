@@ -72,7 +72,8 @@ the pin. l9-deploy is the first consumer (`failure-items.yml`).
 
 A repository that runs Core's nightlies on itself needs no listener: `self-nightly.yml`
 runs the tool as the last job of the night, with `--current`
-([self-nightly.md](self-nightly.md)).
+([self-nightly.md](self-nightly.md)). The legs of the failure harvest in that run open no
+item.
 
 ## Replay
 

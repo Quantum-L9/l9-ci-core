@@ -91,10 +91,11 @@ jobs:
       L9_FEEDBACK_PSEUDONYM_KEY: ${{ secrets.L9_FEEDBACK_PSEUDONYM_KEY }}
 
   # nightly-remediation-items.yml's tool, as a job of the run it reads: one issue per
-  # failed leg, closed by a later green one.
+  # failed leg, closed by a later green one. A harvest leg opens none (§103): the job
+  # waits for the harvest to say in the summary how many of its legs failed.
   items:
     name: Publish remediation items
-    needs: [sink, suite]
+    needs: [sink, suite, harvest]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15

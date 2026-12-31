@@ -18,6 +18,8 @@ import unittest.mock
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "remediation_items.py"
 BOT = "l9-nightly-dispatch[bot]"
@@ -547,6 +549,242 @@ class OwnNightTests(Enforced):
         self.assertEqual((True, ""), items.eligible(document, "main", "7"))
         for current in ("", "8"):
             self.assertFalse(items.eligible(document, "main", current)[0])
+
+
+class HarvestLegTests(unittest.TestCase):
+    """A harvest leg opens no item in a repository's own night (AGENTS.md section 103).
+
+    The night's one run holds the harvest too, so each failed leg became an item. A
+    leg's name carries the harvested run's id, so no later job ever closed one.
+    """
+
+    HOME = "Quantum-L9/SEO-Bot"
+    PATH = ".github/workflows/l9-nightly.yml"
+    CREATOR = "github-actions[bot]"
+    LEG = "night / harvest / Harvest quantum-l9-seo-bot 52676438571"
+    CALLED = f"{LEG} / Publish failure feedback"
+    HARVEST = f"{CORE}/.github/workflows/pr-failure-harvest.yml@{'d' * 40}"
+    #: Failed jobs that only resemble a leg. Each one is still an item.
+    LOOK_ALIKES = (
+        "night / harvest / Plan the harvest",
+        "night / harvest / Record the harvest",
+        "night / harvest / Harvest quantum-l9-other 52676438571 / Publish",
+        "night / harvest / Harvest quantum-l9-seo-bot-two 52676438571 / Publish",
+        "night / harvest / Harvest quantum-l9-seo-bot 052676438571 / Publish",
+        "night / harvest / Harvest quantum-l9-seo-bot latest / Publish",
+        "night / harvest / Harvest quantum-l9-seo-bot / Publish",
+        "night / harvest / Re-Harvest quantum-l9-seo-bot 52676438571 / Publish",
+        "night / harvest / Harvest quantum-l9-seo-bot 52676438571 / Publish / More",
+        "night / harvesting / Harvest quantum-l9-seo-bot 52676438571 / Publish",
+        "night / suite / Harvest quantum-l9-seo-bot 52676438571 / Publish",
+        "harvest / Harvest quantum-l9-seo-bot 52676438571 / Publish",
+        "Harvest quantum-l9-seo-bot 52676438571 / Publish",
+        "Harvest quantum-l9-seo-bot 52676438571",
+    )
+
+    def setUp(self) -> None:
+        self.github = FakeGitHub()
+
+    def night(self, *, harvest: bool = True, **changes: Any) -> dict[str, Any]:
+        home = {"full_name": self.HOME}
+        called = [{"path": self.HARVEST}] if harvest else []
+        return run(
+            **{
+                "path": self.PATH,
+                "name": "L9 nightly",
+                "status": "in_progress",
+                "conclusion": None,
+                "repository": home,
+                "head_repository": home,
+                "referenced_workflows": called,
+                **changes,
+            }
+        )
+
+    def plan(self, document: dict[str, Any], *jobs: dict[str, Any]) -> Any:
+        return items.run_plans(document, list(jobs), route_legs=True)[self.HOME]
+
+    def publish(self, document: dict[str, Any], *jobs: dict[str, Any]) -> Any:
+        return items.reconcile(
+            self.github, self.HOME, self.CREATOR, self.plan(document, *jobs)
+        )
+
+    def held(self, name: str, creator: str = CREATOR, **changes: Any) -> dict[str, Any]:
+        """An open issue as the tool wrote it before it knew the leg."""
+        (item,) = self.plan(self.night(harvest=False), job(name, "failure")).desired
+        issues = self.github.issues.setdefault(self.HOME, [])
+        issue = {
+            "number": len(issues) + 1,
+            "state": "open",
+            "user": {"login": creator},
+            "title": item.title,
+            "body": items.full_body(item),
+            **changes,
+        }
+        issues.append(issue)
+        return issue
+
+    def test_a_failed_leg_is_no_item(self) -> None:
+        for name in (self.CALLED, self.LEG, f"a / b / {self.CALLED}"):
+            for conclusion in ("failure", "cancelled", "timed_out"):
+                with self.subTest(name=name, conclusion=conclusion):
+                    plan = self.plan(self.night(), job(name, conclusion, "Build"))
+                    self.assertEqual([], plan.desired)
+
+    def test_a_job_that_resembles_a_leg_is_still_an_item(self) -> None:
+        for name in self.LOOK_ALIKES:
+            with self.subTest(name):
+                (item,) = self.plan(self.night(), job(name, "failure", "x")).desired
+                self.assertIn(name, item.title)
+
+    def test_only_a_run_that_calls_cores_harvest_has_legs(self) -> None:
+        for called in (
+            [],
+            [{"path": f"{CORE}/.github/workflows/nightly-sink.yml@{'d' * 40}"}],
+            [{"path": self.HARVEST.replace(CORE, "Quantum-L9/other")}],
+            [{"path": f"x{self.HARVEST}"}],
+        ):
+            with self.subTest(called):
+                document = self.night(referenced_workflows=called)
+                plan = self.plan(document, job(self.CALLED, "failure", "x"))
+                self.assertEqual(1, len(plan.desired))
+
+    def test_the_other_items_of_the_night_are_unchanged(self) -> None:
+        jobs = [
+            job("night / sink / Nightly Quantum-L9/SEO-Bot", "failure", "Scan"),
+            job("night / suite / Full suite Quantum-L9/SEO-Bot", "failure", "Verify"),
+            job("night / suite / Plan the nightly full suite", "success"),
+        ]
+        with_leg = self.plan(self.night(), *jobs, job(self.CALLED, "failure", "x"))
+        without = self.plan(self.night(harvest=False), *jobs)
+        self.assertEqual(without.desired, with_leg.desired)
+        self.assertEqual(without.resolved, with_leg.resolved)
+        self.assertEqual(2, len(with_leg.desired))
+
+    def test_a_finished_night_that_only_a_leg_failed_is_no_whole_run_item(self) -> None:
+        # Read again after it ended (a replay): the leg says why the run is red.
+        document = self.night(status="completed", conclusion="failure")
+        plan = self.plan(document, job(self.CALLED, "failure", "x"))
+        self.assertEqual([], plan.desired)
+
+    def test_an_item_opened_for_a_leg_is_closed_with_the_reason(self) -> None:
+        issue = self.held(self.CALLED)
+        result = self.publish(self.night(), job(self.CALLED, "failure", "x"))
+        self.assertEqual([1], result["closed"])
+        self.assertEqual("closed", issue["state"])
+        self.assertEqual("not_planned", issue["state_reason"])
+        ((_, number, comment),) = self.github.comments
+        self.assertEqual(1, number)
+        self.assertIn("harvest leg", comment)
+        self.assertIn("nightly record", comment)
+        # Once: the next night finds it closed and says nothing more.
+        again = self.publish(self.night(), job("night / sink / Plan", "success"))
+        self.assertEqual([], again["closed"])
+        self.assertEqual(1, len(self.github.comments))
+
+    def test_it_closes_on_a_night_without_that_leg(self) -> None:
+        self.held(self.CALLED)
+        result = self.publish(self.night(), job("night / sink / Plan", "success"))
+        self.assertEqual([1], result["closed"])
+
+    def test_nothing_else_is_closed(self) -> None:
+        for name in self.LOOK_ALIKES:
+            self.held(name)
+        leg = self.held(self.CALLED)
+        key = items.MARKER.search(leg["body"]).group(0)
+        other = items.marker("run", "0" * 64)
+        self.github.issues[self.HOME].pop()
+        # Another creator's, one with another job's key, one that lost its marker,
+        # one whose text no longer names the leg, and a security item.
+        self.held(self.CALLED, creator="someone")
+        self.held(self.CALLED, creator=BOT)
+        self.held(self.CALLED, body=leg["body"].replace(key, other))
+        self.held(self.CALLED, body=leg["body"].replace(key, ""))
+        self.held(self.CALLED, body=f"edited\n\n{key}\n")
+        self.held(self.CALLED, body=leg["body"].replace("kind=run", "kind=security"))
+        before = json.dumps(self.github.issues)
+        result = self.publish(self.night(), job(self.CALLED, "failure", "x"))
+        self.assertEqual([], result["closed"])
+        self.assertEqual(before, json.dumps(self.github.issues))
+        self.assertEqual([], self.github.comments)
+
+    def test_a_run_without_cores_harvest_closes_none(self) -> None:
+        self.held(self.CALLED)
+        document = self.night(harvest=False)
+        result = self.publish(document, job("night / sink / Plan", "success"))
+        self.assertEqual([], result["closed"])
+
+    def test_the_leg_names_are_the_workflows_own(self) -> None:
+        # The identity is spelled in two workflows and one tool: hold them together.
+        workflows = ROOT / ".github" / "workflows"
+        night = yaml.safe_load((workflows / "self-nightly.yml").read_text("utf-8"))
+        harvest = yaml.safe_load(
+            (workflows / "pr-failure-harvest.yml").read_text("utf-8")
+        )
+        (caller,) = [
+            key
+            for key, body in night["jobs"].items()
+            if str(body.get("uses", "")).endswith("/pr-failure-harvest.yml")
+        ]
+        leg = harvest["jobs"]["harvest"]["name"]
+        for expression, value in (
+            ("${{ matrix.slug }}", "quantum-l9-seo-bot"),
+            ("${{ matrix.run_id }}", "52676438571"),
+        ):
+            self.assertIn(expression, leg)
+            leg = leg.replace(expression, value)
+        self.assertEqual(self.LEG, f"night / {caller} / {leg}")
+
+    def test_the_command_reports_the_failed_legs(self) -> None:
+        jobs = [
+            job(self.CALLED, "failure", "Build feedback event"),
+            job(self.CALLED.replace("571", "606"), "success"),
+            job("night / sink / Nightly Quantum-L9/SEO-Bot", "success"),
+        ]
+        document = self.night(run_attempt=2)
+        self.held(self.CALLED)
+
+        def transport(token: str, prefix: str) -> Any:
+            def call(method: str, path: str, body: Any) -> tuple[int, Any]:
+                if path == f"/repos/{self.HOME}/actions/runs/7":
+                    return 200, document
+                if path == f"/repos/{self.HOME}":
+                    return 200, {"default_branch": "main"}
+                if path.startswith(f"/repos/{self.HOME}/actions/runs/7/jobs"):
+                    return 200, {"jobs": jobs}
+                return self.github(method, path, body)
+
+            return call
+
+        with tempfile.TemporaryDirectory() as temp:
+            page = Path(temp) / "summary.md"
+            out = io.StringIO()
+            with (
+                unittest.mock.patch.object(
+                    items.nightly_apply, "http_transport", transport
+                ),
+                unittest.mock.patch.dict(
+                    os.environ,
+                    {
+                        items.TOKEN_ENV: "write",
+                        "GITHUB_RUN_ID": "7",
+                        "GITHUB_STEP_SUMMARY": str(page),
+                    },
+                ),
+                contextlib.redirect_stdout(out),
+            ):
+                code = items.main(
+                    ["run", "--repository", self.HOME, "--run-id", "7", "--current"]
+                    + ["--creator", self.CREATOR, "--route-legs"]
+                )
+            self.assertEqual(0, code)
+            self.assertTrue(page.is_file(), "the run's summary names the legs")
+            text = page.read_text(encoding="utf-8")
+        self.assertIn("1 of 2 harvest legs failed", text)
+        self.assertIn("pr-failure-harvest-record-7-2", text)
+        self.assertIn("1 of 2 harvest legs failed", out.getvalue())
+        self.assertIn('"closed": [1]', out.getvalue())
+        self.assertIn('"opened": []', out.getvalue())
 
 
 class SecurityPlanTests(unittest.TestCase):

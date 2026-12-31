@@ -56,7 +56,7 @@ file with any other Core surface is not admitted, and the binding census reports
 | `sink` | read | read | write | write | Rolling issue, security items, SARIF, alerts for the ratchet |
 | `suite` | read | read | | | Runs the repository's own code, so it holds no write |
 | `harvest` | read | read | | | Lists the repository's own failed runs |
-| `items` | read | read | write | | One issue per failed leg |
+| `items` | read | read | write | | One issue per failed leg of the sink and the suite |
 | `feedback` | read | read | | | Reads this run's failed jobs |
 
 The caller grants the union. A called workflow can only keep or lower what its caller
@@ -92,6 +92,17 @@ The repository itself is read with `github.token`.
 - **Remediation items.** Security items are keyed by repository. A leg's item keeps the key
   Core's run gave it (`remediation_items.run_key`), so an item the App opened is updated, and
   closed on green.
+- **Harvest legs open no item** (AGENTS.md §103). The harvest is part of the night's one run,
+  so `items` recognizes its legs and skips them: the run calls Core's `pr-failure-harvest.yml`
+  (`referenced_workflows`), and the job's name is
+  `<calling job> / harvest / Harvest <the repository's own slug> <run id>`, with at most the
+  Resolver's job after it. Every other failed job is an item, the harvest's own plan and record
+  jobs included. `items` waits for the harvest and writes in the run's summary how many legs
+  failed; the nightly record (`pr-failure-harvest-record-<run id>-<attempt>`) holds the reasons.
+  The run stays red. Until 2026-12-31 each failed leg opened an item that no later job could
+  close, because its name carries the harvested run's id. The next night closes those itself,
+  as not planned and with the reason: only an open issue of its own creator whose marker holds
+  the key of exactly that leg.
 - **Coverage floor.** The repository's own `test` target owns it, as in Core's nightly.
 - **Receipts.** `l9.core-analyze-receipt/v4`, with Core's workflow path and blob
   (`job.workflow_ref`), `core_sha` from `job.workflow_sha`, and the tested revision. The job

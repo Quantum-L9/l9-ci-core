@@ -61,7 +61,8 @@ Once a day at 13:23 UTC, and by dispatch (`repository`, `hours`):
   harvest run red. The other legs still run (`fail-fast: false`), `record` still
   runs, and the record names the leg and the reason. A red harvest run opens no
   remediation item: a leg that could not build is evidence the record already
-  holds, not a defect of a nightly.
+  holds, not a defect of a nightly. The same holds in a repository's own night
+  ([self-nightly.md](self-nightly.md)).
 
 ## Why a leg built nothing
 

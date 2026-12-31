@@ -245,8 +245,12 @@ class OneRunTests(unittest.TestCase):
         jobs = load(SELF)["jobs"]
         self.assertEqual("sink", jobs["suite"]["needs"])
         self.assertIn("!cancelled()", jobs["suite"]["if"], "a red scan stops nothing")
-        for reader in ("items", "feedback"):
-            self.assertEqual(["sink", "suite"], jobs[reader]["needs"])
+        # The items job also counts the harvest's failed legs, so it waits for them.
+        for reader, needs in (
+            ("items", ["sink", "suite", "harvest"]),
+            ("feedback", ["sink", "suite"]),
+        ):
+            self.assertEqual(needs, jobs[reader]["needs"])
             self.assertIn("!cancelled()", jobs[reader]["if"])
         self.assertIn("--current", jobs["items"]["steps"][-1]["run"])
         feedback = jobs["feedback"]
