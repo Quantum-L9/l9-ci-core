@@ -112,6 +112,9 @@ REUSE_EVENTS = frozenset({"pull_request", "push", "merge_group"})
 #: What tools/analyze_receipt.py leaves unknown, all three, when the test phase
 #: did not run because the event leaves it to the nightly.
 TEST_OBLIGATIONS = ("expected_derived", "collection_complete", "tests_passed")
+#: How tools/analyze_receipt.py EXTERNAL_WITHHELD starts: a second gap beside the
+#: deferred tests, so such a run is never a source.
+EXTERNAL_WITHHELD = "the declared external checkout was withheld"
 PUSH_EVENT = "push"
 MERGE_GROUP_EVENT = "merge_group"
 #: GitHub's merge-queue ref: the target branch, the queued pull request and the
@@ -560,6 +563,8 @@ def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
         and phase.get("phase") != suite.get("phase")
         for phase in (phases if isinstance(phases, list) else [])
     ):
+        return False
+    if any(str(row.get("detail")).startswith(EXTERNAL_WITHHELD) for row in rows):
         return False
     status = {row.get("id"): row.get("status") for row in rows}
     tests = {status.pop(name, None) for name in TEST_OBLIGATIONS}
@@ -1904,7 +1909,7 @@ CORE_NOT_EXECUTED = (
         r"^tools/(?:advance_core_action_pins|audit_core_toolchain|"
         r"check_core_pin_ancestry|check_release_writers|check_toolchain_versions|"
         r"check_workflow_integrity|ci_execution_report|ci_runtime_invariants|"
-        r"nightly_apply|nightly_dispatch|nightly_shadow|nightly_sink|"
+        r"nightly_shadow|nightly_sink|"
         r"pr_class_promotion|pr_class_readers|pr_class_replay|pr_expense_guard|"
         r"project_required_repositories|promotion_canary|publish_consumer_ci_tag|"
         r"render_sdk_pins|render_tool_ownership|scope_shadow_mismatch|"

@@ -481,13 +481,16 @@ class DeferredCase(ReuseCase):
         verification: str = "pass",
         base: str | None = SCOPE_BASE,
         tree: str | None = None,
+        detail: str = "",
         **status: str,
     ) -> bytes:
         states = {**deferred_obligations(), **status}
         receipt = self.receipt(
             verdict={"result": "incomplete", "repository_verification": verification},
             selected_suite={"action": action},
-            obligations=[{"id": k, "status": v} for k, v in states.items()],
+            obligations=[
+                {"id": k, "status": v, "detail": detail} for k, v in states.items()
+            ],
         )
         receipt["raw_report"]["test_scope"] = {
             "file": "test-scope.json",
@@ -517,6 +520,11 @@ class DeferredTestPhaseTests(DeferredCase):
         decision = self.decide(self.api(archive=self.deferred_archive()))
         self.assertTrue(decision["reused"], decision)
 
+    def test_the_withheld_wording_is_the_receipts_own(self) -> None:
+        self.assertTrue(
+            receipt_tool.EXTERNAL_WITHHELD.startswith(reuse.EXTERNAL_WITHHELD)
+        )
+
     def test_any_other_open_obligation_is_refused(self) -> None:
         cases: list[dict[str, Any]] = [
             {name: state}
@@ -527,6 +535,8 @@ class DeferredTestPhaseTests(DeferredCase):
         cases += [
             {"action": "full"},
             {"verification": "fail"},
+            # AGENTS.md section 111: a withheld checkout is a second gap.
+            {"detail": receipt_tool.EXTERNAL_WITHHELD},
         ]
         for case in cases:
             with self.subTest(case=case):
@@ -2185,6 +2195,9 @@ class NightlyInputsShadowTests(NightlyInputsCase):
         # pr_test_scope compares it with a changed path (WHOLE_SUITE_WORKFLOWS);
         # it never opens it.
         ".github/workflows/self-ci.yml",
+        # nightly_apply names it for its own receipt gate. A leg only imports that
+        # module, through target_visibility's GitHub transport.
+        ".github/workflows/nightly-deep.yml",
         # The word "tests" as a consumer's directory name, not an import.
         "tests/__init__.py",
     }

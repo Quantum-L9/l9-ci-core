@@ -118,6 +118,12 @@ JOB_SCHEMA = "l9.core-analyze-receipt-job/v1"
 REPORT_DIR = "l9-analyze-report"
 PHASES_RECORD_FILE = "phases.json"
 SCOPE_RECORD_FILE = "test-scope.json"
+#: Written by run.py only when the declared external checkout was withheld.
+EXTERNAL_RECORD_FILE = "external-checkout.json"
+EXTERNAL_WITHHELD = (
+    "the declared external checkout was withheld (AGENTS.md section 111), so what "
+    "needs it was not verified"
+)
 PHASE_STATUSES = ("pass", "fail", "not_run", "unknown")
 CORE_REPOSITORY = "Quantum-L9/l9-ci-core"
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -1349,6 +1355,16 @@ def _tests_passed(
     return "unknown", f"job {job_status or 'unknown'}"
 
 
+def _without_external(status: str, detail: str) -> tuple[str, str]:
+    """``tests_passed`` of a run whose declared external checkout was withheld: a
+    failure stays one, and anything else is unknown."""
+
+    if status == "unsatisfied":
+        return status, detail
+    rest = "" if status == "satisfied" else f"; {detail}"
+    return "unknown", EXTERNAL_WITHHELD + rest
+
+
 def obligations_for(
     tested: str | None,
     suite: dict[str, Any],
@@ -1357,13 +1373,16 @@ def obligations_for(
     phases: Sequence[dict[str, Any]],
     declared: str | None = None,
     requested: str | None = None,
+    withheld: bool = False,
 ) -> list[dict[str, Any]]:
     """Each obligation a passing receipt has to hold, with its status.
     ``declared`` is the repository's declared test phase, if any.
     ``requested`` is the revision the job asked for (``RECEIPT_REVISION``):
     when it is set and the workspace has another revision checked out, the run
     tested a different subject than the one it is bound to, and
-    ``revision_bound`` is unsatisfied (CICV-A1)."""
+    ``revision_bound`` is unsatisfied (CICV-A1).
+    ``withheld``: the declared external checkout was not fetched. Tests that need
+    it cannot have passed, so ``tests_passed`` is unknown unless one failed."""
 
     if completeness["status"] == "unknown":
         collection = "unknown"
@@ -1379,6 +1398,8 @@ def obligations_for(
         stopped=stopped_early(phases, suite),
         untested=NO_TEST_SUITE if suite.get("action") == "generated_site" else "",
     )
+    if withheld:
+        passed, passed_detail = _without_external(passed, passed_detail)
     if not tested:
         bound, bound_detail = "unsatisfied", "no tested revision"
     elif requested and requested != tested:
@@ -1529,6 +1550,7 @@ def build(env: Mapping[str, str], out: Path, core: Path | None) -> dict[str, Any
         phases,
         test_phase,
         requested,
+        withheld=(report / EXTERNAL_RECORD_FILE).exists(),
     )
     verdict["omission_gate"] = omission_gate(suite, completeness)
     verdict["result"] = final_result(

@@ -124,13 +124,14 @@ class CompatibilityInputTests(unittest.TestCase):
 
 #: gitleaks for this test: like the binary, it reads the patches of the commits
 #: ``--log-opts`` selects and exits 1 on a finding. Only the detector is a
-#: stand-in; the range is the step's own.
+#: stand-in; the range is the step's own. ``grep -c`` reads to the end: ``-q`` stops at
+#: the first match, and git then fails the pipeline on SIGPIPE when it still writes.
 GITLEAKS_STAND_IN = """#!/usr/bin/env bash
 set -euo pipefail
 for argument in "$@"; do
   case "${argument}" in --log-opts=*) options="${argument#--log-opts=}" ;; esac
 done
-if git log -p ${options} -- | grep -q "${SPECIMEN}"; then exit 1; fi
+if git log -p ${options} -- | grep -c "${SPECIMEN}" >&2; then exit 1; fi
 exit 0
 """
 
@@ -224,7 +225,10 @@ class CoreHistoryScanTests(unittest.TestCase):
             return completed.returncode, log + output.read_text(encoding="utf-8")
 
     def test_a_leak_deleted_before_the_push_fails_the_job(self) -> None:
-        code, log = self.scan(f"value = {self.SPECIMEN}\n", None, "clean\n", None)
+        # More text after the marker than a pipe holds: a detector that stopped
+        # reading at its first match would end git early and read as clean.
+        leak = f"value = {self.SPECIMEN}\n" + "filler\n" * 40_000
+        code, log = self.scan(leak, None, "clean\n", None)
         self.assertEqual(1, code, log)
         self.assertIn("outcome=executed_fail", log)
 

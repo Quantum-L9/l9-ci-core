@@ -9,11 +9,18 @@ environment before git runs. It reaches git only as a per-command ``http.extrahe
 ``https://github.com/``, never as an argument, a remote URL, or a variable
 for a later step. A missing declaration does nothing unless
 ``L9_EXTERNAL_CHECKOUT_REQUIRED`` is true.
+
+A run in a public repository fetches only a repository proven public (AGENTS.md
+section 111): its logs, summaries and artifacts are readable by anyone, and a failing
+test prints source. ``tools/target_visibility.py`` holds the one rule. The check comes
+before the first git command, and what it withholds is never named. The step output
+``state`` is then ``withheld``; it fails the step only where the checkout is required.
 """
 
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -23,6 +30,9 @@ from pathlib import Path
 
 READ_TOKEN_ENV = "L9_GITHUB_READ_TOKEN"
 EXTERNAL_TOKEN_ENV = "L9_EXTERNAL_READ_TOKEN"
+#: tools/target_visibility.py TOKEN_ENV: the job's own token, for its visibility reads.
+VISIBILITY_TOKEN_ENV = "L9_VISIBILITY_TOKEN"
+CORE_TOOLS = Path(__file__).resolve().parents[3] / "tools"
 ORGANIZATION = "Quantum-L9"
 WORKSPACE_ENV = "L9_REPOSITORY_WORKSPACE"
 REQUIRED_ENV = "L9_EXTERNAL_CHECKOUT_REQUIRED"
@@ -31,6 +41,15 @@ REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 PATH_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,40}$")
+
+
+FETCHED = "fetched"
+WITHHELD = "withheld"
+#: Without the repository's name: this is printed in a public run.
+WITHHELD_MESSAGE = (
+    "the external repository declared in .l9/external-checkout.json was not fetched: "
+    "this run is public and that repository is not proven public"
+)
 
 
 class CheckoutError(Exception):
@@ -147,6 +166,32 @@ def token_for(repository: str, org_token: str, external_token: str) -> str:
     return org_token
 
 
+def may_fetch(repository: str, token: str) -> bool:
+    """Whether this run may fetch ``repository``: its host is private, or GitHub
+    proves the repository public. A read that breaks off proves nothing."""
+
+    if str(CORE_TOOLS) not in sys.path:
+        sys.path.insert(0, str(CORE_TOOLS))
+    import target_visibility
+
+    visibility = target_visibility.Visibility(
+        os.environ.get(target_visibility.HOST_ENV, ""),
+        target_visibility.github_read(token),
+    )
+    try:
+        return visibility.host_private() or visibility.public(repository)
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def report(state: str) -> None:
+    """The step output ``state``, for the steps that say what ran."""
+    handle = os.environ.get("GITHUB_OUTPUT")
+    if handle:
+        with open(handle, "a", encoding="utf-8") as stream:
+            stream.write(f"state={state}\n")
+
+
 def publish(name: str, value: str) -> None:
     """Export ``name`` to later steps. The value is a directory path."""
     handle = os.environ.get("GITHUB_ENV")
@@ -159,15 +204,22 @@ def publish(name: str, value: str) -> None:
 def main() -> int:
     org_token = os.environ.pop(READ_TOKEN_ENV, "").strip()
     external_token = os.environ.pop(EXTERNAL_TOKEN_ENV, "").strip()
+    visibility_token = os.environ.pop(VISIBILITY_TOKEN_ENV, "").strip()
     workspace = Path(os.environ.get(WORKSPACE_ENV) or ".").resolve()
     try:
         declared = load_declaration(workspace)
         if declared is None:
             return 0
+        if not may_fetch(declared["repository"], visibility_token):
+            report(WITHHELD)
+            level = "error" if _required() else "warning"
+            print(f"::{level} title=External checkout::{WITHHELD_MESSAGE}")
+            return 1 if _required() else 0
         destination = workspace / declared["path"]
         token = token_for(declared["repository"], org_token, external_token)
         fetch_revision(destination, declared["repository"], declared["ref"], token)
         publish(declared["env"], str(destination))
+        report(FETCHED)
     except CheckoutError as exc:
         print(str(exc), file=sys.stderr)
         return 1

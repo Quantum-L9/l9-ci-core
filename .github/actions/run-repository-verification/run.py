@@ -1185,6 +1185,17 @@ def _summary(line: str) -> None:
 ANALYZE_REPORT_DIR = "l9-analyze-report"
 PHASES_RECORD_FILE = "phases.json"
 SCOPE_RECORD_FILE = "test-scope.json"
+#: Written only when the declared external checkout was withheld (AGENTS.md section
+#: 111, checkout-external/checkout.py). tools/analyze_receipt.py reads it, and such a
+#: receipt never reads ``pass``.
+EXTERNAL_RECORD_FILE = "external-checkout.json"
+EXTERNAL_STATE_ENV = "L9_EXTERNAL_CHECKOUT_STATE"
+EXTERNAL_WITHHELD = "withheld"
+EXTERNAL_GAP = (
+    "the declared external checkout was withheld (this run is public and the "
+    "repository in .l9/external-checkout.json is not proven public): nothing that "
+    "needs it was verified, and tests that look for it ran without it or skipped"
+)
 #: RECEIPT-REUSE R2 (docs/receipt-reuse.md): Core's tools/receipt_reuse.py
 #: writes its decision to RUNNER_TEMP before verification. A decision with a
 #: ``delta`` names an earlier proven pass of this pull request on another
@@ -1288,7 +1299,8 @@ def reset_analyze_report() -> None:
         directory.mkdir(parents=True, exist_ok=True)
         for entry in directory.iterdir():
             if entry.is_file() and (
-                entry.name in (PHASES_RECORD_FILE, SCOPE_RECORD_FILE)
+                entry.name
+                in (PHASES_RECORD_FILE, SCOPE_RECORD_FILE, EXTERNAL_RECORD_FILE)
                 or (
                     entry.name.startswith("pytest-sessions-")
                     and entry.name.endswith((".jsonl", ".open"))
@@ -1310,6 +1322,17 @@ def _write_record(name: str, data: object) -> None:
 
 def write_scope_record(record: dict[str, object]) -> None:
     _write_record(SCOPE_RECORD_FILE, record)
+
+
+def report_external_checkout() -> bool:
+    """Say, and record for the receipt, that the declared checkout was withheld."""
+
+    if os.environ.get(EXTERNAL_STATE_ENV, "").strip() != EXTERNAL_WITHHELD:
+        return False
+    _write_record(EXTERNAL_RECORD_FILE, {"state": EXTERNAL_WITHHELD})
+    _summary(f"Not a full verification: {EXTERNAL_GAP}")
+    print(f"::warning title=Repository verification::{EXTERNAL_GAP}")
+    return True
 
 
 class PhaseLedger:
@@ -3374,6 +3397,7 @@ def main() -> int:
     os.environ.pop(READ_TOKEN_ENV, None)
     reset_analyze_report()
     PHASE_DURATIONS.reset()
+    withheld = report_external_checkout()
     workspace = Path(os.environ.get("L9_REPOSITORY_WORKSPACE", ".")).resolve()
     contract = workspace / CONTRACT_PATH
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
@@ -3539,7 +3563,13 @@ def main() -> int:
             version=version,
             failure=FAILURE_NONE,
         )
-        print(f"repository verification: PASS ({mode}; {version}; {ran})")
+        if withheld:
+            print(
+                f"repository verification: INCOMPLETE ({mode}; {version}; {ran} "
+                f"passed; {EXTERNAL_GAP})"
+            )
+        else:
+            print(f"repository verification: PASS ({mode}; {version}; {ran})")
         return 0
 
     # Expected repository-verification failures become typed evidence so the

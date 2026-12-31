@@ -19,6 +19,11 @@ change.
 > Since AGENTS.md §113 a private repository runs this workflow on itself
 > ([self-nightly.md](self-nightly.md)).
 
+> **2026-12-31 (AGENTS.md §111).** A repository that declares an external checkout
+> gets it here only when that repository is proven public too. Otherwise the leg runs
+> its phases without it, its receipt reads `incomplete`, and "Enforce the Analyze
+> receipt" fails the leg with that reason.
+
 ## Decision
 
 `.github/workflows/nightly-full-suite.yml` runs at 10:13 UTC and on dispatch
