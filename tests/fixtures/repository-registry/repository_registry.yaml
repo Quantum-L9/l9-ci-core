@@ -148,6 +148,44 @@ factory_born_entries:
     birth_profile: the birth profile (policies/repo-classes.yml), not a RepositoryClass
     born_at: the receipt's birth timestamp
   pinned_entries_never_carry_birth_provenance: true
+active_l9_scope:
+  members:
+    - cognitive-engine-graphs
+    - constellation-gate
+    - cursor-governance
+    - dot-github
+    - enrichment-inference-engine
+    - gate-sdk
+    - ideaos
+    - infisical-config
+    - l9-assurance
+    - l9-ci-core
+    - l9-ci-debt-intelligence
+    - l9-ci-debt-lsp
+    - l9-ci-debt-resolver
+    - l9-ci-sdk
+    - l9-cognitive-runtime
+    - l9-command-center
+    - l9-conformance
+    - l9-constellation-ingest
+    - l9-constellation-topology
+    - l9-dependency-template
+    - l9-deploy
+    - l9-feedback-gateway
+    - l9-graphiti-memory
+    - l9-harness
+    - l9-meta-injector
+    - l9-observability-core
+    - l9-ops-mcp
+    - l9-pr-repair
+    - l9-repo-template
+    - l9-semantic-compiler-engine
+    - l9-state
+    - llm-router
+    - mack-5-0
+    - seo-bot
+    - splitwisely-ai
+    - website-bot
 repositories:
   - id: dot-github
     coordinate:
@@ -586,6 +624,20 @@ repositories:
       org_policy_sha: 496842bf029996a75f17fd1533baa79029bc95db
       birth_profile: org_seeded_self_governed
       born_at: "2026-11-15T16:14:16+00:00"
+  - id: l9-command-center
+    coordinate:
+      provider: github
+      organization: Quantum-L9
+      repository: l9-command-center
+    lifecycle: current
+    class_ref: l9.repository-class/l9@1
+  - id: l9-feedback-gateway
+    coordinate:
+      provider: github
+      organization: Quantum-L9
+      repository: l9-feedback-gateway
+    lifecycle: current
+    class_ref: l9.repository-class/l9@1
 aliases: []
 downstream_obligations:
   resolve_repository_class_against: l9.repository-classes/global@1

@@ -27,6 +27,9 @@ def _registry(*entries: tuple[str, str, str]) -> dict:
         "schema": "l9.repository-registry/v1",
         "artifact_id": "l9.repository-registry/global@1",
         "canonical": True,
+        "active_l9_scope": {
+            "members": [entry_id for entry_id, _name, _lc in entries]
+        },
         "repositories": [
             {
                 "id": entry_id,
@@ -55,16 +58,25 @@ def _load_verifier():
 
 
 class ProjectionRuleTests(unittest.TestCase):
-    def test_only_current_members_are_required_in_canonical_order(self) -> None:
+    def test_only_active_current_members_are_required_in_canonical_order(self) -> None:
         registry = _registry(
             ("zeta", "zeta", "current"),
             ("alpha", "Alpha", "current"),
             ("old", "old-name", "superseded"),
             ("gone", "gone", "retired"),
         )
+        registry["active_l9_scope"]["members"] = ["alpha", "zeta"]
         self.assertEqual(
             ["Quantum-L9/Alpha", "Quantum-L9/zeta"], projection.project(registry)
         )
+
+    def test_registered_but_inactive_member_is_not_required(self) -> None:
+        registry = _registry(
+            ("zeta", "zeta", "current"),
+            ("alpha", "Alpha", "current"),
+        )
+        registry["active_l9_scope"]["members"] = ["alpha"]
+        self.assertEqual(["Quantum-L9/Alpha"], projection.project(registry))
 
     def test_invalid_sources_fail_closed(self) -> None:
         base = _registry(("a", "a", "current"))
@@ -83,6 +95,17 @@ class ProjectionRuleTests(unittest.TestCase):
             "name": lambda r: r["repositories"][0]["coordinate"].update(
                 repository="a/b"
             ),
+            "active scope missing": lambda r: r.pop("active_l9_scope"),
+            "active scope empty": lambda r: r["active_l9_scope"].update(members=[]),
+            "active scope duplicate": lambda r: r["active_l9_scope"][
+                "members"
+            ].append("a"),
+            "active scope unknown id": lambda r: r["active_l9_scope"][
+                "members"
+            ].append("ghost"),
+            "active scope not current": lambda r: r["repositories"][0].update(
+                lifecycle="retired"
+            ),
         }
         for label, mutate in cases.items():
             registry = copy.deepcopy(base)
@@ -99,7 +122,7 @@ class ProjectionRuleTests(unittest.TestCase):
             projection.project(registry)
 
     def test_no_current_member_is_an_error(self) -> None:
-        with self.assertRaisesRegex(projection.ProjectionError, "no current"):
+        with self.assertRaisesRegex(projection.ProjectionError, "without lifecycle"):
             projection.project(_registry(("gone", "gone", "retired")))
 
     def test_render_keeps_policy_fields_and_binds_the_source(self) -> None:

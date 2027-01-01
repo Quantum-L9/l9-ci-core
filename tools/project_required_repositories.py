@@ -9,9 +9,12 @@ membership. This tool makes ``required_repositories`` in the
 run-repository-verification policy a projection of that registry instead of a
 hand-maintained list:
 
-* every entry whose ``lifecycle`` is ``current`` is required; ``superseded``
-  and ``retired`` entries are historical coordinates, not current operational
-  sources, and are not required;
+* every entry listed in the registry's ``active_l9_scope.members`` with
+  ``lifecycle`` ``current`` is required (Founder decision 2027-01-01:
+  Foundation active-scope authority, v3.69.0); registered-but-inactive
+  repositories and ``superseded``/``retired`` entries are not required.
+  The active scope is recorded only in the Foundation registry: this
+  tool derives it and never relists membership;
 * the policy keeps its own ``schema`` and ``default_mode``; only
   ``required_repositories`` is projected;
 * a receipt beside the policy records the exact source commit, path and
@@ -92,6 +95,22 @@ def project(registry: Any) -> list[str]:
     entries = registry.get("repositories")
     if not isinstance(entries, list) or not entries:
         raise ProjectionError("registry lists no repositories")
+    scope = registry.get("active_l9_scope")
+    if not isinstance(scope, dict):
+        raise ProjectionError(
+            "registry names no active_l9_scope; the Foundation active scope "
+            "(v3.69.0) is the only membership source and is missing"
+        )
+    scope_members = scope.get("members")
+    if (
+        not isinstance(scope_members, list)
+        or not scope_members
+        or not all(isinstance(member, str) and member for member in scope_members)
+    ):
+        raise ProjectionError("active_l9_scope.members must be a non-empty id list")
+    if len(scope_members) != len(set(scope_members)):
+        raise ProjectionError("active_l9_scope.members lists an id more than once")
+    active_ids = frozenset(scope_members)
     ids: set[str] = set()
     coordinates: set[str] = set()
     required: list[str] = []
@@ -124,10 +143,31 @@ def project(registry: Any) -> list[str]:
         lifecycle = entry.get("lifecycle")
         if lifecycle not in LIFECYCLES:
             raise ProjectionError(f"{entry_id}: unknown lifecycle {lifecycle!r}")
-        if lifecycle == REQUIRED_LIFECYCLE:
+        if entry_id in active_ids and lifecycle == REQUIRED_LIFECYCLE:
             required.append(full_name)
+    unknown = active_ids - ids
+    if unknown:
+        raise ProjectionError(
+            "active_l9_scope names unregistered repositories: "
+            + ", ".join(sorted(unknown))
+        )
+    inactive = active_ids - {
+        entry_id
+        for entry_id in active_ids
+        if any(
+            isinstance(entry, dict)
+            and entry.get("id") == entry_id
+            and entry.get("lifecycle") == REQUIRED_LIFECYCLE
+            for entry in entries
+        )
+    }
+    if inactive:
+        raise ProjectionError(
+            "active_l9_scope members without lifecycle current: "
+            + ", ".join(sorted(inactive))
+        )
     if not required:
-        raise ProjectionError("registry has no current repositories to require")
+        raise ProjectionError("registry has no active repositories to require")
     return sorted(required, key=str.casefold)
 
 
@@ -155,7 +195,9 @@ def render(
             "sha256": hashlib.sha256(source).hexdigest(),
             "artifact_id": REGISTRY_ARTIFACT,
         },
-        "rule": f"lifecycle == {REQUIRED_LIFECYCLE}",
+        "rule": (
+            f"id in active_l9_scope.members and lifecycle == {REQUIRED_LIFECYCLE}"
+        ),
         "generated_by": "tools/project_required_repositories.py",
         "members": members,
         "members_sha256": members_digest(members),

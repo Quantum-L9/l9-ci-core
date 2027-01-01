@@ -44,7 +44,9 @@ def _load_runner():
     return module
 
 
-def registry_with(name: str, lifecycle: str, *, extra: str = "") -> str:
+def registry_with(
+    name: str, lifecycle: str, *, extra: str = "", active: bool = True
+) -> str:
     entry = (
         f"  - id: {name.lower()}\n"
         "    coordinate:\n"
@@ -56,7 +58,11 @@ def registry_with(name: str, lifecycle: str, *, extra: str = "") -> str:
         f"{extra}"
     )
     text = REGISTRY_FIXTURE.read_text(encoding="utf-8")
-    return text.replace("\naliases:", "\n" + entry + "aliases:", 1)
+    text = text.replace("\naliases:", "\n" + entry + "aliases:", 1)
+    if active:
+        member = f"    - {name.lower()}\n"
+        text = text.replace("\nrepositories:", "\n" + member + "repositories:", 1)
+    return text
 
 
 def write_v2_consumer(root: Path, *, profile: str | None = None) -> None:
@@ -94,13 +100,19 @@ class RegistryReaderTests(unittest.TestCase):
 
     def test_stdlib_reader_agrees_with_the_yaml_projection(self) -> None:
         text = REGISTRY_FIXTURE.read_text(encoding="utf-8")
-        members = self.runner.parse_registry_members(text)
-        current = sorted(
-            (name for name, lifecycle in members if lifecycle == "current"),
+        active_ids = set(self.runner.parse_active_scope_members(text))
+        active = sorted(
+            (
+                name
+                for name, lifecycle, entry_id in self.runner.parse_registry_entries(
+                    text
+                )
+                if lifecycle == "current" and entry_id in active_ids
+            ),
             key=str.casefold,
         )
         self.assertEqual(
-            project_required_repositories.project(yaml.safe_load(text)), current
+            project_required_repositories.project(yaml.safe_load(text)), active
         )
 
     def test_static_projection_matches_the_fixture(self) -> None:
@@ -162,7 +174,7 @@ class EnforcementModeTests(unittest.TestCase):
 
     def test_retired_or_unregistered_repository_keeps_migration(self) -> None:
         for text in (
-            registry_with("l9-born-node", "retired"),
+            registry_with("l9-born-node", "current", active=False),
             REGISTRY_FIXTURE.read_text(encoding="utf-8"),
         ):
             with self.subTest():
@@ -170,6 +182,13 @@ class EnforcementModeTests(unittest.TestCase):
                 outputs = run(self.runner, self.root, BORN)
                 self.assertEqual("migration", outputs["contract-mode"])
                 self.assertEqual("not_applicable", outputs["status"])
+
+    def test_active_member_that_is_not_current_fails_closed(self) -> None:
+        self.runner.fetch_registry = lambda: registry_with("l9-born-node", "retired")
+        outputs = run(self.runner, self.root, BORN)
+        self.assertEqual("unresolved", outputs["contract-mode"])
+        self.assertEqual("fail", outputs["status"])
+        self.assertEqual("infrastructure", outputs["failure-kind"])
 
     def test_unreadable_registry_fails_closed_as_infrastructure(self) -> None:
         def unavailable() -> str:
