@@ -27,7 +27,7 @@
 # (l9.finding-waivers/v1, the file the scan itself was given) matches are not
 # counted. Writes use the
 # l9-nightly-dispatch App, minted per repository with security-events: write
-# and issues: write. Analyze steps digest: 7b3516eec22754e83589b243f691cd52ffa4f034615a66508c36167fe6ec2383
+# and issues: write. Analyze steps digest: 9efd9048352b9b900291040206f4225adbda8bc300f4514ac8168aa42ce5945a
 name: Nightly findings sink (Core)
 on:
   schedule:
@@ -1934,7 +1934,7 @@ jobs:
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
           # Memory sized to the runner. Without --ram the raw CLI evaluated with
           # a ~1.1 GB heap on an 8 GB runner and ran out of heap on a consumer's
-          # JavaScript (l9-meta-injector, run 47399178536). Give CodeQL the
+          # JavaScript. Give CodeQL the
           # runner's memory less a reserve for the OS and the runner itself, as
           # the CodeQL Action does; never below CodeQL's 2048 MB minimum.
           total_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)"
