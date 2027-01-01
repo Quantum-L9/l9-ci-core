@@ -69,7 +69,7 @@ def run(
     github: Proposal,
     *bindings: dict,
     wait: float,
-    consumer: str = "Quantum-L9/Constellation.Gate",
+    consumer: str = "Quantum-L9/Example-Consumer",
 ) -> tuple[list[converge.Verdict], Clock]:
     clock = Clock()
 
@@ -169,7 +169,7 @@ class SettleWaitTests(unittest.TestCase):
             (
                 "opt-out",
                 {**LIBRARY, "policy": {"auto_merge": False}},
-                "Quantum-L9/Constellation.Gate",
+                "Quantum-L9/Example-Consumer",
             ),
         ):
             with self.subTest(name):
@@ -205,7 +205,7 @@ class CommandTests(unittest.TestCase):
                     return_value=model.parse(
                         {
                             "schema": model.SCHEMA,
-                            "consumer": "Quantum-L9/Constellation.Gate",
+                            "consumer": "Quantum-L9/Example-Consumer",
                             "bindings": [LIBRARY],
                         }
                     ),
@@ -223,7 +223,7 @@ class CommandTests(unittest.TestCase):
                 return_value=model.parse(
                     {
                         "schema": model.SCHEMA,
-                        "consumer": "Quantum-L9/Constellation.Gate",
+                        "consumer": "Quantum-L9/Example-Consumer",
                         "bindings": [LIBRARY],
                     }
                 ),

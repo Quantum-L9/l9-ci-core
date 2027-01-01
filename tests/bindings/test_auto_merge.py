@@ -34,7 +34,7 @@ if str(ROOT / "tools") not in sys.path:
 from l9_bindings import converge, model  # noqa: E402
 from l9_bindings.remote import ChannelHead, ReleaseIdentity  # noqa: E402
 
-CONSUMER = "Quantum-L9/Constellation.Gate"
+CONSUMER = "Quantum-L9/Example-Consumer"
 HEAD = "c" * 40
 OTHER = "d" * 40
 # The organization's required check, read from its one declaration.
