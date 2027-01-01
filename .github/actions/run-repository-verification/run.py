@@ -1721,6 +1721,24 @@ def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> 
     print(f"::notice title=Repository verification::{sentence}", flush=True)
 
 
+def _report_unfinished(record: dict[str, object], phase: str) -> None:
+    """Name the always-run files the stop cut: this run did not prove them."""
+
+    always_run = record.get("always_run")
+    if not isinstance(always_run, list):
+        return
+    unfinished = always_run_unfinished(phase, always_run)
+    record["always_run_unfinished"] = unfinished
+    if not unfinished:
+        return
+    sentence = (
+        f"{len(unfinished)} of {len(always_run)} always-run test file(s) did not finish "
+        f"before the stop: {', '.join(unfinished)}"
+    )
+    _summary(f"pr-test-scope: {sentence}")
+    print(f"::warning title=Repository verification::{sentence}", flush=True)
+
+
 def run_ceilinged_phase(
     phase: str,
     argv: list[str],
@@ -1810,6 +1828,7 @@ def run_reported_test_phase(
     budget_scoped_only: bool = False,
     full_argv: list[str] | None = None,
     nightly_past_budget: bool = False,
+    first: str = "",
 ) -> None:
     """:func:`run_test_phase` under :func:`run_reported_phase`; ``record`` (the
     scope decision and the phase's outcome) is written as the scope record.
@@ -1817,6 +1836,11 @@ def run_reported_test_phase(
     ``nightly_past_budget`` (rule A, :func:`pull_request_test_budget`): a phase
     stopped at ``budget`` with no failure so far is left to the nightly.
     """
+
+    # The default call is unchanged; only a repository with always-run tests adds to it.
+    guards: dict[str, Any] = (
+        {"always_run": True, "first": first} if record.get("always_run") else {}
+    )
 
     def run() -> None:
         try:
@@ -1829,11 +1853,13 @@ def run_reported_test_phase(
                 budget_scoped_only=budget_scoped_only,
                 full_argv=full_argv,
                 grace=BUDGET_STOP_GRACE_SECONDS if nightly_past_budget else 0,
+                **guards,
             )
         except PhaseBudgetExceeded as error:
             if not nightly_past_budget or not stopped_without_failure(phase):
                 raise
             _leave_to_nightly(record, error)
+            _report_unfinished(record, phase)
             return
         if misfired and nightly_past_budget:
             # The selection was not what ran: an unclear change, not a scoped one.
@@ -1973,6 +1999,36 @@ TEST_SCOPE_FULL_SUITE = frozenset({"merge_group", "nightly"})
 TEST_PHASE_ON_PULL_REQUEST = "pull_request"
 
 
+#: The optional ``test_ceiling_seconds`` of an entry (docs/pr-test-scope.md,
+#: 2027-01-01): a lower limit than Core's for that repository's pull-request tests.
+TEST_CEILING_KEY = "test_ceiling_seconds"
+
+
+def test_ceiling(repository: str, path: Path | None = None) -> tuple[int, str]:
+    """The seconds ``repository``'s pull-request tests may take, and what is wrong with
+    the entry's own value (``""`` when nothing is).
+
+    A whole number from 1 to Core's ceiling, which also holds without one. Any other value
+    is refused by the judge (``tools/pr_expense_guard.py`` ``scope_mode``) and by Core's
+    own tests. Here it is Core's ceiling: it removes no test, and no run gets longer.
+    """
+
+    path = TEST_SCOPE_POLICY if path is None else path
+    repositories = _read_scope_policy(path)["repositories"]
+    assert isinstance(repositories, dict)
+    for name, entry in repositories.items():
+        if name.casefold() != repository.casefold() or TEST_CEILING_KEY not in entry:
+            continue
+        value = entry[TEST_CEILING_KEY]
+        if type(value) is int and 1 <= value <= PR_TEST_BUDGET_CEILING_SECONDS:
+            return value, ""
+        return PR_TEST_BUDGET_CEILING_SECONDS, (
+            f"{path.name}: {name} {TEST_CEILING_KEY} must be a whole number from 1 to "
+            f"{PR_TEST_BUDGET_CEILING_SECONDS}, so {PR_TEST_BUDGET_CEILING_SECONDS} holds"
+        )
+    return PR_TEST_BUDGET_CEILING_SECONDS, ""
+
+
 def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str, str]]:
     """Each listed repository's entry; any malformed entry raises."""
 
@@ -1984,7 +2040,7 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
             not isinstance(entry, dict)
             or not {"mode"}
             <= set(entry)
-            <= {"mode", "relaxed", "full_suite", "test_phase"}
+            <= {"mode", "relaxed", "full_suite", "test_phase", TEST_CEILING_KEY}
             or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
@@ -2265,6 +2321,8 @@ def compute_test_scope(
     tree_diff: bool = False,
     relaxed: bool = False,
     max_files: int | None = None,
+    folders: Sequence[str] = (),
+    always_run: Sequence[str] = (),
 ) -> dict[str, object]:
     """Run ``tools/pr_test_scope.py`` against the checked-out revision.
 
@@ -2304,6 +2362,8 @@ def compute_test_scope(
                 *(["--tree-diff"] if tree_diff else []),
                 *(["--relaxed"] if relaxed and not tree_diff else []),
                 *(["--max-files", str(max_files)] if max_files else []),
+                *(f"--excluded-folder={folder}" for folder in folders),
+                *(f"--always-run={path}" for path in always_run),
             ],
             capture_output=True,
             text=True,
@@ -2570,8 +2630,8 @@ def pull_request_test_budget(repository: str, event_name: str) -> int | None:
 
     Rule A, for a repository whose tests are back on its pull requests
     (:func:`defers_test_phase`) and whose whole suite is nightly: Core's own
-    ceiling, whatever the consumer declares. ``None`` everywhere else, an
-    unreadable policy included.
+    ceiling, or the lower one of its entry (:func:`test_ceiling`), whatever the consumer
+    declares. ``None`` everywhere else, an unreadable policy included.
     """
 
     try:
@@ -2581,10 +2641,94 @@ def pull_request_test_budget(repository: str, event_name: str) -> int | None:
             and not defers_test_phase(repository, event_name)
             and merge_group_scoped(repository)
         ):
-            return PR_TEST_BUDGET_CEILING_SECONDS
+            return test_ceiling(repository)[0]
     except ScopeUnavailable:
         pass
     return None
+
+
+def excluded_folders(
+    repository: str, event_name: str, classes: Path | None = None
+) -> list[str]:
+    """The folders whose tests ``repository``'s suite leaves out on purpose, for a pull
+    request that tests under Core's ceiling; ``[]`` for every other run.
+
+    They are the ``test_exclusions`` paths of Core's ``.l9/pr-classes.json`` that name a
+    whole folder. A path that names one file declares that some of its tests do not run:
+    the file stays selectable. An unreadable declaration excludes nothing.
+    """
+
+    if pull_request_test_budget(repository, event_name) is None:
+        return []
+    from analyze_receipt import exclusions_in
+
+    path = CORE_PR_CLASSES if classes is None else classes
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [
+        glob
+        for exclusion in exclusions_in(text, repository)[0]
+        for glob in exclusion.paths
+        if glob.endswith("/**")
+    ]
+
+
+def always_run_tests(
+    workspace: Path, repository: str, environ: MutableMapping[str, str]
+) -> list[str]:
+    """The repository's own always-run files (``tools/pr_always_run.py``), read before any
+    phase runs, for a pull request that tests under Core's ceiling; ``[]`` otherwise.
+
+    A list that cannot be used is a :class:`ContractError`: the check fails.
+    """
+
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if pull_request_test_budget(repository, event) is None:
+        return []
+    from pr_always_run import AlwaysRunError, load
+
+    try:
+        base = scope_base(event, environ, workspace)
+    except ScopeUnavailable:
+        base = ""
+    try:
+        return load(workspace, base, excluded_folders(repository, event))
+    except AlwaysRunError as error:
+        raise ContractError(str(error)) from error
+
+
+def always_run_option(
+    workspace: Path, always_run: Sequence[str], environ: MutableMapping[str, str]
+) -> str:
+    """``PYTEST_ADDOPTS`` for a run of the always-run files alone."""
+
+    from pr_always_run import write_argsfile
+
+    scratch = tempfile.mkdtemp(
+        prefix="l9-pr-always-run-", dir=environ.get("RUNNER_TEMP") or None
+    )
+    argsfile = write_argsfile(workspace, always_run, Path(scratch))
+    return f"{environ.get(TEST_SCOPE_ENV, '').strip()} @{argsfile}".strip()
+
+
+def always_run_unfinished(phase: str, always_run: Sequence[str]) -> list[str]:
+    """The always-run files a stopped phase did not prove: no session of it both selected
+    the file and reported every test of it."""
+
+    def proven(path: str, session: dict[str, object]) -> bool:
+        items, outcomes = session.get("items"), session.get("outcomes")
+        unreported = outcomes.get("unreported") if isinstance(outcomes, dict) else None
+        if not isinstance(items, list) or not isinstance(unreported, list):
+            return False
+        prefix = f"{path}::"
+        return any(str(item).startswith(prefix) for item in items) and not any(
+            str(item).startswith(prefix) for item in unreported
+        )
+
+    sessions = _stopped_sessions(phase) or []
+    return [p for p in always_run if not any(proven(p, line) for line in sessions)]
 
 
 def _defer_unclear(event: str, repository: str, record: dict[str, object]) -> bool:
@@ -2607,8 +2751,13 @@ def plan_test_scope(
     record: dict[str, object] | None = None,
     delta_base: tuple[dict[str, object] | None, str] | None = None,
     proven_base: tuple[dict[str, object] | None] | None = None,
+    always_run: Sequence[str] = (),
 ) -> tuple[str, str]:
     """``(action, addopts)`` for the final test phase.
+
+    ``always_run`` is :func:`always_run_tests` as read before any phase ran. The scope
+    tool puts those files in front of a selection; a ``full`` decision cannot name them,
+    and :func:`run_test_phase` then runs them on their own first.
 
     ``proven_base`` is ``(base_proof(environ),)`` as read before any phase ran
     (``run_v2``, F-685-5); without it the decision file is read now.
@@ -2670,8 +2819,16 @@ def plan_test_scope(
         options: dict[str, Any] = {}
         if mode == "on" and test_scope_relaxed(repository):
             options["relaxed"] = True
+        every: dict[str, Any] = {}
         if mode == "on" and pull_request_test_budget(repository, event) is not None:
             options["max_files"] = PR_TEST_FILE_LIMIT
+            if problem := test_ceiling(repository)[1]:
+                _summary(f"pr-test-scope: {problem}")
+            if folders := excluded_folders(repository, event):
+                every["folders"] = folders
+            if always_run:
+                every["always_run"] = record["always_run"] = list(always_run)
+            options.update(every)
         decision = compute_test_scope(workspace, base, **options)
     except ScopeUnavailable as error:
         _summary(f"pr-test-scope: full test phase ({error})")
@@ -2682,7 +2839,9 @@ def plan_test_scope(
         # Kept when a delta replaces this selection too: what it left out still ran nowhere.
         record["bounded"] = decision["bounded"]
         record["whole_suite"] = "nightly"
-    decision = _apply_delta(workspace, environ, mode, decision, record, delta_base)
+    decision = _apply_delta(
+        workspace, environ, mode, decision, record, delta_base, every
+    )
     action = str(decision["mode"])
     catalog_no_cov = False
     reason = str(decision.get("reason", ""))
@@ -2738,6 +2897,7 @@ def _apply_delta(
     current: dict[str, object],
     record: dict[str, object],
     delta_base: tuple[dict[str, object] | None, str] | None = None,
+    every: dict[str, Any] | None = None,
 ) -> dict[str, object]:
     """R2: the smaller of today's selection and the change since this pull
     request's proven tree. ``shadow`` reports the delta and keeps today's."""
@@ -2749,7 +2909,7 @@ def _apply_delta(
     record["delta_source_run_id"] = delta["source_run_id"]
     try:
         other = compute_test_scope(
-            workspace, str(delta["prev_revision"]), tree_diff=True
+            workspace, str(delta["prev_revision"]), tree_diff=True, **(every or {})
         )
     except ScopeUnavailable as error:
         record["delta_reason"] = f"delta scope unavailable: {error}"
@@ -2809,6 +2969,8 @@ def run_test_phase(
     budget_scoped_only: bool = False,
     full_argv: list[str] | None = None,
     grace: int = 0,
+    always_run: bool = False,
+    first: str = "",
 ) -> bool:
     """The final test phase, scoped when ``scope`` says so.
 
@@ -2828,6 +2990,11 @@ def run_test_phase(
 
     With ``grace`` the ``budget`` covers both runs of a misfire together. Returns
     whether the scoped run misfired.
+
+    ``first`` are the pytest options of the repository's always-run files, for a phase that
+    is not scoped: they run before it, inside the same budget. Where ``always_run`` files
+    are part of a selection, that run is never replaced by an unscoped one, which may not
+    hold them: its failure is the phase's.
     """
 
     started = time.monotonic()
@@ -2838,6 +3005,14 @@ def run_test_phase(
     if action == "none":
         print(f"phase {phase} skipped: scope: no affected tests", flush=True)
         return False
+    if first and action != "scoped":
+        print(f"+ {' '.join(argv)} (the always-run tests first)", flush=True)
+        with _phase_environment(TEST_SCOPE_ENV, first):
+            run_phase(phase, argv, workspace, budget=budget, **stop)
+        if budget is not None:
+            budget = max(1, budget - int(time.monotonic() - started))
+            full_budget = None if budget_scoped_only else budget
+            started = time.monotonic()
     if action != "scoped":
         if full != argv:
             print(
@@ -2852,6 +3027,12 @@ def run_test_phase(
             run_phase(phase, argv, workspace, budget=budget, **stop)
     except PhaseError as error:
         if not scope_misfired(error):
+            raise
+        if always_run and action == "scoped":
+            _summary(
+                f"pr-test-scope: the scoped {phase} failed; it holds the always-run "
+                "tests, so no unscoped run replaces it"
+            )
             raise
         _summary(
             f"pr-test-scope: the scoped {phase} failed because of the scope; "
@@ -2976,6 +3157,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     # The base proof is record only, and it is read here for the same reason:
     # a recipe could otherwise write a "proven" proof into the record (F-685-5).
     proven_base = (base_proof(os.environ),)
+    always_run = always_run_tests(workspace, repository, os.environ)
     final: dict[str, object] = {}
     ledger = PhaseLedger(phases)
     try:
@@ -2986,8 +3168,13 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
             if phase == phases[-1] and phase in TEST_PHASES:
                 final = record
                 scope = plan_test_scope(
-                    workspace, repository, os.environ, record, delta_base, proven_base
-                )
+                    workspace, repository, os.environ, record, delta_base, proven_base,
+                    always_run=always_run,
+                )  # fmt: skip
+                first = ""
+                if always_run and scope[0] == "full":
+                    record["always_run"] = always_run
+                    first = always_run_option(workspace, always_run, os.environ)
                 nightly_after = pull_request_test_budget(repository, event_name)
                 full_argv = full_suite_argv(facade, phase, record)
                 if full_argv != argv:
@@ -3003,6 +3190,7 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
                     budget_scoped_only=scoped_only and nightly_after is None,
                     full_argv=full_argv,
                     nightly_past_budget=nightly_after is not None,
+                    first=first,
                 )
                 continue
             print("+", " ".join(argv), flush=True)

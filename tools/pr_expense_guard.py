@@ -3164,6 +3164,14 @@ def _is_scope_mode(value: object) -> bool:
     return isinstance(value, str) and value in _SCOPE_MODES
 
 
+def _is_test_ceiling(entry: Mapping[str, object]) -> bool:
+    """A repository's own limit is a whole number of seconds up to Core's ceiling, or
+    absent. The limit bounds how long a run takes and waives nothing here."""
+
+    value = entry.get("test_ceiling_seconds", PR_TEST_BUDGET_CEILING_SECONDS)
+    return type(value) is int and 1 <= value <= PR_TEST_BUDGET_CEILING_SECONDS
+
+
 def scope_mode(repository: str, policy: Path | None = None) -> str | None:
     """The repository's mode in Core's scope policy; ``None`` when unreadable.
 
@@ -3201,7 +3209,8 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
             # alone, so the judge only has to accept the key the action reads.
             or not {"mode"}
             <= set(entry)
-            <= {"mode", "relaxed", "full_suite", "test_phase"}
+            <= {"mode", "relaxed", "full_suite", "test_phase", "test_ceiling_seconds"}
+            or not _is_test_ceiling(entry)
             or not _is_scope_mode(entry["mode"])
             or entry.get("relaxed", "shadow") not in ("shadow", "on")
             or entry.get("full_suite", "merge_group") not in ("merge_group", "nightly")

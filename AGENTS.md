@@ -4210,3 +4210,20 @@ commit GitHub resolved the caller's own pin to. No pull request, input or event 
   `main`. The pin is a self-pin like the others: the binding engine moves it (§84).
 
 Tests: `tests/workflows/test_self_nightly.py`.
+
+## 116. Quick pull-request tests for three repositories, prepared and off (2027-01-01) — amends §95, §100 and §104
+
+The operator approved targeted tests under 60 seconds on pull requests for exactly three
+repositories: Cognitive.Engine.Graphs, l9-state and l9-command-center. Every other repository
+keeps §85.
+
+- **Off.** Each has an entry in `.l9/pr-test-scope.json` with `mode: off`. Switch one on with its
+  own one-line change, on the word of its owner, never two in one pull request.
+- **Limit.** `test_ceiling_seconds` lowers the 120 s for one repository. It cannot raise it.
+- **Always-run tests** are named by the repository in its own `.l9/pr-always-run.json`, never in
+  Core: Core is public. Core reads the list from the base commit.
+- **Excluded folders** (`test_exclusions`) are no longer selected on a pull request, and a scoped
+  run does not owe a test that only a declared exclusion explains.
+- **Do not** add a fourth repository or a second mechanism without an operator decision.
+
+Record: `docs/pr-test-scope.md`, amendment 2027-01-01. Tests: `tests/actions/test_pr_always_run.py`.

@@ -156,7 +156,7 @@ phase's failure: those tests are affected and failed. A budget overrun
 
 `.l9/pr-test-scope.json` (`l9.pr-test-scope/v1`) is Core's, read from the
 pinned action's own checkout: a `kill_switch` and, per repository, `mode`
-(`off`, `shadow`, `on`). A repository not listed is `off`; a malformed policy
+(`off`, `shadow`, `on`; more optional fields since, see the amendments). A repository not listed is `off`; a malformed policy
 is the whole phase, with a summary line. Consumers declare nothing. Move a
 repository to `on` after its `shadow` lines agree with what its changes
 should run.
@@ -830,3 +830,76 @@ one run. Cursor-Governance names 26 files, and its whole call shows no gain.
 
 Undo: remove `_drop_deselected_files` from the plugin. Tests:
 `tests/actions/test_report_plugin_deselected_files.py`.
+
+## Amendment 2027-01-01: quick tests for three more repositories (CORE-QUICK, AGENTS.md §116)
+
+The operator approved targeted tests under 60 seconds on pull requests for exactly three
+repositories: Cognitive.Engine.Graphs, l9-state and l9-command-center. Every other repository
+keeps the rule of 2026-12-21. This adds to the mechanism above; there is no second one.
+
+**All three are prepared and off.** Their entries carry `full_suite: nightly`,
+`test_phase: pull_request` and `test_ceiling_seconds: 60`, with `mode: off`. Each is switched
+on by its own later change of one line, `mode: on`. Until then nothing changes for them or
+for anyone else: `ShippedEntriesTests` compares what every listed repository reads from the
+policy before and after, event by event.
+
+**When it arrives.** The runner reads the policy, the exclusions and this code at the revision
+`org-ci.yml` pins. A repository gets any of it only with the next move of that pin. A switch
+works the same way: merged is not yet on.
+
+### A repository's own limit: `test_ceiling_seconds`
+
+A whole number from 1 to 120. It replaces Core's 120 s for the pull-request tests of that
+repository only, and every message and record names the real limit. An invalid value is
+refused by the judge (`pr_expense_guard.scope_mode`) and by Core's own tests. Should one reach
+a run all the same, 120 holds and the summary says why: no test is removed and no run gets
+longer.
+
+### Tests that always run: `.l9/pr-always-run.json`
+
+```json
+{"schema": "l9.pr-always-run/v1", "tests": ["tests/unit/test_example.py"]}
+```
+
+One to ten test files, each by its full repository path. No folder, glob or `::`. The file is
+the repository's own, because this one is public and a path may not be.
+
+- **They run first**, before the selected tests and beside the 40, so that a stop cuts the
+  others. They run when only documentation or data changes, too. Where the change is unclear
+  and the repository's own `test-fast` runs, they run before it in a call of their own, inside
+  the same limit: added to a bare `pytest` they would replace everything it collects.
+- **Read from the base commit.** A pull request cannot drop its own guard: what it changes in
+  the list counts after its merge, and has to be valid before it.
+- **A file it names that is gone fails the check.** Removing a guard takes two pull requests:
+  the first takes it off the list, the second deletes the file.
+- **A broken list fails every pull request**, except one that brings a valid list.
+- **A failure stays a failure.** A scoped run that looks like a misfired scope is normally run
+  again unscoped. Not when it holds these tests, since the unscoped run may not.
+- **A stop that cut one of them names it** in a warning. The check is not red for it: slow is
+  not broken. Keep the list far below the limit.
+
+Any repository that tests on its pull requests may have such a file. None had one on
+2027-01-01.
+
+### Excluded folders are not selected
+
+`test_exclusions` in `.l9/pr-classes.json` says which tests a repository's suite leaves out on
+purpose. So far only the receipt read it. Now, in a repository that tests on its pull requests:
+
+- A test file in a declared **folder** (`…/**`) is never selected and takes none of the 40
+  places. An always-run file there is refused.
+- A path that names **one file** leaves the file selectable: only some of its tests do not run.
+- In the receipt, a scoped run no longer owes a test that only a declared exclusion explains.
+  The reason names it and no count holds it. Any other selected test that did not run still
+  fails the job.
+
+A full run is judged as before.
+
+### Asked, not built
+
+A smaller selection limit than 40 per repository fits into the same entry in the same way: one
+more optional number, read where `PR_TEST_FILE_LIMIT` is read now. It needs a replay per
+repository first, as 40 did.
+
+Tests: `tests/actions/test_pr_always_run.py`, `tests/tools/test_receipt_completeness.py`
+(`DeclaredExclusionTests`).

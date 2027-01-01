@@ -86,6 +86,12 @@ step from the change; a change that is ``full`` keeps half as many, or its own c
 tests when they are more. The decision says under ``bounded`` how many affected files it
 left to the nightly. ``full`` then remains only for a change with no such test.
 
+``--excluded-folder GLOB`` (the folders Core's ``.l9/pr-classes.json`` declares as
+``test_exclusions``): a test file there is never selected and takes none of those places.
+``--always-run PATH`` (the repository's own list, ``tools/pr_always_run.py``) names a file
+that runs whatever the change, before the others and beside that limit. Both are repeated,
+and neither changes anything when it is absent.
+
 ``testpaths`` is deliberately not applied. pytest uses it only for an
 invocation that names no path, and the consumer's test target names its own
 paths, so narrowing on ``testpaths`` could drop tests the phase runs. pytest
@@ -2199,6 +2205,57 @@ def _pick(
     return sorted(list(dict.fromkeys(order))[:limit])
 
 
+def in_folders(path: str, folders: Sequence[str]) -> bool:
+    """Whether ``path`` lies under one of the declared folder globs."""
+
+    return bool(folders) and bool(_EXPECTED_TESTS.in_roots(path, folders))
+
+
+def leave_out(decision: dict[str, object], folders: Sequence[str]) -> dict[str, object]:
+    """``decision`` without the selected files under ``folders``: the repository's suite
+    never runs them, so no pull request waits for them or gives them a place."""
+
+    selected, ignored = decision["selected"], decision["ignored"]
+    assert isinstance(selected, list)
+    assert isinstance(ignored, list)
+    left = [path for path in selected if in_folders(path, folders)]
+    if not left:
+        return decision
+    kept = [path for path in selected if path not in set(left)]
+    return {
+        **decision,
+        "mode": MODE_SCOPED if kept else MODE_NONE,
+        "selected": kept,
+        "ignored": sorted({*ignored, *left}),
+        "reason": f"{decision['reason']}; {len(left)} in folders Core declares as "
+        "excluded from the suite left out",
+    }
+
+
+def with_always_run(
+    decision: dict[str, object], always_run: Sequence[str]
+) -> dict[str, object]:
+    """``decision`` with the repository's own always-run files before the selected ones.
+
+    A ``full`` decision names no file: its caller runs them in a run of their own.
+    """
+
+    if not always_run or decision["mode"] == MODE_FULL:
+        return decision
+    selected, ignored = decision["selected"], decision["ignored"]
+    assert isinstance(selected, list)
+    assert isinstance(ignored, list)
+    first = list(always_run)
+    return {
+        **decision,
+        "mode": MODE_SCOPED,
+        "selected": first + [path for path in selected if path not in first],
+        "ignored": [path for path in ignored if path not in first],
+        "reason": f"{decision['reason']}; {len(first)} always-run file(s) first",
+        "always_run": first,
+    }
+
+
 def bound(
     workspace: Path,
     base: str,
@@ -2208,6 +2265,7 @@ def bound(
     trace: _Trace,
     *,
     tree_diff: bool = False,
+    folders: Sequence[str] = (),
 ) -> dict[str, object] | None:
     """The at most ``limit`` test files nearest the change; the rest is the nightly's.
 
@@ -2236,6 +2294,7 @@ def bound(
     direct = set().union(*links.values()) | {
         test for test in tests if steps.get(test, len(tests)) <= 1
     }
+    direct = {test for test in direct if not in_folders(test, folders)}
     pool = sorted(direct) or reached
     if not pool:
         return None
@@ -2371,8 +2430,41 @@ def run(
     follow_workflows: bool = False,
     max_files: int | None = None,
     trace: _Trace | None = None,
+    folders: Sequence[str] = (),
+    always_run: Sequence[str] = (),
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``.
+
+    ``folders`` are left out of it (:func:`leave_out`) and ``always_run`` added in front
+    (:func:`with_always_run`), the second after the bound: those files take no place in it.
+    """
+
+    root = workspace.resolve()
+    decision = _bounded_run(
+        root, base, head, output_dir,
+        tree_diff=tree_diff, relaxed=relaxed, follow_workflows=follow_workflows,
+        max_files=max_files, trace=trace, folders=folders,
+    )  # fmt: skip
+    completed = with_always_run(decision, always_run)
+    if completed is not decision:
+        completed["argsfile"] = str(write_argsfile(root, completed, output_dir))
+    return completed
+
+
+def _bounded_run(
+    workspace: Path,
+    base: str,
+    head: str,
+    output_dir: Path,
+    *,
+    tree_diff: bool,
+    relaxed: bool,
+    follow_workflows: bool,
+    max_files: int | None,
+    trace: _Trace | None,
+    folders: Sequence[str],
+) -> dict[str, object]:
+    """The change's own selection, within ``max_files``.
 
     ``relaxed`` applies the relaxed selection (:func:`decide`). It is never
     combined with ``tree_diff``: RECEIPT-REUSE R2's delta stays strict.
@@ -2394,6 +2486,15 @@ def run(
     if max_files is not None or kept:
         options["trace"] = trace
     decision = _run(workspace, base, head, output_dir, options)
+    if folders and decision["mode"] == MODE_SCOPED:
+        narrowed = leave_out(decision, folders)
+        if narrowed is not decision:
+            narrowed["argsfile"] = (
+                str(write_argsfile(workspace, narrowed, output_dir))
+                if narrowed["mode"] == MODE_SCOPED
+                else ""
+            )
+            decision = narrowed
     selected = decision["selected"]
     assert isinstance(selected, list)
     if (
@@ -2402,13 +2503,13 @@ def run(
         or (decision["mode"] == MODE_SCOPED and len(selected) <= max_files)
     ):
         return decision
-    root = workspace.resolve()
     try:
         bounded = bound(
-            root, base, head, decision, max_files, trace, tree_diff=tree_diff
-        )
+            workspace, base, head, decision, max_files, trace,
+            tree_diff=tree_diff, folders=folders,
+        )  # fmt: skip
         if bounded is not None:
-            bounded["argsfile"] = str(write_argsfile(root, bounded, output_dir))
+            bounded["argsfile"] = str(write_argsfile(workspace, bounded, output_dir))
             return bounded
     except Exception as error:  # noqa: BLE001 - never an unbounded run instead
         decision["reason"] = f"{decision['reason']}; no bound: {error}"
@@ -2481,6 +2582,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="run at most this many test files, the nearest the change",
     )
     parser.add_argument(
+        "--excluded-folder",
+        action="append",
+        default=[],
+        help="a folder glob whose test files are never selected (repeated)",
+    )
+    parser.add_argument(
+        "--always-run",
+        action="append",
+        default=[],
+        help="a test file that runs first whatever the change (repeated)",
+    )
+    parser.add_argument(
         "--proximity",
         action="store_true",
         help="record only: add each selected file's distance from the change",
@@ -2503,6 +2616,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         follow_workflows=args.follow_workflows,
         max_files=args.max_files,
         trace=(trace := _Trace() if args.proximity else None),
+        folders=args.excluded_folder,
+        always_run=args.always_run,
     )
     if trace is not None:
         selected = decision["selected"]

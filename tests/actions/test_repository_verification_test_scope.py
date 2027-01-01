@@ -1532,24 +1532,28 @@ class ShippedPolicyTests(unittest.TestCase):
             "full_suite": "nightly",
             "test_phase": "pull_request",
         }
+        # 2027-01-01 (docs/pr-test-scope.md): three repositories prepared, each off.
+        prepared = {**ceilinged, "mode": "off", "test_ceiling_seconds": 60}
         data = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertFalse(data["kill_switch"])
         self.assertEqual("on", data["default_mode"])
         self.assertEqual(
             {
                 "Quantum-L9/.github": {"mode": "off"},
+                "Quantum-L9/Cognitive.Engine.Graphs": prepared,
                 "Quantum-L9/Cursor-Governance": scoped,
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
                 "Quantum-L9/l9-ci-core": {"mode": "on"},
                 "Quantum-L9/l9-ci-debt-intelligence": ceilinged,
                 "Quantum-L9/l9-ci-debt-resolver": ceilinged,
                 "Quantum-L9/l9-ci-sdk": scoped,
+                "Quantum-L9/l9-command-center": prepared,
                 "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},
                 "Quantum-L9/l9-deploy": ceilinged,
                 "Quantum-L9/l9-node-template": {"mode": "off"},
                 "Quantum-L9/l9-semantic-compiler-engine": scoped,
-                "Quantum-L9/l9-state": {"mode": "off"},
+                "Quantum-L9/l9-state": prepared,
             },
             data["repositories"],
         )
