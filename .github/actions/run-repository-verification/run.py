@@ -2071,7 +2071,7 @@ def run_reported_test_phase(
     ]
     ordered = (
         _phase_environment(TESTS_FIRST_ENV, json.dumps(ahead))
-        if ahead
+        if ahead or scope[0] == "scoped"
         else contextlib.nullcontext()
     )
     try:

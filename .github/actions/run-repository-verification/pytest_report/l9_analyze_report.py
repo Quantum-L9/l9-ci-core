@@ -87,6 +87,8 @@ pull request changes. Their tests go to the front after collection, in that orde
 others keep theirs. The argument order cannot do it: pytest 9 drops a file argument that a
 later folder argument covers, so the folder's place decides. pytest-xdist would start its
 larger groups before them, so that reordering is off for such a run (from 3.8 on).
+Behind them, where the variable is set at all, come the tests the command itself names, then
+the ones only the scope's argsfile adds.
 """
 
 from __future__ import annotations
@@ -149,6 +151,22 @@ def _tests_first(config: Any) -> list[str]:
     if hasattr(getattr(config, "option", None), "loadscopereorder"):
         config.option.loadscopereorder = False
     return [os.path.realpath(str(path)) for path in files]
+
+
+def _own_arguments(config: Any) -> list[str]:
+    """The files and folders the phase's own command names, without what the scope adds."""
+
+    try:
+        given = set(config.args)
+        start = str(config.invocation_params.dir)
+        words = [str(word) for word in config.invocation_params.args]
+    except (AttributeError, TypeError):
+        return []
+    # A word pytest took as a test argument; the value of an option is none.
+    named = [
+        word.partition("[")[0].partition("::")[0] for word in words if word in given
+    ]
+    return [os.path.realpath(os.path.join(start, word)) for word in named]
 
 
 def _forget_plugin(config: Any) -> None:
@@ -233,6 +251,7 @@ class _Recorder:
         self.rootdir: str | None = None
         self.items: set[str] = set()
         self.first: list[str] = []
+        self.own: list[str] = []
         self.results: dict[str, str] = {}
         self.run: Any = None
         self.interrupt: str | None = None
@@ -506,11 +525,13 @@ def pytest_configure(config: Any) -> None:
     path = os.environ.get(REPORT_ENV, "").strip()
     if not path:
         return
+    own = _own_arguments(config) if FIRST_ENV in os.environ else []
     workerinput = getattr(config, "workerinput", None)
     if workerinput is not None:
         _RECORDER = _Recorder(path, "worker", str(workerinput.get("testrunuid") or ""))
         _drop_deselected_files(config)  # a worker parses the command line itself
         _RECORDER.first = _tests_first(config)
+        _RECORDER.own = own
         return
     owner = os.environ.get(OWNER_ENV, "").strip()
     if owner and owner != str(os.getpid()):
@@ -519,6 +540,7 @@ def pytest_configure(config: Any) -> None:
     _RECORDER = _Recorder(path, "session", None)
     _drop_deselected_files(config)
     _RECORDER.first = _tests_first(config)
+    _RECORDER.own = own
     root = getattr(config, "rootpath", None) or getattr(config, "rootdir", None)
     _RECORDER.rootdir = None if root is None else str(root)
     manager = config.pluginmanager
@@ -538,15 +560,17 @@ def pytest_deselected(items: Any) -> None:
 
 @_hook(trylast=True)  # after pytest's own fixture order and the repository's hooks
 def pytest_collection_modifyitems(items: Any) -> None:
-    if _RECORDER is None or not _RECORDER.first:
+    if _RECORDER is None or not (_RECORDER.first or _RECORDER.own):
         return
     place = {path: number for number, path in enumerate(_RECORDER.first)}
-    last = len(place)
-    items.sort(
-        key=lambda item: place.get(
-            os.path.realpath(str(getattr(item, "path", ""))), last
-        )
-    )
+    last, own = len(place), _RECORDER.own
+
+    def order(item: Any) -> tuple[int, bool]:
+        path = os.path.realpath(str(getattr(item, "path", "")))
+        named = any(path == one or path.startswith(one + os.sep) for one in own)
+        return place.get(path, last), not named
+
+    items.sort(key=order)
 
 
 def pytest_collection_finish(session: Any) -> None:

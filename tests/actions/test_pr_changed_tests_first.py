@@ -314,6 +314,22 @@ class ChangedTestsTests(quick.PullRequestCase):
         self.assertEqual([None, None, None, json.dumps(named)], seen)
         self.assertNotIn(runner.TESTS_FIRST_ENV, os.environ)
 
+    def test_a_selection_that_changes_no_test_is_ordered_too(self) -> None:
+        seen: list[str | None] = []
+        real = runner.run_phase
+
+        def run(phase: str, *args: Any, **kwargs: Any) -> None:
+            if phase == "test-fast":
+                seen.append(os.environ.get(runner.TESTS_FIRST_ENV))
+            real(phase, *args, **kwargs)
+
+        with unittest.mock.patch.object(runner, "run_phase", run):
+            self.check({**CHANGED_CORE})
+            self.base = self.git("rev-parse", "HEAD")
+            # Not a selection: the repository's own test-fast, in its own order.
+            self.check({"Makefile": quick.FILES["Makefile"] + "# x\n"})
+        self.assertEqual(["[]", None], seen)
+
     def test_no_report_of_an_earlier_run_is_read(self) -> None:
         directory = self.temp / runner.ANALYZE_REPORT_DIR
         directory.mkdir()
@@ -466,8 +482,17 @@ class RealPytestTests(unittest.TestCase):
         "@pytest.mark.parametrize('n', range(5))\ndef test_g(n):\n    pass\n"
     )
 
-    def order(self, first: list[str], *args: str) -> list[str]:
-        """The test files in the order their first test ran, one worker at most."""
+    def order(
+        self,
+        first: list[str],
+        *args: str,
+        own: list[str] | None = None,
+        added: list[str] | None = None,
+        told: bool = True,
+    ) -> list[str]:
+        """The test files in the order their first test ran, one worker at most.
+
+        ``own`` is what the command names, ``added`` what the scope's argsfile does."""
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -482,12 +507,16 @@ class RealPytestTests(unittest.TestCase):
                 env.pop(name, None)
             env["PYTEST_PLUGINS"] = runner.REPORT_PLUGIN
             env[runner.REPORT_ENV] = str(root / "report.jsonl")
-            env["PYTEST_ADDOPTS"] = " ".join(first)
+            env["PYTEST_ADDOPTS"] = " ".join(
+                first if added is None else [str(root / path) for path in added]
+            )
             named = [str(root / path) for path in first]
-            env[runner.TESTS_FIRST_ENV] = json.dumps(named)
+            env.pop(runner.TESTS_FIRST_ENV, None)
+            if told:
+                env[runner.TESTS_FIRST_ENV] = json.dumps(named)
             command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider"]
             done = subprocess.run(
-                [*command, *args, "a", "z"],
+                [*command, *args, *(["a", "z"] if own is None else own)],
                 cwd=root, env=env, capture_output=True, text=True, check=False,
             )  # fmt: skip
             self.assertEqual(0, done.returncode, done.stdout + done.stderr)
@@ -508,6 +537,31 @@ class RealPytestTests(unittest.TestCase):
             ["z/test_4.py", "a/test_2.py", "a/test_1.py", "z/test_3.py"],
             self.order(["z/test_4.py", "a/test_2.py"]),
         )
+
+    def test_the_command_s_own_files_come_before_the_ones_only_the_scope_adds(
+        self,
+    ) -> None:
+        reached = ["a/test_1.py", "a/test_2.py", "z/test_3.py", "z/test_4.py"]
+        for own, expected in (
+            (["z/test_3.py"], ["z/test_3.py", "a/test_1.py", "a/test_2.py", "z/test_4.py"]),
+            (["z"], ["z/test_3.py", "z/test_4.py", "a/test_1.py", "a/test_2.py"]),
+            (["a", "z"], reached),
+            (["-p", "no:doctest"], reached),
+        ):  # fmt: skip
+            with self.subTest(own=own):
+                self.assertEqual(expected, self.order([], own=own, added=reached))
+        # A changed file still goes before them.
+        self.assertEqual(
+            ["a/test_2.py", "z/test_3.py", "a/test_1.py", "z/test_4.py"],
+            self.order(["a/test_2.py"], own=["z/test_3.py"], added=reached),
+        )
+
+    def test_without_the_variable_nothing_is_ordered(self) -> None:
+        reached = ["a/test_1.py", "a/test_2.py", "z/test_3.py", "z/test_4.py"]
+        plain = self.order([], own=["z/test_3.py"], added=reached, told=False)
+        again = self.order([], own=["z/test_3.py"], added=reached)
+        self.assertEqual(reached, plain)
+        self.assertNotEqual(plain, again)
 
     @unittest.skipUnless(HAS_XDIST, "pytest-xdist is not installed")
     def test_a_larger_group_of_another_file_does_not_start_before_them(self) -> None:
