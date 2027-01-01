@@ -286,11 +286,18 @@ def _scalar(raw: str | None) -> str:
     return value
 
 
-def _parse_registry(text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
+def _parse_registry(
+    text: str, *, require_active_scope: bool
+) -> tuple[list[tuple[str, str, str]], list[str]]:
     """Return ``((owner/name, lifecycle, id), active member ids)``.
 
     The active member ids are the registry's ``active_l9_scope.members``
-    (v3.69.0), validated fail-closed against the entries.
+    (v3.69.0). When ``require_active_scope`` is set they are validated
+    fail-closed against the entries; the enforcement readers set it, the
+    plain enumeration readers do not — enumerating lifecycles (the release
+    runner, receipt reuse's drift key) is organization-current semantics,
+    not active-scope enforcement, and must keep working on any registry
+    this reader can parse.
 
     Standard library only: a strict reader for the registry's block-mapping
     shape, not a YAML parser. It validates the registry identity, then every
@@ -374,47 +381,48 @@ def _parse_registry(text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
         if lifecycle not in REGISTRY_LIFECYCLES:
             raise RegistryError(f"{entry_id}: unknown lifecycle {lifecycle!r}")
         members.append((f"{owner}/{name}", lifecycle))
-    if not active_members:
-        raise RegistryError(
-            "registry names no active_l9_scope.members; the Foundation active "
-            "scope (v3.69.0) is required"
-        )
-    if len(active_members) != len(set(active_members)):
-        raise RegistryError("active_l9_scope.members lists an id more than once")
-    lifecycle_by_id = {
-        entry["id"]: entry.get("lifecycle", "") for entry in entries
-    }
-    for member_id in active_members:
-        if member_id not in lifecycle_by_id:
+    if require_active_scope:
+        if not active_members:
             raise RegistryError(
-                f"active_l9_scope member {member_id!r} is not a registered id"
+                "registry names no active_l9_scope.members; the Foundation active "
+                "scope (v3.69.0) is required"
             )
-        if lifecycle_by_id[member_id] != REGISTRY_REQUIRED_LIFECYCLE:
-            raise RegistryError(
-                f"active_l9_scope member {member_id!r} is not lifecycle current"
-            )
+        if len(active_members) != len(set(active_members)):
+            raise RegistryError("active_l9_scope.members lists an id more than once")
+        lifecycle_by_id = {entry["id"]: entry.get("lifecycle", "") for entry in entries}
+        for member_id in active_members:
+            if member_id not in lifecycle_by_id:
+                raise RegistryError(
+                    f"active_l9_scope member {member_id!r} is not a registered id"
+                )
+            if lifecycle_by_id[member_id] != REGISTRY_REQUIRED_LIFECYCLE:
+                raise RegistryError(
+                    f"active_l9_scope member {member_id!r} is not lifecycle current"
+                )
     members_with_ids = [
         (coordinate, lifecycle, entry_id)
-        for (coordinate, lifecycle), entry_id in zip(members, (e["id"] for e in entries))
+        for (coordinate, lifecycle), entry_id in zip(
+            members, (e["id"] for e in entries)
+        )
     ]
     return members_with_ids, active_members
 
 
 def parse_registry_members(text: str) -> list[tuple[str, str]]:
     """Return ``(owner/name, lifecycle)`` for every registry entry."""
-    members, _active = _parse_registry(text)
+    members, _active = _parse_registry(text, require_active_scope=False)
     return [(coordinate, lifecycle) for coordinate, lifecycle, _id in members]
 
 
 def parse_registry_entries(text: str) -> list[tuple[str, str, str]]:
     """Return ``(owner/name, lifecycle, id)`` for every registry entry."""
-    members, _active = _parse_registry(text)
+    members, _active = _parse_registry(text, require_active_scope=False)
     return members
 
 
 def parse_active_scope_members(text: str) -> list[str]:
     """Return the validated ``active_l9_scope.members`` registry ids."""
-    _members, active = _parse_registry(text)
+    _members, active = _parse_registry(text, require_active_scope=True)
     return active
 
 
@@ -505,8 +513,7 @@ def registry_requires(repository: str, text: str) -> bool:
     wanted = repository.casefold()
     active_ids = frozenset(parse_active_scope_members(text))
     return any(
-        coordinate.casefold() == wanted
-        and lifecycle == REGISTRY_REQUIRED_LIFECYCLE
+        coordinate.casefold() == wanted and lifecycle == REGISTRY_REQUIRED_LIFECYCLE
         for coordinate, lifecycle, entry_id in parse_registry_entries(text)
         if entry_id in active_ids
     )

@@ -27,9 +27,7 @@ def _registry(*entries: tuple[str, str, str]) -> dict:
         "schema": "l9.repository-registry/v1",
         "artifact_id": "l9.repository-registry/global@1",
         "canonical": True,
-        "active_l9_scope": {
-            "members": [entry_id for entry_id, _name, _lc in entries]
-        },
+        "active_l9_scope": {"members": [entry_id for entry_id, _name, _lc in entries]},
         "repositories": [
             {
                 "id": entry_id,
@@ -97,12 +95,12 @@ class ProjectionRuleTests(unittest.TestCase):
             ),
             "active scope missing": lambda r: r.pop("active_l9_scope"),
             "active scope empty": lambda r: r["active_l9_scope"].update(members=[]),
-            "active scope duplicate": lambda r: r["active_l9_scope"][
-                "members"
-            ].append("a"),
-            "active scope unknown id": lambda r: r["active_l9_scope"][
-                "members"
-            ].append("ghost"),
+            "active scope duplicate": lambda r: r["active_l9_scope"]["members"].append(
+                "a"
+            ),
+            "active scope unknown id": lambda r: r["active_l9_scope"]["members"].append(
+                "ghost"
+            ),
             "active scope not current": lambda r: r["repositories"][0].update(
                 lifecycle="retired"
             ),
