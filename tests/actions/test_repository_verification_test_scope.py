@@ -1547,6 +1547,8 @@ class ShippedPolicyTests(unittest.TestCase):
                     "test_file_limit": 20,
                 },
                 "Quantum-L9/Cursor-Governance": scoped,
+                # No pytest file, so no ``full_suite``: a pull request runs it whole.
+                "Quantum-L9/SEO-Bot": {"mode": "on", "test_phase": "pull_request"},
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
                 "Quantum-L9/l9-ci-core": {"mode": "on"},
                 "Quantum-L9/l9-ci-debt-intelligence": ceilinged,
