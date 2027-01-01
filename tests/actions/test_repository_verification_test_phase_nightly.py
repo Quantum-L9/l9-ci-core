@@ -89,6 +89,8 @@ class ShippedPolicyTests(unittest.TestCase):
         {
             "Quantum-L9/l9-ci-debt-intelligence",
             "Quantum-L9/l9-ci-debt-resolver",
+            # 2027-01-01: the same entry for l9-conformance.
+            "Quantum-L9/l9-conformance",
             "Quantum-L9/l9-deploy",
         }
     )
