@@ -921,7 +921,8 @@ files were left to the nightly.
 {"schema": "l9.pr-always-run/v1", "tests": ["tests/unit/test_example.py"]}
 ```
 
-One to ten test files, each by its full repository path. No folder, glob or `::`. The file is
+One to fifteen test files (ten until later on 2027-01-01; the number was a choice, nothing
+depends on it), each by its full repository path. No folder, glob or `::`. The file is
 the repository's own, because this one is public and a path may not be.
 
 - **They run first**, before the selected tests, so that a stop cuts the others, and on top of
