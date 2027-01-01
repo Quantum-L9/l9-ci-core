@@ -1288,13 +1288,16 @@ class JudgedCase(CompletenessCase):
         return self.declared({"test_roots": ["tests/**"],
                               "test_exclusions": [{"paths": paths, "why": self.WHY}]})  # fmt: skip
 
+    #: The scope record the run wrote; ``None`` is an unscoped run.
+    scope: dict[str, Any] | None = None
+
     def judged(
         self, items: list[str], env: dict[str, str], **fields: Any
     ) -> tuple[dict[str, Any], bool, list[str]]:
         self.head = commit(self.workspace, self.FILES)
         line = session(**{"selected": len(items), "passed": len(items), "items": items,
                           "rootdir": str(self.workspace), **fields})  # fmt: skip
-        self.write_report([line])
+        self.write_report([line], self.scope)
         receipt = self.build(RECEIPT_REVISION=self.head, GITHUB_SHA=self.head, **env)
         (self.out / receipt_tool.RECEIPT_FILE).write_text(
             json.dumps(receipt), encoding="utf-8"
@@ -1402,6 +1405,71 @@ class DeclaredExclusionTests(JudgedCase):
         )  # fmt: skip
         self.assertTrue(accepted, lines)
         self.assertIn("receipt pass", lines[0])
+
+    def scoped_to(self, *paths: str) -> None:
+        self.scope = {"phase": "test", "action": "scoped", "scope_mode": "on",
+                      "reason": "r", "selected_paths": list(paths),
+                      "selected_files": len(paths), "total_files": 9,
+                      "selection": "authoritative", "report": "plugin",
+                      "phase_status": "pass"}  # fmt: skip
+
+    MIXED = "tests/integration/test_b.py"
+
+    def test_a_scoped_run_does_not_owe_what_the_suite_leaves_out(self) -> None:
+        # docs/pr-test-scope.md, 2027-01-01: a selected file holds a test the
+        # repository's own suite deselects. Core declares it; the run is whole.
+        self.scoped_to("tests/unit/test_a.py", self.MIXED)
+        receipt, accepted, lines = self.judged(
+            [*self.UNIT, f"{self.MIXED}::test_b"], self.excluding([self.MIXED]),
+            deselected=1,
+        )  # fmt: skip
+        completeness = receipt["completeness"]
+        self.assertEqual(
+            ("complete_scoped", True, 2, 2, 0),
+            tuple(
+                completeness[key]
+                for key in ("status", "complete", "expected", "collected", "missing")
+            ),
+        )
+        self.assertIn("1 under tests/integration/test_b.py", completeness["reason"])
+        self.assertIn(self.WHY, completeness["reason"])
+        self.assertIsNone(receipt["verdict"]["omission_gate"])
+        self.assertEqual([], receipt_tool.validate(receipt))
+        self.assertTrue(accepted, lines)
+        attached = json.loads(
+            (self.out / "expected-tests.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(1, attached["exclusions"][0]["missing"])
+
+    def test_no_exclusion_excuses_a_test_of_an_always_run_file(self) -> None:
+        for listed, status in (([self.MIXED], "omitted"), ([], "complete_scoped")):
+            with self.subTest(listed=listed):
+                self.scoped_to("tests/unit/test_a.py", self.MIXED)
+                self.scope["always_run"] = listed
+                receipt, accepted, _ = self.judged(
+                    [*self.UNIT, f"{self.MIXED}::test_b"],
+                    self.excluding([self.MIXED]),
+                    deselected=1,
+                )
+                self.assertEqual(status, receipt["completeness"]["status"])
+                self.assertEqual(not listed, accepted)
+                self.assertEqual([], receipt_tool.validate(receipt))
+
+    def test_any_other_missing_test_still_fails_a_scoped_run(self) -> None:
+        for paths in ([self.MIXED], ["tests/e2e/**"]):
+            with self.subTest(paths=paths):
+                self.scoped_to("tests/unit/test_a.py", self.MIXED)
+                receipt, _, _ = self.judged(
+                    [f"{self.MIXED}::test_b"], self.excluding(paths), deselected=1
+                )
+                self.assertEqual("omitted", receipt["completeness"]["status"])
+                self.assertIn(
+                    "tests/unit/test_a.py::test_a",
+                    receipt["completeness"]["missing_sample"],
+                )
+                self.assertEqual("fails", receipt["verdict"]["omission_gate"])
+                self.assertEqual("fail", receipt["verdict"]["result"])
+                self.assertEqual([], receipt_tool.validate(receipt))
 
     def test_a_tampered_expected_record_is_not_green(self) -> None:
         self.judged(self.UNIT, self.excluding(["tests/integration/**"]))

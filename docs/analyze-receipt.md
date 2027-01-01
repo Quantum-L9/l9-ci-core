@@ -209,7 +209,9 @@ compares what the test phase collected with a set the run cannot narrow.
   - `complete_scoped`: a scoped run (`scoped` or `none`) that collected every
     selected test. `complete: true`; it passes like any whole run.
     `uncovered_roots` is empty, since a declared root the selection does not
-    reach is not a gap of the run.
+    reach is not a gap of the run. Since 2027-01-01 a test that only a declared
+    `test_exclusions` entry explains is not owed by a scoped run: `reason` and the
+    attached file name it, and no count holds it (`pr-test-scope.md`).
   - `omitted`: a scoped run that did not collect a selected test
     (`missing > 0`). `complete: false`.
   - `unscoped`: a full run (`full`). `complete` is `true` only when nothing

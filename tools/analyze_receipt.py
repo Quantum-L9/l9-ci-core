@@ -860,7 +860,16 @@ def declared_exclusions(
 
     if core is None or core_sha is None:
         return (), ""
-    text = _git("show", f"{core_sha}:{PR_CLASSES_FILE}", cwd=core)
+    return exclusions_in(
+        _git("show", f"{core_sha}:{PR_CLASSES_FILE}", cwd=core), repository
+    )
+
+
+def exclusions_in(
+    text: str | None, repository: str
+) -> tuple[tuple[Exclusion, ...], str]:
+    """:func:`declared_exclusions` of the declaration's own ``text``."""
+
     try:
         data = json.loads(text) if text is not None else None
     except ValueError:
@@ -897,11 +906,15 @@ def _exclusion(item: object) -> Exclusion | None:
 
 
 def account_exclusions(
-    missing: Sequence[str], exclusions: Sequence[Exclusion], root: str
+    missing: Sequence[str],
+    exclusions: Sequence[Exclusion],
+    root: str,
+    always_run: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Each missing test assigned to the first declared exclusion whose paths
     hold its file, and the missing tests no exclusion declares. Ids are
-    relative to ``root``; exclusion globs to the repository."""
+    relative to ``root``; exclusion globs to the repository. No exclusion
+    declares a test of an ``always_run`` file."""
 
     accounted: list[list[str]] = [[] for _ in exclusions]
     undeclared: list[str] = []
@@ -911,7 +924,8 @@ def account_exclusions(
             (
                 position
                 for position, exclusion in enumerate(exclusions)
-                if expected_tests.in_roots(path, exclusion.paths)
+                if path not in always_run
+                and expected_tests.in_roots(path, exclusion.paths)
             ),
             None,
         )
@@ -1265,7 +1279,8 @@ def _with_exclusions(
     shortfall (they never make it complete) and any unreadable declaration."""
 
     if missing and given.exclusions:
-        reason = f"{reason}; {_declared_reason(rows, undeclared)}"
+        declared = _declared_reason(rows, undeclared)
+        reason = f"{reason}; {declared}" if reason else declared
     if given.exclusions_reason:
         reason = "; ".join(part for part in (reason, given.exclusions_reason) if part)
     return reason
@@ -1333,17 +1348,29 @@ def completeness_for(
         )
         return _no_completeness(reason, phase, action, roots), None
     missing = sorted(derived.tests - collected)
+    expected = len(derived.tests)
     uncovered, empty = _root_coverage(roots, root, derived.tests, collected)
     if action == "scoped":
         # A declared root the selection does not reach is not a gap of the run.
         uncovered = []
     partial = bool(counts["partial"])
+    listed = (given.scope or {}).get("always_run")
+    always_run = listed if action == "scoped" and isinstance(listed, list) else []
+    exclusions, undeclared = account_exclusions(
+        missing, given.exclusions, root, always_run
+    )
+    shortfall = bool(missing)
+    if action == "scoped":
+        # A selected file may hold tests the repository's suite leaves out on purpose
+        # (docs/pr-test-scope.md, 2027-01-01). This run never owed those: they are named
+        # in the reason and counted nowhere. Any other missing test is still omitted.
+        expected -= len(missing) - len(undeclared)
+        missing = undeclared
     status, complete, state_reason = _state(
         action, partial, missing, uncovered, counts.get("reason")
     )
-    exclusions, undeclared = account_exclusions(missing, given.exclusions, root)
     state_reason = _with_exclusions(
-        state_reason, given, exclusions, len(undeclared), bool(missing)
+        state_reason, given, exclusions, len(undeclared), shortfall
     )
     document: dict[str, Any] = {
         "schema": EXPECTED_SCHEMA,
@@ -1376,8 +1403,8 @@ def completeness_for(
         "phase": phase,
         "scope": action,
         "partial": partial,
-        "expected": len(derived.tests),
-        "collected": len(derived.tests) - len(missing),
+        "expected": expected,
+        "collected": expected - len(missing),
         "missing": len(missing),
         "missing_sample": missing[:MISSING_SAMPLE],
         "declared_roots": list(roots),

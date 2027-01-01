@@ -3164,6 +3164,22 @@ def _is_scope_mode(value: object) -> bool:
     return isinstance(value, str) and value in _SCOPE_MODES
 
 
+#: A repository's own, lower limits for its pull-request tests and Core's for each
+#: (``TEST_LIMITS`` of ``run-repository-verification/run.py``; a test binds the two).
+_TEST_LIMITS = {
+    "test_ceiling_seconds": PR_TEST_BUDGET_CEILING_SECONDS,
+    "test_file_limit": 40,
+}
+
+
+def _are_test_limits(entry: Mapping[str, object]) -> bool:
+    """Each limit is a whole number from 1 to Core's own, or absent. It bounds how much a
+    run does and waives nothing here."""
+
+    values = [(entry.get(key, most), most) for key, most in _TEST_LIMITS.items()]
+    return all(type(value) is int and 1 <= value <= most for value, most in values)
+
+
 def scope_mode(repository: str, policy: Path | None = None) -> str | None:
     """The repository's mode in Core's scope policy; ``None`` when unreadable.
 
@@ -3201,7 +3217,8 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
             # alone, so the judge only has to accept the key the action reads.
             or not {"mode"}
             <= set(entry)
-            <= {"mode", "relaxed", "full_suite", "test_phase"}
+            <= {"mode", "relaxed", "full_suite", "test_phase", *_TEST_LIMITS}
+            or not _are_test_limits(entry)
             or not _is_scope_mode(entry["mode"])
             or entry.get("relaxed", "shadow") not in ("shadow", "on")
             or entry.get("full_suite", "merge_group") not in ("merge_group", "nightly")
