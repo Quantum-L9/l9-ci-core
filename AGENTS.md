@@ -4219,7 +4219,8 @@ keeps §85.
 
 - **Off.** Each has an entry in `.l9/pr-test-scope.json` with `mode: off`. Switch one on with its
   own one-line change, on the word of its owner, never two in one pull request.
-- **Limit.** `test_ceiling_seconds` lowers the 120 s for one repository. It cannot raise it.
+- **Limits.** `test_ceiling_seconds` lowers the 120 s for one repository, `test_file_limit` the
+  40 files of §100. Neither can raise it.
 - **Always-run tests** are named by the repository in its own `.l9/pr-always-run.json`, never in
   Core: Core is public. Core reads the list from the base commit.
 - **Excluded folders** (`test_exclusions`) are no longer selected on a pull request, and a scoped

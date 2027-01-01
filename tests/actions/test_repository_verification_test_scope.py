@@ -1540,7 +1540,10 @@ class ShippedPolicyTests(unittest.TestCase):
         self.assertEqual(
             {
                 "Quantum-L9/.github": {"mode": "off"},
-                "Quantum-L9/Cognitive.Engine.Graphs": prepared,
+                "Quantum-L9/Cognitive.Engine.Graphs": {
+                    **prepared,
+                    "test_file_limit": 20,
+                },
                 "Quantum-L9/Cursor-Governance": scoped,
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
                 "Quantum-L9/l9-ci-core": {"mode": "on"},

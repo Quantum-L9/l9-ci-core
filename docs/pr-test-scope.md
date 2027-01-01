@@ -838,7 +838,8 @@ repositories: Cognitive.Engine.Graphs, l9-state and l9-command-center. Every oth
 keeps the rule of 2026-12-21. This adds to the mechanism above; there is no second one.
 
 **All three are prepared and off.** Their entries carry `full_suite: nightly`,
-`test_phase: pull_request` and `test_ceiling_seconds: 60`, with `mode: off`. Each is switched
+`test_phase: pull_request` and `test_ceiling_seconds: 60`, with `mode: off`
+(Cognitive.Engine.Graphs also `test_file_limit: 20`). Each is switched
 on by its own later change of one line, `mode: on`. Until then nothing changes for them or
 for anyone else: `ShippedEntriesTests` compares what every listed repository reads from the
 policy before and after, event by event.
@@ -855,6 +856,14 @@ refused by the judge (`pr_expense_guard.scope_mode`) and by Core's own tests. Sh
 a run all the same, 120 holds and the summary says why: no test is removed and no run gets
 longer.
 
+### A repository's own file limit: `test_file_limit`
+
+A whole number from 1 to 40, for that repository in place of the 40 of 2026-12-27, with the same
+rule for an invalid value. Cognitive.Engine.Graphs has 20: its owner measured over 130 s for a
+change that selects 40 files, and 30 s with 20, always-run files included. A change nothing can
+resolve still gets half the limit. The record's `bounded` names the limit and how many affected
+files were left to the nightly.
+
 ### Tests that always run: `.l9/pr-always-run.json`
 
 ```json
@@ -864,8 +873,8 @@ longer.
 One to ten test files, each by its full repository path. No folder, glob or `::`. The file is
 the repository's own, because this one is public and a path may not be.
 
-- **They run first**, before the selected tests and beside the 40, so that a stop cuts the
-  others. They run when only documentation or data changes, too. Where the change is unclear
+- **They run first**, before the selected tests, so that a stop cuts the others, and on top of
+  the file limit: one the change also reaches takes no selected file's place. They run when only documentation or data changes, too. Where the change is unclear
   and the repository's own `test-fast` runs, they run before it in a call of their own, inside
   the same limit: added to a bare `pytest` they would replace everything it collects.
 - **Read from the base commit.** A pull request cannot drop its own guard: what it changes in
@@ -886,20 +895,14 @@ Any repository that tests on its pull requests may have such a file. None had on
 `test_exclusions` in `.l9/pr-classes.json` says which tests a repository's suite leaves out on
 purpose. So far only the receipt read it. Now, in a repository that tests on its pull requests:
 
-- A test file in a declared **folder** (`…/**`) is never selected and takes none of the 40
-  places. An always-run file there is refused.
+- A test file in a declared **folder** (`…/**`) is never selected and takes no place under the
+  file limit. An always-run file there is refused.
 - A path that names **one file** leaves the file selectable: only some of its tests do not run.
 - In the receipt, a scoped run no longer owes a test that only a declared exclusion explains.
   The reason names it and no count holds it. Any other selected test that did not run still
   fails the job.
 
 A full run is judged as before.
-
-### Asked, not built
-
-A smaller selection limit than 40 per repository fits into the same entry in the same way: one
-more optional number, read where `PR_TEST_FILE_LIMIT` is read now. It needs a replay per
-repository first, as 40 did.
 
 Tests: `tests/actions/test_pr_always_run.py`, `tests/tools/test_receipt_completeness.py`
 (`DeclaredExclusionTests`).

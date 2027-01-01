@@ -11,7 +11,8 @@
 			"mode": "off",
 			"full_suite": "nightly",
 			"test_phase": "pull_request",
-			"test_ceiling_seconds": 60
+			"test_ceiling_seconds": 60,
+			"test_file_limit": 20
 		},
 		"Quantum-L9/Cursor-Governance": {
 			"mode": "on",

@@ -2266,6 +2266,7 @@ def bound(
     *,
     tree_diff: bool = False,
     folders: Sequence[str] = (),
+    always_run: Sequence[str] = (),
 ) -> dict[str, object] | None:
     """The at most ``limit`` test files nearest the change; the rest is the nightly's.
 
@@ -2294,7 +2295,11 @@ def bound(
     direct = set().union(*links.values()) | {
         test for test in tests if steps.get(test, len(tests)) <= 1
     }
-    direct = {test for test in direct if not in_folders(test, folders)}
+    direct = {
+        test
+        for test in direct
+        if test not in always_run and not in_folders(test, folders)
+    }
     pool = sorted(direct) or reached
     if not pool:
         return None
@@ -2443,7 +2448,7 @@ def run(
     decision = _bounded_run(
         root, base, head, output_dir,
         tree_diff=tree_diff, relaxed=relaxed, follow_workflows=follow_workflows,
-        max_files=max_files, trace=trace, folders=folders,
+        max_files=max_files, trace=trace, folders=folders, always_run=always_run,
     )  # fmt: skip
     completed = with_always_run(decision, always_run)
     if completed is not decision:
@@ -2463,6 +2468,7 @@ def _bounded_run(
     max_files: int | None,
     trace: _Trace | None,
     folders: Sequence[str],
+    always_run: Sequence[str],
 ) -> dict[str, object]:
     """The change's own selection, within ``max_files``.
 
@@ -2495,6 +2501,18 @@ def _bounded_run(
                 else ""
             )
             decision = narrowed
+    if always_run and max_files is not None and decision["mode"] == MODE_SCOPED:
+        # They run anyway. Inside the bound each would take a selected file's place.
+        reached, ignored = decision["selected"], decision["ignored"]
+        assert isinstance(reached, list)
+        assert isinstance(ignored, list)
+        others = [path for path in reached if path not in always_run]
+        decision = {
+            **decision,
+            "mode": MODE_SCOPED if others else MODE_NONE,
+            "selected": others,
+            "ignored": sorted({*ignored, *reached} - set(others)),
+        }
     selected = decision["selected"]
     assert isinstance(selected, list)
     if (
@@ -2506,7 +2524,7 @@ def _bounded_run(
     try:
         bounded = bound(
             workspace, base, head, decision, max_files, trace,
-            tree_diff=tree_diff, folders=folders,
+            tree_diff=tree_diff, folders=folders, always_run=always_run,
         )  # fmt: skip
         if bounded is not None:
             bounded["argsfile"] = str(write_argsfile(workspace, bounded, output_dir))

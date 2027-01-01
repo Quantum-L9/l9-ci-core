@@ -1999,34 +1999,41 @@ TEST_SCOPE_FULL_SUITE = frozenset({"merge_group", "nightly"})
 TEST_PHASE_ON_PULL_REQUEST = "pull_request"
 
 
-#: The optional ``test_ceiling_seconds`` of an entry (docs/pr-test-scope.md,
-#: 2027-01-01): a lower limit than Core's for that repository's pull-request tests.
+#: Two optional numbers of an entry (docs/pr-test-scope.md, 2027-01-01), each a lower limit
+#: than Core's for that repository's pull-request tests: seconds, and selected test files.
 TEST_CEILING_KEY = "test_ceiling_seconds"
+TEST_FILES_KEY = "test_file_limit"
+TEST_LIMITS = {
+    TEST_CEILING_KEY: PR_TEST_BUDGET_CEILING_SECONDS,
+    TEST_FILES_KEY: PR_TEST_FILE_LIMIT,
+}
 
 
-def test_ceiling(repository: str, path: Path | None = None) -> tuple[int, str]:
-    """The seconds ``repository``'s pull-request tests may take, and what is wrong with
-    the entry's own value (``""`` when nothing is).
+def test_limit(repository: str, key: str, path: Path | None = None) -> tuple[int, str]:
+    """``repository``'s own limit ``key``, and what is wrong with the entry's value (``""``
+    when nothing is).
 
-    A whole number from 1 to Core's ceiling, which also holds without one. Any other value
-    is refused by the judge (``tools/pr_expense_guard.py`` ``scope_mode``) and by Core's
-    own tests. Here it is Core's ceiling: it removes no test, and no run gets longer.
+    A whole number from 1 to Core's own limit, which also holds without one. Any other
+    value is refused by the judge (``tools/pr_expense_guard.py`` ``scope_mode``) and by
+    Core's own tests. Here it is Core's limit: it removes no test, and no run gets longer
+    than without an entry.
     """
 
+    most = TEST_LIMITS[key]
     path = TEST_SCOPE_POLICY if path is None else path
     repositories = _read_scope_policy(path)["repositories"]
     assert isinstance(repositories, dict)
     for name, entry in repositories.items():
-        if name.casefold() != repository.casefold() or TEST_CEILING_KEY not in entry:
+        if name.casefold() != repository.casefold() or key not in entry:
             continue
-        value = entry[TEST_CEILING_KEY]
-        if type(value) is int and 1 <= value <= PR_TEST_BUDGET_CEILING_SECONDS:
+        value = entry[key]
+        if type(value) is int and 1 <= value <= most:
             return value, ""
-        return PR_TEST_BUDGET_CEILING_SECONDS, (
-            f"{path.name}: {name} {TEST_CEILING_KEY} must be a whole number from 1 to "
-            f"{PR_TEST_BUDGET_CEILING_SECONDS}, so {PR_TEST_BUDGET_CEILING_SECONDS} holds"
+        return most, (
+            f"{path.name}: {name} {key} must be a whole number from 1 to {most}, "
+            f"so {most} holds"
         )
-    return PR_TEST_BUDGET_CEILING_SECONDS, ""
+    return most, ""
 
 
 def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str, str]]:
@@ -2040,7 +2047,7 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
             not isinstance(entry, dict)
             or not {"mode"}
             <= set(entry)
-            <= {"mode", "relaxed", "full_suite", "test_phase", TEST_CEILING_KEY}
+            <= {"mode", "relaxed", "full_suite", "test_phase", *TEST_LIMITS}
             or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
@@ -2630,7 +2637,7 @@ def pull_request_test_budget(repository: str, event_name: str) -> int | None:
 
     Rule A, for a repository whose tests are back on its pull requests
     (:func:`defers_test_phase`) and whose whole suite is nightly: Core's own
-    ceiling, or the lower one of its entry (:func:`test_ceiling`), whatever the consumer
+    ceiling, or the lower one of its entry (:func:`test_limit`), whatever the consumer
     declares. ``None`` everywhere else, an unreadable policy included.
     """
 
@@ -2641,7 +2648,7 @@ def pull_request_test_budget(repository: str, event_name: str) -> int | None:
             and not defers_test_phase(repository, event_name)
             and merge_group_scoped(repository)
         ):
-            return test_ceiling(repository)[0]
+            return test_limit(repository, TEST_CEILING_KEY)[0]
     except ScopeUnavailable:
         pass
     return None
@@ -2821,9 +2828,10 @@ def plan_test_scope(
             options["relaxed"] = True
         every: dict[str, Any] = {}
         if mode == "on" and pull_request_test_budget(repository, event) is not None:
-            options["max_files"] = PR_TEST_FILE_LIMIT
-            if problem := test_ceiling(repository)[1]:
-                _summary(f"pr-test-scope: {problem}")
+            options["max_files"] = test_limit(repository, TEST_FILES_KEY)[0]
+            for key in TEST_LIMITS:
+                if problem := test_limit(repository, key)[1]:
+                    _summary(f"pr-test-scope: {problem}")
             if folders := excluded_folders(repository, event):
                 every["folders"] = folders
             if always_run:

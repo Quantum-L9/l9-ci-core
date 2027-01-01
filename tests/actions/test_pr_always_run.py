@@ -227,6 +227,42 @@ class SelectionTests(ConsumerCase):
         self.assertNotIn(GUARD, decision["ignored"])
         self.assertEqual(1, decision["bounded"]["limit"])
 
+    def test_one_the_change_reaches_takes_no_selected_file_s_place(self) -> None:
+        reached = "tests/fast/test_core.py"
+        for files in (self.CORE, {**self.CORE, "Makefile": "x:\n"}):
+            with self.subTest(files=sorted(files)):
+                decision = self.decide(files, max_files=1, always_run=[reached])
+                self.assertEqual(
+                    [reached, "tests/live/test_live.py"], decision["selected"]
+                )
+        decision = self.decide({"Makefile": FILES["Makefile"]}, max_files=1,
+                               always_run=[reached, "tests/live/test_live.py"])  # fmt: skip
+        self.assertEqual(2, len(decision["selected"]))
+
+    def test_a_selection_that_fits_beside_them_is_not_cut(self) -> None:
+        self.base = self.commit(
+            {
+                "pkg/far.py": "from pkg import core\n",
+                "tests/fast/test_far.py": "from pkg import far\n\n\ndef test_it():\n"
+                "    assert far\n",
+            }
+        )
+        reached = "tests/fast/test_core.py"
+        decision = self.decide(self.CORE, max_files=2, always_run=[reached])
+        self.assertEqual(
+            [reached, "tests/fast/test_far.py", "tests/live/test_live.py"],
+            decision["selected"],
+        )
+        self.assertNotIn("bounded", decision)
+
+    def test_the_record_says_how_many_were_left_to_the_nightly(self) -> None:
+        more = {f"tests/fast/test_more_{n}.py": FILES["tests/fast/test_core.py"]
+                for n in range(4)}  # fmt: skip
+        self.base = self.commit(more)  # type: ignore[arg-type]
+        decision = self.decide(self.CORE, max_files=2, always_run=[GUARD])
+        self.assertEqual(3, len(decision["selected"]))
+        self.assertEqual({"limit": 2, "reached": 6, "deferred": 4}, decision["bounded"])
+
     def test_they_run_when_nothing_else_does(self) -> None:
         for files in ({"docs/guide.md": "x\n"}, {}):
             with self.subTest(files=files):
@@ -503,9 +539,35 @@ class CeilingTests(PullRequestCase):
         self.assertIn("must be a whole number from 1 to 120", self.summary.read_text())
 
     def test_the_judge_accepts_the_valid_ones(self) -> None:
-        for value in (1, 60, 120):
-            self.set_entry({**ON, "test_ceiling_seconds": value})
-            self.assertEqual("on", guard.scope_mode(REPOSITORY, self.policy))
+        self.assertEqual(runner.TEST_LIMITS, guard._TEST_LIMITS)
+        for key, most in runner.TEST_LIMITS.items():
+            for value in (1, most // 2, most):
+                with self.subTest(key=key, value=value):
+                    self.set_entry({**ON, key: value})
+                    self.assertEqual("on", guard.scope_mode(REPOSITORY, self.policy))
+
+    def test_the_repository_s_own_file_limit_reaches_the_selection(self) -> None:
+        with unittest.mock.patch.object(
+            runner, "compute_test_scope", side_effect=runner.compute_test_scope
+        ) as tool:
+            for value, expected in (
+                (None, 40),
+                (20, 20),
+                (0, 40),
+                (41, 40),
+                ("20", 40),
+            ):
+                with self.subTest(value=value):
+                    self.set_entry(
+                        {**ON, **({} if value is None else {"test_file_limit": value})}
+                    )
+                    self.check({"docs/guide.md": "x\n"})
+                    self.assertEqual(expected, tool.call_args.kwargs["max_files"])
+                    invalid = value not in (None, 20)
+                    said = "test_file_limit must be a whole number from 1 to 40"
+                    self.assertEqual(invalid, said in self.summary.read_text())
+                    judged = guard.scope_mode(REPOSITORY, self.policy)
+                    self.assertEqual(None if invalid else "on", judged)
 
 
 class ShippedEntriesTests(unittest.TestCase):
@@ -555,8 +617,11 @@ class ShippedEntriesTests(unittest.TestCase):
         entries = self.data["repositories"]
         limited = {n for n, e in entries.items() if "test_ceiling_seconds" in e}
         self.assertEqual(set(THREE), limited)
+        files = {n: e["test_file_limit"] for n, e in entries.items() if "test_file_limit" in e}  # fmt: skip
+        self.assertEqual({THREE[0]: 20}, files)
         for name in THREE:
-            self.assertEqual({**ON, "mode": "off"}, entries[name])
+            own = {"test_file_limit": 20} if name in files else {}
+            self.assertEqual({**ON, **own, "mode": "off"}, entries[name])
 
     def test_no_repository_reads_anything_new_from_the_policy(self) -> None:
         entries = dict(self.data["repositories"])
