@@ -1725,32 +1725,60 @@ def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> 
 UNFINISHED_NAMED = 10
 
 
-def _cut_always_run(
-    record: dict[str, object], error: PhaseBudgetExceeded
-) -> PhaseBudgetExceeded | None:
-    """``error`` with the always-run tests the stop cut named in it, ``None`` for none.
+def _unproven_always_run(
+    record: dict[str, object], phase: str, workspace: Path, what: str
+) -> str:
+    """The sentence that fails ``phase`` for its always-run tests, ``""`` when each ran.
 
-    They are the repository's safety tests: an unfinished one is not a passed one, so such
-    a stop fails the check. A stop that cut only selected tests is left to the nightly.
+    They are the repository's safety tests: one that did not run to its end is not a
+    passed one, whether a stop cut it or the phase ended green without it.
     """
 
     always_run = record.get("always_run")
     if not isinstance(always_run, list):
-        return None
-    unfinished = always_run_unfinished(error.phase, always_run)
+        return ""
+    unfinished = always_run_unfinished(phase, always_run, workspace)
     record["always_run_unfinished"] = unfinished
     if not unfinished:
-        return None
+        return ""
     named = ", ".join(unfinished[:UNFINISHED_NAMED])
     more = len(unfinished) - UNFINISHED_NAMED
-    sentence = (
-        f"always-run test(s) did not finish before the {error.budget} s limit: {named}"
-        + (f" and {more} more" if more > 0 else "")
+    sentence = f"always-run test(s) did not {what}: {named}" + (
+        f" and {more} more" if more > 0 else ""
     )
     _summary(f"pr-test-scope: {sentence}")
     print(f"::error title=Repository verification::{sentence}", flush=True)
+    return sentence
+
+
+def _cut_always_run(
+    record: dict[str, object], error: PhaseBudgetExceeded, workspace: Path
+) -> PhaseBudgetExceeded | None:
+    """``error`` with the always-run tests the stop cut named in it, ``None`` for none.
+
+    A stop that cut only selected tests is left to the nightly.
+    """
+
+    what = f"finish before the {error.budget} s limit"
+    sentence = _unproven_always_run(record, error.phase, workspace, what)
+    if not sentence:
+        return None
     error.tail.append(f"{sentence}\n")
     return error
+
+
+def _require_always_run(
+    record: dict[str, object], phase: str, argv: list[str], workspace: Path
+) -> None:
+    """Fail a phase that ended green although an always-run file ran no test in it.
+
+    The repository's own options or the pull request can deselect or empty one, and the
+    other tests then hide it. No declared exclusion excuses it.
+    """
+
+    what = "run although the test phase passed"
+    if sentence := _unproven_always_run(record, phase, workspace, what):
+        raise PhaseError(phase, argv, 1, [f"{sentence}\n"])
 
 
 def run_ceilinged_phase(
@@ -1872,7 +1900,7 @@ def run_reported_test_phase(
         except PhaseBudgetExceeded as error:
             if not nightly_past_budget or not stopped_without_failure(phase):
                 raise
-            if cut := _cut_always_run(record, error):
+            if cut := _cut_always_run(record, error, workspace):
                 raise cut from None
             _leave_to_nightly(record, error)
             return
@@ -1880,6 +1908,7 @@ def run_reported_test_phase(
             # The selection was not what ran: an unclear change, not a scoped one.
             record.pop("selection", None)
             record.update({"action": "full", "whole_suite": "nightly"})
+        _require_always_run(record, phase, argv, workspace)
 
     try:
         with _coverage_environment(workspace):
@@ -2735,17 +2764,30 @@ def always_run_option(
     return f"{environ.get(TEST_SCOPE_ENV, '').strip()} @{argsfile}".strip()
 
 
-def always_run_unfinished(phase: str, always_run: Sequence[str]) -> list[str]:
-    """What a stopped phase did not prove of the always-run files: the tests no session
-    reported, or the file where no session says which tests it holds.
+def always_run_unfinished(
+    phase: str, always_run: Sequence[str], workspace: Path
+) -> list[str]:
+    """What a phase did not prove of the always-run files: the tests no session reported,
+    or the file where no session says which tests it holds.
 
-    A file is proven when one session both selected it and reported every test of it.
+    A file is proven when one session both selected it and reported every test of it. A
+    session names its tests from its own rootdir, so a pytest that a test starts
+    elsewhere never proves a file of the same name.
     """
 
-    def of(path: str, ids: object) -> list[str] | None:
+    def of(path: str, ids: object, rootdir: object) -> list[str] | None:
         if not isinstance(ids, list):
             return None
-        return [str(ident) for ident in ids if str(ident).startswith(f"{path}::")]
+        name = path
+        if isinstance(rootdir, str) and rootdir:
+            name = os.path.relpath(
+                os.path.realpath(workspace / path), os.path.realpath(rootdir)
+            )
+        return [
+            f"{path}{str(ident)[len(name) :]}"
+            for ident in ids
+            if str(ident).startswith(f"{name}::")
+        ]
 
     unfinished: list[str] = []
     for path in always_run:
@@ -2753,7 +2795,9 @@ def always_run_unfinished(phase: str, always_run: Sequence[str]) -> list[str]:
         for session in _stopped_sessions(phase) or []:
             outcomes = session.get("outcomes")
             left = outcomes.get("unreported") if isinstance(outcomes, dict) else None
-            selected, unreported = of(path, session.get("items")), of(path, left)
+            root = session.get("rootdir")
+            selected = of(path, session.get("items"), root)
+            unreported = of(path, left, root)
             if selected and unreported is not None:
                 cut = unreported
                 if not cut:

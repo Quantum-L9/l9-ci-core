@@ -7,7 +7,8 @@
 
 The consumer is a real git repository and a real ``make``. Core's own interpreter has no
 pytest, so its recipes run the stand-in of ``test_f001_selection_catalog_omission``, with
-``PYTEST_ADDOPTS`` read before the command line, as pytest reads it.
+``PYTEST_ADDOPTS`` read before the command line, as pytest reads it, and with the session
+report the runner's own plugin writes.
 """
 
 from __future__ import annotations
@@ -69,6 +70,23 @@ STAND_IN_PYTEST = STAND_IN.replace(
     ARGUMENTS,
     'args = expand(shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))) + sys.argv[1:]',
 )
+COUNTED = '        if name.startswith("test_") and callable(function):\n'
+ENDING = "sys.exit(1 if failed else 0)"
+assert COUNTED in STAND_IN and ENDING in STAND_IN
+STAND_IN_PYTEST = STAND_IN_PYTEST.replace(
+    COUNTED,
+    COUNTED + '            ran.append(f"{file.relative_to(root).as_posix()}::{name}")\n',
+).replace(
+    "failed = 0\n", "failed, ran = 0, []\n"
+).replace(
+    ENDING,
+    """line = {"role": "session", "items": ran, "rootdir": str(root),
+        "outcomes": {"unreported": []}}
+if os.environ.get("L9_ANALYZE_REPORT"):
+    with open(os.environ["L9_ANALYZE_REPORT"], "a", encoding="utf-8") as report:
+        report.write(json.dumps(line) + "\\n")
+""" + ENDING,
+)  # fmt: skip
 PASSES = "def test_it():\n    assert True\n"
 FAILS = "def test_it():\n    assert False\n"
 FILES = {

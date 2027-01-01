@@ -887,6 +887,11 @@ the repository's own, because this one is public and a path may not be.
 - **A stop that cut one of them is red** and names the test: an unfinished guard is not a passed
   one. A stop that cut only selected tests is left to the nightly as before. Keep the list far
   below the limit.
+- **A green run without one of them is red** and names the file. One pytest session must have
+  selected at least one test of each listed file and reported every one it selected there. So the
+  check fails when the repository's own options deselect the file (`-m unit` and no such mark),
+  when the pull request deselects or empties it, or when no session report says what ran. A
+  skipped test counts as reported. List only files whose tests your `test-fast` really runs.
 
 Any repository that tests on its pull requests may have such a file. None had one on
 2027-01-01.
@@ -901,9 +906,10 @@ purpose. So far only the receipt read it. Now, in a repository that tests on its
 - A path that names **one file** leaves the file selectable: only some of its tests do not run.
 - In the receipt, a scoped run no longer owes a test that only a declared exclusion explains.
   The reason names it and no count holds it. Any other selected test that did not run still
-  fails the job.
+  fails the job, and so does any missing test of an always-run file: no exclusion excuses one.
 
 A full run is judged as before.
 
-Tests: `tests/actions/test_pr_always_run.py`, `tests/tools/test_receipt_completeness.py`
+Tests: `tests/actions/test_pr_always_run.py`, `tests/actions/test_pr_always_run_green.py`,
+`tests/tools/test_receipt_completeness.py`
 (`DeclaredExclusionTests`).

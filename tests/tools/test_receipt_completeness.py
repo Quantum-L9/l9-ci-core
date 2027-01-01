@@ -1441,6 +1441,20 @@ class DeclaredExclusionTests(JudgedCase):
         )
         self.assertEqual(1, attached["exclusions"][0]["missing"])
 
+    def test_no_exclusion_excuses_a_test_of_an_always_run_file(self) -> None:
+        for listed, status in (([self.MIXED], "omitted"), ([], "complete_scoped")):
+            with self.subTest(listed=listed):
+                self.scoped_to("tests/unit/test_a.py", self.MIXED)
+                self.scope["always_run"] = listed
+                receipt, accepted, _ = self.judged(
+                    [*self.UNIT, f"{self.MIXED}::test_b"],
+                    self.excluding([self.MIXED]),
+                    deselected=1,
+                )
+                self.assertEqual(status, receipt["completeness"]["status"])
+                self.assertEqual(not listed, accepted)
+                self.assertEqual([], receipt_tool.validate(receipt))
+
     def test_any_other_missing_test_still_fails_a_scoped_run(self) -> None:
         for paths in ([self.MIXED], ["tests/e2e/**"]):
             with self.subTest(paths=paths):

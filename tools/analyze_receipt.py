@@ -906,11 +906,15 @@ def _exclusion(item: object) -> Exclusion | None:
 
 
 def account_exclusions(
-    missing: Sequence[str], exclusions: Sequence[Exclusion], root: str
+    missing: Sequence[str],
+    exclusions: Sequence[Exclusion],
+    root: str,
+    always_run: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Each missing test assigned to the first declared exclusion whose paths
     hold its file, and the missing tests no exclusion declares. Ids are
-    relative to ``root``; exclusion globs to the repository."""
+    relative to ``root``; exclusion globs to the repository. No exclusion
+    declares a test of an ``always_run`` file."""
 
     accounted: list[list[str]] = [[] for _ in exclusions]
     undeclared: list[str] = []
@@ -920,7 +924,8 @@ def account_exclusions(
             (
                 position
                 for position, exclusion in enumerate(exclusions)
-                if expected_tests.in_roots(path, exclusion.paths)
+                if path not in always_run
+                and expected_tests.in_roots(path, exclusion.paths)
             ),
             None,
         )
@@ -1349,7 +1354,11 @@ def completeness_for(
         # A declared root the selection does not reach is not a gap of the run.
         uncovered = []
     partial = bool(counts["partial"])
-    exclusions, undeclared = account_exclusions(missing, given.exclusions, root)
+    listed = (given.scope or {}).get("always_run")
+    always_run = listed if action == "scoped" and isinstance(listed, list) else []
+    exclusions, undeclared = account_exclusions(
+        missing, given.exclusions, root, always_run
+    )
     shortfall = bool(missing)
     if action == "scoped":
         # A selected file may hold tests the repository's suite leaves out on purpose

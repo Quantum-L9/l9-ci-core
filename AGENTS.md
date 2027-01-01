@@ -4222,7 +4222,8 @@ keeps §85.
 - **Limits.** `test_ceiling_seconds` lowers the 120 s for one repository, `test_file_limit` the
   40 files of §100. Neither can raise it.
 - **Always-run tests** are named by the repository in its own `.l9/pr-always-run.json`, never in
-  Core: Core is public. Core reads the list from the base commit.
+  Core: Core is public. Core reads the list from the base commit. A run that ends green
+  without a test of a listed file is red; no declared exclusion excuses one.
 - **Excluded folders** (`test_exclusions`) are no longer selected on a pull request, and a scoped
   run does not owe a test that only a declared exclusion explains.
 - **Do not** add a fourth repository or a second mechanism without an operator decision.
