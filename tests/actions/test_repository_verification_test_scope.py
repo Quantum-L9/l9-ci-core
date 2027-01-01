@@ -1498,8 +1498,6 @@ class ShippedPolicyTests(unittest.TestCase):
         # requests under the ceiling, with the relaxed selection still in shadow.
         ceilinged = {
             "Quantum-L9/l9-ci-debt-intelligence",
-            "Quantum-L9/l9-ci-debt-resolver",
-            "Quantum-L9/l9-deploy",
             # 2027-01-01: six public repositories, the same entry.
             "Quantum-L9/l9-assurance",
             "Quantum-L9/l9-ci-debt-lsp",
@@ -1507,6 +1505,8 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-node-template",
             "Quantum-L9/l9-observability-core",
             "Quantum-L9/l9-pr-repair",
+            "Quantum-L9/l9-ci-debt-resolver",
+            "Quantum-L9/l9-deploy",
         }
         self.assertEqual(qualified, relaxed)
         self.assertEqual(qualified | ceilinged, nightly)
