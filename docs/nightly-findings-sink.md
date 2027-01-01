@@ -87,6 +87,10 @@ and where every Semgrep finding a repository carries goes.
    stops excluding its finding, so the count rises. A rise is commented on the
    issue and fails the run, and the issue keeps the last accepted night as the
    bar, so a re-run cannot clear it. The first night sets the baseline.
+   A repository that has never had a code scanning analysis has no alert to read before
+   its first upload; GitHub answers HTTP 404 `no analysis found`. `publish` says
+   `FIRST_UPLOAD` in the summary and goes on. Any other refusal fails with GitHub's own
+   words, and after the upload so does this one (2027-01-01).
 
 ## Token
 

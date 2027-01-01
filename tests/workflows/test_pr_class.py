@@ -787,6 +787,8 @@ class KillSwitchTests(ClassifierCase):
                     self.assertTrue(roots, f"{name} is listed off without test_roots")
         self.assertIn("Quantum-L9/.github", modes)
         self.assertIn("Quantum-L9/l9-state", modes)
+        # 2027-01-01: its first nightly had no declared test root to measure by.
+        self.assertIn("Quantum-L9/l9-command-center", modes)
         pr_class.load_config(CONFIG)
 
     def test_the_shipped_configuration_acts_only_where_it_is_on(self) -> None:
