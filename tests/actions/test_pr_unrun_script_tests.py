@@ -156,7 +156,7 @@ class UnrunScriptTests(quick.PullRequestCase):
 
     def test_a_name_that_is_not_utf_8_makes_the_change_unreadable(self) -> None:
         # Any changed file will do; it need not be a test (audit UNRUN-TESTS-F1).
-        os.close(os.open(os.fsencode(self.root) + b"/caf\xe9.txt", os.O_CREAT, 0o644))
+        os.close(os.open(os.fsencode(self.root) + b"/caf\xe9.txt", os.O_CREAT, 0o600))
         self.check({LISTED: MORE})
         self.assertIn(
             "::notice title=Repository verification::Core could", self.printed
