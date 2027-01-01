@@ -145,12 +145,12 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@e32569607b86d54cfbff8dcd691ef163cc6279d2
+    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@a572cc87d9fc3bce798d9ceb743bee3802c5bda8
     with:
       run-id: ${{ github.run_id }}
       # The input is a number and the context a string.
       attempt-number: ${{ fromJSON(github.run_attempt) }}
-      resolver_revision: e32569607b86d54cfbff8dcd691ef163cc6279d2
+      resolver_revision: a572cc87d9fc3bce798d9ceb743bee3802c5bda8
       include-observed-stage: true
     secrets:
       L9_FEEDBACK_TOKEN: ${{ secrets.L9_FEEDBACK_TOKEN }}
