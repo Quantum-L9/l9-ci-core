@@ -1500,6 +1500,8 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-ci-debt-intelligence",
             "Quantum-L9/l9-ci-debt-resolver",
             "Quantum-L9/l9-deploy",
+            # 2027-01-01: no other check ran a test of it on a pull request.
+            "Quantum-L9/l9-repo-template",
         }
         self.assertEqual(qualified, relaxed)
         self.assertEqual(qualified | ceilinged, nightly)
@@ -1555,6 +1557,7 @@ class ShippedPolicyTests(unittest.TestCase):
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},
                 "Quantum-L9/l9-deploy": ceilinged,
                 "Quantum-L9/l9-node-template": {"mode": "off"},
+                "Quantum-L9/l9-repo-template": ceilinged,
                 "Quantum-L9/l9-semantic-compiler-engine": scoped,
                 "Quantum-L9/l9-state": prepared,
             },

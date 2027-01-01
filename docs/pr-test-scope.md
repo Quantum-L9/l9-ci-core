@@ -765,7 +765,19 @@ A merge group, a push and the nightly are unchanged. Change classes stay `off` f
 still run their suites on binding pull requests (`l9/binding/resolver-feedback/*`,
 `l9/binding/ci-sdk/*`). Core now runs the affected tests there too.
 
-Undo: remove the three entries. Tests:
+### The repository template (2027-01-01)
+
+l9-repo-template carries the same entry. Before it, no check ran any of its tests on a pull request:
+Core's check ran setup, validate, lint and types, and its own workflows run none.
+
+- **Evidence.** It declares `make-v2` and its `test_roots` were declared already. On its last 16
+  merges the selector picks 1 to 26 test files of at most 59 in 15 cases. The other one changes the
+  lock file, which reaches the whole unit suite: about 5.6 minutes, so it is stopped at 120 s.
+- **Not covered yet.** No nightly runs its whole suite, so what a pull request leaves out runs
+  nowhere by itself. "The rest run in the nightly" in its job log is true only from the day that
+  repository has its own nightly.
+
+Undo: remove the entries. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ShippedPolicyTests`),
 `tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
 
