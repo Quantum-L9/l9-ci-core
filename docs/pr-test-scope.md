@@ -1014,3 +1014,40 @@ when the binding engine advances its action pin.
 Readers: `tools/pr_test_scope.py` `with_changed_first`; `run.py` `_unproven_changed_tests`,
 `_time_needed`; `l9_analyze_report.py` `pytest_collection_modifyitems`. The scope record holds `changed_tests`, `changed_tests_left` and
 `changed_tests_unfinished`. Tests: `tests/actions/test_pr_changed_tests_first.py`.
+
+### A changed vitest or node:test file that did not run is named (2027-01-01)
+
+The selector knows pytest files only, so where a repository runs vitest or node:test
+(`test_runner` in `.l9/pr-classes.json`), its own command decides what runs, and a changed test file
+outside that command stayed green without a word. Now, on a pull request whose tests run
+(`mode: on`, `test_phase: pull_request`):
+
+- **What changed:** the added, edited or renamed files named `*.test.*` or `*.spec.*`, in every
+  folder. A deleted one does not count.
+- **What ran:** the session lines Core's own reporter writes. A file that no session proves did not
+  run. Without a report nothing is proven, which is the case for vitest until the repository's config
+  names the reporter.
+- **Said, still green:** a notice and a line in the summary name the files. This is the default.
+- **Red:** with `"unrun_changed_tests": "red"` in the repository's entry, the check fails and names
+  them. Any other value than `named` or `red` is refused, by the runner and the judge.
+- **A change Core cannot read** (a file name that is not UTF-8, a git that fails) is said in a notice,
+  and is red only with the switch.
+- **A declared exclusion** (a folder in `test_exclusions`) is named on its own and never red.
+
+Replay of the last 30 merges of each, on 2027-01-01: how many would be red with the switch.
+
+| Repository | Merges that change a test file | The command is `test-fast` | The command is the whole suite |
+|---|---|---|---|
+| Website-Bot | 25 | 22 | 7 |
+| SEO-Bot | 15 | 15 | 0 (9 name a file under `tests/live/**`) |
+| LLM-Router | 5 | 4 | 2 |
+
+The reasons: with `test-fast`, its fixed file list. With the whole suite, files outside what it runs:
+in Website-Bot `tests/cross-repo`, `tests/quality`, `tests/e2e-replay`, `tests/unit/recursive` and
+`packages/`, in LLM-Router `packages/`. So `red` fits a repository that runs its whole suite. With
+`test-fast` alone it would stop almost every change to a test.
+
+No shipped entry has the switch. Readers: `run.py` `_plan_script_tests`, `_unrun_script_tests`. The
+scope record holds `changed_script_tests`, `changed_script_tests_excluded` and
+`changed_script_tests_unrun`. Undo: remove the switch from an entry, or the two functions. Tests:
+`tests/actions/test_pr_unrun_script_tests.py`.
