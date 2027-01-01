@@ -71,11 +71,11 @@ jobs:
       github.event.workflow_run.conclusion == 'failure' &&
       (github.event.workflow_run.event == 'schedule' ||
       github.event.workflow_run.event == 'workflow_dispatch')
-    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@e32569607b86d54cfbff8dcd691ef163cc6279d2
+    uses: Quantum-L9/l9-ci-debt-resolver/.github/workflows/resolver-feedback.yml@23c8550eda2f335bc79e675d4a932c5400ed9082
     with:
       run-id: ${{ github.event.workflow_run.id }}
       attempt-number: ${{ github.event.workflow_run.run_attempt }}
-      resolver_revision: e32569607b86d54cfbff8dcd691ef163cc6279d2
+      resolver_revision: 23c8550eda2f335bc79e675d4a932c5400ed9082
       # The event says where the failure was seen (here: schedule or manual),
       # derived by the Resolver from the run itself. The corpus counts by it
       # since l9-ci-debt-intelligence 7def7c81, deployed 2026-12-29.
